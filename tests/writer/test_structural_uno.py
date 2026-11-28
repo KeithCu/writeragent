@@ -499,14 +499,21 @@ def test_clone_heading_block_record_mode_is_one_rejectable_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_clone_heading_block_unrecorded_refuses_pending_insertion_uno(ctx, doc):
-    """With nothing recording, the clone would copy Alice's pending insertion as ordinary text; it is refused."""
+def test_clone_heading_block_unrecorded_copies_pending_insertion_and_warns_uno(ctx, doc):
+    """With nothing recording, the clone copies the visible text (Alice's pending insertion in,
+    her struck text out) as ordinary text and warns, naming her; Reject All restores the original
+    while the clone keeps her words, which is the divergence the warning describes."""
     _heading_blocks_with_alice_changes(doc, ctx)
-    before = body_texts(doc.getText())
     with review_mode("off"):
         res = CloneHeadingBlock().execute(writer_services_tool_context(doc, ctx), paragraph_index=1)
-    assert res.get("code") == "BLOCK_HAS_PENDING_INSERTION", res
-    assert body_texts(doc.getText()) == before
+    assert res.get("status") == "ok", res
+    assert any("Alice" in w for w in res.get("warnings", [])), res
+    assert not res.get("tracked"), res
+    assert body_texts(doc.getText())[4] == "Body a ALICE-INSERT."
+    reject_all_changes(doc, ctx)
+    assert body_texts(doc.getText()) == [
+        "Intro para.", "Heading A", "Body a text.", "Heading A", "Body a ALICE-INSERT.", "Heading B", "Body b text.",
+    ]
 
 
 @native_test

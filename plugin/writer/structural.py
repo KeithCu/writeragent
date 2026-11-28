@@ -41,7 +41,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.doc.visual_helpers import safe_get_property
 from plugin.draw.tree import custom_shape_geometry
-from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed
+from plugin.framework.errors import ToolExecutionError, append_warnings, best_effort, reraise_if_disposed
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.i18n import _
@@ -57,11 +57,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 _VIEW_CURSOR_ERR = "Cannot resolve view cursor page: %s"
-_CLONE_PENDING_INSERTION_MESSAGE = (
-    "The heading block holds a pending tracked insertion, and with nothing recording the clone it would "
-    "copy that unreviewed text as ordinary text. Nothing was changed. Ask the user to accept or reject "
-    "the pending changes in the block, or to turn on Track Changes so the clone is recorded."
-)
 
 
 def _at_page_anchor_page(obj: Any) -> Any | None:
@@ -325,7 +320,7 @@ class CloneHeadingBlock(ToolBaseDummy):
         "Clone an entire heading block (heading + all sub-headings + body). Plain paragraph text and "
         "paragraph style are copied; character formatting, lists, fields, hyperlinks, bookmarks, and "
         "inline objects are not copied; tables are skipped. The clone is inserted right after the original block. "
-        "When neither Track Changes nor agent review records the clone, a block holding a pending tracked insertion is refused (BLOCK_HAS_PENDING_INSERTION)."
+        "When nothing records the clone, pending tracked insertions in the block are copied as ordinary text and the result warns; struck text is left out."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"locator": {"type": "string", "description": ("Locator of the heading to clone (e.g. 'bookmark:_mcp_abc123', 'heading_text:Introduction').")}, "paragraph_index": {"type": "integer", "description": "Paragraph index of the heading (0-based)."}}}
     uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
@@ -392,10 +387,10 @@ class CloneHeadingBlock(ToolBaseDummy):
                 get_string_without_tracked_deletions(el, state),
                 el.getPropertyValue("ParaStyleName"),
             ))
-        # An unrecorded clone would turn someone's pending insertion into ordinary text that
-        # Reject All keeps. Recorded, the copy is part of the clone's own insertion.
-        if overlapping_redline_authors(ctx.doc, paragraphs, "Insert") and not edit_is_recorded(ctx.doc):
-            return self._tool_error(_CLONE_PENDING_INSERTION_MESSAGE, code="BLOCK_HAS_PENDING_INSERTION")
+        # An unrecorded clone copies the visible text, so a pending insertion in the block becomes
+        # ordinary text in the copy, as a Ctrl+C / Ctrl+V of the block does. Read the authors now:
+        # the paragraph break inserted below retargets the last paragraph's range onto the clone.
+        pending_authors: set[str] = set() if edit_is_recorded(ctx.doc) else overlapping_redline_authors(ctx.doc, paragraphs, "Insert")
 
         last = elements[-1]
         if is_text_table(last):
@@ -435,4 +430,11 @@ class CloneHeadingBlock(ToolBaseDummy):
                 ctx.doc,
                 _("The cloned block was inserted directly and is not tracked (Ctrl+Z undoes it). Tell the user."),
             )
+            if pending_authors:
+                append_warnings(result, [_(
+                    "The source block holds pending tracked insertions by {authors}. Nothing recorded the clone, "
+                    "so the copy holds that text as ordinary text that stays even if those insertions are rejected; "
+                    "struck text was left out. Tell the user. To get a copy that follows the review, ask the user to "
+                    "accept or reject the pending changes first, or to turn on Track Changes so the clone is recorded."
+                ).format(authors=", ".join(repr(a) for a in sorted(pending_authors)))])
         return result
