@@ -202,6 +202,12 @@ def _dispatch_auto_spill(cell: CellContext, grid_to_spill: list[list[Any]]) -> L
     return None
 
 
+def _clear_old_spill_on_error(cell: CellContext) -> None:
+    """Clear any previous spill for *cell* when evaluation errors before finalize."""
+    if not cell.is_matrix and get_config("scripting.python_auto_spill"):
+        _dispatch_auto_spill(cell, [])
+
+
 def finalize_python_return(
     cell: CellContext,
     result: Any,
@@ -264,6 +270,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
             if size_err:
                 ret = f"Error: {size_err}"
                 _record_py_diagnostic(code, None, status="error", message=ret, workbook_key=cell_ctx.diag_workbook_key)
+                _clear_old_spill_on_error(cell_ctx)
                 return ret
             worker_data = pack_calc_multi_data_for_wire(py_data) if is_multi else pack_calc_data_for_wire(py_data)
         else:
@@ -291,6 +298,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
                 err_text = helper_error_log_message(result)
                 addin_val = py_addin_cell_value(result)
                 _record_py_diagnostic(code, res, status="error", message=err_text, workbook_key=cell_ctx.diag_workbook_key)
+                _clear_old_spill_on_error(cell_ctx)
                 return addin_val
             _record_py_diagnostic(code, res, status="ok", workbook_key=cell_ctx.diag_workbook_key)
             images = find_image_payloads(result)
@@ -327,9 +335,11 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
         addin_cell = addin_result_for_worker_status(res)
         message = addin_cell if isinstance(addin_cell, str) else raw_message
         _record_py_diagnostic(code, res, status="error", message=message, workbook_key=cell_ctx.diag_workbook_key)
+        _clear_old_spill_on_error(cell_ctx)
         return addin_cell
     except Exception as e:
         log.exception("PYTHON unexpected error during execution")
         err_msg = format_addin_error_for_display(e)
         _record_py_diagnostic(code, None, status="error", message=err_msg, traceback=str(e), workbook_key=cell_ctx.diag_workbook_key)
+        _clear_old_spill_on_error(cell_ctx)
         return err_msg
