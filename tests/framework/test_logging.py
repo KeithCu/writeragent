@@ -1944,3 +1944,26 @@ class TestLoggerLevelIsolation:
     def test_writeragent_level_does_not_leak(self, _writeragent_level_after_test):
         # A WARNING level left on the writeragent logger hides INFO records from later caplog tests.
         log.setLevel(logging.WARNING)
+
+
+def test_redact_sensitive_payload_masks_url_query_credentials() -> None:
+    payload = {
+        "url": "https://api.example.com/v1/items?token=tok-secret-1&page=2",
+        "nested": [{"endpoint": "https://api.example.com/v1/search?key=key-secret-2"}],
+        "relative": "/api/v1/fetch?token=rel-tok-3&key=rel-key-4&q=ok",
+        "arguments": json.dumps({"url": "https://api.example.com/hook?token=arg-tok-5"}),
+    }
+    out = redact_sensitive_payload_for_log(payload)
+
+    assert "tok-secret-1" not in str(out)
+    assert "key-secret-2" not in str(out)
+    assert "rel-tok-3" not in str(out)
+    assert "rel-key-4" not in str(out)
+    assert "arg-tok-5" not in str(out)
+    assert out["url"] == "https://api.example.com/v1/items"
+    assert out["nested"][0]["endpoint"] == "https://api.example.com/v1/search"
+    assert out["relative"] == "/api/v1/fetch?token=<redacted>&key=<redacted>&q=ok"
+    assert json.loads(out["arguments"]) == {"url": "https://api.example.com/hook"}
+
+    assert "str-tok-6" not in redact_sensitive_payload_for_log("https://api.example.com/x?token=str-tok-6")
+    assert "str-key-7" not in redact_sensitive_payload_for_log("/path?key=str-key-7")
