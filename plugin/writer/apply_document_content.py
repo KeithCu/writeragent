@@ -40,7 +40,7 @@ from plugin.writer.edit_review import (
     attach_edited_context,
     next_agent_edit_undo_title,
 )
-from plugin.writer.target_resolver import request_insert_range
+from plugin.writer.target_resolver import covering_cursors, request_insert_range
 from plugin.doc.compound_undo import UndoStepOrRollback, UndoUnavailable, commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, overlapping_redline_authors, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -96,10 +96,10 @@ log = logging.getLogger("writeragent.writer")
 
 
 _FOREIGN_FORMAT_CHANGE_MESSAGE = (
-    "The matched text carries another author's pending tracked formatting change, so it was not "
-    "changed: replacing it while Track Changes records would remove that tracked change, and its "
+    "The text to be replaced carries another author's pending tracked formatting change, so nothing "
+    "was changed: replacing it while Track Changes records would remove that tracked change, and its "
     "formatting could no longer be rejected. Do not accept or reject that change; edit text outside "
-    "it, or ask the user to review it first."
+    "it with target='search', or ask the user to review it first."
 )
 _OWN_FORMAT_CHANGE_WARNING = (
     "The replaced text carried the agent's own pending tracked formatting change, which LibreOffice "
@@ -124,8 +124,9 @@ def _format_change_check(
 ) -> tuple[list[Any], dict[str, Any] | None, bool]:
     """``(ranges to edit, MATCH_CROSSES_FORMAT_CHANGE error or None, own)`` for a replace of *ranges*.
 
-    A tracked deletion that covers or overlaps a pending Format redline deletes or trims it
-    (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
+    Called for a search match, anchor range, non-collapsed selection, and the whole body for
+    ``full_document``. A tracked deletion that covers or overlaps a pending Format redline deletes or
+    trims it (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), and the recorded replace inserts its new
     text inside the match first, which splits that redline at the match. Reject All then keeps
     the formatting. A range that overlaps another author's Format redline is left out when
@@ -1447,6 +1448,12 @@ class ApplyDocumentContent(ToolBase):
     ) -> dict[str, Any]:
         html_import.raise_if_hidden_section(ctx.doc)
         html_import.raise_if_protected_sections(ctx.doc)
+        recorded = edit_is_recorded(ctx.doc)
+        _kept, format_refusal, own_format = _format_change_check(
+            ctx.doc, list(covering_cursors(ctx.doc.getText())) if recorded else [], recorded
+        )
+        if format_refusal is not None:
+            return format_refusal
         content = params.content
         plain = params.plain
         has_table = params.has_table
@@ -1485,6 +1492,8 @@ class ApplyDocumentContent(ToolBase):
             "paragraph_count": summary["paragraph_count"],
             "headings": summary["headings"],
         }
+        if own_format:
+            _flag_unrejectable_style(res, _OWN_FORMAT_CHANGE_WARNING)
         return html_import_styles.attach_write_report(res, report)
 
     def _edit_insert_at(
@@ -1529,15 +1538,20 @@ class ApplyDocumentContent(ToolBase):
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
         # erases a struck span. A caret is exempt: TrackedDeletions.overlaps is half-open, so a
         # caret strictly inside a struck span counts as overlapping, yet a caret insert erases nothing.
+        recorded = edit_is_recorded(ctx.doc)
+        own_format = False
         if rng is not None and uno_read(lambda: rng.getText().compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False):
             refused = search_mod.crossing_match_error(
                 ctx.doc,
                 rng,
-                recorded=edit_is_recorded(ctx.doc),
+                recorded=recorded,
                 selection=True,
             )
             if refused is not None:
                 return refused
+            _kept, format_refusal, own_format = _format_change_check(ctx.doc, [rng], recorded)
+            if format_refusal is not None:
+                return format_refusal
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
         with (UndoStepOrRollback(ctx.doc, next_agent_edit_undo_title()) if headings is not None else contextlib.nullcontext()), session:
@@ -1567,6 +1581,8 @@ class ApplyDocumentContent(ToolBase):
                 else "An object is selected (or its shape text is being edited), not body text: inserted the content after it; the object was not changed."
             )
         res = attach_edited_context(res, ctx.doc, anchor)
+        if own_format:
+            _flag_unrejectable_style(res, _OWN_FORMAT_CHANGE_WARNING)
         return html_import_styles.attach_write_report(
             res, report,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
@@ -1821,11 +1837,8 @@ class ApplyDocumentContent(ToolBase):
                 editable,
                 max_limit_hit=len(ranges) >= search_mod.MAX_SEARCH_REPLACEMENTS,
             )
-            if res.get("status") == "ok" and crossing:
-                res["message"] = (
-                    res["message"].rstrip()
-                    + f" {crossing} more match(es) run across a pending tracked deletion and were not changed."
-                )
+            if res.get("status") == "ok":
+                search_mod.append_skipped_crossing_note(res, crossing)
             if res.get("status") == "ok" and inserted:
                 res["message"] = (
                     res["message"].rstrip()

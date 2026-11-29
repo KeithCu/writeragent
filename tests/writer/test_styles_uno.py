@@ -24,7 +24,18 @@ from plugin.testing_runner import native_test
 from plugin.writer import review_authors
 from plugin.writer.styles import ApplyStyle, StyleClone, StyleCreate, StyleFormatText, StyleGetInfo, StyleImport, StyleList, StyleUpdate
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, body_paragraphs, reject_all_changes
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_paragraphs,
+    body_texts,
+    find_first,
+    list_redlines,
+    recording_as,
+    reject_all_changes,
+    reset_body,
+    review_mode,
+    strike_substring,
+)
 
 
 @native_test
@@ -1752,3 +1763,117 @@ def test_style_format_text_warns_that_list_level_cannot_be_undone_uno(ctx, doc):
         assert banana.getPropertyValue("ParaIsNumberingRestart") is False
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_format_while_recording_leaves_pending_deletions_uno(ctx, doc):
+    """Recorded full_document formatting skips pending deletions (including whole-paragraph, across breaks, and in tables)."""
+    reset_body(doc, ctx, "Alpha one DEL1 here.", "Beta two plain DEL2", "DEL3 three.", "Gone para.", "Before table.")
+    text = doc.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    text.insertTextContent(text.getEnd(), table, False)
+    table.getCellByName("A1").setString("cell keep DELCELL")
+    table.getCellByName("B1").setString("other cell")
+    tail = text.createTextCursor()
+    tail.gotoEnd(False)
+    text.insertString(tail, "Tail para. DEL4 end.", False)
+
+    strike_substring(doc, text, "DEL1 ", ctx=ctx, author="Alice")
+    with recording_as(doc, ctx, "Alice"):
+        del_start = find_first(doc, "DEL2")
+        del_end = find_first(doc, "DEL3 ")
+        cross_break = text.createTextCursorByRange(del_start.getStart())
+        cross_break.gotoRange(del_end.getEnd(), True)
+        cross_break.setString("")
+        gone = find_first(doc, "Gone para.")
+        after_gone = find_first(doc, "Before table.")
+        whole_del = text.createTextCursorByRange(gone.getStart())
+        whole_del.gotoRange(after_gone.getStart(), True)
+        whole_del.setString("")
+    strike_substring(doc, table.getCellByName("A1"), "DELCELL", ctx=ctx, author="Alice")
+    strike_substring(doc, text, "DEL4 ", ctx=ctx, author="Alice")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with review_mode("record"):
+        res = StyleFormatText().execute(tool_ctx, target="full_document", properties={"CharPosture": 2})
+    assert res.get("status") == "ok", res
+    alice_deletes = [r for r in list_redlines(doc) if r["RedlineAuthor"] == "Alice" and r["type"] == "Delete"]
+    assert len(alice_deletes) == 5, list_redlines(doc)
+
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == ["Alpha one here.", "Beta two plain three.", "Before table.", "Tail para. end."], body_texts(text)
+    assert table.getCellByName("A1").getString() == "cell keep "
+    for para in body_paragraphs(text):
+        p_enum = para.createEnumeration()
+        while enum_has_more(p_enum):
+            portion = p_enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "Text":
+                assert portion.getPropertyValue("CharPosture").value == "ITALIC"
+    for cell_name in ("A1", "B1"):
+        cell_cursor = table.getCellByName(cell_name).createTextCursor()
+        cell_cursor.gotoStart(False)
+        cell_cursor.gotoEnd(True)
+        assert cell_cursor.getPropertyValue("CharPosture").value == "ITALIC"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_char_style_while_recording_leaves_pending_deletion_uno(ctx, doc):
+    """Recorded full_document character apply_style leaves pending deletions intact."""
+    reset_body(doc, ctx, "Alpha DEL1 here.")
+    strike_substring(doc, doc.getText(), "DEL1 ", ctx=ctx, author="Alice")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with review_mode("record"):
+        res = ApplyStyle().execute(
+            tool_ctx, style="Emphasis", family="CharacterStyles", target="full_document"
+        )
+    assert res.get("status") == "ok", res
+    assert any(r["RedlineAuthor"] == "Alice" and r["type"] == "Delete" for r in list_redlines(doc))
+    accept_all_changes(doc, ctx)
+    assert body_texts(doc.getText()) == ["Alpha here."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_format_refuses_fully_struck_body_while_recording_uno(ctx, doc):
+    """Recorded full_document formatting refuses MATCH_CROSSES_DELETION when all text is struck."""
+    reset_body(doc, ctx, "All struck.")
+    strike_substring(doc, doc.getText(), "All struck.", ctx=ctx, author="Alice")
+    before = list_redlines(doc)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with review_mode("record"):
+        res = StyleFormatText().execute(tool_ctx, target="full_document", properties={"CharPosture": 2})
+    assert res.get("code") == "MATCH_CROSSES_DELETION", res
+    assert list_redlines(doc) == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_all_matches_style_tools_report_skipped_crossing_matches_uno(ctx, doc):
+    """Recorded all_matches style tools report how many matches were skipped for crossing a deletion."""
+    reset_body(doc, ctx, "WoOLDrd here.", "Word here again.")
+    strike_substring(doc, doc.getText(), "OLD", ctx=ctx, author="Alice")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with review_mode("record"):
+        fmt_res = StyleFormatText().execute(
+            tool_ctx, target="search", old_content="Word", all_matches=True, properties={"CharWeight": 150.0}
+        )
+        sty_res = ApplyStyle().execute(
+            tool_ctx, style="Emphasis", family="CharacterStyles", target="search", old_content="Word", all_matches=True
+        )
+    assert fmt_res.get("status") == "ok", fmt_res
+    assert fmt_res.get("applied_count") == 1, fmt_res
+    assert "1 more match(es)" in fmt_res.get("message", ""), fmt_res
+    assert sty_res.get("status") == "ok", sty_res
+    assert sty_res.get("applied_count") == 1, sty_res
+    assert "1 more match(es)" in sty_res.get("message", ""), sty_res
+
+    with review_mode("off"):
+        off_res = StyleFormatText().execute(
+            tool_ctx, target="search", old_content="Word", all_matches=True, properties={"CharWeight": 150.0}
+        )
+    assert off_res.get("status") == "ok", off_res
+    assert off_res.get("applied_count") == 2, off_res
+    assert "more match(es)" not in off_res.get("message", ""), off_res

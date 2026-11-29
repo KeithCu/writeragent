@@ -1869,3 +1869,16 @@ def test_dry_run_refuses_what_the_edit_refuses() -> None:
     assert res["code"] == "INVALID_PARAM"
     assert res["code"] == expected["code"]
     assert res["message"] == expected["message"]
+
+
+def test_format_change_check_skips_redlines_when_unrecorded() -> None:
+    from plugin.writer.apply_document_content import _format_change_check
+
+    class _NoRedlineReadDoc:
+        def getRedlines(self) -> Any:
+            raise AssertionError("getRedlines must not be read when unrecorded")
+
+    kept, refusal, own = _format_change_check(_NoRedlineReadDoc(), ["r"], False)
+    assert kept == ["r"]
+    assert refusal is None
+    assert own is False

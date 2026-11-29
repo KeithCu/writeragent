@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from plugin.doc.text_helpers import clone_text_range, live_insert_range, live_selection_range
+from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.writer import search as search_mod
@@ -10,7 +10,7 @@ from plugin.writer.edit_review import edit_is_recorded, next_agent_edit_undo_tit
 from plugin.writer.record_changes import is_recording_changes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from plugin.framework.tool import ToolContext
     from plugin.writer.edit_review import EditReviewSession
 
@@ -19,6 +19,24 @@ def cursor_spanning_range(rng: Any) -> Any:
     cursor = rng.getText().createTextCursorByRange(rng.getStart())
     cursor.gotoRange(rng.getEnd(), True)
     return cursor
+
+
+def covering_cursors(text: Any) -> Iterator[Any]:
+    """Cursors that cover leading tables and the rest of *text* (within a cell, stops at a leading section's end).
+
+    SwXTextCursor::gotoStart (sw/source/core/unocore/unoobj.cxx) steps past leading tables, so a
+    cursor over the whole text leaves them out. A cell can itself start with a nested table; its
+    cursor starts at its first paragraph because _expand_to_full_paragraphs cannot expand a range
+    that begins inside another table. Later tables lie inside the last cursor.
+    """
+    for el in iter_elements(text.createEnumeration()):
+        if not el.supportsService("com.sun.star.text.TextTable"):
+            cursor = cursor_spanning_range(el)
+            cursor.gotoEnd(True)
+            yield cursor
+            return
+        for name in el.getCellNames():
+            yield from covering_cursors(el.getCellByName(name))
 
 
 def _span_cursor(rng: Any, fail: str) -> Any:
