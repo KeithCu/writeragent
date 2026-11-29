@@ -124,19 +124,9 @@ def test_rpc_tool_raises_user_stopped(monkeypatch: pytest.MonkeyPatch):
         rpc_tool("export_presentation_project", project_path="/p")
 
 
-def test_run_turn_returns_user_stopped_when_host_stops(monkeypatch: pytest.MonkeyPatch):
-    from plugin.contrib.smolagents.memory import ActionStep
-    from plugin.contrib.smolagents.monitoring import Timing
-    from plugin.contrib.smolagents.utils import AgentError
-    from plugin.ppt_master.venv.ipc import UserStopped
+def _run_turn_with_mock_agent(monkeypatch: pytest.MonkeyPatch, agent: MagicMock) -> dict[str, Any]:
     from plugin.ppt_master.venv.runner import run_turn
 
-    stopped = UserStopped("Stopped by user.")
-    wrapped = AgentError("tool failed", MagicMock())
-    wrapped.__cause__ = stopped
-    step = ActionStep(step_number=1, timing=Timing(start_time=0), error=wrapped)
-    agent = MagicMock()
-    agent.run.return_value = [step]
     monkeypatch.setenv("PPT_MASTER_DATA_ROOT", "/tmp/ppt-master-stop")
     with (
         patch("plugin.ppt_master.venv.runner.load_skill_context", return_value={"ok": True, "block": "skill"}),
@@ -145,9 +135,55 @@ def test_run_turn_returns_user_stopped_when_host_stops(monkeypatch: pytest.Monke
         patch("plugin.ppt_master.venv.runner.HostRpcModel"),
         patch("plugin.ppt_master.venv.runner.emit_worker_event"),
     ):
-        result = run_turn({"query": "hi", "max_steps": 12, "max_tokens": 16384})
-    assert result["status"] == "error"
-    assert result["code"] == "USER_STOPPED"
+        return run_turn({"query": "hi", "max_steps": 12, "max_tokens": 16384})
+
+
+def test_run_turn_returns_user_stopped_when_host_stops(monkeypatch: pytest.MonkeyPatch):
+    from plugin.contrib.smolagents.memory import ActionStep
+    from plugin.contrib.smolagents.monitoring import Timing
+    from plugin.contrib.smolagents.utils import AgentError
+    from plugin.ppt_master.venv.ipc import PPT_MASTER_STOPPED_MSG, UserStopped
+
+    stopped = UserStopped("Stopped by user.")
+    wrapped = AgentError("tool failed", MagicMock())
+    wrapped.__cause__ = stopped
+    step = ActionStep(step_number=1, timing=Timing(start_time=0), error=wrapped)
+    agent = MagicMock()
+    agent.run.return_value = [step]
+    result = _run_turn_with_mock_agent(monkeypatch, agent)
+    assert result == {"status": "error", "code": "USER_STOPPED", "message": PPT_MASTER_STOPPED_MSG}
+
+
+def test_run_turn_returns_user_stopped_when_stream_raises(monkeypatch: pytest.MonkeyPatch):
+    from plugin.ppt_master.venv.ipc import PPT_MASTER_STOPPED_MSG, UserStopped
+
+    def _raising_stream():
+        raise UserStopped("Stopped by user.")
+        yield
+
+    agent = MagicMock()
+    agent.run.return_value = _raising_stream()
+    result = _run_turn_with_mock_agent(monkeypatch, agent)
+    assert result == {"status": "error", "code": "USER_STOPPED", "message": PPT_MASTER_STOPPED_MSG}
+
+
+def test_pre_turn_stop_returns_user_stopped():
+    from plugin.chatbot.ppt_master import _run_ppt_master_venv_agent
+    from plugin.ppt_master.venv.ipc import PPT_MASTER_STOPPED_MSG
+
+    ctx = MagicMock()
+    ctx.doc = MagicMock()
+    ctx.status_callback = None
+    ctx.append_thinking_callback = None
+    ctx.send_cancellation = MagicMock()
+    with (
+        patch("plugin.framework.queue_executor.main.run", return_value="ppt_master:test"),
+        patch("plugin.framework.send_cancellation.is_cancelled", return_value=True),
+        patch("plugin.ppt_master.venv.host.run_ppt_master_venv_turn") as mock_turn,
+    ):
+        result = _run_ppt_master_venv_agent(ctx, query="hi")
+    mock_turn.assert_not_called()
+    assert result == {"status": "error", "code": "USER_STOPPED", "message": PPT_MASTER_STOPPED_MSG}
 
 
 def test_run_turn_missing_skill_returns_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
