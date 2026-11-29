@@ -266,8 +266,10 @@ def test_block_redline_spans_uno(ctx, doc):
     pc.gotoStartOfParagraph(False)
     pc.gotoEndOfParagraph(True)
     spans = _block_redline_spans(pc)
-    assert spans is not None
-    assert {(s.kind, s.author) for s in spans} == {("Insert", "Alice"), ("Delete", "Alice")}
+    assert spans == [
+        _BlockChange(6, 10, "Insert", "Alice"),
+        _BlockChange(10, 14, "Delete", "Alice"),
+    ]
     assert _block_redline_spans(find_first(doc, "delta")) == []
     assert _block_redline_spans(find_first(doc, " gamma")) == [_BlockChange(0, 0, "Delete", "Alice")]
     assert _block_redline_spans(find_first(doc, "Alpha ")) == [_BlockChange(6, 6, "Insert", "Alice")]
@@ -549,12 +551,19 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
         reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha beta gamma delta epsilon."
 
-        # Sub-edit starting at Alice's Delete end (abuts) -> whole-block fallback.
-        pc_abut = _seed_alice_beta_replace(doc, ctx, "Alpha betagamma delta.")
+        # Sub-edit on a word boundary abutting Alice's Insert end (10 == 10) -> whole-block fallback.
+        reset_body(doc, ctx, "Alpha gamma delta.")
+        with recording_as(doc, ctx, "Alice"):
+            f = find_first(doc, "gamma")
+            tc = f.getText().createTextCursorByRange(f.getStart())
+            f.getText().insertString(tc, "NEW ", False)
+        pc_abut = doc.getText().createTextCursor()
+        pc_abut.gotoStartOfParagraph(False)
+        pc_abut.gotoEndOfParagraph(True)
         with EditReviewSession(doc, ctx, enabled=True) as session:
-            assert record_preserve_replace(session, doc, pc_abut, "Alpha BETAGAMMA delta.", review=True) == FORMATTING_FLATTENED
+            assert record_preserve_replace(session, doc, pc_abut, "Alpha NEW GAMMA delta.", review=True) == FORMATTING_FLATTENED
         assert len(session.changes) == 1
-        assert doc.getText().getString().endswith("Alpha BETAGAMMA delta.")
+        assert doc.getText().getString().endswith("Alpha NEW GAMMA delta.")
         accept_all_changes(doc, ctx)
 
         # One char further -> surgical again.

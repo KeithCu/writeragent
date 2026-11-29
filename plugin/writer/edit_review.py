@@ -1071,11 +1071,14 @@ class _BlockChange(NamedTuple):
 def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
-    Safe means a single paragraph whose portions are ``Text``, ``SoftPageBreak``, or ``Redline``.
-    ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and ``lcl_ExportRedline``
-    (``unoportenum.cxx:1149``) clip redline portions to *found*: a change starting before *found*
-    runs from 0 and one ending after *found* runs to the end; a change covering all of *found*
-    leaves no portion and is not listed (callers' write guards decide that case beforehand).
+    Offsets are code points, as ``goRight`` and ``split_change`` count them. A field, footnote
+    or ruby portion makes ``getString()`` diverge from cursor stops, so None sends the caller to
+    the whole-block replace. Redline portions are zero-length marks; the text they bracket comes
+    as ``Text`` portions. ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and
+    ``lcl_ExportRedline`` (``unoportenum.cxx:1149``) clip redline portions to *found*: a change
+    starting before *found* runs from 0 and one ending after *found* runs to the end; a change
+    covering all of *found* leaves no portion and is not listed (callers' write guards decide
+    that case beforehand).
     """
     try:
         paras = found.createEnumeration()
@@ -1155,7 +1158,14 @@ def _visible_sub_edits(
 
 
 def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
-    """True when *se* shares a char with or abuts a foreign change, or contains any struck text."""
+    """True when *se* shares a char with or abuts a foreign change, or contains any struck text.
+
+    Abutting a foreign change is refused as a deliberate conservative choice, even though
+    LibreOffice keeps a different author's adjacent redline separate (``IsOwnRedline &&
+    CanCombine``; FOLLOWUPS [3226]). Struck text inside a sub-edit is refused because the visible
+    diff never saw it, so the raw slice would not equal ``old_text`` and Reject could fragment
+    the deletion.
+    """
     for span in spans:
         if span.author not in review_authors.AGENT_AUTHORS:
             if span.start <= se.old_end and se.old_start <= span.end:
@@ -1307,7 +1317,7 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
 
 
 def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, new_text: str,
-                            review: bool) -> str:
+                            review: bool) -> html_import_styles.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
 
@@ -1325,7 +1335,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     """
     split_author = review and review_authors.split_author_colors()
 
-    def _whole() -> str:
+    def _whole() -> html_import_styles.FormattingOutcome:
         original = found.getString()
         if whole_replace_keeps_formatting(found):
             outcome_fmt = html_import_styles.FORMATTING_KEPT
