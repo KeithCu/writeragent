@@ -406,6 +406,7 @@ class SectionCreate(ToolWriterSectionBase):
                 code="INDEX_SECTION",
             )
 
+        # insertTextContent ignores protection; Writer disables FN_INSERT_REGION here (_basesh.sdi).
         if (lock := edit_lock(doc, cursor)) is not None:
             return lock.error()
 

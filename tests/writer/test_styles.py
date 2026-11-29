@@ -3091,3 +3091,45 @@ def test_style_format_text_mixed_caret_flags_untracked_char_property():
     assert res["pending_review"] is True
     assert res["style_unreviewed"] is True
     assert "CharWeight" in res["warning"]
+
+
+def test_target_cursors_splits_locked_ranges_and_refuses_when_all_locked(monkeypatch, mock_ctx):
+    from plugin.writer.html_import import EditLock
+
+    r1, r2, c1 = MagicMock(), MagicMock(), MagicMock()
+    lock = EditLock("PROTECTED_SECTION", "Locked", "locked msg")
+    monkeypatch.setattr(
+        styles.search_mod,
+        "find_literal_ranges",
+        lambda *_a, **_kw: ([r1, r2], MatchMode(True, False)),
+    )
+    monkeypatch.setattr(styles, "cursor_spanning_range", lambda _r: c1)
+    monkeypatch.setattr(styles, "edit_lock", lambda _doc, rng: lock if rng is r2 else None)
+
+    cursors, err, mode, skipped, locks = styles.target_cursors(
+        mock_ctx, {"target": "search", "old_content": "x", "all_matches": True}
+    )
+    assert cursors == [c1]
+    assert err is None
+    assert skipped == 0
+    assert len(locks) == 1
+    assert locks[0] == lock
+    assert mode == MatchMode(True, False)
+
+    monkeypatch.setattr(styles, "edit_lock", lambda _doc, _rng: lock)
+    cursors_all, err_all, mode_all, skipped_all, locks_all = styles.target_cursors(
+        mock_ctx, {"target": "search", "old_content": "x", "all_matches": True}
+    )
+    assert cursors_all == []
+    assert locks_all == []
+    assert skipped_all == 0
+    assert mode_all == MatchMode(True, False)
+    assert err_all == {
+        "status": "error",
+        "code": "PROTECTED_SECTION",
+        "message": "locked msg",
+        "applied": False,
+        "matched": True,
+        "matched_case_sensitive": True,
+        "matched_folded": False,
+    }

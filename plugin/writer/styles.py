@@ -1679,6 +1679,7 @@ _FULLY_STRUCK_MESSAGE = (
 
 
 def _locked_error(lock: EditLock, mode: search_mod.MatchMode | None) -> dict[str, Any]:
+    """Refusal shape for a locked style target; keeps ``applied``/``matched`` and the search mode fields like ``_crosses_deletion_error``."""
     err = make_tool_error(
         lock.message,
         code=lock.code,

@@ -1940,6 +1940,12 @@ def test_style_tools_refuse_protected_content_uno(ctx, doc):
             )
             assert beg_res.get("status") == "error", beg_res
             assert beg_res.get("code") == "PROTECTED_SECTION", beg_res
+
+            # 5. target="full_document" is exempted even when the document opens with a protected section
+            full_res = StyleFormatText().execute(
+                tool_ctx, target="full_document", properties={"CharWeight": 150.0}
+            )
+            assert full_res.get("status") == "ok", full_res
         finally:
             first_sec.setPropertyValue("IsProtected", False)
     finally:

@@ -1475,9 +1475,10 @@ def _insert_cursor_cell(table: Any, axis: str, idx: int, count: int) -> str:
     when the caret's cell is protected (``_tabsh.sdi``).
     """
     if axis == "row":
-        return _band_cell_names(table, "row", min(idx, count - 1))[0]
+        row_cells = _band_cell_names(table, "row", min(idx, count - 1))
+        return row_cells[0] if row_cells else "A1"
     first = _band_cell_names(table, "row", 0)
-    return first[min(idx, len(first) - 1)]
+    return first[min(idx, len(first) - 1)] if first else "A1"
 
 
 class ManageTableStructure(ToolWriterTableBase):
@@ -1751,6 +1752,7 @@ class TableSplitCell(ToolWriterTableBase):
             table, (cell_name,) = _resolve_writer_cells(ctx.doc, name, [cell_raw])
         except ValueError as ve:
             return self._tool_error(str(ve))
+        # SwDoc::SplitTable (ndtbl.cxx) refuses only DDE tables; Writer disables FN_TABLE_SPLIT_CELLS here (_tabsh.sdi).
         if (lock := edit_lock(ctx.doc, table.getCellByName(cell_name), cells=(cell_name,), table=table)) is not None:
             return lock.error()
         cursor = table.createCursorByCellName(cell_name)
