@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.doc import visual_helpers
-from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
+from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, user_stopped_payload
 from plugin.framework.i18n import _, get_lo_locale
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, SendCancelled, is_cancelled
@@ -198,7 +198,7 @@ class VisionBatch:
 
     def payload(self) -> dict[str, Any]:
         if self.cancelled:
-            err_out: dict[str, Any] = {"status": "error", "code": "USER_STOPPED", "message": _("Cancelled by user.")}
+            err_out = user_stopped_payload(_("Cancelled by user."))
             if self.results:
                 err_out["images_processed"] = len(self.results)
                 err_out["image_names"] = [str(r.get("image_name")) for r in self.results]

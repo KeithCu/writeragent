@@ -511,3 +511,47 @@ def test_tool_exposure_mode_change_advances_catalog_without_rebind(monkeypatch):
         assert mcp_session.tool_catalog_generation() == 2
     finally:
         mcp_session.reset_tool_catalog_for_tests()
+
+
+def test_on_config_changed_off_ui_thread_posts_to_main(monkeypatch):
+    import threading
+
+    from plugin.framework.queue_executor import main
+
+    old = _Listener(18765)
+    old.running = True
+    mod, _cfg, created, _dialogs = _module_with_listener(
+        monkeypatch,
+        old,
+        {"mcp_enabled": True, "mcp_port": 19000, "host": "127.0.0.1", "use_ssl": False, "tunnel_enabled": False},
+    )
+    posted = []
+
+    def fake_post(fn, *args, bound_scope=None, **kwargs):
+        posted.append((fn, args, {"bound_scope": bound_scope, **kwargs}))
+
+    monkeypatch.setattr(main, "post", fake_post)
+
+    worker = threading.Thread(
+        target=mod._on_config_changed,
+        kwargs={"key": "mcp.mcp_port", "value": 19000, "ctx": "bg-ctx"},
+    )
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+    # Background thread must not rebind inline; it posts to main with bound_scope=None.
+    assert old.stop_count == 0
+    assert created == []
+    assert len(posted) == 1
+    fn, args, kwargs = posted[0]
+    assert fn == mod._on_config_changed
+    assert args == ()
+    assert kwargs == {"bound_scope": None, "key": "mcp.mcp_port", "value": 19000, "ctx": "bg-ctx"}
+
+    # Running the posted callback on the main thread performs the rebind.
+    kwargs.pop("bound_scope")
+    fn(*args, **kwargs)
+    assert old.stop_count == 1
+    assert len(created) == 1
+    assert created[0].port == 19000

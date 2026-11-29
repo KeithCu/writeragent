@@ -159,6 +159,12 @@ class McpModule(ModuleBase):
             self._start_server(services)
 
     def _on_config_changed(self, **data: Any) -> None:
+        from plugin.framework.queue_executor import main
+
+        if not main.is_current():
+            main.post(self._on_config_changed, bound_scope=None, **data)
+            return
+
         key = data.get("key", "")
         prefix = f"{self.name}."
         # Every save lists its changed keys, bulk saves included, so this runs before the lifecycle filter.
