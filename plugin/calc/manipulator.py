@@ -114,8 +114,11 @@ class MergeOutcome(NamedTuple):
 class _DeleteHeldBack(CalcError):
     """Internal sentinel that rolls back a delete that would break formulas.
 
-    Raised inside ``UndoStepOrRollback`` so the guard undoes the deletion, and if
-    rollback fails, ``RollbackFailedError`` keeps this message and ``details``.
+    Using a private sentinel ensures that only this refusal becomes
+    ``REFS_WOULD_BREAK``, while UNO and disposal errors from ``removeByIndex``
+    keep propagating unchanged. Raised inside ``UndoStepOrRollback`` so the guard
+    undoes the deletion, and if rollback fails, ``RollbackFailedError`` keeps this
+    message and ``details``.
     """
 
     code: str = "REFS_WOULD_BREAK"

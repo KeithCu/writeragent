@@ -115,6 +115,7 @@ class WriterCompoundUndo:
     entered: bool
     leave_error: BaseException | None
     rollback_reason: BaseException | str | None
+    deferred_to_outer: bool
     _titles_before: tuple[str, ...] | None
 
     def __init__(self, doc: Any, title: str, *, warn: bool = True) -> None:
@@ -126,6 +127,7 @@ class WriterCompoundUndo:
         self.entered = False
         self.leave_error = None
         self.rollback_reason = None
+        self.deferred_to_outer = False
         self._titles_before = None
         try:
             if not hasattr(doc, "getUndoManager"):
@@ -200,13 +202,14 @@ class WriterCompoundUndo:
         the outer guard owns the rollback.
         """
         self.rollback_reason = None
+        self.deferred_to_outer = False
         if not self.entered or self._undo_manager is None:
             return False
         if self._open:
             self.rollback_reason = self.leave_error
             return False
         if self._titles_before is None:
-            self.rollback_reason = _NOT_NEWEST_UNDO_STEP
+            self.rollback_reason = _UNDO_STACK_UNREADABLE
             return False
         try:
             # Direct read kept so read failures land in self.rollback_reason for ROLLBACK_FAILED rather than returning None.
@@ -217,12 +220,11 @@ class WriterCompoundUndo:
             # ImplLeaveListAction removes an empty group without restoring it, leaving before[:-1].
             # While an enclosing group is open, top-level titles include it and never change,
             # and isUndoPossible is False (UndoManagerHelper::isUndoPossible,
-            # framework/source/fwe/helper/undomanagerhelper.cxx:944-951). When after is empty,
-            # before was also empty so no outer group is open and isUndoPossible is skipped.
+            # framework/source/fwe/helper/undomanagerhelper.cxx:944-951).
             if after == self._titles_before or (after and after == self._titles_before[:-1]):
-                if not after or self._undo_manager.isUndoPossible():
-                    return False
-                # Enclosing group is open; its outer guard rolls back the whole group.
+                # Left no entry (ImplLeaveListAction), or an enclosing group owns the undo;
+                # when after is empty, before was also empty so no outer group is open.
+                self.deferred_to_outer = bool(after and not self._undo_manager.isUndoPossible())
                 return False
             if after and after[0] == self._title:
                 self._undo_manager.undo()
@@ -231,6 +233,8 @@ class WriterCompoundUndo:
                 # and this method already returns False when self._open is True.
                 self._undo_manager.clearRedo()
                 return True
+            # An empty after after a non-empty before is an edit that cleared the stack
+            # (sw UndoManager::DelAllUndoObj), so it says nothing about what landed.
             self.rollback_reason = _NOT_NEWEST_UNDO_STEP
             return False
         except Exception as e:
@@ -253,6 +257,7 @@ class RollbackFailedError(ToolExecutionError):
 
 
 _NOT_NEWEST_UNDO_STEP = "the edit was not the newest undo step, so it was not undone"
+_UNDO_STACK_UNREADABLE = "the undo stack could not be read, so the edit was not undone"
 
 
 class UndoStepOrRollback(WriterCompoundUndo):
@@ -326,6 +331,7 @@ class UndoOutcome:
     rolled_back: bool = False
     mutate_error: Exception | None = None
     rollback_failure: RollbackFailedError | None = None
+    deferred: bool = False
 
     def raise_failure(self) -> None:
         """Re-raise a failed rollback or mutate error when the caller uses exception flow."""
@@ -394,7 +400,11 @@ def commit_or_rollback(
                     except Exception:
                         log.debug("commit_or_rollback: session discard failed", exc_info=True)
             if group.rollback_reason is not None:
-                cause: object = exc_cause if exc_cause is not None else (error.get("message") or error if error else "")
+                if exc_cause is not None:
+                    cause: object = exc_cause
+                else:
+                    assert error is not None
+                    cause = error.get("message", error)
                 rollback_failure = RollbackFailedError(group.rollback_reason, cause)
                 error = format_error_payload(rollback_failure)
                 exc_cause = None
@@ -412,9 +422,11 @@ def commit_or_rollback(
             rolled_back=rolled_back,
             mutate_error=exc_cause,
             rollback_failure=rollback_failure,
+            deferred=group.deferred_to_outer,
         )
     return UndoOutcome(
         error=error,
         rolled_back=rolled_back,
         rollback_failure=rollback_failure,
+        deferred=group.deferred_to_outer,
     )

@@ -1794,8 +1794,9 @@ def apply_to_cursors(
             )
         if outcome.mutate_error is not None:
             error = outcome.mutate_error
+            msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
             return [], make_tool_error(
-                "Nothing was changed: %s" % (error,),
+                msg,
                 # set_cursor_properties raises ValueError for a value Writer rejects.
                 code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
             )

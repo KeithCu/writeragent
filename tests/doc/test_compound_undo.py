@@ -758,6 +758,7 @@ def test_rollback_failure_follows_the_undo_stack():
     assert outcome4.rolled_back is False
     assert outcome4.rollback_failure is not None
     assert outcome4.rollback_failure.code == "ROLLBACK_FAILED"
+    assert "could not be read" in str(outcome4.rollback_failure)
 
     # 5. Success -> rollback_failure is always None, even when titles are unchanged.
     doc5, _mgr5 = _mock_undo_doc(titles_seq=[("Prev",), ("Prev",)])
@@ -778,6 +779,7 @@ def test_rollback_failure_follows_the_undo_stack():
     outcome7 = commit_or_rollback(doc7, "Title", lambda: (_ for _ in ()).throw(ValueError("partial")))
     assert outcome7.rolled_back is False
     assert outcome7.rollback_failure is None
+    assert outcome7.deferred is True
     assert isinstance(outcome7.mutate_error, ValueError)
     mgr7.undo.assert_not_called()
 
@@ -787,6 +789,7 @@ def test_rollback_failure_follows_the_undo_stack():
     outcome8 = commit_or_rollback(doc8, "Title", lambda: (_ for _ in ()).throw(ValueError("refused")))
     assert outcome8.rolled_back is False
     assert outcome8.rollback_failure is None
+    assert outcome8.deferred is False
     mgr8.undo.assert_not_called()
 
     # 9. Cleared stack: non-empty before followed by empty after -> rollback_failure is set.

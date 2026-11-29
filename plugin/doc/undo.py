@@ -52,7 +52,7 @@ def commit_or_rollback_mutation(
     ``extra_error`` keys (for example ``deleted=0``) sit at the top level of that error.
     ``session`` is a review session whose records are dropped on rollback.
     Undo-manager problems use UNDO_UNAVAILABLE, and any ``UndoOutcome.error``
-    (including UNDO_CONTEXT_LEAK and ROLLBACK_FAILED) is returned unchanged.
+    (including UNDO_CONTEXT_LEAK and a ``RollbackFailedError`` payload) is returned unchanged.
     """
     try:
         outcome = commit_or_rollback(doc, undo_title, mutate, session=session)
@@ -68,6 +68,8 @@ def commit_or_rollback_mutation(
     else:
         if outcome.mutate_error is None:
             return outcome.error
+        if outcome.deferred:
+            return make_tool_error(f"The change failed inside an outer undo group ({outcome.mutate_error}).", code=code)
         cause = outcome.mutate_error
     return make_tool_error(
         f"{rollback_msg} ({cause}).",

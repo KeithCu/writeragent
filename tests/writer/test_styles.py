@@ -2866,6 +2866,22 @@ def test_apply_to_cursors_rollback_failure_returns_owner_dict():
     assert "undo failed" in err["message"]
 
 
+def test_apply_to_cursors_deferred_outcome_does_not_claim_nothing_changed():
+    from plugin.doc.compound_undo import UndoOutcome
+    from plugin.writer.styles import apply_to_cursors
+
+    ctx = _style_ctx()
+    deferred_outcome = UndoOutcome(mutate_error=ValueError("x"), deferred=True)
+    with patch("plugin.writer.styles.commit_or_rollback", return_value=deferred_outcome):
+        reports, err = apply_to_cursors(ctx, [MagicMock()], lambda _c: None, "style 'Heading 1'")
+
+    assert reports == []
+    assert err is not None
+    assert err["code"] == "INVALID_PARAM"
+    assert "Nothing was changed" not in err["message"]
+    assert "x" in err["message"]
+
+
 def test_coerce_uno_field_builds_enum_and_char_from_strings():
     class _FakeEnum:
         def __init__(self, type_name: str, value: str) -> None:
