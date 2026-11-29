@@ -5,7 +5,12 @@ import zipfile
 import uno
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import pinned_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    native_writer_tool_context,
+    pinned_writer_tool_context,
+    with_native_doc,
+)
 from types import SimpleNamespace
 
 from plugin.writer.specialized.bookmarks import BookmarkDelete, BookmarkService
@@ -165,44 +170,38 @@ def test_undo_after_ensure_undoes_user_type(ctx, doc):
 
 
 @native_test
-@with_native_doc("writer")
-def test_strip_on_save_omits_mcp_from_file(ctx, doc):
-    _setup_headings(doc)
-    bookmark_svc = bookmark_service()
-    bookmark_map = bookmark_svc.ensure_heading_bookmarks(doc, [0, 2])
-    names_before = set(bookmark_map.values())
-    assert names_before
-
-    fd, path = tempfile.mkstemp(suffix=".odt")
-    os.close(fd)
-    try:
-        doc.storeAsURL(uno.systemPathToFileUrl(path), ())
-        assert _mcp_count_in_odt(path) == 0
-        assert set(_mcp_names(doc)) == names_before
-    finally:
+def test_strip_on_save_omits_mcp_from_file(ctx):
+    with tempfile.TemporaryDirectory() as td:
+        doc = TestingFactory.create_native_doc(ctx, "writer")
         try:
-            os.remove(path)
-        except OSError:
-            pass
+            _setup_headings(doc)
+            bookmark_svc = bookmark_service()
+            bookmark_map = bookmark_svc.ensure_heading_bookmarks(doc, [0, 2])
+            names_before = set(bookmark_map.values())
+            assert names_before
+
+            path = os.path.join(td, "stripped.odt")
+            doc.storeAsURL(uno.systemPathToFileUrl(path), ())
+            assert _mcp_count_in_odt(path) == 0
+            assert set(_mcp_names(doc)) == names_before
+        finally:
+            doc.close(True)
 
 
 @native_test
-@with_native_doc("writer")
-def test_save_as_restores_same_names(ctx, doc):
-    _setup_headings(doc)
-    bookmark_svc = bookmark_service()
-    names = set(bookmark_svc.ensure_heading_bookmarks(doc, [0, 2]).values())
-    fd, path = tempfile.mkstemp(suffix=".odt")
-    os.close(fd)
-    try:
-        doc.storeAsURL(uno.systemPathToFileUrl(path), ())
-        assert set(_mcp_names(doc)) == names
-        assert _mcp_count_in_odt(path) == 0
-    finally:
+def test_save_as_restores_same_names(ctx):
+    with tempfile.TemporaryDirectory() as td:
+        doc = TestingFactory.create_native_doc(ctx, "writer")
         try:
-            os.remove(path)
-        except OSError:
-            pass
+            _setup_headings(doc)
+            bookmark_svc = bookmark_service()
+            names = set(bookmark_svc.ensure_heading_bookmarks(doc, [0, 2]).values())
+            path = os.path.join(td, "saved_as.odt")
+            doc.storeAsURL(uno.systemPathToFileUrl(path), ())
+            assert set(_mcp_names(doc)) == names
+            assert _mcp_count_in_odt(path) == 0
+        finally:
+            doc.close(True)
 
 
 @native_test
@@ -326,7 +325,6 @@ def test_heading_read_keeps_undo_off_when_it_was_off_uno(ctx):
 @native_test
 @with_native_doc("writer")
 def test_bookmark_reads_hide_tracked_deletion_uno(ctx, doc):
-    from plugin.tests.testing_utils import native_writer_tool_context
     from plugin.writer.specialized.bookmarks import BookmarkGet, BookmarkList, BookmarkResolve
 
     text = doc.getText()
