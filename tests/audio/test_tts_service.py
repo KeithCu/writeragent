@@ -25,6 +25,7 @@ from plugin.audio.tts_service import (
     uses_sentence_by_sentence,
 )
 from plugin.framework.send_cancellation import SendCancellation, wait_for_approval
+from plugin.framework.worker_pool import BackgroundHandle
 
 
 def test_clean_text_for_speech_markdown():
@@ -455,15 +456,30 @@ def test_ready_queue_backpressure_stops_past_the_cap(max_clips):
 def test_stop_drops_ready_clips_and_ignores_late_synth(tmp_path):
     played: list[str] = []
     hold_second = threading.Event()
+    second_entered = threading.Event()
+    late_written = threading.Event()
     first_playing = threading.Event()
+    producers: list[BackgroundHandle] = []
     late_path = tmp_path / "S.wav"
+
+    real_run_in_background = tts.run_in_background
+
+    def recording_run_in_background(func, *args, name=None, **kwargs):
+        handle = real_run_in_background(func, *args, name=name, **kwargs)
+        if name == "tts-prefetch":
+            producers.append(handle)
+        return handle
 
     def synth(sentence, provider, voice, speed, on_status, cancel, **_kwargs):
         del provider, voice, speed, on_status, cancel
-        if sentence.startswith("Second"):
+        is_second = sentence.startswith("Second")
+        if is_second:
+            second_entered.set()
             hold_second.wait(2)
         path = tmp_path / f"{sentence[:1]}.wav"
         path.write_bytes(b"wav")
+        if is_second:
+            late_written.set()
         return tts._ReadyClip(str(path), sentence, 3)
 
     def play(path, cancel=None, rate=1.0):
@@ -484,7 +500,9 @@ def test_stop_drops_ready_clips_and_ignores_late_synth(tmp_path):
                 tts, "_prepare_kokoro_misaki", return_value=True
             ), patch.object(tts, "_synthesize_sentence_clip", side_effect=synth), patch.object(
                 tts, "_play_audio_file", side_effect=play
-            ), patch.object(tts, "_speak_system") as mock_system:
+            ), patch.object(tts, "_speak_system") as mock_system, patch.object(
+                tts, "run_in_background", side_effect=recording_run_in_background
+            ):
                 system_mock.append(mock_system)
                 tts._run_sentence_pipeline(
                     ["First sentence.", "Second sentence."],
@@ -501,14 +519,20 @@ def test_stop_drops_ready_clips_and_ignores_late_synth(tmp_path):
     worker.start()
     try:
         assert first_playing.wait(2)
+        assert second_entered.wait(2)
         tts.stop_speech()
         hold_second.set()
         assert finished.wait(2)
         assert system_mock and system_mock[0].called is False
+        # The prefetch thread outlives the pipeline and unlinks the refused late clip itself, so join it before checking the file.
+        assert len(producers) == 1
+        producers[0].join(2)
+        assert not producers[0].is_alive()
     finally:
         hold_second.set()
         tts.stop_speech()
         worker.join(2)
+    assert late_written.is_set()
     assert len(played) == 1
     assert not late_path.exists()
 

@@ -56,6 +56,7 @@ from .tree import (
     normalize_negative_span,
     page_shape_names,
     resolve_shape_ref,
+    shape_geometry,
 )
 
 if TYPE_CHECKING:
@@ -256,7 +257,9 @@ class GetDrawSummary(_AnyDocumentShapeTool):
     name: str | None = "shape_get_summary"
     description: str = (
         "Returns a summary of shapes on the active or specified page. "
-        'Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept.'
+        'Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. '
+        "Writer pictures, frames and embedded objects are listed without x, y, width or height; "
+        "image_get_info and frame_get_info give their size."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"page": DRAW_PAGE_PROPERTY}, "required": []}
 
@@ -270,11 +273,10 @@ class GetDrawSummary(_AnyDocumentShapeTool):
                 "index": row_index,
                 "name": s.Name,
                 "type": s.getShapeType(),
-                "x": s.getPosition().X,
-                "y": s.getPosition().Y,
-                "width": s.getSize().Width,
-                "height": s.getSize().Height,
             }
+            # Writer pictures, frames and embedded objects have no draw-page position (SwXFrame::getPosition in
+            # sw/source/core/unocore/unoframe.cxx always throws), so their rows carry no geometry, as in shape_get_tree.
+            info.update(shape_geometry(s) or {})
             preset = custom_shape_geometry(s).get("Type")
             if preset:
                 info["custom_shape_type"] = preset

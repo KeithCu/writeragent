@@ -183,6 +183,7 @@ class VisionBatch:
     deleted_images: list[str] = field(default_factory=list)
     kept_images: list[str] = field(default_factory=list)
     inserted_count: int = 0
+    recorded: bool = False
     stopped_early: bool = False
     cancelled: bool = False
 
@@ -269,6 +270,8 @@ class VisionBatch:
         if self.stopped_early:
             res_out["stopped"] = True
             res_out["partial"] = True
+        if self.recorded:
+            res_out["recorded"] = True
         res_out.update(self._source_image_fields())
         return res_out
 
@@ -314,7 +317,7 @@ def run_and_insert_vision_for_selection(
         if on_discovered is not None:
             on_discovered(discovered)
 
-        def _insert_one(res: dict[str, Any], per_insert: dict[str, Any], graphic: Any | None) -> VisionInsertOutcome:
+        def _insert_one(res: dict[str, Any], per_insert: dict[str, Any], graphic: Any | None) -> tuple[VisionInsertOutcome, bool]:
             from plugin.vision.vision_egress import insert_vision_result
 
             return insert_vision_result(ctx, doc, res, params=per_insert, graphic=graphic)
@@ -330,10 +333,11 @@ def run_and_insert_vision_for_selection(
             per_params = dict(params_dict)
             per_params["image_name"] = image_name
             outcome: VisionInsertOutcome | None = None
+            recorded = False
             try:
                 result = run_trusted_vision(ctx, doc, helper=name, params=per_params, cancel=cancel, on_exported=on_exported, graphic=graphic)
                 if result.get("status") != "error" and insert_into_document:
-                    outcome = main.call(lambda: _insert_one(result, per_params, graphic), bound_scope=None)
+                    outcome, recorded = main.call(lambda: _insert_one(result, per_params, graphic), bound_scope=None)
             except SendCancelled:
                 raise
             except ToolExecutionError as exc:
@@ -376,6 +380,7 @@ def run_and_insert_vision_for_selection(
             if insert_into_document and outcome is not None:
                 if outcome != "empty":
                     batch.inserted_count += 1
+                    batch.recorded = batch.recorded or recorded
                 if outcome == "image_deleted":
                     batch.deleted_images.append(image_name)
                 elif outcome == "image_kept":

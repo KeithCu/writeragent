@@ -541,7 +541,7 @@ def test_rps_finish_vision_includes_source_image_note(outcome, expected_note):
     }
     with (
         patch("plugin.scripting.python_runner.is_draw", return_value=False),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value=outcome),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=(outcome, False)),
     ):
         out = _finish_vision_execution(prepared, response)
     assert out["ok"] is True
@@ -570,7 +570,7 @@ def test_rps_finish_vision_partial_error_includes_deleted_note():
     }
     with (
         patch("plugin.scripting.python_runner.is_draw", return_value=False),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value="image_deleted"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("image_deleted", False)),
     ):
         out = _finish_vision_execution(prepared, response)
     assert out["ok"] is False
@@ -603,7 +603,7 @@ def test_rps_prepared_and_finish_passes_discovered_unnamed_shape():
     def fake_insert(_ctx, _doc, _res, *, params=None, graphic=None):
         del params
         inserted_graphics.append(graphic)
-        return "inserted"
+        return "inserted", False
 
     with patch("plugin.scripting.python_runner.run_and_insert_vision_for_selection", side_effect=fake_selection):
         response = _run_prepared_rps(prepared)
@@ -647,7 +647,7 @@ def test_rps_prepared_and_finish_keeps_distinct_same_name_shapes():
     def fake_insert(_ctx, _doc, _res, *, params=None, graphic=None):
         del params
         inserted_graphics.append(graphic)
-        return "inserted"
+        return "inserted", False
 
     with patch("plugin.scripting.python_runner.run_and_insert_vision_for_selection", side_effect=fake_selection):
         response = _run_prepared_rps(prepared)

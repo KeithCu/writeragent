@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from plugin.doc.text_helpers import clone_text_range, live_insert_range, live_selection_range
+from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.writer import search as search_mod
 from plugin.writer.edit_review import edit_is_recorded, next_agent_edit_undo_title, run_in_review_session
+from plugin.writer.record_changes import is_recording_changes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from plugin.framework.tool import ToolContext
     from plugin.writer.edit_review import EditReviewSession
 
@@ -18,6 +19,24 @@ def cursor_spanning_range(rng: Any) -> Any:
     cursor = rng.getText().createTextCursorByRange(rng.getStart())
     cursor.gotoRange(rng.getEnd(), True)
     return cursor
+
+
+def covering_cursors(text: Any) -> Iterator[Any]:
+    """Cursors that cover leading tables and the rest of *text* (within a cell, stops at a leading section's end).
+
+    SwXTextCursor::gotoStart (sw/source/core/unocore/unoobj.cxx) steps past leading tables, so a
+    cursor over the whole text leaves them out. A cell can itself start with a nested table; its
+    cursor starts at its first paragraph because _expand_to_full_paragraphs cannot expand a range
+    that begins inside another table. Later tables lie inside the last cursor.
+    """
+    for el in iter_elements(text.createEnumeration()):
+        if not el.supportsService("com.sun.star.text.TextTable"):
+            cursor = cursor_spanning_range(el)
+            cursor.gotoEnd(True)
+            yield cursor
+            return
+        for name in el.getCellNames():
+            yield from covering_cursors(el.getCellByName(name))
 
 
 def _span_cursor(rng: Any, fail: str) -> Any:
@@ -155,7 +174,7 @@ def insert_at_target(
     replace_match: bool = True,
     undo_title: str | None = None,
     code: str = "TOOL_EXECUTION_ERROR",
-) -> dict[str, Any] | None:
+) -> tuple[dict[str, Any] | None, bool]:
     """Resolve `target` / `old_content` / `case_sensitive` from kwargs (the triple
     `target_params` declares), then run one undo step that deletes the search match
     (when replace_match is True and target == "search") and calls insert(cursor).
@@ -164,12 +183,13 @@ def insert_at_target(
     deleted untracked, or still spanning the struck match when the deletion was recorded;
     in both cases content attaches at the cursor's start. insert returns None on success or
     an error dict to abort (the step is
-    rolled back and that dict is returned unchanged). Returns None on success, else the
-    tool error: the resolver's message for a bad target or a search miss;
-    UNDO_UNAVAILABLE "Cannot insert {what} as one undo step (no usable undo context);
+    rolled back and that dict is returned unchanged). Returns ``(None, recorded)`` on
+    success (where *recorded* is ``is_recording_changes(ctx.doc)`` inside the review
+    session), else ``(error, False)``: the resolver's message for a bad target or a search
+    miss; UNDO_UNAVAILABLE "Cannot insert {what} as one undo step (no usable undo context);
     the document was not changed."; or `code` with "Failed to insert {what}; the change
-    was rolled back (cause)." when insert raises (or, when the change was not undone, a
-    message saying part of it may still be in the document). undo_title defaults to
+    was rolled back (cause)." when insert raises (or, when the change was not undone, the
+    owner's ``RollbackFailedError`` payload). undo_title defaults to
     next_agent_edit_undo_title(). The step runs inside an agent review session, so what
     LibreOffice records of the match deletion and the insert is one tagged change in
     Record/Wait.
@@ -183,12 +203,12 @@ def insert_at_target(
             case_sensitive=kwargs.get("case_sensitive"),
         )
     except ValueError as ve:
-        return make_tool_error(str(ve))
+        return make_tool_error(str(ve)), False
     delete_match = replace_match and target == "search"
     if delete_match:
         refused = search_mod.crossing_match_error(ctx.doc, cursor, recorded=edit_is_recorded(ctx.doc))
         if refused is not None:
-            return refused
+            return refused, False
 
     def mutate() -> dict[str, Any] | None:
         if delete_match:
@@ -203,8 +223,8 @@ def insert_at_target(
         # attaches at its start.
         return insert(cursor)
 
-    def commit(session: EditReviewSession) -> dict[str, Any] | None:
-        return commit_or_rollback_mutation(
+    def commit(session: EditReviewSession) -> tuple[dict[str, Any] | None, bool]:
+        err = commit_or_rollback_mutation(
             ctx.doc,
             undo_title or next_agent_edit_undo_title(),
             lambda: session.record_mutation(mutate),
@@ -213,5 +233,6 @@ def insert_at_target(
             code=code,
             session=session,
         )
+        return err, (err is None and is_recording_changes(ctx.doc))
 
     return run_in_review_session(ctx.doc, ctx.ctx, commit)

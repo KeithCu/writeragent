@@ -1112,8 +1112,8 @@ def test_outline_undo_says_when_rollback_fails():
     with patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="Agent Edit"):
         with pytest.raises(ToolExecutionError) as exc_info:
             ApplyDocumentContent()._outline_undo(doc, session, failing_run)
-    assert exc_info.value.code == "HYPERLINK_UPDATE_FAILED"
-    assert "could not be rolled back" in str(exc_info.value)
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "undo failed" in str(exc_info.value)
     assert "boom" in str(exc_info.value)
 
     mgr.undo.side_effect = None
@@ -1709,7 +1709,6 @@ def test_one_string_and_list_content_reach_import_the_same() -> None:
 
 
 def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() -> None:
-    from types import SimpleNamespace
 
     ctx = _edit_ctx()
     tables = MagicMock()
@@ -1729,15 +1728,13 @@ def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() 
          ), \
          patch("plugin.writer.apply_document_content.commit_or_rollback") as mock_cor:
         def run_mutate(_doc, _title, mutate, session=None):
+            from plugin.doc.compound_undo import UndoOutcome
+
             try:
                 mutate()
-                return SimpleNamespace(
-                    mutate_error=None, rolled_back=False, nothing_landed=False, rollback_error=None
-                )
+                return UndoOutcome()
             except Exception as exc:
-                return SimpleNamespace(
-                    mutate_error=exc, rolled_back=True, nothing_landed=True, rollback_error=None
-                )
+                return UndoOutcome(mutate_error=exc, rolled_back=True)
 
         mock_cor.side_effect = run_mutate
         res = ApplyDocumentContent().execute(
@@ -1910,3 +1907,16 @@ def test_html_insert_refuses_when_undo_locked() -> None:
     assert res["code"] == "UNDO_UNAVAILABLE"
     assert res["message"] == undo_unavailable_message("this content edit")
     mock_insert.assert_not_called()
+
+
+def test_format_change_check_skips_redlines_when_unrecorded() -> None:
+    from plugin.writer.apply_document_content import _format_change_check
+
+    class _NoRedlineReadDoc:
+        def getRedlines(self) -> Any:
+            raise AssertionError("getRedlines must not be read when unrecorded")
+
+    kept, refusal, own = _format_change_check(_NoRedlineReadDoc(), ["r"], False)
+    assert kept == ["r"]
+    assert refusal is None
+    assert own is False

@@ -41,7 +41,7 @@ from plugin.writer.edit_review import (
     attach_edited_context,
     next_agent_edit_undo_title,
 )
-from plugin.writer.target_resolver import request_insert_range
+from plugin.writer.target_resolver import covering_cursors, request_insert_range
 from plugin.doc.compound_undo import (
     UndoStepOrRollback,
     UndoUnavailable,
@@ -103,10 +103,10 @@ log = logging.getLogger("writeragent.writer")
 
 
 _FOREIGN_FORMAT_CHANGE_MESSAGE = (
-    "The matched text carries another author's pending tracked formatting change, so it was not "
-    "changed: replacing it while Track Changes records would remove that tracked change, and its "
+    "The text to be replaced carries another author's pending tracked formatting change, so nothing "
+    "was changed: replacing it while Track Changes records would remove that tracked change, and its "
     "formatting could no longer be rejected. Do not accept or reject that change; edit text outside "
-    "it, or ask the user to review it first."
+    "it with target='search', or ask the user to review it first."
 )
 _OWN_FORMAT_CHANGE_WARNING = (
     "The replaced text carried the agent's own pending tracked formatting change, which LibreOffice "
@@ -131,8 +131,9 @@ def _format_change_check(
 ) -> tuple[list[Any], dict[str, Any] | None, bool]:
     """``(ranges to edit, MATCH_CROSSES_FORMAT_CHANGE error or None, own)`` for a replace of *ranges*.
 
-    A tracked deletion that covers or overlaps a pending Format redline deletes or trims it
-    (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
+    Called for a search match, anchor range, non-collapsed selection, and the whole body for
+    ``full_document``. A tracked deletion that covers or overlaps a pending Format redline deletes or
+    trims it (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), and the recorded replace inserts its new
     text inside the match first, which splits that redline at the match. Reject All then keeps
     the formatting. A range that overlaps another author's Format redline is left out when
@@ -777,16 +778,14 @@ class ApplyDocumentContent(ToolBase):
             if isinstance(mutate_err, ToolExecutionError) and mutate_err.code == "TABLE_INSERT_FAILED":
                 raise mutate_err
             log.error("apply_content: outline hyperlink update failed", exc_info=mutate_err)
-            if outcome.nothing_landed:
-                msg = f"Outline hyperlink update failed; the text change was rolled back ({mutate_err})."
+            if outcome.deferred:
+                msg = f"Outline hyperlink update failed ({mutate_err})."
             else:
-                msg = f"Outline hyperlink update failed; the text change could not be rolled back and may still be in the document ({mutate_err})."
+                msg = f"Outline hyperlink update failed; the text change was rolled back ({mutate_err})."
             raise ToolExecutionError(msg, code="HYPERLINK_UPDATE_FAILED") from mutate_err
 
-        failed = outcome.rollback_failure
-        if failed is not None:
-            msg = f"Outline hyperlink update failed; the text change could not be rolled back and may still be in the document ({failed.get('message')})."
-            raise ToolExecutionError(msg, code="HYPERLINK_UPDATE_FAILED")
+        if outcome.rollback_failure is not None:
+            raise outcome.rollback_failure
 
         return reports_holder[0] if reports_holder else []
 
@@ -823,8 +822,8 @@ class ApplyDocumentContent(ToolBase):
                         f"Failed to update shape text: {exc}",
                         code="TOOL_EXECUTION_ERROR",
                     )
-                if (failed := outcome.rollback_failure) is not None:
-                    return failed
+                if outcome.rollback_failure is not None:
+                    return format_error_payload(outcome.rollback_failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
                     return {
                         "status": "ok",
@@ -1021,7 +1020,7 @@ class ApplyDocumentContent(ToolBase):
             return self._tool_error("dry_run search failed: %s" % e, code="SEARCH_FAILED")
         labeler = search_mod.LocationLabeler(ctx.doc)
         deletions = TrackedDeletions(ctx.doc)
-        refuse_crossing = params.position == "replace" and not edit_is_recorded(ctx.doc)
+        refuse_unrecorded = params.position == "replace" and not edit_is_recorded(ctx.doc)
         replaceable: list[dict[str, Any]] = []
 
         def _match_snippet(found: Any) -> tuple[str, str]:
@@ -1038,11 +1037,17 @@ class ApplyDocumentContent(ToolBase):
         # occurrence is the index into the same body, table, and frame ranges the
         # edit path uses. Shape and comment previews sit in not_replaceable, so a
         # position in that list is not an occurrence.
-        for idx, found in enumerate(ranges[:search_mod.DEFAULT_SEARCH_RESULTS]):
+        shown = ranges[: search_mod.DEFAULT_SEARCH_RESULTS]
+        row_codes = (
+            search_mod.unrecorded_replace_refusals(ctx.doc, deletions, shown)
+            if refuse_unrecorded
+            else [None] * len(shown)
+        )
+        for idx, found in enumerate(shown):
             loc, text = _match_snippet(found)
             row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
-            if refuse_crossing and deletions.overlaps(found):
-                row["edit_refused"] = "MATCH_CROSSES_DELETION"
+            if row_codes[idx] is not None:
+                row["edit_refused"] = row_codes[idx]
             elif (lock := _section_lock(ctx.doc, found)) is not None:
                 row["edit_refused"] = lock.code
             if rewrites_outline:
@@ -1113,8 +1118,10 @@ class ApplyDocumentContent(ToolBase):
                 "location": selected_location,
                 "text": selected_text,
             }
-            if refuse_crossing and deletions.overlaps(selected):
-                selected_match["edit_refused"] = "MATCH_CROSSES_DELETION"
+            if refuse_unrecorded and (
+                code := search_mod.unrecorded_replace_refusals(ctx.doc, deletions, [selected])[0]
+            ) is not None:
+                selected_match["edit_refused"] = code
             if rewrites_outline:
                 selected_match.update(self._outline_match_fields(selected, params.plain, params.override))
             result["selected_match"] = selected_match
@@ -1443,6 +1450,12 @@ class ApplyDocumentContent(ToolBase):
     ) -> dict[str, Any]:
         html_import.raise_if_hidden_section(ctx.doc)
         html_import.raise_if_protected_sections(ctx.doc)
+        recorded = edit_is_recorded(ctx.doc)
+        _kept, format_refusal, own_format = _format_change_check(
+            ctx.doc, list(covering_cursors(ctx.doc.getText())) if recorded else [], recorded
+        )
+        if format_refusal is not None:
+            return format_refusal
         content = params.content
         plain = params.plain
         has_table = params.has_table
@@ -1481,6 +1494,8 @@ class ApplyDocumentContent(ToolBase):
             "paragraph_count": summary["paragraph_count"],
             "headings": summary["headings"],
         }
+        if own_format:
+            _flag_unrejectable_style(res, _OWN_FORMAT_CHANGE_WARNING)
         return html_import_styles.attach_write_report(res, report)
 
     def _edit_insert_at(
@@ -1525,15 +1540,20 @@ class ApplyDocumentContent(ToolBase):
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
         # erases a struck span. A caret is exempt: TrackedDeletions.overlaps is half-open, so a
         # caret strictly inside a struck span counts as overlapping, yet a caret insert erases nothing.
+        recorded = edit_is_recorded(ctx.doc)
+        own_format = False
         if rng is not None and uno_read(lambda: rng.getText().compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False):
             refused = search_mod.crossing_match_error(
                 ctx.doc,
                 rng,
-                recorded=params.track_reviewable or is_recording_changes(ctx.doc),
+                recorded=recorded,
                 selection=True,
             )
             if refused is not None:
                 return refused
+            _kept, format_refusal, own_format = _format_change_check(ctx.doc, [rng], recorded)
+            if format_refusal is not None:
+                return format_refusal
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
         with (UndoStepOrRollback(ctx.doc, next_agent_edit_undo_title()) if headings is not None else contextlib.nullcontext()), session:
@@ -1563,6 +1583,8 @@ class ApplyDocumentContent(ToolBase):
                 else "An object is selected (or its shape text is being edited), not body text: inserted the content after it; the object was not changed."
             )
         res = attach_edited_context(res, ctx.doc, anchor)
+        if own_format:
+            _flag_unrejectable_style(res, _OWN_FORMAT_CHANGE_WARNING)
         return html_import_styles.attach_write_report(
             res, report,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
@@ -1634,40 +1656,26 @@ class ApplyDocumentContent(ToolBase):
                 undo_unavailable_message("all_matches"),
                 code="UNDO_UNAVAILABLE",
             )
+        if outcome.rollback_failure is not None:
+            payload = format_error_payload(outcome.rollback_failure)
+            payload.update(replaced_count=count, partial_failure=True, attempted=count)
+            return payload
         if outcome.mutate_error is not None:
             e = outcome.mutate_error
             log.error("apply_content all_matches failed mid-batch", exc_info=e)
-            payload: dict[str, Any]
+            payload_err: dict[str, Any]
             if isinstance(e, ToolExecutionError):
-                payload = format_error_payload(e)
+                payload_err = format_error_payload(e)
             else:
-                payload = {"status": "error", "code": "TOOL_EXECUTION_ERROR"}
-            if outcome.nothing_landed:
-                payload["message"] = "all_matches aborted after %d replacement(s); document rolled back (%s)." % (count, e)
+                payload_err = {"status": "error", "code": "TOOL_EXECUTION_ERROR"}
+            if outcome.deferred:
+                payload_err["message"] = "all_matches aborted after %d replacement(s) (%s)." % (count, e)
             else:
-                payload["message"] = "all_matches aborted after %d replacement(s); the document could not be rolled back and may be partially edited (%s)." % (count, e)
-                payload["code"] = "ROLLBACK_FAILED"
-            payload["replaced_count"] = 0
-            payload["partial_failure"] = True
-            payload["attempted"] = count
-            return payload
-
-        failed = outcome.rollback_failure
-        if failed is not None:
-            cause_msg = failed.get("message", "unknown error")
-            msg = (
-                "all_matches aborted after %d replacement(s); the document could not be "
-                "rolled back and may be partially edited (%s)."
-            ) % (count, cause_msg)
-            payload = {
-                "status": "error",
-                "code": "ROLLBACK_FAILED",
-                "message": msg,
-                "replaced_count": count,
-                "partial_failure": True,
-                "attempted": count,
-            }
-            return payload
+                payload_err["message"] = "all_matches aborted after %d replacement(s); document rolled back (%s)." % (count, e)
+            payload_err["replaced_count"] = 0
+            payload_err["partial_failure"] = True
+            payload_err["attempted"] = count
+            return payload_err
 
         if doomed and count == 0:
             resp = _table_deletion_result([name for _table, name in doomed], tracked_delete)
@@ -1714,7 +1722,7 @@ class ApplyDocumentContent(ToolBase):
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
     ) -> dict[str, Any]:
         doc = ctx.doc
-        recorded = params.track_reviewable or is_recording_changes(doc)
+        recorded = edit_is_recorded(doc)
         if params.anchor is not None:
             try:
                 found, miss_kind, mode = search_mod.find_anchor_span(
@@ -1738,8 +1746,10 @@ class ApplyDocumentContent(ToolBase):
                     "The range from start_anchor through end_anchor contains a table; delete the table first with table_delete.",
                     code="TABLE_IN_ANCHOR_RANGE",
                 )
-            elif (refused := search_mod.crossing_match_error(doc, found, recorded=recorded)) is not None:
-                res = refused
+            elif not recorded and (
+                code := search_mod.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
+            ) is not None:
+                res = make_tool_error(search_mod.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
             elif (lock := _section_lock(doc, found)) is not None:
                 res = self._tool_error(lock.message, code=lock.code)
             elif not recorded and (kind := _range_object_kind(found)) is not None:
@@ -1776,18 +1786,26 @@ class ApplyDocumentContent(ToolBase):
         deletions = TrackedDeletions(doc) if params.position == "replace" and not recorded else None
         first = params.occurrence or 0
         picked = ranges if params.all_matches else ranges[first : first + 1]
-        # A match that crosses a deletion or sits in a protected or linked section is not edited.
-        # all_matches skips it and edits the rest; a single match is refused with its reason.
+        # A match that crosses a deletion, overlaps another author's pending insertion (when
+        # unrecorded), or sits in a protected or linked section is not edited. all_matches skips it
+        # and edits the rest; a single match is refused with its reason.
+        refusals = (
+            search_mod.unrecorded_replace_refusals(doc, deletions, picked)
+            if deletions is not None
+            else [None] * len(picked)
+        )
         uncrossed: list[Any] = []
-        crossing = 0
+        refused: list[str] = []
         locks: list[html_import.SectionLock] = []
-        for r in picked:
-            if deletions and deletions.overlaps(r):
-                crossing += 1
+        for r, code in zip(picked, refusals):
+            if code is not None:
+                refused.append(code)
             elif (lock := _section_lock(doc, r)) is not None:
                 locks.append(lock)
             else:
                 uncrossed.append(r)
+        crossing = refused.count("MATCH_CROSSES_DELETION")
+        inserted = refused.count("MATCH_IN_PENDING_INSERTION")
         protected = next((err for r in uncrossed if (err := protected_cell_error(doc, r)) is not None), None)
         # A match over another author's pending formatting change is skipped the same way (all_matches)
         # or refused (a single match).
@@ -1802,9 +1820,10 @@ class ApplyDocumentContent(ToolBase):
         elif picked and not uncrossed and locks:
             res = make_tool_error(locks[0].message, code=locks[0].code, top_level={"replaced_count": 0})
         elif picked and not uncrossed:
+            code = refused[0]
             res = make_tool_error(
-                search_mod.UNRECORDED_CROSSES_DELETION_MESSAGE,
-                code="MATCH_CROSSES_DELETION",
+                search_mod.UNRECORDED_REFUSAL_MESSAGES[code],
+                code=code,
                 top_level={"replaced_count": 0},
             )
         elif format_refusal is not None:
@@ -1819,10 +1838,12 @@ class ApplyDocumentContent(ToolBase):
                 editable,
                 max_limit_hit=len(ranges) >= search_mod.MAX_SEARCH_REPLACEMENTS,
             )
-            if res.get("status") == "ok" and crossing:
+            if res.get("status") == "ok":
+                search_mod.append_skipped_crossing_note(res, crossing)
+            if res.get("status") == "ok" and inserted:
                 res["message"] = (
                     res["message"].rstrip()
-                    + f" {crossing} more match(es) run across a pending tracked deletion and were not changed."
+                    + f" {inserted} more match(es) are part of another author's pending tracked insertion and were not changed."
                 )
             if res.get("status") == "ok" and locks:
                 names = ", ".join(repr(n) for n in dict.fromkeys(lock.section for lock in locks))

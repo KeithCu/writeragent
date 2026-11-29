@@ -222,7 +222,7 @@ def test_try_rps_post_venv_vision_source_image_note(outcome, expected_note):
         "html": "<p>hello</p>",
         "metrics": {"line_count": 1},
     }
-    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=outcome):
+    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=(outcome, False)):
         out = try_rps_post_venv(wiring, ctx=MagicMock(), doc=doc, result_data=result_data, t0=0.0, stdout=None)
     assert out is not None
     assert expected_note in out["status_ok_text"]
@@ -241,7 +241,7 @@ def test_try_rps_post_venv_vision_inserted_reports_inserted_message():
         "html": "<p>hello</p>",
         "metrics": {"line_count": 1},
     }
-    with patch("plugin.vision.vision_egress.insert_vision_result", return_value="inserted"):
+    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)):
         out = try_rps_post_venv(wiring, ctx=MagicMock(), doc=doc, result_data=result_data, t0=0.0, stdout=None)
     assert out is not None
     assert "Inserted formatted HTML" in out["status_ok_text"]

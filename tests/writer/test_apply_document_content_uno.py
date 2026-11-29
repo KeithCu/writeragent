@@ -2679,6 +2679,93 @@ def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx,
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_full_document_refuses_over_foreign_format_change_uno(ctx, doc):
+    """Recorded full_document replace refuses over another author's Format redline; after Reject All, Track Changes off proceeds."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+    with review_mode("off"):
+        plain_res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert plain_res.get("status") == "ok", plain_res
+    assert body_texts(doc.getText()) == ["Replaced all."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_refuses_over_foreign_format_in_leading_table_uno(ctx, doc):
+    """Recorded full_document replace checks leading-table cells for foreign Format redlines."""
+    text = doc.getText()
+    text.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    text.insertTextContent(text.getStart(), table, False)
+    table.getCellByName("A1").setString("Lead cell plain")
+    table.getCellByName("B1").setString("Other")
+    with recording_as(doc, ctx, "Alice"):
+        cell_cursor = table.getCellByName("A1").createTextCursor()
+        cell_cursor.gotoStart(False)
+        cell_cursor.gotoEnd(True)
+        cell_cursor.setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_selection_replace_refuses_over_foreign_format_change_uno(ctx, doc):
+    """Recorded non-collapsed selection replace refuses over another author's pending Format redline."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    doc.getCurrentController().select(find_first(doc, "two plain text"))
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="selection", content="two simple text"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
+    """Recorded full_document replace over the agent's own Format redline warns that Reject All keeps it."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, review_authors.INSERT_AUTHOR):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("status") == "ok", res
+    assert res.get("style_unreviewed") is True, res
+    assert res.get("warnings"), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_text_edit_that_accepts_paragraph_style_change_flags_style_unreviewed_uno(ctx, doc):
     """A recorded word edit in a paragraph with a pending style change makes LibreOffice accept
     that change (tdf#119019), so Reject All keeps the new style; the result says so."""
@@ -2908,3 +2995,79 @@ def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
         assert text.getString() == snap_text
     finally:
         save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
+    """With Track Changes off, replacing another author's pending insertion is refused (search, anchors, dry_run, all_matches), while WriterAgent's own insertion and recorded edits work."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _insert_after(needle: str, inserted: str, author: str) -> None:
+        anchor = find_first(doc, needle)
+        cur = doc.getText().createTextCursorByRange(anchor.getEnd())
+        with recording_as(doc, ctx, author=author):
+            doc.getText().insertString(cur, inserted, False)
+
+    with review_mode("off"):
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", "Alice")
+        redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+        assert redlines_before == [("Insert", "Alice")], redlines_before
+
+        # (a) Search replace over Alice's insertion is refused.
+        res_search = tool.execute(tctx, target="search", old_content="NEW", content="OLD")
+        assert res_search.get("status") == "error", res_search
+        assert res_search.get("code") == "MATCH_IN_PENDING_INSERTION", res_search
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        # (b) Anchor replace over Alice's insertion is refused.
+        res_anchor = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="NEW",
+            end_anchor="beta",
+            content="X",
+        )
+        assert res_anchor.get("status") == "error", res_anchor
+        assert res_anchor.get("code") == "MATCH_IN_PENDING_INSERTION", res_anchor
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        # (c) Dry run tags the match with edit_refused.
+        dry = tool.execute(tctx, target="search", old_content="NEW", content="OLD", dry_run=True)
+        assert dry.get("status") == "ok", dry
+        assert dry["replaceable"][0].get("edit_refused") == "MATCH_IN_PENDING_INSERTION", dry
+
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma"
+
+        # (d) all_matches skips Alice's insertion, edits the plain match, and counts the skip.
+        reset_body(doc, ctx, "fee ")
+        _insert_after("fee ", "fee ", "Alice")
+        res_all = tool.execute(
+            tctx, target="search", old_content="fee", content="cost", all_matches=True
+        )
+        assert res_all.get("status") == "ok", res_all
+        assert res_all.get("replaced_count") == 1, res_all
+        assert "1 more match(es) are part of another author's pending tracked insertion" in res_all.get("message", ""), res_all
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "cost ", repr(doc.getText().getString())
+
+        # (e) WriterAgent's own pending insertion stays editable with Track Changes off.
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", review_authors.INSERT_AUTHOR)
+        res_own = tool.execute(tctx, target="search", old_content="NEW", content="OWN")
+        assert res_own.get("status") == "ok", res_own
+
+        # (f) With Track Changes on, Alice's insertion can be replaced and Reject All restores the base text.
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", "Alice")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_rec = tool.execute(tctx, target="search", old_content="NEW", content="OLD")
+            assert res_rec.get("status") == "ok", res_rec
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma", repr(doc.getText().getString())

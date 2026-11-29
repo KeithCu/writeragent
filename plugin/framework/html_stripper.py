@@ -61,6 +61,9 @@ _HTML_ELEMENTS = frozenset({
     "var", "video",
     "wbr",
 })
+# The limit stops prose such as ``2 < 3`` from swallowing the text after it.
+# It does not count quoted values of a real element's tag, which can be any length
+# (data-URI images, long links).
 _TAG_BUFFER_LIMIT = 256
 _DISCARD_BODY_LIMIT = 256
 # Trailing incomplete entity (``&amp`` split across chunks). A finished
@@ -95,8 +98,8 @@ def _is_tag_start(ch: str) -> bool:
     return ch.isalpha() or ch in "/!?"
 
 
-def _tag_rejected(buf: str) -> bool:
-    return (len(buf) == 2 and not _is_tag_start(buf[1])) or len(buf) > _TAG_BUFFER_LIMIT
+def _tag_rejected(buf: str, skipped: int = 0) -> bool:
+    return (len(buf) == 2 and not _is_tag_start(buf[1])) or len(buf) - skipped > _TAG_BUFFER_LIMIT
 
 
 def _parse_tag(buf: str) -> _Tag:
@@ -127,6 +130,28 @@ def _parse_tag(buf: str) -> _Tag:
     return _Tag(name=name, is_close=is_close, is_empty=is_empty, is_real=is_real)
 
 
+def _long_value_end(text: str, start: int, quote: str, tag_so_far: str) -> int:
+    """Index just past the closing *quote* of an attribute value that starts at *start*, or -1.
+
+    A quoted value of a real element (src="data:...", a long href, data-lo-para JSON) may be longer
+    than _TAG_BUFFER_LIMIT, so the scanner takes it whole. A value with a raw "<" before its closing
+    quote, an unclosed quote, or a tag that is not a real element is not taken, and the usual limit applies.
+    """
+    if not _parse_tag(tag_so_far).is_real:
+        return -1
+    lt = text.find("<", start)
+    end = text.find(quote, start, lt if lt != -1 else len(text))
+    return end + 1 if end != -1 else -1
+
+
+def _take_long_value(text: str, i: int, quote: str, tag_buf: str, skipped: int) -> tuple[str, int, int] | None:
+    """If *quote* at ``text[i - 1]`` opens a bounded quoted value on a real tag, return ``(new_buf, new_skipped, new_i)``."""
+    end = _long_value_end(text, i, quote, tag_buf)
+    if end == -1:
+        return None
+    return tag_buf + text[i - 1 : end], skipped + (end - i), end
+
+
 @deal.post(lambda result: isinstance(result, str))
 def escape_prose_angle_brackets(text: str) -> str:
     """Escape prose angle brackets while preserving valid HTML tags."""
@@ -137,41 +162,53 @@ def escape_prose_angle_brackets(text: str) -> str:
     out: list[str] = []
     tag_buffer = ""
     quote = ""
+    skipped = 0
 
     def abort() -> None:
-        nonlocal tag_buffer, quote
+        nonlocal tag_buffer, quote, skipped
         out.append("&lt;" + tag_buffer[1:])
         tag_buffer = ""
         quote = ""
+        skipped = 0
 
-    for char in text:
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        i += 1
         if not tag_buffer:
             if char == "<":
                 tag_buffer = "<"
+                skipped = 0
             else:
                 out.append(char)
         elif quote:
             if char == quote:
                 quote = ""
             tag_buffer += char
-            if len(tag_buffer) > _TAG_BUFFER_LIMIT:
+            if len(tag_buffer) - skipped > _TAG_BUFFER_LIMIT:
                 abort()
         elif char in ('"', "'"):
-            tag_buffer += char
-            quote = char
+            taken = _take_long_value(text, i, char, tag_buffer, skipped)
+            if taken is not None:
+                tag_buffer, skipped, i = taken
+            else:
+                tag_buffer += char
+                quote = char
         elif char == "<":
             out.append("&lt;" + tag_buffer[1:])
             tag_buffer = "<"
+            skipped = 0
         elif char == ">":
             buf = tag_buffer
             tag_buffer = ""
+            skipped = 0
             if _parse_tag(buf).is_real:
                 out.append(buf + ">")
             else:
                 out.append("&lt;" + buf[1:] + "&gt;")
         else:
             tag_buffer += char
-            if _tag_rejected(tag_buffer):
+            if _tag_rejected(tag_buffer, skipped):
                 abort()
 
     if tag_buffer:
@@ -193,6 +230,8 @@ class StreamingHTMLStripper:
     tag_buffer: str
     # Quote character currently open inside a tag (``"`` or ``'``), else "".
     _quote: str
+    _skipped: int
+    _exempt_quote: bool
     # ``script`` / ``style`` whose element text is discarded, else "".
     _discard_until: str
     # Body held until the close tag, a blank line, or _DISCARD_BODY_LIMIT.
@@ -204,6 +243,8 @@ class StreamingHTMLStripper:
     def __init__(self) -> None:
         self.tag_buffer = ""
         self._quote = ""
+        self._skipped = 0
+        self._exempt_quote = False
         self._discard_until = ""
         self._discard_body = ""
         self._entity_tail = ""
@@ -215,14 +256,16 @@ class StreamingHTMLStripper:
             out.append(self.tag_buffer)
         self.tag_buffer = ""
         self._quote = ""
+        self._skipped = 0
+        self._exempt_quote = False
 
     def _push_tag_char(self, char: str, out: list[str]) -> None:
         self.tag_buffer += char
-        if not _tag_rejected(self.tag_buffer):
+        if not _tag_rejected(self.tag_buffer, self._skipped):
             return
         # ``3 < 5`` is not a tag: emit it only when not inside script/style.
         # An unclosed ``<`` past _TAG_BUFFER_LIMIT always emits. Body cap is separate.
-        self._release_tag_buffer(out, force_emit=len(self.tag_buffer) > _TAG_BUFFER_LIMIT)
+        self._release_tag_buffer(out, force_emit=len(self.tag_buffer) - self._skipped > _TAG_BUFFER_LIMIT)
 
     def _end_tag(self, out: list[str]) -> None:
         """Drop a completed real tag. Prose in angle brackets is text.
@@ -234,6 +277,8 @@ class StreamingHTMLStripper:
         buf = self.tag_buffer
         tag = _parse_tag(buf)
         self.tag_buffer = ""
+        self._skipped = 0
+        self._exempt_quote = False
         if tag.is_real:
             self.dropped_real_tag = True
         if self._discard_until:
@@ -260,6 +305,8 @@ class StreamingHTMLStripper:
             if not self.tag_buffer:
                 if char == "<":
                     self.tag_buffer = "<"
+                    self._skipped = 0
+                    self._exempt_quote = False
                 elif not self._discard_until:
                     out.append(char)
                 else:
@@ -268,17 +315,28 @@ class StreamingHTMLStripper:
                 # Track quotes so '>' inside quotes does not end the tag.
                 if char == self._quote:
                     self._quote = ""
+                    self._exempt_quote = False
+                elif self._exempt_quote:
+                    if char == "<":
+                        self._exempt_quote = False
+                        self._skipped = 0
+                    else:
+                        self._skipped += 1
                 self._push_tag_char(char, out)
             elif char in ('"', "'"):
+                exempt = _parse_tag(self.tag_buffer).is_real
                 self._push_tag_char(char, out)
                 if self.tag_buffer:
                     self._quote = char
+                    self._exempt_quote = exempt
             elif char == "<":
                 # A new '<' while inside a tag means the previous one was not a tag.
                 # Flush the previous buffer and start a new one.
                 if not self._discard_until:
                     out.append(self.tag_buffer)
                 self.tag_buffer = "<"
+                self._skipped = 0
+                self._exempt_quote = False
             elif char == ">":
                 self._end_tag(out)
             else:
@@ -326,6 +384,8 @@ class StreamingHTMLStripper:
         held = self._discard_body + self.tag_buffer
         self.tag_buffer = ""
         self._quote = ""
+        self._skipped = 0
+        self._exempt_quote = False
         self._discard_until = ""
         self._discard_body = ""
         emitted = _unescape_entities(self._entity_tail + held)
@@ -400,14 +460,19 @@ def html_to_search_text(text: str) -> str:
 
     tag_buf = ""
     quote = ""
+    skipped = 0
     discard_until = ""
     discard_body = ""
 
-    for char in text:
+    i, n = 0, len(text)
+    while i < n:
+        char = text[i]
+        i += 1
         if not tag_buf:
             if char == "<":
                 tag_buf = "<"
                 quote = ""
+                skipped = 0
             elif discard_until:
                 discard_body += char
                 if len(discard_body) > _DISCARD_BODY_LIMIT or "\n\n" in discard_body:
@@ -420,18 +485,26 @@ def html_to_search_text(text: str) -> str:
             if char == quote:
                 quote = ""
             tag_buf += char
-            if len(tag_buf) > _TAG_BUFFER_LIMIT:
+            if len(tag_buf) - skipped > _TAG_BUFFER_LIMIT:
                 parts.append(tag_buf)
                 tag_buf = ""
+                quote = ""
+                skipped = 0
         elif char in ('"', "'"):
-            tag_buf += char
-            quote = char
+            taken = _take_long_value(text, i, char, tag_buf, skipped)
+            if taken is not None:
+                tag_buf, skipped, i = taken
+            else:
+                tag_buf += char
+                quote = char
         elif char == "<":
             parts.append(tag_buf)
             tag_buf = "<"
+            skipped = 0
         elif char == ">":
             buf_str = tag_buf
             tag_buf = ""
+            skipped = 0
             tag = _parse_tag(buf_str)
             if discard_until:
                 if tag.is_real and tag.is_close and tag.name == discard_until:
@@ -450,9 +523,10 @@ def html_to_search_text(text: str) -> str:
                 flush_block()
         else:
             tag_buf += char
-            if _tag_rejected(tag_buf):
+            if _tag_rejected(tag_buf, skipped):
                 parts.append(tag_buf)
                 tag_buf = ""
+                skipped = 0
 
     if tag_buf:
         parts.append(tag_buf)

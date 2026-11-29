@@ -39,11 +39,13 @@ from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
     TrackedDeletions,
+    is_text_table,
     iter_elements,
     iter_elements_limited,
     record_walk_cap,
     reset_properties_to_default,
     set_paragraph_background,
+    visible_portions,
     writable_char_names,
 )
 from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
@@ -74,7 +76,7 @@ from plugin.writer.record_changes import is_recording_changes, record_changes
 from . import search as search_mod
 from .page import copy_page_style, get_page_style_properties
 from plugin.writer.specialized_base import INSERT_TARGETS, ToolWriterStyleBase, enum_param
-from .target_resolver import cursor_spanning_range, resolve_target_cursor
+from .target_resolver import covering_cursors, cursor_spanning_range, resolve_target_cursor
 
 
 log = logging.getLogger("writeragent.writer")
@@ -1667,13 +1669,20 @@ def _crosses_deletion_error(mode: search_mod.MatchMode | None) -> dict[str, Any]
     return err
 
 
+_FULLY_STRUCK_MESSAGE = (
+    "All of the document's text is in pending tracked deletions, so nothing was formatted. "
+    "Do not accept or reject those deletions."
+)
+
+
 def target_cursors(
     ctx: ToolContext,
     kwargs: dict[str, Any],
     *,
     check_crossing: bool = True,
-) -> tuple[list[Any], dict[str, Any] | None, search_mod.MatchMode | None]:
-    """Resolve target kwargs into (cursors, error_payload, search_mode)."""
+    leading_tables: bool = False,
+) -> tuple[list[Any], dict[str, Any] | None, search_mod.MatchMode | None, int]:
+    """Resolve target kwargs into (cursors, error_payload, search_mode, skipped_crossing)."""
     target = kwargs.get("target", "selection")
     if target != "search":
         try:
@@ -1690,10 +1699,29 @@ def target_cursors(
                 and edit_is_recorded(ctx.doc)
                 and TrackedDeletions(ctx.doc).overlaps(cursor)
             ):
-                return [], _crosses_deletion_error(None), None
-            return [cursor], None, None
+                return [], _crosses_deletion_error(None), None, 0
+            cursors = [cursor]
+            if target == "full_document":
+                if leading_tables:
+                    # The last one spans the body, which cursors[0] already does.
+                    cursors += list(covering_cursors(ctx.doc.getText()))[:-1]
+                if check_crossing and edit_is_recorded(ctx.doc):
+                    # A recorded character format over a foreign Delete stacks on it
+                    # (PreAppendFormatRedline -> PreAppendForeignRedline, DocumentRedlineManager.cxx),
+                    # and Accept All then keeps the struck text; leaving struck text out keeps
+                    # Reject restoring it in its old formatting.
+                    deletions = TrackedDeletions(ctx.doc)
+                    if deletions:
+                        cursors = [live for c in cursors for live in _live_cursors(c, deletions)]
+                        if not cursors:
+                            return [], make_tool_error(
+                                _FULLY_STRUCK_MESSAGE,
+                                code="MATCH_CROSSES_DELETION",
+                                top_level={"applied": False, "matched": True},
+                            ), None, 0
+            return cursors, None, None, 0
         except ValueError as ve:
-            return [], make_tool_error(str(ve), code="INVALID_PARAM"), None
+            return [], make_tool_error(str(ve), code="INVALID_PARAM"), None, 0
 
     # target='search' resolves its own ranges here so a miss returns the structured
     # build_search_not_found_response payload; resolve_target_cursor serves other targets
@@ -1704,7 +1732,7 @@ def target_cursors(
             "target='search' requires old_content.",
             code="INVALID_PARAM",
             top_level={"applied": False, "matched": False},
-        ), None
+        ), None, 0
     cs = search_mod.explicit_case_sensitive(kwargs.get("case_sensitive"))
     occ = kwargs.get("occurrence")
     many = bool(kwargs.get("all_matches")) or occ is not None
@@ -1721,7 +1749,7 @@ def target_cursors(
         # build_search_not_found_response takes no top_level kwarg, so its payload is extended here.
         res.update({"target": "search", "applied": False, "matched": False})
         res.update(mode.result_fields())
-        return [], res, mode
+        return [], res, mode, 0
     if occ is not None:
         # Schema type integer (bool fails). validate has no min/max.
         if occ < 0 or occ >= len(ranges):
@@ -1731,34 +1759,69 @@ def target_cursors(
                 code="OCCURRENCE_OUT_OF_RANGE",
             )
             err.update(mode.result_fields())
-            return [], err, mode
+            return [], err, mode, 0
         ranges = [ranges[occ]]
+    skipped = 0
     if check_crossing and edit_is_recorded(ctx.doc):
         # A recorded character format over a pending Delete (whether target="search" or
         # target="selection") becomes a Format redline, and the struck text is live again.
         deletions = TrackedDeletions(ctx.doc)
+        before = len(ranges)
         ranges = [r for r in ranges if not deletions.overlaps(r)]
+        skipped = before - len(ranges)
         if not ranges:
-            return [], _crosses_deletion_error(mode), mode
-    return [cursor_spanning_range(r) for r in ranges], None, mode
+            return [], _crosses_deletion_error(mode), mode, 0
+    return [cursor_spanning_range(r) for r in ranges], None, mode, skipped
 
 
-def _covering_cursors(text: Any) -> Iterator[Any]:
-    """Cursors that cover leading tables and the rest of *text* (within a cell, stops at a leading section's end).
+def _live_cursors(scope: Any, deletions: TrackedDeletions) -> list[Any]:
+    """Cursors covering the text of *scope* that no pending deletion strikes.
 
-    SwXTextCursor::gotoStart (sw/source/core/unocore/unoobj.cxx) steps past leading tables, so a
-    cursor over the whole text leaves them out. A cell can itself start with a nested table; its
-    cursor starts at its first paragraph because _expand_to_full_paragraphs cannot expand a range
-    that begins inside another table. Later tables lie inside the last cursor.
+    A recorded character format over a foreign Delete stacks on it
+    (``PreAppendFormatRedline`` -> ``PreAppendForeignRedline``,
+    ``DocumentRedlineManager.cxx``), and Accept All then keeps the struck text.
+    Collapsed cursors spanning a lone empty paragraph are kept so paragraph
+    properties still reach it.
     """
-    for el in iter_elements(text.createEnumeration()):
-        if not el.supportsService("com.sun.star.text.TextTable"):
-            cursor = cursor_spanning_range(el)
-            cursor.gotoEnd(True)
-            yield cursor
+    if not deletions.overlaps(scope):
+        return [scope]
+    text = scope.getText()
+    cursors: list[Any] = []
+    run: list[Any] = []
+
+    def flush(items: list[Any]) -> None:
+        if not items:
             return
-        for name in el.getCellNames():
-            yield from _covering_cursors(el.getCellByName(name))
+        cursor = text.createTextCursorByRange(items[0].getStart())
+        cursor.gotoRange(items[-1].getEnd(), True)
+        items.clear()
+        if not cursor.isCollapsed() or (cursor.isStartOfParagraph() and cursor.isEndOfParagraph()):
+            cursors.append(cursor)
+
+    for el in iter_elements(scope.createEnumeration()):
+        if is_text_table(el):
+            flush(run)
+            if deletions.state_at(el).in_delete:
+                continue
+            # Set properties on cursors inside each cell, never the cell XText itself:
+            # setting properties on an SwXCell sets cell properties, not character properties.
+            for name in el.getCellNames():
+                for c in covering_cursors(el.getCellByName(name)):
+                    cursors.extend(_live_cursors(c, deletions))
+        elif not deletions.overlaps(el):
+            run.append(el)
+        else:
+            flush(run)
+            state = deletions.state_at(el)
+            gap: list[Any] = []
+            for portion, _chunk in visible_portions(el, state=state):
+                if state.saw_delete:
+                    state.saw_delete = False
+                    flush(gap)
+                gap.append(portion)
+            flush(gap)
+    flush(run)
+    return cursors
 
 
 def apply_to_cursors(
@@ -1785,23 +1848,11 @@ def apply_to_cursors(
             return [], make_tool_error(undo_unavailable_message(label), code="UNDO_UNAVAILABLE")
         if outcome.mutate_error is not None:
             error = outcome.mutate_error
-            if not outcome.group_closed:
-                return [], make_tool_error(
-                    "Applied to %d of %d; failed on one match: %s. The undo step could not be closed, so part of the change may be in the document."
-                    % (len(reports), len(cursors), error),
-                    code="TOOL_EXECUTION_ERROR",
-                )
-            # True when the group was undone or left no undo entry (the first write was refused).
-            if outcome.nothing_landed:
-                return [], make_tool_error(
-                    "Nothing was changed: %s" % (error,),
-                    # set_cursor_properties raises ValueError for a value Writer rejects.
-                    code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
-                )
+            msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
             return [], make_tool_error(
-                "Applied to %d of %d; failed on one match: %s. The change could not be rolled back, so part of it may still be in the document."
-                % (len(reports), len(cursors), error),
-                code="TOOL_EXECUTION_ERROR",
+                msg,
+                # set_cursor_properties raises ValueError for a value Writer rejects.
+                code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
             )
 
         err = outcome.error
@@ -1813,12 +1864,7 @@ def apply_to_cursors(
                     % (label, len(reports), err.get("message")),
                     code="UNDO_CONTEXT_LEAK",
                 )
-            if outcome.rollback_failure is not None:
-                return [], make_tool_error(
-                    "Applied to %d of %d; failed on one match: %s. Earlier matches stay applied."
-                    % (len(reports), len(cursors), err.get("message")),
-                    code="ROLLBACK_FAILED",
-                )
+            return [], err
         return reports, None
 
 
@@ -2012,7 +2058,7 @@ class ApplyStyle(ToolBase):
 
         # Paragraph/page styles turn recording off during the write and record only a ParagraphFormat redline,
         # so they cannot turn a Delete redline into a Format redline.
-        cursors, err, search_mode = target_cursors(
+        cursors, err, search_mode, skipped = target_cursors(
             ctx, kwargs, check_crossing=(family == "CharacterStyles")
         )
         if err is not None:
@@ -2042,6 +2088,7 @@ class ApplyStyle(ToolBase):
             return err
 
         res = self._success(style_name, family, target, reports, char_tracked=char_tracked)
+        search_mod.append_skipped_crossing_note(res, skipped)
         if res.get("tracked"):
             _flag_stacked_format_redlines(res, ctx.doc, cursors)
         if foreign:
@@ -2118,12 +2165,9 @@ class StyleFormatText(ToolWriterStyleBase):
             return self._tool_error(str(exc), code="INVALID_PARAM")
 
         target = kwargs["target"]
-        cursors, err, search_mode = target_cursors(ctx, kwargs)
+        cursors, err, search_mode, skipped = target_cursors(ctx, kwargs, leading_tables=True)
         if err is not None:
             return err
-        if target == "full_document":
-            # The last one spans the body, which cursors[0] already does.
-            cursors += list(_covering_cursors(ctx.doc.getText()))[:-1]
         if target == "selection" and cursors[0].isCollapsed():
             return self._tool_error(
                 "Selection is empty (caret only): select text first, or use target='search'/set_selection.",
@@ -2249,6 +2293,7 @@ class StyleFormatText(ToolWriterStyleBase):
             res["message"] = "No direct formatting was changed on %s (could not reset: %s)." % (
                 scope_desc, ", ".join(not_reset)
             )
+        search_mod.append_skipped_crossing_note(res, skipped)
 
         warnings: list[str] = []
         for font_prop in FONT_NAME_PROPERTIES:

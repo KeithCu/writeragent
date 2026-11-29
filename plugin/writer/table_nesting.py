@@ -76,7 +76,7 @@ def _iter_nested_tables(xtext: Any, *, into_containers: bool = True) -> Iterator
                 yield from _iter_nested_tables(nested, into_containers=False)
 
 
-def _host_paragraphs(cell: Any) -> Iterator[Any]:
+def host_paragraphs(cell: Any) -> Iterator[Any]:
     """Direct paragraph children of a host cell (frame text is a different XText)."""
     for element in iter_elements(uno_read(lambda: cell.createEnumeration(), None)):
         if supports_service(element, "com.sun.star.text.Paragraph"):
@@ -122,7 +122,7 @@ def raise_if_range_hosts_nested_table(text_range: Any) -> None:
 
 def cell_plain_siblings(cell: Any, state: DeletionState) -> str:
     """Host-cell paragraph text; pending tracked deletions stay hidden."""
-    parts = [get_string_without_tracked_deletions(para, state) for para in _host_paragraphs(cell)]
+    parts = [get_string_without_tracked_deletions(para, state) for para in host_paragraphs(cell)]
     return "\n".join(part for part in parts if part)
 
 
@@ -134,7 +134,7 @@ def set_host_paragraphs(cell: Any, text: str) -> None:
     read, so they are not preserved. No paragraphs: insert at getStart() so a
     caption lands before a table that table_insert placed at getEnd().
     """
-    paras = list(_host_paragraphs(cell))
+    paras = list(host_paragraphs(cell))
     if not paras:
         cell.insertString(cell.getStart(), text, False)
         return

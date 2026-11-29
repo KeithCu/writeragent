@@ -303,6 +303,9 @@ def test_run_inner_domain_tool_agent_unions_full_schemas(mock_executor_cls, mock
     assert "python_run_script" not in allowed
     instructions = mock_build.call_args.kwargs["instructions"]
     assert format_script_api_catalog(["footnotes", "shapes"]) in instructions
+    from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES
+
+    assert WRITER_REVIEW_MODES_RULES in instructions
     assert mock_build.call_args.kwargs["final_answer_tool_name"] == "workflow_finished"
     # Inner loop must use the script examples block, not the outer *:python block that calls python_delegate_domains.
     assert mock_build.call_args.kwargs["examples_block"] == get_examples_block("domain_tools:shapes")
@@ -400,6 +403,9 @@ def test_run_inner_domain_tool_agent_calc_union(mock_executor_cls, mock_build):
     assert "for item in wa.sheet" in calc_instructions
     assert "wa.document.undo" in calc_instructions
     assert "wa.shape.upsert" not in calc_instructions
+    from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES
+
+    assert WRITER_REVIEW_MODES_RULES not in calc_instructions
 
 
 @patch("plugin.chatbot.smol_agent.build_toolcalling_agent")
