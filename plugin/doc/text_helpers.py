@@ -988,10 +988,13 @@ class TrackedDeletions:
         )
 
     def text_of(self, text_range: Any) -> str:
-        """Text of *text_range*: raw ``getString()`` unless a pending deletion strikes part of it,
-        then ``visible_text``. Raw keeps exactly what Writer reports, with no portion walk, for the
-        common case where nothing in the range is struck."""
-        return self.visible_text(text_range) if self.overlaps(text_range) else text_range.getString()
+        """Text of *text_range*: line-normalized ``getString()`` unless a pending deletion strikes
+        part of it, then ``visible_text``. Normalizing avoids a portion walk in the common case
+        where nothing in the range is struck while still stripping Windows ``\\r\\n`` line endings."""
+        raw_or_visible = (
+            self.visible_text(text_range) if self.overlaps(text_range) else text_range.getString()
+        )
+        return normalize_linebreaks(raw_or_visible)
 
     @functools.cached_property
     def _split_paragraphs(self) -> list[SplitParagraph]:
