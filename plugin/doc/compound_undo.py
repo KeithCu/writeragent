@@ -363,6 +363,8 @@ class UndoStepOrRollback(WriterCompoundUndo):
             if self.leave_error is not None:
                 raise UndoContextLeakError(self.leave_error) from self.leave_error
             return
+        # A nested guard's UndoContextLeakError is a body failure here; its cause (no list action open)
+        # makes this leave fail too, so the outer reports ROLLBACK_FAILED instead of undoing.
         if isinstance(exc, Exception) and not is_disposal(exc):
             self.rolled_back = self.rollback_if_top()
             if self.rollback_reason is not None:

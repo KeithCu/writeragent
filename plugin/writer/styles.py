@@ -1885,6 +1885,8 @@ def apply_to_cursors(
 
         err = outcome.error
         if err is not None:
+            if outcome.leak_failure is not None:
+                err = {**err, "applied_count": len(reports)}
             return [], err
         return reports, None
 

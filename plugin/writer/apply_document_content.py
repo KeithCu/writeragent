@@ -773,10 +773,9 @@ class ApplyDocumentContent(ToolBase):
                         f"Failed to update shape text: {exc}",
                         code="TOOL_EXECUTION_ERROR",
                     )
-                if outcome.rollback_failure is not None:
-                    return format_error_payload(outcome.rollback_failure)
-                if outcome.leak_failure is not None:
-                    return format_error_payload(outcome.leak_failure)
+                failure = outcome.rollback_failure or outcome.leak_failure
+                if failure is not None:
+                    return format_error_payload(failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
                     return {
                         "status": "ok",
