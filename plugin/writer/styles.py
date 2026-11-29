@@ -34,7 +34,7 @@ from com.sun.star.uno import RuntimeException
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoUnavailable, WriterCompoundUndo, commit_or_rollback
+from plugin.doc.compound_undo import UndoUnavailable, WriterCompoundUndo, commit_or_rollback, undo_unavailable_message
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
@@ -1845,16 +1845,7 @@ def apply_to_cursors(
         # previous edit and leave the style in place
         # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx).
         except UndoUnavailable:
-            return [], make_tool_error(
-                (
-                    "Cannot apply %s: LibreOffice is not recording undo for this document, "
-                    "so the change could not be undone. Nothing was changed. Do not repeat the call. "
-                    "Tell the user to save, close and reopen the document; if it still fails, "
-                    "Undo/Steps in LibreOffice's Expert Configuration must be at least 1."
-                )
-                % label,
-                code="UNDO_UNAVAILABLE",
-            )
+            return [], make_tool_error(undo_unavailable_message(label), code="UNDO_UNAVAILABLE")
         if outcome.mutate_error is not None:
             error = outcome.mutate_error
             msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"

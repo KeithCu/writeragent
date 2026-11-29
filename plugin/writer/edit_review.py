@@ -62,6 +62,7 @@ from plugin.doc.compound_undo import (
     UndoUnavailable,
     WriterCompoundUndo,
     commit_or_rollback,
+    undo_unavailable_error,
 )
 from plugin.doc.text_helpers import (
     FAILED,
@@ -1092,6 +1093,54 @@ def next_agent_edit_undo_title() -> str:
     return "%s#%d" % (_AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
 
 
+def run_in_undo_group(
+    doc: Any,
+    session: EditReviewSession,
+    fn: Callable[[], Any],
+    *,
+    enter_session: bool = True,
+    what: str = "this content edit",
+) -> Any:
+    """Run *fn* inside one compound undo group, refusing when undo is unavailable.
+
+    When *enter_session* is True, *session* is entered inside ``mutate`` so the undo
+    step is outermost and any rollback runs after *session* restores ``RecordChanges``
+    and the author. Callers that already hold ``with session:`` pass ``enter_session=False``.
+    """
+    result_holder: list[Any] = []
+
+    def do_mutate() -> None:
+        if enter_session:
+            with session:
+                result_holder.append(fn())
+        else:
+            result_holder.append(fn())
+
+    try:
+        outcome = commit_or_rollback(
+            doc,
+            next_agent_edit_undo_title(),
+            do_mutate,
+            session=session,
+        )
+    except UndoUnavailable as exc:
+        raise undo_unavailable_error(what) from exc
+
+    if outcome.rollback_failure is not None:
+        raise outcome.rollback_failure
+    if outcome.error is not None:
+        if outcome.error.get("code") == "UNDO_CONTEXT_LEAK":
+            raise ToolExecutionError(
+                f"The edit was applied, but its undo step could not be closed ({outcome.error['message']}). "
+                "Do not repeat the call.",
+                code="UNDO_CONTEXT_LEAK",
+            )
+        raise ToolExecutionError(outcome.error["message"], code=outcome.error["code"])
+
+    outcome.raise_failure()
+    return result_holder[0] if result_holder else None
+
+
 def record_html_atomically(
     session: EditReviewSession,
     doc: Any,
@@ -1105,30 +1154,12 @@ def record_html_atomically(
     When *clear_first* is provided, it runs in the same undo group before
     ``session.record_mutation`` (outside the recorded change).
     """
-    undo_title = next_agent_edit_undo_title()
-    result_holder: list[Any] = []
-
-    def do_mutate() -> None:
+    def do_mutate() -> Any:
         if clear_first is not None:
             clear_first()
-        res = session.record_mutation(mutate, **record_kwargs)
-        result_holder.append(res)
+        return session.record_mutation(mutate, **record_kwargs)
 
-    try:
-        outcome = commit_or_rollback(
-            doc,
-            undo_title,
-            do_mutate,
-            session=session,
-        )
-    except UndoUnavailable:
-        raise ToolExecutionError(
-            "Cannot apply this content edit atomically (no usable undo context); "
-            "refusing rather than risk a half-applied edit.")
-
-    outcome.raise_failure()
-
-    return result_holder[0] if result_holder else None
+    return run_in_undo_group(doc, session, do_mutate, enter_session=False)
 
 
 # --- post-edit echo (edited_context) ---------------------------------------
@@ -1194,6 +1225,10 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
 
     Returns False when the formatting of the text around the change is not kept: a recorded
     whole-block replace over several runs gives the new text one run's formatting.
+
+    Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
+    of falling back to an ungrouped whole-block op (callers already hold an outer undo group,
+    so the ``UndoUnavailable`` arms here are defensive).
     """
     split_author = split and review_authors.split_author_colors()
 
@@ -1215,15 +1250,8 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                     do_mutate,
                     session=session,
                 )
-            except UndoUnavailable:
-                log.debug("edit_review: no usable/unlocked undo manager; split-author whole-block edit falls back "
-                          "to the single atomic op (one color)")
-                session.record_mutation(
-                    lambda: replace_preserving_format(
-                        doc, found, new_text,
-                        in_undo_context=False, split_author=split_author),
-                    original_preview=_preview(original), proposed_preview=_preview(new_text))
-                return keeps
+            except UndoUnavailable as exc:
+                raise undo_unavailable_error("this content edit") from exc
 
             outcome.raise_failure()
         else:
@@ -1293,10 +1321,8 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
             do_surgical,
             session=session,
         )
-    except UndoUnavailable:
-        log.debug("edit_review: no usable/unlocked undo manager; surgical edit falls back to whole-block "
-                  "for atomicity")
-        return _whole()
+    except UndoUnavailable as exc:
+        raise undo_unavailable_error("this content edit") from exc
 
     outcome.raise_failure()
     return True
