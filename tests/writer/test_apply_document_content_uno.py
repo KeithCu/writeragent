@@ -21,6 +21,7 @@ from tests.writer.doc_builders import (
     reject_all_changes,
     reset_body,
     review_mode,
+    tagged_runs,
 )
 
 
@@ -2530,6 +2531,10 @@ def test_user_recording_with_review_off_reports_tracked_uno(ctx):
 @with_native_doc("writer")
 def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ctx, doc):
     """A recorded whole-paragraph plain replace over bold and plain runs gives the new text one run's look; say so."""
+    from plugin.framework.config import get_config, save
+    from plugin.framework.uno_context import enum_has_more
+    from tests.writer.doc_builders import accept_all_changes
+
     text = doc.getText()
     text.setString("The Supplier shall deliver the Goods within thirty days.")
     for word in ("Supplier", "Goods"):
@@ -2538,6 +2543,8 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
         doc.findFirst(sd).setPropertyValue("CharWeight", 150.0)
     tool_ctx = native_writer_tool_context(doc, ctx)
 
+    prev_thresh = get_config("doc.agent_edit_diff_threshold")
+    save({"doc.agent_edit_diff_threshold": 0.0})
     doc.setPropertyValue("RecordChanges", True)
     try:
         res = ApplyDocumentContent().execute(
@@ -2548,9 +2555,44 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
         )
     finally:
         doc.setPropertyValue("RecordChanges", False)
+        save({"doc.agent_edit_diff_threshold": prev_thresh})
     assert res["status"] == "ok", res
     assert "(formatting preserved)" not in res["message"], res
     assert "gone after Accept" in res["message"], res
+    accept_all_changes(doc, ctx)
+    enum = body_paragraphs(doc.getText())[0].createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+            assert portion.getPropertyValue("CharWeight") <= 100, portion.getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
+    """Default untracked apply_content over a formatted clause keeps bold, italic and link boundaries."""
+    clause = (
+        "The Supplier shall deliver the Goods to the Buyer within thirty days of the Order Date, "
+        "and the Buyer shall pay the Price as set out in Schedule A within sixty days after delivery."
+    )
+    new = clause.replace("thirty", "forty")
+    reset_body(doc, ctx, clause)
+    for word in ("Supplier", "Goods"):
+        find_first(doc, word).setPropertyValue("CharWeight", 150.0)
+    find_first(doc, "Order Date").setPropertyValue("CharPosture", uno.Enum("com.sun.star.awt.FontSlant", "ITALIC"))
+    find_first(doc, "Schedule A").setPropertyValue("HyperLinkURL", "https://example.org/sched-a")
+
+    before = tagged_runs(doc)
+    with review_mode("off"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=clause,
+            content=[new],
+        )
+    assert res["status"] == "ok", res
+    assert "(formatting preserved)" in res["message"], res
+    assert tagged_runs(doc) == before, tagged_runs(doc)
 
 
 @native_test

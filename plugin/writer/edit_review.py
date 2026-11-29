@@ -1228,19 +1228,21 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
 
 
 def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, new_text: str,
-                            split: bool) -> bool:
-    """Record a format-preserving replace as ONE reviewable change, or -- when *split* (review
-    recording is on) and only PART of the block changed -- as several SURGICAL sub-changes,
-    each its own tracked Delete+Insert with its own accept/reject outcome.
+                            review: bool) -> bool:
+    """Replace *found* with *new_text* while preserving formatting, splitting into surgical
+    per-word sub-edits in every mode (untracked, user recording, Record/Wait).
 
-    Returns False when the formatting of the text around the change is not kept: a recorded
-    whole-block replace over several runs gives the new text one run's formatting.
+    In review mode each sub-change gets its own tracked Delete+Insert with its own
+    accept/reject outcome; untracked sub-edits keep every unchanged word's formatting.
+    *review* selects only whether recorded deletions use the split deletion author. Returns
+    False when a recorded whole-block replace over several runs gives the new text one
+    run's formatting.
 
     Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group,
     so the ``UndoUnavailable`` arms here are defensive).
     """
-    split_author = split and review_authors.split_author_colors()
+    split_author = review and review_authors.split_author_colors()
 
     def _whole() -> bool:
         original = found.getString()
@@ -1272,15 +1274,12 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                 original_preview=_preview(original), proposed_preview=_preview(new_text))
         return keeps
 
-    result = None
-    if split:
-        result = split_change(found.getString(), new_text, config.get_config("doc.agent_edit_diff_threshold"))
-        if result.is_surgical and not result.sub_edits:
-            return True
+    result = split_change(found.getString(), new_text, config.get_config("doc.agent_edit_diff_threshold"))
+    if result.is_surgical and not result.sub_edits:
+        return True
 
     if (
-        result is None
-        or not result.is_surgical
+        not result.is_surgical
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
         or not _block_safe_for_surgical(found)
     ):

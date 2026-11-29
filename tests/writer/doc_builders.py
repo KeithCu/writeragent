@@ -16,10 +16,12 @@ from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 
+import uno
+
 from plugin.doc.document_helpers import DocumentService
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.config import get_config, save
-from plugin.framework.uno_context import execute_dispatch
+from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.writer import review_authors
 from plugin.writer.specialized.bookmarks import BookmarkService
 
@@ -236,3 +238,30 @@ def strike_substring(
         cur.setString("")
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+_SLANT_NONE = uno.Enum("com.sun.star.awt.FontSlant", "NONE")
+
+
+def tagged_runs(doc: Any, idx: int = 0) -> list[tuple[str, str]]:
+    """Return ``(text, tags)`` for each formatted or linked portion in paragraph *idx*."""
+    para = body_paragraphs(doc.getText())[idx]
+    out: list[tuple[str, str]] = []
+    enum = para.createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if portion.getPropertyValue("TextPortionType") != "Text":
+            continue
+        text = portion.getString()
+        if not text:
+            continue
+        tags: list[str] = []
+        if portion.getPropertyValue("CharWeight") > 100:
+            tags.append("B")
+        if portion.getPropertyValue("CharPosture") != _SLANT_NONE:
+            tags.append("I")
+        if portion.getPropertyValue("HyperLinkURL"):
+            tags.append("L")
+        if tags:
+            out.append((text, "".join(tags)))
+    return out

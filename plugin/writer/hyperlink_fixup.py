@@ -16,11 +16,10 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 """Keep Writer outline-hyperlink targets in step with a search replace.
 
-Discussion #819: an untracked ``replace_preserving_format`` keeps ``HyperLinkURL``
-(except on a one-character run), so a TOC entry whose visible title changed still
-points at ``#old title|outline``. HTML replaces and recorded replaces can clear
-the property on the new characters instead. Capture the URL before the edit and
-write it back after, in both cases.
+Discussion #819: an untracked ``replace_preserving_format`` keeps ``HyperLinkURL``,
+so a TOC entry whose visible title changed still points at ``#old title|outline``.
+HTML replaces and recorded replaces can clear the property on the new characters
+instead. Capture the URL before the edit and write it back after, in both cases.
 
 Bookmark targets (``#__RefHeading___Toc…``) do not embed the heading text.
 They are left alone. Only URLs ending in ``|outline`` are rewritten, and only
@@ -128,10 +127,9 @@ class OutlineSnapshot:
     matched: str
     single_paragraph: bool
     # A non-outline URL (bookmark TOC target) that covered the match. It is
-    # never rewritten. An untracked preserve-format replace keeps HyperLinkURL
-    # except on a one-character run; HTML replaces and recorded replaces can
-    # clear it on the new characters, so this URL is put back unchanged to keep
-    # the bookmark linked.
+    # never rewritten. An untracked preserve-format replace keeps HyperLinkURL;
+    # HTML replaces and recorded replaces can clear it on the new characters, so
+    # this URL is put back unchanged to keep the bookmark linked.
     preserve_url: str = ""
     # ``read_link_props`` of the first linked run of the match, copied before the text
     # replace. A later snapshot already includes Internet-link chrome.
@@ -679,8 +677,8 @@ def restore_outline_hyperlinks(doc: Any, anchor: Any, snapshot: OutlineSnapshot,
     if not writable:
         # Put the same target back on the replaced characters only when they
         # belonged to that one link. An untracked preserve-format replace keeps
-        # HyperLinkURL except on a one-character run; HTML replaces and recorded
-        # replaces can clear it, which would unlink "New" and leave only " title".
+        # HyperLinkURL; HTML replaces and recorded replaces can clear it, which
+        # would unlink "New" and leave only " title".
         # Painting links[0] or the bookmark across a match that also overlaps another
         # link would give the neighbor the wrong target; those characters stay
         # unlinked instead.

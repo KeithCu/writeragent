@@ -48,7 +48,7 @@ from plugin.framework.constants import HTML_WRITER_FILTER
 from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import create_property_value, supports_service, uno_any, uno_same
+from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
 from . import field_restore, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes
 from .html_export import strip_html_boilerplate
 from .math.html_math_segment import (
@@ -2378,6 +2378,51 @@ def _advance(cur: Any, n: int, expand: bool = False) -> None:
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
 
+def _link_run_start(text: Any, added: Any, url: str) -> Any:
+    """Return the start of the contiguous *url* run ending at *added*, or ``added.getStart()``."""
+    anchor = added.getStart()
+    cur = text.createTextCursorByRange(anchor)
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    para = cur.createEnumeration().nextElement()
+    link_start = None
+    portions = para.createEnumeration()
+    while enum_has_more(portions):
+        portion = portions.nextElement()
+        if text.compareRegionStarts(portion.getStart(), anchor) <= 0:
+            break
+        if portion.getPropertyValue("TextPortionType") != "Text":
+            link_start = None
+            continue
+        if not portion.getString():
+            continue
+        if (portion.getPropertyValue("HyperLinkURL") or "") == url:
+            if link_start is None:
+                link_start = portion.getStart()
+        else:
+            link_start = None
+    return link_start if link_start is not None else anchor
+
+
+def _keep_link(text: Any, added: Any, url: str, props: dict[str, Any]) -> None:
+    """Restore *url* on *added* if insertion dropped it.
+
+    Text inserted at a link's end takes no link (``SwTextNode::Update``,
+    ``sw/source/core/txtnode/ndtxt.cxx``, the ``*pEnd == nChangePos`` branch skips
+    ``DontExpand`` hints). Writing from the start of the existing link run replaces the
+    hint instead of splitting it ("may replace existing RES_TXTATR_INETFMT at overlap",
+    ``sw/source/core/txtnode/thints.cxx``).
+    """
+    if (added.getPropertyValue("HyperLinkURL") or "") == url:
+        return
+    if not url:
+        hyperlink_fixup.write_link(added, "", {})
+        return
+    target = text.createTextCursorByRange(_link_run_start(text, added, url))
+    target.gotoRange(added.getEnd(), True)
+    hyperlink_fixup.write_link(target, url, props)
+
+
 def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside_run: bool) -> None:
     """Replace *old* with *new* inside one run of equal formatting.
 
@@ -2387,6 +2432,9 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
     ``sw/source/core/txtnode/ndtxt.cxx`` extends attributes that end at the insert point
     unless DontExpand, and attributes that start there only at paragraph start). A lone
     break is replaced in one step, because the point after it may be the next paragraph.
+    Text inserted at a link's end takes no link (``SwTextNode::Update``, ``ndtxt.cxx``,
+    the ``*pEnd == nChangePos`` branch skips ``DontExpand`` hints), so ``_keep_link``
+    writes the URL back over the link run.
     """
     doomed = text.createTextCursorByRange(main_cursor)
     _advance(doomed, len(old), True)  # fails before anything is written
@@ -2394,11 +2442,14 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
         doomed.setString(new)
         main_cursor.gotoRange(doomed.getEnd(), False)
         return
+    url = doomed.getPropertyValue("HyperLinkURL") or ""
+    props = hyperlink_fixup.read_link_props(doomed) if url else {}
     added = text.createTextCursorByRange(main_cursor)
     kept_first = 0 if inside_run else 1
     if kept_first:
         _advance(added, 1)
     text.insertString(added, new, True)  # absorb: added now spans the new text
+    _keep_link(text, added, url, props)
     tail = text.createTextCursorByRange(added.getEnd())
     if len(old) > kept_first:
         _advance(tail, len(old) - kept_first, True)
@@ -2474,15 +2525,14 @@ def _replace_recorded(
         split = sum(lengths[: longest + 1])
         # "" when the range is only partly linked or spans several links: the new text gets no link.
         url = cursor.getPropertyValue("HyperLinkURL") or ""
-        props = hyperlink_fixup.read_link_props(runs[longest])
+        props = hyperlink_fixup.read_link_props(runs[longest]) if url else {}
         added = text.createTextCursorByRange(target_range.getStart())
         _advance(added, split)
         text.insertString(added, new_text, True)  # insert first: a failure never leaves a bare deletion
         try:
-            # A link does not extend over text inserted at its end, and does extend inside it.
             if (added.getPropertyValue("HyperLinkURL") or "") != url:
                 with record_changes.record_changes(model, False):
-                    hyperlink_fixup.write_link(added, url, props)
+                    _keep_link(text, added, url, props)
             tail = text.createTextCursorByRange(added.getEnd())
             if len(old_text) > split:
                 _advance(tail, len(old_text) - split, True)
@@ -2537,6 +2587,11 @@ def _replace_recorded(
 
 
 def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: str) -> None:
+    """Replace *old_text* with *new_text* in *target_range* without Track Changes.
+
+    Per-run position mapping is correct within one changed span; ``record_preserve_replace``
+    splits a block into such spans, so unchanged words are never remapped.
+    """
     old_len = len(old_text)
     new_len = len(new_text)
 
@@ -2549,7 +2604,8 @@ def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: st
     # would run on the main thread, inside the caller's undo context.
     main_cursor = text.createTextCursorByRange(target_range.getStart())
 
-    lengths = [len(run.getString()) for run in _text_runs(target_range, in_redlines=False)]
+    runs = _text_runs(target_range, in_redlines=False)
+    lengths = [len(run.getString()) for run in runs]
     if sum(lengths) == old_len:
         start = 0
         for i, plen in enumerate(lengths):
@@ -2568,6 +2624,12 @@ def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: st
             s = 0
             while s < limit - p and old[plen - 1 - s] == new[len(new) - 1 - s]:
                 s += 1
+            if p == plen and not s and not new[plen].isalnum() and runs[i].getPropertyValue("HyperLinkURL"):
+                # A letter or digit continues the reference ("12" -> "123" stays linked), while
+                # punctuation or whitespace starts new text (", as amended,") outside the link hint.
+                _advance(main_cursor, plen)
+                text.insertString(main_cursor, new[plen:], False)
+                continue
             if p + s == plen:  # pure insertion: rewrite one neighbour so the insert point is inside the run
                 if p:
                     p -= 1

@@ -881,9 +881,9 @@ class ApplyDocumentContent(ToolBase):
                 # both with the same target. Zero links would paint a bookmark or plain text.
                 raise ToolExecutionError(_OVERRIDE_NEEDS_ONE_LINK, code="INVALID_PARAM")
             # preserve_url: a bookmark target covering the match. An untracked
-            # preserve-format replace keeps HyperLinkURL except on a one-character
-            # run; HTML replaces and recorded replaces can clear it on the new
-            # characters, so put that target back unchanged.
+            # preserve-format replace keeps HyperLinkURL; HTML replaces and
+            # recorded replaces can clear it on the new characters, so put that
+            # target back unchanged.
             needs_fix = bool(snapshot.links) or bool(snapshot.preserve_url)
 
         headings = None if batch else headings_if_touched(doc, [found])

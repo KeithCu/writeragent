@@ -761,7 +761,7 @@ def test_recorded_replace_over_partly_linked_text_does_not_spread_the_link_uno(c
         for p in iter(lambda: portions.nextElement() if enum_has_more(portions) else None, None)
         if str(p.getString() or "")
     ]
-    assert all(u == "" for _s, u in urls), urls
+    assert urls == [("START ", ""), ("New title", _BOOKMARK), (" END", "")], urls
 
 
 @native_test

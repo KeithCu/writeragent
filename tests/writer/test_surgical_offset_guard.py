@@ -207,7 +207,7 @@ def _run(found, old, new, max_runs=10_000, threshold=_THRESHOLD, doc=None, repla
                             "doc.agent_edit_split_author_colors": split_author}.__getitem__), \
          patch("plugin.writer.edit_review.replace_preserving_format",
                side_effect=wire) as mock_replace:
-        record_preserve_replace(session, doc, found, new, split=True)
+        record_preserve_replace(session, doc, found, new, review=True)
     return session, mock_replace
 
 
