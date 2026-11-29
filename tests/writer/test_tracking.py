@@ -5,6 +5,7 @@ import pytest
 
 from plugin.framework.tool import prepare_tool_call
 from plugin.writer.tracking import (
+    REVIEW_RULE_NOTE,
     TrackChangesStart,
     TrackChangesStop,
     TrackChangesList,
@@ -829,7 +830,39 @@ def test_accept_all_writer_ignores_none_dispatch_when_count_clears():
 
     res = ManageTrackedChanges().execute(ctx, action="accept_all")
     assert res["status"] == "ok"
-    assert res["message"] == "All tracked changes accepted."
+    assert res["message"].startswith("All tracked changes accepted.")
+    assert REVIEW_RULE_NOTE in res["message"]
+
+
+def test_tracking_list_writer_carries_review_rule():
+    ctx, _, _, _ = _create_mock_ctx()
+    _install_redlines(ctx, [_fake_redline("user edit")])
+    res = TrackChangesList().execute(ctx, start_index=0, max_changes=100)
+    assert res["status"] == "ok"
+    assert REVIEW_RULE_NOTE in res["message"]
+
+
+def test_tracking_manage_single_accept_carries_review_rule():
+    ctx, dispatcher, _, _ = _create_mock_ctx()
+    r = _fake_redline("user edit")
+    start = r.getPropertyValue("RedlineStart")
+    start.getText.return_value.createTextCursorByRange.return_value = MagicMock()
+    items = [r]
+    _install_redlines(ctx, items)
+    dispatcher.executeDispatch.side_effect = lambda *args: (items.clear(), MagicMock())[1]
+
+    res = ManageTrackedChanges().execute(ctx, action="accept", index=0)
+    assert res["status"] == "ok"
+    assert res["message"].startswith("Accepted tracked change at index 0.")
+    assert REVIEW_RULE_NOTE in res["message"]
+
+
+def test_tracking_manage_error_has_no_review_rule():
+    ctx, _, _, _ = _create_mock_ctx()
+    _install_redlines(ctx, [_fake_redline("user edit")])
+    res = ManageTrackedChanges().execute(ctx, action="accept", index=5)
+    assert res["status"] == "error"
+    assert REVIEW_RULE_NOTE not in res["message"]
 
 
 def test_accept_all_writer_errors_when_count_unchanged():

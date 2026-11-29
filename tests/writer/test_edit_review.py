@@ -1107,12 +1107,13 @@ def _flag_tracked_with_mode(mode, result):
     return out
 
 
-def test_off_mode_keeps_pending_without_note():
+def test_off_mode_recorded_edit_carries_note():
     out = _flag_tracked_with_mode("off", {"status": "ok", "message": "Replaced 1 occurrence."})
     assert out["tracked"] is True
     assert out["pending_review"] is True
     assert "review_mode" not in out
-    assert out["message"] == "Replaced 1 occurrence."
+    assert out["message"].startswith("Replaced 1 occurrence. ")
+    assert len(out["message"]) > len("Replaced 1 occurrence. ")
 
 
 def test_record_mode_marks_pending():
@@ -1130,8 +1131,9 @@ def test_wait_mode_also_annotated():
     assert out["message"] != "x"
 
 
-def test_flag_tracked_without_message_has_no_leading_space():
-    out = _flag_tracked_with_mode("record", {"status": "ok"})
+@pytest.mark.parametrize("mode", ["off", "record"])
+def test_flag_tracked_without_message_has_no_leading_space(mode):
+    out = _flag_tracked_with_mode(mode, {"status": "ok"})
     assert out["message"]
     assert not out["message"].startswith(" ")
 
