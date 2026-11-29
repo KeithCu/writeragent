@@ -1540,3 +1540,40 @@ def test_index_update_all_is_one_undo_step_uno(ctx, doc):
     doc.getUndoManager().undo()
 
     assert toc_rows() == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_refresh_toc_entry_refuses_insertion_and_format_change_uno(ctx, doc):
+    """index_refresh_toc_entry refuses another author's pending insertion when unrecorded and Format redline when recorded."""
+    from tests.writer.doc_builders import find_first, recording_as, review_mode
+
+    _text, tctx = _headings_doc(ctx, doc, "Heading A")
+    assert IndexesCreate().execute(tctx, kind="toc", target="beginning", create_from_outline=True)["status"] == "ok"
+    toc = doc.getDocumentIndexes().getByIndex(0)
+    toc.IsProtected = False
+    try:
+        # (a) Unrecorded refresh over Alice's pending insertion in the TOC entry is refused.
+        entry_match = find_first(doc, "Heading A")
+        cur = entry_match.getText().createTextCursorByRange(entry_match.getEnd())
+        with recording_as(doc, ctx, author="Alice"):
+            entry_match.getText().insertString(cur, " ALICE", False)
+        with review_mode("off"):
+            res_ins = IndexesRefreshTocEntry().execute(tctx, old_content="ALICE", content="BOB")
+        assert res_ins.get("status") == "error", res_ins
+        assert res_ins.get("code") == "MATCH_IN_PENDING_INSERTION", res_ins
+        assert "BOB" not in doc.getText().getString()
+
+        reject_all_changes(doc, ctx)
+        toc.update()
+
+        # (b) Recorded refresh over Bob's pending Format redline in the TOC entry is refused.
+        with recording_as(doc, ctx, author="Bob"):
+            find_first(doc, "Heading A").setPropertyValue("CharWeight", 150.0)
+        with review_mode("record"):
+            res_fmt = IndexesRefreshTocEntry().execute(tctx, old_content="Heading A", content="Heading B")
+        assert res_fmt.get("status") == "error", res_fmt
+        assert res_fmt.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_fmt
+        assert "Heading B" not in doc.getText().getString()
+    finally:
+        toc.IsProtected = True

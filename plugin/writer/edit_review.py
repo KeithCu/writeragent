@@ -152,13 +152,13 @@ def changes_protected(doc: Any) -> bool:
     return len(doc.getPropertyValue("RedlineProtectionKey")) > 0
 
 
-def edit_is_recorded(doc: Any) -> bool:
+def edit_is_recorded(doc: Any, *, review: bool | None = None) -> bool:
     """True when an agent edit of *doc* made now is recorded as a tracked change.
 
-    Review mode Record/Wait turns recording on for the edit; otherwise the user's own
-    Track Changes > Record decides.
+    *review* is a review-mode decision the caller already took and gives its ``EditReviewSession``;
+    ``None`` reads it now. When recording is off, the user's own Track Changes > Record decides.
     """
-    return review_recording_enabled() or is_recording_changes(doc)
+    return (review_recording_enabled() if review is None else review) or is_recording_changes(doc)
 
 
 def _agent_authors_format(doc: Any, ranges: list[Any]) -> bool:
@@ -565,13 +565,17 @@ class ChangeRecord:
     proposed_preview: str
 
 
-def run_in_review_session(doc: Any, ctx: Any, run: Callable[[EditReviewSession], Any]) -> Any:
-    """Run *run(session)* inside an ``EditReviewSession``."""
-    with EditReviewSession(doc, ctx, enabled=review_recording_enabled()) as review:
-        return run(review)
-
-
 _T = TypeVar("_T")
+
+
+def run_in_review_session(doc: Any, ctx: Any, run: Callable[[EditReviewSession], _T]) -> tuple[_T, bool]:
+    """Run *run(session)* in an ``EditReviewSession``; return ``(its value, recording)``.
+
+    *recording* is ``is_recording_changes(doc)`` read inside the session after *run* -- True
+    exactly when LibreOffice recorded what the edit inserted.
+    """
+    with EditReviewSession(doc, ctx, enabled=review_recording_enabled()) as review:
+        return run(review), is_recording_changes(doc)
 
 
 def record_write(doc: Any, ctx: Any, apply_fn: Callable[[], _T]) -> tuple[_T, bool]:
@@ -588,9 +592,7 @@ def record_write(doc: Any, ctx: Any, apply_fn: Callable[[], _T]) -> tuple[_T, bo
     """
     if not is_writer(doc):
         return apply_fn(), False
-    return run_in_review_session(
-        doc, ctx, lambda review: (review.record_mutation(apply_fn), is_recording_changes(doc))
-    )
+    return run_in_review_session(doc, ctx, lambda review: review.record_mutation(apply_fn))
 
 
 class EditReviewSession:
@@ -1624,7 +1626,7 @@ class _WriterStreamedSessionBase:
         self.text_range = text_range
         self.original_text = original_text
         self.track_reviewable = track_reviewable
-        self.recorded = is_recording_changes(doc) or track_reviewable
+        self.recorded = edit_is_recorded(doc, review=track_reviewable)
         self.last_write_error = None
         self._token = _review_scan.make_agent_token(uuid.uuid4().hex[:8], 0) if track_reviewable else None
         self._headings = headings_if_touched(doc, [text_range])

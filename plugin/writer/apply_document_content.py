@@ -49,7 +49,7 @@ from plugin.doc.compound_undo import (
     undo_unavailable_error,
     undo_unavailable_message,
 )
-from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, overlapping_redline_authors, redline_spans
+from plugin.writer.record_changes import inside_insertion_by, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.search import replace_text_in_shape
 from plugin.writer.specialized.tables import (
@@ -103,16 +103,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.writer")
 
 
-_FOREIGN_FORMAT_CHANGE_MESSAGE = (
-    "The text to be replaced carries another author's pending tracked formatting change, so nothing "
-    "was changed: replacing it while Track Changes records would remove that tracked change, and its "
-    "formatting could no longer be rejected. Do not accept or reject that change; edit text outside "
-    "it with target='search', or ask the user to review it first."
-)
-_OWN_FORMAT_CHANGE_WARNING = (
-    "The replaced text carried the agent's own pending tracked formatting change, which LibreOffice "
-    "drops when that text is replaced, so rejecting the changes keeps that formatting. Tell the user."
-)
 # Result key _edit_search sets when every replaced range lay inside the agent's own pending
 # insertion; _do_edit removes it and adds FOLDED_EDIT_NOTE when the edit indeed left no new redline.
 _INSIDE_OWN_INSERTION = "_inside_own_insertion"
@@ -125,37 +115,6 @@ _PARAGRAPH_FORMAT_ACCEPTED_WARNING = (
     "the text was changed, so rejecting the changes no longer restores that paragraph's earlier "
     "style. Tell the user."
 )
-
-
-def _format_change_check(
-    doc: Any, ranges: list[Any], recorded: bool, *, skip_crossing: bool = False
-) -> tuple[list[Any], dict[str, Any] | None, bool]:
-    """``(ranges to edit, MATCH_CROSSES_FORMAT_CHANGE error or None, own)`` for a replace of *ranges*.
-
-    Called for a search match, anchor range, non-collapsed selection, and the whole body for
-    ``full_document``. A tracked deletion that covers or overlaps a pending Format redline deletes or
-    trims it (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
-    ``sw/source/core/doc/DocumentRedlineManager.cxx``), and the recorded replace inserts its new
-    text inside the match first, which splits that redline at the match. Reject All then keeps
-    the formatting. A range that overlaps another author's Format redline is left out when
-    *skip_crossing* (all_matches) and refuses the edit otherwise; *own* is True when a kept range
-    overlaps only the agent's own Format redlines. Unrecorded edits are not checked.
-    """
-    if not recorded or not ranges:
-        return ranges, None, False
-    authors = overlapping_redline_authors(doc, ranges, "Format")
-    if not authors - review_authors.AGENT_AUTHORS:
-        return ranges, None, bool(authors)
-    kept: list[tuple[Any, set[str]]] = []
-    if skip_crossing:
-        per_range = [(r, overlapping_redline_authors(doc, [r], "Format")) for r in ranges]
-        kept = [(r, found) for r, found in per_range if not found - review_authors.AGENT_AUTHORS]
-    if not kept:
-        refusal = make_tool_error(
-            _FOREIGN_FORMAT_CHANGE_MESSAGE, code="MATCH_CROSSES_FORMAT_CHANGE", top_level={"replaced_count": 0}
-        )
-        return [], refusal, False
-    return [r for r, _found in kept], None, any(found for _r, found in kept)
 
 
 def _inside_own_insertion(doc: Any, ranges: list[Any], review: bool) -> bool:
@@ -171,7 +130,7 @@ def _flag_replace_result(result: dict[str, Any], own_format: bool, inside_own: b
     if result.get("status") != "ok":
         return
     if own_format:
-        _flag_unrejectable_style(result, _OWN_FORMAT_CHANGE_WARNING)
+        _flag_unrejectable_style(result, search_mod.OWN_FORMAT_CHANGE_WARNING)
     if inside_own:
         result[_INSIDE_OWN_INSERTION] = True
 
@@ -276,7 +235,7 @@ def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, 
     behind; the recording author is therefore decided here the way the session will: WriterAgent
     in Record/Wait, the user's own name while the user records.
     """
-    if not (params.track_reviewable or is_recording_changes(ctx.doc)):
+    if not edit_is_recorded(ctx.doc, review=params.track_reviewable):
         return
     author = review_authors.INSERT_AUTHOR if params.track_reviewable else review_authors.office_author(ctx.ctx)
     spans = redline_spans(ctx.doc)
@@ -1451,7 +1410,7 @@ class ApplyDocumentContent(ToolBase):
         html_import.raise_if_protected_sections(ctx.doc)
         raise_if_protected_cells(ctx.doc)
         recorded = edit_is_recorded(ctx.doc)
-        _kept, format_refusal, own_format = _format_change_check(
+        _kept, format_refusal, own_format = search_mod.format_change_check(
             ctx.doc, list(covering_cursors(ctx.doc.getText())) if recorded else [], recorded
         )
         if format_refusal is not None:
@@ -1495,7 +1454,7 @@ class ApplyDocumentContent(ToolBase):
             "headings": summary["headings"],
         }
         if own_format:
-            _flag_unrejectable_style(res, _OWN_FORMAT_CHANGE_WARNING)
+            _flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
         return html_import_styles.attach_write_report(res, report)
 
     def _edit_insert_at(
@@ -1542,22 +1501,19 @@ class ApplyDocumentContent(ToolBase):
             if (lock := edit_lock(ctx.doc, rng)) is not None:
                 return lock.error()
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
-        # erases a struck span. A caret is exempt: TrackedDeletions.overlaps is half-open, so a
-        # caret strictly inside a struck span counts as overlapping, yet a caret insert erases nothing.
-        recorded = edit_is_recorded(ctx.doc)
+        # erases a struck span or splits another author's pending insertion. A caret is exempt:
+        # overlap checks are half-open, so a caret strictly inside a redline counts as overlapping,
+        # yet a caret insert erases nothing.
         own_format = False
         if rng is not None and uno_read(lambda: rng.getText().compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False):
-            refused = search_mod.crossing_match_error(
+            refused, own_format = search_mod.replace_refusal(
                 ctx.doc,
                 rng,
-                recorded=recorded,
+                recorded=edit_is_recorded(ctx.doc),
                 selection=True,
             )
             if refused is not None:
                 return refused
-            _kept, format_refusal, own_format = _format_change_check(ctx.doc, [rng], recorded)
-            if format_refusal is not None:
-                return format_refusal
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
         with (UndoStepOrRollback(ctx.doc, next_agent_edit_undo_title()) if headings is not None else contextlib.nullcontext()), session:
@@ -1588,7 +1544,7 @@ class ApplyDocumentContent(ToolBase):
             )
         res = attach_edited_context(res, ctx.doc, anchor)
         if own_format:
-            _flag_unrejectable_style(res, _OWN_FORMAT_CHANGE_WARNING)
+            _flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
         return html_import_styles.attach_write_report(
             res, report,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))
@@ -1764,7 +1720,7 @@ class ApplyDocumentContent(ToolBase):
                     code="OBJECT_IN_ANCHOR_RANGE",
                 )
             else:
-                _kept, format_refusal, own_format = _format_change_check(doc, [found], recorded)
+                _kept, format_refusal, own_format = search_mod.format_change_check(doc, [found], recorded)
                 if format_refusal is not None:
                     res = format_refusal
                 else:
@@ -1811,7 +1767,7 @@ class ApplyDocumentContent(ToolBase):
         # A match over another author's pending formatting change is skipped the same way (all_matches)
         # or refused (a single match).
         replacing = params.position == "replace"
-        editable, format_refusal, own_format = _format_change_check(
+        editable, format_refusal, own_format = search_mod.format_change_check(
             doc, uncrossed, recorded and replacing, skip_crossing=params.all_matches
         )
         inside_own = _inside_own_insertion(doc, editable, params.track_reviewable and replacing)

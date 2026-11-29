@@ -301,3 +301,40 @@ def test_field_insert_bare_count_fields_arabic_uno(ctx, doc):
     rendered = doc.getText().getString()
     assert rendered.startswith("alpha beta "), repr(rendered)
     assert rendered[len("alpha beta "):].isdigit(), repr(rendered)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_fields_insert_refuses_other_authors_insertion_and_format_change_uno(ctx, doc):
+    """field_insert target=search refuses another author's insertion when unrecorded and Format redline when recorded."""
+    from tests.writer.doc_builders import find_first, recording_as, review_mode
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_body_text(doc, "Intro text here.")
+    cur = doc.getText().createTextCursorByRange(find_first(doc, "Intro ").getEnd())
+    with recording_as(doc, ctx, author="Alice"):
+        doc.getText().insertString(cur, "ALICEINS ", False)
+
+    with review_mode("off"):
+        res_ins = FieldsInsert().execute(
+            tool_ctx, field="PageNumber", target="search", old_content="ALICEINS"
+        )
+        assert res_ins.get("status") == "error", res_ins
+        assert res_ins.get("code") == "MATCH_IN_PENDING_INSERTION", res_ins
+        assert _count_text_fields(doc) == 0
+
+    reject_all_changes(doc, ctx)
+    set_body_text(doc, "Intro bold here.")
+    with recording_as(doc, ctx, author="Bob"):
+        find_first(doc, "bold").setPropertyValue("CharWeight", 150.0)
+
+    with review_mode("record"):
+        res_fmt = FieldsInsert().execute(
+            tool_ctx, field="PageNumber", target="search", old_content="bold"
+        )
+        assert res_fmt.get("status") == "error", res_fmt
+        assert res_fmt.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_fmt
+        assert _count_text_fields(doc) == 0
+
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "bold").getPropertyValue("CharWeight") == 100.0

@@ -244,7 +244,7 @@ def _commit_form_batch(
     doc = ctx.doc
     try:
         if is_writer(doc):
-            outcome = run_in_review_session(
+            outcome, _recording = run_in_review_session(
                 doc,
                 ctx.ctx,
                 lambda review: commit_or_rollback(

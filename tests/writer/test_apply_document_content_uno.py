@@ -3303,3 +3303,44 @@ def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
             doc.setPropertyValue("RecordChanges", False)
         reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha beta gamma", repr(doc.getText().getString())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_selection_refuses_other_authors_insertion_unless_recorded_uno(ctx, doc):
+    """Non-collapsed selection replace refuses another author's pending insertion with Track Changes off, and succeeds while recording."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _setup_selection():
+        reset_body(doc, ctx, "Intro text here.")
+        anchor = find_first(doc, "Intro ")
+        cur = doc.getText().createTextCursorByRange(anchor.getEnd())
+        with recording_as(doc, ctx, author="Alice"):
+            doc.getText().insertString(cur, "ALICEINS ", False)
+        sel = find_first(doc, "ALICE")
+        doc.getCurrentController().select(sel)
+
+    with review_mode("off"):
+        _setup_selection()
+        redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+        assert redlines_before == [("Insert", "Alice")], redlines_before
+
+        res = tool.execute(tctx, target="selection", content="BOB")
+        assert res.get("status") == "error", res
+        assert res.get("code") == "MATCH_IN_PENDING_INSERTION", res
+        assert doc.getText().getString() == "Intro ALICEINS text here."
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Intro text here."
+
+        _setup_selection()
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_rec = tool.execute(tctx, target="selection", content="BOB")
+            assert res_rec.get("status") == "ok", res_rec
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Intro text here."

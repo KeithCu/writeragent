@@ -482,3 +482,36 @@ def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
     bad_doc = _FakeRedlineDoc([_FakeRL("Format", _FakePoint(0, 0, text=bad_text), _FakePoint(1, 1, text=bad_text))])
     assert has_redline_covering(bad_doc, target) is False
     assert has_redline_overlapping(bad_doc, target) is True
+
+
+def test_redline_authors_per_range_reads_redlines_once():
+    from plugin.writer.record_changes import redline_authors_per_range
+
+    text = _FakeText()
+    bad_text = _FakeText(raise_on_compare=True)
+    r1 = _FakeRange(1, 5, text=text)
+    r2 = _FakeRange(10, 15, text=text)
+    doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(2, 2, text=text), _FakePoint(4, 4, text=text), author="Alice"),
+        _FakeRL("Insert", _FakePoint(11, 11, text=text), _FakePoint(13, 13, text=text), author="Bob"),
+        _FakeRL("Insert", _FakePoint(0, 0, text=bad_text), _FakePoint(1, 1, text=bad_text), author="Carol"),
+    ])
+    enum_calls = 0
+    orig_get_redlines = doc.getRedlines
+
+    def counting_redlines():
+        nonlocal enum_calls
+        redlines = orig_get_redlines()
+        orig_enum = redlines.createEnumeration
+
+        def wrapped_enum():
+            nonlocal enum_calls
+            enum_calls += 1
+            return orig_enum()
+
+        redlines.createEnumeration = wrapped_enum
+        return redlines
+
+    doc.getRedlines = counting_redlines
+    assert redline_authors_per_range(doc, [r1, r2], "Insert") == [{"Alice"}, {"Bob"}]
+    assert enum_calls == 1

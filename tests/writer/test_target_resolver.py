@@ -210,6 +210,7 @@ def test_insert_at_target_search_deletes_then_inserts_inside_the_bracket(monkeyp
         return None
 
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
+    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.replace_refusal", lambda *a, **k: (None, False))
 
     res, recorded = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, fake_insert, what="the thing")
     assert res is None
@@ -365,7 +366,7 @@ def test_insert_at_target_error_dict_rolls_back_and_drops_session_changes(monkey
     session = MagicMock()
     session.changes = []
     session.record_mutation.side_effect = lambda fn: fn()
-    with patch("plugin.writer.target_resolver.run_in_review_session", side_effect=lambda _d, _c, fn: fn(session)) as run_rev:
+    with patch("plugin.writer.target_resolver.run_in_review_session", side_effect=lambda _d, _c, fn: (fn(session), True)) as run_rev:
         res_on, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
     assert res_on == err_dict
     assert recorded is False
@@ -446,7 +447,7 @@ def test_insert_at_target_returns_recorded_state(monkeypatch):
     ctx, _ = _insert_ctx()
     cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
-    monkeypatch.setattr("plugin.writer.target_resolver.is_recording_changes", lambda doc: True)
+    monkeypatch.setattr("plugin.writer.edit_review.is_recording_changes", lambda doc: True)
 
     err, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing")
     assert err is None

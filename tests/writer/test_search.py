@@ -2263,14 +2263,81 @@ def test_unrecorded_replace_refusals_per_range():
         def overlaps(self, rng):
             return rng is d
 
-    def _fake_foreign(doc_arg, ranges, author):
-        assert doc_arg is doc
-        return any(r is i for r in ranges)
-
-    with patch("plugin.writer.search.overlaps_foreign_insertion", side_effect=_fake_foreign):
+    with patch(
+        "plugin.writer.search.redline_authors_per_range",
+        return_value=[{"Alice"}, {"WriterAgent"}],
+    ) as scan:
         assert unrecorded_replace_refusals(doc, _FakeDeletions(), []) == []
+        scan.assert_not_called()
         assert unrecorded_replace_refusals(doc, _FakeDeletions(), [d, i, plain]) == [
             "MATCH_CROSSES_DELETION",
             "MATCH_IN_PENDING_INSERTION",
             None,
         ]
+    scan.assert_called_once_with(doc, [i, plain], "Insert")
+
+
+def test_format_change_check_skips_redlines_when_unrecorded():
+    from plugin.writer.search import format_change_check
+
+    class _NoRedlineReadDoc:
+        def getRedlines(self):
+            raise AssertionError("getRedlines must not be read when unrecorded")
+
+    kept, refusal, own = format_change_check(_NoRedlineReadDoc(), ["r"], False)
+    assert kept == ["r"]
+    assert refusal is None
+    assert own is False
+
+
+def test_format_change_check_all_matches_one_scan():
+    from plugin.writer.search import format_change_check
+
+    doc = MagicMock()
+    r_own = MagicMock(name="own")
+    r_foreign = MagicMock(name="foreign")
+    r_plain = MagicMock(name="plain")
+
+    with patch(
+        "plugin.writer.search.redline_authors_per_range",
+        return_value=[{"WriterAgent"}, {"Bob"}, set()],
+    ) as scan:
+        kept, refusal, own = format_change_check(
+            doc, [r_own, r_foreign, r_plain], True, skip_crossing=True
+        )
+
+    assert kept == [r_own, r_plain]
+    assert refusal is None
+    assert own is True
+    scan.assert_called_once_with(doc, [r_own, r_foreign, r_plain], "Format")
+
+
+def test_replace_refusal_routes_by_recorded():
+    from plugin.writer.search import replace_refusal
+
+    doc = MagicMock()
+    found = MagicMock()
+
+    with (
+        patch("plugin.writer.search.TrackedDeletions") as td_cls,
+        patch("plugin.writer.search.unrecorded_replace_refusals", return_value=["MATCH_IN_PENDING_INSERTION"]),
+        patch("plugin.writer.search.format_change_check") as fmt_check,
+    ):
+        refused, own = replace_refusal(doc, found, recorded=False)
+    assert refused["code"] == "MATCH_IN_PENDING_INSERTION"
+    assert own is False
+    fmt_check.assert_not_called()
+    td_cls.assert_called_once_with(doc)
+
+    with (
+        patch("plugin.writer.search.TrackedDeletions") as td_cls,
+        patch(
+            "plugin.writer.search.format_change_check",
+            return_value=([], {"status": "error", "code": "MATCH_CROSSES_FORMAT_CHANGE"}, False),
+        ) as fmt_check,
+    ):
+        refused, own = replace_refusal(doc, found, recorded=True)
+    assert refused["code"] == "MATCH_CROSSES_FORMAT_CHANGE"
+    assert own is False
+    td_cls.assert_not_called()
+    fmt_check.assert_called_once_with(doc, [found], True)

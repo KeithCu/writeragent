@@ -2279,3 +2279,62 @@ def test_unrecorded_set_cell_host_checks_host_paragraphs_uno(ctx, doc):
         assert res_ok.get("status") == "ok", res_ok
         assert TableGetCells().execute(tool_ctx, name="Outer")["cells"]["B2"] == "rewritten"
         assert inner.getCellByName("A1").getString() == "N1 alice"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_set_cell_refuses_cell_of_other_authors_inserted_row_uno(ctx, doc):
+    """With Track Changes off, writing into an empty cell of another author's inserted row is refused; own/office rows stay editable and recorded writes work."""
+    from plugin.writer import review_authors
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    t1 = _lettered_table(doc, "T1")
+    with recording_as(doc, ctx, author="Alice"):
+        _dispatch_in_cell(doc, ctx, t1, "A1", ".uno:InsertRowsAfter")
+
+    with _review_mode(doc, "off"):
+        res = TableSetCell().execute_safe(tool_ctx, name="T1", cell="C2", text="zz")
+        assert res.get("status") == "error", res
+        assert res.get("code") == "MATCH_IN_PENDING_INSERTION", res
+    reject_all_changes(doc, ctx)
+    assert t1.getRows().getCount() == 3
+
+    # Agent's own row and the office user's own row remain editable with Track Changes off.
+    for own_author in (review_authors.INSERT_AUTHOR, review_authors.office_author(ctx)):
+        with recording_as(doc, ctx, author=own_author):
+            _dispatch_in_cell(doc, ctx, t1, "A1", ".uno:InsertRowsAfter")
+        with _review_mode(doc, "off"):
+            res_own = TableSetCell().execute_safe(tool_ctx, name="T1", cell="C2", text="ok")
+            assert res_own.get("status") == "ok", (own_author, res_own)
+        reject_all_changes(doc, ctx)
+
+    # With Track Changes on, writing into Alice's inserted row succeeds and Reject All removes the row.
+    with recording_as(doc, ctx, author="Alice"):
+        _dispatch_in_cell(doc, ctx, t1, "A1", ".uno:InsertRowsAfter")
+    with _review_mode(doc, "record"):
+        res_rec = TableSetCell().execute_safe(tool_ctx, name="T1", cell="C2", text="zz")
+        assert res_rec.get("status") == "ok", res_rec
+    reject_all_changes(doc, ctx)
+    assert t1.getRows().getCount() == 3
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
+    """While recording, table_set_cell refuses a cell carrying another author's pending Format redline."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    t1 = _lettered_table(doc, "T1")
+    with recording_as(doc, ctx, author="Bob"):
+        t1.getCellByName("B1").setPropertyValue("CharWeight", 150.0)
+    redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+    assert redlines_before == [("Format", "Bob")], redlines_before
+
+    with _review_mode(doc, "record"):
+        res = TableSetCell().execute_safe(tool_ctx, name="T1", cell="B1", text="new text")
+        assert res.get("status") == "error", res
+        assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+    reject_all_changes(doc, ctx)
+    assert t1.getCellByName("B1").getString() == "b1"
+    assert t1.getCellByName("B1").getPropertyValue("CharWeight") == 100.0
