@@ -27,11 +27,10 @@ from typing import Any, Literal
 from plugin.framework.config import get_config, save
 from plugin.framework.errors import is_disposal, resolve_exception_message
 from plugin.framework.i18n import _
-from plugin.framework.uno_context import product_display_name
 from plugin.framework.uno_listeners import BaseTopWindowListener, CallbackListener
 from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.dialogs import (
-    ask_save_discard_cancel,
+    confirm_unsaved_script_edit,
     load_writeragent_dialog_detail,
     msgbox,
     set_control_enabled,
@@ -299,15 +298,9 @@ class NativePythonScriptDialog:
         """
         if not self._has_unsaved_edits() or self._dlg is None:
             return True
-        where = self._active_script_name or _("this script")
-        title = product_display_name(self._ctx)
-        message = _(
-            "Save changes to {0}?\n\nYes saves them before switching. No discards them. Cancel keeps the current editor."
-        ).format(where)
-        choice = ask_save_discard_cancel(
+        choice = confirm_unsaved_script_edit(
             self._ctx,
-            title=title,
-            message=message,
+            self._active_script_name,
             log_label="confirm_unsaved_native_script_edit",
         )
         if choice == "cancel":
@@ -380,15 +373,17 @@ class NativePythonScriptDialog:
             try:
                 name = _picker_selected_name(select_ctrl)
                 if not name or name == self._active_script_name:
+                    # Same script: nothing to replace, keep the edits.
                     return
                 if not self._confirm_unsaved_before_replace():
                     self._suppress_select = True
                     try:
-                        _picker_select_name(
-                            select_ctrl,
-                            self._active_script_name,
-                            list(self._current_scripts.keys()),
+                        items = (
+                            list(select_ctrl.getItems())
+                            if hasattr(select_ctrl, "getItems")
+                            else list(self._current_scripts.keys())
                         )
+                        _picker_select_name(select_ctrl, self._active_script_name, items)
                     finally:
                         self._suppress_select = False
                     return

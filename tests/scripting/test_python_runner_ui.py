@@ -1083,8 +1083,7 @@ def test_native_dialog_switch_prompts_when_dirty(choice: str):
     select_ctrl.getSelectedItemPos.return_value = 1
 
     with (
-        patch.object(ui, "ask_save_discard_cancel", return_value=choice) as mock_ask,
-        patch.object(ui, "product_display_name", return_value="WriterAgent"),
+        patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
         patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
         patch.object(ui, "save") as mock_cfg_save,
     ):
@@ -1096,6 +1095,7 @@ def test_native_dialog_switch_prompts_when_dirty(choice: str):
         mock_cfg_save.assert_not_called()
         code_ctrl.setText.assert_not_called()
         select_ctrl.selectItemPos.assert_called_once_with(0, True)
+        select_ctrl.setText.assert_called_once_with("Alpha")
         assert inst._active_script_name == "Alpha"
     elif choice == "discard":
         mock_save_origin.assert_not_called()
@@ -1118,8 +1118,7 @@ def test_native_dialog_new_prompts_when_dirty(choice: str):
     )
 
     with (
-        patch.object(ui, "ask_save_discard_cancel", return_value=choice) as mock_ask,
-        patch.object(ui, "product_display_name", return_value="WriterAgent"),
+        patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
         patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
         patch.object(ui, "show_new_script_dialog", return_value=None) as mock_new_dlg,
     ):
@@ -1135,3 +1134,30 @@ def test_native_dialog_new_prompts_when_dirty(choice: str):
     else:
         mock_save_origin.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER, "a = 99")
         mock_new_dlg.assert_called_once()
+
+
+def test_native_dialog_clean_switch_and_new_do_not_prompt():
+    inst, controls, trigger, item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n", "Beta": "b = 2\n"},
+        active_name="Alpha",
+        edited_code="a = 1",
+    )
+    select_ctrl = controls["ScriptSelect"]
+    code_ctrl = controls["CodeEdit"]
+    select_ctrl.getSelectedItemPos.return_value = 1
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit") as mock_ask,
+        patch.object(ui, "save") as mock_cfg_save,
+        patch.object(ui, "show_new_script_dialog", return_value=None) as mock_new_dlg,
+    ):
+        item_listener.itemStateChanged(MagicMock())
+        assert inst._active_script_name == "Beta"
+        code_ctrl.setText.assert_called_once_with("b = 2\n")
+        mock_cfg_save.assert_called_once_with({inst._name_config_key: "Beta"})
+
+        code_ctrl.getModel.return_value.Text = "b = 2"
+        trigger("BtnNew")
+        mock_new_dlg.assert_called_once()
+
+    mock_ask.assert_not_called()

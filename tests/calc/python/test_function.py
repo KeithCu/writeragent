@@ -1945,3 +1945,47 @@ def test_execute_python_addin_error_clears_stale_spill(monkeypatch: pytest.Monke
     assert sheet.getCellByPosition(1, 2).getType() == EMPTY
     assert sheet.getCellByPosition(1, 3).getType() == EMPTY
     assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "status_code",
+    ["VENV_NOT_FOUND", "VENV_TIMEOUT", "EXECUTION_TIMEOUT", "USER_STOPPED"],
+)
+def test_execute_python_addin_setup_or_stop_keeps_stale_spill(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: str,
+) -> None:
+    doc = CalcDocStub(url=f"file:///setup-stop-keeps-spill-{status_code}.ods", selection="B2")
+    sheet = doc.getSheets().getByName("Sheet1")
+    sheet.getCellByPosition(1, 1).setFormula('=PY("err_code")')
+    sheet.getCellByPosition(1, 2).setValue(20.0)
+    sheet.getCellByPosition(1, 3).setValue(30.0)
+    ctx = _ctx_with_doc(doc)
+
+    reset_calc_workbook_states()
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    st.loaded = True
+    st.spills[("Sheet1", 1, 1)] = SpillRecord(
+        code="err_code",
+        rows=3,
+        cols=1,
+        values=(((20.0,), (30.0,)),),
+    )
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        _function,
+        "run_code_in_user_venv",
+        lambda *_a, **_k: {"status": "error", "code": status_code, "message": "stopped"},
+    )
+
+    out = _function.execute_python_addin(ctx, "err_code", doc=doc)
+    assert isinstance(out, str)
+    st.debounce.flush_for_tests("spill:Sheet1:1:1")
+    assert sheet.getCellByPosition(1, 2).getValue() == 20.0
+    assert sheet.getCellByPosition(1, 3).getValue() == 30.0
+    assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (3, 1)
