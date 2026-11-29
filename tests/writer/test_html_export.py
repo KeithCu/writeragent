@@ -1,5 +1,6 @@
 import base64
 import re
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1003,10 +1004,9 @@ def test_full_export_reads_flat_odf_once_when_no_break_is_split():
             return fodt
         return xhtml
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value=None), \
+    with patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value=None), \
          patch("plugin.writer.html_export._read_filter_text", side_effect=fake_read):
-        html, _has_ruby = hx._export_full(MagicMock(), MagicMock())
+        html, _has_ruby = hx._export_full(MagicMock(), MagicMock(), deletions=True)
 
     assert flat_reads == 1
     assert 'data-lo-para="margin-left:1in"' in html
@@ -1044,12 +1044,11 @@ def test_full_export_of_split_copy_reads_its_own_flat_odf():
             return source_fodt if doc is source_doc else copy_fodt
         return xhtml
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value="<split/>"), \
+    with patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value="<split/>"), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._read_filter_text", side_effect=fake_read):
-        html, _has_ruby = hx._export_full(source_doc, MagicMock())
+        html, _has_ruby = hx._export_full(source_doc, MagicMock(), deletions=True)
 
     assert 'data-lo-para="font-weight:bold"' in html
     assert "#111111" not in html
@@ -1083,13 +1082,12 @@ def test_export_full_disposes_struck_tables_even_without_split():
     def fake_read(_doc, filter_name, **_kwargs):
         return fodt if filter_name == hx.FLAT_ODF_FILTER else xhtml
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.range_copy.table_is_struck", side_effect=lambda _d, t, _s: t is struck_table), \
+    with patch("plugin.writer.range_copy.table_is_struck", side_effect=lambda _d, t, _s: t is struck_table), \
          patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value=None), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._read_filter_text", side_effect=fake_read):
-        html, _has_ruby = hx._export_full(src_doc, MagicMock())
+        html, _has_ruby = hx._export_full(src_doc, MagicMock(), deletions=True)
 
     copy_t1.dispose.assert_called_once()
     assert "After" in html
@@ -1144,9 +1142,14 @@ def test_full_fallback_with_pending_deletions_reads_a_copy_without_tracked_chang
         "</office:text></office:body></office:document>"
     )
     source_doc = MagicMock()
+    copy_a = MagicMock()
     copy_doc = MagicMock()
     written: list[str] = []
     warnings: list[str] = []
+
+    @contextmanager
+    def fake_hidden_copy(_model, _ctx):
+        yield copy_a
 
     def fake_write(content, ext=""):
         written.append(content)
@@ -1154,13 +1157,15 @@ def test_full_fallback_with_pending_deletions_reads_a_copy_without_tracked_chang
 
     with patch("plugin.writer.html_export._export_full", side_effect=RuntimeError("boom")), \
          patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt), \
+         patch("plugin.writer.html_export._hidden_copy_showing_changes", side_effect=fake_hidden_copy), \
+         patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt) as read_filter, \
          patch("plugin.writer.html_export.with_temp_buffer", side_effect=fake_write), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document") as close_copy, \
          patch("plugin.writer.html_export._export_starwriter_html", return_value=f"<p>kept</p><p>{DELETED_MARK}</p>") as sw:
         out = hx.document_to_content(source_doc, MagicMock(), scope="full", walk_warnings=warnings)
 
+    assert read_filter.call_args.args[0] is copy_a
     assert len(written) == 1
     assert "<text:tracked-changes" not in written[0]
     assert "gone" not in written[0]
@@ -1175,8 +1180,15 @@ def test_full_fallback_with_pending_deletions_reads_a_copy_without_tracked_chang
 def test_full_fallback_with_deletions_raises_when_no_scratch_copy():
     from plugin.writer import html_export as hx
 
+    copy_a = MagicMock()
+
+    @contextmanager
+    def fake_hidden_copy(_model, _ctx):
+        yield copy_a
+
     with patch("plugin.writer.html_export._export_full", side_effect=RuntimeError("boom")), \
          patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
+         patch("plugin.writer.html_export._hidden_copy_showing_changes", side_effect=fake_hidden_copy), \
          patch("plugin.writer.html_export._read_filter_text", return_value="<office:document/>"), \
          patch("plugin.writer.html_export.with_temp_buffer", return_value=MagicMock(__enter__=lambda s: ("/tmp/x.fodt", "file:///tmp/x.fodt"), __exit__=lambda *a: None)), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=None):
@@ -1197,13 +1209,12 @@ def test_full_export_with_hidden_section_and_no_redlines_exports_scratch_copy():
         written.append(content)
         return MagicMock(__enter__=lambda s: ("/tmp/x.fodt", "file:///tmp/x.fodt"), __exit__=lambda *a: None)
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=False), \
-         patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt), \
+    with patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt), \
          patch("plugin.writer.html_export.with_temp_buffer", side_effect=fake_write), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._export_semantic", return_value=("<p>ok</p>", False)) as sem:
-        html, _has_ruby = hx._export_full(source_doc, MagicMock())
+        html, _has_ruby = hx._export_full(source_doc, MagicMock(), deletions=False)
 
     assert html == "<p>ok</p>"
     assert written == ['<office:document><text:section text:name="H"/></office:document>']
@@ -1228,13 +1239,97 @@ def test_export_full_simplifies_drawings_before_expanding_tracked_deletions():
         written.append(content)
         return MagicMock(__enter__=lambda s: ("/tmp/x.fodt", "file:///tmp/x.fodt"), __exit__=lambda *a: None)
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export._read_filter_text", return_value=struck_shape_fodt), \
+    with patch("plugin.writer.html_export._read_filter_text", return_value=struck_shape_fodt), \
          patch("plugin.writer.html_export.with_temp_buffer", side_effect=fake_write), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=MagicMock()), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._export_semantic", return_value=("<p>ok</p>", False)):
-        hx._export_full(source_doc, MagicMock())
+        hx._export_full(source_doc, MagicMock(), deletions=True)
 
     assert len(written) == 1
     assert DELETED_MARK in written[0]
+
+
+def test_full_read_with_pending_deletions_reads_a_hidden_copy():
+    from plugin.writer import html_export as hx
+
+    model = MagicMock()
+    copy_a = MagicMock()
+    read_docs: list[object] = []
+
+    def fake_export(doc, _ctx, deletions):
+        read_docs.append(doc)
+        assert deletions is True
+        return "<p>Copy</p>", False
+
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
+         patch("plugin.writer.html_export._store_flat_odf_showing_changes") as store_copy, \
+         patch("plugin.writer.html_export.load_scratch_document", return_value=copy_a), \
+         patch("plugin.writer.html_export.close_scratch_document") as close_copy, \
+         patch("plugin.writer.html_export._export_full", side_effect=fake_export), \
+         patch("plugin.writer.html_export._read_filter_text") as read_filter, \
+         patch("plugin.writer.html_export._restore_outline_hrefs", side_effect=lambda _m, c: c), \
+         patch("plugin.writer.html_export.inject_exported_math_tex", side_effect=lambda _m, _c, h: h), \
+         patch("plugin.writer.html_export.html_ruby.inject_ruby_from_model", side_effect=lambda _m, h, _r: h):
+        out = hx.document_to_content(model, MagicMock(), scope="full")
+
+    assert out == "<p>Copy</p>"
+    assert store_copy.call_args.args[0] is model
+    assert read_docs == [copy_a]
+    close_copy.assert_called_once_with(copy_a)
+    read_filter.assert_not_called()
+
+
+def test_full_read_without_deletions_exports_the_model_itself():
+    from plugin.writer import html_export as hx
+
+    model = MagicMock()
+
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=False), \
+         patch("plugin.writer.html_export._store_flat_odf_showing_changes") as store_copy, \
+         patch("plugin.writer.html_export._export_full", return_value=("<p>Live</p>", False)) as exp, \
+         patch("plugin.writer.html_export._restore_outline_hrefs", side_effect=lambda _m, c: c), \
+         patch("plugin.writer.html_export.inject_exported_math_tex", side_effect=lambda _m, _c, h: h), \
+         patch("plugin.writer.html_export.html_ruby.inject_ruby_from_model", side_effect=lambda _m, h, _r: h):
+        out = hx.document_to_content(model, MagicMock(), scope="full")
+
+    assert out == "<p>Live</p>"
+    store_copy.assert_not_called()
+    assert exp.call_args.args[0] is model
+    assert exp.call_args.args[2] is False
+
+
+def test_flat_odf_copy_failure_raises_and_restores_set_modified():
+    from plugin.writer import html_export as hx
+
+    exporter = MagicMock()
+    exporter.filter.return_value = False
+    smgr = MagicMock()
+    smgr.createInstanceWithArgumentsAndContext.return_value = exporter
+    ctx = MagicMock()
+    ctx.getServiceManager.return_value = smgr
+    model = MagicMock()
+    model.disableSetModified.return_value = True
+
+    with pytest.raises(ToolExecutionError, match="flat-ODF copy could not be written"):
+        hx._store_flat_odf_showing_changes(model, ctx, "file:///tmp/copy.fodt")
+
+    model.enableSetModified.assert_called_once_with()
+
+
+def test_full_read_copy_failure_raises_without_falling_back_to_live_store():
+    from plugin.writer import html_export as hx
+
+    model = MagicMock()
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
+         patch(
+             "plugin.writer.html_export._store_flat_odf_showing_changes",
+             side_effect=ToolExecutionError("Could not read the document (copy failed)."),
+         ), \
+         patch("plugin.writer.html_export._read_filter_text") as read_filter, \
+         patch("plugin.writer.html_export._export_starwriter_html") as sw:
+        with pytest.raises(ToolExecutionError, match="copy failed"):
+            hx.document_to_content(model, MagicMock(), scope="full")
+
+    read_filter.assert_not_called()
+    sw.assert_not_called()
