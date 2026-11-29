@@ -142,7 +142,7 @@ def _writer_anchor_note(shape: Any, deletions: _text_helpers.TrackedDeletions) -
         cur = anchor.getText().createTextCursorByRange(anchor.getStart())
         cur.gotoStartOfParagraph(False)
         cur.gotoEndOfParagraph(True)
-        return _text_helpers.normalize_linebreaks(deletions.text_of(cur)).strip()
+        return deletions.text_of(cur).strip()
 
     excerpt = uno_read(read_excerpt, "")
     if excerpt:
