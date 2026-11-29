@@ -485,6 +485,7 @@ def test_recorded_replace_refuses_word_inserted_row_text_uno(ctx):
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "record"})
     try:
+        # A skipped close_doc on Windows leaves the last copy locked.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             for all_matches in (False, True):
                 # On Windows TestingFactory.close_doc can leave the previous Writer open. Its system
