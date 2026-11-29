@@ -859,7 +859,8 @@ def test_tracking_manage_single_accept_carries_review_rule():
 
 def test_tracking_manage_error_has_no_review_rule():
     ctx, _, _, _ = _create_mock_ctx()
-    res = ManageTrackedChanges().execute(ctx, action="accept", index=-1)
+    _install_redlines(ctx, [_fake_redline("user edit")])
+    res = ManageTrackedChanges().execute(ctx, action="accept", index=5)
     assert res["status"] == "error"
     assert REVIEW_RULE_NOTE not in res["message"]
 
