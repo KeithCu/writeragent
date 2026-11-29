@@ -86,10 +86,8 @@ def test_import_filter_uno_load_component(ctx):
         assert len(state.code_cells) > 0
         assert "In [" in doc.getText().getString()
     finally:
-        # On Windows, raw close(True) here hangs the next Hidden load (GHA 34619751330),
-        # and so does closing while leftover Writers are open (GHA 34646877587);
-        # close_doc skips the close when leftovers are open, and with no leftovers it
-        # runs GC, settles, closes, and reactivates the keeper frame.
+        # `close_doc` runs GC, a short settle, `close(True)` and then reactivates the keeper frame;
+        # a bare `close(True)` here hung the next Hidden load on Windows (GHA 34619751330).
         TestingFactory.close_doc(doc)
 
 

@@ -236,11 +236,12 @@ def prepare_windows_writer_factory(ctx) -> int:
 
 
 # Last leftover count from prepare lives on _STATE.leftover_open;
-# close_doc and native_doc reuse read it because desktop.getComponents() can hang after paste close.
+# native_doc's Calc-reuse and Draw-family-close checks and skip_windows_cross_app_factory
+# read the cached count, because walking desktop.getComponents() there can hang after a paste.
 
 
 def _set_windows_leftover_open(n: int) -> None:
-    """Cache leftover Writer count (prepare writes; close_doc / native_doc read)."""
+    """Cache leftover Writer count (prepare writes; native_doc and the cross-app skip read)."""
     _STATE.leftover_open = int(n or 0)
 
 
@@ -1355,10 +1356,8 @@ class TestingFactory:
         """Safely closes a document instance if available."""
         if not doc:
             return
-        # Skip leftover-window Writer close before dropping the pool entry so reuse still finds it.
         uid = ""
         is_writer = False
-        leftover_open = 0
         if sys.platform == "win32":
             try:
                 uid = str(getattr(doc, "RuntimeUID", None) or "")
@@ -1387,22 +1386,10 @@ class TestingFactory:
                 )
             except Exception:
                 is_writer = False
-            leftover_open = _windows_leftover_open()
             if is_writer:
                 from plugin.testing_runner import _progress_verbose as _progress
 
-                _progress(
-                    "close_doc: start uid=%s leftovers=%s" % (uid or "-", leftover_open)
-                )
-                if leftover_open > 0:
-                    # Do not close Writers on Windows while leftover paste/notebook Writers remain open,
-                    # because closing them hangs the next factory load.
-                    reactivate_harness_keeper()
-                    _progress(
-                        "close_doc: skip writer close leftovers open=%s uid=%s"
-                        % (leftover_open, uid or "-")
-                    )
-                    return
+                _progress("close_doc: start uid=%s" % (uid or "-"))
         for key, pooled in list(_NATIVE_DOC_POOL.items()):
             if pooled is doc:
                 del _NATIVE_DOC_POOL[key]
@@ -1462,31 +1449,14 @@ class TestingFactory:
                         reset_native_doc(candidate, doc_type, ctx)
                         _NATIVE_DOC_POOL.mark_clean(candidate, True)
                     if doc_type == "writer" and not _writer_pool_is_clean(candidate):
-                        if sys.platform == "win32" and _windows_leftover_open() > 0:
-                            from plugin.testing_runner import _progress_verbose as _progress
-
-                            # Wipe again and keep the pooled Writer while leftovers remain.
-                            _progress("native_doc: leftover writer pool dirty; keep")
-                            reset_native_doc(candidate, doc_type, ctx)
-                            _NATIVE_DOC_POOL.mark_clean(candidate, True)
-                            doc = candidate
-                            pooled = True
-                        else:
-                            TestingFactory.close_doc(candidate)
-                            doc = None
+                        TestingFactory.close_doc(candidate)
+                        doc = None
                     else:
                         doc = candidate
                         pooled = True
                 except Exception:
-                    if sys.platform == "win32" and _windows_leftover_open() > 0:
-                        from plugin.testing_runner import _progress_verbose as _progress
-
-                        _progress("native_doc: leftover writer reset failed; keep")
-                        doc = candidate
-                        pooled = True
-                    else:
-                        TestingFactory.close_doc(candidate)
-                        doc = None
+                    TestingFactory.close_doc(candidate)
+                    doc = None
             if doc is None:
                 doc = TestingFactory.create_native_doc(ctx, doc_type=doc_type, hidden=hidden)
                 if doc_type == "writer":
