@@ -261,6 +261,8 @@ def test_indexes_create_refuses_pending_tracked_change_without_modifying_text():
         res = tool.execute(ctx, kind="toc", target="search", old_content="MATCH", create_from_outline=True)
     assert res["status"] == "error"
     assert res["code"] == "INDEX_IN_TRACKED_CHANGE"
+    assert "do not accept or reject" in res["message"].lower()
+    assert "accept or reject that change first" not in res["message"].lower()
     cursor.setString.assert_not_called()
     cursor.getText.return_value.insertTextContent.assert_not_called()
 
