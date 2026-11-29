@@ -352,6 +352,58 @@ class TestStreamingComplexDeltas:
         assert result["tool_calls"][0]["function"]["name"] == "foo"
         assert result["tool_calls"][0]["function"]["arguments"] == '{"arg": "val"}'
 
+    def test_stream_google_tool_calls_without_index(self):
+        """Google OpenAI-compat SSE chunks omit `index` on parallel tool calls."""
+        chunks = [
+            {
+                "choices": [{
+                    "delta": {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "page_get_objects", "arguments": '{"page":0}'},
+                            },
+                        ],
+                    },
+                }],
+            },
+            {
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "id": "call_7244459947610570831",
+                                "type": "function",
+                                "function": {"name": "page_get_objects", "arguments": '{"page":0}'},
+                            },
+                        ],
+                    },
+                }],
+            },
+            _make_chat_chunk(content="", finish_reason="tool_calls"),
+        ]
+        lines = _make_sse_lines(*chunks)
+        client = LlmClient(self.config, self.ctx)
+        client._transport.get_connection = lambda: _mock_connection_with_sse_lines(lines)
+
+        result = client.stream_request_with_tools(
+            [{"role": "user", "content": "inspect page 0"}],
+            max_tokens=100,
+            tools=[{"type": "function", "function": {"name": "page_get_objects", "description": "x"}}],
+        )
+
+        assert result.get("error") is None
+        assert result["finish_reason"] == "tool_calls"
+        calls = result.get("tool_calls")
+        assert calls is not None
+        assert len(calls) == 2
+        assert calls[0]["id"] == "call_1"
+        assert calls[0]["function"] == {"name": "page_get_objects", "arguments": '{"page":0}'}
+        assert calls[1]["id"] == "call_7244459947610570831"
+        assert calls[1]["function"] == {"name": "page_get_objects", "arguments": '{"page":0}'}
+
 
 def _mock_error_connection(status, reason, body):
     """Return a mock HTTPConnection that simulates a non-200 response with a body."""

@@ -36,13 +36,14 @@ from plugin.framework.deal_shim import deal
 
 @deal.pre(lambda acc, delta: type(acc) is dict and type(delta) is dict)
 @deal.post(lambda result: isinstance(result, dict))
-@deal.raises(TypeError, RuntimeError)
+@deal.raises(TypeError)
 def accumulate_delta(acc: dict[object, object], delta: dict[object, object]) -> dict[object, object]:
     """Merge a streaming chunk delta into an accumulated message/snapshot.
 
     Required for tool-calling: used in stream_request_with_tools to build the full
-    assistant message from SSE chunks. Content and tool_calls (with partial
-    function.arguments) are merged by index; strings are concatenated.
+    assistant message from SSE chunks. List entries merge by ``index``; entries
+    without ``index`` merge with the earlier entry that has the same ``id``, or
+    are appended; strings are concatenated.
     """
     # Recursive merge of unbounded nested dicts/strings hangs deep check even with
     # a top-level len cap. Pytest still runs @deal; check-all skips this entry.
@@ -76,8 +77,23 @@ def accumulate_delta(acc: dict[object, object], delta: dict[object, object]) -> 
                 if not isinstance(delta_entry, dict):
                     raise TypeError(f"Unexpected list delta entry is not a dictionary: {delta_entry}")
 
+                entries = cast("list[Any]", acc_value)
                 if "index" not in delta_entry:
-                    raise RuntimeError(f"Expected list delta entry to have an `index` key; {delta_entry}")
+                    # Google's OpenAI-compatible endpoint (generativelanguage.googleapis.com/v1beta/openai)
+                    # streams each tool call whole, with an `id` and no `index`. A later entry with the
+                    # same `id` continues that call; anything else is a new entry. `id` is left out of
+                    # the merge because strings concatenate and the call id must stay intact.
+                    entry_id = cast("dict[str, Any]", delta_entry).get("id")
+                    match = next(
+                        (i for i, e in enumerate(entries) if entry_id and isinstance(e, dict) and e.get("id") == entry_id),
+                        None,
+                    )
+                    if match is None:
+                        entries.append(delta_entry)
+                    else:
+                        rest = {k: v for k, v in delta_entry.items() if k != "id"}
+                        entries[match] = accumulate_delta(cast("dict[object, object]", entries[match]), rest)
+                    continue
                 index = cast("dict[str, Any]", delta_entry)["index"]
 
                 if not isinstance(index, int):

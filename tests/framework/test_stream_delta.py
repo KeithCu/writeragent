@@ -74,10 +74,6 @@ def test_accumulate_delta_list_objects():
 def test_accumulate_delta_errors():
     acc = {"items": [{"index": 0, "val": "a"}]}
 
-    # Missing index
-    with pytest.raises(RuntimeError):
-        accumulate_delta(acc, {"items": [{"val": "b"}]})
-
     # Bad index type
     with pytest.raises(TypeError):
         accumulate_delta(acc, {"items": [{"index": "0", "val": "b"}]})
@@ -85,6 +81,113 @@ def test_accumulate_delta_errors():
     # Non-dict delta entry
     with pytest.raises(TypeError):
         accumulate_delta(acc, {"items": ["bad"]})
+
+
+def test_accumulate_delta_appends_entry_without_index_or_id():
+    acc: dict[object, object] = {"items": [{"index": 0, "val": "a"}]}
+    result = accumulate_delta(acc, {"items": [{"val": "b"}]})
+    assert result == {"items": [{"index": 0, "val": "a"}, {"val": "b"}]}
+
+
+def test_accumulate_delta_google_parallel_tool_calls_without_index():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "page_get_objects", "arguments": '{"page":0}'},
+                }
+            ],
+        },
+    )
+    accumulate_delta(
+        acc,
+        {
+            "tool_calls": [
+                {
+                    "id": "call_7244459947610570831",
+                    "type": "function",
+                    "function": {"name": "page_get_objects", "arguments": '{"page":0}'},
+                }
+            ]
+        },
+    )
+    calls = coalesce_split_tool_calls(acc["tool_calls"])
+    assert len(calls) == 2
+    assert calls[0]["id"] == "call_1"
+    assert calls[0]["index"] == 0
+    assert calls[0]["function"] == {"name": "page_get_objects", "arguments": '{"page":0}'}
+    assert calls[1]["id"] == "call_7244459947610570831"
+    assert calls[1]["index"] == 1
+    assert calls[1]["function"] == {"name": "page_get_objects", "arguments": '{"page":0}'}
+
+
+def test_accumulate_delta_same_id_without_index_merges():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"q":'},
+                }
+            ]
+        },
+    )
+    accumulate_delta(
+        acc,
+        {
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "function": {"arguments": '"x"}'},
+                }
+            ]
+        },
+    )
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 1
+    assert calls[0]["id"] == "call_1"
+    assert calls[0]["function"]["name"] == "lookup"
+    assert calls[0]["function"]["arguments"] == '{"q":"x"}'
+
+
+def test_accumulate_delta_multiple_no_index_calls_in_one_chunk_then_follow_up():
+    acc: dict[object, object] = {}
+    accumulate_delta(
+        acc,
+        {
+            "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "first", "arguments": '{"a":1}'}},
+                {"id": "c2", "type": "function", "function": {"name": "second", "arguments": '{"b":'}},
+            ]
+        },
+    )
+    accumulate_delta(
+        acc,
+        {
+            "tool_calls": [
+                {"id": "c2", "function": {"arguments": "2}"}},
+                {"id": "c3", "type": "function", "function": {"name": "third", "arguments": "{}"}},
+            ]
+        },
+    )
+    calls = acc["tool_calls"]
+    assert isinstance(calls, list)
+    assert len(calls) == 3
+    assert calls[0]["id"] == "c1"
+    assert calls[0]["function"]["arguments"] == '{"a":1}'
+    assert calls[1]["id"] == "c2"
+    assert calls[1]["function"]["arguments"] == '{"b":2}'
+    assert calls[2]["id"] == "c3"
+    assert calls[2]["function"]["arguments"] == "{}"
 
 
 def test_accumulate_delta_rejects_non_plain_dict():
