@@ -262,3 +262,26 @@ def test_prompt_empty_system_prompt_omits_system_message(mock_get_config, mock_a
     execute_prompt_addin(MagicMock(), "hello", empty_system, None, None, client=None)
     messages = mock_run.call_args[0][2]
     assert messages == [{"role": "user", "content": "hello"}]
+
+
+@patch("plugin.calc.prompt_function.run_blocking_in_thread")
+@patch("plugin.calc.prompt_function.LlmClient")
+@patch("plugin.calc.prompt_function.get_api_config", return_value={"model": "cfg"})
+@patch("plugin.calc.prompt_function.get_config", side_effect=_mock_config(""))
+def test_prompt_reads_config_without_api_key_on_recalc_thread(mock_get_config, mock_api, mock_client_cls, mock_run):
+    mock_run.return_value = {"content": "ok", "finish_reason": "stop", "usage": {}}
+    execute_prompt_addin(MagicMock(), "hello", None, None, None, client=None)
+    mock_api.assert_called_once_with(with_api_key=False)
+
+
+def test_request_with_tools_fills_api_key_when_missing():
+    from plugin.framework.client.llm_client import LlmClient
+
+    client = LlmClient({"endpoint": "https://openrouter.ai/api", "model": "m"}, MagicMock(), register_with_send=False)
+    with patch("plugin.framework.client.llm_client.fill_api_key", side_effect=lambda cfg, _c=None: cfg.__setitem__("api_key", "sk-filled")) as mock_fill, \
+         patch.object(client, "make_chat_request", return_value=("POST", "/v1/chat/completions", b"{}", {})), \
+         patch.object(client, "_exchange_json", return_value={"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}):
+        out = client.request_with_tools([{"role": "user", "content": "hello"}], stream=False)
+
+    mock_fill.assert_called_once_with(client.config, None)
+    assert out["content"] == "hi"

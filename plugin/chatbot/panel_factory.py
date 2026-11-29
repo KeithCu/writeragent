@@ -504,8 +504,8 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         """Post a sidebar refresh after a locked keyring item is unlocked later.
 
         Always posts rather than running inline: ``get_secret`` can run inside
-        ``config.save()`` with the re-entrant ``_config_write_lock`` held, so an
-        inline refresh could save between that outer save's load and write.
+        ``config.save()`` with ``_secret_write_lock`` held, so an inline
+        refresh could contend on that lock or run off the UI thread.
         ``bound_scope=None`` keeps a later Stop of the send from dropping the repaint.
         """
         if self._released:
