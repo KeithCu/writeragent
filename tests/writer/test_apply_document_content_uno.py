@@ -21,6 +21,7 @@ from tests.writer.doc_builders import (
     reject_all_changes,
     reset_body,
     review_mode,
+    tagged_runs,
 )
 
 
@@ -2574,8 +2575,6 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
 @with_native_doc("writer")
 def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
     """Default untracked apply_content over a formatted clause keeps bold, italic and link boundaries."""
-    from plugin.framework.uno_context import enum_has_more
-
     clause = (
         "The Supplier shall deliver the Goods to the Buyer within thirty days of the Order Date, "
         "and the Buyer shall pay the Price as set out in Schedule A within sixty days after delivery."
@@ -2587,27 +2586,7 @@ def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
     find_first(doc, "Order Date").setPropertyValue("CharPosture", uno.Enum("com.sun.star.awt.FontSlant", "ITALIC"))
     find_first(doc, "Schedule A").setPropertyValue("HyperLinkURL", "https://example.org/sched-a")
 
-    slant_none = uno.Enum("com.sun.star.awt.FontSlant", "NONE")
-
-    def tagged_runs():
-        out = []
-        enum = body_paragraphs(doc.getText())[0].createEnumeration()
-        while enum_has_more(enum):
-            portion = enum.nextElement()
-            if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
-                continue
-            tags = []
-            if portion.getPropertyValue("CharWeight") > 100:
-                tags.append("B")
-            if portion.getPropertyValue("CharPosture") != slant_none:
-                tags.append("I")
-            if portion.getPropertyValue("HyperLinkURL"):
-                tags.append("L")
-            if tags:
-                out.append((portion.getString(), "".join(tags)))
-        return out
-
-    before = tagged_runs()
+    before = tagged_runs(doc)
     with review_mode("off"):
         res = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx),
@@ -2617,7 +2596,7 @@ def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
         )
     assert res["status"] == "ok", res
     assert "(formatting preserved)" in res["message"], res
-    assert tagged_runs() == before, tagged_runs()
+    assert tagged_runs(doc) == before, tagged_runs(doc)
 
 
 @native_test

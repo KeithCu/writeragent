@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Word-level diff splitter for Track-Changes redlines.
+"""Word-level diff splitter for surgical edits (tracked and untracked).
 
 PROBLEM
 -------
@@ -22,7 +22,7 @@ touch UNO/LO. It decides, for a given ``(old, new)`` pair, whether the edit shou
 
 Each surgical sub-edit carries char offsets into ``old`` plus the exact old/new spans,
 used by ``edit_review.record_preserve_replace`` to turn each sub-edit into its OWN tracked
-Delete+Insert by selecting the sub-range ``old[old_start:old_end]`` of the target range.
+Delete+Insert or untracked in-place replace by selecting the sub-range ``old[old_start:old_end]`` of the target range.
 
 TOKENISATION
 ------------

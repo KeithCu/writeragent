@@ -1223,9 +1223,11 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
 
-    Untracked sub-edits keep every unchanged word's formatting; *review* selects only whether
-    recorded deletions use the split deletion author. Returns False when a recorded whole-block
-    replace over several runs gives the new text one run's formatting.
+    In review mode each sub-change gets its own tracked Delete+Insert with its own
+    accept/reject outcome; untracked sub-edits keep every unchanged word's formatting.
+    *review* selects only whether recorded deletions use the split deletion author. Returns
+    False when a recorded whole-block replace over several runs gives the new text one
+    run's formatting.
     """
     split_author = review and review_authors.split_author_colors()
 
