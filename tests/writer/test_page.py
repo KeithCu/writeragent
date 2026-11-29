@@ -1427,7 +1427,7 @@ def test_replace_header_footer_undo_leak_says_text_was_written():
     res = _replace(doc)
     assert res["status"] == "error"
     assert res["code"] == "UNDO_CONTEXT_LEAK"
-    assert "the replacement was written" in res["message"]
+    assert "The edit was applied" in res["message"]
     assert "leave failed" in res["message"]
     assert [c.written for c in seen] == ["Appendix"]
 

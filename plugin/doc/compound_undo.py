@@ -8,7 +8,8 @@ LibrePy and WriterAgent both use ``WriterCompoundUndo`` to wrap document modific
 one Ctrl+Z step without depending on ``edit_review.py``. ``UndoStepOrRollback`` and
 ``commit_or_rollback`` add automatic rollback on failure and raise or return
 ``RollbackFailedError`` (code ``ROLLBACK_FAILED``) whenever the edit failed and could not
-be undone.
+be undone, and ``UndoContextLeakError`` (code ``UNDO_CONTEXT_LEAK``) when the edit landed
+but its undo group could not be closed.
 ``UndoLock`` keeps writes off the stack and ``add_undo_action`` records an edit LibreOffice does not record itself.
 """
 
@@ -25,6 +26,7 @@ from plugin.framework.errors import (
     format_error_payload,
     is_disposal,
     reraise_if_disposed,
+    resolve_exception_message,
     uno_read,
 )
 from plugin.framework.thread_guard import unwrap_uno
@@ -303,6 +305,18 @@ class RollbackFailedError(ToolExecutionError):
         )
 
 
+class UndoContextLeakError(ToolExecutionError):
+    """The edit is in the document, but its undo group could not be closed."""
+
+    def __init__(self, reason: BaseException) -> None:
+        super().__init__(
+            f"The edit was applied, but its undo step could not be closed "
+            f"({resolve_exception_message(reason)}). Do not repeat the call. Undo may stay "
+            "unavailable in this document until it is closed and reopened.",
+            code="UNDO_CONTEXT_LEAK",
+        )
+
+
 _NOT_NEWEST_UNDO_STEP = "the edit was not the newest undo step, so it was not undone"
 _UNDO_STACK_UNREADABLE = "the undo stack could not be read, so the edit was not undone"
 
@@ -317,7 +331,10 @@ class UndoStepOrRollback(WriterCompoundUndo):
     group is open to roll back instead), the original exception propagates. When the body
     failed and could not be undone (``rollback_reason`` is set), ``__exit__`` raises
     ``RollbackFailedError`` chained from the body exception so callers never report a
-    partial edit as a clean failure. A disposed document is not rolled back and propagates
+    partial edit as a clean failure. When the body succeeded but the group could not be
+    closed (``leave_error`` is set), ``__exit__`` raises ``UndoContextLeakError``
+    (code ``UNDO_CONTEXT_LEAK``) chained from ``leave_error``; the edit stays in the
+    document. A disposed document is not rolled back and propagates
     ``DocumentDisposedError``. With a locked undo manager the body runs without
     a group (``entered`` is False) and nothing can be rolled back; callers that must refuse
     in that state should use ``commit_or_rollback``.
@@ -342,6 +359,10 @@ class UndoStepOrRollback(WriterCompoundUndo):
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
         self.close()
+        if exc is None:
+            if self.leave_error is not None:
+                raise UndoContextLeakError(self.leave_error) from self.leave_error
+            return
         if isinstance(exc, Exception) and not is_disposal(exc):
             self.rolled_back = self.rollback_if_top()
             if self.rollback_reason is not None:
@@ -377,10 +398,10 @@ class UndoOutcome:
     one of three dicts:
 
     * the dict ``mutate`` returned, when rollback succeeded or left no entry.
-    * ``code == "UNDO_CONTEXT_LEAK"``: mutate succeeded but ``leaveUndoContext`` failed.
-      The edit is in the document, nothing was rolled back, and the undo group is still
-      open. ``page.py`` and ``styles.py`` turn it into an error that says the text was
-      written.
+    * ``code == "UNDO_CONTEXT_LEAK"`` (paired with :attr:`leak_failure`): mutate succeeded
+      but ``leaveUndoContext`` failed. The edit is in the document, nothing was rolled
+      back, and the undo group is still open; ``leak_failure`` holds the
+      ``UndoContextLeakError`` and ``error`` holds its ``format_error_payload``.
     * ``code == "ROLLBACK_FAILED"`` (paired with :attr:`rollback_failure`): mutate failed
       and could not be undone (``undo`` raised, ``leaveUndoContext`` failed, or the group
       was not the newest top-level undo step). ``error`` is ``format_error_payload`` of
@@ -393,12 +414,15 @@ class UndoOutcome:
     rolled_back: bool = False
     mutate_error: Exception | None = None
     rollback_failure: RollbackFailedError | None = None
+    leak_failure: UndoContextLeakError | None = None
     deferred: bool = False
 
     def raise_failure(self) -> None:
-        """Re-raise a failed rollback or mutate error when the caller uses exception flow."""
+        """Re-raise a failed rollback, context leak, or mutate error when the caller uses exception flow."""
         if self.rollback_failure is not None:
             raise self.rollback_failure
+        if self.leak_failure is not None:
+            raise self.leak_failure
         if self.mutate_error is not None:
             raise self.mutate_error
 
@@ -433,6 +457,7 @@ def commit_or_rollback(
     exc_cause: Exception | None = None
     rolled_back = False
     rollback_failure: RollbackFailedError | None = None
+    leak_failure: UndoContextLeakError | None = None
     changes_snapshot: int | None = None
     if session is not None:
         changes_snapshot = len(session.changes)
@@ -471,11 +496,8 @@ def commit_or_rollback(
                 error = format_error_payload(rollback_failure)
                 exc_cause = None
         elif not left and group.leave_error is not None:
-            error = {
-                "status": "error",
-                "code": "UNDO_CONTEXT_LEAK",
-                "message": f"Could not close the undo context; the document may stay in one undo group ({group.leave_error}).",
-            }
+            leak_failure = UndoContextLeakError(group.leave_error)
+            error = format_error_payload(leak_failure)
 
     if exc_cause is not None:
         reraise_if_disposed(exc_cause)
@@ -484,11 +506,13 @@ def commit_or_rollback(
             rolled_back=rolled_back,
             mutate_error=exc_cause,
             rollback_failure=rollback_failure,
+            leak_failure=leak_failure,
             deferred=group.deferred_to_outer,
         )
     return UndoOutcome(
         error=error,
         rolled_back=rolled_back,
         rollback_failure=rollback_failure,
+        leak_failure=leak_failure,
         deferred=group.deferred_to_outer,
     )

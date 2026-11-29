@@ -1404,6 +1404,35 @@ def test_record_html_atomically_failed_rollback_reports_rollback_failed():
     assert "undo boom" in str(exc_info.value)
 
 
+def test_record_preserve_replace_leave_failure_raises_undo_context_leak():
+    from plugin.doc.compound_undo import UndoContextLeakError
+    from plugin.writer.edit_review import record_preserve_replace
+
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    undo_mgr = MagicMock()
+    undo_mgr.isLocked.return_value = False
+    undo_mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
+    doc.getUndoManager.return_value = undo_mgr
+
+    found = MagicMock()
+    found.getString.return_value = "old text"
+    session = MagicMock()
+    session.changes = []
+    session.record_mutation.side_effect = lambda fn, **_kw: fn()
+
+    with patch("plugin.writer.edit_review.review_authors.split_author_colors", return_value=True), \
+         patch("plugin.writer.edit_review._block_redline_spans", return_value=None), \
+         patch("plugin.writer.edit_review.whole_replace_keeps_formatting", return_value=True), \
+         patch("plugin.writer.edit_review.replace_preserving_format"):
+        with pytest.raises(UndoContextLeakError) as exc_info:
+            record_preserve_replace(session, doc, found, "new text", review=True)
+
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "leave failed" in str(exc_info.value)
+    undo_mgr.undo.assert_not_called()
+
+
 def test_record_mutation_failed_rollback_raises_rollback_failed():
     from plugin.doc.compound_undo import RollbackFailedError
     from plugin.tests.testing_utils import FakeUndoManager

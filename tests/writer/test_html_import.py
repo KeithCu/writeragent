@@ -219,6 +219,28 @@ def test_replace_xtext_with_html_undo_rollback_on_field_restore_failure():
     undo_mgr.undo.assert_called_once()
 
 
+def test_replace_xtext_with_html_leave_failure_raises_undo_context_leak():
+    from plugin.doc.compound_undo import UndoContextLeakError
+
+    text = MagicMock()
+    text.createTextCursor.return_value = MagicMock()
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    undo_mgr = MagicMock()
+    undo_mgr.isLocked.return_value = False
+    undo_mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
+    model.getUndoManager.return_value = undo_mgr
+
+    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor"), \
+         patch("plugin.writer.field_restore.restore_field_placeholders"):
+        with pytest.raises(UndoContextLeakError) as exc_info:
+            replace_xtext_with_html(text, "<p>New</p>", model=model)
+
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "leave failed" in str(exc_info.value)
+    undo_mgr.undo.assert_not_called()
+
+
 def test_replace_xtext_with_html_undo_manager_locked_refuses_clear():
     from plugin.doc.compound_undo import undo_unavailable_message
     from plugin.framework.errors import ToolExecutionError

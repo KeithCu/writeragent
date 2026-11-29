@@ -5,6 +5,7 @@ import pytest
 
 from plugin.doc.compound_undo import (
     RollbackFailedError,
+    UndoContextLeakError,
     UndoLock,
     UndoStepOrRollback,
     WriterCompoundUndo,
@@ -400,6 +401,37 @@ def test_undo_step_or_rollback_failed_leave_raises_rollback_failed():
     mgr.undo.assert_not_called()
 
 
+def test_undo_step_or_rollback_failed_leave_after_success_raises_leak():
+    doc, mgr = _mock_undo_doc()
+    leave_err = RuntimeError("leave failed")
+    mgr.leaveUndoContext.side_effect = leave_err
+    step = UndoStepOrRollback(doc, "WriterAgent: test")
+
+    with pytest.raises(UndoContextLeakError) as exc_info:
+        with step:
+            pass
+
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "leave failed" in str(exc_info.value)
+    assert "The edit was applied" in str(exc_info.value)
+    assert exc_info.value.__cause__ is leave_err
+    mgr.undo.assert_not_called()
+    assert step.rolled_back is False
+
+
+def test_undo_step_or_rollback_nested_leak_is_a_rollback_failure():
+    doc, mgr = _mock_undo_doc()
+    mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        with UndoStepOrRollback(doc, "Outer"):
+            with UndoStepOrRollback(doc, "Inner"):
+                pass
+
+    assert isinstance(exc_info.value.__cause__, UndoContextLeakError)
+    mgr.undo.assert_not_called()
+
+
 def test_undo_step_or_rollback_inside_open_group_defers_to_outer():
     fake = FakeUndoManager(titles=["Earlier"], drop_empty=True)
     doc = _doc_with_undo(fake)
@@ -634,9 +666,20 @@ def test_commit_or_rollback_failed_leave_after_success_is_an_error():
     outcome = commit_or_rollback(doc, "Title", lambda: None)
     assert outcome.error is not None
     assert outcome.rollback_failure is None
+    assert isinstance(outcome.leak_failure, UndoContextLeakError)
+    assert outcome.error == format_error_payload(outcome.leak_failure)
     assert outcome.error["status"] == "error"
     assert outcome.error["code"] == "UNDO_CONTEXT_LEAK"
     mgr.undo.assert_not_called()
+
+
+def test_undo_outcome_raise_failure_raises_leak():
+    from plugin.doc.compound_undo import UndoOutcome
+
+    leak = UndoContextLeakError(RuntimeError("x"))
+    with pytest.raises(UndoContextLeakError) as exc_info:
+        UndoOutcome(error=format_error_payload(leak), leak_failure=leak).raise_failure()
+    assert exc_info.value is leak
 
 
 def test_commit_or_rollback_failed_leave_after_mutate_error_is_a_rollback_failure():
