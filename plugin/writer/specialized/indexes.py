@@ -35,7 +35,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import TrackedDeletions, iter_elements, iter_portions
 from plugin.doc.undo import commit_or_rollback_mutation
-from plugin.framework.errors import make_tool_error, reraise_if_disposed, uno_read
+from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, uno_any
 
@@ -515,7 +515,7 @@ def _commit_toc_mutation(
         nonlocal recorded
         if was_protected:
             idx.setPropertyValue("IsProtected", False)
-        restore_err: dict[str, Any] | None = None
+        restore_err: str | None = None
         try:
             res, recorded = record_write(doc, uno_ctx, mutate)
         finally:
@@ -524,14 +524,12 @@ def _commit_toc_mutation(
                     idx.setPropertyValue("IsProtected", True)
                 except Exception as exc:
                     reraise_if_disposed(exc)
-                    # Protection restore errors go in restore_err and are returned only
+                    # Protection restore errors go in restore_err and are raised only
                     # after finally exits, so mutate() exceptions propagate and Python
                     # 3.14+ does not warn on return inside finally.
-                    restore_err = make_tool_error(
-                        "Could not restore table-of-contents protection."
-                    )
+                    restore_err = "Could not restore table-of-contents protection."
         if restore_err is not None:
-            return restore_err
+            raise ToolExecutionError(restore_err)
         return res
 
     undo_title = next_agent_edit_undo_title()

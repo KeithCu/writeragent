@@ -1010,10 +1010,11 @@ def delete_writer_table(
     """Remove *table*. True when the deletion was recorded as a tracked change.
 
     Refuses with ``CELLS_PROTECTED`` when the table has, or sits inside, a protected cell.
-    ``table_delete`` and ``apply_content`` both call this. The caller
-    wraps it in the EditReviewSession it already has, so RecordChanges is on
-    before the tracked path runs. A second review wrapper here would nest
-    sessions and tag the redlines twice.
+    ``from_clear`` means ``apply_content`` is clearing the table's last text, so the refusal
+    says that and points to ``table_set_cell``. ``table_delete`` and ``apply_content`` both call
+    this. The caller wraps it in the EditReviewSession it already has, so RecordChanges is on
+    before the tracked path runs. A second review wrapper here would nest sessions and tag the
+    redlines twice.
     """
     _require_no_protected_cells(doc, table, name, nesting, from_clear=from_clear)
     if uno_read(lambda: is_recording_changes(doc), False):

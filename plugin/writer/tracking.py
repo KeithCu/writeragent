@@ -68,15 +68,18 @@ def _identity_keys(objs: list[Any]) -> list[tuple[Any, ...]] | None:
     return keys
 
 
-def _overlap_bounds_error(index: int, err: Exception) -> str:
+def _overlap_bounds_error(which: str, err: Exception) -> str:
     return (
-        "Failed to read bounds of tracked change at index %d during overlap check. "
+        "Failed to read bounds of %s during overlap check. "
         "Please resolve tracked changes manually in LibreOffice. Error: %s"
-        % (index, err)
+        % (which, err)
     )
 
 
 def _overlap_refusal(index: int, target_index: int, objs: list[Any], start: Any, end: Any) -> str | None:
+    # *index* is the caller's listed index from tracking_list; *target_index* is the position
+    # in *objs* (which may be in shown-deletions order). Compare against *target_index* and
+    # report *index* to the caller.
     # compareRegionStarts requires both ranges in the same XText; redlines in another text
     # (table, footnote, header) are skipped instead of aborting the overlap check.
     try:
@@ -84,7 +87,7 @@ def _overlap_refusal(index: int, target_index: int, objs: list[Any], start: Any,
         if target_text is None:
             raise ValueError("Target range has no XText")
     except Exception as rb_err:
-        return _overlap_bounds_error(index, rb_err)
+        return _overlap_bounds_error("tracked change at index %d" % index, rb_err)
 
     for i, r in enumerate(objs):
         if i == target_index:
@@ -105,7 +108,7 @@ def _overlap_refusal(index: int, target_index: int, objs: list[Any], start: Any,
                     % index
                 )
         except Exception as rb_err:
-            return _overlap_bounds_error(i, rb_err)
+            return _overlap_bounds_error("another tracked change", rb_err)
     return None
 
 
@@ -187,15 +190,12 @@ def _set_recording(doc: Any, record: bool) -> dict[str, Any]:
     res = _with_pending_warning(
         doc, {"status": "ok", "message": f"{done} recording changes."}, "Track Changes recording"
     )
-    if not record and is_writer(doc):
+    if not record and is_writer(doc) and _agent_review_mode() in ("record", "wait"):
         extra = (
             "In Record or Wait review mode, tracking_stop has no effect on agent edits "
             "because the review session turns recording back on."
         )
-        if "warning" in res:
-            res["warning"] = f"{res['warning']} {extra}"
-        elif _agent_review_mode() in ("record", "wait"):
-            res["warning"] = extra
+        res["warning"] = f"{res['warning']} {extra}" if "warning" in res else extra
     return res
 
 

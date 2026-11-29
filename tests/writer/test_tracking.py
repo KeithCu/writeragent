@@ -977,3 +977,28 @@ def test_track_changes_stop_warns_about_record_wait_mode():
     assert res["status"] == "ok"
     assert "Record or Wait" in res["warning"]
     assert "tracking_stop has no effect on agent edits" in res["warning"]
+
+
+def test_track_changes_stop_with_pending_changes_in_off_mode_omits_record_wait_note():
+    ctx, _, _, _ = _create_mock_ctx()
+    ctx.doc.getRedlines.return_value.getCount.return_value = 2
+    with patch("plugin.writer.tracking.get_agent_edit_review_mode", return_value="off"):
+        res = TrackChangesStop().execute(ctx)
+    assert res["status"] == "ok"
+    assert "2 pending tracked changes" in res["warning"]
+    assert "tracking_stop has no effect on agent edits" not in res["warning"]
+
+
+def test_hidden_markup_overlap_other_bounds_error_omits_shown_index():
+    from plugin.writer.tracking import _overlap_refusal
+
+    target_text = MagicMock()
+    start = MagicMock()
+    start.getText.return_value = target_text
+    r_other = MagicMock()
+    r_other.getPropertyValue.side_effect = RuntimeError("unreadable bounds")
+    msg = _overlap_refusal(1, 0, [MagicMock(), r_other], start, start)
+    assert msg is not None
+    assert "another tracked change" in msg
+    assert "index 1" not in msg
+    assert "index 0" not in msg
