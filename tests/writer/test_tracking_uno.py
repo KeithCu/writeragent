@@ -160,7 +160,6 @@ def test_model_cannot_resolve_agent_changes_after_docx_reload_uno(ctx, doc):
     from tests.writer.doc_builders import reject_all_changes
 
     prev = _reset_and_record(doc)
-    reloaded = None
     try:
         doc.getText().setString("The quick brown fox jumps over the lazy dog.")
         tctx = TestingFactory.create_context(
@@ -170,27 +169,30 @@ def test_model_cannot_resolve_agent_changes_after_docx_reload_uno(ctx, doc):
         assert res.get("status") == "ok", res
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            docx_path = os.path.join(tmpdir, "reload.docx")
-            docx_url = uno.systemPathToFileUrl(docx_path)
-            doc.storeToURL(docx_url, (create_property_value("FilterName", "MS Word 2007 XML"),))
-            desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-            reloaded = desktop.loadComponentFromURL(
-                docx_url, "_blank", 0, (create_property_value("Hidden", True),)
-            )
-            r_tctx = TestingFactory.create_context(
-                doc=reloaded, ctx=ctx, env="native", doc_type="writer", services=get_services()
-            )
-            assert ManageTrackedChanges().execute(r_tctx, action="accept_all")["status"] == "error"
-            assert ManageTrackedChanges().execute(r_tctx, action="accept", index=0)["status"] == "error"
+            reloaded = None
+            try:
+                docx_path = os.path.join(tmpdir, "reload.docx")
+                docx_url = uno.systemPathToFileUrl(docx_path)
+                doc.storeToURL(docx_url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+                desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+                reloaded = desktop.loadComponentFromURL(
+                    docx_url, "_blank", 0, (create_property_value("Hidden", True),)
+                )
+                r_tctx = TestingFactory.create_context(
+                    doc=reloaded, ctx=ctx, env="native", doc_type="writer", services=get_services()
+                )
+                assert ManageTrackedChanges().execute(r_tctx, action="accept_all")["status"] == "error"
+                assert ManageTrackedChanges().execute(r_tctx, action="accept", index=0)["status"] == "error"
 
-            reject_all_changes(reloaded, ctx)
-            reloaded_text = reloaded.getText().getString()
-            assert "quick" in reloaded_text
-            assert "fast" not in reloaded_text
-            assert reloaded.getRedlines().getCount() == 0
+                reject_all_changes(reloaded, ctx)
+                reloaded_text = reloaded.getText().getString()
+                assert "quick" in reloaded_text
+                assert "fast" not in reloaded_text
+                assert reloaded.getRedlines().getCount() == 0
+            finally:
+                if reloaded is not None:
+                    reloaded.close(True)
     finally:
-        if reloaded is not None:
-            reloaded.close(True)
         save({"doc.agent_edit_review_mode": prev})
 
 

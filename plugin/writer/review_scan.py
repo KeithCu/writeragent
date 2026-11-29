@@ -14,10 +14,11 @@ from __future__ import annotations
 import datetime
 import logging
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Collection
 
 from plugin.doc.text_helpers import iter_elements_limited
 from plugin.framework.errors import is_disposal
+from plugin.writer.record_changes import INSERT_DELETE_REDLINES
 from plugin.writer.review_authors import AGENT_AUTHORS
 
 log = logging.getLogger(__name__)
@@ -193,10 +194,10 @@ def document_has_tracked_deletions(doc: Any) -> bool:
 
 def document_has_tracked_insert_or_delete(doc: Any) -> bool:
     """True when *doc* holds at least one pending tracked insertion or deletion (best effort)."""
-    return _document_has_redline_type(doc, ("Insert", "Delete"))
+    return _document_has_redline_type(doc, INSERT_DELETE_REDLINES)
 
 
-def _document_has_redline_type(doc: Any, kinds: tuple[str, ...]) -> bool:
+def _document_has_redline_type(doc: Any, kinds: Collection[str]) -> bool:
     found = False
 
     def on_item(rl: Any) -> bool:

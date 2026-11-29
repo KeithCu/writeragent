@@ -2285,3 +2285,14 @@ def test_textfield_service_name(names, expected):
     field = MagicMock()
     field.getSupportedServiceNames.return_value = names
     assert textfield_service_name(field) == expected
+
+
+def test_tracked_deletions_text_of_normalizes_crlf():
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    doc = MagicMock()
+    doc.getRedlines.return_value.hasElements.return_value = False
+    text_range = MagicMock()
+    text_range.getString.return_value = "First line\r\nSecond line\rThird line"
+
+    assert TrackedDeletions(doc).text_of(text_range) == "First line\nSecond line\nThird line"

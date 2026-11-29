@@ -16,7 +16,7 @@ import importlib
 import logging
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
     from plugin.vision.vision_egress import VisionInsertOutcome
@@ -100,7 +100,7 @@ class DomainWiring:
     extra_comment_lines: tuple[str, ...] = ("# Edit the run call below, then Run.",)
 
     def insert(self, ctx: Any, doc: Any, result: dict[str, Any], **kwargs: Any) -> Any:
-        """Insert *result* and return the inserter's row or item count, or vision's ``VisionInsertOutcome``."""
+        """Insert *result* and return the inserter's row or item count, or vision's ``(outcome, recorded)``."""
         fn = _resolve_module_attr(self.insert_ref)
         # Sheet egress is (doc, uno_ctx, result). Calling it as (ctx, doc, result)
         # would pass the component context to calc_anchor_from_selection, which
@@ -113,7 +113,7 @@ class DomainWiring:
         *,
         result: dict[str, Any],
         t0: float,
-        insert_outcome: int | VisionInsertOutcome | None = None,
+        insert_outcome: int | tuple[VisionInsertOutcome, bool] | None = None,
         stdout: str | None = None,
     ) -> dict[str, Any]:
         helper = str(result.get("helper") or self.id)
@@ -133,7 +133,9 @@ class DomainWiring:
 
         formatted_time = format_elapsed_time(elapsed_since(t0))
         if self.format_ok_kind == "vision":
-            if insert_outcome == "empty":
+            # Run Python Script reports to the user, so the recorded flag is not used.
+            outcome = cast("tuple[VisionInsertOutcome, bool]", insert_outcome)[0] if insert_outcome is not None else None
+            if outcome == "empty":
                 status_ok = _("Vision '{helper}' completed. No text detected. (took {time})").format(
                     helper=helper, time=formatted_time
                 )
@@ -157,7 +159,7 @@ class DomainWiring:
                 # Lazy for weight: only vision runs load plugin.vision.
                 from plugin.vision.vision_egress import source_image_note
 
-                note = source_image_note([insert_outcome])
+                note = source_image_note([outcome])
                 if note:
                     status_ok += " " + note
         elif self.format_ok_kind == "rows":

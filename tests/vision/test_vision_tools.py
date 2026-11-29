@@ -150,6 +150,8 @@ def test_extract_structure_happy_path_inserts(
     assert result["helper"] == "extract_structure"
     assert result["full_text"] == "Hello scan"
     assert result["inserted"] is True
+    assert "tracked" not in result
+    assert "recorded" not in result
     mock_run.assert_called_once()
     assert mock_run.call_args.kwargs["helper"] == "extract_structure"
     assert mock_run.call_args.kwargs["insert_into_document"] is True
@@ -341,3 +343,31 @@ def test_extract_structure_coerces_insert_into_document(mock_run, tool_ctx, raw_
     mock_run.return_value = {"status": "ok", "images_processed": 1}
     ExtractStructureFromImage().execute(tool_ctx, insert_into_document=raw_val)
     assert mock_run.call_args.kwargs["insert_into_document"] is expected
+
+
+@pytest.mark.parametrize("mode", ["off", "record"])
+@patch("plugin.vision.vision_tools.run_and_insert_vision_for_selection")
+def test_extract_structure_recorded_insert_is_flagged_tracked(mock_run, tool_ctx, mode):
+    mock_run.return_value = {
+        "status": "ok",
+        "helper": "extract_structure",
+        "full_text": "Hello scan",
+        "html": "<p>Hello scan</p>",
+        "metrics": {"line_count": 1},
+        "warnings": [],
+        "inserted": True,
+        "images_processed": 1,
+        "message": "OCR complete.",
+        "recorded": True,
+    }
+    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode):
+        result = ExtractStructureFromImage().execute(tool_ctx, insert_into_document=True)
+
+    assert result["status"] == "ok"
+    assert result["tracked"] is True
+    assert result["pending_review"] is True
+    assert "recorded" not in result
+    if mode == "off":
+        assert "review_mode" not in result
+    else:
+        assert result["review_mode"] == "record"

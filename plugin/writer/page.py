@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback
+from plugin.doc.compound_undo import RollbackFailedError, UndoUnavailable, commit_or_rollback
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -1237,11 +1237,6 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
     return None
 
 
-_PARTIAL_WRITE_MSG = (
-    "the replacement failed and could not be rolled back, so the text may be partly changed: "
-)
-
-
 def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: str) -> tuple[int, int]:
     """setString from the last match backward. Returns (fields, shapes).
 
@@ -1274,21 +1269,20 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
         except Exception as exc:
             if is_disposal(exc):
                 raise
-            raise ToolExecutionError(_PARTIAL_WRITE_MSG + str(exc), code="ROLLBACK_FAILED") from exc
+            raise RollbackFailedError(
+                "undo is unavailable, so the replacement could not be undone", exc
+            ) from exc
     else:
+        if outcome.rollback_failure is not None:
+            raise outcome.rollback_failure
         mut_exc = outcome.mutate_error
         if mut_exc is not None:
-            if outcome.nothing_landed:
-                raise ToolExecutionError(str(mut_exc)) from mut_exc
-            raise ToolExecutionError(_PARTIAL_WRITE_MSG + str(mut_exc), code="ROLLBACK_FAILED") from mut_exc
+            raise ToolExecutionError(str(mut_exc)) from mut_exc
         err = outcome.error
         if err is not None:
             # The text is already in the header or footer and the undo group is still open,
             # so the message must not read as "nothing was replaced".
-            if err["code"] == "UNDO_CONTEXT_LEAK":
-                message = "the replacement was written, but its undo step could not be closed (%s)" % err["message"]
-            else:
-                message = _PARTIAL_WRITE_MSG + err["message"]
+            message = "the replacement was written, but its undo step could not be closed (%s)" % err["message"]
             raise ToolExecutionError(message, code=err["code"])
     after = after_box[0]
     return len(after["fields"]), len(after["images"])

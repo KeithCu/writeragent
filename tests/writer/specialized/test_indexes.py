@@ -1464,7 +1464,7 @@ def test_indexes_add_mark_flags_tracked_only_when_recorded(recording: bool, kind
     cursor = MagicMock()
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.specialized.indexes.is_recording_changes", return_value=recording),
+        patch("plugin.writer.target_resolver.is_recording_changes", return_value=recording),
     ):
         res = tool.execute(ctx, text="Key", kind=kind, target="selection")
 

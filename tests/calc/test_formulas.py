@@ -177,6 +177,9 @@ class _EvalDoc:
         self._modified = modified
         self.set_modified_calls: list[bool] = []
 
+    def supportsService(self, service: str) -> bool:
+        return service == "com.sun.star.sheet.SpreadsheetDocument"
+
     def getSheets(self) -> _EvalSheets:
         return self.sheets
 

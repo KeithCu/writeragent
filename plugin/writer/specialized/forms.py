@@ -253,11 +253,11 @@ def _commit_form_batch(
             )
         else:
             outcome = commit_or_rollback(doc, title, mutate)
-        outcome.raise_mutate_error()
         error = outcome.error
         if error is not None:
             error["rolled_back"] = outcome.rolled_back
             return error
+        outcome.raise_failure()
     except UndoUnavailable:
         return make_tool_error(undo_message, code="UNDO_UNAVAILABLE")
     return None

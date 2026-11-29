@@ -1292,6 +1292,7 @@ def test_record_html_atomically_clear_first_runs_in_undo_group_and_rolls_back():
 
 
 def test_record_html_atomically_failed_rollback_reports_rollback_failed():
+    from plugin.doc.compound_undo import RollbackFailedError
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.edit_review import record_html_atomically
 
@@ -1319,8 +1320,31 @@ def test_record_html_atomically_failed_rollback_reports_rollback_failed():
     with pytest.raises(ToolExecutionError) as exc_info:
         record_html_atomically(session, doc, mutate_boom)
 
+    assert isinstance(exc_info.value, RollbackFailedError)
     assert exc_info.value.code == "ROLLBACK_FAILED"
     assert "undo boom" in str(exc_info.value)
+
+
+def test_record_mutation_failed_rollback_raises_rollback_failed():
+    from plugin.doc.compound_undo import RollbackFailedError
+    from plugin.tests.testing_utils import FakeUndoManager
+    from plugin.writer.edit_review import EditReviewSession
+
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    fake_undo = FakeUndoManager(undo_error=RuntimeError("undo broke"))
+    doc.getUndoManager.return_value = fake_undo
+    session = EditReviewSession(doc, MagicMock(), enabled=False)
+
+    def failing_apply():
+        fake_undo.record()
+        raise RuntimeError("apply boom")
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        session.record_mutation(failing_apply)
+
+    assert "undo broke" in str(exc_info.value)
+    assert "apply boom" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(

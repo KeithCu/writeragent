@@ -40,7 +40,6 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, uno_any
 
 from plugin.writer.edit_review import (
-    INSERT_DELETE_REDLINES,
     collapsed_anchor,
     edit_is_recorded,
     flag_tracked,
@@ -61,7 +60,7 @@ from plugin.writer.hyperlink_fixup import (
     restore_links,
     write_link_look,
 )
-from plugin.writer.record_changes import is_recording_changes, tracked_change_before_point
+from plugin.writer.record_changes import INSERT_DELETE_REDLINES, is_recording_changes, tracked_change_before_point
 from plugin.writer.review_scan import document_has_tracked_insert_or_delete
 from plugin.writer.specialized_base import (
     ToolWriterIndexBase,
@@ -1423,7 +1422,7 @@ class IndexesCreate(ToolWriterIndexBase):
             index.update()
             return None
 
-        error = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False)
+        error, _recorded = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False)
         if error is not None:
             return error
 
@@ -1527,15 +1526,10 @@ class IndexesAddMark(ToolWriterIndexBase):
         what: str,
         result: dict[str, Any],
     ) -> dict[str, Any]:
-        recorded = False
-
         def mutate(cursor: Any) -> None:
-            nonlocal recorded
-            # The review session has already turned recording on in Record/Wait.
-            recorded = is_recording_changes(ctx.doc)
             cursor.getText().insertTextContent(cursor, content, False)
 
-        err = insert_at_target(
+        err, recorded = insert_at_target(
             ctx,
             kwargs,
             mutate,

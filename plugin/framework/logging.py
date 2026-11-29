@@ -47,7 +47,12 @@ from typing import Any, TypedDict
 
 from plugin.framework.errors import ConfigError, format_error_payload
 from plugin.framework.json_utils import safe_json_loads
-from plugin.framework.log_redaction import LOG_REDACT_SECRET_PLACEHOLDER, RedactingFormatter, is_secret_key
+from plugin.framework.log_redaction import (
+    LOG_REDACT_SECRET_PLACEHOLDER,
+    RedactingFormatter,
+    is_secret_key,
+    redact_url_credentials_in_text,
+)
 from plugin.framework.process_global import process_global
 from plugin.framework import config
 
@@ -324,6 +329,11 @@ def redact_sensitive_payload_for_log(obj: Any) -> Any:
     out = deepcopy(obj)
     _redact_sensitive_inplace(out)
     return out
+
+
+def format_tool_args_for_thinking(args: Any) -> str:
+    """Format tool arguments for the thinking pane with secret keys and URL credentials redacted."""
+    return redact_url_credentials_in_text(str(redact_sensitive_payload_for_log(args)))
 
 
 def get_debug_log_path() -> str | None:

@@ -30,6 +30,8 @@ log = logging.getLogger("writeragent.writer")
 # (RedlineType, (text, start, end)) of one tracked change.
 RedlineSpan = tuple[str, tuple[Any, Any, Any]]
 
+INSERT_DELETE_REDLINES = frozenset({"Insert", "Delete"})
+
 
 def is_recording_changes(model: Any) -> bool:
     """True if *model* is currently recording Track Changes (redlines).
@@ -149,7 +151,7 @@ def redline_spans(doc: Any) -> list[RedlineSpan]:
     Stale once the document is edited: build a new list after a write.
     """
     spans: list[RedlineSpan] = []
-    for rl in _iter_redlines(doc):
+    for rl in _held_redlines(doc):
         try:
             spans.append((str(rl.getPropertyValue("RedlineType")), redline_bounds(rl)))
         except Exception as exc:
@@ -260,7 +262,7 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
 
     for rl in _iter_redlines(doc):
         kind = rl.getPropertyValue("RedlineType")
-        if kind not in ("Insert", "Delete"):
+        if kind not in INSERT_DELETE_REDLINES:
             continue
         try:
             text, start, end = redline_bounds(rl)
@@ -289,7 +291,7 @@ def tracked_change_spans_past(doc: Any, text_range: Any) -> bool:
     """
     for rl in _iter_redlines(doc):
         kind = rl.getPropertyValue("RedlineType")
-        if kind not in ("Insert", "Delete"):
+        if kind not in INSERT_DELETE_REDLINES:
             continue
         try:
             text, start, end = redline_bounds(rl)
