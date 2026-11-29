@@ -122,20 +122,25 @@ class GetPageObjects(ToolBase):
         page = kwargs.get("page")
 
         lo_page = 0
+        if page is not None and page < 0:
+            return self._tool_error("page must be a non-negative integer (0-based, first page = 0).")
+
+        # Views without a view cursor (Print Preview's SwPagePreview controller) cannot be scanned,
+        # so this error is returned before any page-count or paragraph lookup. Otherwise the reported
+        # error depends on whether the preview statistics happen to hold a page count.
+        try:
+            vc = doc.getCurrentController().getViewCursor()
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            return self._tool_error(_VIEW_CURSOR_ERR % exc)
+
         if page is not None:
-            if page < 0:
-                return self._tool_error("page must be a non-negative integer (0-based, first page = 0).")
             total = doc_svc.get_page_count(doc)
             if total <= 0:
                 return self._tool_error("Cannot resolve page count.")
             if page >= total:
                 return self._tool_error(page_not_found_message(page, total))
             lo_page = page + 1
-        try:
-            vc = doc.getCurrentController().getViewCursor()
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            return self._tool_error(_VIEW_CURSOR_ERR % exc)
 
         if page is None:
             locator = kwargs.get("locator")

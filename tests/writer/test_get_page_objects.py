@@ -857,3 +857,18 @@ def test_get_page_objects_no_view_cursor_returns_tool_error(kwargs):
     res = tool.execute(ctx, **kwargs)
     assert res["status"] == "error"
     assert "Cannot resolve view cursor page:" in res["message"]
+
+
+def test_get_page_objects_no_view_cursor_wins_over_unresolved_page_count():
+    tool = GetPageObjects()
+    doc = _make_doc()
+    doc.getCurrentController.return_value.getViewCursor.side_effect = AttributeError("getViewCursor")
+    doc_svc = MagicMock()
+    doc_svc.get_page_count.return_value = 0
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.services.document = doc_svc
+
+    res = tool.execute(ctx, page=0)
+    assert res["status"] == "error"
+    assert "Cannot resolve view cursor page:" in res["message"]
