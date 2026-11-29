@@ -3445,7 +3445,8 @@ def test_full_document_warns_when_clause_numbers_are_lost_uno(ctx):
         path = Path(td) / "clauses.docx"
         write_docx(
             path,
-            para(run("Definitions"), "Heading1")
+            para(run("Intro."))
+            + para(run("Definitions"), "Heading1")
             + para(run("First clause."), "Clause")
             + para(run("Second clause."), "Clause"),
         )
@@ -3458,12 +3459,15 @@ def test_full_document_warns_when_clause_numbers_are_lost_uno(ctx):
             warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
             assert len(warnings) == 1, res
             msg = warnings[0]["message"]
-            assert "3 paragraphs" in msg and "0 have them" in msg, msg
-            clauses = [
+            assert "3 paragraphs" in msg and "1 have them" in msg, msg
+            paras = [
                 el for el in iter_elements(loaded.getText().createEnumeration())
                 if not supports_service(el, "com.sun.star.text.TextTable")
-                and el.getPropertyValue("ParaStyleName") == "Clause"
             ]
+            headings = [p for p in paras if p.getPropertyValue("ParaStyleName") == "Heading 1"]
+            assert len(headings) == 1
+            assert headings[0].getPropertyValue("ListLabelString") == "1."
+            clauses = [p for p in paras if p.getPropertyValue("ParaStyleName") == "Clause"]
             assert len(clauses) == 2
             assert all(c.getPropertyValue("ListLabelString") == "" for c in clauses)
 

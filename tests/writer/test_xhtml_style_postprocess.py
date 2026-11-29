@@ -821,6 +821,11 @@ def test_space_after_inline_frame_is_plain_space():
     )
     assert "</span> Acme</p>" in out
 
+    mid = xhtml_to_semantic_html(
+        '<html><body><p>text <span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0x</p></body></html>'
+    )
+    assert "</span> x</p>" in mid
+
     for body in (
         '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0&amp; Co</p>',
         '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0 two</p>',

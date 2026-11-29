@@ -864,6 +864,7 @@ def refuse_edit_over_pending_insertion(doc: Any, span: Any, author: str, spans: 
 
 
 def _leading_tables(doc: Any) -> list[Any]:
+    """Return leading body TextTables; a table inside a section stops the walk because ``replace_full_document`` deletes that section whole."""
     return list(
         itertools.takewhile(
             lambda el: supports_service(el, "com.sun.star.text.TextTable") and el.getPropertyValue("TextSection") is None,

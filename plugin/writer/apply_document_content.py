@@ -250,6 +250,12 @@ def _raise_if_document_index(doc: Any) -> None:
 
 
 def _numbered_paragraph_count(doc: Any, limit: int | None = None) -> int:
+    """Count top-level non-table paragraphs with a ``ListLabelString`` (``FN_UNO_PARA_NUM_STRING``, ``sw/source/core/unocore/unocrsrhelper.cxx``).
+
+    ``summarize_written_blocks`` counts only top-level slots (``_BlockLoStyleExtractor`` in
+    ``html_import_styles.py`` skips table content), so skipping ``TextTable`` elements here
+    keeps the ``limit`` window aligned with ``paragraph_count``.
+    """
     paras = (
         el for el in iter_elements(doc.getText().createEnumeration())
         if not supports_service(el, "com.sun.star.text.TextTable")
@@ -1443,7 +1449,7 @@ class ApplyDocumentContent(ToolBase):
         html_import.raise_if_protected_sections(ctx.doc)
         _raise_if_document_index(ctx.doc)
         raise_if_protected_cells(ctx.doc)
-        recorded = edit_is_recorded(ctx.doc)
+        recorded = edit_is_recorded(ctx.doc, review=params.track_reviewable)
         if recorded:
             refuse_foreign_leading_tables(ctx.doc, _recording_author(ctx, params.track_reviewable))
         _kept, format_refusal, own_format = search_mod.format_change_check(

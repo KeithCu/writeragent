@@ -989,7 +989,8 @@ def strip_export_heading_numbers(html: str) -> str:
 # LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
 # template write-paragraph) writes a single &#160; into an empty paragraph in its
 # <xsl:otherwise> branch. StarWriter makes no paragraph for an empty block, so a
-# token holds its place during import and html_import clears it afterwards.
+# token holds its place during import and html_import clears it afterwards
+# (headings and bare <li> fillers are not marked).
 _EMPTY_PARA_FILLER_RE = re.compile(r"(<p\b[^>]*>)\xa0(</p>)")
 
 

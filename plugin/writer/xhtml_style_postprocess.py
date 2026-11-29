@@ -529,11 +529,11 @@ def _drop_field_breaks(body: str) -> str:
 
 # xmloff/source/text/txtparae.cxx exportCharacterData starts rPrevCharIsSpace = true at
 # paragraph start and only text characters reset it, not frame portions, so a space
-# right after a leading as-char frame becomes <text:s/> and common/body.xsl
-# write-breakable-whitespace emits &#160;. The [^\s<&] lookahead keeps an nbsp before
-# a tag, an entity, or a second space; only </span> (inline frame) wrappers match
-# because after a <div> wrapper a plain space would be dropped as paragraph-start
-# whitespace.
+# after any inline frame (whether at paragraph start or after a preceding space)
+# becomes <text:s/> and common/body.xsl write-breakable-whitespace emits &#160;.
+# The [^\s<&] lookahead keeps an nbsp before a tag, an entity, or a second space;
+# only </span> (inline frame) wrappers match because after a <div> wrapper a plain
+# space would be dropped as paragraph-start whitespace.
 _FRAME_SPACE_RE = re.compile(r'(<img\b[^>]*>(?:</p>)?</span>)\xa0(?=[^\s<&])')
 
 
