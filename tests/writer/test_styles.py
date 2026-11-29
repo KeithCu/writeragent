@@ -1787,7 +1787,8 @@ def test_apply_style_parameter_validations():
 
 
 def test_apply_style_undo_unavailable_and_rollback_failed():
-    from plugin.doc.compound_undo import UndoOutcome, UndoUnavailable
+    from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome, UndoUnavailable
+    from plugin.framework.errors import format_error_payload
 
     r1, r2 = MagicMock(), MagicMock()
     for found in (r1, r2):
@@ -1804,9 +1805,10 @@ def test_apply_style_undo_unavailable_and_rollback_failed():
         assert res["status"] == "error"
         assert res["code"] == "UNDO_UNAVAILABLE"
 
+    rb = RollbackFailedError("cannot rollback", RuntimeError("boom"))
     with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
          patch("plugin.writer.styles.commit_or_rollback", return_value=UndoOutcome(
-             error={"code": "ROLLBACK_FAILED", "message": "cannot rollback"}
+             error=format_error_payload(rb), rollback_failure=rb
          )):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
         assert res["status"] == "error"
@@ -2846,35 +2848,22 @@ def test_format_reject_drops_paragraph_restore(portions: list[MagicMock], expect
     assert _format_reject_drops_paragraph_restore(para) is expected
 
 
-def test_apply_to_cursors_open_group_does_not_claim_nothing_changed():
-    from plugin.doc.compound_undo import UndoOutcome
+def test_apply_to_cursors_rollback_failure_returns_owner_dict():
+    from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome
+    from plugin.framework.errors import format_error_payload
     from plugin.writer.styles import apply_to_cursors
 
     ctx = _style_ctx()
-    open_outcome = UndoOutcome(mutate_error=ValueError("x"), group_closed=False)
-    with patch("plugin.writer.styles.commit_or_rollback", return_value=open_outcome):
+    rb = RollbackFailedError("undo failed", ValueError("x"))
+    rb_outcome = UndoOutcome(error=format_error_payload(rb), rollback_failure=rb)
+    with patch("plugin.writer.styles.commit_or_rollback", return_value=rb_outcome):
         reports, err = apply_to_cursors(ctx, [MagicMock()], lambda _c: None, "style 'Heading 1'")
 
     assert reports == []
     assert err is not None
+    assert err["code"] == "ROLLBACK_FAILED"
     assert "Nothing was changed" not in err["message"]
-    assert "undo step could not be closed" in err["message"]
-
-
-def test_apply_to_cursors_not_rolled_back_does_not_claim_nothing_changed():
-    from plugin.doc.compound_undo import UndoOutcome
-    from plugin.writer.styles import apply_to_cursors
-
-    ctx = _style_ctx()
-    not_rolled_back = UndoOutcome(mutate_error=ValueError("x"))
-    with patch("plugin.writer.styles.commit_or_rollback", return_value=not_rolled_back):
-        reports, err = apply_to_cursors(ctx, [MagicMock()], lambda _c: None, "style 'Heading 1'")
-
-    assert reports == []
-    assert err is not None
-    assert err["code"] == "TOOL_EXECUTION_ERROR"
-    assert "Nothing was changed" not in err["message"]
-    assert "may still be in the document" in err["message"]
+    assert "undo failed" in err["message"]
 
 
 def test_coerce_uno_field_builds_enum_and_char_from_strings():

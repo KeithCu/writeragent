@@ -3,8 +3,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo, _is_undo_locked, undo_titles
-from plugin.framework.errors import DocumentDisposedError
+from plugin.doc.compound_undo import (
+    RollbackFailedError,
+    UndoLock,
+    UndoStepOrRollback,
+    WriterCompoundUndo,
+    _is_undo_locked,
+    undo_titles,
+)
+from plugin.framework.errors import DocumentDisposedError, WriterAgentException, format_error_payload
 from plugin.tests.testing_utils import DisposedException, FakeUndoManager
 
 
@@ -347,8 +354,7 @@ def test_undo_step_or_rollback_empty_group_keeps_older_same_title():
             raise RuntimeError("boom")
 
     assert step.rolled_back is False
-    assert step.left_no_entry is True
-    assert step.rollback_error is None
+    assert step.rollback_reason is None
     assert fake.undone == 0
     assert fake.titles == ["WriterAgent: test"]
 
@@ -362,14 +368,71 @@ def test_undo_step_or_rollback_leaves_foreign_top_entry():
     fake = _ForeignLeaveFake()
     doc = _doc_with_undo(fake)
     step = UndoStepOrRollback(doc, "WriterAgent: test")
+    body_exc = RuntimeError("boom")
 
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RollbackFailedError, match="boom") as exc_info:
         with step:
-            raise RuntimeError("boom")
+            raise body_exc
 
+    assert exc_info.value.__cause__ is body_exc
     assert step.rolled_back is False
     assert fake.undone == 0
     assert fake.titles[0] == "User edit"
+
+
+def test_undo_step_or_rollback_failed_undo_raises_rollback_failed():
+    fake = FakeUndoManager(titles=["Earlier"], drop_empty=True, undo_error=RuntimeError("undo broke"))
+    doc = _doc_with_undo(fake)
+    step = UndoStepOrRollback(doc, "WriterAgent: test")
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        with step:
+            fake.record()
+            raise ValueError("body failed")
+
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "undo broke" in str(exc_info.value)
+    assert "body failed" in str(exc_info.value)
+    assert step.rolled_back is False
+
+
+def test_undo_step_or_rollback_failed_leave_raises_rollback_failed():
+    doc, mgr = _mock_undo_doc()
+    mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
+    step = UndoStepOrRollback(doc, "WriterAgent: test")
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        with step:
+            raise ValueError("body failed")
+
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "leave failed" in str(exc_info.value)
+    assert "body failed" in str(exc_info.value)
+    mgr.undo.assert_not_called()
+
+
+def test_undo_step_or_rollback_inside_open_group_defers_to_outer():
+    fake = FakeUndoManager(titles=["Earlier"], drop_empty=True)
+    doc = _doc_with_undo(fake)
+    fake.enterUndoContext("Outer")
+    try:
+        with pytest.raises(RuntimeError, match="inner boom"):
+            with UndoStepOrRollback(doc, "WriterAgent: inner") as step:
+                fake.record()
+                raise RuntimeError("inner boom")
+        assert step.rolled_back is False
+        assert step.rollback_reason is None
+    finally:
+        fake.leaveUndoContext()
+
+
+def test_rollback_failed_error_keeps_writer_agent_exception_details():
+    cause = WriterAgentException("bad input", code="INVALID_PARAM", details={"hint": "fix it"})
+    err = RollbackFailedError("undo broke", cause)
+    assert err.code == "ROLLBACK_FAILED"
+    assert err.details == {"hint": "fix it"}
+    assert "undo broke" in err.message
+    assert "bad input" in err.message
 
 
 def test_undo_step_or_rollback_rolls_back_at_full_stack():
@@ -520,7 +583,7 @@ def test_commit_or_rollback_exception_rolls_back_and_returns_cause():
     assert isinstance(outcome.mutate_error, ValueError)
     assert str(outcome.mutate_error) == "mutation error"
     assert outcome.rolled_back is True
-    assert outcome.group_closed is True
+    assert outcome.rollback_failure is None
     mgr.leaveUndoContext.assert_called_once()
     mgr.undo.assert_called_once()
 
@@ -536,7 +599,8 @@ def test_commit_or_rollback_undo_failure_keeps_cause():
 
     outcome = commit_or_rollback(doc, "Title", mutate)
     assert outcome.error is not None
-    assert outcome.rollback_failure is outcome.error
+    assert isinstance(outcome.rollback_failure, RollbackFailedError)
+    assert outcome.error == format_error_payload(outcome.rollback_failure)
     assert outcome.error["status"] == "error"
     assert outcome.error["code"] == "ROLLBACK_FAILED"
     assert "undo failed" in outcome.error["message"]
@@ -566,12 +630,15 @@ def test_commit_or_rollback_does_not_undo_previous_same_title_action():
     mgr.undo.assert_not_called()
 
 
-def test_undo_outcome_raise_mutate_error():
+def test_undo_outcome_raise_failure():
     from plugin.doc.compound_undo import UndoOutcome
 
-    UndoOutcome().raise_mutate_error()
+    UndoOutcome().raise_failure()
     with pytest.raises(ValueError, match="x"):
-        UndoOutcome(mutate_error=ValueError("x")).raise_mutate_error()
+        UndoOutcome(mutate_error=ValueError("x")).raise_failure()
+    rb = RollbackFailedError("undo failed", ValueError("x"))
+    with pytest.raises(RollbackFailedError, match="undo failed"):
+        UndoOutcome(mutate_error=ValueError("x"), rollback_failure=rb).raise_failure()
 
 
 def test_commit_or_rollback_failed_leave_after_success_is_an_error():
@@ -585,11 +652,10 @@ def test_commit_or_rollback_failed_leave_after_success_is_an_error():
     assert outcome.rollback_failure is None
     assert outcome.error["status"] == "error"
     assert outcome.error["code"] == "UNDO_CONTEXT_LEAK"
-    assert outcome.group_closed is False
     mgr.undo.assert_not_called()
 
 
-def test_commit_or_rollback_failed_leave_after_mutate_error_keeps_nothing_landed_false():
+def test_commit_or_rollback_failed_leave_after_mutate_error_is_a_rollback_failure():
     from plugin.doc.compound_undo import commit_or_rollback
 
     doc, mgr = _mock_undo_doc()
@@ -601,9 +667,10 @@ def test_commit_or_rollback_failed_leave_after_mutate_error_keeps_nothing_landed
         raise ValueError("boom")
 
     outcome = commit_or_rollback(doc, "Title", mutate, session=session)
-    assert isinstance(outcome.mutate_error, ValueError)
-    assert outcome.group_closed is False
-    assert outcome.nothing_landed is False
+    assert isinstance(outcome.rollback_failure, RollbackFailedError)
+    assert "leave failed" in str(outcome.rollback_failure)
+    assert "boom" in str(outcome.rollback_failure)
+    assert outcome.mutate_error is None
     assert outcome.rolled_back is False
     mgr.undo.assert_not_called()
 
@@ -654,27 +721,26 @@ def test_commit_or_rollback_session_discard_error_is_swallowed():
     assert isinstance(outcome.mutate_error, ValueError)
     assert str(outcome.mutate_error) == "original"
     assert outcome.rolled_back is True
-    assert outcome.nothing_landed is True
     mgr.undo.assert_called_once()
 
 
-def test_nothing_landed_follows_the_undo_stack():
+def test_rollback_failure_follows_the_undo_stack():
     from plugin.doc.compound_undo import commit_or_rollback
 
-    # Undo ran -> nothing_landed is True.
+    # 1. Undo ran -> rollback_failure is None.
     doc, _mgr = _mock_undo_doc(titles_seq=[(), ("Title",)])
     outcome = commit_or_rollback(doc, "Title", lambda: (_ for _ in ()).throw(ValueError("boom")))
     assert outcome.rolled_back is True
-    assert outcome.nothing_landed is True
+    assert outcome.rollback_failure is None
 
-    # Titles unchanged after failure -> nothing_landed is True and undo is not called.
+    # 2. Titles unchanged after failure -> rollback_failure is None and undo is not called.
     doc2, mgr2 = _mock_undo_doc(titles_seq=[("Prev",), ("Prev",)])
     outcome2 = commit_or_rollback(doc2, "Title", lambda: (_ for _ in ()).throw(ValueError("refused")))
     assert outcome2.rolled_back is False
-    assert outcome2.nothing_landed is True
+    assert outcome2.rollback_failure is None
     mgr2.undo.assert_not_called()
 
-    # Another entry sits on top with session unchanged -> nothing_landed is False.
+    # 3. Another entry sits on top -> rollback_failure is set with ROLLBACK_FAILED.
     session = MagicMock()
     session.changes = [1]
     doc3, _mgr3 = _mock_undo_doc(titles_seq=[(), ("Other", "Title")])
@@ -682,49 +748,53 @@ def test_nothing_landed_follows_the_undo_stack():
         doc3, "Title", lambda: (_ for _ in ()).throw(ValueError("partial")), session=session
     )
     assert outcome3.rolled_back is False
-    assert outcome3.nothing_landed is False
+    assert outcome3.rollback_failure is not None
+    assert outcome3.rollback_failure.code == "ROLLBACK_FAILED"
 
-    # Unreadable titles before the edit -> nothing_landed is False.
+    # 4. Unreadable titles before the edit -> rollback_failure is set with ROLLBACK_FAILED.
     doc4, mgr4 = _mock_undo_doc()
     mgr4.getAllUndoActionTitles.side_effect = RuntimeError("unreadable")
     outcome4 = commit_or_rollback(doc4, "Title", lambda: (_ for _ in ()).throw(ValueError("boom")))
     assert outcome4.rolled_back is False
-    assert outcome4.nothing_landed is False
+    assert outcome4.rollback_failure is not None
+    assert outcome4.rollback_failure.code == "ROLLBACK_FAILED"
 
-    # Success -> nothing_landed is always False, even when titles are unchanged.
+    # 5. Success -> rollback_failure is always None, even when titles are unchanged.
     doc5, _mgr5 = _mock_undo_doc(titles_seq=[("Prev",), ("Prev",)])
     outcome5 = commit_or_rollback(doc5, "Title", lambda: None)
     assert outcome5.rolled_back is False
-    assert outcome5.nothing_landed is False
+    assert outcome5.rollback_failure is None
 
-    # Full undo stack: EnterListAction dropped the oldest entry, leaving before[:-1].
+    # 6. Full undo stack: EnterListAction dropped the oldest entry, leaving before[:-1].
     doc6, mgr6 = _mock_undo_doc(titles_seq=[("Title", "b", "c"), ("Title", "b")])
     outcome6 = commit_or_rollback(doc6, "Title", lambda: (_ for _ in ()).throw(ValueError("refused")))
     assert outcome6.rolled_back is False
-    assert outcome6.nothing_landed is True
+    assert outcome6.rollback_failure is None
     mgr6.undo.assert_not_called()
 
-    # Nested group: titles never change, and isUndoPossible is False while an outer group is open.
+    # 7. Nested group: titles never change, and isUndoPossible is False while an outer group is open.
     doc7, mgr7 = _mock_undo_doc(titles_seq=[("Outer",), ("Outer",)])
     mgr7.isUndoPossible.return_value = False
     outcome7 = commit_or_rollback(doc7, "Title", lambda: (_ for _ in ()).throw(ValueError("partial")))
     assert outcome7.rolled_back is False
-    assert outcome7.nothing_landed is False
+    assert outcome7.rollback_failure is None
+    assert isinstance(outcome7.mutate_error, ValueError)
     mgr7.undo.assert_not_called()
 
-    # Empty and outermost: same unchanged titles with isUndoPossible True.
+    # 8. Empty and outermost: same unchanged titles with isUndoPossible True.
     doc8, mgr8 = _mock_undo_doc(titles_seq=[("Outer",), ("Outer",)])
     mgr8.isUndoPossible.return_value = True
     outcome8 = commit_or_rollback(doc8, "Title", lambda: (_ for _ in ()).throw(ValueError("refused")))
     assert outcome8.rolled_back is False
-    assert outcome8.nothing_landed is True
+    assert outcome8.rollback_failure is None
     mgr8.undo.assert_not_called()
 
-    # Cleared stack: non-empty before followed by empty after says nothing about what landed.
+    # 9. Cleared stack: non-empty before followed by empty after -> rollback_failure is set.
     doc9, mgr9 = _mock_undo_doc(titles_seq=[("Prev",), ()])
     outcome9 = commit_or_rollback(doc9, "Title", lambda: (_ for _ in ()).throw(ValueError("partial")))
     assert outcome9.rolled_back is False
-    assert outcome9.nothing_landed is False
+    assert outcome9.rollback_failure is not None
+    assert outcome9.rollback_failure.code == "ROLLBACK_FAILED"
     mgr9.undo.assert_not_called()
 
 
@@ -733,7 +803,7 @@ def test_undo_step_or_rollback_full_stack_empty_group():
     with pytest.raises(ValueError, match="refused"):
         with UndoStepOrRollback(doc, "Title") as step:
             raise ValueError("refused")
-    assert step.left_no_entry is True
+    assert step.rollback_reason is None
     assert step.rolled_back is False
     mgr.undo.assert_not_called()
 

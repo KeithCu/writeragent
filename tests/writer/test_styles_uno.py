@@ -1426,7 +1426,7 @@ def test_apply_style_word_contract_one_undo_keeps_redlines_uno(ctx):
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_style_format_text_nested_failure_does_not_claim_nothing_changed_uno(ctx, doc):
+def test_style_format_text_nested_failure_defers_to_outer_uno(ctx, doc):
     from plugin.doc.compound_undo import WriterCompoundUndo
 
     text = doc.getText()
@@ -1460,8 +1460,8 @@ def test_style_format_text_nested_failure_does_not_claim_nothing_changed_uno(ctx
             outer.close()
 
     assert res_nested["status"] == "error", res_nested
-    assert "Nothing was changed" not in res_nested["message"]
-    assert "may still be in the document" in res_nested["message"]
+    assert res_nested.get("code") != "ROLLBACK_FAILED"
+    assert "second step" in res_nested["message"]
     cursor = text.createTextCursor()
     cursor.gotoStart(False)
     cursor.gotoEnd(True)
