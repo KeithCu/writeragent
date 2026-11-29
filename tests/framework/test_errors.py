@@ -1,6 +1,11 @@
 
-import pytest
+import ast
+import inspect
+from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
 from plugin.framework.errors import (
     ToolExecutionError,
     WriterAgentException,
@@ -10,9 +15,7 @@ from plugin.framework.errors import (
     resolve_exception_message,
 )
 from plugin.framework.tool import ToolBase
-from unittest.mock import MagicMock
 from plugin.framework.json_utils import safe_python_literal_eval
-import inspect
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -1412,3 +1415,35 @@ def test_no_partial_uno_exception_calls():
             offenders.extend(_find_partial_uno_exception_calls(py_file.read_text(encoding="utf-8"), rel, arities, mod_uno_excs))
 
     assert offenders == [], f"Partial UNO exception calls (invisible when caught by broad except): {offenders}"
+
+
+def _is_contextmanager_decorator(dec: ast.expr) -> bool:
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if isinstance(target, ast.Name) and target.id in ("contextmanager", "asynccontextmanager"):
+        return True
+    return (
+        isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "contextlib"
+        and target.attr in ("contextmanager", "asynccontextmanager")
+    )
+
+
+def test_no_generator_contextmanager_in_uno_packages():
+    """UNO-facing packages must use class context managers, not @contextmanager."""
+    repo_root = Path(__file__).resolve().parents[2]
+    offenders: list[str] = []
+    for pkg in ("writer", "doc", "notebook"):
+        for py_file in sorted((repo_root / "plugin" / pkg).rglob("*.py")):
+            rel = py_file.relative_to(repo_root).as_posix()
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "contextlib":
+                    for alias in node.names:
+                        if alias.name in ("contextmanager", "asynccontextmanager"):
+                            offenders.append(f"{rel}:{node.lineno}:import {alias.name}")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if any(_is_contextmanager_decorator(dec) for dec in node.decorator_list):
+                        offenders.append(f"{rel}:{node.lineno}:{node.name}")
+
+    assert offenders == [], f"Found @contextmanager in UNO packages: {offenders}"

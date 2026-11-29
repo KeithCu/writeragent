@@ -30,7 +30,7 @@ import gc
 import logging
 import queue
 import threading
-from typing import Any, Callable, Generator
+from typing import Any, Callable
 
 from plugin.framework.queue_executor import pump_main_thread_work_queue, pump_ui_idle
 from plugin.framework.worker_pool import run_in_background
@@ -53,8 +53,7 @@ def gc_suspended() -> bool:
     return _gc_suspend_depth != 0
 
 
-@contextlib.contextmanager
-def automatic_gc_suspended() -> Generator[None, None, None]:
+class automatic_gc_suspended:
     """Keep automatic cyclic GC off while the caller holds SolarMutex and waits.
 
     A wait that never returns to the VCL loop keeps SolarMutex. If a worker
@@ -69,16 +68,27 @@ def automatic_gc_suspended() -> Generator[None, None, None]:
     takes the depth from 0 disables GC, and only the caller that returns it to
     0 re-enables it. A nested or concurrent call never re-enables GC while
     another wait is still running, and GC ends in the state it started in.
+
+    Implemented as a class rather than ``@contextmanager`` so any pyuno
+    exception unwinding through the ``with`` body is not rewritten by generator
+    ``__exit__``.
     """
-    global _gc_suspend_depth, _gc_suspend_was_enabled
-    with _gc_suspend_lock:
-        if _gc_suspend_depth == 0:
-            _gc_suspend_was_enabled = gc.isenabled()
-            gc.disable()
-        _gc_suspend_depth += 1
-    try:
-        yield
-    finally:
+
+    def __enter__(self) -> None:
+        global _gc_suspend_depth, _gc_suspend_was_enabled
+        with _gc_suspend_lock:
+            if _gc_suspend_depth == 0:
+                _gc_suspend_was_enabled = gc.isenabled()
+                gc.disable()
+            _gc_suspend_depth += 1
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> None:
+        global _gc_suspend_depth
         with _gc_suspend_lock:
             _gc_suspend_depth -= 1
             restore = _gc_suspend_depth == 0 and _gc_suspend_was_enabled

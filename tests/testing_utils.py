@@ -639,8 +639,7 @@ def close_draw_family_doc(doc):
     # mid-close sends URP releases on a separate thread (bridge.cxx:Bridge::makeReleaseCall)
     # and soffice aborts (salplug.cxx:SalAbort). Pausing GC defers collection until
     # close returns, when automatic_gc_suspended's restore safely collects. The try
-    # stays inside the with because a generator context manager rewrites PyUNO
-    # exceptions (docs/framework/exception-policy.md).
+    # is inside the with so a close failure is logged before GC is restored and collected.
     with automatic_gc_suspended():
         try:
             if hasattr(doc, "close"):

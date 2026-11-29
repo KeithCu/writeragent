@@ -18,9 +18,9 @@ from __future__ import annotations
 import logging
 import re
 import zlib
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from html import escape as html_escape, unescape as html_unescape
-from typing import Any, Callable, Generator, Iterator, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
@@ -207,24 +207,62 @@ def _store_flat_odf_showing_changes(model: Any, ctx: Any, file_url: str) -> None
             model.enableSetModified()
 
 
-@contextmanager
-def _hidden_copy_showing_changes(model: Any, ctx: Any) -> Generator[Any, None, None]:
-    """Yield a hidden scratch copy of *model* that keeps its pending deletions."""
-    with with_temp_buffer(ext=FODT_EXTENSION) as (_path, url):
+class _hidden_copy_showing_changes:
+    """Context manager yielding a hidden scratch copy of *model* that keeps its pending deletions.
+
+    Implemented as a class rather than ``@contextmanager`` because generator
+    ``__exit__`` assigns ``__traceback__`` while unwinding, which pyuno routes
+    into the UNO struct (``pyuno/source/module/uno.py:_uno_struct__setattr__``),
+    rewriting UNO exceptions (see ``docs/framework/exception-policy.md``).
+    """
+
+    def __init__(self, model: Any, ctx: Any) -> None:
+        self._model: Any = model
+        self._ctx: Any = ctx
+        self._temp_buf: with_temp_buffer | None = None
+        self._copy: Any = None
+
+    def __enter__(self) -> Any:
+        temp_buf = with_temp_buffer(ext=FODT_EXTENSION)
+        _path, url = temp_buf.__enter__()
         try:
-            _store_flat_odf_showing_changes(model, ctx, url)
-            copy = load_scratch_document(get_desktop(ctx), url)
+            _store_flat_odf_showing_changes(self._model, self._ctx, url)
+            copy = load_scratch_document(get_desktop(self._ctx), url)
         except Exception as e:
+            temp_buf.__exit__(None, None, None)
             reraise_if_disposed(e)
             if isinstance(e, ToolExecutionError):
                 raise
             raise ToolExecutionError("Could not read the document (%s)." % _reason(e)) from e
+        except BaseException:
+            temp_buf.__exit__(None, None, None)
+            raise
         if copy is None:
+            temp_buf.__exit__(None, None, None)
             raise ToolExecutionError("Could not read the document (no scratch document).")
+        self._temp_buf = temp_buf
+        self._copy = copy
+        return copy
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> None:
+        copy = self._copy
+        temp_buf = self._temp_buf
+        self._copy = None
+        self._temp_buf = None
         try:
-            yield copy
+            if copy is not None:
+                best_effort(
+                    lambda: close_scratch_document(copy),
+                    "_hidden_copy_showing_changes: close copy failed",
+                )
         finally:
-            best_effort(lambda: close_scratch_document(copy), "_hidden_copy_showing_changes: close copy failed")
+            if temp_buf is not None:
+                temp_buf.__exit__(exc_type, exc, tb)
 
 
 def _export_starwriter_html(doc: Any) -> str:
