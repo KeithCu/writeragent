@@ -2179,6 +2179,20 @@ def test_header_datetime_number_format_roundtrip_uno(ctx, doc):
     header = style.getPropertyValue("HeaderText")
     header.setString("")
 
+    # Default unformatted date and time fields must omit data-number-format*.
+    def_date = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    def_date.setPropertyValue("IsDate", True)
+    def_time = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    def_time.setPropertyValue("IsDate", False)
+    header.insertTextContent(header.getEnd(), def_date, False)
+    header.insertString(header.getEnd(), " | ", False)
+    header.insertTextContent(header.getEnd(), def_time, False)
+    doc.getTextFields().refresh()
+    got_default = _get(doc, ctx, "header")
+    assert got_default["status"] == "ok", got_default
+    assert "data-number-format" not in got_default["content"], got_default["content"]
+
+    header.setString("")
     nf = doc.getNumberFormats()
     # Explicit en-US and de-DE locales so the month-name assertions do not depend on the profile locale.
     en_us = uno.createUnoStruct("com.sun.star.lang.Locale")

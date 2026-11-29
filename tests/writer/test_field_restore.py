@@ -993,3 +993,15 @@ def test_insert_restored_field_resolves_number_format():
     passed_locale = nf.queryKey.call_args.args[1]
     assert (passed_locale.Language, passed_locale.Country) == ("de", "DE")
     field.setPropertyValue.assert_any_call("NumberFormat", 10099)
+
+    # BCP-47 tags with script subtag map to Language="qlt", Variant=tag.
+    nf.reset_mock()
+    nf.queryKey.return_value = 10100
+    _insert_restored_field(
+        model,
+        text_range,
+        "date",
+        {"number_format": "DD.%20MMMM%20YYYY", "number_format_locale": "sr-Latn-RS"},
+    )
+    qlt_locale = nf.queryKey.call_args.args[1]
+    assert (qlt_locale.Language, qlt_locale.Country, qlt_locale.Variant) == ("qlt", "", "sr-Latn-RS")

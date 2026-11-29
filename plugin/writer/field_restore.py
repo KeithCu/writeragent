@@ -214,11 +214,18 @@ def _parse_uno_datetime(dt_str: str) -> Any:
 
 def _parse_uno_locale(tag: str) -> Any:
     """Parse a BCP-47-style tag into a com.sun.star.lang.Locale struct."""
-    parts = tag.strip().split("-")
+    clean = tag.strip()
+    parts = clean.split("-")
     loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
+    # LibreOffice stores BCP-47 tags with a script subtag or >2 subtags as Language="qlt", Variant=tag.
+    if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 4):
+        loc.Language = "qlt"
+        loc.Country = ""
+        loc.Variant = clean
+        return loc
     loc.Language = parts[0] if parts else ""
     loc.Country = parts[1] if len(parts) > 1 else ""
-    loc.Variant = "-".join(parts[2:]) if len(parts) > 2 else ""
+    loc.Variant = ""
     return loc
 
 
@@ -237,11 +244,14 @@ def _resolve_number_format_key(model: Any, fmt_str: str, loc_tag: str = "") -> i
         return None
 
 
-def _restored_field_properties(title: str, props: dict[str, str]) -> list[tuple[str, Any]]:
+def _restored_field_properties(
+    title: str, props: dict[str, str],
+) -> tuple[list[tuple[str, Any]], tuple[str, str] | None]:
     spec = HEADER_FIELD_SPECS.get(title)
     if spec is None:
-        return []
+        return [], None
     pairs: list[tuple[str, Any]] = [spec.fixed_flag] if spec.fixed_flag is not None else []
+    number_format: tuple[str, str] | None = None
     fixed_set = False
     for prop in spec.props:
         if prop.kind in ("fixed_text", "fixed_datetime"):
@@ -263,20 +273,21 @@ def _restored_field_properties(title: str, props: dict[str, str]) -> list[tuple[
             raw_val = props.get(prop.token_key)
             if raw_val:
                 loc_tag = url_unquote(props.get("number_format_locale", ""))
-                pairs.append((prop.uno_name, (url_unquote(raw_val), loc_tag)))
+                number_format = (url_unquote(raw_val), loc_tag)
         elif prop.kind == "page_subtype":
             raw_val = props.get(prop.token_key)
             pairs.append((prop.uno_name, uno.Enum("com.sun.star.text.PageNumberType", raw_val if raw_val is not None else str(prop.default))))
-        elif prop.kind == "enum_int":
-            assert prop.vals is not None
-            raw_val = props.get(prop.token_key)
-            if prop.always_set or (raw_val is not None and raw_val in prop.vals):
-                pairs.append((prop.uno_name, prop.vals[raw_val if raw_val is not None else str(prop.default)]))
-        elif prop.kind in ("int", "level"):
-            raw_val = props.get(prop.token_key)
-            if prop.always_set or raw_val is not None:
-                pairs.append((prop.uno_name, int(raw_val) if raw_val is not None else int(prop.default)))
-    return pairs
+        elif prop.kind in ("enum_int", "int", "level"):
+            if prop.kind == "enum_int":
+                assert prop.vals is not None
+                raw_val = props.get(prop.token_key)
+                if prop.always_set or (raw_val is not None and raw_val in prop.vals):
+                    pairs.append((prop.uno_name, prop.vals[raw_val if raw_val is not None else str(prop.default)]))
+            else:
+                raw_val = props.get(prop.token_key)
+                if prop.always_set or raw_val is not None:
+                    pairs.append((prop.uno_name, int(raw_val) if raw_val is not None else int(prop.default)))
+    return pairs, number_format
 
 
 def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[str, str] | None = None) -> None:
@@ -289,14 +300,12 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
         reraise_if_disposed(e)
         log.debug("_insert_restored_field createInstance failed for %s: %s", service, e)
         raise ToolExecutionError("Could not restore the %s field." % title) from e
-    pairs = _restored_field_properties(title, props or {})
+    pairs, number_format = _restored_field_properties(title, props or {})
+    if number_format is not None:
+        key = _resolve_number_format_key(model, *number_format)
+        if key is not None:
+            pairs.append(("NumberFormat", key))
     for name, value in pairs:
-        if name == "NumberFormat" and isinstance(value, tuple):
-            fmt_str, loc_tag = value
-            key = _resolve_number_format_key(model, fmt_str, loc_tag)
-            if key is None:
-                continue
-            value = key
         try:
             field.setPropertyValue(name, value)
         except Exception as e:

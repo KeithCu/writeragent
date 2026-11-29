@@ -1216,13 +1216,20 @@ def _header_field_title(field: Any) -> str | None:
     return None
 
 
+# NumberFormatIndex.idl:158,212 — SwDateTimeField assigns DATE_SYSTEM_SHORT / TIME_HHMMSS
+# when no explicit format is chosen (sw/source/core/fields/flddat.cxx:53,55).
+_DEFAULT_DATETIME_FORMAT_INDEX = {"date": 18, "time": 40}
+
+
 def _format_uno_locale(loc: Any) -> str:
     """Format a com.sun.star.lang.Locale struct as a BCP-47-style tag."""
     lang = (loc.Language or "").strip()
     if not lang:
         return ""
-    country = (loc.Country or "").strip()
     variant = (loc.Variant or "").strip()
+    if lang == "qlt" and variant:
+        return variant
+    country = (loc.Country or "").strip()
     parts = [lang]
     if country:
         parts.append(country)
@@ -1241,8 +1248,8 @@ def _read_number_format(field: Any, title: str, model: Any) -> tuple[str, str] |
         nf = model.getNumberFormats()
         fmt_props = nf.getByKey(key)
         loc = fmt_props.getPropertyValue("Locale")
-        # Skip the locale's standard date (2) or time (4) format so default fields emit no attribute.
-        std_key = nf.getStandardFormat(2 if title == "date" else 4, loc)
+        # Skip the format SwDateTimeField assigns by default (flddat.cxx:53,55) so plain fields emit no attribute.
+        std_key = nf.getFormatIndex(_DEFAULT_DATETIME_FORMAT_INDEX[title], loc)
         if key == std_key:
             return None
         fmt_str = fmt_props.getPropertyValue("FormatString")
@@ -1328,10 +1335,9 @@ def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) 
                 continue
             val = props[spec.uno_name]
             if spec.kind == "number_format":
-                val = props[spec.uno_name]
-                fmt_str, loc_tag = val if isinstance(val, tuple) else (val, "")
+                fmt_str, loc_tag = val
                 if fmt_str:
-                    attrs += f' {spec.attr}="{html_escape(str(fmt_str), quote=True)}"'
+                    attrs += f' {spec.attr}="{html_escape(fmt_str, quote=True)}"'
                     if loc_tag:
                         attrs += f' data-number-format-locale="{html_escape(loc_tag, quote=True)}"'
             elif spec.kind in ("enum_int", "page_subtype"):

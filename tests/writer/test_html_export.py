@@ -698,6 +698,12 @@ def test_extract_and_inject_date_number_format_and_docinfo_fixed():
     p_std_date = MagicMock()
     p_std_date.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else std_date_f
 
+    std_time_f = MagicMock()
+    std_time_f.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.DateTime"
+    std_time_f.getPropertyValue.side_effect = lambda name: {"IsDate": False, "IsFixed": False, "NumberFormat": 40}[name]
+    p_std_time = MagicMock()
+    p_std_time.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else std_time_f
+
     title_f = MagicMock()
     title_f.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.docinfo.Title"
     title_f.getPropertyValue.side_effect = lambda name: {"IsFixed": True, "CurrentPresentation": "Frozen Title"}[name]
@@ -712,7 +718,7 @@ def test_extract_and_inject_date_number_format_and_docinfo_fixed():
 
     para = MagicMock()
     para.supportsService.return_value = False
-    para.createEnumeration.return_value = FakeUnoEnum([p_date, p_std_date, p_title, p_wc])
+    para.createEnumeration.return_value = FakeUnoEnum([p_date, p_std_date, p_std_time, p_title, p_wc])
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([para])
 
@@ -723,7 +729,7 @@ def test_extract_and_inject_date_number_format_and_docinfo_fixed():
     fmt_std.getPropertyValue.side_effect = lambda name: "MM/DD/YY" if name == "FormatString" else loc
     nf = MagicMock()
     nf.getByKey.side_effect = lambda key: fmt_custom if key == 10041 else fmt_std
-    nf.getStandardFormat.return_value = 36
+    nf.getFormatIndex.side_effect = lambda idx, _loc: 36 if idx == 18 else 40
     model = MagicMock()
     model.getNumberFormats.return_value = nf
 
@@ -731,17 +737,27 @@ def test_extract_and_inject_date_number_format_and_docinfo_fixed():
     assert fields == [
         {"title": "date", "IsFixed": False, "NumberFormat": ("MMMM D, YYYY", "en-US")},
         {"title": "date", "IsFixed": False},
+        {"title": "time", "IsFixed": False},
         {"title": "title", "IsFixed": True, "CurrentPresentation": "Frozen Title"},
         {"title": "word-count", "NumberingType": 2},
     ]
     out = _inject_header_field_attributes(
-        '<p><span title="date">x</span> | <span title="date">d</span> | <span title="title">y</span> | <span title="word-count">z</span></p>',
+        '<p><span title="date">x</span> | <span title="date">d</span> | <span title="time">t</span> | <span title="title">y</span> | <span title="word-count">z</span></p>',
         fields,
     )
     assert '<span title="date" data-number-format="MMMM D, YYYY" data-number-format-locale="en-US">x</span>' in out
-    assert '|<span' not in out and '<span title="date">d</span>' in out
+    assert '<span title="date">d</span>' in out
+    assert '<span title="time">t</span>' in out
     assert '<span title="title" data-fixed="true" data-content="Frozen Title">y</span>' in out
     assert '<span title="word-count" data-numbering-type="ROMAN_UPPER">z</span>' in out
+
+
+def test_format_uno_locale_handles_qlt():
+    from types import SimpleNamespace
+    from plugin.writer.html_export import _format_uno_locale
+
+    assert _format_uno_locale(SimpleNamespace(Language="qlt", Country="", Variant="sr-Latn-RS")) == "sr-Latn-RS"
+    assert _format_uno_locale(SimpleNamespace(Language="de", Country="DE", Variant="")) == "de-DE"
 
 
 def test_extract_header_fields_number_format_failure_keeps_fixed_datetime():
