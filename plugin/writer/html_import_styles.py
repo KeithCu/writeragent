@@ -757,6 +757,10 @@ LINK_TARGET_NOT_FOUND = "LINK_TARGET_NOT_FOUND"
 
 StyleSkipCode = Literal["STYLE_IGNORED_PARTIAL_MATCH"]
 
+FORMATTING_KEPT = "kept"  # new text has the old runs' formatting
+FORMATTING_FLATTENED = "flattened"  # recorded whole-range replace over several runs: one run's look after Accept
+FORMATTING_REMAPPED = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
+
 
 @dataclass
 class WriteReport:
@@ -775,9 +779,11 @@ class WriteReport:
     outline hyperlinks updated after a heading rename, and ``stale_links`` maps
     each ``|outline`` URL still naming an old title to its reason. ``tables_added``
     is internal (not reported): tables the import added, or None when not measured.
-    ``flattened_formatting`` is True when a recorded plain replace gave the new text one
-    run's formatting over a range of several runs; the result message then does not claim
-    the formatting was preserved. all_matches merges one report per match with ``extend``.
+    ``formatting`` says how a plain replace treated character formatting: ``kept``,
+    ``flattened`` (a recorded whole-range replace over several runs gave the new text one
+    run's look) or ``remapped`` (an untracked whole-range replace over several runs kept
+    run boundaries at their old offsets); the result message claims "(formatting preserved)"
+    only for ``kept``. all_matches merges one report per match with ``extend``.
     """
 
     unapplied_para: list[str] = field(default_factory=list)
@@ -789,7 +795,12 @@ class WriteReport:
     links_retargeted: int = 0
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
     tables_added: int | None = None
-    flattened_formatting: bool = False
+    formatting: str = FORMATTING_KEPT
+
+    def note_formatting(self, outcome: str) -> None:
+        """Keep the first outcome that is not FORMATTING_KEPT; later kept replaces do not clear a loss."""
+        if self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED):
+            self.formatting = outcome
 
     def extend(self, other: WriteReport) -> None:
         self.unapplied_para.extend(other.unapplied_para)
@@ -797,7 +808,7 @@ class WriteReport:
         self.style_tokens = list(dict.fromkeys(self.style_tokens + other.style_tokens))
         self.math.extend(other.math)
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
-        self.flattened_formatting = self.flattened_formatting or other.flattened_formatting
+        self.note_formatting(other.formatting)
 
 
 def attach_write_report(

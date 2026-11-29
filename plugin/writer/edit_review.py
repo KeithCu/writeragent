@@ -52,7 +52,7 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Callable, ClassVar, TypeVar
+from typing import Any, Callable, ClassVar, NamedTuple, TypeVar
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
@@ -87,10 +87,11 @@ from plugin.framework.errors import (
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_ctx
+from plugin.writer import html_import_styles
 from plugin.writer import review_authors
 from plugin.writer import review_scan as _review_scan
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
-from plugin.writer.html_import import recorded_replace_keeps_formatting, replace_preserving_format
+from plugin.writer.html_import import replace_preserving_format, whole_replace_keeps_formatting
 from plugin.writer.record_changes import (
     INSERT_DELETE_REDLINES,
     is_recording_changes,
@@ -100,7 +101,7 @@ from plugin.writer.record_changes import (
     redline_spans,
 )
 from plugin.writer.review_view_attachment import refresh_review_toolbar
-from plugin.writer.word_diff_split import split_change
+from plugin.writer.word_diff_split import SplitResult, SubEdit, split_change
 
 log = logging.getLogger(__name__)
 
@@ -1060,32 +1061,108 @@ class EditReviewSession:
 # ---------------------------------------------------------------------------
 
 
-_OFFSET_SAFE_PORTION_TYPES = frozenset({"Text", "SoftPageBreak"})
+class _BlockChange(NamedTuple):
+    start: int  # code-point offsets into found.getString()
+    end: int
+    kind: str  # RedlineType
+    author: str
 
 
-def _block_safe_for_surgical(found: Any) -> bool:
-    """True only when *found* is a SINGLE paragraph whose portions are all offset-safe (plain text
-    or an automatic page break) and which has no tracked changes -- the case where getString() char
-    offsets line up with the live cursor's goRight stops. A multi-paragraph block, a struck
-    (tracked-deletion) run, or a real content portion (field/footnote/etc.) makes them diverge, so
-    the surgical sub-edits would land in the wrong place. Best-effort: any doubt -> False, and the
-    caller falls back to the whole-block replace (which handles every case).
+def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
+    """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
+
+    Safe means a single paragraph whose portions are ``Text``, ``SoftPageBreak``, or ``Redline``.
+    ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and ``lcl_ExportRedline``
+    (``unoportenum.cxx:1149``) clip redline portions to *found*: a change starting before *found*
+    runs from 0 and one ending after *found* runs to the end; a change covering all of *found*
+    leaves no portion and is not listed (callers' write guards decide that case beforehand).
     """
     try:
         paras = found.createEnumeration()
         seen = 0
+        offset = 0
+        spans: list[_BlockChange] = []
+        open_redlines: list[tuple[int, str, str]] = []
         for para in iter_elements(paras):
             seen += 1
             if seen > 1 or not para.supportsService("com.sun.star.text.Paragraph"):
-                return False  # multi-paragraph or a table/other node
+                return None  # multi-paragraph or a table/other node
             portions = para.createEnumeration()
             for portion in iter_elements(portions):
-                if str(portion.TextPortionType) not in _OFFSET_SAFE_PORTION_TYPES:
-                    return False  # field / footnote / ruby / redline mark -> offsets diverge
-        return seen == 1
+                ptype = str(portion.TextPortionType)
+                if ptype in ("Text", "SoftPageBreak"):
+                    offset += len(portion.getString())
+                elif ptype == "Redline":
+                    kind = str(portion.RedlineType)
+                    author = str(portion.RedlineAuthor)
+                    if bool(portion.IsStart):
+                        open_redlines.append((offset, kind, author))
+                    else:
+                        start = 0
+                        for idx in range(len(open_redlines) - 1, -1, -1):
+                            if open_redlines[idx][1] == kind and open_redlines[idx][2] == author:
+                                start = open_redlines.pop(idx)[0]
+                                break
+                        spans.append(_BlockChange(start, offset, kind, author))
+                else:
+                    return None  # field / footnote / ruby -> offsets diverge
+        if seen != 1:
+            return None
+        for start, kind, author in open_redlines:
+            spans.append(_BlockChange(start, offset, kind, author))
+        return spans
     except Exception:
-        log.debug("edit_review: _block_safe_for_surgical check failed; treating as unsafe", exc_info=True)
-        return False
+        log.debug("edit_review: _block_redline_spans check failed; treating as unsafe", exc_info=True)
+        return None
+
+
+def _visible_sub_edits(
+    raw: str, new_text: str, spans: list[_BlockChange], threshold: float
+) -> SplitResult:
+    """Diff *new_text* against the visible text (pending Delete spans removed) and map offsets to *raw*.
+
+    A visible offset that sits exactly at a struck run maps before it, so a sub-edit starting
+    there takes the struck text into its raw range and ``_touches_pending_change`` refuses it.
+    """
+    deletes = sorted((s.start, s.end) for s in spans if s.kind == "Delete" and s.end > s.start)
+    if not deletes:
+        return split_change(raw, new_text, threshold)
+    parts: list[str] = []
+    pos = 0
+    for s, e in deletes:
+        if s > pos:
+            parts.append(raw[pos:s])
+        if e > pos:
+            pos = e
+    parts.append(raw[pos:])
+    visible = "".join(parts)
+    result = split_change(visible, new_text, threshold)
+
+    def to_raw(v: int) -> int:
+        r = v
+        for s, e in deletes:
+            if s < r:
+                r += e - s
+            else:
+                break
+        return r
+
+    return SplitResult(
+        result.mode,
+        result.fraction_changed,
+        [SubEdit(to_raw(se.old_start), to_raw(se.old_end), se.old_text, se.new_text) for se in result.sub_edits],
+    )
+
+
+def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
+    """True when *se* shares a char with or abuts a foreign change, or contains any struck text."""
+    for span in spans:
+        if span.author not in review_authors.AGENT_AUTHORS:
+            if span.start <= se.old_end and se.old_start <= span.end:
+                return True
+        if span.kind == "Delete" and span.start < se.old_end and se.old_start < span.end:
+            return True
+    return False
 
 
 _SURGICAL_UNDO_TITLE = "WriterAgent surgical edit"
@@ -1230,15 +1307,17 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
 
 
 def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, new_text: str,
-                            review: bool) -> bool:
+                            review: bool) -> str:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
 
-    In review mode each sub-change gets its own tracked Delete+Insert with its own
-    accept/reject outcome; untracked sub-edits keep every unchanged word's formatting.
-    *review* selects only whether recorded deletions use the split deletion author. Returns
-    False when a recorded whole-block replace over several runs gives the new text one
-    run's formatting.
+    The diff runs on the block as the model saw it (pending deletions omitted) and maps
+    sub-edit offsets back to the live paragraph. A block with another author's pending change
+    stays surgical unless a sub-edit shares a character with or abuts that change, or contains
+    struck text; otherwise, and for multi-paragraph or non-text blocks, the whole block is
+    replaced at once. Returns one of ``html_import_styles.FORMATTING_*``: ``kept``,
+    ``flattened`` (recorded whole-block replace over several runs), or ``remapped`` (untracked
+    whole-block replace over several runs).
 
     Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group,
@@ -1246,9 +1325,14 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     """
     split_author = review and review_authors.split_author_colors()
 
-    def _whole() -> bool:
+    def _whole() -> str:
         original = found.getString()
-        keeps = not is_recording_changes(doc) or recorded_replace_keeps_formatting(found)
+        if whole_replace_keeps_formatting(found):
+            outcome_fmt = html_import_styles.FORMATTING_KEPT
+        elif is_recording_changes(doc):
+            outcome_fmt = html_import_styles.FORMATTING_FLATTENED
+        else:
+            outcome_fmt = html_import_styles.FORMATTING_REMAPPED
         if split_author:
             def do_mutate() -> None:
                 session.record_mutation(
@@ -1274,16 +1358,20 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author),
                 original_preview=_preview(original), proposed_preview=_preview(new_text))
-        return keeps
+        return outcome_fmt
 
-    result = split_change(found.getString(), new_text, config.get_config("doc.agent_edit_diff_threshold"))
+    spans = _block_redline_spans(found)
+    result = _visible_sub_edits(
+        found.getString(), new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
+    )
     if result.is_surgical and not result.sub_edits:
-        return True
+        return html_import_styles.FORMATTING_KEPT
 
     if (
-        not result.is_surgical
+        spans is None
+        or not result.is_surgical
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
-        or not _block_safe_for_surgical(found)
+        or any(_touches_pending_change(se, spans) for se in result.sub_edits)
     ):
         return _whole()
 
@@ -1336,7 +1424,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
         raise undo_unavailable_error("this content edit") from exc
 
     outcome.raise_failure()
-    return True
+    return html_import_styles.FORMATTING_KEPT
 
 
 def build_writer_rewrite_prompt(original_text: str, instructions: str) -> str:

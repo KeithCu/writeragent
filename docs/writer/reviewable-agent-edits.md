@@ -217,6 +217,11 @@ boundaries outside the changed words do not move:
   sub-edits when Track Changes is off) — one reviewable change per sub-edit when recording — when the
   changed-word fraction is below a threshold (default **0.6**).
   Identical `old` and `new` produce no sub-edits and no redline, including when the selection is longer than the 4000-word cap. That cap applies to the whole word list only when it fits; when it does not, the common word prefix and suffix are removed first, and only a middle that is still over 4000 words becomes one whole-block edit.
+* The diff runs on the block as the model saw it (pending deletions omitted) and maps sub-edit offsets
+  back to the live paragraph; a block that holds another author's pending change stays surgical as
+  long as no sub-edit shares a character with or abuts (boundary equals boundary) that change and no
+  sub-edit contains struck text. Otherwise, and for several paragraphs, fields, or footnotes, the
+  whole-block replace runs.
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure.
 * HTML/import paths use atomic delete-then-import so review mode never leaves a bare deletion
@@ -507,11 +512,12 @@ When the user turns on Track Changes > Record while agent review is Off, operati
   Reject removes the link (`lcl_SetRedline` does not save `RES_TXTATR_INETFMT`), so
   `style_format_text` lists the `HyperLink*` names as not recorded and sets `style_unreviewed: true`.
   Adding a link to plain text is recorded normally.
-* **A recorded whole-block plain replace keeps one run's formatting.** When the surgical split does
-  not run (a paragraph that holds a redline, field or footnote, or a change over
-  `doc.agent_edit_diff_threshold`), the new text goes in once after the longest run.
-  Over several runs the result message says the bold, italic or links on the rest are gone after
-  Accept instead of "(formatting preserved)" (`recorded_replace_keeps_formatting`).
+* **Whole-block plain replaces over several runs do not claim "(formatting preserved)".** When the
+  surgical split does not run (a sub-edit touches another author's pending change or struck text, a
+  paragraph holds a field or footnote, or the change exceeds `doc.agent_edit_diff_threshold`), a
+  recorded fallback gives the new text one run's formatting and the result message says what is gone
+  after Accept, while an untracked fallback keeps run boundaries at their old positions and drops the
+  "(formatting preserved)" claim (`whole_replace_keeps_formatting`).
 * **Grammar language detection** (`doc.grammar_proofreader_detect_language`) writes `CharLocale`
   with recording suspended, so it never adds a Format redline or changes another author's insertion.
 * **Extend selection** streams the continuation at a cursor after the selection and never writes the selection; at the end it removes the untracked continuation and inserts it once as a recorded insertion.

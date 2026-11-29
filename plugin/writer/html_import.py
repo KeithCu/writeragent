@@ -2494,13 +2494,14 @@ def _step_replace_characters(text: Any, main_cursor: Any, old_text: str, new_tex
             _replace_run_text(text, main_cursor, old, new, inside_run=False)
 
 
-def recorded_replace_keeps_formatting(target_range: Any) -> bool:
-    """True when a recorded ``replace_preserving_format`` of *target_range* keeps its character formatting.
+def whole_replace_keeps_formatting(target_range: Any) -> bool:
+    """True when a whole-range ``replace_preserving_format`` of *target_range* keeps its character formatting.
 
-    The recorded path inserts the new text once, after the longest run, so it is safe only when
-    the range is one text run; over several runs (or a field) the bold, italic or link of the
-    other runs is gone after Accept. Runs split by another author's redline marks also count as
-    several, so this can under-report.
+    True when the range is one text run. Recorded, the new text goes in once after the longest
+    run, so over several runs the bold, italic or link of the other runs is gone after Accept;
+    untracked, ``_replace_untracked`` maps the old runs onto the new text by position, so a
+    changed length moves every later run boundary. Runs split by another author's redline marks
+    also count as several, so this can under-report.
     """
     return len(_text_runs(target_range, in_redlines=True)) == 1
 
