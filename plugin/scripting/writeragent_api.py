@@ -2394,7 +2394,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_fill_fields", page=page, fields=fields))
 
     def get_summary(self, *, page: int | None = None) -> _Item:
-        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept.
+        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.

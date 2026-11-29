@@ -342,3 +342,29 @@ class TestTextHasRealHtmlTag:
         assert text_has_real_html_tag("<!-- note -->") is True
         assert text_has_real_html_tag("<br/>") is True
         assert text_has_real_html_tag("<widget/>") is True
+
+
+def test_escape_prose_angle_brackets_keeps_long_attribute_values():
+    from plugin.framework.html_stripper import escape_prose_angle_brackets
+
+    img = f'<p>x <img alt="" src="data:image/png;base64,{"A" * 4000}" style="width:2cm"/> y</p>'
+    href = f'<p><a href="https://e.com/?q={"a" * 400}">link</a></p>'
+    lo_para = f'<p data-lo-para=\'{{"k": "{"v" * 400}"}}\'>t</p>'
+    assert escape_prose_angle_brackets(img) == img
+    assert escape_prose_angle_brackets(href) == href
+    assert escape_prose_angle_brackets(lo_para) == lo_para
+
+    non_element = f'x <foo "{"a" * 300}"> tail'
+    assert escape_prose_angle_brackets(non_element).startswith('x &lt;foo "')
+
+    raw_lt = f'He said <b "{"z" * 300} <p>next</p>'
+    assert escape_prose_angle_brackets(raw_lt).startswith('He said &lt;b "')
+
+
+def test_html_to_search_text_skips_long_attribute_values():
+    from plugin.framework.html_stripper import html_to_search_text
+
+    img_html = f'<p>Pic <img src="data:image/png;base64,{"A" * 3000}"/> end</p>'
+    href_html = f'<p>See <a href="https://e.com/?q={"a" * 300}">the link</a></p>'
+    assert html_to_search_text(img_html) == "Pic end"
+    assert html_to_search_text(href_html) == "See the link"

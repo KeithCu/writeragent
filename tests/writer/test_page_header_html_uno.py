@@ -2035,3 +2035,27 @@ def test_header_page_count_keeps_visible_numbering_uno(ctx, doc):
     assert res["status"] == "ok", res
     doc.getTextFields().refresh()
     assert style.getPropertyValue("HeaderText").getString() == "of 3"
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_logo_past_tag_limit_round_trips_uno(ctx, doc):
+    from plugin.tests.testing_utils import logo_32_path
+    from plugin.writer.images.image_tools import insert_image_into_header_footer
+
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    insert_image_into_header_footer(
+        doc, logo_32_path(), "header", width_mm=12, height_mm=12, style_name=_style_name(doc), ctx=ctx,
+    )
+    got = _get(doc, ctx, "header", include_images=True)
+    assert got["status"] == "ok", got
+    images = got.get("images") or []
+    assert images, got
+
+    applied = _set(doc, ctx, "header", got["content"])
+    assert applied["status"] == "ok", applied
+    got2 = _get(doc, ctx, "header", include_images=True)
+    assert got2["status"] == "ok", got2
+    assert images[0] in (got2.get("images") or []), got2
+    assert "<img" not in _region_text(doc, "header").getString()
