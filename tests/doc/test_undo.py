@@ -110,7 +110,7 @@ def test_commit_or_rollback_mutation_error_shape_and_extras(extra_kwargs, expect
         raise RuntimeError("boom")
 
     res = commit_or_rollback_mutation(
-        _failing_undo_doc(), "Title", mutate, "Undo unavail", "Rollback failed", **extra_kwargs
+        _failing_undo_doc(), "Title", mutate, "this test edit", "Rollback failed", **extra_kwargs
     )
     assert res is not None
     assert res["status"] == "error"
@@ -130,12 +130,13 @@ def test_commit_or_rollback_mutation_success():
     doc.getUndoManager.return_value = mgr
 
     res = commit_or_rollback_mutation(
-        doc, "Title", lambda: None, "Undo unavail", "Rollback failed"
+        doc, "Title", lambda: None, "this test edit", "Rollback failed"
     )
     assert res is None
 
 
 def test_commit_or_rollback_mutation_undo_unavailable():
+    from plugin.doc.compound_undo import undo_unavailable_message
     from plugin.doc.undo import commit_or_rollback_mutation
 
     doc = MagicMock()
@@ -144,11 +145,12 @@ def test_commit_or_rollback_mutation_undo_unavailable():
     doc.getUndoManager.return_value = mgr
 
     res = commit_or_rollback_mutation(
-        doc, "Title", lambda: None, "Undo unavail", "Rollback failed"
+        doc, "Title", lambda: None, "this test edit", "Rollback failed"
     )
     assert res is not None
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("this test edit")
 
 
 def test_commit_or_rollback_mutation_exception_reports_error():
@@ -158,7 +160,7 @@ def test_commit_or_rollback_mutation_exception_reports_error():
         raise RuntimeError("boom")
 
     res = commit_or_rollback_mutation(
-        _failing_undo_doc(), "Title", mutate, "Undo unavail", "Rollback failed"
+        _failing_undo_doc(), "Title", mutate, "this test edit", "Rollback failed"
     )
     assert res is not None
     assert res["status"] == "error"
@@ -174,7 +176,7 @@ def test_commit_or_rollback_mutation_surfaces_wrapper_errors():
             doc,
             "Title",
             lambda: None,
-            "Undo unavail",
+            "this test edit",
             "Rollback failed",
             code="WRAPPER",
         )
@@ -196,7 +198,7 @@ def test_commit_or_rollback_mutation_rollback_failure_returns_owner_dict():
             doc,
             "Title",
             lambda: None,
-            "Undo unavail",
+            "this test edit",
             "Change rolled back",
             code="CUSTOM_ERR",
             deleted=0,

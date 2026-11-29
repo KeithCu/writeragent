@@ -1461,7 +1461,7 @@ class DeleteShape(_AnyDocumentShapeTool):
             elif boxes:
                 # SwUndoFlyBase::DelFly clears the group's shared text-box node; collect and
                 # dispose every hidden frame before removing the group in one undo step.
-                with UndoStepOrRollback(ctx.doc, "WriterAgent: Delete shape"):
+                with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shape")):
                     for frame in boxes:
                         frame.dispose()
                     parent.remove(shape)

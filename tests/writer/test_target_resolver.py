@@ -296,6 +296,8 @@ def test_insert_at_target_insert_failure_rolls_back_with_code(monkeypatch):
 
 
 def test_insert_at_target_locked_undo_changes_nothing(monkeypatch):
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     ctx, undo_mgr = _insert_ctx()
     undo_mgr.isLocked.return_value = True
     cursor = _plain_cursor()
@@ -306,7 +308,7 @@ def test_insert_at_target_locked_undo_changes_nothing(monkeypatch):
     assert recorded is False
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
-    assert "the document was not changed" in res["message"]
+    assert res["message"] == undo_unavailable_message("the insert of the thing")
     cursor.setString.assert_not_called()
 
 

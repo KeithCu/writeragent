@@ -10,8 +10,10 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, cast
 
+from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.draw.tree import ensure_shape_name
 from plugin.framework.errors import ToolExecutionError, is_disposal
+from plugin.framework.i18n import _
 from plugin.framework.uno_context import supports_service
 from plugin.writer.table_helpers import (
     edit_table_band,
@@ -287,9 +289,7 @@ def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     stage = "create table"
 
     try:
-        from plugin.doc.compound_undo import WriterCompoundUndo
-
-        with WriterCompoundUndo(ctx.doc, "WriterAgent: Insert table"):
+        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Insert table")):
             shape = ctx.doc.createInstance("com.sun.star.drawing.TableShape")
             page.add(shape)
             added = True

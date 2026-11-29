@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterator, NamedTuple, TypeVar, cast
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import UndoStepOrRollback, UndoUnavailable, WriterCompoundUndo, commit_or_rollback
+from plugin.doc.compound_undo import UndoStepOrRollback, UndoUnavailable, WriterCompoundUndo, commit_or_rollback, undo_unavailable_error
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -2300,8 +2300,8 @@ def replace_xtext_with_html(
 
     try:
         outcome = commit_or_rollback(model, title, mutate)
-    except UndoUnavailable:
-        raise ToolExecutionError("Could not enter undo context for header/footer import.", code="UNDO_UNAVAILABLE")
+    except UndoUnavailable as exc:
+        raise undo_unavailable_error("this header or footer rewrite") from exc
 
     outcome.raise_failure()
     return report

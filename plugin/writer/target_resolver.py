@@ -188,8 +188,7 @@ def insert_at_target(
     miss; the protection lock (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED) when the
     target is inside protected content; ``MATCH_CROSSES_DELETION`` or ``MATCH_IN_PENDING_INSERTION``
     (unrecorded replace) or ``MATCH_CROSSES_FORMAT_CHANGE`` (recorded replace); UNDO_UNAVAILABLE
-    "Cannot insert {what} as one undo step (no usable undo context);
-    the document was not changed."; or `code` with "Failed to insert {what}; the change
+    (``undo_unavailable_message``); or `code` with "Failed to insert {what}; the change
     was rolled back (cause)." when insert raises (or, when the change was not undone, the
     owner's ``RollbackFailedError`` payload). undo_title defaults to
     next_agent_edit_undo_title(). The step runs inside an agent review session, so what
@@ -234,7 +233,7 @@ def insert_at_target(
             ctx.doc,
             undo_title or next_agent_edit_undo_title(),
             lambda: session.record_mutation(mutate),
-            f"Cannot insert {what} as one undo step (no usable undo context); the document was not changed.",
+            f"the insert of {what}",
             f"Failed to insert {what}; the change was rolled back",
             code=code,
             session=session,

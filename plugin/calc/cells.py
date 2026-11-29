@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Callable, ClassVar
 from plugin.framework.errors import CalcError, Diagnostic, ToolExecutionError, WriterAgentException, format_error_payload, is_disposal, make_tool_error, make_tool_ok
+from plugin.framework.i18n import _
 from plugin.framework.tool import ToolBase
 
 if TYPE_CHECKING:
@@ -497,7 +498,7 @@ class WriteCellRange(ToolBase):
             return _mutate_ranges(
                 ctx.doc,
                 rn,
-                "WriterAgent: Copy range",
+                _("WriterAgent: Copy range"),
                 lambda dest: manipulator.copy_formula_range(source, dest),
                 format_result=_format_copy,
             )
@@ -553,7 +554,7 @@ class WriteCellRange(ToolBase):
         return _mutate_ranges(
             ctx.doc,
             rn,
-            "WriterAgent: Write formulas",
+            _("WriterAgent: Write formulas"),
             manipulator.commit_write,
             format_result=_format_write if len(rn) > 1 else None,
             plan_one=_plan,
@@ -701,7 +702,7 @@ class SetCellStyle(ToolBase):
         return _mutate_ranges(
             ctx.doc,
             rn,
-            "WriterAgent: Set style",
+            _("WriterAgent: Set style"),
             _apply_style,
             f"Style applied to {len(rn)} ranges",
         )
@@ -782,7 +783,7 @@ class MergeCells(ToolBase):
         return _mutate_ranges(
             ctx.doc,
             rn,
-            "WriterAgent: Merge cells",
+            _("WriterAgent: Merge cells"),
             _apply_merge,
             format_result=_format_merge,
         )
@@ -850,7 +851,7 @@ class SortRange(ToolCalcRangeBase):
         return _mutate_ranges(
             ctx.doc,
             rn,
-            "WriterAgent: Sort range",
+            _("WriterAgent: Sort range"),
             lambda plan: manipulator.range_sort(plan, has_header=has_header),
             format_result=(lambda results: make_tool_ok(message=" ".join(results))) if len(rn) > 1 else None,
             plan_one=lambda r: manipulator.plan_sort(r, keys),
