@@ -541,9 +541,10 @@ def test_tracked_change_scans_hold_every_redline_until_the_scan_ends(scan_fn):
     cur.goLeft.return_value = False
     text.createTextCursorByRange = lambda _r: cur
 
-    doc, _released, seen = _streaming_doc(
+    doc, released, seen = _streaming_doc(
         ("Format", _FakePoint(0, 0, text=text), _FakePoint(2, 2, text=text)),
         ("Insert", _FakePoint(1, 1, text=text), _FakePoint(8, 8, text=text)),
     )
     assert scan_fn(doc, point) is True
     assert seen == [False]
+    assert released == [True]

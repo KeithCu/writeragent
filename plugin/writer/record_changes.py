@@ -22,7 +22,7 @@ from typing import Any
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import bounds_cover, held_redlines, redline_bounds
-from plugin.framework.errors import reraise_if_disposed, uno_read
+from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 
 log = logging.getLogger("writeragent.writer")
@@ -88,7 +88,8 @@ class record_changes:  # Named like a function: callers write ``with record_chan
             # finished block a disposal is raised so the caller does not report success.
             if exc_type is None:
                 reraise_if_disposed(exc_restore)
-            log.warning(
+            log_fn = log.debug if is_disposal(exc_restore) else log.warning
+            log_fn(
                 "record_changes: failed to restore RecordChanges=%s (%s)",
                 self._was_recording,
                 type(exc_restore).__name__,

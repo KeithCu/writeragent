@@ -136,7 +136,8 @@ def held_redlines(redlines: Any) -> list[Any]:
     ``svl/source/notify/listener.cxx``) unregisters without the SolarMutex while the next fetch
     broadcasts ``FindRedlineHint`` on the same notifier (``SwXRedlines::GetObject``,
     ``sw/source/core/unocore/unoredlines.cxx``), which can corrupt soffice's heap;
-    ``tests/writer/doc_builders.list_redlines`` holds them for the same reason.
+    ``tests/writer/doc_builders.list_redlines`` holds them for the same reason (unlike
+    ``list_redlines``, this helper fetches through ``nextElement``, which takes no SolarMutex).
     """
     return list(iter_elements_limited(redlines.createEnumeration(), int(redlines.getCount())))
 
@@ -879,7 +880,7 @@ class TrackedDeletions:
         if redlines is None or not uno_read(lambda: redlines.hasElements(), False):
             return
         # Every redline stays referenced until the scan ends (see held_redlines).
-        for rl in held_redlines(redlines):
+        for rl in uno_read(lambda: held_redlines(redlines), []):
             if uno_read(lambda: str(rl.getPropertyValue("RedlineType")), None) != "Delete":
                 continue
             bounds = uno_read(lambda: redline_bounds(rl), None)
