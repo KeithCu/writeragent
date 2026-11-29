@@ -1217,8 +1217,7 @@ def test_full_read_with_pending_deletions_reads_a_hidden_copy():
     assert store_copy.call_args.args[0] is model
     assert read_docs == [copy_a]
     close_copy.assert_called_once_with(copy_a)
-    for call in read_filter.call_args_list:
-        assert call.args[0] is not model
+    read_filter.assert_not_called()
 
 
 def test_full_read_without_deletions_exports_the_model_itself():
@@ -1256,3 +1255,21 @@ def test_flat_odf_copy_failure_raises_and_restores_set_modified():
         hx._store_flat_odf_showing_changes(model, ctx, "file:///tmp/copy.fodt")
 
     model.enableSetModified.assert_called_once_with()
+
+
+def test_full_read_copy_failure_raises_without_falling_back_to_live_store():
+    from plugin.writer import html_export as hx
+
+    model = MagicMock()
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
+         patch(
+             "plugin.writer.html_export._store_flat_odf_showing_changes",
+             side_effect=ToolExecutionError("Could not read the document (copy failed)."),
+         ), \
+         patch("plugin.writer.html_export._read_filter_text") as read_filter, \
+         patch("plugin.writer.html_export._export_starwriter_html") as sw:
+        with pytest.raises(ToolExecutionError, match="copy failed"):
+            hx.document_to_content(model, MagicMock(), scope="full")
+
+    read_filter.assert_not_called()
+    sw.assert_not_called()

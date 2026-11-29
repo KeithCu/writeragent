@@ -373,4 +373,9 @@ def test_corpus_read_keeps_struck_clause_before_heading_uno(ctx):
             assert before[idx + 1][:2] == ("Heading 1", "3.") and before[idx + 1][3] == "Fees"
             _ok(ctx, doc, "get_content")
             after = _body(doc)
-            assert after == before, f"unexpected body change: {[(before[i], after[i]) for i in range(max(len(before), len(after))) if i >= len(before) or i >= len(after) or before[i] != after[i]]}"
+            diffs = [
+                (before[i] if i < len(before) else None, after[i] if i < len(after) else None)
+                for i in range(max(len(before), len(after)))
+                if i >= len(before) or i >= len(after) or before[i] != after[i]
+            ]
+            assert after == before, f"unexpected body change: {diffs}"

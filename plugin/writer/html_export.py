@@ -179,10 +179,11 @@ def _store_flat_odf_showing_changes(model: Any, ctx: Any, file_url: str) -> None
     struck text to ``… Copy 1`` and gives a paragraph struck with its mark the
     next paragraph's style. ``exportDoc`` skips that switch when the info set
     has ``ShowChanges``, so this calls the exporter the flat-ODF filter uses
-    (``ODT_FlatXML.xcu``) with that property added. Deletions are written inline
-    as ``text:change-start/end``, and LibreOffice loads them back as the same
-    pending deletions. The export marks the document modified, which
-    ``disableSetModified`` prevents.
+    (``ODT_FlatXML.xcu``) with that property added; it also skips ``FixZOrder``,
+    which would reorder the live draw page; the copy keeps the document's own
+    z-order. Deletions are written inline as ``text:change-start/end``, and
+    LibreOffice loads them back as the same pending deletions. The export marks
+    the document modified, which ``disableSetModified`` prevents.
     """
     smgr = ctx.getServiceManager()
     writer = smgr.createInstanceWithContext("com.sun.star.xml.sax.Writer", ctx)
@@ -191,6 +192,7 @@ def _store_flat_odf_showing_changes(model: Any, ctx: Any, file_url: str) -> None
         smgr.createInstanceWithContext("com.sun.star.ucb.SimpleFileAccess", ctx).openFileWrite(file_url)
     )
     info = smgr.createInstanceWithContext("com.sun.star.beans.PropertyBag", ctx)
+    # Presence suppresses the switch; True sets the copy's ShowRedlineChanges view setting.
     info.addProperty("ShowChanges", 0, True)
     info.addProperty("BaseURI", 0, file_url)
     exporter = smgr.createInstanceWithArgumentsAndContext(
