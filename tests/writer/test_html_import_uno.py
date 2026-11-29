@@ -4132,6 +4132,8 @@ def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -
         with tempfile.TemporaryDirectory() as tmpdir:
             for name, seeder, old_text, new_html, store_odf in cases:
                 seeder()
+                if name == "alice_insert_heading":
+                    accept_all_changes(doc, ctx)
                 save({flag: "off"})
                 res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_text, content=[new_html])
                 assert res.get("status") == "ok", (name, "untracked", res)
