@@ -707,3 +707,37 @@ def test_save_listener_ignores_unhandled_events_without_reading_source(event_nam
     svc = MagicMock()
     _BookmarkSaveListener(svc, "doc-key").on_document_event(_SourceRaisingEvent(event_name))
     assert svc.mock_calls == []
+
+
+def test_in_save_hook_preserves_pyuno_exception_and_clears_key():
+    from plugin.writer.specialized.bookmarks import _ACTIVE_SAVE_HOOK_KEYS, _in_save_hook
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    err = PyUnoSimulatedException("save hook boom")
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with _in_save_hook("key-1"):
+            assert "key-1" in _ACTIVE_SAVE_HOOK_KEYS
+            raise err
+    assert caught.value is err
+    assert "key-1" not in _ACTIVE_SAVE_HOOK_KEYS
+
+
+def test_untracked_preserves_pyuno_exception_and_restores_state():
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    doc = MagicMock()
+    doc.isModified.return_value = False
+    undo_mgr = MagicMock()
+    undo_mgr.isLocked.return_value = False
+    doc.getUndoManager.return_value = undo_mgr
+
+    svc = bookmark_service()
+    err = PyUnoSimulatedException("untracked boom")
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with svc._untracked(doc):
+            raise err
+
+    assert caught.value is err
+    doc.setModified.assert_called_once_with(False)
+    undo_mgr.lock.assert_called_once_with()
+    undo_mgr.unlock.assert_called_once_with()

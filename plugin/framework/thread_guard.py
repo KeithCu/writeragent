@@ -48,8 +48,7 @@ import os
 import threading
 import traceback
 import logging
-from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Generator, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -71,20 +70,28 @@ _bg = threading.local()
 _sync_host = threading.local()
 
 
-@contextmanager
-def sync_host_dispatch() -> Generator[None, None, None]:
+class sync_host_dispatch:  # Named like a function: callers write ``with sync_host_dispatch():``.
     """Mark the calling thread as executing within a synchronous host/bridge dispatch (Yellow context).
 
     While in this context off the main thread, blocking operations that wait on the
     LibreOffice main thread (such as main.call) will immediately raise
     RuntimeError rather than deadlocking for 30s.
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
     """
-    prev = getattr(_sync_host, "active", False)
-    _sync_host.active = True
-    try:
-        yield
-    finally:
-        _sync_host.active = prev
+
+    _prev: bool
+
+    def __init__(self) -> None:
+        self._prev = False
+
+    def __enter__(self) -> None:
+        self._prev = getattr(_sync_host, "active", False)
+        _sync_host.active = True
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        _sync_host.active = self._prev
 
 
 def in_sync_host_dispatch() -> bool:
@@ -124,24 +131,35 @@ def get_background_task_name() -> str | None:
     return getattr(_bg, "task_name", None)
 
 
-@contextmanager
-def background_if_dummy_thread(name: str) -> Generator[None, None, None]:
+class background_if_dummy_thread:  # Named like a function: callers write ``with background_if_dummy_thread(name):``.
     """Tag a PyUNO Dummy carrier so ``main.is_current()`` stays false.
 
     A ``threading.Thread``, the Python main thread, and the designated
     pump thread are unchanged. Call this at LO entry points whose body
     must keep marshaling (proofreading PE2I, ``=PY()`` / ``=PROMPT()``).
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
     """
-    current = threading.current_thread()
-    if not isinstance(current, threading._DummyThread):
-        yield
-        return
-    prev = get_background_task_name()
-    set_background_task(name)
-    try:
-        yield
-    finally:
-        set_background_task(prev)
+
+    _name: str
+    _prev: str | None
+    _active: bool
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._prev = None
+        self._active = False
+
+    def __enter__(self) -> None:
+        if isinstance(threading.current_thread(), threading._DummyThread):
+            self._prev = get_background_task_name()
+            set_background_task(self._name)
+            self._active = True
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if self._active:
+            set_background_task(self._prev)
 
 
 def _notify_thread_violation(msg: str) -> None:

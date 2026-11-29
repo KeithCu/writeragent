@@ -1269,18 +1269,10 @@ def test_native_doc_pool_clean_tracking():
     assert pool.is_clean(doc1) is False
 
 
-def _uno_struct__setattr__(self: object, name: str, value: object) -> None:
-    if name == "__traceback__":
-        raise RuntimeError("Couldn't convert <traceback object> to a UNO type")
-    object.__setattr__(self, name, value)
-
-
-class _UnoTracebackTrap(Exception):
-    __setattr__ = _uno_struct__setattr__  # type: ignore[assignment]
-
-
 def test_native_doc_wraps_uno_setattr_exception(monkeypatch):
     from unittest.mock import MagicMock
+
+    from tests.uno_fakes import PyUnoSimulatedException
 
     sentinel = object()
     monkeypatch.setattr(TestingFactory, "create_native_doc", lambda ctx, **kwargs: sentinel)
@@ -1292,7 +1284,7 @@ def test_native_doc_wraps_uno_setattr_exception(monkeypatch):
 
     monkeypatch.setattr("plugin.framework.uno_context.get_desktop", _no_desktop)
 
-    trap = _UnoTracebackTrap("Binary URP bridge disposed during call")
+    trap = PyUnoSimulatedException("Binary URP bridge disposed during call")
     wrapped = _exception_leaving_native_doc(trap)
     assert type(wrapped) is RuntimeError
     assert wrapped.__cause__ is trap

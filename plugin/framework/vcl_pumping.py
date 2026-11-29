@@ -9,11 +9,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable
 
 from plugin.framework.queue_executor import Policy, main
 from plugin.framework.thread_guard import main_thread_only
@@ -36,8 +35,7 @@ _vcl_pump_lock = threading.Lock()
 _vcl_pump_depth: int = 0
 
 
-@contextmanager
-def focus_preserved(ctx: Any, restore: Any = None, *, restore_focus: Callable[[], None] | None = None) -> Generator[None, None, None]:
+class focus_preserved:  # Named like a function: callers write ``with focus_preserved(...):``.
     """Restore focus after a block that may steal it (RichTextControl reveal).
 
     *restore* is the query field of the panel that is running this block.
@@ -50,27 +48,48 @@ def focus_preserved(ctx: Any, restore: Any = None, *, restore_focus: Callable[[]
     When given, it runs on exit instead of ``restore.setFocus()``, so focus
     stays with the active frame session rather than pulling into a background
     document window.
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
     """
-    from plugin.framework.uno_context import get_toolkit
 
-    saved = None
-    if restore_focus is None:
-        saved = restore
-        if saved is None:
-            try:
-                tk = get_toolkit(ctx)
-                if tk is not None:
-                    saved = tk.getFocusWindow()
-            except Exception as e:
-                log.debug("focus_preserved capture: %s", e)
-    try:
-        yield
-    finally:
+    _ctx: Any
+    _restore: Any
+    _restore_focus: Callable[[], None] | None
+    _saved: Any
+
+    def __init__(
+        self,
+        ctx: Any,
+        restore: Any = None,
+        *,
+        restore_focus: Callable[[], None] | None = None,
+    ) -> None:
+        self._ctx = ctx
+        self._restore = restore
+        self._restore_focus = restore_focus
+        self._saved = None
+
+    def __enter__(self) -> None:
+        from plugin.framework.uno_context import get_toolkit
+
+        if self._restore_focus is None:
+            saved = self._restore
+            if saved is None:
+                try:
+                    tk = get_toolkit(self._ctx)
+                    if tk is not None:
+                        saved = tk.getFocusWindow()
+                except Exception as e:
+                    log.debug("focus_preserved capture: %s", e)
+            self._saved = saved
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
         try:
-            if restore_focus is not None:
-                restore_focus()
-            elif saved is not None:
-                saved.setFocus()
+            if self._restore_focus is not None:
+                self._restore_focus()
+            elif self._saved is not None:
+                self._saved.setFocus()
         except Exception as e:
             log.debug("focus_preserved restore: %s", e)
 

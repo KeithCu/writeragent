@@ -1774,3 +1774,19 @@ def test_free_block_right_of_skips_wide_tall_data_and_keeps_one_column() -> None
         _refuse_circular_py(sheet, "Sheet1", formula, parts, (0, 0), (0, 0), suggest=True, array=True)
     assert exc_narrow.value.code == "PY_CIRCULAR"
     assert (exc_narrow.value.details or {})["suggested_call"]["arguments"]["range"] == ["Sheet1.B1"]
+
+
+def test_write_errors_preserves_pyuno_disposal_exception() -> None:
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    class DisposedException(PyUnoSimulatedException):
+        pass
+
+    manipulator = CellManipulator(MagicMock(doc=MagicMock()))
+    err = DisposedException("doc gone")
+
+    with pytest.raises(DisposedException) as caught:
+        with manipulator._write_errors("A1"):
+            raise err
+
+    assert caught.value is err

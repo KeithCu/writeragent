@@ -14,12 +14,11 @@ An empty src written with single quotes or spaces is refused the same way, never
 
 from __future__ import annotations
 
-import contextlib
 import html as html_mod
 import logging
 import re
 import uuid
-from typing import Any, Generator, NamedTuple, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 from plugin.doc.text_helpers import TrackedDeletions
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
@@ -458,20 +457,42 @@ def _restore_image_placeholders(model: Any, kept: list[_KeptImage]) -> None:
         )
 
 
-@contextlib.contextmanager
-def keep_placeholder_images(
-    model: Any,
-    content: str,
-    *,
-    pre_swapped: tuple[str, list[_KeptImage]] | None = None,
-) -> Generator[str, None, None]:
+class keep_placeholder_images:  # Named like a function: callers write ``with keep_placeholder_images(...):``.
     """Yield *content* with data-less images swapped for markers; put the pictures back after.
 
     Callers that delete content before entering this context (such as
     ``_edit_full_document`` clearing leading tables) pass *pre_swapped* from
     ``capture_placeholder_images`` so pictures are read before anything is deleted.
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
     """
-    swapped, kept = pre_swapped if pre_swapped is not None else capture_placeholder_images(model, content)
-    yield swapped
-    if kept:
-        _restore_image_placeholders(model, kept)
+
+    _model: Any
+    _content: str
+    _pre_swapped: tuple[str, list[_KeptImage]] | None
+    _kept: list[_KeptImage]
+
+    def __init__(
+        self,
+        model: Any,
+        content: str,
+        *,
+        pre_swapped: tuple[str, list[_KeptImage]] | None = None,
+    ) -> None:
+        self._model = model
+        self._content = content
+        self._pre_swapped = pre_swapped
+        self._kept = []
+
+    def __enter__(self) -> str:
+        swapped, self._kept = (
+            self._pre_swapped
+            if self._pre_swapped is not None
+            else capture_placeholder_images(self._model, self._content)
+        )
+        return swapped
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if exc_type is None and self._kept:
+            _restore_image_placeholders(self._model, self._kept)

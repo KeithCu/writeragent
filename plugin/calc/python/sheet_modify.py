@@ -24,9 +24,8 @@ currently active.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import logging
-from typing import Any, Generator
+from typing import Any
 
 from plugin.calc.python.cell_discovery import sheet_name_of
 from plugin.calc.python.workbook_state import SETTLE_DELAY_SEC, WorkbookState
@@ -42,14 +41,20 @@ log = logging.getLogger(__name__)
 _DISPATCH_DEPTH = 0
 
 
-@contextmanager
-def sheet_modify_scope() -> Generator[None, None, None]:
-    """Track sheet modify re-entrancy depth across operations."""
-    global _DISPATCH_DEPTH
-    _DISPATCH_DEPTH += 1
-    try:
-        yield
-    finally:
+class sheet_modify_scope:  # Named like a function: callers write ``with sheet_modify_scope():``.
+    """Track sheet modify re-entrancy depth across operations.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    def __enter__(self) -> None:
+        global _DISPATCH_DEPTH
+        _DISPATCH_DEPTH += 1
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        global _DISPATCH_DEPTH
         _DISPATCH_DEPTH -= 1
 
 

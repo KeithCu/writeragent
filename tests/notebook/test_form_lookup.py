@@ -261,3 +261,25 @@ def test_control_lookup_scope_reuses_index_for_second_wrapper_of_same_doc():
             assert find_form_control_model_by_name(same_doc, "nb_cell_1_code") is code_model
 
     assert dp.getByIndex.call_count == 1
+
+
+def test_control_lookup_scope_preserves_pyuno_exception_and_restores_index():
+    import pytest
+
+    from plugin.notebook.form_lookup import _current_control_index
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    dp = MagicMock()
+    dp.getCount.return_value = 0
+    doc = MagicMock()
+    doc.getDrawPage.return_value = dp
+    before = _current_control_index()
+    err = PyUnoSimulatedException("cell error")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with control_lookup_scope(doc):
+            assert _current_control_index() is not None
+            raise err
+
+    assert caught.value is err
+    assert _current_control_index() is before

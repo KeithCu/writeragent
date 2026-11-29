@@ -18,10 +18,9 @@
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import uuid
-from typing import Any, ClassVar, Generator
+from typing import Any, ClassVar
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.doc.document_helpers import is_cacheable_doc_key
@@ -64,13 +63,60 @@ class _PendingStrip:
         self.doc = doc
 
 
-@contextlib.contextmanager
-def _in_save_hook(doc_key: str) -> Generator[None, None, None]:
-    _ACTIVE_SAVE_HOOK_KEYS.add(doc_key)
-    try:
-        yield
-    finally:
-        _ACTIVE_SAVE_HOOK_KEYS.discard(doc_key)
+class _in_save_hook:  # Named like a function: callers write ``with _in_save_hook(doc_key):``.
+    """Mark *doc_key* as running a save-hook strip or restore.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    _doc_key: str
+
+    def __init__(self, doc_key: str) -> None:
+        self._doc_key = doc_key
+
+    def __enter__(self) -> None:
+        _ACTIVE_SAVE_HOOK_KEYS.add(self._doc_key)
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        _ACTIVE_SAVE_HOOK_KEYS.discard(self._doc_key)
+
+
+class _Untracked:
+    """Lock undo, ignore cache invalidation, and restore isModified on exit.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    _doc: Any
+    _ignore_cache: Any
+    _undo_lock: UndoLock
+    _was_modified: bool | None
+
+    def __init__(self, doc: Any, ignore_cache: Any) -> None:
+        self._doc = doc
+        self._ignore_cache = ignore_cache
+        self._undo_lock = UndoLock(doc)
+        self._was_modified = None
+
+    def __enter__(self) -> None:
+        self._was_modified = _read_was_modified(self._doc)
+        self._undo_lock.__enter__()
+        self._ignore_cache.__enter__()
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        try:
+            self._ignore_cache.__exit__(exc_type, exc, tb)
+            self._undo_lock.__exit__(exc_type, exc, tb)
+        finally:
+            if self._was_modified is not None:
+                try:
+                    self._doc.setModified(self._was_modified)
+                except Exception:
+                    log.debug("BookmarkService: setModified(%s) failed", self._was_modified, exc_info=True)
 
 
 class _BookmarkSaveListener(BaseDocumentEventListener):
@@ -127,8 +173,7 @@ class BookmarkService(ServiceBase):
     def _ignore_cache(self) -> Any:
         return self._doc_svc.ignore_cache_invalidation()
 
-    @contextlib.contextmanager
-    def _untracked(self, doc: Any) -> Generator[None, None, None]:
+    def _untracked(self, doc: Any) -> _Untracked:
         """Lock undo, ignore cache invalidation, restore isModified.
 
         insertTextContent / removeTextContent mark the document modified and
@@ -136,16 +181,7 @@ class BookmarkService(ServiceBase):
         asked for the heading tree would see "Save changes?" and Ctrl+Z
         would undo a bookmark instead of their last edit.
         """
-        was: bool | None = _read_was_modified(doc)
-        try:
-            with UndoLock(doc), self._ignore_cache():
-                yield
-        finally:
-            if was is not None:
-                try:
-                    doc.setModified(was)
-                except Exception:
-                    log.debug("BookmarkService: setModified(%s) failed", was, exc_info=True)
+        return _Untracked(doc, self._ignore_cache())
 
     def _read_mcp_bookmark_map_and_names(
         self, doc: Any, para_ranges: list[Any] | None = None

@@ -10,10 +10,9 @@ the record callers carry once they have located the cell.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import contextvars
 from dataclasses import dataclass
-from typing import Any, Generator, Iterator
+from typing import Any, Iterator
 
 from plugin.calc.address_utils import parse_address, split_sheet_prefix
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
@@ -43,14 +42,25 @@ class FormulaOrigin:
 _LOCATE_MEMO: contextvars.ContextVar[_LocateMemo | None] = contextvars.ContextVar("_LOCATE_MEMO", default=None)
 
 
-@contextmanager
-def bind_formula_locate_memo() -> Generator[None, None, None]:
-    """Bind a fresh per-call formula location memo dictionary."""
-    token = _LOCATE_MEMO.set({})
-    try:
-        yield
-    finally:
-        _LOCATE_MEMO.reset(token)
+class bind_formula_locate_memo:  # Named like a function: callers write ``with bind_formula_locate_memo():``.
+    """Bind a fresh per-call formula location memo dictionary.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    _token: contextvars.Token[_LocateMemo | None] | None
+
+    def __init__(self) -> None:
+        self._token = None
+
+    def __enter__(self) -> None:
+        self._token = _LOCATE_MEMO.set({})
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if self._token is not None:
+            _LOCATE_MEMO.reset(self._token)
 
 def _code_strings_match(extracted: str | None, code_str: str) -> bool:
     if extracted is None:
