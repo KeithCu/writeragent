@@ -1400,8 +1400,8 @@ class IndexesCreate(ToolWriterIndexBase):
             if tracked_change_before_point(doc, cursor.getStart()):
                 return self._tool_error(
                     "The index would split a pending tracked change, and accepting or rejecting it "
-                    "would then delete other text. Accept or reject that change first, or insert "
-                    "the index elsewhere (for example target='beginning').",
+                    "would then delete other text. Do not accept or reject that change; insert "
+                    "the index elsewhere (for example target='beginning'), or ask the user to resolve it first.",
                     code="INDEX_IN_TRACKED_CHANGE",
                 )
             strike = kwargs.get("target", "selection") == "search"
