@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.writer import html_export, tracking
+from plugin.writer.record_changes import INSERT_DELETE_REDLINES
 from plugin.writer.review_scan import scan_redlines
 from plugin.writer.specialized_base import enum_param
 from plugin.writer.target_resolver import request_selection_range
@@ -72,7 +73,7 @@ def _summarize_redlines(
     def on_item(redline: Any) -> bool:
         nonlocal found, truncated
         rtype = redline.getPropertyValue("RedlineType")
-        if rtype not in ("Insert", "Delete"):
+        if rtype not in INSERT_DELETE_REDLINES:
             return True
         found += 1
         if len(changes) >= limit:

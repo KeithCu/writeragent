@@ -157,6 +157,9 @@ class FakeUndoManager:
     def clearRedo(self):
         return None
 
+    def isUndoPossible(self):
+        return not self._open and bool(self.stack)
+
 
 class FakeDoc:
     def __init__(self, undo_mgr):
@@ -362,7 +365,9 @@ def test_midapply_failure_session_records_rolled_back():
 def test_failed_undo_keeps_partial_records_rather_than_orphaning():
     # A later sub-edit fails AND the rollback undo() itself fails: the partial edit is still live, so
     # its change record must be KEPT (not trimmed) -- dropping it would orphan a tagged redline with
-    # no reviewable change. The original error is still re-raised.
+    # no reviewable change, and RollbackFailedError is raised with the original error as cause.
+    from plugin.doc.compound_undo import RollbackFailedError
+
     old = "the quick brown fox jumps over the lazy dog"
     new = "the fast brown fox jumps over the sleepy dog"
 
@@ -373,7 +378,7 @@ def test_failed_undo_keeps_partial_records_rather_than_orphaning():
 
     um = ExplodingUndoManager()
     session = FakeSession()
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RollbackFailedError, match="boom"):
         _run(FakeFound(old), old, new, doc=FakeDoc(um), session=session,
              replace_side_effect=[None, RuntimeError("boom")])
 
@@ -383,7 +388,9 @@ def test_failed_undo_keeps_partial_records_rather_than_orphaning():
 
 
 @pytest.mark.parametrize("mode", ["surgical", "whole_block"])
-def test_rollback_failed_reraises_original_exception_type(mode):
+def test_rollback_failed_raises_rollback_failed_with_cause(mode):
+    from plugin.doc.compound_undo import RollbackFailedError
+
     class InsertFailed(Exception):
         pass
 
@@ -398,7 +405,7 @@ def test_rollback_failed_reraises_original_exception_type(mode):
     new = "the fast brown fox jumps over the sleepy dog"
 
     if mode == "surgical":
-        with pytest.raises(InsertFailed):
+        with pytest.raises(RollbackFailedError) as exc_info:
             _run(
                 FakeFound(old),
                 old,
@@ -407,6 +414,9 @@ def test_rollback_failed_reraises_original_exception_type(mode):
                 session=session,
                 replace_side_effect=[None, InsertFailed("x")],
             )
+        assert exc_info.value.code == "ROLLBACK_FAILED"
+        assert "x" in str(exc_info.value)
+        assert "undo unavailable" in str(exc_info.value)
         assert um.undos == 1
         assert session.discarded_to is None
     else:
@@ -414,7 +424,7 @@ def test_rollback_failed_reraises_original_exception_type(mode):
             um.record_action()
             raise InsertFailed("x")
 
-        with pytest.raises(InsertFailed):
+        with pytest.raises(RollbackFailedError) as exc_info:
             _run(
                 FakeFound(old),
                 old,
@@ -425,6 +435,9 @@ def test_rollback_failed_reraises_original_exception_type(mode):
                 split_author=True,
                 replace_fn=replace_that_mutates_and_explodes,
             )
+        assert exc_info.value.code == "ROLLBACK_FAILED"
+        assert "x" in str(exc_info.value)
+        assert "undo unavailable" in str(exc_info.value)
         assert um.undos == 1
         assert session.discarded_to is None
 
@@ -474,10 +487,9 @@ def test_prior_successful_batch_not_undone_by_empty_failed_batch():
     assert um.entered[0] != um.entered[1]         # the two batches received DISTINCT unique titles
 
 
-def test_no_undo_manager_falls_back_to_whole_block():
-    # If the document exposes no usable undo manager, the surgical multi-edit path can't guarantee
-    # all-or-nothing, so it degrades to ONE whole-block replace (a single mutation) rather than
-    # applying several unrollback-able tracked changes (fallback).
+def test_no_undo_manager_refuses_with_undo_unavailable():
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     old = "the quick brown fox jumps over the lazy dog"
     new = "the fast brown fox jumps over the sleepy dog"
 
@@ -485,26 +497,24 @@ def test_no_undo_manager_falls_back_to_whole_block():
         def getUndoManager(self):
             raise RuntimeError("no undo manager here")
 
-    session, mock_replace = _run(FakeFound(old), old, new, doc=NoUndoDoc())
-    assert len(session.calls) == 1            # exactly one whole-block mutation
-    assert mock_replace.call_count == 1
-    assert session.calls[0][0] == old         # original_preview is the whole old text
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _run(FakeFound(old), old, new, doc=NoUndoDoc())
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this content edit")
 
 
-def test_locked_undo_manager_falls_back_to_whole_block():
-    # a LOCKED undo manager silently ignores enterUndoContext, so a surgical
-    # batch would record no context and have NO rollback. Detect the lock (isLocked) and degrade to
-    # one whole-block replace rather than apply a multi-edit batch we cannot undo.
+def test_locked_undo_manager_refuses_with_undo_unavailable():
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     old = "the quick brown fox jumps over the lazy dog"
     new = "the fast brown fox jumps over the sleepy dog"
     um = FakeUndoManager(locked=True)
 
-    session, mock_replace = _run(FakeFound(old), old, new, doc=FakeDoc(um))
-
-    assert um.entered == []                    # never opened a context (it would be a no-op)
-    assert len(session.calls) == 1             # exactly one whole-block mutation
-    assert mock_replace.call_count == 1
-    assert session.calls[0][0] == old
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _run(FakeFound(old), old, new, doc=FakeDoc(um))
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this content edit")
+    assert um.entered == []
 
 
 def test_leave_context_failure_on_success_does_not_roll_back():
@@ -566,18 +576,15 @@ def test_whole_block_split_author_off_stays_atomic_no_context():
     assert kwargs["split_author"] is False
 
 
-def test_whole_block_split_author_on_locked_manager_falls_back_to_atomic():
-    # Coloring ON but the undo manager is LOCKED (enterUndoContext is a no-op): we can't guarantee a
-    # rollback for the two-step, so degrade to the atomic single-op (one color) -- never a
-    # non-atomic edit. split_author still reflects config; format's gate (needs BOTH flags) renders
-    # one color anyway because in_undo_context is False.
-    um = FakeUndoManager(locked=True)
-    session, mock_replace = _run(FakeFound(_WB_OLD), _WB_OLD, _WB_NEW, doc=FakeDoc(um), split_author=True)
+def test_whole_block_split_author_on_locked_manager_refuses_with_undo_unavailable():
+    from plugin.doc.compound_undo import undo_unavailable_message
 
-    assert len(session.calls) == 1
-    assert um.entered == []                             # locked -> enterUndoContext refused
-    _, kwargs = mock_replace.call_args
-    assert kwargs["in_undo_context"] is False           # fell back to the atomic single-op
+    um = FakeUndoManager(locked=True)
+    with pytest.raises(ToolExecutionError) as exc_info:
+        _run(FakeFound(_WB_OLD), _WB_OLD, _WB_NEW, doc=FakeDoc(um), split_author=True)
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this content edit")
+    assert um.entered == []
 
 
 def test_surgical_split_author_off_threads_one_color_inside_context():
@@ -643,26 +650,34 @@ def test_html_atomic_success_opens_and_closes_context():
 def test_html_atomic_refuses_when_no_undo_manager():
     # Recording a reviewable change with no usable manager: refuse BEFORE mutating (an HTML import has
     # no atomic single-op fallback), so the document is never half-edited.
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     class NoUndoDoc:
         def getUndoManager(self):
             raise RuntimeError("no undo manager")
 
     session = FakeSession()
     calls = {"n": 0}
-    with pytest.raises(ToolExecutionError):
+    with pytest.raises(ToolExecutionError) as exc_info:
         record_html_atomically(session, NoUndoDoc(), lambda: calls.__setitem__("n", calls["n"] + 1),
                                 proposed_preview="x")
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this content edit")
     assert calls["n"] == 0          # refused before running the mutation
     assert session.changes == []
 
 
 def test_html_atomic_refuses_when_undo_manager_locked():
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     um = FakeUndoManager(locked=True)
     session = FakeSession()
     calls = {"n": 0}
-    with pytest.raises(ToolExecutionError):
+    with pytest.raises(ToolExecutionError) as exc_info:
         record_html_atomically(session, FakeDoc(um), lambda: calls.__setitem__("n", calls["n"] + 1),
                                 proposed_preview="x")
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this content edit")
     assert um.entered == []         # never opened (a locked context is a no-op)
     assert calls["n"] == 0          # never mutated
     assert session.changes == []
@@ -698,3 +713,19 @@ def test_html_atomic_rollback_failed_raises_tool_error():
     with pytest.raises(ToolExecutionError, match="undo failed"):
         record_html_atomically(session, FakeDoc(um), mutate, proposed_preview="x")
     assert session.changes == []
+
+
+def test_run_in_undo_group_surfaces_undo_context_leak():
+    from plugin.writer.edit_review import run_in_undo_group
+
+    class LeakUndoManager(FakeUndoManager):
+        def leaveUndoContext(self):
+            raise RuntimeError("leave boom")
+
+    um = LeakUndoManager()
+    session = FakeSession()
+    with pytest.raises(ToolExecutionError) as exc_info:
+        run_in_undo_group(FakeDoc(um), session, lambda: "ok", enter_session=False)
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "The edit was applied" in str(exc_info.value)
+    assert "Do not repeat the call." in str(exc_info.value)

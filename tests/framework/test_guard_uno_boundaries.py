@@ -46,13 +46,17 @@ class TestGuardUnoBoundaries:
         tool_context = services.tools.execute.call_args[0][1]
         assert tool_context.ctx is guarded_ctx
 
-    def test_office_model_from_desktop_element_skips_broken_controller(self) -> None:
-        """GHA 34593327841: leftover paste Writer getController must not abort listing."""
+    def test_iter_open_models_skips_broken_component(self) -> None:
+        """GHA 34593327841: leftover paste Writer probe errors must not abort listing."""
         elem = MagicMock(name="leftover_paste_writer")
-        elem.getController.side_effect = RuntimeError(
+        elem.getCurrentController.side_effect = RuntimeError(
             "Couldn't convert <traceback object> to a UNO type"
         )
-        from plugin.doc.document_research import _office_model_from_desktop_element
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = [True, False]
+        enum.nextElement.return_value = elem
+        desktop = MagicMock()
+        desktop.getComponents.return_value.createEnumeration.return_value = enum
+        from plugin.framework.uno_context import iter_open_models
 
-        out = _office_model_from_desktop_element(elem)
-        assert out is None
+        assert list(iter_open_models(desktop, strict=False)) == []

@@ -1071,10 +1071,10 @@ class ImageSetProperties(ToolWriterImageBase):
 
         mutation_err = commit_or_rollback_mutation(
             ctx.doc,
-            "WriterAgent: Set image properties",
+            _("WriterAgent: Set image properties"),
             _mutate,
             "Undo is locked; the image properties were not changed.",
-            "Could not roll back the image properties",
+            "Failed to set image properties; the change was rolled back",
         )
         if mutation_err is not None:
             return mutation_err
@@ -1205,10 +1205,10 @@ class ImageCropAndHighlight(ToolWriterImageBase):
 
         err = commit_or_rollback_mutation(
             ctx.doc,
-            "WriterAgent: Crop and highlight image",
+            _("WriterAgent: Crop and highlight image"),
             _mutate,
             "Undo is locked; the image was not cropped or marked.",
-            "Could not roll back the image crop",
+            "Failed to crop or highlight image; the change was rolled back",
         )
         if err is not None:
             return err
@@ -1295,8 +1295,8 @@ class ImageInsert(ToolWriterImageBase):
         "(page_set_style_properties) so HeaderTextFirst is its own text object, then "
         "target='header_first' (or footer_first) — otherwise the image lands in the shared "
         "header and repeats on every page. "
-        "On Draw/Impress, optional page (0-based) and x_mm/y_mm place the image; omitted x/y centers it. "
-        "On Calc, page is a 0-based sheet index; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. "
+        "On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. "
+        "On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. "
         "Sizes and positions are millimetres (not 1/100 mm)."
     )
     parameters: dict[str, Any] | None = {
@@ -1305,7 +1305,7 @@ class ImageInsert(ToolWriterImageBase):
             "path": {"type": "string", "description": ("Local file path or URL of the image to insert.")},
             "locator": {"type": "string", "description": ("Unified locator for insertion point (e.g. 'bookmark:NAME', 'heading_text:Title').")},
             "paragraph": {"type": "integer", "description": "Paragraph index for insertion point."},
-            "page": page_index_param("Draw/Impress; on Calc it is the 0-based sheet index instead (the user's sheet 2 is page=1). The active page or sheet if omitted."),
+            "page": page_index_param("Draw/Impress; on Calc it selects the sheet instead. The active page or sheet if omitted."),
             "x_mm": {"type": "number", "description": "Draw/Impress: X position in millimetres (default: centered). Ignored on Calc."},
             "y_mm": {"type": "number", "description": "Draw/Impress: Y position in millimetres (default: centered). Ignored on Calc."},
             "width_mm": {"type": "number", "description": "Width in millimetres (must be positive; omitted derives from aspect ratio)."},

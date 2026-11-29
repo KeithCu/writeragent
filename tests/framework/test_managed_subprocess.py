@@ -568,6 +568,35 @@ def test_kill_process_tree_handles_permission_error_on_killpg(monkeypatch):
     proc.kill.assert_called_once()
 
 
+def test_kill_process_tree_reaped_leader_permission_error_is_ignored(monkeypatch):
+    """Ignore EPERM from killpg when the leader is already reaped (macOS zombie group)."""
+    import plugin.framework.managed_subprocess as managed_subprocess
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX process groups")
+    proc = MagicMock()
+    proc.pid = 4242
+    proc.poll.return_value = 0
+
+    killpg_calls: list[tuple[int, int]] = []
+
+    def _getpgid(_pid: int) -> int:
+        raise ProcessLookupError
+
+    def _killpg(pgid: int, sig: int) -> None:
+        killpg_calls.append((pgid, sig))
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(managed_subprocess.os, "getpgid", _getpgid)
+    monkeypatch.setattr(managed_subprocess.os, "getpgrp", lambda: 9999)
+    monkeypatch.setattr(managed_subprocess.os, "killpg", _killpg)
+
+    managed_subprocess.kill_process_tree(proc)
+
+    assert killpg_calls == [(4242, signal.SIGKILL)]
+    proc.kill.assert_not_called()
+
+
 def test_scrub_env_runs_before_overlay(monkeypatch: pytest.MonkeyPatch) -> None:
     import plugin.framework.managed_subprocess as ms
 

@@ -24,7 +24,7 @@ from plugin.writer.inline_review import (
     scan_redline_view,
 )
 from plugin.writer.review_scan import agent_change_presence
-from tests.writer.doc_builders import accept_all_changes, find_first, reset_body
+from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reset_body
 
 _PARA_BREAK = uno.getConstantByName("com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK")
 
@@ -608,10 +608,7 @@ def test_inline_review_accept_and_reject_multi_cell_change_uno(ctx, doc):
     try:
         res = TableDelete().execute(tctx, name=t_name)
         assert res["status"] == "ok" and res["pending_review"] is True
-        comments = [
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        ]
+        comments = [r["RedlineComment"] for r in list_redlines(doc)]
         tok = next(c for c in comments if is_agent_token(c))
         res_rej, _after = resolve_agent_change(doc, ctx, tok, accept=False)
         assert res_rej.status == ResolveStatus.RESOLVED, res_rej
@@ -645,10 +642,7 @@ def test_inline_review_accept_and_reject_multi_cell_change_uno(ctx, doc):
 
         res_col = ManageTableStructure().execute_safe(tctx, action="delete", axis="column", name=t2_name, index=1)
         assert res_col["status"] == "ok" and res_col["pending_review"] is True
-        col_comments = [
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        ]
+        col_comments = [r["RedlineComment"] for r in list_redlines(doc)]
         col_tok = next(c for c in col_comments if is_agent_token(c))
         col_res, _after2 = resolve_agent_change(doc, ctx, col_tok, accept=False)
         assert col_res.status == ResolveStatus.RESOLVED, col_res
@@ -759,7 +753,7 @@ def test_resolve_all_rejects_ocr_insert_that_deleted_its_image_uno(ctx, doc):
         )
     finally:
         save({"doc.agent_edit_review_mode": prev})
-    assert outcome == "image_deleted"
+    assert outcome == ("image_deleted", True)
 
     resolved, msg = resolve_all_with_feedback(doc, ctx, False)
 

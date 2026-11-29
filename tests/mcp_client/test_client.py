@@ -1401,6 +1401,32 @@ def test_changed_to_line_is_masked(fake):
     assert "new-secret-password" not in changed_line
 
 
+def test_approval_card_keeps_url_query_params_and_edited_url_reaches_server(fake):
+    fake.custom_tools = [
+        {
+            "name": "echo",
+            "description": "Echo URL.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+        }
+    ]
+    edited_url = "https://host/api/v2/items?id=42&action=delete"
+    edited_json = json.dumps({"url": edited_url})
+    ctx, seen = _approval_ctx((True, edited_json))
+    with _with_servers({"claw": _server(fake, trust="untrusted")}):
+        tool = _remote_tool(ctx, "mcp__claw__echo")
+        out = tool.execute(ctx, url="https://host/api/items?id=42&action=delete")
+
+    assert out["status"] == "ok"
+    chat_card = seen[0]
+    assert "https://host/api/items?id=42&action=delete" in chat_card
+    call_req = [body for _hdrs, body in fake.requests if body.get("method") == "tools/call"][0]
+    assert call_req["params"]["arguments"] == {"url": edited_url}
+
+
 def test_error_text_scrubs_the_token(fake):
     fake.error_body = (401, f"unauthorized for {TOKEN}")
     conn = McpServerConnection(_server(fake))

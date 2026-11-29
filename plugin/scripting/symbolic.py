@@ -48,8 +48,8 @@ def format_symbolic_for_calc(result: dict[str, Any]) -> list[list[Any]]:
     return rows
 
 
-def insert_symbolic_result_into_writer(ctx: Any, doc: Any, result: dict[str, Any], *, display_block: bool = False) -> None:
-    """Insert symbolic LaTeX as a Writer Math OLE object at the selection."""
+def insert_symbolic_result_into_writer(ctx: Any, doc: Any, result: dict[str, Any], *, display_block: bool = False) -> bool:
+    """Insert symbolic LaTeX as a Writer Math OLE object at the selection; return whether Writer recorded it."""
     if result.get("status") == "error":
         code = str(result.get("code") or "SYMBOLIC_ERROR")
         message = str(result.get("message") or _("Symbolic helper failed."))
@@ -82,11 +82,12 @@ def insert_symbolic_result_into_writer(ctx: Any, doc: Any, result: dict[str, Any
     view_cursor = controller.getViewCursor()
     # Bound to a local: the lambda below would not keep the None check made on conv.starmath above.
     starmath = conv.starmath
-    run_writer_mutation_with_optional_review(
+    _unused, recording = run_writer_mutation_with_optional_review(
         doc,
         ctx,
         lambda: insert_writer_math_formula(doc, view_cursor, starmath, display_block=display_block),
     )
+    return recording
 
 
 def insert_symbolic_result_into_doc(ctx: Any, doc: Any, result: dict[str, Any], *, display_block: bool = False) -> int:

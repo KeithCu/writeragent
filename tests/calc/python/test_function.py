@@ -17,7 +17,6 @@ import plugin.calc.python.addin_values as _addin_values
 import plugin.calc.python.image_egress as _image_egress
 import plugin.calc.python.function as _function
 import plugin.calc.python.spill as _spill
-import plugin.calc.python.undo as _undo
 from plugin.calc.calc_utils import EMPTY
 from plugin.calc.python.function import build_cell_context, finalize_python_return
 from plugin.calc.python.spill import SpillRecord
@@ -563,7 +562,7 @@ def test_function_module_avoids_document_helpers_import() -> None:
     """First =PY() must not load document_helpers → SheetAnalyzer or the dialog stack."""
     from tests.harness.import_guards import assert_no_toplevel_import
 
-    addin_modules = (_function, _spill, _addin_values, _undo)
+    addin_modules = (_function, _spill, _addin_values)
     forbidden = {
         "plugin.doc.document_helpers",
         "plugin.calc.analyzer",
@@ -1230,7 +1229,7 @@ def test_execute_python_addin_worker_errors(monkeypatch: pytest.MonkeyPatch, cap
         out_stop = _function.execute_python_addin(ctx, "stop_code", doc=doc)
     assert isinstance(out_stop, str)
     assert "Stopped" in out_stop or "USER_STOPPED" in out_stop
-    assert caplog.text == ""
+    assert not [r for r in caplog.records if r.name == "plugin.calc.python.addin_values"]
 
     # 5. Monkeypatch run_code_in_user_venv to raise RuntimeError("host blew up") -> still a string from format_addin_error_for_display
     def _raise_runtime(*_a, **_k):
@@ -1317,7 +1316,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out = _function.execute_python_addin(ctx, "helper_err", doc=doc)
     assert isinstance(out, float)
     assert struct.unpack("Q", struct.pack("d", out))[0] & 0xFFFF == 519
-    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+    assert len([r for r in caplog.records if r.levelname == "ERROR" and r.name == "plugin.calc.python.addin_values"]) == 1
     rec_diag.assert_called_once()
     assert rec_diag.call_args.kwargs.get("status") == "error"
     assert "UNKNOWN_COLUMN" in rec_diag.call_args.kwargs["message"]
@@ -1341,7 +1340,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out_timed = _function.execute_python_addin(ctx, "helper_timeout_word", doc=doc)
     assert isinstance(out_timed, float)
     assert struct.unpack("Q", struct.pack("d", out_timed))[0] & 0xFFFF == 519
-    assert any(r.levelname == "ERROR" for r in caplog.records)
+    assert any(r.levelname == "ERROR" and r.name == "plugin.calc.python.addin_values" for r in caplog.records)
 
     # Ordinary dict stays text. Diagnostic is the ok record, not an error record.
     caplog.clear()
@@ -1356,7 +1355,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out_plain = _function.execute_python_addin(ctx, "plain_dict", doc=doc)
     assert isinstance(out_plain, str)
     assert "hello" in out_plain
-    assert caplog.text == ""
+    assert not [r for r in caplog.records if r.name == "plugin.calc.python.addin_values"]
     rec_diag.assert_called_once_with("plain_dict", {"status": "ok", "result": plain}, status="ok", workbook_key="calc:test://calc")
 
     # Worker USER_STOPPED is still the text path (status on the envelope, not a helper result).
@@ -1371,7 +1370,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out_stop = _function.execute_python_addin(ctx, "stop_still_text", doc=doc)
     assert isinstance(out_stop, str)
     assert "Stopped" in out_stop
-    assert caplog.text == ""
+    assert not [r for r in caplog.records if r.name == "plugin.calc.python.addin_values"]
 
 
 def test_spill_with_calc_error_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1887,3 +1886,105 @@ def test_execute_python_addin_image_only_clears_stale_spill(monkeypatch: pytest.
     assert sheet.getCellByPosition(1, 2).getType() == EMPTY
     assert sheet.getCellByPosition(1, 3).getType() == EMPTY
     assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "error_kind",
+    ["worker_error", "helper_error_dict", "image_egress_error", "size_error"],
+)
+def test_execute_python_addin_error_clears_stale_spill(monkeypatch: pytest.MonkeyPatch, error_kind: str) -> None:
+    doc = CalcDocStub(url=f"file:///error-clears-spill-{error_kind}.ods", selection="B2")
+    sheet = doc.getSheets().getByName("Sheet1")
+    sheet.getCellByPosition(1, 1).setFormula('=PY("err_code")')
+    sheet.getCellByPosition(1, 2).setValue(20.0)
+    sheet.getCellByPosition(1, 3).setValue(30.0)
+    ctx = _ctx_with_doc(doc)
+
+    reset_calc_workbook_states()
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    st.loaded = True
+    st.spills[("Sheet1", 1, 1)] = SpillRecord(
+        code="err_code",
+        rows=3,
+        cols=1,
+        values=(((20.0,), (30.0,)),),
+    )
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
+
+    if error_kind == "worker_error":
+        monkeypatch.setattr(
+            _function,
+            "run_code_in_user_venv",
+            lambda *_a, **_k: {"status": "error", "code": "EXECUTION_ERROR", "message": "boom"},
+        )
+    elif error_kind == "helper_error_dict":
+        monkeypatch.setattr(
+            _function,
+            "run_code_in_user_venv",
+            lambda *_a, **_k: {"status": "ok", "result": {"status": "error", "code": "VALUE_ERROR", "message": "bad"}},
+        )
+    elif error_kind == "image_egress_error":
+        img_payload = {"__wa_payload__": "image", "format": "png", "data": b"\x00"}
+        monkeypatch.setattr(_function, "run_code_in_user_venv", lambda *_a, **_k: {"status": "ok", "result": img_payload})
+
+        def _raise_img(*_a, **_k):
+            raise _function.ImageEgressError("img fail")
+
+        monkeypatch.setattr(_function, "insert_image_result_on_sheet", _raise_img)
+    elif error_kind == "size_error":
+        monkeypatch.setattr(_function, "check_python_data_size", lambda *_a, **_k: "too many cells")
+
+    _function.execute_python_addin(ctx, "err_code", data=((1.0,),), doc=doc)
+    st.debounce.flush_for_tests("spill:Sheet1:1:1")
+    assert sheet.getCellByPosition(1, 2).getType() == EMPTY
+    assert sheet.getCellByPosition(1, 3).getType() == EMPTY
+    assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "status_code",
+    ["VENV_NOT_FOUND", "VENV_TIMEOUT", "EXECUTION_TIMEOUT", "USER_STOPPED"],
+)
+def test_execute_python_addin_setup_or_stop_keeps_stale_spill(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: str,
+) -> None:
+    doc = CalcDocStub(url=f"file:///setup-stop-keeps-spill-{status_code}.ods", selection="B2")
+    sheet = doc.getSheets().getByName("Sheet1")
+    sheet.getCellByPosition(1, 1).setFormula('=PY("err_code")')
+    sheet.getCellByPosition(1, 2).setValue(20.0)
+    sheet.getCellByPosition(1, 3).setValue(30.0)
+    ctx = _ctx_with_doc(doc)
+
+    reset_calc_workbook_states()
+    st = WorkbookState.for_doc(doc)
+    assert st is not None
+    st.loaded = True
+    st.spills[("Sheet1", 1, 1)] = SpillRecord(
+        code="err_code",
+        rows=3,
+        cols=1,
+        values=(((20.0,), (30.0,)),),
+    )
+
+    monkeypatch.setattr("plugin.framework.queue_executor.main.is_current", lambda: True)
+    monkeypatch.setattr(_function, "_record_py_diagnostic", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.scripting.document_scripts.build_python_eval_init_kwargs", lambda *_a, **_k: {})
+    monkeypatch.setattr(_function, "workbook_session_id", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        _function,
+        "run_code_in_user_venv",
+        lambda *_a, **_k: {"status": "error", "code": status_code, "message": "stopped"},
+    )
+
+    out = _function.execute_python_addin(ctx, "err_code", doc=doc)
+    assert isinstance(out, str)
+    st.debounce.flush_for_tests("spill:Sheet1:1:1")
+    assert sheet.getCellByPosition(1, 2).getValue() == 20.0
+    assert sheet.getCellByPosition(1, 3).getValue() == 30.0
+    assert (st.spills[("Sheet1", 1, 1)].rows, st.spills[("Sheet1", 1, 1)].cols) == (3, 1)

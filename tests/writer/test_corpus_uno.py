@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import unittest
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
@@ -175,9 +174,7 @@ def _read_calls(doc: Any) -> list[tuple[str, dict[str, Any]]]:
         "search": [{"pattern": "Agreement"}],
         "section_get_info": [{"name": n} for n in sections],
         "section_read": [{"name": n} for n in sections],
-        # SwXFrame::getPosition (sw/source/core/unocore/unoframe.cxx) always throws, so the tool
-        # fails on any document with a picture or frame.
-        "shape_get_summary": [] if images or frames else [{}],
+        "shape_get_summary": [{}],
         "style_get_info": [{"style": "Standard"}],
         "table_get_cells": [{"name": n} for n in tables],
     }
@@ -235,8 +232,7 @@ def _check_unchanged_writes(ctx: Any, case: CorpusDoc, path: Path) -> None:
         before = _state(ctx, doc)
         _ok(ctx, doc, "apply_content", target="search", old_content=case.old, content=case.old)
         for region in ("header", "footer"):
-            # include_images=False: default header write-back loses the logo image (F3).
-            read = _ok(ctx, doc, "page_get_header_footer_text", region=region, include_images=False)
+            read = _ok(ctx, doc, "page_get_header_footer_text", region=region)
             if read["is_on"]:
                 _ok(ctx, doc, "page_set_header_footer_text", region=region, content=read["content"])
         for name in doc.getTextTables().getElementNames():
@@ -363,12 +359,7 @@ def test_corpus_contract_record_mode_authors_uno(ctx):
 
 @native_test(timeout=60)
 def test_corpus_read_keeps_struck_clause_before_heading_uno(ctx):
-    """A full read must not restyle a clause struck with its paragraph mark just before a heading.
-
-    An ODF store hides and reshows deletions in the live document (sw/source/filter/xml/wrtxml.cxx
-    SetRedlineFlags, ``SwRangeRedline::MoveFromSection`` in sw/source/core/doc/docredln.cxx) and the
-    clause comes back with the heading's style. ``get_content`` stores the live document to ODF.
-    """
+    """A full read must leave a clause struck with its paragraph mark before a heading unchanged."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         path = Path(folder) / "struck.docx"
         write_contract(path, struck_before_heading=True)
@@ -379,21 +370,9 @@ def test_corpus_read_keeps_struck_clause_before_heading_uno(ctx):
             assert before[idx + 1][:2] == ("Heading 1", "3.") and before[idx + 1][3] == "Fees"
             _ok(ctx, doc, "get_content")
             after = _body(doc)
-            if after != before:
-                diffs = [
-                    i
-                    for i in range(max(len(before), len(after)))
-                    if i >= len(before) or i >= len(after) or before[i] != after[i]
-                ]
-                if (
-                    len(after) == len(before)
-                    and diffs == [idx, idx + 1, idx + 2]
-                    and after[idx][0] == "Heading 1"
-                    and after[idx][3] == "This whole clause is struck."
-                    and after[idx + 1][:2] == ("Heading 1", "4.")
-                    and after[idx + 1][3] == "Fees"
-                    and after[idx + 2][:2] == ("Clause", "4.1")
-                    and after[idx + 2][3] == "Fees are payable within thirty days."
-                ):
-                    raise unittest.SkipTest("known gap: the ODF store behind get_content restyles the struck clause")
-                assert after == before, f"unexpected body change: {[(before[i], after[i]) for i in diffs]}"
+            diffs = [
+                (before[i] if i < len(before) else None, after[i] if i < len(after) else None)
+                for i in range(max(len(before), len(after)))
+                if i >= len(before) or i >= len(after) or before[i] != after[i]
+            ]
+            assert after == before, f"unexpected body change: {diffs}"

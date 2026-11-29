@@ -1916,6 +1916,14 @@ def run_all_tests(ctx: Any) -> str:
                         )
                         total_failed += 1
 
+            # A death in the last suite's teardown otherwise exits 0; after a skipped recycle
+            # the office may be wedged and is terminated below, so it is not probed.
+            if not skip_keeper_close and not office.urp_bridge_dead:
+                try:
+                    ctx.getServiceManager()
+                except Exception as exc:
+                    _mark_urp_dead(exc, "after last suite")
+
             if skip_keeper_close:
                 # Leftover peer docs / Impress: do not close(True). Kill soffice.
                 _progress_verbose("LIFECYCLE terminate office start")

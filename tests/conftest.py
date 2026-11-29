@@ -303,7 +303,7 @@ def _file_url_to_system_path_without_pyuno(url: str) -> str:
     """
     from urllib.parse import urlparse
 
-    from plugin.scripting.sandbox import path_from_file_url
+    from plugin.framework.url_utils import path_from_file_url
 
     host = urlparse(url).netloc.lower()
     if host not in ("", "localhost") and os.name != "nt":
@@ -365,6 +365,7 @@ class MockXSupportedLocales: pass
 class MockXServiceDisplayName: pass
 class MockXServiceInfo: pass
 class MockXServiceName: pass
+class MockXUndoAction: pass
 class MockPropertyValue:
     def __init__(self, Name=None, Value=None):
         self.Name = Name
@@ -779,6 +780,7 @@ _uno_exception(document, "EmptyUndoStackException", _UnoException)
 setattr(document, "ChangedByOthersRequest", MockChangedByOthersRequest)
 setattr(document, "LockedOnSavingRequest", MockLockedOnSavingRequest)
 setattr(document, "OwnLockOnDocumentRequest", MockOwnLockOnDocumentRequest)
+setattr(document, "XUndoAction", MockXUndoAction)
 _create_mock_module("com.sun.star.style")
 # Real UNO values: page.py imports these at load and writes them into mocked properties.
 setattr(_create_mock_module("com.sun.star.style.BreakType"), "PAGE_BEFORE", 4)

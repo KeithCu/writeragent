@@ -11,7 +11,7 @@ import uno  # noqa: F401
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, body_shape
+from tests.writer.doc_builders import accept_all_changes, body_shape, list_redline_types, reject_all_changes
 
 
 @native_test
@@ -968,11 +968,7 @@ def test_range_read_table_cells_uno(ctx: Any, doc: Any) -> None:
     del_cur.goLeft(len("GONE"), True)
     with record_changes(doc, True):
         del_cur.setString("")
-    redlines = doc.getRedlines()
-    assert any(
-        str(redlines.getByIndex(idx).getPropertyValue("RedlineType")) == "Delete"
-        for idx in range(redlines.getCount())
-    )
+    assert "Delete" in list_redline_types(doc)
 
     # Row 2: merged then split cell.
     row_cur = tbl.createCursorByCellName("A2")
@@ -2509,3 +2505,79 @@ def test_shared_list_full_read_hides_tracked_deletions_uno(ctx):
             assert "data-lo-style" in (range_res.get("content") or "")
         finally:
             doc.close(True)
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_read_with_pending_deletions_leaves_document_unchanged_uno(ctx: Any, doc: Any) -> None:
+    """Full reads of a document with pending deletions keep styles, bookmarks, and modified state."""
+    from plugin.writer import html_export
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+
+    def add_para(content: str, style: str, *, bookmark: str | None = None, first: bool = False) -> None:
+        if not first:
+            text.insertControlCharacter(cur, 0, False)  # PARAGRAPH_BREAK
+        cur.setPropertyValue("ParaStyleName", style)
+        text.insertString(cur, content, False)
+        if bookmark:
+            bm = doc.createInstance("com.sun.star.text.Bookmark")
+            bm.setName(bookmark)
+            bm_cur = text.createTextCursorByRange(cur.getEnd())
+            bm_cur.gotoStartOfParagraph(False)
+            bm_cur.gotoRange(cur.getEnd(), True)
+            text.insertTextContent(bm_cur, bm, True)
+
+    add_para("Opening paragraph.", "Text body", first=True)
+    add_para("This whole clause is struck.", "Text body", bookmark="BM_struck")
+    add_para("Fees", "Heading 1")
+    add_para("Alice owes fees.", "Text body", bookmark="BM_alice")
+
+    paras: list[Any] = []
+    enum = text.createEnumeration()
+    while enum_has_more(enum):
+        paras.append(enum.nextElement())
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_p2 = text.createTextCursorByRange(paras[1].getStart())
+        del_p2.gotoEndOfParagraph(True)
+        del_p2.goRight(1, True)  # include the trailing paragraph mark
+        del_p2.setString("")
+
+        del_alice = text.createTextCursorByRange(paras[3].getStart())
+        del_alice.goRight(6, True)  # "Alice "
+        del_alice.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    doc.setModified(False)
+
+    def para_styles() -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        enum = text.createEnumeration()
+        while enum_has_more(enum):
+            p = enum.nextElement()
+            out.append((p.getPropertyValue("ParaStyleName"), p.getString()))
+        return out
+
+    styles_before = para_styles()
+    redlines_before = doc.getRedlines().getCount()
+    assert set(doc.getBookmarks().getElementNames()) == {"BM_alice", "BM_struck"}
+
+    html1 = html_export.document_to_content(doc, ctx, scope="full")
+    html2 = html_export.document_to_content(doc, ctx, scope="full")
+
+    assert para_styles() == styles_before, (para_styles(), styles_before)
+    assert set(doc.getBookmarks().getElementNames()) == {"BM_alice", "BM_struck"}, doc.getBookmarks().getElementNames()
+    assert doc.getRedlines().getCount() == redlines_before, (doc.getRedlines().getCount(), redlines_before)
+    assert doc.isModified() is False, doc.isModified()
+    assert html1 == html2
+    assert "Fees" in html1, html1
+    assert "This whole clause is struck." not in html1, html1
+
+    reject_all_changes(doc, ctx)
+    restored = para_styles()
+    assert restored[1] == ("Text body", "This whole clause is struck."), restored
+    assert doc.getBookmarks().hasByName("BM_struck"), doc.getBookmarks().getElementNames()

@@ -1527,13 +1527,13 @@ class _ImageProxy:
         return _result(call_host_tool("image_get_info", name=name, sheet_index=sheet_index))
 
     def insert(self, path: str, *, locator: str | None = None, paragraph: int | None = None, page: int | None = None, x_mm: float | None = None, y_mm: float | None = None, width_mm: float | None = None, height_mm: float | None = None, target: str = 'body', style: str = 'Standard', auto_height: bool = True) -> _Item:
-        """Insert an image from local path or URL into the document. URLs are auto-downloaded first. Omitted dimensions preserve aspect ratio with the longer edge sized to 80 mm; specifying one dimension scales the other proportionally; specifying both sets both. For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert into the page header/footer with auto-height so the logo does not overlap the body. A different-first-page letterhead logo needs first_is_shared=false on the page style (page_set_style_properties) so HeaderTextFirst is its own text object, then target='header_first' (or footer_first) — otherwise the image lands in the shared header and repeats on every page. On Draw/Impress, optional page (0-based) and x_mm/y_mm place the image; omitted x/y centers it. On Calc, page is a 0-based sheet index; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. Sizes and positions are millimetres (not 1/100 mm).
+        """Insert an image from local path or URL into the document. URLs are auto-downloaded first. Omitted dimensions preserve aspect ratio with the longer edge sized to 80 mm; specifying one dimension scales the other proportionally; specifying both sets both. For Writer letterheads, pass target='header' or 'footer' (optionally style) to insert into the page header/footer with auto-height so the logo does not overlap the body. A different-first-page letterhead logo needs first_is_shared=false on the page style (page_set_style_properties) so HeaderTextFirst is its own text object, then target='header_first' (or footer_first) — otherwise the image lands in the shared header and repeats on every page. On Draw/Impress, optional page and x_mm/y_mm place the image; omitted x/y centers it. On Calc, page selects the sheet; the image is anchored to the top-left cell of the selection (A1 of another sheet) and moves with that cell; x_mm and y_mm are ignored. Sizes and positions are millimetres (not 1/100 mm).
 
         Args:
             path (required): Local file path or URL of the image to insert.
             locator (optional): Unified locator for insertion point (e.g. 'bookmark:NAME', 'heading_text:Title').
             paragraph (optional): Paragraph index for insertion point.
-            page (optional): 0-based page/slide index (the user's page 2 is page=1). Draw/Impress; on Calc it is the 0-based sheet index instead (the user's sheet 2 is page=1). The active page or sheet if omitted.
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). Draw/Impress; on Calc it selects the sheet instead. The active page or sheet if omitted.
             x_mm (optional): Draw/Impress: X position in millimetres (default: centered). Ignored on Calc.
             y_mm (optional): Draw/Impress: Y position in millimetres (default: centered). Ignored on Calc.
             width_mm (optional): Width in millimetres (must be positive; omitted derives from aspect ratio).
@@ -2394,7 +2394,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_fill_fields", page=page, fields=fields))
 
     def get_summary(self, *, page: int | None = None) -> _Item:
-        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept.
+        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
@@ -2608,7 +2608,7 @@ class _SlideProxy:
         return _result(call_host_tool("slide_delete", page=page))
 
     def duplicate(self, page: int, *, activate: bool = True) -> _Item:
-        """Duplicates the slide at the given 0-based index. The copy is inserted immediately after the source slide.
+        """Duplicates the slide at page. The copy is inserted immediately after the source slide.
 
         Args:
             page (required): 0-based page/slide index (the user's page 2 is page=1).
@@ -2666,7 +2666,7 @@ class _SlideProxy:
         return _result(call_host_tool("slide_list_masters"))
 
     def move(self, from_page: int, to_page: int) -> _Item:
-        """Moves the slide at from_page (0-based) so it ends at to_page (the 0-based index the slide ends at). Returns the final slide order.
+        """Moves the slide at from_page so it ends at to_page. Returns the final slide order.
 
         Args:
             from_page (required): 0-based page/slide index (the user's page 2 is from_page=1). The slide to move.
@@ -2683,7 +2683,7 @@ class _SlideProxy:
         return _result(call_host_tool("slide_read_text", page=page))
 
     def rename(self, page: int, name: str) -> _Item:
-        """Sets the Name of a slide (0-based page index). The name must not already be used by another slide; LibreOffice refuses names that start with its default slide label (e.g. 'Slide 3').
+        """Sets the Name of a slide. The name must not already be used by another slide; LibreOffice refuses names that start with its default slide label (e.g. 'Slide 3').
 
         Args:
             page (required): 0-based page/slide index (the user's page 2 is page=1).
@@ -2877,7 +2877,7 @@ class _TableProxy:
     """Proxy for table tools."""
 
     def delete(self, *, name: str | None = None, page: int | None = None, index: int | None = None) -> _Item:
-        """Delete a table by name. Writer: removes a top-level or nested TextTable from its containing XText. Nested children of the deleted table are removed with it — this is the intentional remove (do not use table_set_cell, which refuses host cells). Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, a table that is itself a pending tracked insertion (TABLE_DELETE_NOT_TRACKABLE). Draw/Impress: removes the TableShape from the page.
+        """Delete a table by name. Writer: removes a top-level or nested TextTable from its containing XText. Nested children of the deleted table are removed with it — this is the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, a table that is itself a pending tracked insertion (TABLE_DELETE_NOT_TRACKABLE). Draw/Impress: removes the TableShape from the page.
 
         Args:
             name (optional): Table name from table_list.
@@ -2941,7 +2941,7 @@ class _TableProxy:
         return _result(call_host_tool("table_merge_cells", name=name, cell_range=cell_range))
 
     def set_cell(self, cell: str, text: str, *, name: str | None = None, page: int | None = None, index: int | None = None) -> _Item:
-        """Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). Writer: the new text keeps the character formatting of the text it replaces, writing the cell's current text changes nothing, and the write is recorded as a tracked change while Track Changes or review mode is on. A cell holding a formula or a number value becomes plain text (the formula is removed); while changes are recorded such a cell is refused (CELL_VALUE_NOT_TRACKABLE), because rejecting would not bring the formula back. A cell that hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested table by its own name. Refuses a protected cell (CELLS_PROTECTED), a cell in a row pending deletion (MATCH_CROSSES_DELETION), while changes are recorded a cell holding another author's pending insertion of its table or row (CELL_IN_PENDING_INSERTION) and, while Track Changes is off, a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION).
+        """Set the plain-text content of ONE table cell, addressed A1-style (e.g. 'B2'). Writer: the new text keeps the character formatting of the text it replaces, writing the cell's current text changes nothing, and the write is recorded as a tracked change while Track Changes or review mode is on. A cell holding a formula or a number value becomes plain text (the formula is removed); while changes are recorded such a cell is refused (CELL_VALUE_NOT_TRACKABLE), because rejecting would not bring the formula back. A cell that hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested table by its own name. Refuses a protected cell (CELLS_PROTECTED), a cell in a row pending deletion (MATCH_CROSSES_DELETION), while changes are recorded a cell holding another author's pending insertion of its table or row (CELL_IN_PENDING_INSERTION) and, while Track Changes is off, a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION) or another author's pending insertion (MATCH_IN_PENDING_INSERTION); for a cell that hosts nested tables only its host paragraphs are checked.
 
         Args:
             cell (required): A1-style cell address, e.g. 'B2'.

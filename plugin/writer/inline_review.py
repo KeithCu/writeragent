@@ -137,11 +137,11 @@ def _resolve_all_message(status: ResolveStatus, resolved: int, total: int) -> st
         return _review_message(status)
     if resolved == 0:
         return _(
-            "None could be resolved here -- each overlaps with one of your own"
-            " tracked changes. Resolve them from Edit > Track Changes > Manage."
+            "None could be resolved here -- each overlaps with another"
+            " tracked change. Resolve them from Edit > Track Changes > Manage."
         )
     return _(
-        "Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked changes --"
+        "Resolved %(resolved)d of %(total)d. The rest overlap with another tracked change --"
         " resolve those from Edit > Track Changes > Manage."
     ) % {"resolved": resolved, "total": total}
 

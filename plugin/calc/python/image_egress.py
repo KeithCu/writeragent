@@ -15,18 +15,21 @@ import logging
 import os
 import re
 import struct
-from typing import Any, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 import uno
 
 from plugin.calc.calc_utils import get_cell_geometry, selection_top_left_cell, sheet_is_rtl
 from plugin.calc.python.formula_edit import match_py_alias, normalize_formula_string
 from plugin.calc.python.formula_locator_cache import locate_formula_cell_in_doc
-from plugin.calc.python.undo import add_undo_action, attach_to_newest_undo, undo_lock
+from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.uno_context import supports_service, uno_same
 from plugin.scripting.payload_codec import write_image_payload_to_temp
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
@@ -450,6 +453,25 @@ def _drop_extra_plot_slots(draw_page: Any, slots: list[tuple[Any, int]], image_c
             taken.add(slot_idx)
 
 
+def _attach_to_newest_undo(um: Any, on_undone: Callable[[], None]) -> None:
+    """Merge *on_undone* into the newest undo entry without changing its title or count."""
+    if is_undo_locked(um) or um.isRedoPossible():
+        return  # leaving a non-empty context clears the redo stack
+    um.enterHiddenUndoContext()  # raises EmptyUndoStackException when there is no entry
+    try:
+        # Never shown because the merged entry keeps its predecessor's title.
+        # A merged group is undone newest-first, so the cell still has its formula here;
+        # posting with force_queue=True defers the check until the whole Undo finishes.
+        add_undo_action(
+            um,
+            "Python plot",
+            partial(main.post, partial(best_effort, on_undone, "undo callback failed"), force_queue=True),
+            lambda: None,
+        )
+    finally:
+        um.leaveUndoContext()
+
+
 def _drop_egress_of_undone_formula(doc: Any, sheet: Any, cell: Any, draw_page: Any) -> None:
     """Remove *cell*'s plots and image note when Undo took its =PY formula away; runs after the Undo finished."""
     # Proxies on a deleted sheet shift to the neighbouring sheet instead of raising,
@@ -459,7 +481,7 @@ def _drop_egress_of_undone_formula(doc: Any, sheet: Any, cell: Any, draw_page: A
     addr = cell.getCellAddress()
     if _holds_py_formula(sheet, (addr.Column, addr.Row)):
         return
-    with undo_lock(doc, hide=False):
+    with UndoLock(doc):
         _drop_extra_plot_slots(draw_page, _anchored_plot_slots(sheet, cell), 0)
     _remove_image_note(doc, sheet, cell)
 
@@ -493,7 +515,7 @@ def _remove_image_note(doc: Any, sheet: Any, cell: Any) -> None:
     for i in range(annotations.getCount()):
         pos = annotations.getByIndex(i).getPosition()
         if (pos.Column, pos.Row) == (addr.Column, addr.Row):
-            with undo_lock(doc, hide=False):
+            with UndoLock(doc):
                 annotations.removeByIndex(i)
             return
 
@@ -519,11 +541,11 @@ def _set_image_cell_annotation(doc: Any, code: str | None, error_message: str) -
             return
         # The note is written by a recalculation, so it gets no undo entry of its own
         # and leaves redo alone; undoing the formula's entry removes it.
-        with undo_lock(doc, hide=False) as um:
+        with UndoLock(doc) as um:
             sheet.getAnnotations().insertNew(cell.getCellAddress(), text)
         if um is not None:
             best_effort(
-                partial(attach_to_newest_undo, um, partial(_drop_egress_of_undone_formula, doc, sheet, cell, sheet.DrawPage)),
+                partial(_attach_to_newest_undo, um, partial(_drop_egress_of_undone_formula, doc, sheet, cell, sheet.DrawPage)),
                 "could not attach image note to the undo step",
             )
     except Exception:
@@ -928,7 +950,7 @@ def _insert_image_result_on_sheet_impl(
             # rewrites Name with the new anchor (SdrObject::SetName in
             # svx/source/svdraw/svdobj.cxx:753). Place and refresh unrecorded; a plot without
             # a formula then gets its own insert/remove entry after the lock exits.
-            with undo_lock(doc, hide=False) as um:
+            with UndoLock(doc) as um:
                 try:
                     if shape is None:
                         placed = _place_new_plot(
@@ -942,7 +964,7 @@ def _insert_image_result_on_sheet_impl(
             if um is not None and shape is None:
                 if code:
                     best_effort(
-                        partial(attach_to_newest_undo, um, partial(_drop_egress_of_undone_formula, doc, sheet, target_cell, draw_page)),
+                        partial(_attach_to_newest_undo, um, partial(_drop_egress_of_undone_formula, doc, sheet, target_cell, draw_page)),
                         "could not attach plot to the undo step",
                     )
                 else:

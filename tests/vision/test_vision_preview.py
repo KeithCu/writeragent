@@ -124,7 +124,7 @@ def test_preview_with_delete_image_after_insert_never_inserts_or_deletes():
             return_value={"status": "ok", "helper": "extract_structure", "html": "<p>hello</p>", "full_text": "hello"},
         ),
         patch("plugin.vision.vision_preview.render_preview_page", return_value=expected),
-        patch("plugin.vision.vision_egress.insert_vision_result") as mock_insert,
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
         patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
     ):
         out = run_vision_preview(ctx, {"delete_image_after_insert": True}, cancel, lambda _t: None)
@@ -162,7 +162,7 @@ def test_run_vision_insert_inserts_all_images_and_warms_models_once():
         patch("plugin.vision.vision_preview.is_draw", return_value=False),
         patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
         patch("plugin.vision.vision_preview.run_vision", return_value={"status": "ok"}) as mock_rpc,
-        patch("plugin.vision.vision_egress.insert_vision_result") as mock_insert,
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
     ):
         summary = run_vision_insert(ctx, {"delete_image_after_insert": True, "lang": "en"}, cancel, reports.append)
 
@@ -220,7 +220,7 @@ def test_run_vision_insert_cancelled_before_insert_skips_insert():
                 "individual_results": [{"status": "ok", "html": "<p>hello</p>", "full_text": "hello", "image_name": "Img1"}],
             },
         ),
-        patch("plugin.vision.vision_egress.insert_vision_result") as mock_insert,
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
     ):
         with pytest.raises(SendCancelled):
             run_vision_insert(ctx, {}, cancel, lambda _t: None)
@@ -264,7 +264,7 @@ def test_run_vision_insert_cancelled_between_images_stops_after_first():
             "plugin.vision.vision_preview.run_and_insert_vision_for_selection",
             side_effect=fake_selection,
         ),
-        patch("plugin.vision.vision_egress.insert_vision_result") as mock_insert,
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
     ):
         with pytest.raises(SendCancelled):
             run_vision_insert(ctx, {}, cancel, lambda _t: None)
@@ -298,7 +298,7 @@ def test_run_vision_insert_partial_failure_inserts_succeeded_and_raises():
             "plugin.vision.vision_preview.run_and_insert_vision_for_selection",
             side_effect=fake_selection,
         ),
-        patch("plugin.vision.vision_egress.insert_vision_result") as mock_insert,
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
     ):
         with pytest.raises(ToolExecutionError, match="OCR failed for Img2"):
             run_vision_insert(ctx, {"delete_image_after_insert": False}, cancel, lambda _t: None)
@@ -321,7 +321,7 @@ def test_run_vision_insert_total_error_never_inserts():
             "plugin.vision.vision_preview.run_and_insert_vision_for_selection",
             return_value={"status": "error", "code": "VISION_ERROR", "message": "No text found.", "individual_results": []},
         ),
-        patch("plugin.vision.vision_egress.insert_vision_result") as mock_insert,
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
     ):
         with pytest.raises(ToolExecutionError, match="No text found."):
             run_vision_insert(ctx, {"delete_image_after_insert": True}, cancel, lambda _t: None)
@@ -402,7 +402,7 @@ def test_run_vision_insert_reports_image_kept():
         patch("plugin.vision.vision_preview.supports_vision_manual", return_value=True),
         patch("plugin.vision.vision_preview.is_draw", return_value=False),
         patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value="image_kept"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("image_kept", False)),
     ):
         status = run_vision_insert(ctx, {"delete_image_after_insert": True}, cancel, lambda _t: None)
 
@@ -426,7 +426,7 @@ def test_run_vision_insert_reports_image_deleted():
         patch("plugin.vision.vision_preview.supports_vision_manual", return_value=True),
         patch("plugin.vision.vision_preview.is_draw", return_value=False),
         patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value="image_deleted"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("image_deleted", False)),
     ):
         status = run_vision_insert(ctx, {"delete_image_after_insert": True}, cancel, lambda _t: None)
 
@@ -455,7 +455,7 @@ def test_run_vision_insert_partial_error_includes_deleted_note():
         patch("plugin.vision.vision_preview.supports_vision_manual", return_value=True),
         patch("plugin.vision.vision_preview.is_draw", return_value=False),
         patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value="image_deleted"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("image_deleted", False)),
     ):
         with pytest.raises(ToolExecutionError) as exc_info:
             run_vision_insert(ctx, {"delete_image_after_insert": True}, cancel, lambda _t: None)
@@ -481,7 +481,7 @@ def test_run_vision_insert_counts_only_images_with_text():
         patch("plugin.vision.vision_preview.supports_vision_manual", return_value=True),
         patch("plugin.vision.vision_preview.is_draw", return_value=False),
         patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
-        patch("plugin.vision.vision_egress.insert_vision_result", side_effect=["inserted", "empty"]),
+        patch("plugin.vision.vision_egress.insert_vision_result", side_effect=[("inserted", False), ("empty", False)]),
     ):
         status = run_vision_insert(ctx, {}, cancel, lambda _t: None)
 
@@ -563,7 +563,7 @@ def test_run_vision_insert_passes_discovered_unnamed_shape_to_insert():
     def fake_insert(_ctx, _doc, _res, *, params=None, graphic=None):
         del params
         inserted_graphics.append(graphic)
-        return "inserted"
+        return "inserted", False
 
     with (
         patch("plugin.vision.vision_preview.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
@@ -603,7 +603,7 @@ def test_run_vision_insert_keeps_distinct_same_name_shapes():
     def fake_insert(_ctx, _doc, _res, *, params=None, graphic=None):
         del params
         inserted_graphics.append(graphic)
-        return "inserted"
+        return "inserted", False
 
     with (
         patch("plugin.vision.vision_preview.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),

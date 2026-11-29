@@ -23,11 +23,14 @@ from typing import Any, Iterator
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import bounds_cover, iter_elements_limited, redline_bounds
 from plugin.framework.errors import reraise_if_disposed, uno_read
+from plugin.framework.i18n import _
 
 log = logging.getLogger("writeragent.writer")
 
 # (RedlineType, (text, start, end)) of one tracked change.
 RedlineSpan = tuple[str, tuple[Any, Any, Any]]
+
+INSERT_DELETE_REDLINES = frozenset({"Insert", "Delete"})
 
 
 def is_recording_changes(model: Any) -> bool:
@@ -95,7 +98,7 @@ def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) ->
     if not is_recording_changes(model):
         host.insertTextContent(cursor, content, False)
         return False
-    with WriterCompoundUndo(model, "WriterAgent: Insert object"):
+    with WriterCompoundUndo(model, _("WriterAgent: Insert object")):
         span = host.createTextCursorByRange(cursor.getStart())
         host.insertString(span, "xx", True)  # two recorded characters, one on each side
         try:
@@ -148,7 +151,7 @@ def redline_spans(doc: Any) -> list[RedlineSpan]:
     Stale once the document is edited: build a new list after a write.
     """
     spans: list[RedlineSpan] = []
-    for rl in _iter_redlines(doc):
+    for rl in _held_redlines(doc):
         try:
             spans.append((str(rl.getPropertyValue("RedlineType")), redline_bounds(rl)))
         except Exception as exc:
@@ -259,7 +262,7 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
 
     for rl in _iter_redlines(doc):
         kind = rl.getPropertyValue("RedlineType")
-        if kind not in ("Insert", "Delete"):
+        if kind not in INSERT_DELETE_REDLINES:
             continue
         try:
             text, start, end = redline_bounds(rl)
@@ -288,7 +291,7 @@ def tracked_change_spans_past(doc: Any, text_range: Any) -> bool:
     """
     for rl in _iter_redlines(doc):
         kind = rl.getPropertyValue("RedlineType")
-        if kind not in ("Insert", "Delete"):
+        if kind not in INSERT_DELETE_REDLINES:
             continue
         try:
             text, start, end = redline_bounds(rl)
