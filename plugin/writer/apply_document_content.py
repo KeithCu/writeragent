@@ -1527,7 +1527,7 @@ class ApplyDocumentContent(ToolBase):
             refused = search_mod.crossing_match_error(
                 ctx.doc,
                 rng,
-                recorded=params.track_reviewable or is_recording_changes(ctx.doc),
+                recorded=edit_is_recorded(ctx.doc),
                 selection=True,
             )
             if refused is not None:
@@ -1712,7 +1712,7 @@ class ApplyDocumentContent(ToolBase):
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams,
     ) -> dict[str, Any]:
         doc = ctx.doc
-        recorded = params.track_reviewable or is_recording_changes(doc)
+        recorded = edit_is_recorded(doc)
         if params.anchor is not None:
             try:
                 found, miss_kind, mode = search_mod.find_anchor_span(

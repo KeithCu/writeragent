@@ -1045,14 +1045,18 @@ def test_raise_if_empty_export_uses_visible_text_when_deletions_pending():
     model = MagicMock()
     model.getText.return_value.getString.return_value = "\nSECRET\n"
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export.visible_range_text", return_value="\n\n"):
+    deletions = MagicMock()
+    deletions.__bool__.return_value = True
+    deletions.visible_text.return_value = "\n\n"
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=deletions) as tracked_cls:
         hx._raise_if_empty_export(model, "", "empty")
+    tracked_cls.assert_called_once_with(model)
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export.visible_range_text", return_value="Visible"):
+    deletions.visible_text.return_value = "Visible"
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=deletions) as tracked_cls:
         with pytest.raises(ToolExecutionError, match="empty"):
             hx._raise_if_empty_export(model, "", "empty")
+    tracked_cls.assert_called_once_with(model)
 
 
 def test_full_fallback_without_deletions_exports_the_model():

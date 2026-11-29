@@ -93,6 +93,7 @@ from plugin.writer import review_scan as _review_scan
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
 from plugin.writer.html_import import recorded_replace_keeps_formatting, replace_preserving_format
 from plugin.writer.record_changes import (
+    INSERT_DELETE_REDLINES,
     is_recording_changes,
     overlaps_foreign_insertion,
     record_changes,
@@ -524,12 +525,6 @@ def _force_show_changes(doc: Any, who: str) -> None:
         log.debug("%s: could not force ShowChanges", who, exc_info=True)
 
 
-# A Format or ParagraphFormat redline is never an agent text change come back: style tools
-# author them WriterAgent without a token (styles.py), so counting them would keep a resolved
-# change pending for the whole timeout.
-_UNTAGGED_PENDING_TYPES = frozenset({"Insert", "Delete"})
-
-
 def _pending_without_token(records: list[ChangeRecord], spans: list[tuple[Any, Any]]) -> set[str]:
     """Tokens of *records* still pending although their token is on no redline.
 
@@ -906,7 +901,8 @@ class EditReviewSession:
                 seen.add(comment)
             elif (not _review_scan.is_agent_token(comment)
                   and rl.getPropertyValue("RedlineAuthor") in review_authors.AGENT_AUTHORS
-                  and rl.getPropertyValue("RedlineType") in _UNTAGGED_PENDING_TYPES):
+                  # Ignore Format/ParagraphFormat redlines: style tools author them without a token.
+                  and rl.getPropertyValue("RedlineType") in INSERT_DELETE_REDLINES):
                 untagged_spans.append((rl.getPropertyValue("RedlineStart"), rl.getPropertyValue("RedlineEnd")))
             return True
 
@@ -1403,8 +1399,6 @@ def _replace_range_with_paragraph_text(text_range: Any, text: str, *, collapse_b
         text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         cursor.setString(part)
 
-
-INSERT_DELETE_REDLINES = frozenset({"Insert", "Delete"})
 
 # Shown by the Extend/Edit Selection message box.
 TRACKED_SELECTION_MESSAGE = N_(

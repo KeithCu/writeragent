@@ -543,7 +543,7 @@ def pending_change_authors(model: Any, region: Any | None = None) -> list[str]:
     authors: list[str] = []
     seen: set[str] = set()
     for rl in iter_elements_limited(redlines.createEnumeration(), redlines.getCount()):
-        if rl.getPropertyValue("RedlineType") not in ("Insert", "Delete"):
+        if rl.getPropertyValue("RedlineType") not in record_changes.INSERT_DELETE_REDLINES:
             continue
         text, _start, _end = redline_bounds(rl)
         if region is not None:

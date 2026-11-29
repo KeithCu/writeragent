@@ -33,7 +33,6 @@ from plugin.doc.text_helpers import (
     starts_at_or_after,
     table_visible_text,
     visible_portions,
-    visible_range_text,
     walk_cap_warning,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
@@ -947,7 +946,8 @@ def _raise_if_empty_export(model: Any, content: str, why: str) -> None:
     def has_text() -> bool:
         body = model.getText()
         # Portions cannot see content-control text, so the raw text decides when nothing is struck.
-        text = visible_range_text(model, body) if TrackedDeletions(model) else body.getString()
+        deletions = TrackedDeletions(model)
+        text = deletions.visible_text(body) if deletions else body.getString()
         return bool(text.strip())
 
     if uno_read(has_text, True):
