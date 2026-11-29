@@ -20,6 +20,7 @@
 # docs/framework/uno-test-lifecycle.md
 
 import argparse
+import ctypes
 import inspect
 import json
 import logging
@@ -34,10 +35,11 @@ import threading
 import time
 import traceback
 import unittest
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Sequence, final
 
 from plugin.framework.managed_subprocess import kill_process_tree
 from plugin.framework.worker_pool import run_in_background
@@ -57,6 +59,7 @@ _LC_INITIAL = {
 }
 _APPLICATION_ERROR_MARKER = "Unspecified Application Error"
 _OFFICE_STDERR_TAIL = 30
+_OFFICE_EXIT_WAIT_SEC = 10
 
 
 @dataclass
@@ -137,6 +140,36 @@ def _uno_shards_for(rel_paths: list[str]) -> dict[str, int]:
             totals[index] += default
         assigned[path] = known[path]
     return assigned
+
+
+@final
+class _ProcessMemoryCountersEx(ctypes.Structure):
+    """Windows PROCESS_MEMORY_COUNTERS_EX layout for K32GetProcessMemoryInfo."""
+
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("PageFaultCount", wintypes.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+        ("PrivateUsage", ctypes.c_size_t),
+    ]
+
+
+class _ProcessResources(NamedTuple):
+    """Per-process GDI, USER, kernel handle, and private memory snapshot."""
+
+    gdi: int
+    gdi_peak: int
+    user: int
+    user_peak: int
+    handles: int
+    private_mb: int
 
 
 class HarnessOffice:
@@ -360,10 +393,11 @@ def _arm_native_test_watchdog(qual: str, min_timeout_sec: int | None = None) -> 
     return _NativeTestWatchdog(qual, _native_test_timeout_sec(min_timeout_sec))
 
 
-def _soffice_pids_win32() -> str:
-    """Parse ``tasklist`` CSV. ``pgrep`` is absent on GHA windows-latest
-    (33699746211 printed ``soffice.bin=-`` while leftover dump still had
-    soffice.exe / soffice.bin).
+def _tasklist_soffice_rows() -> list[tuple[str, str]]:
+    """Return ``(image_name_lower, pid)`` pairs for running soffice processes.
+
+    ``pgrep`` is absent on GHA windows-latest (33699746211 printed
+    ``soffice.bin=-`` while leftover dump still had soffice.exe / soffice.bin).
     """
     try:
         out = subprocess.check_output(
@@ -373,19 +407,24 @@ def _soffice_pids_win32() -> str:
             stderr=subprocess.DEVNULL,
         )
     except Exception:
-        return "-"
-    pids: list[str] = []
+        return []
+    rows: list[tuple[str, str]] = []
     for line in out.splitlines():
-        low = line.lower()
-        if "soffice.bin" not in low and "soffice.exe" not in low:
-            continue
         parts = line.split(",")
         if len(parts) < 2:
             continue
+        image = parts[0].strip().strip('"').lower()
+        if image not in ("soffice.bin", "soffice.exe"):
+            continue
         pid = parts[1].strip().strip('"')
         if pid.isdigit():
-            pids.append(pid)
-    return ",".join(dict.fromkeys(pids)) or "-"
+            rows.append((image, pid))
+    return rows
+
+
+def _soffice_pids_win32() -> str:
+    """Parse ``tasklist`` CSV. ``pgrep`` is absent on GHA windows-latest."""
+    return ",".join(dict.fromkeys(pid for _image, pid in _tasklist_soffice_rows())) or "-"
 
 
 def _soffice_pids() -> str:
@@ -413,6 +452,142 @@ def _soffice_pids() -> str:
             continue
         pids.extend(token for token in out.split() if token)
     return ",".join(dict.fromkeys(pids)) or "-"
+
+
+def _win32_process_resources(pid: int) -> _ProcessResources:
+    """Read GDI/USER counts, handle count, and private bytes for a Win32 PID."""
+    if sys.platform != "win32":
+        raise OSError("Win32 only")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.K32GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(_ProcessMemoryCountersEx),
+        wintypes.DWORD,
+    ]
+    kernel32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+    kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetProcessHandleCount.restype = wintypes.BOOL
+    user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    user32.GetGuiResources.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    # PROCESS_QUERY_INFORMATION (0x0400) | PROCESS_VM_READ (0x0010)
+    handle = kernel32.OpenProcess(0x0400 | 0x0010, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        counters = _ProcessMemoryCountersEx()
+        counters.cb = ctypes.sizeof(_ProcessMemoryCountersEx)
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        handles = wintypes.DWORD(0)
+        if not kernel32.GetProcessHandleCount(handle, ctypes.byref(handles)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # GetGuiResources flags: 0=GDI, 2=GDI peak, 1=USER, 4=USER peak.
+        gdi = user32.GetGuiResources(handle, 0)
+        gdi_peak = user32.GetGuiResources(handle, 2)
+        user = user32.GetGuiResources(handle, 1)
+        user_peak = user32.GetGuiResources(handle, 4)
+        return _ProcessResources(
+            gdi=int(gdi),
+            gdi_peak=int(gdi_peak),
+            user=int(user),
+            user_peak=int(user_peak),
+            handles=int(handles.value),
+            private_mb=int(counters.PrivateUsage) // (1024 * 1024),
+        )
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _soffice_resources_note() -> str:
+    """Format per-process Win32 resource usage for running ``soffice.bin`` processes."""
+    rows = [(image, pid) for image, pid in _tasklist_soffice_rows() if image == "soffice.bin"]
+    if not rows:
+        return "soffice.bin=-"
+    parts: list[str] = []
+    for _image, pid_str in rows:
+        try:
+            r = _win32_process_resources(int(pid_str))
+            parts.append(
+                "pid=%s gdi=%d/%d user=%d/%d handles=%d private_mb=%d"
+                % (pid_str, r.gdi, r.gdi_peak, r.user, r.user_peak, r.handles, r.private_mb)
+            )
+        except OSError as exc:
+            parts.append("pid=%s error=%s" % (pid_str, exc))
+    return " ".join(parts)
+
+
+def _windows_crash_event_lines(max_events: int = 5) -> list[str]:
+    """Query recent Windows Application EventID 1000 entries mentioning soffice."""
+    try:
+        out = subprocess.check_output(
+            [
+                "wevtutil",
+                "qe",
+                "Application",
+                "/q:*[System[(EventID=1000)]]",
+                "/c:%d" % max_events,
+                "/rd:true",
+                "/f:text",
+            ],
+            timeout=10,
+            text=True,
+            errors="replace",
+            stderr=subprocess.STDOUT,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return ["unavailable: %s" % exc]
+    lines: list[str] = []
+    for idx, block in enumerate(out.split("Event[")):
+        if idx == 0 and not block.strip():
+            continue
+        text = ("Event[" + block) if idx > 0 else block
+        if "soffice" not in text.lower():
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped:
+                lines.append(stripped)
+    return lines
+
+
+def _format_exit_code(code: int) -> str:
+    """Format an exit code, appending unsigned hex for large Windows status codes."""
+    if code <= 255:
+        return str(code)
+    return "%d (0x%08X)" % (code, code & 0xFFFFFFFF)
+
+
+def _report_office_exit() -> None:
+    """Wait briefly for the dead office launcher and report its exit code and crash events.
+
+    On Windows, ``desktop/win32/source/loader.cxx:officeloader_impl`` forwards
+    ``GetExitCodeProcess`` from ``soffice.bin`` as ``soffice.exe``'s exit code:
+    255 when ``sal/osl/w32/signal.cxx:signalHandlerFunction`` selects
+    ``osl_Signal_ActKillApp``, raw NTSTATUS (e.g. ``0xC0000005``) when it
+    passes the exception on, or ``0x40000015`` from ``vcl/source/app/salplug.cxx:SalAbort``
+    (``RaiseException`` + ``FatalAppExitW``).
+    """
+    proc = _office.soffice_proc
+    if proc is None:
+        return
+    try:
+        code: int | None = proc.wait(timeout=_OFFICE_EXIT_WAIT_SEC)
+    except subprocess.TimeoutExpired:
+        code = None
+    _progress(
+        "OFFICE EXIT soffice_exit=%s pids=%s"
+        % ("running" if code is None else _format_exit_code(code), _soffice_pids())
+    )
+    if sys.platform == "win32":
+        for line in _windows_crash_event_lines():
+            _progress("OFFICE CRASH EVENT | %s" % line)
 
 
 def _fail_reason(exc: BaseException) -> str:
@@ -491,7 +666,7 @@ def collect_post_test_death(ctx: Any = None) -> str | None:
             "Binary URP bridge disposed during call; Unspecified Application Error "
             "on office stderr (VCL SalAbort) soffice_exit=%s pids=%s bridge=%s %s%s"
             % (
-                "-" if exit_code is None else exit_code,
+                "-" if exit_code is None else _format_exit_code(exit_code),
                 pids,
                 bridge,
                 crumb,
@@ -502,7 +677,7 @@ def collect_post_test_death(ctx: Any = None) -> str | None:
         return (
             "Binary URP bridge disposed during call; soffice exited %s during TEST "
             "pids=%s bridge=%s %s%s"
-            % (exit_code, pids, bridge, crumb, tail_note)
+            % (_format_exit_code(exit_code), pids, bridge, crumb, tail_note)
         )
     return (
         "Binary URP bridge disposed during call; office dead after "
@@ -1544,9 +1719,14 @@ def run_module_suite(
                     gap_death = collect_post_test_death(ctx)
                     if gap_death:
                         dead_exc = RuntimeError(gap_death)
+                        exit_code = _office.soffice_exit_code()
                         msg = (
                             "LIFECYCLE office death before TEST call %s soffice_exit=%s %s"
-                            % (qual, _office.soffice_exit_code(), format_lifecycle_breadcrumb())
+                            % (
+                                qual,
+                                None if exit_code is None else _format_exit_code(exit_code),
+                                format_lifecycle_breadcrumb(),
+                            )
                         )
                         _fail_dead_office(qual, test_line, dead_exc, msg)
                         break
@@ -1569,9 +1749,14 @@ def run_module_suite(
                     if death:
                         dead_exc = RuntimeError(death)
                         if _APPLICATION_ERROR_MARKER in death:
+                            exit_code = _office.soffice_exit_code()
                             msg = (
                                 "LIFECYCLE application error after TEST returned %s soffice_exit=%s %s"
-                                % (qual, _office.soffice_exit_code(), format_lifecycle_breadcrumb())
+                                % (
+                                    qual,
+                                    None if exit_code is None else _format_exit_code(exit_code),
+                                    format_lifecycle_breadcrumb(),
+                                )
                             )
                         else:
                             msg = (
@@ -1888,6 +2073,11 @@ def run_all_tests(ctx: Any) -> str:
                         suites.append(entry)
                         total_passed += p
                         total_failed += f
+                        if sys.platform == "win32" and not office.urp_bridge_dead:
+                            _progress(
+                                "OFFICE RESOURCES after %s %s"
+                                % (suite_name, _soffice_resources_note())
+                            )
                         if office.consume_recycle_request():
                             more = i + 1 < len(ordered_candidates)
                             if more:
@@ -1915,6 +2105,9 @@ def run_all_tests(ctx: Any) -> str:
                             }
                         )
                         total_failed += 1
+
+            if office.urp_bridge_dead:
+                _report_office_exit()
 
             if skip_keeper_close:
                 # Leftover peer docs / Impress: do not close(True). Kill soffice.

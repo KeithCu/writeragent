@@ -37,6 +37,21 @@ stops the run, and no second office is started. If no test failed, the
 run still fails with one `office` suite entry. Inside a suite, the next
 `@with_native_doc` open is the first place a dead bridge is noticed.
 
+### Windows office death report
+
+When `urp_bridge_dead` is set at the end of `run_all_tests`, `_report_office_exit` waits up to 10 s (`_OFFICE_EXIT_WAIT_SEC`) for `_office.soffice_proc` and prints `OFFICE EXIT soffice_exit=<code> pids=<pids>`. On Windows it also queries the Application event log for `EventID=1000` entries mentioning `soffice` and prints each line as `OFFICE CRASH EVENT | <line>` (`onInitSignal` in `sal/osl/w32/signal.cxx` only excludes `SOFFICE.EXE` from WER, so `soffice.bin` crashes passed on by sal can still emit event 1000).
+
+`desktop/win32/source/loader.cxx:officeloader_impl` forwards `GetExitCodeProcess` from `soffice.bin` as `soffice.exe`'s exit code:
+
+| Exit code | Meaning | Source |
+|---|---|---|
+| `255` | sal's own handler chose `osl_Signal_ActKillApp` | `sal/osl/w32/signal.cxx:signalHandlerFunction` |
+| raw NTSTATUS (e.g. `3221225477 (0xC0000005)`) | handler passed the exception on (`EXCEPTION_CONTINUE_SEARCH`) | `sal/osl/w32/signal.cxx:signalHandlerFunction` |
+| `0x40000015` (expected) | VCL `SalAbort` (`RaiseException` + `FatalAppExitW`, no stderr marker on `_WIN32`) | `vcl/source/app/salplug.cxx:SalAbort` |
+| `0` | clean exit | — |
+
+On Windows, `run_all_tests` also logs `OFFICE RESOURCES after <suite> pid=<pid> gdi=<cur>/<peak> user=<cur>/<peak> handles=<n> private_mb=<mb>` after each suite. Windows release builds do not set `ENABLE_HEADLESS` (`configure.ac` requires `using_freetype_fontconfig`), so `vcl/source/app/salplug.cxx:CreateSalInstance` falls through to the `"win"` VCL plugin and every hidden frame allocates real HWNDs and GDI/USER objects. Shard 2 deaths on Windows (GHA runs `46200094474`, `46218554528`, `46220788958`) all landed at tests 242–243 of the third office instance rather than on a single victim test.
+
 Inside a suite, only a "Binary URP bridge" message counts as a dead bridge. A closed document raises the same `com.sun.star.lang.DisposedException` class on a healthy office, so it fails its own test and the run continues. The check before each suite is broader because nothing closes the component context except office shutdown, so there is no closed-document case there.
 
 `close_doc` still swallows most errors (a failed close must not hide the
@@ -982,7 +997,7 @@ SalAbort / child exit after an OK body prints
 `office death before TEST call` for the gap). That is harness attribution,
 not a product retry.
 
-Grep: `LIFECYCLE`, `previous=`, `Unspecified Application Error`, `soffice_exit=`.
+Grep: `LIFECYCLE`, `previous=`, `Unspecified Application Error`, `soffice_exit=`, `OFFICE EXIT`.
 The victim is `current=`; the likely killer is `previous=` / `last_ok=` when
 `result=OK`.
 

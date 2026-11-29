@@ -879,3 +879,81 @@ def test_failed_recycle_fails_the_run(monkeypatch, tmp_path) -> None:
     assert "test_a_uno" in names
     assert "test_b_uno" not in names
     assert "office" in names
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (0, "0"),
+        (255, "255"),
+        (-11, "-11"),
+        (3221225477, "3221225477 (0xC0000005)"),
+    ],
+)
+def test_format_exit_code_shows_windows_status_in_hex(code: int, expected: str) -> None:
+    assert tr._format_exit_code(code) == expected
+
+
+def test_dead_office_reports_exit_code_once(monkeypatch, tmp_path, capsys) -> None:
+    """When URP dies mid-run, the runner reports the launcher exit code once."""
+
+    class _FakeProc:
+        def poll(self) -> int:
+            return 3221225477
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 3221225477
+
+    monkeypatch.setattr(tr, "_soffice_pids", lambda: "-")
+    suite_a = (
+        "from plugin.testing_runner import current_office, native_test\n"
+        "@native_test\n"
+        "def test_boom(ctx):\n"
+        "    current_office().soffice_proc = ctx.proc\n"
+        "    raise RuntimeError('Binary URP bridge disposed during call')\n"
+    )
+    ctx = types.SimpleNamespace(getServiceManager=lambda: object(), proc=_FakeProc())
+    summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, ctx)
+
+    err = capsys.readouterr().err
+    assert err.count("OFFICE EXIT soffice_exit=3221225477 (0xC0000005)") == 1
+    assert "test_b_uno" not in [entry["name"] for entry in summary["suites"]]
+
+
+def test_soffice_resources_note_samples_only_soffice_bin(monkeypatch) -> None:
+    recorded_pids: list[int] = []
+    csv_out = (
+        '"soffice.exe","100","Console","1","10 K"\r\n'
+        '"soffice.bin","200","Console","1","120 K"\r\n'
+        '"python.exe","300","Console","1","50 K"\r\n'
+    )
+    monkeypatch.setattr(tr.subprocess, "check_output", lambda *_a, **_k: csv_out)
+
+    def fake_resources(pid: int) -> tr._ProcessResources:
+        recorded_pids.append(pid)
+        return tr._ProcessResources(
+            gdi=10, gdi_peak=20, user=30, user_peak=40, handles=50, private_mb=128
+        )
+
+    monkeypatch.setattr(tr, "_win32_process_resources", fake_resources)
+    note = tr._soffice_resources_note()
+    assert recorded_pids == [200]
+    assert "pid=200 gdi=10/20 user=30/40 handles=50 private_mb=128" in note
+
+    monkeypatch.setattr(tr.sys, "platform", "win32")
+    assert tr._soffice_pids() == "100,200"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 API test")
+def test_win32_process_resources_reads_this_process() -> None:
+    r = tr._win32_process_resources(os.getpid())
+    assert r.handles > 0
+    assert r.private_mb >= 1
+    assert r.gdi_peak >= r.gdi
+    assert r.user_peak >= r.user
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 event log test")
+def test_windows_crash_event_query_runs() -> None:
+    lines = tr._windows_crash_event_lines()
+    assert all(not line.startswith("unavailable") for line in lines)
