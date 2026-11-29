@@ -26,6 +26,7 @@ from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawCommentBase
 from plugin.draw.bridge import DrawBridge
 from plugin.framework.errors import make_tool_error, reraise_if_disposed, uno_read
+from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import enum_has_more, uno_same
 
@@ -37,8 +38,6 @@ if TYPE_CHECKING:
 _ANNOTATION_ACCESS_SVC = "com.sun.star.office.XAnnotationAccess"
 
 _LIST_CAP = 100
-_UNDO_TITLE = "WriterAgent: Page comment"
-_UNDO_UNAVAILABLE_MSG = "Cannot change page comments atomically (no usable undo context)."
 _ROLLBACK_MSG = "Page comment change failed and was rolled back"
 
 
@@ -162,9 +161,9 @@ def _list_truncation_hint(count: int, total: int, next_offset: int, *, one_page:
 def _run_page_comment_mutation(doc: Any, mutate: Any) -> dict[str, Any] | None:
     return commit_or_rollback_mutation(
         doc,
-        _UNDO_TITLE,
+        _("WriterAgent: Page comment"),
         mutate,
-        undo_unavailable_msg=_UNDO_UNAVAILABLE_MSG,
+        what="this page comment change",
         rollback_msg=_ROLLBACK_MSG,
     )
 

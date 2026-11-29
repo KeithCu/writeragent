@@ -220,6 +220,7 @@ def test_replace_xtext_with_html_undo_rollback_on_field_restore_failure():
 
 
 def test_replace_xtext_with_html_undo_manager_locked_refuses_clear():
+    from plugin.doc.compound_undo import undo_unavailable_message
     from plugin.framework.errors import ToolExecutionError
 
     text = MagicMock()
@@ -232,10 +233,11 @@ def test_replace_xtext_with_html_undo_manager_locked_refuses_clear():
     undo_mgr.isLocked.return_value = True
     model.getUndoManager.return_value = undo_mgr
 
-    with pytest.raises(ToolExecutionError, match="Could not enter undo context") as exc_info:
+    with pytest.raises(ToolExecutionError) as exc_info:
         replace_xtext_with_html(text, "<p>New</p>", model=model)
 
     assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this header or footer rewrite")
     text.setString.assert_not_called()
 
 

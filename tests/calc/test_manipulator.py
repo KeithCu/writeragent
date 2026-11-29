@@ -1480,7 +1480,7 @@ def test_surviving_ref_cells_rows_and_columns():
 
 def test_delete_structure_confirm_without_undo_does_not_promise_ctrl_z():
     doc = MagicMock()
-    doc.getUndoManager.return_value = None
+    doc.getUndoManager.return_value.isLocked.return_value = True
     sheet = MagicMock()
     sheet.getName.return_value = "Sheet1"
     sheets = doc.getSheets.return_value

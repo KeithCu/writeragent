@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback
-from plugin.framework.errors import is_disposal, make_tool_error, reraise_if_disposed
+from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback, undo_unavailable_error
+from plugin.framework.errors import format_error_payload, is_disposal, make_tool_error, reraise_if_disposed
 from plugin.framework.i18n import N_, _
 from plugin.framework.tool import ToolBase, ToolContext
 
@@ -39,7 +39,7 @@ def commit_or_rollback_mutation(
     doc: Any,
     undo_title: str,
     mutate: Any,
-    undo_unavailable_msg: str,
+    what: str,
     rollback_msg: str,
     *,
     code: str = "TOOL_EXECUTION_ERROR",
@@ -51,13 +51,14 @@ def commit_or_rollback_mutation(
     ``code`` is the error code used when mutate fails or the wrapper itself fails.
     ``extra_error`` keys (for example ``deleted=0``) sit at the top level of that error.
     ``session`` is a review session whose records are dropped on rollback.
-    Undo-manager problems use UNDO_UNAVAILABLE, and any ``UndoOutcome.error``
-    (including UNDO_CONTEXT_LEAK and a ``RollbackFailedError`` payload) is returned unchanged.
+    Undo-manager problems use UNDO_UNAVAILABLE (``undo_unavailable_message(what)``),
+    and any ``UndoOutcome.error`` (including UNDO_CONTEXT_LEAK and a
+    ``RollbackFailedError`` payload) is returned unchanged.
     """
     try:
         outcome = commit_or_rollback(doc, undo_title, mutate, session=session)
     except UndoUnavailable:
-        return make_tool_error(undo_unavailable_msg, code="UNDO_UNAVAILABLE")
+        return format_error_payload(undo_unavailable_error(what))
     except Exception as e:
         # Mutate failures come back on UndoOutcome; this arm catches rare faults in the
         # wrapper itself (such as the session snapshot), so the tool still gets a
@@ -91,8 +92,6 @@ def _step_undo_manager(
 ) -> dict[str, Any]:
     steps = _undo_steps(kwargs)
     try:
-        if not hasattr(ctx.doc, "getUndoManager"):
-            return make_tool_error("Document does not support undo.")
         um = ctx.doc.getUndoManager()
         count = 0
         possible_fn = um.isRedoPossible if action_key == "redone" else um.isUndoPossible

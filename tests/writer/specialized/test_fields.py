@@ -318,6 +318,8 @@ def test_fields_insert_search_rolls_back_failed_insert(mock_ctx, monkeypatch):
 
 
 def test_fields_insert_search_locked_undo_does_not_delete(mock_ctx, monkeypatch):
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     doc = mock_ctx.doc
     mgr = MagicMock()
     mgr.isLocked.return_value = True
@@ -332,6 +334,7 @@ def test_fields_insert_search_locked_undo_does_not_delete(mock_ctx, monkeypatch)
     res = FieldsInsert().execute(mock_ctx, field="PageNumber", target="search", old_content="TARGET")
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("the insert of the field")
     mock_cursor.setString.assert_not_called()
     mgr.enterUndoContext.assert_not_called()
 

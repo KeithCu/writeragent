@@ -536,7 +536,7 @@ def _commit_toc_mutation(
         doc,
         undo_title,
         _wrapped_mutate,
-        "Cannot edit the TOC entry atomically (no usable undo context).",
+        "this table of contents entry edit",
         failure_message,
         code=failure_code,
     )

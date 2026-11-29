@@ -281,7 +281,7 @@ class FrameSetProperties(ToolWriterTextFramesBase):
             ctx.doc,
             _("WriterAgent: Set text frame properties"),
             _apply,
-            "Undo is unavailable; the text frame was not changed.",
+            "this text frame change",
             "Failed to set text frame properties; the change was rolled back",
             code="SET_PROPERTIES_FAILED",
         )
@@ -450,7 +450,7 @@ class FrameDelete(ToolWriterTextFramesBase):
             doc,
             _("WriterAgent: Delete text frame"),
             mutate,
-            "Undo is unavailable; the text frame was not deleted.",
+            "this text frame deletion",
             "Failed to delete text frame; the change was rolled back",
             code="DELETE_FRAME_FAILED",
         )

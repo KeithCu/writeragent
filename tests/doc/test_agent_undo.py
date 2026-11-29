@@ -97,7 +97,7 @@ def test_cancel_pending_agent_turn():
 
 def test_unreadable_titles_record_nothing():
     doc = MagicMock()
-    doc.getUndoManager.return_value = None
+    doc.getUndoManager.return_value.getAllUndoActionTitles.side_effect = RuntimeError("unreadable")
     with _with_doc_key(doc, "unreadable"):
         au.record_agent_turn_before(doc)
         au.record_agent_turn_after(doc)

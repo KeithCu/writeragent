@@ -3600,3 +3600,39 @@ def test_full_document_refuses_other_authors_pending_leading_table_uno(ctx, doc)
 
     reject_all_changes(doc, ctx)
     assert _elements() == ["P:Body one", "P:Body two"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_locked_undo_refusal_leaves_show_changes_off_uno(ctx, doc):
+    """Refusing full_document or heading-touching selection under locked undo does not turn on ShowChanges."""
+    from plugin.doc.compound_undo import undo_titles
+
+    reset_body(doc, ctx, "Section One\nBody text here.")
+    cur = doc.getText().createTextCursor()
+    cur.gotoStart(False)
+    cur.setPropertyValue("ParaStyleName", "Heading 1")
+    text_before = doc.getText().getString()
+    heading = find_first(doc, "Section One")
+    doc.getCurrentController().select(heading)
+
+    tctx = pinned_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    um = doc.getUndoManager()
+    titles_before = undo_titles(doc)
+
+    with review_mode("record"):
+        doc.setPropertyValue("RedlineDisplayType", 1)
+        assert doc.getPropertyValue("ShowChanges") is False
+        um.lock()
+        try:
+            res_full = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+            res_sel = tool.execute(tctx, target="selection", content="New Heading")
+        finally:
+            um.unlock()
+
+        assert res_full.get("code") == "UNDO_UNAVAILABLE", res_full
+        assert res_sel.get("code") == "UNDO_UNAVAILABLE", res_sel
+        assert doc.getText().getString() == text_before
+        assert undo_titles(doc) == titles_before
+        assert doc.getPropertyValue("ShowChanges") is False

@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import functools
 import itertools
 import logging
@@ -44,11 +43,9 @@ from plugin.writer.edit_review import (
 )
 from plugin.writer.target_resolver import covering_cursors, request_insert_range
 from plugin.doc.compound_undo import (
-    UndoStepOrRollback,
     UndoUnavailable,
     commit_or_rollback,
     undo_unavailable_error,
-    undo_unavailable_message,
 )
 from plugin.writer.record_changes import inside_insertion_by, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -773,7 +770,6 @@ class ApplyDocumentContent(ToolBase):
             raise undo_unavailable_error("this outline-link edit") from exc
         if outcome.mutate_error is not None:
             mutate_err = outcome.mutate_error
-            reraise_if_disposed(mutate_err)
             if isinstance(mutate_err, ToolExecutionError) and mutate_err.code == "TABLE_INSERT_FAILED":
                 raise mutate_err
             log.error("apply_content: outline hyperlink update failed", exc_info=mutate_err)
@@ -834,10 +830,7 @@ class ApplyDocumentContent(ToolBase):
                     }
                 # Failed shape replacement rolled back; fall through to delegation response below
             except UndoUnavailable:
-                return self._tool_error(
-                    undo_unavailable_message(f"the edit in drawing shape '{shape_name}'"),
-                    code="UNDO_UNAVAILABLE",
-                )
+                return format_error_payload(undo_unavailable_error(f"the edit in drawing shape '{shape_name}'"))
 
         return search_mod.build_search_not_found_response(
             doc,
@@ -1474,11 +1467,12 @@ class ApplyDocumentContent(ToolBase):
         captured = image_placeholders.capture_placeholder_images(ctx.doc, content)
         headings = document_headings(ctx.doc)
         numbered_before = _numbered_paragraph_count(ctx.doc)
-        # Outer UndoStepOrRollback joins the link rewrite to the import as one Ctrl+Z.
-        with UndoStepOrRollback(ctx.doc, next_agent_edit_undo_title()), session:
-            # Inside the session, because the guard reads live RecordChanges, which record/wait
-            # mode turns on in __enter__; and before delete_leading_tables changes anything.
+
+        def replace() -> html_import_styles.WriteReport:
+            # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
+            # on in __enter__; and before delete_leading_tables changes anything.
             html_import.raise_if_pending_changes_untracked(ctx.doc)
+
             # Delete-then-import inside one undo group: a failed import or a missing
             # table rolls the cleared document back.
             def mutate() -> html_import_styles.WriteReport:
@@ -1489,14 +1483,19 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 return rep
 
-            report = record_html_atomically(
+            rep = record_html_atomically(
                 session,
                 ctx.doc,
                 mutate,
                 clear_first=lambda: delete_leading_tables(session, ctx.doc, ctx.ctx),
                 proposed_preview=plain,
             )
-            report.links_retargeted, report.stale_links = retarget_renamed_links(session, ctx.doc, headings)
+            rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
+            return rep
+
+        # One Ctrl+Z for the import and the link rewrite; refuses before the session starts
+        # when LibreOffice is not recording undo.
+        report = run_in_undo_group(ctx.doc, session, replace)
         summary = html_import_styles.summarize_written_blocks(content)
         res: dict[str, Any] = {
             "status": "ok",
@@ -1583,7 +1582,8 @@ class ApplyDocumentContent(ToolBase):
                 return refused
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
-        with (UndoStepOrRollback(ctx.doc, next_agent_edit_undo_title()) if headings is not None else contextlib.nullcontext()), session:
+
+        def insert() -> html_import_styles.WriteReport:
             # Selection insert clears the selection first, then imports -> atomic (full_document above).
             def mutate() -> html_import_styles.WriteReport:
                 rep = html_import.insert_content_at_position(
@@ -1593,9 +1593,16 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 return rep
 
-            report = record_html_atomically(
+            rep = record_html_atomically(
                 session, ctx.doc, mutate, proposed_preview=plain)
-            report.links_retargeted, report.stale_links = retarget_renamed_links(session, ctx.doc, headings)
+            rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
+            return rep
+
+        if headings is None:
+            with session:
+                report = insert()
+        else:
+            report = run_in_undo_group(ctx.doc, session, insert)
         res: dict[str, Any] = {"status": "ok", "message": "Inserted content at selection."}
         if report.snapped_to_paragraph:
             res["message"] = (
@@ -1679,10 +1686,7 @@ class ApplyDocumentContent(ToolBase):
                 session=session,
             )
         except UndoUnavailable:
-            return self._tool_error(
-                undo_unavailable_message("all_matches"),
-                code="UNDO_UNAVAILABLE",
-            )
+            return format_error_payload(undo_unavailable_error("all_matches"))
         if outcome.rollback_failure is not None:
             payload = format_error_payload(outcome.rollback_failure)
             payload.update(replaced_count=count, partial_failure=True, attempted=count)

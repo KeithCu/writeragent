@@ -1597,3 +1597,35 @@ def test_header_write_while_user_records_reports_tracked_without_review_mode_uno
     assert "review_mode" not in written, written
     reject_all_changes(doc, ctx)
     assert header.getString() == "Old header ACME"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_replace_header_footer_single_match_refuses_while_undo_locked_uno(ctx, doc):
+    """Single-match header/footer replace refuses with UNDO_UNAVAILABLE when undo is locked."""
+    from plugin.doc.compound_undo import undo_titles
+
+    style, _ = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("See Annex A.")
+    titles_before = undo_titles(doc)
+
+    um = doc.getUndoManager()
+    um.lock()
+    try:
+        res = PageReplaceHeaderFooterText().execute(
+            writer_services_tool_context(doc, ctx),
+            style="Standard",
+            region="footer",
+            old_content="Annex",
+            content="Schedule",
+            all_matches=False,
+        )
+    finally:
+        um.unlock()
+
+    assert res.get("status") == "error", res
+    assert res.get("code") == "UNDO_UNAVAILABLE", res
+    assert footer.getString() == "See Annex A."
+    assert undo_titles(doc) == titles_before
