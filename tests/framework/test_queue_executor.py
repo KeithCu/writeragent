@@ -199,6 +199,8 @@ def test_get_async_callback_unwraps_layer_a_proxy():
     ``_init_lock`` is held and startup deadlocks (UI ``set_context`` vs nested
     ``main.call``).
     """
+    if is_release_build():
+        pytest.skip("thread_guard is stubbed in release bundles; there is no guard proxy to unwrap")
     import plugin.framework.thread_guard as tg
 
     raw_ctx = MagicMock()
@@ -215,6 +217,8 @@ def test_get_async_callback_unwraps_layer_a_proxy():
 
 
 def test_set_context_unwraps_and_dedupes_proxies():
+    if is_release_build():
+        pytest.skip("thread_guard is stubbed in release bundles; there is no guard proxy to unwrap")
     import plugin.framework.thread_guard as tg
 
     raw = MagicMock()
