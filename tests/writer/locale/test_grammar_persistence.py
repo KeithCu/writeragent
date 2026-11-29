@@ -318,9 +318,9 @@ class TestGrammarPersistence:
                  patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(cached)):
                 dp = gp.DocumentPersistence("doc-mismatch", model=model)
             assert len(dp._entries) == 0
-            assert dp._ignored_rules == {"old-harper-rule"}
+            assert dp.ignored_rules_snapshot() == {"old-harper-rule"}
             dp.ensure_identity(_TEST_IDENT)
-            assert dp._ignored_rules == {"old-harper-rule"}
+            assert dp.ignored_rules_snapshot() == {"old-harper-rule"}
             with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT), \
                  patch("plugin.doc.udprops.set_document_property") as mock_set:
                 dp._persist_to_udprops()
@@ -396,11 +396,11 @@ class TestGrammarPersistence:
             with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT), \
                  patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(matched)):
                 dp = gp.DocumentPersistence("doc-ignore-switch", model=model)
-            assert "old-rule" in dp._ignored_rules
+            assert "old-rule" in dp.ignored_rules_snapshot()
             dp.ensure_identity(_TEST_IDENT)
-            assert "old-rule" in dp._ignored_rules
+            assert "old-rule" in dp.ignored_rules_snapshot()
             dp.ensure_identity("harper")
-            assert dp._ignored_rules == {"old-rule"}
+            assert dp.ignored_rules_snapshot() == {"old-rule"}
             assert dp._entries == {}
             with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value="harper"), \
                  patch("plugin.doc.udprops.set_document_property") as mock_set:
@@ -428,7 +428,7 @@ class TestGrammarPersistence:
                  patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(cached)):
                 dp = gp.DocumentPersistence("doc-v4-switch", model=model)
             assert dp._entries == {}
-            assert dp._ignored_rules == {"harper-rule-1", "harper-rule-2"}
+            assert dp.ignored_rules_snapshot() == {"harper-rule-1", "harper-rule-2"}
             dp.ensure_identity("llm:gpt-4")
             with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value="llm:gpt-4"), \
                  patch("plugin.doc.udprops.set_document_property") as mock_set:
@@ -436,6 +436,60 @@ class TestGrammarPersistence:
             written = json.loads(str(mock_set.call_args[0][2]))
             assert written["model"] == "llm:gpt-4"
             assert set(written["ignored_rules"]) == {"harper-rule-1", "harper-rule-2"}
+        finally:
+            gp.grammar_registry.clear_all()
+
+    def test_v2_good_only_keeps_ignored_rules_on_save(self) -> None:
+        """A good-only v2 blob drops unclassifiable sentences but keeps and re-saves ignored_rules."""
+        from plugin.writer.locale import grammar_persistence as gp
+
+        model = MagicMock()
+        cached = {
+            "version": 2,
+            "good": ["fp_clean"],
+            "bad": {},
+            "ignored_rules": ["LongSentences"],
+        }
+        gp.grammar_registry.clear_all()
+        try:
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT), \
+                 patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(cached)):
+                dp = gp.DocumentPersistence("doc-v2-good-ignore", model=model)
+            assert dp._entries == {}
+            assert dp.ignored_rules_snapshot() == {"LongSentences"}
+            dp.ensure_identity(_TEST_IDENT)
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT), \
+                 patch("plugin.doc.udprops.set_document_property") as mock_set:
+                dp._persist_to_udprops()
+            written = json.loads(str(mock_set.call_args[0][2]))
+            assert written["ignored_rules"] == ["LongSentences"]
+        finally:
+            gp.grammar_registry.clear_all()
+
+    def test_pre_bind_ignored_rule_unions_with_blob_on_save(self) -> None:
+        """An ignore rule added before model bind unions with the blob's saved list."""
+        from plugin.writer.locale import grammar_persistence as gp
+
+        model = MagicMock()
+        cached = _v3_payload(good=["fp_clean"])
+        cached["model"] = "harper"
+        cached["ignored_rules"] = ["blob-rule"]
+        gp.grammar_registry.clear_all()
+        try:
+            dp = gp.get_persistence("doc-pre-bind")
+            assert dp is not None
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT):
+                dp.add_ignored_rule("live-rule")
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT), \
+                 patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(cached)):
+                gp.get_persistence("doc-pre-bind", model=model)
+            assert dp.ignored_rules_snapshot() == {"live-rule", "blob-rule"}
+            dp.ensure_identity(_TEST_IDENT)
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT), \
+                 patch("plugin.doc.udprops.set_document_property") as mock_set:
+                dp._persist_to_udprops()
+            written = json.loads(str(mock_set.call_args[0][2]))
+            assert set(written["ignored_rules"]) == {"live-rule", "blob-rule"}
         finally:
             gp.grammar_registry.clear_all()
 
@@ -676,7 +730,7 @@ class TestGrammarPersistence:
                  patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(non_string_model)):
                 dp_bad = gp.DocumentPersistence("doc-bad-model", model=model)
             assert dp_bad._entries == {}
-            assert dp_bad._ignored_rules == set()
+            assert dp_bad.ignored_rules_snapshot() == {"bad-model-rule"}
         finally:
             gp.grammar_registry.clear_all()
 
