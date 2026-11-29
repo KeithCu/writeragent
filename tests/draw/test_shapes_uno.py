@@ -1836,7 +1836,8 @@ def test_writer_shape_summary_lists_frames_without_geometry_uno(ctx, doc):
     rect_rows = [r for r in rows if r["type"] != "FrameShape"]
     assert len(frame_rows) == 1, rows
     assert frame_rows[0]["name"] == "Frame1"
-    assert "x" not in frame_rows[0]
+    for key in ("x", "y", "width", "height"):
+        assert key not in frame_rows[0]
     assert len(rect_rows) == 1, rows
     for key in ("x", "y", "width", "height"):
         assert key in rect_rows[0]

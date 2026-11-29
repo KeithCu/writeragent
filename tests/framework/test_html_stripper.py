@@ -368,3 +368,16 @@ def test_html_to_search_text_skips_long_attribute_values():
     href_html = f'<p>See <a href="https://e.com/?q={"a" * 300}">the link</a></p>'
     assert html_to_search_text(img_html) == "Pic end"
     assert html_to_search_text(href_html) == "See the link"
+
+
+def test_streaming_stripper_and_markup_detection_handle_long_quoted_values():
+    from plugin.writer.html_import import content_has_markup
+
+    bare_img = f'<img src="data:image/png;base64,{"A" * 3000}"/>'
+    assert content_has_markup(bare_img) is True
+    assert strip_html_tags(f"Before {bare_img} after") == "Before  after"
+
+    stripper = StreamingHTMLStripper()
+    emitted = stripper.feed(f'He said <b "{"z" * 300} <p>next</p>')
+    assert emitted.startswith('He said <b "')
+    assert "next" in emitted + stripper.finalize()

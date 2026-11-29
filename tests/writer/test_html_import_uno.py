@@ -4341,3 +4341,22 @@ def test_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
     assert res.get("status") == "ok", res
     assert doc.getGraphicObjects().getCount() == 1
     assert "<img" not in doc.getText().getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_bare_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
+    """A bare data-URI <img> without a wrapping <p> must still take the HTML import path."""
+    import base64
+
+    from plugin.tests.testing_utils import TestingFactory, logo_32_path
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    with open(logo_32_path(), "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = f'<img src="data:image/png;base64,{b64}" width="32" height="32"/>'
+    res = ApplyDocumentContent().execute(tool_ctx, target="end", content=html)
+    assert res.get("status") == "ok", res
+    assert doc.getGraphicObjects().getCount() == 1
+    assert "<img" not in doc.getText().getString()
