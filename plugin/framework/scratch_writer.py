@@ -94,7 +94,10 @@ def close_scratch_document(doc: Any) -> None:
     uid = get_runtime_uid(doc)  # read first; a closed model cannot answer
     # PyUNO drops the GIL during close(True) (pyuno_callable.cxx:PyUNO_callable_call),
     # so automatic GC in a URP client can free proxy cycles and send URP releases on a
-    # separate thread (bridge.cxx:Bridge::makeReleaseCall) while soffice is closing.
+    # separate thread (bridge.cxx:Bridge::makeReleaseCall) while soffice is closing, and
+    # soffice aborts (salplug.cxx:SalAbort). Collection resumes when the ``with`` exits,
+    # after close returns. Inside soffice, gc_policy already keeps automatic GC off, so
+    # this only matters for URP clients.
     with automatic_gc_suspended():
         doc.close(True)
     with _scratch_lock:

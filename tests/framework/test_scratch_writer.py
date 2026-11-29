@@ -258,7 +258,9 @@ def test_close_scratch_document_keeps_uid_registered_when_close_raises(isolated_
     assert sw.is_scratch_document(doc) is True
 
 
-def test_close_scratch_document_suspends_automatic_gc_during_close(isolated_scratch_registry):
+def test_close_scratch_document_suspends_automatic_gc_during_close(
+    isolated_scratch_registry, gc_enabled_restored
+):
     sw = isolated_scratch_registry
     doc = _fake_uid_doc("103")
     seen_enabled: list[bool] = []
@@ -267,15 +269,9 @@ def test_close_scratch_document_suspends_automatic_gc_during_close(isolated_scra
     desktop.loadComponentFromURL.return_value = doc
 
     sw.load_scratch_document(desktop, "private:factory/sdraw")
-    was_enabled = gc.isenabled()
-    try:
-        gc.enable()
-        sw.close_scratch_document(doc)
-        assert seen_enabled == [False]
-        assert gc.isenabled() is True
-    finally:
-        if not was_enabled:
-            gc.disable()
+    sw.close_scratch_document(doc)
+    assert seen_enabled == [False]
+    assert gc.isenabled() is True
 
 
 def test_run_after_scratch_loads_defers_until_nested_loads_finish(isolated_scratch_registry):

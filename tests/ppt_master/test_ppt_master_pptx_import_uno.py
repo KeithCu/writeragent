@@ -24,7 +24,7 @@ from plugin.ppt_master.adapter.uno_pptx_import import (
     load_pptx_as_impress_doc,
 )
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import close_draw_family_doc, with_native_doc
+from plugin.tests.testing_utils import close_draw_family_doc, settle_after_draw_family_close, with_native_doc
 
 
 def _add_text_slide(doc, index: int) -> None:
@@ -56,6 +56,8 @@ def _build_deck(ctx, path: Path, slides: int) -> None:
         )
     finally:
         close_draw_family_doc(doc)
+        doc = None
+        settle_after_draw_family_close()
 
 
 @native_test
@@ -122,6 +124,8 @@ def test_pptx_source_load_keeps_user_lock_and_is_not_adopted_uno(ctx):
             if copy is not None:
                 close_scratch_document(copy)
             close_draw_family_doc(user_doc)
+            user_doc = None
+            settle_after_draw_family_close()
 
         copy2 = load_pptx_as_impress_doc(ctx, pptx_path)
         assert copy2 is not None
@@ -178,6 +182,8 @@ def test_import_replaces_placeholders_and_keeps_imported_title_uno(ctx, doc):
             )
         finally:
             close_draw_family_doc(src)
+            src = None
+            settle_after_draw_family_close()
 
         target_page = doc.getDrawPages().getByIndex(0)
         target_page.getByIndex(0).setString("OLD")
@@ -201,6 +207,8 @@ def test_import_replaces_placeholders_and_keeps_imported_title_uno(ctx, doc):
             assert "OLD" not in texts
         finally:
             close_draw_family_doc(reopened)
+            reopened = None
+            settle_after_draw_family_close()
 
 
 @native_test
@@ -235,6 +243,8 @@ def test_failed_copy_keeps_target_shapes_uno(ctx, doc):
             )
         finally:
             close_draw_family_doc(src)
+            src = None
+            settle_after_draw_family_close()
 
         target_page = doc.getDrawPages().getByIndex(0)
         target_page.getByIndex(0).setString("USER TITLE")
@@ -312,6 +322,8 @@ def test_import_pptx_slide_to_odp_leaves_no_document_open_uno(ctx):
                 assert "Slide 0" in texts, texts
             finally:
                 close_draw_family_doc(reopened)
+                reopened = None
+                settle_after_draw_family_close()
         finally:
             close_scratch_document(target_doc)
 

@@ -211,19 +211,6 @@ def test_run_blocking_in_thread_pump_idle_true_toolkit_present_calls_pump_ui_idl
 # ---- automatic GC stays off while a pump_idle=False wait holds SolarMutex ----
 
 
-@pytest.fixture
-def gc_enabled_restored():
-    was = gc.isenabled()
-    gc.enable()
-    try:
-        yield
-    finally:
-        if was:
-            gc.enable()
-        else:
-            gc.disable()
-
-
 def test_automatic_gc_suspended_nested_keeps_gc_off_until_outer_exit(gc_enabled_restored):
     with automatic_gc_suspended():
         assert not gc.isenabled()
