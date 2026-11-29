@@ -13,7 +13,7 @@ view, so set_selection updates that pin when present; MCP contexts carry no pin.
 from typing import Any
 import logging
 
-from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks, visible_body_range
+from plugin.doc.text_helpers import TrackedDeletions, visible_body_range
 from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.writer.html_import import plain_text_if_markup
@@ -31,7 +31,7 @@ log = logging.getLogger("writeragent.writer")
 def _read_selection_fields(doc: Any, target_range: Any) -> dict[str, Any]:
     """Read visible selected text and length, returning a warning on failure."""
     try:
-        selected = normalize_linebreaks(TrackedDeletions(doc).text_of(target_range))
+        selected = TrackedDeletions(doc).text_of(target_range)
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("set_selection: could not read selected text")

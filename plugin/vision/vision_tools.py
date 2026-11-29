@@ -14,6 +14,7 @@ from plugin.framework.config_schema import as_bool
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.framework.i18n import _
 from plugin.vision.vision_runner import run_and_insert_vision_for_selection
+from plugin.writer.edit_review import flag_tracked
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -116,5 +117,8 @@ class ExtractStructureFromImage(ToolCalcVisionBase):
                     if key in result:
                         partial_fields[key] = result[key]
             return self._tool_error(message, code=code, vision_result=result, **partial_fields)
+
+        if result.pop("recorded", False):
+            flag_tracked(result)
 
         return result

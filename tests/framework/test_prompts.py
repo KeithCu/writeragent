@@ -14,6 +14,8 @@ from plugin.framework.prompts import (
     RICH_CHAT_SIDEBAR_INSTRUCTIONS,
     SIDEBAR_VS_DOCUMENT,
     WRITER_CORE_DIRECTIVES,
+    WRITER_REVIEW_MODES_RULES,
+    build_specialized_sub_agent_instructions,
     get_chat_system_prompt_for_document,
     get_core_directives_for_type,
 )
@@ -743,3 +745,18 @@ def test_blank_memory_adds_no_profile_block(services: tuple[str, ...], stored_me
         prompt = get_chat_system_prompt_for_document(doc, ctx=MagicMock())
 
     assert "<<<profile>>>" not in prompt
+
+
+def test_never_resolve_bullet_covers_off_while_user_records() -> None:
+    """In off-while-recording, tracking.py (agent_self_resolution_block_reason / redline_is_agent_change) only guards agent-authored redlines, so the prompt rule must cover it (followups 2753)."""
+    bullets = [line for line in WRITER_REVIEW_MODES_RULES.splitlines() if "NEVER accept or reject" in line]
+    assert len(bullets) == 1
+    assert "off while the user records" in bullets[0]
+
+
+def test_writer_specialized_sub_agent_gets_review_rules() -> None:
+    """Writer specialized sub-agents receive WRITER_REVIEW_MODES_RULES once; Calc and Draw do not."""
+    writer_instr = build_specialized_sub_agent_instructions("Writer", "tracking")
+    assert writer_instr.count(WRITER_REVIEW_MODES_RULES) == 1
+    assert WRITER_REVIEW_MODES_RULES not in build_specialized_sub_agent_instructions("Calc", "tracking")
+    assert WRITER_REVIEW_MODES_RULES not in build_specialized_sub_agent_instructions("Draw", "shapes")

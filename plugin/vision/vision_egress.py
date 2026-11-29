@@ -20,7 +20,7 @@ from plugin.vision.vision_common import HELPER_NAMES, resolve_delete_image_after
 
 log = logging.getLogger(__name__)
 
-# Outcomes of insert_vision_result:
+# Outcomes of insert_vision_result (first element of its (outcome, recorded) tuple):
 # - "inserted": content was inserted and no image delete was requested.
 # - "image_deleted": content was inserted and the source image was removed.
 # - "empty": OCR found nothing and the document was not touched.
@@ -335,7 +335,7 @@ def _delete_inserted_image(ctx: Any, doc: Any, image_name: str | None, graphic: 
 
 def insert_vision_result_into_writer(
     ctx: Any, doc: Any, result: dict[str, Any], *, params: dict[str, Any] | None = None
-) -> VisionInsertOutcome:
+) -> tuple[VisionInsertOutcome, bool]:
     """Insert formatted vision HTML immediately after the selected graphic anchor."""
     html = vision_html_from_result(result)
     # Log lengths and tag counts only. The document HTML is user content.
@@ -349,8 +349,8 @@ def insert_vision_result_into_writer(
         # One Ctrl+Z for insert plus optional image delete. A failed delete or
         # presence check rolls the insert back, so the image is never lost without its text.
         # In WriterAgent this group nests inside record_mutation's, which does the rollback;
-        # LibrePy ships without edit_review, so run_writer_mutation_with_optional_review calls
-        # this directly and this group is the only one there.
+        # LibrePy ships without edit_review, so run_writer_mutation_with_optional_review applies
+        # this directly and returns (outcome, RecordChanges); this group is the only undo step there.
         with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR")):
             cursor = prepare_vision_writer_insert(doc, ctx, image_name=image_name)
             html_import.insert_html_at_cursor(doc, ctx, cursor, html, apply_styles=False)
@@ -371,12 +371,12 @@ def insert_vision_result(
     *,
     params: dict[str, Any] | None = None,
     graphic: Any | None = None,
-) -> VisionInsertOutcome:
-    """Insert vision output into Writer or Calc."""
+) -> tuple[VisionInsertOutcome, bool]:
+    """Insert vision output into Writer or Calc and return ``(outcome, recorded)``."""
     # Docling returns skeleton HTML for a blank image; inserting it only adds an empty paragraph or cell,
     # and the image-delete below must never run for an empty result.
     if not ocr_found_content(result):
-        return "empty"
+        return "empty", False
 
     if doc_type.is_writer(doc):
         return insert_vision_result_into_writer(ctx, doc, result, params=params)
@@ -411,14 +411,14 @@ def insert_vision_result(
                 insert_vision_html_into_calc(doc, ctx, fallback_html, image_name=image_name, graphic=graphic)
             if delete_image:
                 _delete_inserted_image(ctx, doc, image_name, graphic)
-        return outcome
+        return outcome, False
     html = vision_html_from_result(result)
     log.debug("insert_vision_result: helper=%s insert_mode=%s calc=html", helper, insert_mode)
     with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR")):
         insert_vision_html_into_calc(doc, ctx, html, image_name=image_name, graphic=graphic)
         if delete_image:
             _delete_inserted_image(ctx, doc, image_name, graphic)
-    return outcome
+    return outcome, False
 
 
 def insert_vision_item(
@@ -439,4 +439,5 @@ def insert_vision_item(
     if img_name:
         insert_params["image_name"] = img_name
     graphic = graphics[result["discovered_index"]][1]
-    return insert_vision_result(ctx, doc, result, params=insert_params, graphic=graphic)
+    # Callers are the user's dialogs (RPS/preview), which do not surface tracked flags.
+    return insert_vision_result(ctx, doc, result, params=insert_params, graphic=graphic)[0]

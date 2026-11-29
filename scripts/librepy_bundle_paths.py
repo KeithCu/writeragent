@@ -85,7 +85,6 @@ LIBREPY_PLUGIN_FILES: tuple[str, ...] = (
     "plugin/calc/python/addin_librepy.py",
     "plugin/calc/python/addin_impl.py",
     "plugin/calc/python/addin_values.py",
-    "plugin/calc/python/undo.py",
     "plugin/calc/python/spill.py",
     "plugin/calc/python/function.py",
     "plugin/calc/python/editor.py",

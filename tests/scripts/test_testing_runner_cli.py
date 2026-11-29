@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import plugin.testing_runner as tr
+from plugin.framework.managed_subprocess import kill_process_tree
 
 
 @pytest.fixture(autouse=True)
@@ -1031,10 +1032,8 @@ def test_terminate_kills_the_office_behind_a_stuck_launcher(monkeypatch) -> None
         assert ready == [proc.stdout]
         assert proc.stdout.read(1) == b""
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        # kill_process_tree ignores an already-gone group (ESRCH on Linux, EPERM on macOS when only zombies remain).
+        kill_process_tree(proc)
         try:
             proc.wait(timeout=5)
         except Exception:

@@ -28,9 +28,6 @@ _FORBIDDEN_CLIENT_ATTRS = frozenset(
         "EmbeddingBatch",
         "embed_texts",
         "get_embedding_model",
-        "delete_paragraphs",
-        "index_paragraphs",
-        "knn_search",
         "iterate_sse",
         "run_trusted_analysis",
     }

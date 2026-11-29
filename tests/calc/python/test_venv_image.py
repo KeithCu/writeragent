@@ -21,6 +21,7 @@ from plugin.calc.python.image_egress import (
     ImageEgressError,
     _PlotTag,
     _aspect_ratio_changed,
+    _attach_to_newest_undo,
     _format_plot_tag,
     _intrinsic_aspect,
     _parse_plot_tag,
@@ -2161,7 +2162,7 @@ def test_rtl_name_tag_ignores_column_shift():
 
 @pytest.mark.parametrize("code", ["plt.show()", None])
 def test_insert_image_result_uses_single_undo_lock(code):
-    """Plot placement and refresh each enter undo_lock once."""
+    """Plot placement and refresh each enter UndoLock once."""
     cell = CalcCellStub(col=1, row=2)
     page = _DrawPage([])
     sheet = _SheetStub(page)
@@ -2200,7 +2201,6 @@ def test_insert_image_result_uses_single_undo_lock(code):
     with (
         _sheet_insert_ctx(sheet, cell, geometry=(Point(0, 0), Size(2000, 500))),
         patch("plugin.calc.python.image_egress.selection_top_left_cell", return_value=cell),
-        patch("plugin.calc.python.undo._undo_action", return_value="undo-action"),
     ):
         insert_image_result_on_sheet(_IMAGE_PAYLOAD, code=code, doc=doc, image_index=0, image_count=1)
         expected_place = (
@@ -2215,3 +2215,14 @@ def test_insert_image_result_uses_single_undo_lock(code):
         insert_image_result_on_sheet(_IMAGE_PAYLOAD, code=code, doc=doc, image_index=0, image_count=1)
         assert len(page.added) == 1
         assert events == ["lock", "unlock"]
+
+
+def test_attach_to_newest_undo_skips_when_redo_is_pending() -> None:
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.isRedoPossible.return_value = True
+
+    _attach_to_newest_undo(um, lambda: None)
+
+    um.enterHiddenUndoContext.assert_not_called()
+    um.addUndoAction.assert_not_called()

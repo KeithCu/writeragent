@@ -779,7 +779,7 @@ def test_rebootstrap_follows_the_new_office_profile(monkeypatch, tmp_path: Path)
     }
 
 
-def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any) -> dict[str, Any]:
+def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any, *, filters: list[str] | None = None) -> dict[str, Any]:
     plugin_dir = tmp_path / "plugin"
     tests_dir = tmp_path / "tests"
     plugin_dir.mkdir()
@@ -798,7 +798,7 @@ def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any) -> d
     office.consume_recycle_request()
     monkeypatch.setattr(office, "urp_bridge_dead", False)
     monkeypatch.setattr(office.options, "use_user_profile", False)
-    monkeypatch.setattr(office.options, "filters", [])
+    monkeypatch.setattr(office.options, "filters", filters or [])
     monkeypatch.setattr(office.options, "soak_repeat", 1)
     monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
     monkeypatch.setattr(tr, "_rebootstrap_ctx", lambda _ctx: None)
@@ -879,3 +879,63 @@ def test_failed_recycle_fails_the_run(monkeypatch, tmp_path) -> None:
     assert "test_a_uno" in names
     assert "test_b_uno" not in names
     assert "office" in names
+
+
+def test_dead_office_after_last_suite_fails_the_run(monkeypatch, tmp_path) -> None:
+    """An office that dies in the last suite's teardown must still fail the run."""
+    monkeypatch.setattr(tr, "_bootstrap_office", lambda *_a, **_k: None)
+
+    class _Ctx:
+        dead = False
+
+        def getServiceManager(self):
+            if self.dead:
+                raise RuntimeError("Binary URP bridge already disposed")
+            return object()
+
+    suite_a = (
+        "from plugin.testing_runner import native_test, teardown\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n"
+        "@teardown\n"
+        "def _td(ctx):\n"
+        "    ctx.dead = True\n"
+    )
+    summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, _Ctx(), filters=["test_a_uno"])
+
+    assert summary.get("total_passed") == 1
+    assert summary.get("total_failed") == 1
+    names = [entry["name"] for entry in summary["suites"]]
+    assert "test_a_uno" in names
+    assert "office" in names
+
+
+def test_last_suite_skipped_recycle_does_not_probe_wedged_office(monkeypatch, tmp_path) -> None:
+    """When the last suite skips recycle (skip_keeper_close), do not probe a wedged office."""
+    terminated: list[int] = []
+    monkeypatch.setattr(tr, "_terminate_bootstrap_soffice", lambda: terminated.append(1))
+
+    class _Ctx:
+        dead = False
+
+        def getServiceManager(self):
+            if self.dead:
+                raise RuntimeError("wedged office")
+            return object()
+
+    suite_a = (
+        "from plugin.testing_runner import current_office, native_test, teardown\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n"
+        "@teardown\n"
+        "def _td(ctx):\n"
+        "    ctx.dead = True\n"
+        "    current_office().request_recycle()\n"
+    )
+    summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, _Ctx(), filters=["test_a_uno"])
+
+    assert summary.get("total_passed") == 1
+    assert summary.get("total_failed", 0) == 0
+    assert terminated == [1]

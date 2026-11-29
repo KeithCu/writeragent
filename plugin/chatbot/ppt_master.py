@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable, TYPE_CHECKING
 
 from plugin.chatbot.sub_agent_tools import SubAgentSessionToolBase, session_tool_parameters
+from plugin.framework.logging import format_tool_args_for_thinking
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -21,9 +22,10 @@ def _run_ppt_master_venv_agent(
     history_text: str | None = None,
     topic: str | None = None,
 ) -> dict[str, Any]:
-    from plugin.framework.errors import ToolExecutionError, format_error_payload
+    from plugin.framework.errors import user_stopped_payload
     from plugin.framework.send_cancellation import is_cancelled
     from plugin.ppt_master.venv.host import run_ppt_master_venv_turn
+    from plugin.ppt_master.venv.ipc import PPT_MASTER_STOPPED_MSG
     from plugin.scripting.session_manager import ppt_master_session_id
 
     status_callback = ctx.status_callback
@@ -52,14 +54,15 @@ def _run_ppt_master_venv_agent(
             if text:
                 status_callback(str(text))
         elif kind == "tool" and append_thinking_callback:
-            append_thinking_callback(f"Running tool: {event.get('name')} {event.get('arguments', '')}\n")
+            safe_args = format_tool_args_for_thinking(event.get("arguments", ""))
+            append_thinking_callback(f"Running tool: {event.get('name')} {safe_args}\n")
         elif kind == "thinking" and append_thinking_callback:
             text = event.get("text")
             if text:
                 append_thinking_callback(str(text))
 
     if is_cancelled(scope):
-        return format_error_payload(ToolExecutionError("PPT-Master stopped by user.", code="USER_STOPPED"))
+        return user_stopped_payload(PPT_MASTER_STOPPED_MSG)
 
     return run_ppt_master_venv_turn(
         query=query,
