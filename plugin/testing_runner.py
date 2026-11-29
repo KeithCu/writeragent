@@ -1916,6 +1916,8 @@ def run_all_tests(ctx: Any) -> str:
                         )
                         total_failed += 1
 
+            # A death in the last suite's teardown otherwise exits 0; after a skipped recycle
+            # the office may be wedged and is terminated below, so it is not probed.
             if not skip_keeper_close and not office.urp_bridge_dead:
                 try:
                     ctx.getServiceManager()

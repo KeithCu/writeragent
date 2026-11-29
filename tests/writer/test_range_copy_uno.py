@@ -6,7 +6,7 @@
 
 from typing import Any
 
-import uno  # noqa: F401
+import uno
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test

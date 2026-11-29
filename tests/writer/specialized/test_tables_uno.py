@@ -25,6 +25,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
     insert_named_table,
+    list_redline_types,
     list_redlines,
     recording_as,
     reject_all_changes,
@@ -556,8 +557,6 @@ def test_tracked_table_and_band_delete_failures_and_nested_uno(ctx, doc):
         )
         assert err_band["status"] == "error" and err_band["code"] == "TABLE_DELETE_NOT_TRACKABLE"
         assert ptbl.getCellByName("A1").getString() == "p1"
-        from tests.writer.doc_builders import list_redline_types
-
         assert all(t == "Insert" for t in list_redline_types(doc))
         err_tbl = TableDelete().execute_safe(tool_ctx, name="PendingTbl")
         assert err_tbl["status"] == "error" and err_tbl["code"] == "TABLE_DELETE_NOT_TRACKABLE"
@@ -629,8 +628,6 @@ def test_record_mode_table_row_col_delete_tagged_as_one_change_uno(ctx, doc):
     prev = get_config("doc.agent_edit_review_mode")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     t_name = TableInsert().execute(tool_ctx, rows=3, columns=3, data=[["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]])["table_name"]
-    from tests.writer.doc_builders import list_redlines
-
     save({"doc.agent_edit_review_mode": "record"})
     try:
         res_row = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name=t_name, index=1)

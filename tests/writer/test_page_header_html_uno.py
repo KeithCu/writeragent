@@ -19,7 +19,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc, writer_services_tool_context
 from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
-from tests.writer.doc_builders import body_shape
+from tests.writer.doc_builders import body_shape, list_redline_types
 
 # Known-good 1x1 PNG (not the truncated IDAT that libpng rejects).
 _PNG_BYTES = base64.b64decode(
@@ -695,8 +695,6 @@ def test_header_read_skips_tracked_deletions_uno(ctx, doc):
     with record_changes(doc, True):
         c_cur.setString("")
 
-    from tests.writer.doc_builders import list_redline_types
-
     assert "Delete" in list_redline_types(doc)
 
     html = xtext_to_content(header, doc, ctx)
@@ -723,8 +721,6 @@ def test_header_read_graphic_position_uno(ctx, doc):
     cur.goRight(len("DEL "), True)
     with record_changes(doc, True):
         cur.setString("")
-    from tests.writer.doc_builders import list_redline_types
-
     assert "Delete" in list_redline_types(doc)
     tbl = doc.createInstance("com.sun.star.text.TextTable")
     tbl.initialize(1, 1)

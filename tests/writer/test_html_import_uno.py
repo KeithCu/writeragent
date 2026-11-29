@@ -19,6 +19,8 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_shape,
     body_texts,
+    list_redline_types,
+    list_redlines,
     reject_all_changes,
     reset_body,
     seed_styled_body,
@@ -2251,8 +2253,6 @@ def test_html_import_math_with_style_while_recording_leaves_no_format_redline_un
         save({flag: "record"})
         res = ApplyDocumentContent().execute(tctx, target="end", content=[html])
         assert res.get("status") == "ok", res
-        from tests.writer.doc_builders import list_redline_types
-
         types = list_redline_types(doc)
         assert "Format" not in types, types
         reject_all_changes(doc, ctx)
@@ -3675,8 +3675,6 @@ def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: 
             rng.goRight(len("old words"), True)
             assert rng.getString() == "old words", repr(rng.getString())
             replace_preserving_format(doc, rng, "ZZ", in_undo_context=False)
-
-            from tests.writer.doc_builders import list_redlines
 
             authors = [r["RedlineAuthor"] for r in list_redlines(doc)]
             assert authors.count("Alice") == 4, (mode, authors)

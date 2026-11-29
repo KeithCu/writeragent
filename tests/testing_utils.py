@@ -747,10 +747,8 @@ def _remove_all_calc_pivots(doc) -> None:
 
 def _reset_calc_workbook_state(doc) -> None:
     """Detach SheetModifyDispatcher listeners, cancel pending debounce passes, and clear WorkbookState."""
-    try:
-        from plugin.calc.python.workbook_state import WorkbookState
-    except Exception:
-        return
+    from plugin.calc.python.workbook_state import WorkbookState
+
     state = WorkbookState.known(doc)
     if state is None:
         return
@@ -830,7 +828,6 @@ def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer r
     except Exception:
         pass
     _clear_writeragent_udprops(doc, ctx)
-    _reset_calc_workbook_state(doc)
     _clear_undo(doc)
     _native_teardown_progress("native_doc: _reset_calc_doc done")
 

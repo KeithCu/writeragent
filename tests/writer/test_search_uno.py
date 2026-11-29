@@ -1,7 +1,7 @@
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.search import DEFAULT_SEARCH_RESULTS, SearchInDocument
-from tests.writer.doc_builders import build_chain_deletion_doc, reject_all_changes, strike_substring
+from tests.writer.doc_builders import build_chain_deletion_doc, list_redlines, reject_all_changes, strike_substring
 
 
 def _populate_search_doc(doc):
@@ -772,8 +772,6 @@ def test_search_crossing_adjacent_deletions_and_open_para_uno(ctx, doc):
     text.setString("Alpha ONE TWO Beta")
     strike_substring(doc, text, "ONE ", ctx=ctx, author="Alice")
     strike_substring(doc, text, "TWO ", ctx=ctx, author="Bob")
-    from tests.writer.doc_builders import list_redlines
-
     authors = [r["RedlineAuthor"] for r in list_redlines(doc)]
     assert len(authors) == 2
     assert len(set(authors)) == 2

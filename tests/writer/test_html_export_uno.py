@@ -11,7 +11,7 @@ import uno  # noqa: F401
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, body_shape
+from tests.writer.doc_builders import accept_all_changes, body_shape, list_redline_types
 
 
 @native_test
@@ -968,8 +968,6 @@ def test_range_read_table_cells_uno(ctx: Any, doc: Any) -> None:
     del_cur.goLeft(len("GONE"), True)
     with record_changes(doc, True):
         del_cur.setString("")
-    from tests.writer.doc_builders import list_redline_types
-
     assert "Delete" in list_redline_types(doc)
 
     # Row 2: merged then split cell.

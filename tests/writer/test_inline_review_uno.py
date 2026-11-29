@@ -24,7 +24,7 @@ from plugin.writer.inline_review import (
     scan_redline_view,
 )
 from plugin.writer.review_scan import agent_change_presence
-from tests.writer.doc_builders import accept_all_changes, find_first, reset_body
+from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reset_body
 
 _PARA_BREAK = uno.getConstantByName("com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK")
 
@@ -608,8 +608,6 @@ def test_inline_review_accept_and_reject_multi_cell_change_uno(ctx, doc):
     try:
         res = TableDelete().execute(tctx, name=t_name)
         assert res["status"] == "ok" and res["pending_review"] is True
-        from tests.writer.doc_builders import list_redlines
-
         comments = [r["RedlineComment"] for r in list_redlines(doc)]
         tok = next(c for c in comments if is_agent_token(c))
         res_rej, _after = resolve_agent_change(doc, ctx, tok, accept=False)

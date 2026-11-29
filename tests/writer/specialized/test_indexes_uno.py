@@ -16,7 +16,7 @@ from plugin.writer.specialized.indexes import (
     IndexesRefreshTocEntry,
     IndexesUpdateAll,
 )
-from tests.writer.doc_builders import body_texts, list_redlines, reject_all_changes
+from tests.writer.doc_builders import body_texts, list_redline_types, list_redlines, reject_all_changes
 
 
 @native_test
@@ -1339,8 +1339,6 @@ def test_index_create_search_on_own_pending_insertion_omits_pending_review_uno(c
         assert res["status"] == "ok", res
         assert "pending_review" not in res, res
         assert res["tracked"] is False, res
-        from tests.writer.doc_builders import list_redline_types
-
         types = list_redline_types(doc)
         assert "Delete" not in types, types
     finally:

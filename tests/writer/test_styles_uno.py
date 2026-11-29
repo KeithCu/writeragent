@@ -24,7 +24,7 @@ from plugin.testing_runner import native_test
 from plugin.writer import review_authors
 from plugin.writer.styles import ApplyStyle, StyleClone, StyleCreate, StyleFormatText, StyleGetInfo, StyleImport, StyleList, StyleUpdate
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, body_paragraphs, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, body_paragraphs, list_redline_types, reject_all_changes
 
 
 @native_test
@@ -1149,8 +1149,7 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert refused["status"] == "error" and refused["code"] == "MATCH_CROSSES_DELETION", refused
-    assert doc.getRedlines().getCount() == 1
-    assert doc.getRedlines().getByIndex(0).RedlineType == "Delete"
+    assert list_redline_types(doc) == ["Delete"]
 
     # Paragraph styles turn recording off for the write and record only ParagraphFormat, leaving Delete intact.
     doc.setPropertyValue("RecordChanges", True)
@@ -1164,8 +1163,6 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
     assert para_ok["status"] == "ok", para_ok
     assert visible_range_text(doc, text) == "Word here"
-    from tests.writer.doc_builders import list_redline_types
-
     assert "Delete" in list_redline_types(doc)
 
     applied = ApplyStyle().execute(
@@ -1192,8 +1189,7 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert multi_refused["status"] == "error" and multi_refused["code"] == "MATCH_CROSSES_DELETION", multi_refused
-    assert doc.getRedlines().getCount() == 1
-    assert doc.getRedlines().getByIndex(0).RedlineType == "Delete"
+    assert list_redline_types(doc) == ["Delete"]
 
 
 def _para_portion_snapshot(para):

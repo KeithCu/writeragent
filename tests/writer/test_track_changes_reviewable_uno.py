@@ -1494,8 +1494,9 @@ def test_format_redline_author_uno(ctx, doc):
             all_matches=False,
         )
         assert res_rec["status"] == "ok", res_rec
-        assert doc.getRedlines().getCount() == 1
-        assert doc.getRedlines().getByIndex(0).getPropertyValue("RedlineAuthor") == "WriterAgent"
+        reds_rec = list_redlines(doc)
+        assert len(reds_rec) == 1
+        assert reds_rec[0]["RedlineAuthor"] == "WriterAgent"
 
         assert _read_office_author() == (prior_given, prior_sn)
 
@@ -1510,8 +1511,9 @@ def test_format_redline_author_uno(ctx, doc):
             all_matches=False,
         )
         assert res_off["status"] == "ok", res_off
-        assert doc.getRedlines().getCount() == 1
-        assert doc.getRedlines().getByIndex(0).getPropertyValue("RedlineAuthor") != "WriterAgent"
+        reds_off = list_redlines(doc)
+        assert len(reds_off) == 1
+        assert reds_off[0]["RedlineAuthor"] != "WriterAgent"
     finally:
         doc.setPropertyValue("RecordChanges", False)
         save({_FLAG: prev})

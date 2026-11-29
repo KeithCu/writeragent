@@ -1914,8 +1914,6 @@ def test_record_mode_pending_review_matches_redlines_uno(ctx, doc):
         res_stack = tool.execute(tctx, target="search", old_content=" USERINS", content="")
         assert res_stack["status"] == "ok", res_stack
         assert res_stack["pending_review"] is True
-        from tests.writer.doc_builders import list_redlines
-
         deletes = [r for r in list_redlines(doc) if r["type"] == "Delete"]
         assert deletes
         assert all(not rl["RedlineComment"].startswith("wa-review:") for rl in deletes)
@@ -2036,18 +2034,19 @@ def test_apply_content_refuses_crossing_deletion_and_handles_all_matches_uno(ctx
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as case_doc:
         _setup_crossing(case_doc, "Word here there")
-        orig_author = case_doc.getRedlines().getByIndex(0).getPropertyValue("RedlineAuthor")
+        orig_author = list_redlines(case_doc)[0]["RedlineAuthor"]
         tctx = native_writer_tool_context(case_doc, ctx)
         res = tool.execute_safe(tctx, target="search", old_content="Word there", content="Word here")
         assert res["status"] == "error" and res["code"] == "MATCH_CROSSES_DELETION", res
         assert visible_range_text(case_doc, case_doc.getText()) == "Word there"
-        assert case_doc.getRedlines().getCount() == 1
-        assert case_doc.getRedlines().getByIndex(0).RedlineAuthor == orig_author
-        assert case_doc.getRedlines().getByIndex(0).RedlineComment == "keep-me"
+        reds = list_redlines(case_doc)
+        assert len(reds) == 1
+        assert reds[0]["RedlineAuthor"] == orig_author
+        assert reds[0]["RedlineComment"] == "keep-me"
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as case_doc:
         _setup_crossing(case_doc, "Word here there")
-        orig_author = case_doc.getRedlines().getByIndex(0).getPropertyValue("RedlineAuthor")
+        orig_author = list_redlines(case_doc)[0]["RedlineAuthor"]
         tctx = native_writer_tool_context(case_doc, ctx)
         case_doc.setPropertyValue("RecordChanges", True)
         try:
