@@ -1266,12 +1266,12 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
             )
         try:
             mutate()
-        except Exception as mut_exc:
-            if is_disposal(mut_exc):
+        except Exception as exc:
+            if is_disposal(exc):
                 raise
             raise RollbackFailedError(
-                "undo is unavailable, so the replacement could not be undone", mut_exc
-            ) from mut_exc
+                "undo is unavailable, so the replacement could not be undone", exc
+            ) from exc
     else:
         if outcome.rollback_failure is not None:
             raise outcome.rollback_failure
