@@ -196,6 +196,12 @@ class FakeParagraph:
     def createContentEnumeration(self, service):
         return FakeUnoEnum(list(self._anchored))
 
+    def getStart(self):
+        return None
+
+    def getEnd(self):
+        return None
+
 
 class FakePortion:
     def __init__(self, **props):
@@ -327,7 +333,10 @@ class FakeTables:
 
 
 def _ctx(tables):
-    doc = SimpleNamespace(getTextTables=lambda: FakeTables(tables))
+    doc = SimpleNamespace(
+        getTextTables=lambda: FakeTables(tables),
+        getRedlines=lambda: SimpleNamespace(getCount=lambda: 0, createEnumeration=lambda: FakeUnoEnum([])),
+    )
     return SimpleNamespace(doc=doc)
 
 
