@@ -43,7 +43,7 @@ from plugin.doc.specialized_catalog import (
 from plugin.doc.specialized_shapes_context import format_shapes_canvas_context
 from plugin.framework.doc_type import agent_label
 from plugin.framework.errors import make_tool_error, user_stopped_payload
-from plugin.framework.prompts import DELEGATE_ANCHOR_RULE
+from plugin.framework.prompts import DELEGATE_ANCHOR_RULE, sub_agent_review_rules
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancelled, is_cancelled
 from plugin.framework.tool import ToolBase, ToolContext
@@ -283,6 +283,7 @@ def run_inner_domain_tool_agent(parent_ctx: ToolContext, domains: list[str], tas
         f" {DELEGATE_ANCHOR_RULE}"
         " Call workflow_finished with a compact summary when done."
         f"{hints}"
+        f"{sub_agent_review_rules(label)}"
     )
     # Full Args from writeragent_api, not a summary. Sandbox blocks reflection.
     catalog = format_script_api_catalog(domains)

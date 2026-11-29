@@ -951,7 +951,7 @@ def test_search_hides_deletions_in_every_text_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
-def test_text_of_reads_raw_unless_deletion_overlaps_uno(ctx, doc):
+def test_text_of_reads_getstring_unless_deletion_overlaps_uno(ctx, doc):
     from plugin.doc.text_helpers import TrackedDeletions
 
     text = doc.getText()

@@ -1,5 +1,6 @@
 import base64
 import re
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer.html_export import (
     _apply_image_export_options,
-    _inject_page_field_attributes,
+    _inject_header_field_attributes,
     _range_to_content_via_temp_doc,
     strip_embedded_image_data,
 )
@@ -505,8 +506,8 @@ def test_document_to_content_max_chars_does_not_split_a_tag():
     assert "<" not in body or body.rfind("<") < body.rfind(">")
 
 
-def test_extract_page_fields_reads_properties():
-    from plugin.writer.html_export import extract_page_fields
+def test_extract_header_fields_reads_properties():
+    from plugin.writer.html_export import extract_header_fields
 
     field = MagicMock()
     field.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.PageNumber"
@@ -518,13 +519,13 @@ def test_extract_page_fields_reads_properties():
     para.createEnumeration.return_value = FakeUnoEnum([portion])
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([para])
-    assert extract_page_fields(MagicMock(), text) == [
+    assert extract_header_fields(MagicMock(), text) == [
         {"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}
     ]
 
 
-def test_extract_page_fields_reads_a_table_cell():
-    from plugin.writer.html_export import extract_page_fields
+def test_extract_header_fields_reads_a_table_cell():
+    from plugin.writer.html_export import extract_header_fields
 
     field = MagicMock()
     field.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.PageNumber"
@@ -546,13 +547,13 @@ def test_extract_page_fields_reads_a_table_cell():
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([table])
 
-    assert extract_page_fields(MagicMock(), text) == [
+    assert extract_header_fields(MagicMock(), text) == [
         {"title": "page-number", "SubType": 1, "Offset": 2, "NumberingType": 4}
     ]
 
 
-def test_extract_page_fields_no_field_returns_empty():
-    from plugin.writer.html_export import extract_page_fields
+def test_extract_header_fields_no_field_returns_empty():
+    from plugin.writer.html_export import extract_header_fields
 
     portion = MagicMock()
     portion.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else None
@@ -562,7 +563,37 @@ def test_extract_page_fields_no_field_returns_empty():
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([para])
 
-    assert extract_page_fields(MagicMock(), text) == []
+    assert extract_header_fields(MagicMock(), text) == []
+
+
+def test_extract_header_fields_unreadable_date_keeps_roman_page_number():
+    from plugin.writer.html_export import extract_header_fields
+
+    bad_date = MagicMock()
+    bad_date.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.DateTime"
+    bad_date.getPropertyValue.side_effect = lambda name: True if name == "IsDate" else (_ for _ in ()).throw(RuntimeError("boom"))
+    p_date = MagicMock()
+    p_date.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else bad_date
+
+    pn = MagicMock()
+    pn.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.PageNumber"
+    pn.getPropertyValue.side_effect = lambda name: {"SubType": 1, "Offset": 0, "NumberingType": 3}[name]
+    p_pn = MagicMock()
+    p_pn.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else pn
+
+    para = MagicMock()
+    para.supportsService.return_value = False
+    para.createEnumeration.return_value = FakeUnoEnum([p_date, p_pn])
+    text = MagicMock()
+    text.createEnumeration.return_value = FakeUnoEnum([para])
+
+    fields = extract_header_fields(MagicMock(), text)
+    assert fields == [
+        {"title": "date"},
+        {"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 3},
+    ]
+    out = _inject_header_field_attributes('<p><span title="date"/> <span title="page-number"/></p>', fields)
+    assert out == '<p><span title="date"/> <span title="page-number" data-numbering-type="ROMAN_LOWER"/></p>'
 
 
 def test_xtext_injects_nonzero_page_offset():
@@ -575,7 +606,7 @@ def test_xtext_injects_nonzero_page_offset():
     with (
         patch.object(html_export, "new_blank_writer", return_value=temp),
         patch.object(html_export.range_copy, "copy_xtext_into_doc"),
-        patch.object(html_export, "extract_page_fields", return_value=fields),
+        patch.object(html_export, "extract_header_fields", return_value=fields),
         patch.object(html_export, "document_to_content", return_value=html),
     ):
         out = html_export.xtext_to_content(MagicMock(), MagicMock(), MagicMock())
@@ -584,73 +615,99 @@ def test_xtext_injects_nonzero_page_offset():
     assert "data-numbering-type" not in out
 
 
-def test_inject_page_field_attributes_defaults_omitted():
+def test_inject_header_field_attributes_defaults_omitted():
     inp = '<p><span title="page-number"></span></p>'
     fields = [{"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 4}]
-    assert _inject_page_field_attributes(inp, fields) == inp
+    assert _inject_header_field_attributes(inp, fields) == inp
 
 
-def test_inject_page_field_attributes_non_defaults_in_order():
+def test_inject_header_field_attributes_non_defaults_in_order():
     inp = '<p><span title="page-number"></span></p>'
     fields = [{"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}]
-    out = _inject_page_field_attributes(inp, fields)
+    out = _inject_header_field_attributes(inp, fields)
     assert '<span title="page-number" data-subtype="NEXT" data-offset="1" data-numbering-type="ROMAN_LOWER"></span>' in out
 
 
-def test_inject_page_field_attributes_self_closing_tag():
+def test_inject_header_field_attributes_self_closing_tag():
     inp = '<p><span title="page-number"/></p>'
     fields = [{"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}]
-    out = _inject_page_field_attributes(inp, fields)
+    out = _inject_header_field_attributes(inp, fields)
     assert '<span title="page-number" data-subtype="NEXT" data-offset="1" data-numbering-type="ROMAN_LOWER"/>' in out
 
 
-def test_inject_page_field_attributes_page_count():
+def test_inject_header_field_attributes_page_count():
     inp = '<p>Page <span title="page-number"/> of <span title="page-count"/></p>'
     fields = [
         {"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 4},
         {"title": "page-count", "NumberingType": 2},
     ]
-    out = _inject_page_field_attributes(inp, fields)
+    out = _inject_header_field_attributes(inp, fields)
     assert out == '<p>Page <span title="page-number"/> of <span title="page-count" data-numbering-type="ROMAN_UPPER"/></p>'
-    assert _inject_page_field_attributes(inp, list(reversed(fields))) == inp
+    assert _inject_header_field_attributes(inp, list(reversed(fields))) == inp
 
 
-def test_inject_page_field_attributes_count_mismatch_returns_unchanged():
+def test_inject_header_field_attributes_count_mismatch_returns_unchanged():
     two_spans = '<p><span title="page-number"></span><span title="page-number"></span></p>'
     one_field = [{"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}]
-    assert _inject_page_field_attributes(two_spans, one_field) == two_spans
+    assert _inject_header_field_attributes(two_spans, one_field) == two_spans
 
     one_span = '<p><span title="page-number"></span></p>'
     two_fields = [
         {"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3},
         {"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 4},
     ]
-    assert _inject_page_field_attributes(one_span, two_fields) == one_span
+    assert _inject_header_field_attributes(one_span, two_fields) == one_span
 
 
-def test_inject_page_field_attributes_empty_fields_returns_unchanged():
+def test_inject_header_field_attributes_empty_fields_returns_unchanged():
     inp = '<p><span title="page-number"></span></p>'
-    assert _inject_page_field_attributes(inp, []) == inp
+    assert _inject_header_field_attributes(inp, []) == inp
+
+
+def test_inject_header_field_attributes_header_fields():
+    inp = (
+        '<p><span title="file-name"/> | <span title="date">1/2/20</span> | '
+        '<span title="author-name">Other Person</span> | <span title="chapter"/></p>'
+    )
+    fields = [
+        {"title": "file-name", "FileFormat": 2, "IsFixed": False},
+        {"title": "date", "IsFixed": True, "DateTimeValue": "2020-01-02T00:00:00"},
+        {"title": "author-name", "IsFixed": True, "Content": "Other Person"},
+        {"title": "chapter", "ChapterFormat": 2, "Level": 1},
+    ]
+    out = _inject_header_field_attributes(inp, fields)
+    assert '<span title="file-name" data-file-format="NAME"/>' in out
+    assert '<span title="date" data-fixed="true" data-datetime="2020-01-02T00:00:00">' in out
+    assert '<span title="author-name" data-fixed="true" data-content="Other Person">' in out
+    assert '<span title="chapter" data-chapter-format="NAME_NUMBER" data-level="1"/>' in out
 
 
 def test_page_field_converters():
     from types import SimpleNamespace
 
     from plugin.writer.html_export import (
-        _numbering_type_to_name,
-        _page_number_subtype_to_name,
+        _PAGE_NUMBER_SUBTYPE_NAMES,
+        PAGE_NUMBER_NUMBERING_TYPE_NAMES,
+        PAGE_NUMBER_NUMBERING_TYPE_VALS,
+        _enum_token,
     )
 
-    assert _page_number_subtype_to_name(2) == "NEXT"
-    assert _page_number_subtype_to_name("2") == "NEXT"
-    assert _page_number_subtype_to_name("next") == "NEXT"
-    assert _page_number_subtype_to_name(SimpleNamespace(value="PREV")) == "PREV"
-    assert _page_number_subtype_to_name(99) == "CURRENT"
+    def _subtype(v):
+        return _enum_token(v, _PAGE_NUMBER_SUBTYPE_NAMES, ("PREV", "CURRENT", "NEXT"), "CURRENT", "PageNumber SubType")
 
-    assert _numbering_type_to_name(4) == "ARABIC"
-    assert _numbering_type_to_name("ARABIC") == "ARABIC"
-    assert _numbering_type_to_name("roman_upper") == "ROMAN_UPPER"
-    assert _numbering_type_to_name(99) == "ARABIC"
+    def _numtype(v):
+        return _enum_token(v, PAGE_NUMBER_NUMBERING_TYPE_NAMES, PAGE_NUMBER_NUMBERING_TYPE_VALS, "ARABIC", "field NumberingType")
+
+    assert _subtype(2) == "NEXT"
+    assert _subtype("2") == "NEXT"
+    assert _subtype("next") == "NEXT"
+    assert _subtype(SimpleNamespace(value="PREV")) == "PREV"
+    assert _subtype(99) == "CURRENT"
+
+    assert _numtype(4) == "ARABIC"
+    assert _numtype("ARABIC") == "ARABIC"
+    assert _numtype("roman_upper") == "ROMAN_UPPER"
+    assert _numtype(99) == "ARABIC"
 
 
 def test_uno_read_probes_default_on_ordinary_errors():
@@ -947,10 +1004,9 @@ def test_full_export_reads_flat_odf_once_when_no_break_is_split():
             return fodt
         return xhtml
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value=None), \
+    with patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value=None), \
          patch("plugin.writer.html_export._read_filter_text", side_effect=fake_read):
-        html, _has_ruby = hx._export_full(MagicMock(), MagicMock())
+        html, _has_ruby = hx._export_full(MagicMock(), MagicMock(), deletions=True)
 
     assert flat_reads == 1
     assert 'data-lo-para="margin-left:1in"' in html
@@ -988,12 +1044,11 @@ def test_full_export_of_split_copy_reads_its_own_flat_odf():
             return source_fodt if doc is source_doc else copy_fodt
         return xhtml
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value="<split/>"), \
+    with patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value="<split/>"), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._read_filter_text", side_effect=fake_read):
-        html, _has_ruby = hx._export_full(source_doc, MagicMock())
+        html, _has_ruby = hx._export_full(source_doc, MagicMock(), deletions=True)
 
     assert 'data-lo-para="font-weight:bold"' in html
     assert "#111111" not in html
@@ -1027,13 +1082,12 @@ def test_export_full_disposes_struck_tables_even_without_split():
     def fake_read(_doc, filter_name, **_kwargs):
         return fodt if filter_name == hx.FLAT_ODF_FILTER else xhtml
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.range_copy.table_is_struck", side_effect=lambda _d, t, _s: t is struck_table), \
+    with patch("plugin.writer.range_copy.table_is_struck", side_effect=lambda _d, t, _s: t is struck_table), \
          patch("plugin.writer.xhtml_style_postprocess.expand_tracked_deletions", return_value=None), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._read_filter_text", side_effect=fake_read):
-        html, _has_ruby = hx._export_full(src_doc, MagicMock())
+        html, _has_ruby = hx._export_full(src_doc, MagicMock(), deletions=True)
 
     copy_t1.dispose.assert_called_once()
     assert "After" in html
@@ -1045,14 +1099,18 @@ def test_raise_if_empty_export_uses_visible_text_when_deletions_pending():
     model = MagicMock()
     model.getText.return_value.getString.return_value = "\nSECRET\n"
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export.visible_range_text", return_value="\n\n"):
+    deletions = MagicMock()
+    deletions.__bool__.return_value = True
+    deletions.visible_text.return_value = "\n\n"
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=deletions) as tracked_cls:
         hx._raise_if_empty_export(model, "", "empty")
+    tracked_cls.assert_called_once_with(model)
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export.visible_range_text", return_value="Visible"):
+    deletions.visible_text.return_value = "Visible"
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=deletions) as tracked_cls:
         with pytest.raises(ToolExecutionError, match="empty"):
             hx._raise_if_empty_export(model, "", "empty")
+    tracked_cls.assert_called_once_with(model)
 
 
 def test_full_fallback_without_deletions_exports_the_model():
@@ -1084,9 +1142,14 @@ def test_full_fallback_with_pending_deletions_reads_a_copy_without_tracked_chang
         "</office:text></office:body></office:document>"
     )
     source_doc = MagicMock()
+    copy_a = MagicMock()
     copy_doc = MagicMock()
     written: list[str] = []
     warnings: list[str] = []
+
+    @contextmanager
+    def fake_hidden_copy(_model, _ctx):
+        yield copy_a
 
     def fake_write(content, ext=""):
         written.append(content)
@@ -1094,13 +1157,15 @@ def test_full_fallback_with_pending_deletions_reads_a_copy_without_tracked_chang
 
     with patch("plugin.writer.html_export._export_full", side_effect=RuntimeError("boom")), \
          patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt), \
+         patch("plugin.writer.html_export._hidden_copy_showing_changes", side_effect=fake_hidden_copy), \
+         patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt) as read_filter, \
          patch("plugin.writer.html_export.with_temp_buffer", side_effect=fake_write), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document") as close_copy, \
          patch("plugin.writer.html_export._export_starwriter_html", return_value=f"<p>kept</p><p>{DELETED_MARK}</p>") as sw:
         out = hx.document_to_content(source_doc, MagicMock(), scope="full", walk_warnings=warnings)
 
+    assert read_filter.call_args.args[0] is copy_a
     assert len(written) == 1
     assert "<text:tracked-changes" not in written[0]
     assert "gone" not in written[0]
@@ -1115,8 +1180,15 @@ def test_full_fallback_with_pending_deletions_reads_a_copy_without_tracked_chang
 def test_full_fallback_with_deletions_raises_when_no_scratch_copy():
     from plugin.writer import html_export as hx
 
+    copy_a = MagicMock()
+
+    @contextmanager
+    def fake_hidden_copy(_model, _ctx):
+        yield copy_a
+
     with patch("plugin.writer.html_export._export_full", side_effect=RuntimeError("boom")), \
          patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
+         patch("plugin.writer.html_export._hidden_copy_showing_changes", side_effect=fake_hidden_copy), \
          patch("plugin.writer.html_export._read_filter_text", return_value="<office:document/>"), \
          patch("plugin.writer.html_export.with_temp_buffer", return_value=MagicMock(__enter__=lambda s: ("/tmp/x.fodt", "file:///tmp/x.fodt"), __exit__=lambda *a: None)), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=None):
@@ -1137,13 +1209,12 @@ def test_full_export_with_hidden_section_and_no_redlines_exports_scratch_copy():
         written.append(content)
         return MagicMock(__enter__=lambda s: ("/tmp/x.fodt", "file:///tmp/x.fodt"), __exit__=lambda *a: None)
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=False), \
-         patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt), \
+    with patch("plugin.writer.html_export._read_filter_text", return_value=source_fodt), \
          patch("plugin.writer.html_export.with_temp_buffer", side_effect=fake_write), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._export_semantic", return_value=("<p>ok</p>", False)) as sem:
-        html, _has_ruby = hx._export_full(source_doc, MagicMock())
+        html, _has_ruby = hx._export_full(source_doc, MagicMock(), deletions=False)
 
     assert html == "<p>ok</p>"
     assert written == ['<office:document><text:section text:name="H"/></office:document>']
@@ -1168,13 +1239,97 @@ def test_export_full_simplifies_drawings_before_expanding_tracked_deletions():
         written.append(content)
         return MagicMock(__enter__=lambda s: ("/tmp/x.fodt", "file:///tmp/x.fodt"), __exit__=lambda *a: None)
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export._read_filter_text", return_value=struck_shape_fodt), \
+    with patch("plugin.writer.html_export._read_filter_text", return_value=struck_shape_fodt), \
          patch("plugin.writer.html_export.with_temp_buffer", side_effect=fake_write), \
          patch("plugin.writer.html_export.load_scratch_document", return_value=MagicMock()), \
          patch("plugin.writer.html_export.close_scratch_document"), \
          patch("plugin.writer.html_export._export_semantic", return_value=("<p>ok</p>", False)):
-        hx._export_full(source_doc, MagicMock())
+        hx._export_full(source_doc, MagicMock(), deletions=True)
 
     assert len(written) == 1
     assert DELETED_MARK in written[0]
+
+
+def test_full_read_with_pending_deletions_reads_a_hidden_copy():
+    from plugin.writer import html_export as hx
+
+    model = MagicMock()
+    copy_a = MagicMock()
+    read_docs: list[object] = []
+
+    def fake_export(doc, _ctx, deletions):
+        read_docs.append(doc)
+        assert deletions is True
+        return "<p>Copy</p>", False
+
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
+         patch("plugin.writer.html_export._store_flat_odf_showing_changes") as store_copy, \
+         patch("plugin.writer.html_export.load_scratch_document", return_value=copy_a), \
+         patch("plugin.writer.html_export.close_scratch_document") as close_copy, \
+         patch("plugin.writer.html_export._export_full", side_effect=fake_export), \
+         patch("plugin.writer.html_export._read_filter_text") as read_filter, \
+         patch("plugin.writer.html_export._restore_outline_hrefs", side_effect=lambda _m, c: c), \
+         patch("plugin.writer.html_export.inject_exported_math_tex", side_effect=lambda _m, _c, h: h), \
+         patch("plugin.writer.html_export.html_ruby.inject_ruby_from_model", side_effect=lambda _m, h, _r: h):
+        out = hx.document_to_content(model, MagicMock(), scope="full")
+
+    assert out == "<p>Copy</p>"
+    assert store_copy.call_args.args[0] is model
+    assert read_docs == [copy_a]
+    close_copy.assert_called_once_with(copy_a)
+    read_filter.assert_not_called()
+
+
+def test_full_read_without_deletions_exports_the_model_itself():
+    from plugin.writer import html_export as hx
+
+    model = MagicMock()
+
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=False), \
+         patch("plugin.writer.html_export._store_flat_odf_showing_changes") as store_copy, \
+         patch("plugin.writer.html_export._export_full", return_value=("<p>Live</p>", False)) as exp, \
+         patch("plugin.writer.html_export._restore_outline_hrefs", side_effect=lambda _m, c: c), \
+         patch("plugin.writer.html_export.inject_exported_math_tex", side_effect=lambda _m, _c, h: h), \
+         patch("plugin.writer.html_export.html_ruby.inject_ruby_from_model", side_effect=lambda _m, h, _r: h):
+        out = hx.document_to_content(model, MagicMock(), scope="full")
+
+    assert out == "<p>Live</p>"
+    store_copy.assert_not_called()
+    assert exp.call_args.args[0] is model
+    assert exp.call_args.args[2] is False
+
+
+def test_flat_odf_copy_failure_raises_and_restores_set_modified():
+    from plugin.writer import html_export as hx
+
+    exporter = MagicMock()
+    exporter.filter.return_value = False
+    smgr = MagicMock()
+    smgr.createInstanceWithArgumentsAndContext.return_value = exporter
+    ctx = MagicMock()
+    ctx.getServiceManager.return_value = smgr
+    model = MagicMock()
+    model.disableSetModified.return_value = True
+
+    with pytest.raises(ToolExecutionError, match="flat-ODF copy could not be written"):
+        hx._store_flat_odf_showing_changes(model, ctx, "file:///tmp/copy.fodt")
+
+    model.enableSetModified.assert_called_once_with()
+
+
+def test_full_read_copy_failure_raises_without_falling_back_to_live_store():
+    from plugin.writer import html_export as hx
+
+    model = MagicMock()
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
+         patch(
+             "plugin.writer.html_export._store_flat_odf_showing_changes",
+             side_effect=ToolExecutionError("Could not read the document (copy failed)."),
+         ), \
+         patch("plugin.writer.html_export._read_filter_text") as read_filter, \
+         patch("plugin.writer.html_export._export_starwriter_html") as sw:
+        with pytest.raises(ToolExecutionError, match="copy failed"):
+            hx.document_to_content(model, MagicMock(), scope="full")
+
+    read_filter.assert_not_called()
+    sw.assert_not_called()

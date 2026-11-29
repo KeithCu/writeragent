@@ -366,6 +366,35 @@ def test_copy_field_into_sets_offset():
         assert ("Hint" in copied_props) is expect_content
 
 
+def test_copy_field_into_copies_fixed_and_format_properties():
+    from plugin.writer.range_copy import _copy_field_into
+
+    for svc, vals, expected in (
+        ("com.sun.star.text.textfield.FileName", {"FileFormat": 2, "IsFixed": False}, {"FileFormat": 2, "IsFixed": False}),
+        (
+            "com.sun.star.text.textfield.DateTime",
+            {"IsDate": True, "IsFixed": True, "DateTimeValue": "DT_STRUCT"},
+            {"IsDate": True, "IsFixed": True, "DateTimeValue": "DT_STRUCT"},
+        ),
+        (
+            "com.sun.star.text.textfield.Author",
+            {"FullName": True, "IsFixed": True, "Content": "Other Person"},
+            {"FullName": True, "IsFixed": True, "Content": "Other Person"},
+        ),
+        ("com.sun.star.text.textfield.Chapter", {"ChapterFormat": 2, "Level": 1}, {"ChapterFormat": 2, "Level": 1}),
+    ):
+        src = MagicMock()
+        src.getSupportedServiceNames.return_value = [svc]
+        src.getPropertyValue.side_effect = lambda name, v=vals: v[name] if name in v else (_ for _ in ()).throw(KeyError(name))
+        dest_doc = MagicMock()
+        copied = MagicMock()
+        dest_doc.createInstance.return_value = copied
+        assert _copy_field_into(dest_doc, MagicMock(), MagicMock(), src) is True
+        got = {c.args[0]: c.args[1] for c in copied.setPropertyValue.call_args_list}
+        for k, v in expected.items():
+            assert got.get(k) == v, (svc, k, got)
+
+
 def test_copy_flow_into_xtext_one_paragraph_text_then_field():
     from plugin.writer.range_copy import (
         _COPIED_PARA_PROPERTIES,

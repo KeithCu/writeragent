@@ -955,7 +955,9 @@ def _insert_header_logo(doc, target_text, img_path, anchor_type, *, name="LogoPi
     return g
 
 
-@native_test
+# Twelve documents x two header get/set round trips, each opening a hidden scratch Writer
+# for the XHTML export; ~8 s on Linux CI, 15-33 s on Windows runners.
+@native_test(timeout=90)
 def test_header_logo_roundtrip_matrix_uno(ctx):
     from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
     from plugin.tests.testing_utils import TestingFactory
@@ -2027,3 +2029,134 @@ def test_header_page_count_keeps_visible_numbering_uno(ctx, doc):
     assert res["status"] == "ok", res
     doc.getTextFields().refresh()
     assert style.getPropertyValue("HeaderText").getString() == "of 3"
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_fields_keep_properties_on_roundtrip_uno(ctx, doc):
+    """Header file-name, fixed date/author, and chapter fields keep properties across page_get -> page_set."""
+    from com.sun.star.util import DateTime as UnoDateTime
+
+    with tempfile.TemporaryDirectory() as td:
+        url = uno.systemPathToFileUrl(os.path.join(td, "contract.odt"))
+        doc.storeAsURL(url, ())
+
+        style, _name = _style(doc)
+        style.setPropertyValue("HeaderIsOn", True)
+        header = style.getPropertyValue("HeaderText")
+        cur = header.createTextCursor()
+
+        fn = doc.createInstance("com.sun.star.text.textfield.FileName")
+        fn.setPropertyValue("FileFormat", 2)  # NAME
+        header.insertTextContent(cur, fn, False)
+        header.insertString(cur, " | ", False)
+
+        fn_fixed = doc.createInstance("com.sun.star.text.textfield.FileName")
+        fn_fixed.setPropertyValue("FileFormat", 0)  # FULL
+        fn_fixed.setPropertyValue("IsFixed", True)
+        fn_fixed.setPropertyValue("CurrentPresentation", "X")
+        header.insertTextContent(cur, fn_fixed, False)
+        header.insertString(cur, " | ", False)
+
+        dt = doc.createInstance("com.sun.star.text.textfield.DateTime")
+        dt.setPropertyValue("IsDate", True)
+        dt.setPropertyValue("IsFixed", True)
+        dv = UnoDateTime()
+        dv.Year, dv.Month, dv.Day = 2020, 1, 2
+        dt.setPropertyValue("DateTimeValue", dv)
+        header.insertTextContent(cur, dt, False)
+        header.insertString(cur, " | ", False)
+
+        dt_live = doc.createInstance("com.sun.star.text.textfield.DateTime")
+        dt_live.setPropertyValue("IsDate", True)
+        dt_live.setPropertyValue("IsFixed", False)
+        header.insertTextContent(cur, dt_live, False)
+        header.insertString(cur, " | ", False)
+
+        au = doc.createInstance("com.sun.star.text.textfield.Author")
+        au.setPropertyValue("IsFixed", True)
+        au.setPropertyValue("FullName", True)
+        au.setPropertyValue("Content", "Other Person")
+        header.insertTextContent(cur, au, False)
+        header.insertString(cur, " | ", False)
+
+        ch = doc.createInstance("com.sun.star.text.textfield.Chapter")
+        ch.setPropertyValue("ChapterFormat", 2)
+        ch.setPropertyValue("Level", 1)
+        header.insertTextContent(cur, ch, False)
+
+        doc.getTextFields().refresh()
+        got = _get(doc, ctx, "header")
+        assert got["status"] == "ok", got
+        res = _set(doc, ctx, "header", got["content"])
+        assert res["status"] == "ok", res
+        doc.getTextFields().refresh()
+
+        restored_header = style.getPropertyValue("HeaderText")
+        fields_by_svc: dict[str, list] = {}
+        para_enum = restored_header.createEnumeration()
+        while enum_has_more(para_enum):
+            para = para_enum.nextElement()
+            portion_enum = para.createEnumeration()
+            while enum_has_more(portion_enum):
+                portion = portion_enum.nextElement()
+                if portion.getPropertyValue("TextPortionType") == "TextField":
+                    tf = portion.getPropertyValue("TextField")
+                    for svc in ("FileName", "DateTime", "Author", "Chapter"):
+                        if tf.supportsService(f"com.sun.star.text.textfield.{svc}"):
+                            fields_by_svc.setdefault(svc, []).append(tf)
+
+        assert set(fields_by_svc) == {"FileName", "DateTime", "Author", "Chapter"}, fields_by_svc
+        assert len(fields_by_svc["FileName"]) == 2
+        assert len(fields_by_svc["DateTime"]) == 2
+
+        rf_fn, rf_fn_fixed = fields_by_svc["FileName"]
+        assert rf_fn.getPropertyValue("FileFormat") == 2
+        assert rf_fn.getPropertyValue("IsFixed") is False
+        assert rf_fn.getPropertyValue("CurrentPresentation") == "contract"
+
+        assert rf_fn_fixed.getPropertyValue("FileFormat") == 0
+        assert rf_fn_fixed.getPropertyValue("IsFixed") is True
+        assert rf_fn_fixed.getPropertyValue("CurrentPresentation") == "X"
+
+        rf_dt, rf_dt_live = fields_by_svc["DateTime"]
+        assert rf_dt.getPropertyValue("IsDate") is True
+        assert rf_dt.getPropertyValue("IsFixed") is True
+        rf_dv = rf_dt.getPropertyValue("DateTimeValue")
+        assert (rf_dv.Year, rf_dv.Month, rf_dv.Day) == (2020, 1, 2)
+
+        assert rf_dt_live.getPropertyValue("IsDate") is True
+        assert rf_dt_live.getPropertyValue("IsFixed") is False
+
+        rf_au = fields_by_svc["Author"][0]
+        assert rf_au.getPropertyValue("IsFixed") is True
+        assert rf_au.getPropertyValue("FullName") is True
+        assert rf_au.getPropertyValue("Content") == "Other Person"
+
+        rf_ch = fields_by_svc["Chapter"][0]
+        assert rf_ch.getPropertyValue("ChapterFormat") == 2
+        assert rf_ch.getPropertyValue("Level") == 1
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_logo_past_tag_limit_round_trips_uno(ctx, doc):
+    from plugin.tests.testing_utils import logo_32_path
+    from plugin.writer.images.image_tools import insert_image_into_header_footer
+
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    insert_image_into_header_footer(
+        doc, logo_32_path(), "header", width_mm=12, height_mm=12, style_name=_style_name(doc), ctx=ctx,
+    )
+    got = _get(doc, ctx, "header", include_images=True)
+    assert got["status"] == "ok", got
+    images = got.get("images") or []
+    assert images, got
+
+    applied = _set(doc, ctx, "header", got["content"])
+    assert applied["status"] == "ok", applied
+    got2 = _get(doc, ctx, "header", include_images=True)
+    assert got2["status"] == "ok", got2
+    assert images[0] in (got2.get("images") or []), got2
+    assert "<img" not in _region_text(doc, "header").getString()

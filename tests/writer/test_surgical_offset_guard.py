@@ -157,6 +157,9 @@ class FakeUndoManager:
     def clearRedo(self):
         return None
 
+    def isUndoPossible(self):
+        return not self._open and bool(self.stack)
+
 
 class FakeDoc:
     def __init__(self, undo_mgr):
@@ -362,7 +365,9 @@ def test_midapply_failure_session_records_rolled_back():
 def test_failed_undo_keeps_partial_records_rather_than_orphaning():
     # A later sub-edit fails AND the rollback undo() itself fails: the partial edit is still live, so
     # its change record must be KEPT (not trimmed) -- dropping it would orphan a tagged redline with
-    # no reviewable change. The original error is still re-raised.
+    # no reviewable change, and RollbackFailedError is raised with the original error as cause.
+    from plugin.doc.compound_undo import RollbackFailedError
+
     old = "the quick brown fox jumps over the lazy dog"
     new = "the fast brown fox jumps over the sleepy dog"
 
@@ -373,7 +378,7 @@ def test_failed_undo_keeps_partial_records_rather_than_orphaning():
 
     um = ExplodingUndoManager()
     session = FakeSession()
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RollbackFailedError, match="boom"):
         _run(FakeFound(old), old, new, doc=FakeDoc(um), session=session,
              replace_side_effect=[None, RuntimeError("boom")])
 
@@ -383,7 +388,9 @@ def test_failed_undo_keeps_partial_records_rather_than_orphaning():
 
 
 @pytest.mark.parametrize("mode", ["surgical", "whole_block"])
-def test_rollback_failed_reraises_original_exception_type(mode):
+def test_rollback_failed_raises_rollback_failed_with_cause(mode):
+    from plugin.doc.compound_undo import RollbackFailedError
+
     class InsertFailed(Exception):
         pass
 
@@ -398,7 +405,7 @@ def test_rollback_failed_reraises_original_exception_type(mode):
     new = "the fast brown fox jumps over the sleepy dog"
 
     if mode == "surgical":
-        with pytest.raises(InsertFailed):
+        with pytest.raises(RollbackFailedError) as exc_info:
             _run(
                 FakeFound(old),
                 old,
@@ -407,6 +414,9 @@ def test_rollback_failed_reraises_original_exception_type(mode):
                 session=session,
                 replace_side_effect=[None, InsertFailed("x")],
             )
+        assert exc_info.value.code == "ROLLBACK_FAILED"
+        assert "x" in str(exc_info.value)
+        assert "undo unavailable" in str(exc_info.value)
         assert um.undos == 1
         assert session.discarded_to is None
     else:
@@ -414,7 +424,7 @@ def test_rollback_failed_reraises_original_exception_type(mode):
             um.record_action()
             raise InsertFailed("x")
 
-        with pytest.raises(InsertFailed):
+        with pytest.raises(RollbackFailedError) as exc_info:
             _run(
                 FakeFound(old),
                 old,
@@ -425,6 +435,9 @@ def test_rollback_failed_reraises_original_exception_type(mode):
                 split_author=True,
                 replace_fn=replace_that_mutates_and_explodes,
             )
+        assert exc_info.value.code == "ROLLBACK_FAILED"
+        assert "x" in str(exc_info.value)
+        assert "undo unavailable" in str(exc_info.value)
         assert um.undos == 1
         assert session.discarded_to is None
 

@@ -753,7 +753,7 @@ def test_resolve_all_rejects_ocr_insert_that_deleted_its_image_uno(ctx, doc):
         )
     finally:
         save({"doc.agent_edit_review_mode": prev})
-    assert outcome == "image_deleted"
+    assert outcome == ("image_deleted", True)
 
     resolved, msg = resolve_all_with_feedback(doc, ctx, False)
 

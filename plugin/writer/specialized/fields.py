@@ -261,6 +261,18 @@ class FieldsDelete(ToolWriterFieldBase):
         return result
 
 
+_ARABIC_COUNT_FIELDS = frozenset({
+    "PageCount",
+    "PageCountRange",
+    "WordCount",
+    "CharacterCount",
+    "ParagraphCount",
+    "TableCount",
+    "GraphicObjectCount",
+    "EmbeddedObjectCount",
+})
+
+
 class FieldsInsert(ToolWriterFieldBase):
     name: str | None = "field_insert"
     description: str = (
@@ -289,11 +301,12 @@ class FieldsInsert(ToolWriterFieldBase):
         doc = ctx.doc
 
         properties = dict(kwargs.get("properties") or {})
-        if field_type == "PageNumber":
-            # Bare UNO PageNumber is NumberingType=0/SubType=PREV: blank on page 1.
+        if field_type == "PageNumber" or field_type in _ARABIC_COUNT_FIELDS:
+            # Bare UNO PageNumber/DocStat count fields default to NumberingType=0 (CHARS_UPPER_LETTER)
+            # and PageNumber defaults to SubType=PREV (blank on page 1).
             properties.setdefault("NumberingType", 4)
-            if "SubType" not in properties:
-                properties["SubType"] = uno.Enum("com.sun.star.text.PageNumberType", "CURRENT")
+        if field_type == "PageNumber" and "SubType" not in properties:
+            properties["SubType"] = uno.Enum("com.sun.star.text.PageNumberType", "CURRENT")
 
         full_service_name = f"com.sun.star.text.textfield.{field_type}"
 
@@ -311,13 +324,10 @@ class FieldsInsert(ToolWriterFieldBase):
                     raise
                 return self._tool_error(f"Failed to set property '{key}' to '{value}': {e}")
 
-        recorded = False
-
         def insert(cursor: Any) -> None:
-            nonlocal recorded
-            recorded = insert_recorded_content(doc, cursor.getText(), cursor, field)
+            insert_recorded_content(doc, cursor.getText(), cursor, field)
 
-        err = insert_at_target(
+        err, recorded = insert_at_target(
             ctx,
             kwargs,
             insert,

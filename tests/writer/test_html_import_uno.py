@@ -4132,6 +4132,8 @@ def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -
         with tempfile.TemporaryDirectory() as tmpdir:
             for name, seeder, old_text, new_html, store_odf in cases:
                 seeder()
+                if name == "alice_insert_heading":
+                    accept_all_changes(doc, ctx)
                 save({flag: "off"})
                 res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_text, content=[new_html])
                 assert res.get("status") == "ok", (name, "untracked", res)
@@ -4322,3 +4324,41 @@ def test_recorded_inline_replace_across_list_items_undoes_in_one_step_uno(ctx: A
             assert doc.getRedlines().getCount() == 0, mode
     finally:
         save({flag: prev})
+
+
+@native_test
+@with_native_doc("writer")
+def test_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
+    """Data-URI images past the 256-char tag limit must import as graphics, not literal text."""
+    import base64
+
+    from plugin.tests.testing_utils import TestingFactory, logo_32_path
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    with open(logo_32_path(), "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = f'<p>Pic: <img src="data:image/png;base64,{b64}" width="32" height="32" alt="x"/></p>'
+    res = ApplyDocumentContent().execute(tool_ctx, target="end", content=html)
+    assert res.get("status") == "ok", res
+    assert doc.getGraphicObjects().getCount() == 1
+    assert "<img" not in doc.getText().getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_bare_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
+    """A bare data-URI <img> without a wrapping <p> must still take the HTML import path."""
+    import base64
+
+    from plugin.tests.testing_utils import TestingFactory, logo_32_path
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    with open(logo_32_path(), "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = f'<img src="data:image/png;base64,{b64}" width="32" height="32"/>'
+    res = ApplyDocumentContent().execute(tool_ctx, target="end", content=html)
+    assert res.get("status") == "ok", res
+    assert doc.getGraphicObjects().getCount() == 1
+    assert "<img" not in doc.getText().getString()

@@ -14,13 +14,18 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
+import logging
+from typing import Any, cast
+
 from plugin.framework import keystore
 from plugin.framework.config import (
     api_key_field_text,
     save,
     get_config,
     get_current_endpoint,
+    is_secret_patch_key,
     migrate_secrets_to_keystore,
+    validate_patch,
 )
 from plugin.framework.client.model_fetcher import (
     sanitize_stored_model_value,
@@ -28,11 +33,12 @@ from plugin.framework.client.model_fetcher import (
     get_text_model,
 )
 from plugin.framework.i18n import N_, _
+from plugin.framework.queue_executor import main
 from plugin.framework.url_utils import normalize_endpoint_url
-
-from typing import Any, cast
+from plugin.framework.worker_pool import BackgroundHandle, run_in_background
 
 from plugin import _manifest
+from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.settings_fields import (
     build_module_field_specs,
     changed_config_values,
@@ -40,6 +46,8 @@ from plugin.chatbot.settings_fields import (
     stored_select_value,
 )
 from plugin.chatbot.settings_tab_order import iter_settings_field_modules
+
+log = logging.getLogger(__name__)
 
 # English labels stored in image_default_aspect and mapped to image-tool enums.
 # Marked with N_() so gettext extracts them while values remain English strings.
@@ -202,19 +210,24 @@ _LRU_FOR_KEY: dict[str, tuple[str, bool]] = {
 }
 
 
-def apply_settings_result(ctx: Any, result: dict[str, Any], field_specs: list[dict[str, Any]] | None = None) -> None:
+def apply_settings_result(
+    ctx: Any,
+    result: dict[str, Any],
+    field_specs: list[dict[str, Any]] | None = None,
+) -> BackgroundHandle | None:
     """Apply settings dialog result to config. Shared by Writer and Calc.
 
     ``field_specs`` may be the list the dialog built at open; it is rebuilt only when omitted.
 
-    Endpoint, text model, API key, voice family, and the other fields go
-    through one ``save``, and only when the value differs from disk
-    or from the schema default of a missing key. LRU lists for those keys
-    are entries in that same dict. A list that already starts with the new
-    value is omitted. A batch that changes nothing does not write and does
-    not emit. Per-field ``save`` rewrites ``writeragent.json`` and
-    emits ``config:changed`` once each, and a second emit refreshes the
-    sidebar mode combo.
+    All changed fields and their LRU lists go through one ``save`` (only when
+    values differ from disk or from the schema default of a missing key). When
+    ``changed`` contains secret keys, ``validate_patch`` runs synchronously so
+    ``ConfigValidationError`` stays on the dialog thread, and the combined
+    ``save`` plus ``migrate_secrets_to_keystore`` run on a background worker
+    with ``config:changed`` posted back to the UI thread.
+
+    Returns the ``BackgroundHandle`` covering the background secret save and
+    migration, or ``None`` when no background work was queued.
     """
     from plugin.chatbot.config_ui_helpers import endpoint_from_selector_text
 
@@ -340,25 +353,38 @@ def apply_settings_result(ctx: Any, result: dict[str, Any], field_specs: list[di
             if slot is not None:
                 pending["api_keys_by_endpoint"] = {slot: typed_key}
 
-    # One save, and only keys that differ from disk or from the
-    # schema default of a missing key, so a one-field edit does not rewrite
-    # every settings key.
-    #
-    # The new lists are computed here and stored in the same dict, so
-    # one save writes the file once and emits once. A list that
-    # already has this value at the head is left out. Calling
-    # update_lru_history afterwards writes writeragent.json again for
-    # every LRU list.
+    # One save for all changed fields and their LRU lists, so writeragent.json
+    # is written once and config:changed is emitted once (on the UI thread).
+    # Calling update_lru_history afterwards would write writeragent.json again.
     changed = changed_config_values(pending, get_config)
     for save_key, val, lru_key, endpoint in lru_rows:
         if save_key in changed:
             _stage_lru(changed, val, lru_key, endpoint)
-    if changed:
-        save(changed)
+    has_secrets = any(is_secret_patch_key(k) for k in changed)
+    if has_secrets:
+        validate_patch(changed)
+    else:
+        if changed:
+            save(changed)
+        if not keystore.can_store():
+            return None
+
     # Migrate only on Settings OK, not inside save(): save() also runs at startup
-    # and from background savers while holding _config_write_lock, where
-    # migrating could pop an OS unlock prompt with nobody at Settings.
-    migrate_secrets_to_keystore()
+    # and from background savers, where migrating could pop an OS unlock prompt
+    # with nobody at Settings. Run secret writes and legacy-slot migration off
+    # the UI thread so a locked keyring never freezes LibreOffice.
+    def _save_secrets() -> None:
+        try:
+            if has_secrets:
+                save(changed, emit_on_main=True)
+            migrate_secrets_to_keystore(emit_on_main=True)
+        except Exception as exc:
+            log.exception("Failed to save settings secrets")
+            if ctx is not None:
+                msg = _("Failed to save settings: {0}").format(exc)
+                main.post(lambda: msgbox(ctx, _("Error"), msg))
+
+    return run_in_background(_save_secrets, name="settings-secret-save", dedicated=True)
 
 
 def _stage_lru(dest: dict[str, Any], val: Any, lru_key: str, endpoint: str) -> None:

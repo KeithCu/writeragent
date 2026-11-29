@@ -821,6 +821,11 @@ def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer r
     except Exception:
         pass
     try:
+        # Tests may turn AutoCalc off; a pooled Calc doc must start with the default.
+        doc.enableAutomaticCalculation(True)
+    except Exception:
+        pass
+    try:
         controller = doc.getCurrentController()
         controller.setActiveSheet(sheet)
         controller.select(sheet.getCellByPosition(0, 0))

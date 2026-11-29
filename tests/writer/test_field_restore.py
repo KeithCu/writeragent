@@ -90,6 +90,43 @@ def test_insert_restored_field_author_fullname_flag():
     field.setPropertyValue.assert_any_call("FullName", False)
 
 
+@pytest.mark.parametrize(
+    "span, expected_token",
+    [
+        (
+            '<span title="file-name" data-file-format="NAME"/>',
+            "[[WA-FIELD:test1234:file-name|file_format=NAME]]",
+        ),
+        (
+            '<span title="date" data-fixed="true" data-datetime="2020-01-02T00:00:00">1/2/20</span>',
+            "[[WA-FIELD:test1234:date|fixed=1|datetime=2020-01-02T00:00:00]]",
+        ),
+        (
+            '<span title="date" data-fixed="true" data-datetime="bad]|val">1/2/20</span>',
+            "[[WA-FIELD:test1234:date|fixed=1]]",
+        ),
+        (
+            '<span title="author-name" data-fixed="true" data-content="Other Person">Other Person</span>',
+            "[[WA-FIELD:test1234:author-name|fixed=1|content=Other%20Person]]",
+        ),
+        (
+            '<span title="chapter" data-chapter-format="NAME_NUMBER" data-level="1"/>',
+            "[[WA-FIELD:test1234:chapter|chapter_format=NAME_NUMBER|level=1]]",
+        ),
+        (
+            '<span title="chapter" data-level="12"/>',
+            "[[WA-FIELD:test1234:chapter]]",
+        ),
+        (
+            '<span title="chapter" data-level="-1"/>',
+            "[[WA-FIELD:test1234:chapter]]",
+        ),
+    ],
+)
+def test_rewrite_exported_field_spans_preserves_header_field_attributes(span: str, expected_token: str) -> None:
+    assert rewrite_exported_field_spans(f"<p>{span}</p>", nonce="test1234") == f"<p>{expected_token}</p>"
+
+
 def test_restore_field_placeholders_creates_mapped_services():
     """Placeholder search walks every mapped title and inserts that service."""
     created = []

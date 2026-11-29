@@ -781,7 +781,9 @@ def test_domain_result_inserts_recorded_in_review_mode_uno(ctx, doc):
             save({_FLAG: mode})
             for name, fn, check_kind, expected_substr in cases:
                 expected_seed = _seed_two()
-                fn()
+                ret = fn()
+                if name.startswith("symbolic_"):
+                    assert ret is True, (mode, name, ret)
                 rls = list_redlines(doc)
                 assert any(r["type"] == "Insert" for r in rls), (mode, name, rls)
                 assert all(r["RedlineComment"].startswith("wa-review:") for r in rls), (mode, name, rls)
@@ -806,6 +808,10 @@ def test_domain_result_inserts_recorded_in_review_mode_uno(ctx, doc):
         insert_units_result_into_writer(ctx, doc, units_res)
         assert list_redlines(doc) == []
         assert _para_text(doc) == "Al36 km/hpha"
+
+        _seed_two()
+        assert insert_symbolic_result_into_writer(ctx, doc, sym_res, display_block=False) is False
+        assert list_redlines(doc) == []
     finally:
         save({_FLAG: prev})
         if len(doc.getRedlines()):
