@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
+from functools import partial
 import logging
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.selection import (
@@ -20,19 +21,52 @@ from plugin.chatbot.selection import (
     prompt_for_edit_instructions,
     stream_completion_tasks,
 )
-from plugin.doc.compound_undo import WriterCompoundUndo
+from plugin.doc.compound_undo import WriterCompoundUndo, add_undo_action
 from plugin.doc.visual_helpers import controller_selection
-from plugin.draw.draw_undo import register_draw_text_edit_undo
 from plugin.draw.tables import is_table_shape
 from plugin.draw.tree import is_group, iter_children
 from plugin.framework.config import get_config
-from plugin.framework.errors import format_error_message, is_disposal, reraise_if_disposed
+from plugin.framework.errors import best_effort, format_error_message, is_disposal, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.writer.edit_review import build_writer_rewrite_prompt, strip_echoed_edit_scaffolding
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 log = logging.getLogger(__name__)
 
 _MAX_SHAPES = 250
+
+
+def _set_texts(items: Iterable[tuple[Any, str]]) -> None:
+    # One shape failing to take its text must not stop the others from being restored.
+    for text_obj, text in items:
+        best_effort(partial(text_obj.setString, text), "Draw text undo: setString failed for one shape")
+
+
+def _register_text_edit_undo(
+    model: Any,
+    compound: WriterCompoundUndo,
+    pairs: list[tuple[Any, str]],
+    final_texts: list[str],
+    title: str,
+) -> None:
+    """Draw/Impress ``setString`` pushes no child undo actions, so ``leaveUndoContext``
+    would discard the empty group. Add one action that restores the originals; redo
+    re-applies ``final_texts``, which the stream fills in place. Call only while
+    ``compound.entered``; raises so callers do not edit without a real undo step."""
+    if not compound.entered:
+        return
+    um = model.getUndoManager()
+    if um is None:
+        raise RuntimeError("getUndoManager() returned None after enterUndoContext")
+    shapes = [obj for obj, _orig in pairs]
+    add_undo_action(
+        um,
+        title,
+        partial(_set_texts, list(pairs)),
+        lambda: _set_texts(zip(shapes, final_texts)),
+    )
 
 
 def _is_text_edit_cursor(obj: Any) -> bool:
@@ -266,12 +300,8 @@ def do_draw_extend_edit(
 
     undo = WriterCompoundUndo(model, title)
 
-    # Draw/Impress setString does not push child undo actions; attach our XUndoAction instead.
     try:
-        register_draw_text_edit_undo(model, undo, text_obj_originals, final_texts, title)
-    except ImportError:
-        # UNO types unavailable (some unit-test environments); compound undo still groups if LO adds actions.
-        log.debug("UNO not available; skipping custom draw text undo registration")
+        _register_text_edit_undo(model, undo, text_obj_originals, final_texts, title)
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("Draw edit selection: custom undo registration failed")

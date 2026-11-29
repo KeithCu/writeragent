@@ -41,8 +41,8 @@ from plugin.calc.python.formula_locator_cache import (
     locate_formula_cell_in_doc,
 )
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, migrate_sheet_rename, sheet_modify_scope
-from plugin.calc.python.undo import undo_lock
 from plugin.calc.python.workbook_state import SETTLE_DELAY_SEC, WorkbookState
+from plugin.doc.compound_undo import UndoLock
 from plugin.doc.udprops import read_document_property, set_document_property
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.queue_executor import main
@@ -429,7 +429,7 @@ def cleanup_orphans(
                     log.debug("Failed to inspect formula cell %r", (sheet_name, frow, fcol), exc_info=True)
 
             if to_remove or to_remap or to_shrink:
-                with undo_lock(doc):
+                with UndoLock(doc, hide=True):
                     for key, clear in to_remove:
                         removed_rec = state.spills.pop(key, None)
                         if clear:
@@ -668,7 +668,7 @@ def _clear_owned_and_shrink(
 
     Ownership is kept if a user formula is inside (``_owned_rect`` returns ``(0, 0)``) or if
     clearing fails or content remains (for example on a protected sheet).
-    Caller must hold ``undo_lock`` and ``sheet_modify_scope``.
+    Caller must hold ``UndoLock(doc, hide=True)`` and ``sheet_modify_scope``.
     """
     owned_r, owned_c = _owned_rect(sheet, row, col, record, delta)
     if owned_r * owned_c <= 1:
@@ -695,7 +695,7 @@ def _clear_blocked_spill(
     Excel empties a blocked spill's range; a user formula inside keeps the cells and
     the record. Owned cells skip the collision check, so shrinking prevents values typed
     into the emptied cells later from being overwritten silently.
-    Caller must hold ``undo_lock`` and ``sheet_modify_scope``.
+    Caller must hold ``UndoLock(doc, hide=True)`` and ``sheet_modify_scope``.
     """
     key = (sheet_name, row, col)
     rec = state.spills.get(key)
@@ -724,7 +724,7 @@ def _release_blocked_spill(
         state = WorkbookState.for_doc(doc)
         if state is None:
             return
-        with undo_lock(doc):
+        with UndoLock(doc, hide=True):
             if not state.scheduled_key_matches(key):
                 return
             live = _live_origin_sheet(doc, sheet, sheet_name, formula_row, formula_col, code)
@@ -772,7 +772,7 @@ def perform_deferred_spill(
         if state is None:
             return
 
-        with undo_lock(doc):
+        with UndoLock(doc, hide=True):
             if not state.scheduled_key_matches(key):
                 return
 

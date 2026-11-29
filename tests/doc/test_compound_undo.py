@@ -8,11 +8,13 @@ from plugin.doc.compound_undo import (
     UndoLock,
     UndoStepOrRollback,
     WriterCompoundUndo,
-    _is_undo_locked,
+    add_undo_action,
+    is_undo_locked,
     undo_titles,
 )
 from plugin.framework.errors import DocumentDisposedError, WriterAgentException, format_error_payload
 from plugin.tests.testing_utils import DisposedException, FakeUndoManager
+from tests.uno_fakes import PyUnoSimulatedException
 
 
 class _MockUndoManager:
@@ -169,10 +171,10 @@ def test_is_undo_locked_only_is_true_counts_as_locked():
     class _NoIsLocked:
         pass
 
-    assert _is_undo_locked(_Locked()) is True
-    assert _is_undo_locked(_UnlockedBool()) is False
-    assert _is_undo_locked(_UnlockedInt()) is False
-    assert _is_undo_locked(_NoIsLocked()) is False
+    assert is_undo_locked(_Locked()) is True
+    assert is_undo_locked(_UnlockedBool()) is False
+    assert is_undo_locked(_UnlockedInt()) is False
+    assert is_undo_locked(_NoIsLocked()) is False
 
 
 def test_writer_compound_undo_enters_when_islocked_returns_one():
@@ -841,3 +843,105 @@ def test_undo_lock_skips_already_locked_manager():
         mgr.lock.assert_not_called()
     mgr.lock.assert_not_called()
     mgr.unlock.assert_not_called()
+
+
+def test_undo_lock_hide_enters_hidden_when_undo_possible() -> None:
+    doc = MagicMock()
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.isUndoPossible.return_value = True
+    doc.getUndoManager.return_value = um
+
+    with UndoLock(doc, hide=True) as yielded_um:
+        assert yielded_um is um
+        um.enterHiddenUndoContext.assert_called_once()
+        um.lock.assert_not_called()
+
+    um.leaveUndoContext.assert_called_once()
+    um.unlock.assert_not_called()
+
+
+def test_undo_lock_hide_locks_when_undo_not_possible() -> None:
+    doc = MagicMock()
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.isUndoPossible.return_value = False
+    doc.getUndoManager.return_value = um
+
+    with UndoLock(doc, hide=True) as yielded_um:
+        assert yielded_um is um
+        um.lock.assert_called_once()
+        um.enterHiddenUndoContext.assert_not_called()
+
+    um.unlock.assert_called_once()
+    um.leaveUndoContext.assert_not_called()
+
+
+def test_undo_lock_without_hide_locks_a_nonempty_stack() -> None:
+    doc = MagicMock()
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.isUndoPossible.return_value = True
+    doc.getUndoManager.return_value = um
+
+    with UndoLock(doc) as yielded_um:
+        assert yielded_um is um
+        um.lock.assert_called_once()
+        um.enterHiddenUndoContext.assert_not_called()
+
+    um.unlock.assert_called_once()
+    um.leaveUndoContext.assert_not_called()
+
+
+def test_undo_lock_leaves_a_locked_manager_alone() -> None:
+    doc = MagicMock()
+    um = MagicMock()
+    um.isLocked.return_value = True
+    um.isUndoPossible.return_value = True
+    doc.getUndoManager.return_value = um
+
+    with UndoLock(doc) as yielded_um:
+        assert yielded_um is um
+        um.lock.assert_not_called()
+        um.enterHiddenUndoContext.assert_not_called()
+
+    um.unlock.assert_not_called()
+    um.leaveUndoContext.assert_not_called()
+
+
+def test_undo_lock_propagates_uno_exception_unchanged() -> None:
+    doc = MagicMock()
+    um = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    exc = PyUnoSimulatedException("DisposedException")
+    with pytest.raises(PyUnoSimulatedException) as ei:
+        with UndoLock(doc, hide=True):
+            raise exc
+
+    assert ei.value is exc
+
+
+def test_undo_lock_reraises_disposed_document() -> None:
+    doc = MagicMock()
+    doc.getUndoManager.side_effect = DisposedException()
+
+    with pytest.raises(DocumentDisposedError):
+        with UndoLock(doc):
+            pass
+
+
+def test_add_undo_action_builds_action_that_swallows_callback_errors() -> None:
+    um = MagicMock()
+
+    def raiser() -> None:
+        raise RuntimeError("boom")
+
+    on_redo = MagicMock()
+    add_undo_action(um, "T", raiser, on_redo)
+
+    action = um.addUndoAction.call_args.args[0]
+    assert action.Title == "T"
+    action.undo()
+    action.redo()
+    on_redo.assert_called_once_with()

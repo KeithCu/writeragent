@@ -9,26 +9,34 @@ one Ctrl+Z step without depending on ``edit_review.py``. ``UndoStepOrRollback`` 
 ``commit_or_rollback`` add automatic rollback on failure and raise or return
 ``RollbackFailedError`` (code ``ROLLBACK_FAILED``) whenever the edit failed and could not
 be undone.
+``UndoLock`` keeps writes off the stack and ``add_undo_action`` records an edit LibreOffice does not record itself.
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from plugin.framework.errors import (
     ToolExecutionError,
     WriterAgentException,
+    best_effort,
     format_error_payload,
     is_disposal,
     reraise_if_disposed,
+    uno_read,
 )
+from plugin.framework.thread_guard import unwrap_uno
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger(__name__)
 
 
-def _is_undo_locked(um: Any) -> bool:
+def is_undo_locked(um: Any) -> bool:
+    """Return True when *um* reports that undo recording is currently locked."""
     fn = getattr(um, "isLocked", None)
     if fn is None:
         return False
@@ -36,41 +44,94 @@ def _is_undo_locked(um: Any) -> bool:
 
 
 class UndoLock:
-    """Keep bookkeeping writes off the document's undo stack: ``with UndoLock(doc):``.
+    """Keep writes off the document's undo stack: ``with UndoLock(doc) as um:``.
 
     Without this, the first Ctrl+Z presses undo invisible bookkeeping instead of the
-    visible edit. Does nothing when undo is already off. ``unlock()`` turns recording back on
-    (UndoManagerHelper_Impl::unlock, framework/source/fwe/helper/undomanagerhelper.cxx),
-    which would enable undo in a document where it is disabled (Undo/Steps 0, no view);
-    with Undo/Steps 0 the next undo group crashes LibreOffice. Best-effort: a manager that
-    is missing or fails to lock is ignored. A class rather than a generator context manager
-    so pyuno exceptions pass through unchanged (docs/framework/exception-policy.md).
+    visible edit. ``hide=False`` locks recording (nothing is recorded, Redo is left alone).
+    ``hide=True`` merges the writes into the newest undo entry with
+    ``enterHiddenUndoContext`` when one exists (UndoManagerHelper_Impl::impl_enterUndoContext
+    throws EmptyUndoStackException on an empty stack, framework/source/fwe/helper/
+    undomanagerhelper.cxx), and locks otherwise. An already-locked manager is left alone:
+    Undo and Redo hold LockGuard (SfxUndoManager::ImplUndo, svl/source/undo/undo.cxx), and
+    unlock() would re-enable recording in a document where it is off (Undo/Steps 0, no view),
+    after which the next undo group crashes LibreOffice. Yields the manager or None.
+    Class, not generator (docs/framework/exception-policy.md).
     """
 
     _doc: Any
-    _manager: Any | None
+    _hide: bool
+    _um: Any
+    _hidden: bool
+    _locked: bool
 
-    def __init__(self, doc: Any) -> None:
+    def __init__(self, doc: Any, *, hide: bool = False) -> None:
         self._doc = doc
-        self._manager = None
+        self._hide = hide
+        self._um = None
+        self._hidden = False
+        self._locked = False
 
-    def __enter__(self) -> None:
-        try:
-            manager = self._doc.getUndoManager()
-            if not _is_undo_locked(manager):
-                manager.lock()
-                self._manager = manager
-        except Exception:
-            log.debug("UndoLock: could not lock the undo manager", exc_info=True)
+    def __enter__(self) -> Any:
+        raw_doc = unwrap_uno(self._doc)
+        if not hasattr(raw_doc, "getUndoManager"):
+            return None
+        um = uno_read(raw_doc.getUndoManager, None)
+        if um is None:
+            return None
+        self._um = um
+        best_effort(self._take, "UndoLock: could not lock the undo manager")
+        return um
 
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if self._manager is None:
+    def _take(self) -> None:
+        um = self._um
+        if is_undo_locked(um):
             return
-        try:
-            self._manager.unlock()
-        except Exception:
-            # A stuck lock can make a later rollback's undo() throw and silently degrade atomicity.
-            log.warning("UndoLock: unlock failed; the undo manager may be left locked", exc_info=True)
+        if self._hide and um.isUndoPossible():
+            um.enterHiddenUndoContext()
+            self._hidden = True
+        else:
+            um.lock()
+            self._locked = True
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> Literal[False]:
+        if self._hidden:
+            best_effort(self._um.leaveUndoContext, "UndoLock: leaveUndoContext failed")
+        elif self._locked:
+            try:
+                self._um.unlock()
+            except Exception:
+                # A stuck lock makes a later rollback's undo() throw and silently loses atomicity.
+                log.warning("UndoLock: unlock failed; the undo manager may be left locked", exc_info=True)
+        return False
+
+
+def _undo_action(title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> Any:
+    # UNO is absent in unit tests; import unohelper/XUndoAction only when building an action.
+    import unohelper
+    from com.sun.star.document import XUndoAction
+
+    class _UndoAction(unohelper.Base, XUndoAction):
+        # XUndoAction.Title (readonly). Python UNO requires a property; getTitle() alone fails addUndoAction.
+        @property  # type: ignore[misc]
+        def Title(self) -> str:  # type: ignore[override]  # ty: ignore[invalid-property-type-override]  # pyright: ignore[reportIncompatibleMethodOverride]
+            return title
+
+        # An exception here would make LibreOffice clear the whole undo stack
+        # (SfxUndoManager::ImplUndo, catch branch, svl/source/undo/undo.cxx).
+        def undo(self) -> None:
+            best_effort(on_undo, "undo action failed")
+
+        def redo(self) -> None:
+            best_effort(on_redo, "redo action failed")
+
+    return _UndoAction()
+
+
+def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> None:
+    """Add one undo entry for an edit LibreOffice does not record itself. Nothing is added
+    while *um* is locked (UndoManagerHelper_Impl::impl_addUndoAction,
+    framework/source/fwe/helper/undomanagerhelper.cxx)."""
+    um.addUndoAction(_undo_action(title, on_undo, on_redo))
 
 
 def undo_titles(doc: Any) -> tuple[str, ...] | None:
@@ -139,7 +200,7 @@ class WriterCompoundUndo:
                 if warn:
                     log.warning("WriterCompoundUndo: getUndoManager() returned None, undo grouping skipped (title=%r)", title)
                 return
-            if _is_undo_locked(um):
+            if is_undo_locked(um):
                 if warn:
                     log.warning("WriterCompoundUndo: undo manager is locked, undo grouping skipped (title=%r)", title)
                 return
