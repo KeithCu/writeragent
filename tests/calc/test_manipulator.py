@@ -1811,3 +1811,55 @@ def test_free_block_right_of_skips_wide_tall_data_and_keeps_one_column() -> None
         _refuse_circular_py(sheet, "Sheet1", formula, parts, (0, 0), (0, 0), suggest=True, array=True)
     assert exc_narrow.value.code == "PY_CIRCULAR"
     assert (exc_narrow.value.details or {})["suggested_call"]["arguments"]["range"] == ["Sheet1.B1"]
+
+
+def test_write_errors_preserves_pyuno_disposal_exception() -> None:
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    class DisposedException(PyUnoSimulatedException):
+        pass
+
+    manipulator = CellManipulator(MagicMock(doc=MagicMock()))
+    err = DisposedException("doc gone")
+
+    with pytest.raises(DisposedException) as caught:
+        with manipulator._write_errors("A1"):
+            raise err
+
+    assert caught.value is err
+
+
+def test_write_errors_wraps_non_disposal_pyuno_error_as_calc_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    class IllegalArgumentException(PyUnoSimulatedException):
+        Message = "bad formula arg"
+
+        def __str__(self) -> str:
+            return ""
+
+    manipulator = CellManipulator(MagicMock(doc=MagicMock()))
+    monkeypatch.setattr(manipulator, "_resolve_range_sheet", MagicMock(side_effect=RuntimeError("skip probe")))
+    err = IllegalArgumentException()
+
+    with pytest.raises(CalcError, match="bad formula arg") as caught:
+        with manipulator._write_errors("A1"):
+            raise err
+
+    assert caught.value.__cause__ is err
+
+
+def test_write_errors_passes_through_writer_agent_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugin.framework.errors import UnoObjectError
+
+    manipulator = CellManipulator(MagicMock(doc=MagicMock()))
+    probe = MagicMock()
+    monkeypatch.setattr(manipulator, "_resolve_range_sheet", probe)
+    err = UnoObjectError("No sheet named 'Missing'")
+
+    with pytest.raises(UnoObjectError) as caught:
+        with manipulator._write_errors("Missing!A1"):
+            raise err
+
+    assert caught.value is err
+    probe.assert_not_called()

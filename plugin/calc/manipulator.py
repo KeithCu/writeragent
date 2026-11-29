@@ -20,11 +20,10 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import contextmanager
 from itertools import chain
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Callable, Generator, Literal, NamedTuple, Sequence, TypeGuard
+from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, Sequence, TypeGuard
 
 from com.sun.star.awt import FontWeight
 from com.sun.star.awt.FontSlant import ITALIC, NONE
@@ -883,6 +882,47 @@ def delimited_text_message(range_name: str, s: str, *, single_cell: bool) -> str
 # ── Manipulator ────────────────────────────────────────────────────────
 
 
+class _WriteErrors:
+    """Translate unexpected UNO write failures into ``CalcError`` without masking disposal.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    _manipulator: CellManipulator
+    _range_str: str
+
+    def __init__(self, manipulator: CellManipulator, range_str: str) -> None:
+        self._manipulator = manipulator
+        self._range_str = range_str
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        # A refusal (CalcError) or a bridge error such as a missing sheet
+        # (UnoObjectError) keeps its own code and details, and disposal
+        # passes through so execute_safe maps it to DOCUMENT_DISPOSED; only
+        # unexpected LibreOffice errors get the array probe and CalcError text.
+        if exc is None or not isinstance(exc, Exception) or isinstance(exc, WriterAgentException) or is_disposal(exc):
+            return None
+        try:
+            _cell_range, addr, sheet = self._manipulator._resolve_range_sheet(self._range_str)
+            self._manipulator._raise_if_intersects_array(
+                sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=False
+            )
+        except CalcError:
+            raise
+        except Exception:
+            log.debug("array-formula intersection probe failed for %s", self._range_str, exc_info=True)
+
+        # UNO often yields str(e) == ""; keep a usable message for the agent.
+        msg = str(exc) or getattr(exc, "Message", None) or type(exc).__name__
+        log.exception("Range formula write failed for %s", self._range_str)
+        raise CalcError(msg) from exc
+
+
 class CellManipulator:
     """Manages data writing and style application to cells."""
 
@@ -1584,31 +1624,9 @@ class CellManipulator:
                 format_warning = f"; date/time format pass failed for {range_str}"
         return format_warning
 
-    @contextmanager
-    def _write_errors(self, range_str: str) -> Generator[None, None, None]:
+    def _write_errors(self, range_str: str) -> _WriteErrors:
         """Shared by plan_write and commit_write so a failure in either is explained the same way."""
-        try:
-            yield
-        except WriterAgentException:
-            # A refusal (CalcError) or a bridge error such as a missing sheet
-            # (UnoObjectError) keeps its own code and details; only unexpected
-            # LibreOffice errors get the array probe and the CalcError text.
-            raise
-        except Exception as e:
-            if is_disposal(e):
-                raise
-            try:
-                _cell_range, addr, sheet = self._resolve_range_sheet(range_str)
-                self._raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=False)
-            except CalcError:
-                raise
-            except Exception:
-                log.debug("array-formula intersection probe failed for %s", range_str, exc_info=True)
-
-            # UNO often yields str(e) == ""; keep a usable message for the agent.
-            msg = str(e) or getattr(e, "Message", None) or type(e).__name__
-            log.exception("Range formula write failed for %s", range_str)
-            raise CalcError(msg) from e
+        return _WriteErrors(self, range_str)
 
     def _refuse_py_inside_own_data(
         self,

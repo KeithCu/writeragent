@@ -583,3 +583,34 @@ def test_region_unlinked_picture_inside_text_link_keeps_link_untouched():
     with patch("plugin.writer.image_placeholders._deleted_by_the_edit", return_value=False):
         restore_region_images(model, images)
     orig.setPropertyValue.assert_not_called()
+
+
+def test_keep_placeholder_images_preserves_pyuno_exception_without_restoring():
+    from plugin.writer.image_placeholders import keep_placeholder_images
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    model = MagicMock()
+    kept_sentinel = [MagicMock()]
+    err = PyUnoSimulatedException("import failed")
+
+    with patch("plugin.writer.image_placeholders._restore_image_placeholders") as restore:
+        with pytest.raises(PyUnoSimulatedException) as caught:
+            with keep_placeholder_images(model, "<p>x</p>", pre_swapped=("<p>swapped</p>", kept_sentinel)) as swapped:
+                assert swapped == "<p>swapped</p>"
+                raise err
+
+    assert caught.value is err
+    restore.assert_not_called()
+
+
+def test_keep_placeholder_images_restores_on_clean_exit():
+    from plugin.writer.image_placeholders import keep_placeholder_images
+
+    model = MagicMock()
+    kept_sentinel = [MagicMock()]
+
+    with patch("plugin.writer.image_placeholders._restore_image_placeholders") as restore:
+        with keep_placeholder_images(model, "<p>x</p>", pre_swapped=("<p>swapped</p>", kept_sentinel)) as swapped:
+            assert swapped == "<p>swapped</p>"
+
+    restore.assert_called_once_with(model, kept_sentinel)

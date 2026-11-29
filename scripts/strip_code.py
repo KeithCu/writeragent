@@ -444,8 +444,7 @@ def strip_deal_decorators(bundle_path: str, dry_run: bool = False) -> None:
 
 THREAD_GUARD_RELEASE_STUB: str = '''# Minimal stubs for production/release bundles to remove runtime check overhead.
 import threading
-from contextlib import contextmanager
-from typing import Any, Generator
+from typing import Any
 
 GUARD_ON = False
 
@@ -455,14 +454,18 @@ THREAD_VIOLATION_MARK = "UNO thread violation"
 _bg = threading.local()
 _sync_host = threading.local()
 
-@contextmanager
-def sync_host_dispatch() -> Generator[None, None, None]:
-    prev = getattr(_sync_host, "active", False)
-    _sync_host.active = True
-    try:
-        yield
-    finally:
-        _sync_host.active = prev
+class sync_host_dispatch:
+    _prev: bool
+
+    def __init__(self) -> None:
+        self._prev = False
+
+    def __enter__(self) -> None:
+        self._prev = getattr(_sync_host, "active", False)
+        _sync_host.active = True
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        _sync_host.active = self._prev
 
 def in_sync_host_dispatch() -> bool:
     return getattr(_sync_host, "active", False)
@@ -476,9 +479,15 @@ def main_thread_only(fn: Any) -> Any:
 def background(fn: Any) -> Any:
     return fn
 
-@contextmanager
-def background_if_dummy_thread(name: str) -> Generator[None, None, None]:
-    yield
+class background_if_dummy_thread:
+    def __init__(self, name: str) -> None:
+        pass
+
+    def __enter__(self) -> None:
+        pass
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        pass
 
 def set_background_task(name: str | None) -> None:
     try:

@@ -910,3 +910,39 @@ def test_helper_does_not_tag_python_main_thread(_guard_testing_env: None) -> Non
         assert tg.get_background_task_name() is None
 
     _run_in_dummy_thread(worker)
+
+
+def test_sync_host_dispatch_preserves_pyuno_exception_and_restores_flag(_guard_testing_env: None) -> None:
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    assert tg.in_sync_host_dispatch() is False
+    err = PyUnoSimulatedException("sync host boom")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with tg.sync_host_dispatch():
+            assert tg.in_sync_host_dispatch() is True
+            raise err
+
+    assert caught.value is err
+    assert tg.in_sync_host_dispatch() is False
+
+
+def test_background_if_dummy_thread_preserves_pyuno_exception(_guard_testing_env: None) -> None:
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    err_main = PyUnoSimulatedException("main boom")
+    with pytest.raises(PyUnoSimulatedException) as caught_main:
+        with tg.background_if_dummy_thread("proofreading"):
+            raise err_main
+    assert caught_main.value is err_main
+
+    def worker() -> None:
+        err_dummy = PyUnoSimulatedException("dummy boom")
+        with pytest.raises(PyUnoSimulatedException) as caught_dummy:
+            with tg.background_if_dummy_thread("proofreading"):
+                assert tg.get_background_task_name() == "proofreading"
+                raise err_dummy
+        assert caught_dummy.value is err_dummy
+        assert tg.get_background_task_name() is None
+
+    _run_in_dummy_thread(worker)

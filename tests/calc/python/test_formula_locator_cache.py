@@ -397,3 +397,19 @@ def test_locate_formula_cell_in_doc_finds_on_secondary_sheet() -> None:
     assert found_sheet.getName() == "Viz_Gallery"
     assert found_cell == formula_cell
     assert coords == (6, 3)
+
+
+def test_bind_formula_locate_memo_preserves_pyuno_exception_and_resets_memo() -> None:
+    from plugin.calc.python import formula_locator_cache as flc
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    before = flc._LOCATE_MEMO.get()
+    err = PyUnoSimulatedException("addin boom")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with flc.bind_formula_locate_memo():
+            assert flc._LOCATE_MEMO.get() == {}
+            raise err
+
+    assert caught.value is err
+    assert flc._LOCATE_MEMO.get() is before

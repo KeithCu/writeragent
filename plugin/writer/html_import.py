@@ -222,8 +222,6 @@ def insert_html_fragment_at_cursor(
                 file_url,
                 exc_info=e,
             )
-            # Raise inside the with block so contextlib._GeneratorContextManager.__exit__
-            # does not assign __traceback__ on a PyUNO exception (which PyUNO rejects).
             # InsertFile (sw/source/core/unocore/unocrsrhelper.cxx) rejects content inside
             # content controls and input fields with "cannot insert file inside ...".
             if str(e).startswith("cannot insert file inside"):

@@ -548,3 +548,18 @@ def test_post_secondary_idle_pump_raises_clears_flag():
             assert len(posts) == 2
 
     _run_off_main(_worker)
+
+
+def test_focus_preserved_preserves_pyuno_exception_and_restores_focus():
+    from plugin.framework.vcl_pumping import focus_preserved
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    restore_focus = MagicMock()
+    err = PyUnoSimulatedException("paint boom")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with focus_preserved(MagicMock(), restore_focus=restore_focus):
+            raise err
+
+    assert caught.value is err
+    restore_focus.assert_called_once_with()

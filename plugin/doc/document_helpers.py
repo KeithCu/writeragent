@@ -30,13 +30,12 @@ from __future__ import annotations
 
 import logging
 import weakref
-from contextlib import contextmanager
 from itertools import islice
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Sequence
+    from collections.abc import Callable, Sequence
 
 from plugin.framework import doc_type as _doc_type
 from plugin.doc import text_helpers as _text_helpers
@@ -594,6 +593,23 @@ def _ensure_cache_listener(doc: Any, key: str) -> None:
     _CACHE_LISTENERS[key] = _CacheListenerPair(key, modify, unload, doc)
 
 
+class _CacheInvalidationIgnored:
+    """Suppress modify-driven cache drops (reentrant).
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    def __enter__(self) -> None:
+        global _IGNORE_DEPTH
+        _IGNORE_DEPTH += 1
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        global _IGNORE_DEPTH
+        _IGNORE_DEPTH -= 1
+
+
 class DocumentService(ServiceBase):
     name: str | None = "document"
 
@@ -780,20 +796,14 @@ class DocumentService(ServiceBase):
             _ensure_cache_listener(doc, key)
         return key
 
-    @contextmanager
-    def ignore_cache_invalidation(self) -> Generator[None, None, None]:
+    def ignore_cache_invalidation(self) -> _CacheInvalidationIgnored:
         """Suppress modify-driven cache drops (reentrant).
 
         The ``_mcp_`` bookmark insert and strip run inside this so those mutations do not
         thrash the heading tree. Nested ``with`` is required (strip then
         restore during save). Queued modifies are dropped, not flushed.
         """
-        global _IGNORE_DEPTH
-        _IGNORE_DEPTH += 1
-        try:
-            yield
-        finally:
-            _IGNORE_DEPTH -= 1
+        return _CacheInvalidationIgnored()
 
     def get_paragraph_ranges(self, doc: Any) -> list[Any]:
         """Return list of top-level paragraph elements."""
