@@ -17,7 +17,14 @@ import uno
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, with_native_doc, writer_services_tool_context
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    fill_five_paragraphs,
+    logo_32_path,
+    strike_middle_three_paragraphs,
+    with_native_doc,
+    writer_services_tool_context,
+)
 from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
 from tests.writer.doc_builders import body_shape, list_redline_types
 
@@ -1185,7 +1192,6 @@ def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_html_hides_multi_para_deletion_and_keeps_live_page_number_attrs_uno(ctx, doc):
-    from plugin.tests.testing_utils import fill_five_paragraphs, strike_middle_three_paragraphs
     from plugin.writer.html_export import xtext_to_content
 
     style, _name = _style(doc)
@@ -2136,7 +2142,6 @@ def test_header_fields_keep_properties_on_roundtrip_uno(ctx):
 @native_test
 @with_native_doc("writer")
 def test_header_logo_past_tag_limit_round_trips_uno(ctx, doc):
-    from plugin.tests.testing_utils import logo_32_path
     from plugin.writer.images.image_tools import insert_image_into_header_footer
 
     style, _name = _style(doc)

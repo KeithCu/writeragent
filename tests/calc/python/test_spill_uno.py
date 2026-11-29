@@ -44,6 +44,7 @@ def _disable_office_autocalc(doc: Any) -> None:
 @native_test
 @with_native_doc("calc")
 def test_blocked_respill_clears_previous_cells_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -124,6 +125,7 @@ def test_blocked_respill_clears_previous_cells_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_blocked_respill_protected_sheet_keeps_record_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -190,6 +192,7 @@ def test_blocked_respill_protected_sheet_keeps_record_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_row_insert_then_immediate_recalc_respills_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -296,6 +299,7 @@ def test_row_insert_then_immediate_recalc_respills_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_row_insert_pass_first_then_recalc_write_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -353,6 +357,7 @@ def test_row_insert_pass_first_then_recalc_write_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_adjacent_spills_survive_row_insert_recalc_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code_a = "result = [[1, 2]]"
@@ -402,6 +407,7 @@ def test_adjacent_spills_survive_row_insert_recalc_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_cut_formula_does_not_take_over_user_cells_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -467,6 +473,7 @@ def test_growth_check_matches_cell_types_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_paste_with_blank_corner_keeps_pasted_table_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     sheet.getCellByPosition(9, 30).setValue(1.0)  # J31 anchor keeps delta == (0, 0)
@@ -614,6 +621,7 @@ def test_delete_cells_up_then_respill_keeps_pulled_values_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_row_insert_respill_of_neighbour_formula_keeps_user_cells_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     st = WorkbookState.for_doc(doc)
@@ -651,6 +659,7 @@ def test_row_insert_respill_of_neighbour_formula_keeps_user_cells_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_constant_or_formula_over_origin_leaves_block_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     sheet.getCellByPosition(9, 30).setValue(1.0)
@@ -686,6 +695,7 @@ def test_constant_or_formula_over_origin_leaves_block_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_emptied_or_edited_formula_still_clears_block_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     sheet.getCellByPosition(9, 30).setValue(1.0)
@@ -739,6 +749,7 @@ def test_emptied_or_edited_formula_still_clears_block_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_row_delete_through_spill_body_keeps_shifted_user_data_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -792,6 +803,7 @@ def test_row_delete_through_spill_body_keeps_shifted_user_data_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_row_delete_through_spill_body_with_nothing_below_refills_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -828,6 +840,7 @@ def test_row_delete_through_spill_body_with_nothing_below_refills_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_row_delete_shifts_dependent_user_formula_into_spill_body_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3]"
@@ -859,6 +872,7 @@ def test_row_delete_shifts_dependent_user_formula_into_spill_body_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_row_delete_shifts_constant_and_formula_keeps_constant_after_formula_cleared_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [1, 2, 3, 4]"
@@ -894,6 +908,7 @@ def test_row_delete_shifts_constant_and_formula_keeps_constant_after_formula_cle
 @native_test
 @with_native_doc("calc")
 def test_col_delete_through_spill_body_keeps_shifted_user_data_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = [[1, 2, 3]]"
@@ -938,6 +953,7 @@ def test_col_delete_through_spill_body_keeps_shifted_user_data_uno(ctx, doc):
 def test_scalar_or_empty_result_clears_stale_spill_uno(ctx, doc):
     from plugin.calc.python.function import build_cell_context, finalize_python_return
 
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = get_val()"
@@ -1008,6 +1024,7 @@ def test_scalar_or_empty_result_clears_stale_spill_uno(ctx, doc):
 def test_scalar_result_protected_sheet_keeps_record_uno(ctx, doc):
     from plugin.calc.python.function import build_cell_context, finalize_python_return
 
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     code = "result = get_val()"

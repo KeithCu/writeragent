@@ -14,6 +14,7 @@ from plugin.chatbot.dialogs import (
     _collect_xdl_load_diagnostics,
 )
 from plugin.tests.testing_utils import DisposedException
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 def test_show_approval_dialog_disposes_without_flipping_yes():
@@ -553,6 +554,10 @@ def test_copy_to_clipboard_log_does_not_include_payload(caplog, monkeypatch):
 def test_msgbox_fallback_logs_redact_urls(caplog, case):
     import logging
     from plugin.chatbot.dialogs import msgbox, msgbox_with_report
+
+    # Only the exception arm logs above INFO.
+    if case != "exception":
+        skip_if_release_build("log.info stripped in release bundle")
 
     message = "Public URL: https://xyz.trycloudflare.com/mcp"
     with caplog.at_level(logging.INFO, logger="plugin.chatbot.dialogs"):

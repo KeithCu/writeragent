@@ -453,22 +453,42 @@ def test_ready_queue_backpressure_stops_past_the_cap(max_clips):
     assert started == sentences
 
 
+def _tts_prefetch_interceptor(
+    done_event: threading.Event | None = None,
+) -> tuple[Any, list[tuple[BackgroundHandle, threading.Event]]]:
+    """Intercept ``tts-prefetch`` background tasks to record handles and completion events."""
+    real_bg = tts.run_in_background
+    tracked: list[tuple[BackgroundHandle, threading.Event]] = []
+
+    def _track_bg(fn, *args, **kwargs):
+        if kwargs.get("name") != "tts-prefetch":
+            return real_bg(fn, *args, **kwargs)
+        done = threading.Event()
+
+        def wrapped() -> None:
+            try:
+                fn(*args)
+            finally:
+                if done_event is not None:
+                    done_event.set()
+                done.set()
+
+        handle = real_bg(wrapped, **kwargs)
+        tracked.append((handle, done))
+        return handle
+
+    return _track_bg, tracked
+
+
 def test_stop_drops_ready_clips_and_ignores_late_synth(tmp_path):
     played: list[str] = []
     hold_second = threading.Event()
     second_entered = threading.Event()
     late_written = threading.Event()
     first_playing = threading.Event()
-    producers: list[BackgroundHandle] = []
     late_path = tmp_path / "S.wav"
 
-    real_run_in_background = tts.run_in_background
-
-    def recording_run_in_background(func, *args, name=None, **kwargs):
-        handle = real_run_in_background(func, *args, name=name, **kwargs)
-        if name == "tts-prefetch":
-            producers.append(handle)
-        return handle
+    recording_run_in_background, producers = _tts_prefetch_interceptor()
 
     def synth(sentence, provider, voice, speed, on_status, cancel, **_kwargs):
         del provider, voice, speed, on_status, cancel
@@ -526,8 +546,9 @@ def test_stop_drops_ready_clips_and_ignores_late_synth(tmp_path):
         assert system_mock and system_mock[0].called is False
         # The prefetch thread outlives the pipeline and unlinks the refused late clip itself, so join it before checking the file.
         assert len(producers) == 1
-        producers[0].join(2)
-        assert not producers[0].is_alive()
+        handle, _ = producers[0]
+        handle.join(2)
+        assert not handle.is_alive()
     finally:
         hold_second.set()
         tts.stop_speech()
@@ -554,19 +575,7 @@ def test_stop_during_synthesis_plays_nothing(tmp_path):
     temp_path: list[str] = []
     play_calls: list[str] = []
     system_calls: list[str] = []
-    real_bg = tts.run_in_background
-
-    def track_bg(fn, **kwargs):
-        if kwargs.get("name") != "tts-prefetch":
-            return real_bg(fn, **kwargs)
-
-        def wrapped() -> None:
-            try:
-                fn()
-            finally:
-                prefetch_done.set()
-
-        return real_bg(wrapped, **kwargs)
+    track_bg, _ = _tts_prefetch_interceptor(prefetch_done)
 
     def blocking_synth(sentence, provider, voice, speed, on_status, utt, **_kwargs):
         del sentence, provider, voice, speed, on_status
@@ -1152,7 +1161,6 @@ def test_sentence_pipeline_consumer_error_unblocks_producer(tmp_path, max_clips)
 
     sentences = ["A.", "B.", "C.", "D.", "E.", "F.", "G.", "H.", "I."]
     started: list[str] = []
-    producer_threads: list[tuple[threading.Thread, threading.Event]] = []
 
     def synth(sentence, *args, **_kwargs):
         del args
@@ -1169,23 +1177,7 @@ def test_sentence_pipeline_consumer_error_unblocks_producer(tmp_path, max_clips)
         time.sleep(0.15)
         raise RuntimeError("player exploded")
 
-    real_bg = tts.run_in_background
-
-    def track_bg(fn, **kwargs):
-        if kwargs.get("name") != "tts-prefetch":
-            return real_bg(fn, **kwargs)
-        done = threading.Event()
-
-        def wrapped() -> None:
-            try:
-                fn()
-            finally:
-                done.set()
-
-        thread = threading.Thread(target=wrapped)
-        producer_threads.append((thread, done))
-        thread.start()
-        return None
+    track_bg, producer_threads = _tts_prefetch_interceptor()
 
     utt = tts._begin_utterance()
 

@@ -14,6 +14,7 @@ from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.request_controls import reset_host_pacing_for_tests, reset_local_unverified_hosts_for_tests
 from plugin.framework.errors import NetworkError, format_error_message
 from plugin.tests.testing_utils import cancelled_scope, create_mock_http_response, MockContext
+from tests.harness.strip_bundle import is_release_build
 
 # Structural check: pins the injected ISO date, not its surrounding wording.
 _DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -383,8 +384,9 @@ def test_stream_tool_call_delta_log_omits_password_fragments(client, caplog):
     assert result["tool_calls"][0]["function"]["arguments"] == '{"name":"S","password":"s3cret99"}'
     assert "s3cr" not in caplog.text
     assert "et99" not in caplog.text
-    assert "section_set_password" in caplog.text
-    assert "<redacted>" in caplog.text
+    if not is_release_build():  # log.debug call site is stripped in release bundles
+        assert "section_set_password" in caplog.text
+        assert "<redacted>" in caplog.text
 
 
 def test_stream_delta_normalized_once(client, monkeypatch):
@@ -3626,7 +3628,8 @@ def test_stream_chat_response_redacts_request_path_in_debug_log(caplog, endpoint
 
     assert chunks == ["Hi"]
     assert secret_uuid not in caplog.text
-    assert "Request Path:" in caplog.text
+    if not is_release_build():  # log.debug call site is stripped in release bundles
+        assert "Request Path:" in caplog.text
 
 
 def test_sync_request_with_tools_keeps_auth_error_class(client):

@@ -18,6 +18,7 @@ import pytest
 import plugin.framework.config as config_mod
 from plugin.framework.event_bus import get_event_bus
 import plugin.testing_runner as tr
+from tests.harness.strip_bundle import skip_if_release_build
 
 from plugin.testing_runner import (
     _APPLICATION_ERROR_MARKER,
@@ -623,6 +624,7 @@ def test_deleted_suite_file_does_not_move_the_rest() -> None:
 
 def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     """The CI matrix must list every runner shard, or the files in a missing shard never run."""
+    skip_if_release_build(".github/ not in stripped release tree")
     yaml = pytest.importorskip("yaml")
     workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-ci.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]

@@ -13,6 +13,7 @@ from typing import Any
 import unohelper
 
 from plugin.calc.calc_utils import query_interface
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import is_disposal, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import is_scratch_document, run_after_scratch_loads
@@ -51,7 +52,7 @@ def _is_calc_controller(controller: Any) -> bool:
     model = uno_read(controller.getModel, None)
     return bool(
         model
-        and uno_read(lambda: model.supportsService("com.sun.star.sheet.SpreadsheetDocument"), False)
+        and uno_read(lambda: model.supportsService(CALC_DOCUMENT_SERVICE), False)
         and not is_scratch_document(model)
     )
 
