@@ -377,7 +377,8 @@ def test_evaluate_formula_flags_array_results():
     nested_py = EvaluateFormula().execute(_eval_ctx(_EvalDoc()), formula='=TRANSPOSE(PY("result = [1, 2]"))', cell="A1")
     assert nested_py["status"] == "ok"
     assert nested_py["requires_array"] is True
-    assert "note" not in nested_py
+    assert "only the top-left value" in nested_py["note"]
+    assert "write_range" not in nested_py["note"]
 
 
 def test_evaluate_formula_cleanup_failure_still_propagates_disposed_document(monkeypatch):

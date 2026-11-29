@@ -8,6 +8,8 @@ URL parsing utilities for WriterAgent.
 
 HTTP / LLM endpoint helpers live below. Filesystem ``file:`` conversion is a
 separate section — do not fold it into ``normalize_endpoint_url``.
+Imported by the off-main ``=PY`` sandbox via the compute bundle
+(``scripts/build_compute_bundle.py``); stdlib + ``deal_shim`` only.
 """
 
 # crosshair: off

@@ -1533,7 +1533,7 @@ class _ImageProxy:
             path (required): Local file path or URL of the image to insert.
             locator (optional): Unified locator for insertion point (e.g. 'bookmark:NAME', 'heading_text:Title').
             paragraph (optional): Paragraph index for insertion point.
-            page (optional): 0-based page/slide index (the user's page 2 is page=1). Draw/Impress; on Calc it is the sheet index instead (the user's sheet 2 is page=1). The active page or sheet if omitted.
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). Draw/Impress; on Calc it selects the sheet instead. The active page or sheet if omitted.
             x_mm (optional): Draw/Impress: X position in millimetres (default: centered). Ignored on Calc.
             y_mm (optional): Draw/Impress: Y position in millimetres (default: centered). Ignored on Calc.
             width_mm (optional): Width in millimetres (must be positive; omitted derives from aspect ratio).
@@ -2608,7 +2608,7 @@ class _SlideProxy:
         return _result(call_host_tool("slide_delete", page=page))
 
     def duplicate(self, page: int, *, activate: bool = True) -> _Item:
-        """Duplicates the slide at the given 0-based index. The copy is inserted immediately after the source slide.
+        """Duplicates the slide at page. The copy is inserted immediately after the source slide.
 
         Args:
             page (required): 0-based page/slide index (the user's page 2 is page=1).

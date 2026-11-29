@@ -270,9 +270,15 @@ class EvaluateFormula(ToolCalcErrorBase):
         eval_result = make_tool_ok(formula=formula_string, result=result, result_type=result_type_str)
         if returns_array(formula_string):
             eval_result["requires_array"] = True
-            if not nests_py_call(formula_string):
-                eval_result["note"] = (
-                    "Calc does not spill arrays: only the top-left value is reported. "
-                    "Write it with write_range to get the full result."
+            # write_range refuses a nested =PY array formula (_refuse_py_array_write).
+            if nests_py_call(formula_string):
+                action = (
+                    "Write =PY to its own cell and use the cells it fills, "
+                    "or do the whole calculation in one =PY."
                 )
+            else:
+                action = "Write it with write_range to get the full result."
+            eval_result["note"] = (
+                f"Calc does not spill arrays: only the top-left value is reported. {action}"
+            )
         return eval_result

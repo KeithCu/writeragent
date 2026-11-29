@@ -438,7 +438,7 @@ class SetActivePage(ToolBase):
 
 class DuplicateSlide(_SlideMutationTool):
     name: str | None = "slide_duplicate"
-    description: str = "Duplicates the slide at the given 0-based index. The copy is inserted immediately after the source slide."
+    description: str = "Duplicates the slide at page. The copy is inserted immediately after the source slide."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"page": DRAW_REQUIRED_PAGE_PROPERTY, "activate": {"type": "boolean", "default": _DEFAULT_ACTIVATE, "description": "Whether to switch the view to the new slide"}}, "required": ["page"]}
     tier: str = "core"
 
