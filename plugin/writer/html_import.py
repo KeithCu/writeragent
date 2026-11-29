@@ -21,7 +21,7 @@ import contextlib
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterator, NamedTuple, TypeVar, cast
+from typing import Any, Callable, Iterator, NamedTuple, Sequence, TypeVar, cast
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -511,6 +511,17 @@ class EditLock(NamedTuple):
 
     def error(self) -> dict[str, Any]:
         return make_tool_error(self.message, code=self.code)
+
+
+def append_locked_matches_note(res: dict[str, Any], locks: Sequence[EditLock]) -> None:
+    """Append the skipped-locked-matches note to an ok tool response when *locks* is non-empty."""
+    if res.get("status") != "ok" or not locks:
+        return
+    subjects = ", ".join(repr(n) for n in dict.fromkeys(lock.subject for lock in locks))
+    res["message"] = (
+        res.get("message", "").rstrip()
+        + f" {len(locks)} more match(es) are in protected or linked content ({subjects}) and were not changed."
+    )
 
 
 def section_lock(doc: Any, text_range: Any) -> EditLock | None:
@@ -2506,13 +2517,14 @@ def _step_replace_characters(text: Any, main_cursor: Any, old_text: str, new_tex
             _replace_run_text(text, main_cursor, old, new, inside_run=False)
 
 
-def recorded_replace_keeps_formatting(target_range: Any) -> bool:
-    """True when a recorded ``replace_preserving_format`` of *target_range* keeps its character formatting.
+def whole_replace_keeps_formatting(target_range: Any) -> bool:
+    """True when a whole-range ``replace_preserving_format`` of *target_range* keeps its character formatting.
 
-    The recorded path inserts the new text once, after the longest run, so it is safe only when
-    the range is one text run; over several runs (or a field) the bold, italic or link of the
-    other runs is gone after Accept. Runs split by another author's redline marks also count as
-    several, so this can under-report.
+    True when the range is one text run. Recorded, the new text goes in once after the longest
+    run, so over several runs the bold, italic or link of the other runs is gone after Accept;
+    untracked, ``_replace_untracked`` maps the old runs onto the new text by position, so a
+    changed length moves every later run boundary. Runs split by another author's redline marks
+    also count as several, so this can under-report.
     """
     return len(_text_runs(target_range, in_redlines=True)) == 1
 

@@ -39,6 +39,7 @@ from ..page import apply_column_layout, column_layout_error
 from ..record_changes import record_changes, tracked_change_spans_past
 from ..specialized_base import ToolWriterSectionBase, index_error
 from ..target_resolver import resolve_target_cursor
+from .tables import edit_lock
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -404,6 +405,10 @@ class SectionCreate(ToolWriterSectionBase):
                 f"Target range is inside index section '{enclosing.getName()}'; use the indexes domain.",
                 code="INDEX_SECTION",
             )
+
+        # insertTextContent ignores protection; Writer disables FN_INSERT_REGION here (_basesh.sdi).
+        if (lock := edit_lock(doc, cursor)) is not None:
+            return lock.error()
 
         if tracked_change_spans_past(doc, cursor):
             return self._tool_error(

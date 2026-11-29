@@ -839,6 +839,22 @@ def test_build_search_replace_response_custom_message():
     assert resp_preserve["replaced_count"] == 1
     assert resp_preserve["message"] == "Replaced the range from start_anchor through end_anchor. (formatting preserved)"
 
+    remapped = build_search_replace_response(
+        1,
+        use_preserve=True,
+        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_REMAPPED),
+    )
+    assert "(formatting preserved)" not in remapped["message"]
+    assert "gone after Accept" not in remapped["message"]
+
+    flattened = build_search_replace_response(
+        1,
+        use_preserve=True,
+        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_FLATTENED),
+    )
+    assert "(formatting preserved)" not in flattened["message"]
+    assert "gone after Accept" in flattened["message"]
+
 
 def test_search_target_requires_old_content_or_anchors():
     tool = ApplyDocumentContent()

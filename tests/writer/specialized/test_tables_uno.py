@@ -2351,3 +2351,139 @@ def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
         before_weight,
         after_cur.getPropertyValue("CharWeight"),
     )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_parent_reads_parent_text_uno(ctx, doc):
+    """_table_parent returns _not_nested() for body, frame, and header tables, and None for nested."""
+    from plugin.writer.specialized.tables import _nesting_for, _not_nested, _table_parent
+
+    body = doc.getText()
+    body.setString("")
+    outer = insert_named_table(doc, "Outer", 2, 2, {"A1": "a1", "B2": ""})
+    assert _table_parent(outer) == _not_nested()
+
+    b2 = outer.getCellByName("B2")
+    inner = doc.createInstance("com.sun.star.text.TextTable")
+    inner.setName("Inner")
+    inner.initialize(1, 1)
+    b2.insertTextContent(b2.createTextCursor(), inner, False)
+    assert _table_parent(inner) is None
+    assert _nesting_for(doc, inner, "Inner") == {
+        "is_nested": True,
+        "parent_table": "Outer",
+        "parent_cell": "B2",
+    }
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    body.insertTextContent(body.getEnd(), frame, False)
+    in_frame = doc.createInstance("com.sun.star.text.TextTable")
+    in_frame.setName("InFrame")
+    in_frame.initialize(1, 1)
+    frame.getText().insertTextContent(frame.getText().createTextCursor(), in_frame, False)
+    assert _table_parent(in_frame) == _not_nested()
+
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    hdr_text = page_style.getPropertyValue("HeaderText")
+    in_header = doc.createInstance("com.sun.star.text.TextTable")
+    in_header.setName("InHeader")
+    in_header.initialize(1, 1)
+    hdr_text.insertTextContent(hdr_text.createTextCursor(), in_header, False)
+    assert _table_parent(in_header) == _not_nested()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_split_and_insert_refuse_protected_content_uno(ctx, doc):
+    """table_split_cell and table_manage_structure insert refuse protected cells, sections, and host cells."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    for idx, mode in enumerate(("off", "record")):
+        doc.getText().setString("")
+        t_name = f"Prot_{idx}"
+        tbl = insert_named_table(doc, t_name, 2, 2, {"A1": "a1", "B1": "b1", "A2": "a2", "B2": "b2"})
+        tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
+        try:
+            with _review_mode(doc, mode):
+                cells_before = len(tbl.getCellNames())
+                rows_before = tbl.getRows().getCount()
+                cols_before = tbl.getColumns().getCount()
+
+                split_res = TableSplitCell().execute_safe(
+                    tool_ctx, name=t_name, cell="A1", direction="rows", parts=2
+                )
+                assert split_res.get("code") == "CELLS_PROTECTED", split_res
+                assert len(tbl.getCellNames()) == cells_before
+
+                row_res = ManageTableStructure().execute_safe(
+                    tool_ctx, action="insert", axis="row", name=t_name, index=0
+                )
+                assert row_res.get("code") == "CELLS_PROTECTED", row_res
+                assert tbl.getRows().getCount() == rows_before
+
+                col_res = ManageTableStructure().execute_safe(
+                    tool_ctx, action="insert", axis="column", name=t_name, index=0
+                )
+                assert col_res.get("code") == "CELLS_PROTECTED", col_res
+                assert tbl.getColumns().getCount() == cols_before
+
+                ok_row = ManageTableStructure().execute_safe(
+                    tool_ctx, action="insert", axis="row", name=t_name, index=1
+                )
+                assert ok_row.get("status") == "ok", ok_row
+                assert tbl.getRows().getCount() == rows_before + 1
+        finally:
+            tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
+
+        if mode == "record":
+            reject_all_changes(doc, ctx)
+
+        # Table in a protected section
+        sec_t_name = f"SecT_{idx}"
+        sec = doc.createInstance("com.sun.star.text.TextSection")
+        sec.setName(f"LockedSec_{idx}")
+        doc.getText().insertTextContent(doc.getText().getEnd(), sec, False)
+        sec_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        sec_tbl.initialize(2, 2)
+        sec_tbl.setName(sec_t_name)
+        sec_anchor = sec.getAnchor()
+        sec_anchor.getText().insertTextContent(sec_anchor.getStart(), sec_tbl, False)
+        sec_tbl.getCellByName("A1").setString("x")
+        sec.setPropertyValue("IsProtected", True)
+        try:
+            with _review_mode(doc, mode):
+                assert (
+                    TableSplitCell()
+                    .execute_safe(tool_ctx, name=sec_t_name, cell="A1", direction="columns", parts=2)
+                    .get("code")
+                    == "PROTECTED_SECTION"
+                )
+                assert (
+                    ManageTableStructure()
+                    .execute_safe(tool_ctx, action="insert", axis="row", name=sec_t_name, index=0)
+                    .get("code")
+                    == "PROTECTED_SECTION"
+                )
+        finally:
+            sec.setPropertyValue("IsProtected", False)
+
+        # Nested table in a protected host cell
+        host_name = f"Host_{idx}"
+        nested_name = f"Nested_{idx}"
+        host_tbl = insert_named_table(doc, host_name, 2, 2, {"B2": ""})
+        host_cell = host_tbl.getCellByName("B2")
+        nested = doc.createInstance("com.sun.star.text.TextTable")
+        nested.setName(nested_name)
+        nested.initialize(1, 1)
+        host_cell.insertTextContent(host_cell.createTextCursor(), nested, False)
+        host_cell.setPropertyValue("IsProtected", True)
+        try:
+            with _review_mode(doc, mode):
+                n_res = TableSplitCell().execute_safe(
+                    tool_ctx, name=nested_name, cell="A1", direction="rows", parts=2
+                )
+                assert n_res.get("code") == "CELLS_PROTECTED", n_res
+                assert "B2" in n_res.get("message", ""), n_res
+        finally:
+            host_cell.setPropertyValue("IsProtected", False)

@@ -200,7 +200,7 @@ def _run(found, old, new, max_runs=10_000, threshold=_THRESHOLD, doc=None, repla
     # The tuning knobs are internal config keys; pin them so each test is deterministic.
     # split_author default True == today's two-step behaviour; set False to exercise the one-color path.
     wire = replace_fn if replace_fn is not None else _wire_replace(um, replace_side_effect)
-    with patch("plugin.writer.edit_review._block_safe_for_surgical", return_value=True), \
+    with patch("plugin.writer.edit_review._block_redline_spans", return_value=[]), \
          patch("plugin.framework.config.get_config",
                side_effect={"doc.agent_edit_diff_threshold": threshold,
                             "doc.agent_edit_max_surgical_runs": max_runs,

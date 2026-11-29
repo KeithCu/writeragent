@@ -336,18 +336,25 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
         style_tokens=["Heading1", "Heading2"],
         math=[{"snippet": "a", "ok": True}],
+        formatting=html_import_styles.FORMATTING_FLATTENED,
     )
     r2 = html_import_styles.WriteReport(
         unapplied_para=["margin-bottom", "color"],
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
         style_tokens=["Heading2", "Heading3", "Heading1"],
         math=[{"snippet": "b", "ok": False}],
+        formatting=html_import_styles.FORMATTING_KEPT,
     )
     r1.extend(r2)
     assert r1.unapplied_para == ["color", "margin-top", "margin-bottom", "color"]
     assert r1.style_skips == ["STYLE_IGNORED_PARTIAL_MATCH", "STYLE_IGNORED_PARTIAL_MATCH"]
     assert r1.style_tokens == ["Heading1", "Heading2", "Heading3"]
     assert r1.math == [{"snippet": "a", "ok": True}, {"snippet": "b", "ok": False}]
+    assert r1.formatting == html_import_styles.FORMATTING_FLATTENED
+
+    kept = html_import_styles.WriteReport()
+    kept.extend(html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_REMAPPED))
+    assert kept.formatting == html_import_styles.FORMATTING_REMAPPED
 
 
 def test_decode_complete_character_references_only_decodes_with_semicolon() -> None:

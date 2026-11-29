@@ -2579,6 +2579,93 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
 
 @native_test
 @with_native_doc("writer")
+def test_apply_content_recorded_surgical_keeps_other_author_change_uno(ctx, doc):
+    """apply_content with RecordChanges on and another author's change in the block edits surgically and keeps Alice's redlines."""
+    from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes, review_mode
+
+    def seed():
+        doc.getText().setString("Alpha beta gamma delta epsilon.")
+        with recording_as(doc, ctx, "Alice"):
+            sd = doc.createSearchDescriptor()
+            sd.setSearchString("beta")
+            f = doc.findFirst(sd)
+            tc = f.getText().createTextCursorByRange(f)
+            tc.setString("")
+            f.getText().insertString(tc, "BETA", False)
+
+    with review_mode("off"):
+        seed()
+        tool_ctx = native_writer_tool_context(doc, ctx)
+        with recording_as(doc, ctx, "Bob"):
+            res = ApplyDocumentContent().execute(
+                tool_ctx,
+                target="search",
+                old_content="Alpha BETA gamma delta epsilon.",
+                content=["Alpha BETA gamma DELTA epsilon."],
+            )
+        assert res["status"] == "ok", res
+        assert "(formatting preserved)" in res["message"], res
+        assert "gone after Accept" not in res["message"], res
+        pairs = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+        assert ("Insert", "Alice") in pairs and ("Delete", "Alice") in pairs
+        assert pairs.count(("Delete", "Bob")) == 1 and pairs.count(("Insert", "Bob")) == 1
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha BETA gamma DELTA epsilon."
+
+        seed()
+        with recording_as(doc, ctx, "Bob"):
+            res2 = ApplyDocumentContent().execute(
+                tool_ctx,
+                target="search",
+                old_content="Alpha BETA gamma delta epsilon.",
+                content=["Alpha BETA gamma DELTA epsilon."],
+            )
+        assert res2["status"] == "ok", res2
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma delta epsilon."
+
+
+@native_test
+@with_native_doc("writer")
+def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(ctx, doc):
+    """An untracked whole-block replace over several runs remaps boundaries by position and drops '(formatting preserved)'."""
+    from plugin.framework.config import get_config, save
+    from plugin.framework.uno_context import enum_has_more
+
+    text = doc.getText()
+    text.setString("Within thirty days the Supplier shall deliver the Goods.")
+    for word in ("Supplier", "Goods"):
+        sd = doc.createSearchDescriptor()
+        sd.setSearchString(word)
+        doc.findFirst(sd).setPropertyValue("CharWeight", 150.0)
+    tool_ctx = native_writer_tool_context(doc, ctx)
+
+    prev_thresh = get_config("doc.agent_edit_diff_threshold")
+    save({"doc.agent_edit_diff_threshold": 0.0})
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="search",
+            old_content="Within thirty days the Supplier shall deliver the Goods.",
+            content=["Within forty days the Supplier shall deliver the Goods."],
+        )
+    finally:
+        save({"doc.agent_edit_diff_threshold": prev_thresh})
+    assert res["status"] == "ok", res
+    assert doc.getText().getString() == "Within forty days the Supplier shall deliver the Goods."
+    assert "(formatting preserved)" not in res["message"], res
+    assert "gone after Accept" not in res["message"], res
+    bold_runs = []
+    enum = body_paragraphs(doc.getText())[0].createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if portion.getPropertyValue("TextPortionType") == "Text" and portion.getPropertyValue("CharWeight") > 100:
+            bold_runs.append(portion.getString())
+    assert "Supplier" not in bold_runs, bold_runs
+
+
+@native_test
+@with_native_doc("writer")
 def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
     """Default untracked apply_content over a formatted clause keeps bold, italic and link boundaries."""
     clause = (
