@@ -22,7 +22,7 @@ import logging
 from typing import Any
 
 
-from plugin.framework.doc_type import is_impress
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_impress
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.errors import ToolExecutionError, DocumentDisposedError, is_disposal, uno_call, uno_read
 from plugin.framework.thread_guard import main_thread_only
@@ -89,7 +89,7 @@ class DrawBridge:
         return self._pages
 
     def get_active_page(self) -> Any | None:
-        if supports_service(self.doc, "com.sun.star.sheet.SpreadsheetDocument"):
+        if supports_service(self.doc, CALC_DOCUMENT_SERVICE):
             try:
                 return self.doc.getCurrentController().getActiveSheet().getDrawPage()
             except Exception as exc:

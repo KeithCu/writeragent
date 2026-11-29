@@ -39,9 +39,11 @@ from plugin.calc.python.geometric_recalc_core import (
     compute_eval_index,
     compute_sheet_repair,
 )
+from plugin.doc import udprops
 from plugin.doc.compound_undo import UndoLock
-from plugin.doc.udprops import read_document_property, set_document_property
+from plugin.doc.udprops import read_json_dict_property, set_document_property
 from plugin.framework.config import get_config
+from plugin.framework.doc_type import is_calc
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.event_bus import get_event_bus
 from plugin.framework.i18n import _
@@ -134,25 +136,8 @@ def load_geometric_registry_for_doc(doc: Any, workbook_key: str) -> None:
     with _RUNTIME.lock:
         if workbook_key in _RUNTIME.loaded_workbooks:
             return
-    try:
-        raw = read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None)
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        log.exception("Failed to load geometric registry from document property")
-        return
-    if not isinstance(raw, str) or not raw.strip():
-        with _RUNTIME.lock:
-            _RUNTIME.loaded_workbooks.add(workbook_key)
-        return
-    try:
-        payload = json.loads(raw)
-        if not isinstance(payload, dict):
-            raise ValueError(f"Expected dict in geometric registry, got {type(payload).__name__}")
-    except Exception:
-        log.warning("Geometric registry payload is unparsable; resetting to empty", exc_info=True)
-        with _RUNTIME.lock:
-            _RUNTIME.loaded_workbooks.add(workbook_key)
+    payload = read_json_dict_property(doc, GEOMETRIC_REGISTRY_PROP)
+    if payload is None:
         return
     sheets = payload.get("sheets")
     with _RUNTIME.lock:
@@ -184,7 +169,7 @@ def save_geometric_registry_for_doc(doc: Any, workbook_key: str) -> None:
                     continue
                 sheets.setdefault(sheet, {})[addr] = rec.predecessor
         payload = json.dumps({"sheets": sheets})
-        if read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None) == payload:
+        if udprops.read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None) == payload:
             return
         set_document_property(doc, GEOMETRIC_REGISTRY_PROP, payload)
     except Exception as exc:
@@ -458,6 +443,11 @@ def reconcile(
         return
     workbook_key = state.key
     load_geometric_registry_for_doc(doc, workbook_key)
+    with _RUNTIME.lock:
+        if workbook_key not in _RUNTIME.loaded_workbooks:
+            # A failed load leaves an empty map; repairing from it would retarget cells without
+            # their stored predecessors (and skips ensure_sheet_modify_listener until a later load succeeds).
+            return
     _RUNTIME.repairing = True
     repaired_sheets: dict[str, list[GeometricCell]] = {}
     try:
@@ -497,7 +487,7 @@ def maybe_geometric_on_document_open(ctx: Any, doc: Any) -> None:
     With the flag on, reconcile every sheet; with it off, still rebuild the strip-safe index so the
     eval strip works for cells that are already attached.
     """
-    if doc is None or not uno_read(lambda: doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"), False):
+    if not is_calc(doc):
         return
     if geometric_flag_enabled():
         reconcile(ctx, doc)

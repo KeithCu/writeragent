@@ -432,6 +432,7 @@ def test_writer_footnotes_list_runs_uno_only_when_current():
     try:
         raw_doc = MagicMock()
         raw_doc.supportsService.return_value = True
+        raw_doc.getRedlines.return_value.hasElements.return_value = False
         notes = MagicMock()
         notes.getCount.return_value = 0
         raw_doc.getFootnotes.return_value = notes

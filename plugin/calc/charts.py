@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 from plugin.calc.address_utils import format_range_address, parse_address, split_sheet_and_name, split_sheet_prefix
 from plugin.calc.base import ToolCalcChartBase
 from plugin.calc.bridge import CalcBridge
-from plugin.framework.doc_type import DOCUMENT_SERVICES
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, DOCUMENT_SERVICES
 from plugin.framework.errors import (
     ToolExecutionError,
     WriterAgentException,
@@ -876,7 +876,7 @@ def chart_host(doc: Any) -> SheetCharts | WriterEmbeds | DrawPage:
     The registry only offers chart tools on these four services
     (``_ChartTool.uno_services``), so the final raise is for direct calls.
     """
-    if supports_service(doc, "com.sun.star.sheet.SpreadsheetDocument"):
+    if supports_service(doc, CALC_DOCUMENT_SERVICE):
         return SheetCharts(doc)
     if supports_service(doc, "com.sun.star.text.TextDocument"):
         return WriterEmbeds(doc)

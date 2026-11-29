@@ -43,7 +43,7 @@ from plugin.calc.python.formula_locator_cache import (
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, migrate_sheet_rename, sheet_modify_scope
 from plugin.calc.python.workbook_state import SETTLE_DELAY_SEC, WorkbookState
 from plugin.doc.compound_undo import UndoLock
-from plugin.doc.udprops import read_document_property, set_document_property
+from plugin.doc.udprops import read_json_dict_property, set_document_property
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.queue_executor import main
 
@@ -461,21 +461,8 @@ def load_spill_registry_for_doc(doc: Any, state: WorkbookState) -> None:
     """Load the registry from UserDefinedProperties until it succeeds; later calls do nothing."""
     if state.loaded or not state.key:
         return
-    try:
-        raw = read_document_property(doc, SPILL_REGISTRY_PROP, None)
-    except Exception:
-        log.exception("Failed to load spill registry from document property")
-        return
-    if not isinstance(raw, str) or not raw.strip():
-        state.loaded = True
-        return
-    try:
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            raise ValueError(f"Expected dict in spill registry, got {type(data).__name__}")
-    except Exception:
-        log.warning("Spill registry payload is unparsable; resetting to empty", exc_info=True)
-        state.loaded = True
+    data = read_json_dict_property(doc, SPILL_REGISTRY_PROP)
+    if data is None:
         return
     for key, value in data.items():
         try:

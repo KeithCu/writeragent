@@ -15,8 +15,10 @@ from plugin.writer.record_changes import (
     record_changes,
     redline_kinds_covering,
     redline_spans,
+    tracked_change_before_point,
+    tracked_change_spans_past,
 )
-from plugin.tests.testing_utils import FakeUnoEnum
+from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
 
 class _FakeDoc:
@@ -90,6 +92,42 @@ def test_record_changes_no_op_when_already_in_desired_state():
         assert was_recording is True
         assert doc.recording is True
     assert doc.recording is True
+
+
+class _ClosableDoc(_FakeDoc):
+    def __init__(self, recording: bool = False):
+        super().__init__(recording)
+        self.closed = False
+
+    def getPropertyValue(self, name: str):
+        if self.closed:
+            raise DisposedException("gone")
+        return super().getPropertyValue(name)
+
+    def setPropertyValue(self, name: str, val):
+        if self.closed:
+            raise DisposedException("gone")
+        super().setPropertyValue(name, val)
+
+
+def test_record_changes_keeps_the_block_error_when_the_document_closes():
+    doc = _ClosableDoc(recording=False)
+    err = ValueError("block failure")
+
+    with pytest.raises(ValueError) as caught:
+        with record_changes(doc, True):
+            doc.closed = True
+            raise err
+
+    assert caught.value is err
+
+
+def test_record_changes_raises_disposal_after_a_finished_block():
+    doc = _ClosableDoc(recording=False)
+
+    with pytest.raises(DocumentDisposedError):
+        with record_changes(doc, True):
+            doc.closed = True
 
 
 def test_insert_recorded_content_cleans_up_placeholders_when_insert_raises():
@@ -213,29 +251,18 @@ class _FakeRedlineDoc:
         return self._redlines
 
 
-def test_redline_kinds_covering():
-    text = _FakeText()
-    bad_text = _FakeText(raise_on_compare=True)
-    target = _FakePoint(5, 10, text=text)
-    doc = _FakeRedlineDoc([
-        _FakeRL("Delete", _FakePoint(0, 0, text=text), _FakePoint(15, 15, text=text)),   # covers
-        _FakeRL("Insert", _FakePoint(5, 5, text=text), _FakePoint(10, 10, text=text)),   # exact match covers
-        _FakeRL("Format", _FakePoint(6, 6, text=text), _FakePoint(12, 12, text=text)),   # starts after target
-        _FakeRL("Format", _FakePoint(0, 0, text=bad_text), _FakePoint(15, 15, text=bad_text)),  # compare raises -> skipped
-    ])
-    assert redline_kinds_covering(redline_spans(doc), target) == {"Delete", "Insert"}
-
-    # Every redline stays referenced until the scan finishes (_held_redlines).
-    held_alive: list[bool] = []
+def _streaming_doc(first, second):
+    released: list[bool] = []
+    seen: list[bool] = []
 
     class _TrackedRL(_FakeRL):
         def __del__(self):
-            held_alive.append(True)
+            released.append(True)
 
     class _CheckingRL(_FakeRL):
         def getPropertyValue(self, name):
             if name == "RedlineType":
-                assert not held_alive, "earlier redline was released before scan finished"
+                seen.append(bool(released))
             return super().getPropertyValue(name)
 
     class _StreamingEnum:
@@ -248,8 +275,8 @@ def test_redline_kinds_covering():
         def nextElement(self):
             self._step += 1
             if self._step == 1:
-                return _TrackedRL("Insert", _FakePoint(0, 0, text=text), _FakePoint(2, 2, text=text))
-            return _CheckingRL("Delete", _FakePoint(3, 3, text=text), _FakePoint(5, 5, text=text))
+                return _TrackedRL(*first)
+            return _CheckingRL(*second)
 
     class _StreamingRedlines:
         def getCount(self):
@@ -262,8 +289,29 @@ def test_redline_kinds_covering():
         def getRedlines(self):
             return _StreamingRedlines()
 
-    assert len(redline_spans(_StreamingDoc())) == 2
-    assert held_alive == [True]
+    return _StreamingDoc(), released, seen
+
+
+def test_redline_kinds_covering():
+    text = _FakeText()
+    bad_text = _FakeText(raise_on_compare=True)
+    target = _FakePoint(5, 10, text=text)
+    doc = _FakeRedlineDoc([
+        _FakeRL("Delete", _FakePoint(0, 0, text=text), _FakePoint(15, 15, text=text)),   # covers
+        _FakeRL("Insert", _FakePoint(5, 5, text=text), _FakePoint(10, 10, text=text)),   # exact match covers
+        _FakeRL("Format", _FakePoint(6, 6, text=text), _FakePoint(12, 12, text=text)),   # starts after target
+        _FakeRL("Format", _FakePoint(0, 0, text=bad_text), _FakePoint(15, 15, text=bad_text)),  # compare raises -> skipped
+    ])
+    assert redline_kinds_covering(redline_spans(doc), target) == {"Delete", "Insert"}
+
+    # Every redline stays referenced until the scan finishes (held_redlines).
+    streaming_doc, released, seen = _streaming_doc(
+        ("Insert", _FakePoint(0, 0, text=text), _FakePoint(2, 2, text=text)),
+        ("Delete", _FakePoint(3, 3, text=text), _FakePoint(5, 5, text=text)),
+    )
+    assert len(redline_spans(streaming_doc)) == 2
+    assert seen == [False]
+    assert released == [True]
 
     class _DisposedRL:
         def getPropertyValue(self, name):
@@ -482,3 +530,21 @@ def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
     bad_doc = _FakeRedlineDoc([_FakeRL("Format", _FakePoint(0, 0, text=bad_text), _FakePoint(1, 1, text=bad_text))])
     assert has_redline_covering(bad_doc, target) is False
     assert has_redline_overlapping(bad_doc, target) is True
+
+
+@pytest.mark.parametrize("scan_fn", [tracked_change_before_point, tracked_change_spans_past])
+def test_tracked_change_scans_hold_every_redline_until_the_scan_ends(scan_fn):
+    text = _FakeText()
+    point = _FakePoint(5, 5, text=text)
+    cur = MagicMock()
+    cur.isStartOfParagraph.return_value = False
+    cur.goLeft.return_value = False
+    text.createTextCursorByRange = lambda _r: cur
+
+    doc, released, seen = _streaming_doc(
+        ("Format", _FakePoint(0, 0, text=text), _FakePoint(2, 2, text=text)),
+        ("Insert", _FakePoint(1, 1, text=text), _FakePoint(8, 8, text=text)),
+    )
+    assert scan_fn(doc, point) is True
+    assert seen == [False]
+    assert released == [True]

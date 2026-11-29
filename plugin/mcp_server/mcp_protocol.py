@@ -52,7 +52,7 @@ from plugin.framework.uno_context import get_runtime_uid, normalize_doc_url
 from plugin.version import EXTENSION_VERSION
 from plugin.framework.tool import ToolBase, ToolContext
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
-from plugin.framework.errors import resolve_exception_message, format_error_payload, make_tool_error
+from plugin.framework.errors import resolve_exception_message, format_error_payload, make_tool_error, user_stopped_payload
 import plugin.mcp_server.document_mutation_gate as document_mutation_gate
 import plugin.mcp_server.mcp_session as mcp_session
 from plugin.mcp_server.http_trace import log_mcp_transport_entry, log_unsupported_protocol_version
@@ -1089,7 +1089,7 @@ class MCPProtocolHandler:
         scope = prepared.context.send_cancellation
         if is_cancelled(scope):
             # Fast and slow tool paths both honor send_cancellation before execute.
-            return {"status": "error", "code": "USER_STOPPED", "message": "Stopped by user"}
+            return user_stopped_payload("Stopped by user")
         # Security: keyword-only bypass flag must never come from a client
         safe_args = {k: v for k, v in arguments.items() if k != "bypass_thread_guard"}
         t0 = time.perf_counter()

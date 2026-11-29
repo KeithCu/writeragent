@@ -177,12 +177,15 @@ class NativePythonScriptDialog:
     def close(self, *, toolkit_teardown: bool = False) -> None:
         """Hide/dispose the dialog.
 
-        Esc / title-bar X on a closeable modeless XDL already tears the window
-        down in LibreOffice. ``windowClosing`` must not ``dispose()`` again
-        (native crash, no Python traceback). Close-button uses the default
-        path and disposes once.
+        On a closeable modeless XDL, ``Dialog::Close`` (``vcl/source/window/dialog.cxx:828-833``)
+        sends ``windowClosing`` and returns ``false`` without hiding or disposing the window,
+        so ``windowClosing`` is the veto point for Esc / title-bar X; it must not ``dispose()``
+        (native crash, no Python traceback) and only hides via ``close_modeless_dialog``.
+        Close-button uses the default path and disposes once.
         """
         if self._closed:
+            return
+        if toolkit_teardown and not self._confirm_unsaved_before_replace():
             return
         self._closed = True
         dlg = self._dlg
@@ -496,6 +499,8 @@ class NativePythonScriptDialog:
                 if not script_origin_is_writable(origin):
                     set_control_text(lbl, read_only_helper_message())
                     return
+                if not self._confirm_unsaved_before_replace():
+                    return
                 if show_approval_dialog(
                     ctx,
                     _("Are you sure you want to delete script '%s'?") % real_name,
@@ -536,7 +541,12 @@ class NativePythonScriptDialog:
                 _report_script_dialog_error(dlg, exc, "New script")
 
         def _on_cancel() -> None:
+            # BtnCancel has no dlg:button-type="cancel" so VCL fires ButtonClick -> actionPerformed
+            # in both modal and modeless modes. In modal mode, Esc / title-bar X still call
+            # Dialog::Close -> EndDialog without firing this listener.
             log.debug("native script dialog: BtnCancel")
+            if not self._confirm_unsaved_before_replace():
+                return
             if self._modeless:
                 self.close()
             else:
