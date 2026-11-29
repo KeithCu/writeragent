@@ -12,7 +12,7 @@
 | `test_corpus_letter_uno` | `.docx` | No tracked changes; letterhead table with logo in the header |
 | `test_corpus_sections_uno` | `.fodt` | Protected and hidden text sections |
 | `test_corpus_redlined_odf_uno` | `.fodt` | Benchmark contract (small): redlines in a merged table and a three-paragraph deletion |
-| `test_corpus_read_keeps_struck_clause_before_heading_uno` | `.docx` | Struck clause with deleted paragraph mark before a heading (currently `SKIP`s on known gap F1) |
+| `test_corpus_read_keeps_struck_clause_before_heading_uno` | `.docx` | Struck clause with deleted paragraph mark before a heading (asserts body unchanged after `get_content`) |
 
 ## Checks per document
 
@@ -28,7 +28,7 @@
 
 ## Known gaps
 
-- **F1 (live mutation on full `get_content`)**: a full `get_content` (via ODF store; `writer8` and flat ODF stores trigger it while DOCX, HTML, and PDF stores do not) restyles a clause struck with its paragraph mark right before a heading to `Heading 1` and renumbers the next heading (`Fees`, `3.` → `4.`) in the HTML the model reads; Reject All afterwards restores the clause as `Heading 1`. The likely cause (`sw/source/filter/xml/wrtxml.cxx` `SetRedlineFlags` / `SwRangeRedline::MoveFromSection`) was read in source and not debugged. Tested by `test_corpus_read_keeps_struck_clause_before_heading_uno` (currently `SkipTest`). The agent's own whole-paragraph replace creates that triggering `old¶` shape only for a text's first paragraph.
+- **F1 (live mutation on full `get_content`)**: closed — full reads of documents with pending deletions export a hidden copy written via `XMLOasisExporter` with `ShowChanges=True` (`_store_flat_odf_showing_changes` in `plugin/writer/html_export.py`), skipping the `SetRedlineFlags` hide/show switch on the live document. `test_corpus_read_keeps_struck_clause_before_heading_uno` now asserts the body is unchanged.
 - **F2 (`shape_get_summary`)**: fails on Writer documents with pictures or frames because `SwXFrame::getPosition` (`sw/source/core/unocore/unoframe.cxx`) throws; skipped in `_read_calls` when pictures or frames exist.
 - **F3 (header write-back with images)**: `page_get_header_footer_text(include_images=True)` written back fails with `"Image 'Logo' was lost during header/footer import"` (`plugin/writer/image_placeholders.py`) for `logo_32.png` and a 64×64 PNG, while working for an 8×8 PNG; `_check_unchanged_writes` uses `include_images=False`. Separately, `apply_content` with `<img src="data:...">` returned `ok` with 0 pictures for five images of 268 to 3,172 bytes.
 - **F4 (redlined table cells)**: closed — `table_set_cell` reports `old_text` as the visible text, writing back the visible text changes nothing, and a different text is refused with `MATCH_CROSSES_DELETION` while Track Changes is off.
