@@ -16,7 +16,7 @@ Windows CI harness cleanup notes (if present under `docs/archive/`).
 |------|--------|------|-------|
 | Calc `@with_native_doc` | Yes (wipe-and-reuse pool) | Factory only on first use / dead pool | Close and replace on every platform if reset fails (even on Windows with leftovers > 0, so watch for `scalc` factory hangs on the next Windows dispatch); `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`) |
 | Writer `@with_native_doc` | Yes (wipe-and-reuse pool by default across all platforms; pass `reuse=False` for fresh doc; notebook suites `test_notebook_runner_uno` and `test_writer_importer_uno` use a separate `notebook_host` pool on all platforms because `_reset_writer_doc` does not clear `WriterAgentNotebookJson` or form-run listeners) | Factory on first use / dead pool | Close only if reset fails or `reuse=False` |
-| Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0: skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows bare `close(True)`). Math OLE Draw still uses `close_doc` so that skip stays |
+| Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0: skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows bare `close(True)` with automatic GC paused). Math OLE Draw still uses `close_doc` so that skip stays |
 
 The Writer wipe (`_reset_writer_doc` in `tests/testing_utils.py`) runs about once per Writer UNO test, and every UNO call in it is a round trip over the bridge, so it is kept short:
 
@@ -50,6 +50,12 @@ finish `~SvxShape` / `SdrObject` before the drawing item pool dies — not
 proof LibreOffice is healthy. If SalAbort still prints, `#698` fail-closed
 still names that test. Details and soak rates:
 [salabort-svxshape-close.md](../archive/salabort-svxshape-close.md).
+
+### Automatic GC during Draw-family close
+
+`close_draw_family_doc` runs `close(True)` inside `automatic_gc_suspended()`. PyUNO drops the GIL during `close(True)` (`pyuno/source/module/pyuno_callable.cxx:PyUNO_callable_call`), allowing other runner threads (`native-test-watchdog`, `soffice-stderr-drain`) to trigger an automatic cyclic collection mid-close. Because `pyuno/source/module/uno.py:_uno_import` retains caught `ImportError` instances in `py_import_exc`, function-level `from com.sun.star` imports leave a frame cycle that holds page, shape, and model proxies. Freeing that cycle mid-close dispatches URP release calls on a separate thread (`binaryurp/source/bridge.cxx:Bridge::makeReleaseCall`), causing LibreOffice to abort (`vcl/source/app/salplug.cxx:SalAbort`).
+
+In Windows CI run `46250357427` (shard 3), `test_draw_table_cell_get_string_available` passed its body and then died inside the bare `close(True)` teardown. Forcing the Windows raw-close path on Linux reproduced the same abort (`Unspecified Application Error`, `soffice_exit=134`). Pausing automatic GC defers collection until `close(True)` returns (when `automatic_gc_suspended` restores GC and collects), avoiding any pre-close `gc.collect()` or sleep that previously hung the Windows peer close (`#717`).
 
 ### Windows office death report
 

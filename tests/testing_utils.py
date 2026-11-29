@@ -37,6 +37,7 @@ def _register_testing_utils_aliases() -> None:
 _register_testing_utils_aliases()
 
 from . import doc_stubs as _doc_stubs  # noqa: E402
+from plugin.framework.blocking_wait import automatic_gc_suspended  # noqa: E402
 from plugin.framework.send_cancellation import SendCancellation  # noqa: E402
 
 # Explicit re-exports: ruff F401 drops unused "from .doc_stubs import X".
@@ -569,6 +570,8 @@ def close_draw_family_doc(doc):
     ``settle_after_draw_family_close``. Leftover Impress with Writer still
     open poisons later Writer factory loads if closed through the heavy path.
     POSIX still marks unmodified, GC, pre-close settle, then ``close(True)``.
+    Automatic GC is paused for the close call on both platforms, and no
+    collect or sleep is added before the Windows close.
     Peer tests keep Writer open across the Windows raw close and re-activate
     it before closing Writer. Logs svc/uid and each step. Harness-only; not a
     product fix.
@@ -586,7 +589,38 @@ def close_draw_family_doc(doc):
     _progress_verbose("close_draw_family: start svc=%s uid=%s" % (svc, uid))
     if _draw_family_raw_close():
         # Do not GC or sleep here — that is the hung close/dispose path.
-        _progress_verbose("close_draw_family: raw close(True) start svc=%s uid=%s" % (svc, uid))
+        step = "raw close"
+    else:
+        try:
+            if hasattr(doc, "setModified"):
+                doc.setModified(False)
+                _progress_verbose("close_draw_family: setModified(False) ok svc=%s uid=%s" % (svc, uid))
+        except Exception as exc:
+            _progress_verbose(
+                "close_draw_family: setModified skipped svc=%s uid=%s err=%s"
+                % (svc, uid, type(exc).__name__)
+            )
+        import gc
+        import time
+
+        gc.collect()
+        _progress_verbose(
+            "close_draw_family: gc done; sleep %.2fs svc=%s uid=%s"
+            % (_DRAW_FAMILY_PRE_CLOSE_SETTLE_S, svc, uid)
+        )
+        time.sleep(_DRAW_FAMILY_PRE_CLOSE_SETTLE_S)
+        step = "close"
+    _progress_verbose("close_draw_family: %s(True) start svc=%s uid=%s" % (step, svc, uid))
+    # PyUNO drops the GIL during close(True) (pyuno_callable.cxx:PyUNO_callable_call),
+    # so another runner thread can trigger automatic GC mid-close. uno.py:_uno_import
+    # keeps ImportError in py_import_exc, leaving a frame cycle that holds page,
+    # shape, and model proxies from function-level UNO imports; freeing that cycle
+    # mid-close sends URP releases on a separate thread (bridge.cxx:Bridge::makeReleaseCall)
+    # and soffice aborts (salplug.cxx:SalAbort). Pausing GC defers collection until
+    # close returns, when automatic_gc_suspended's restore safely collects. The try
+    # stays inside the with because a generator context manager rewrites PyUNO
+    # exceptions (docs/framework/exception-policy.md).
+    with automatic_gc_suspended():
         try:
             if hasattr(doc, "close"):
                 doc.close(True)
@@ -595,44 +629,11 @@ def close_draw_family_doc(doc):
         except Exception as exc:
             _log_close_doc_failure(exc)
             _progress(
-                "close_draw_family: raw close failed svc=%s uid=%s err=%s"
-                % (svc, uid, type(exc).__name__)
+                "close_draw_family: %s failed svc=%s uid=%s err=%s"
+                % (step, svc, uid, type(exc).__name__)
             )
         else:
-            _progress_verbose("close_draw_family: raw close(True) done svc=%s uid=%s" % (svc, uid))
-        return
-    try:
-        if hasattr(doc, "setModified"):
-            doc.setModified(False)
-            _progress_verbose("close_draw_family: setModified(False) ok svc=%s uid=%s" % (svc, uid))
-    except Exception as exc:
-        _progress_verbose(
-            "close_draw_family: setModified skipped svc=%s uid=%s err=%s"
-            % (svc, uid, type(exc).__name__)
-        )
-    import gc
-    import time
-
-    gc.collect()
-    _progress_verbose(
-        "close_draw_family: gc done; sleep %.2fs svc=%s uid=%s"
-        % (_DRAW_FAMILY_PRE_CLOSE_SETTLE_S, svc, uid)
-    )
-    time.sleep(_DRAW_FAMILY_PRE_CLOSE_SETTLE_S)
-    _progress_verbose("close_draw_family: close(True) start svc=%s uid=%s" % (svc, uid))
-    try:
-        if hasattr(doc, "close"):
-            doc.close(True)
-        elif hasattr(doc, "dispose"):
-            doc.dispose()
-    except Exception as exc:
-        _log_close_doc_failure(exc)
-        _progress(
-            "close_draw_family: close failed svc=%s uid=%s err=%s"
-            % (svc, uid, type(exc).__name__)
-        )
-    else:
-        _progress_verbose("close_draw_family: close(True) done svc=%s uid=%s" % (svc, uid))
+            _progress_verbose("close_draw_family: %s(True) done svc=%s uid=%s" % (step, svc, uid))
 
 
 def settle_after_draw_family_close() -> None:
