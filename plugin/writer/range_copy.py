@@ -405,7 +405,7 @@ def paint_direct_formatting(
 
 
 def _copy_field_into(dest_doc: Any, dest_text: Any, dest_cursor: Any, src_field: Any) -> bool:
-    """Recreate *src_field* in *dest_doc* (used for table-cell fields)."""
+    """Recreate *src_field* in *dest_doc* (used for table cells and page-style header/footer clones)."""
     svc = uno_read(lambda: textfield_service_name(src_field), FAILED)
     if svc is FAILED or not svc:
         return False
@@ -417,11 +417,30 @@ def _copy_field_into(dest_doc: Any, dest_text: Any, dest_cursor: Any, src_field:
     # in this tuple: without it a NEXT page-number field with Offset 1 is cloned
     # as Offset 0. Properties the service does not have fail the try/except below
     # and are skipped.
-    props: tuple[str, ...] = ("NumberingType", "SubType", "Offset", "IsDate", "IsFixed", "Format")
+    props: tuple[str, ...] = (
+        "NumberingType",
+        "SubType",
+        "Offset",
+        "IsDate",
+        "IsFixed",
+        "Format",
+        "FileFormat",
+        "ChapterFormat",
+        "Level",
+        "FullName",
+    )
     if svc == "com.sun.star.text.textfield.Input":
         # Input fields store displayed text in Content and prompt in Hint; other services
         # (such as TableFormula) use Content for formulas that are left alone.
         props += ("Content", "Hint")
+    elif uno_read(lambda: bool(src_field.getPropertyValue("IsFixed")), False):
+        if svc == "com.sun.star.text.textfield.DateTime":
+            props += ("DateTimeValue",)
+        elif svc == "com.sun.star.text.textfield.Author":
+            # Author Content and CurrentPresentation both map to FIELD_PROP_PAR1 (unomap.cxx:830-832).
+            props += ("Content",)
+        elif svc == "com.sun.star.text.textfield.FileName":
+            props += ("CurrentPresentation",)
     for prop in props:
         try:
             new_field.setPropertyValue(prop, src_field.getPropertyValue(prop))

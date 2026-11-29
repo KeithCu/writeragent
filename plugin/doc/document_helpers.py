@@ -51,15 +51,15 @@ from plugin.framework.errors import (
     best_effort, uno_call, uno_read,
 )
 from plugin.framework.event_bus import get_event_bus
-from plugin.framework.scratch_writer import is_scratch_document, run_after_scratch_loads
+from plugin.framework.scratch_writer import run_after_scratch_loads
 from plugin.framework.service import ServiceBase
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import (
-    enum_has_more,
     get_active_document,
     get_ctx,
     get_desktop,
     get_runtime_uid,
+    iter_open_models,
     normalize_doc_url,
     resolve_document_by_url as _resolve_document_by_url,
 )
@@ -617,13 +617,9 @@ class DocumentService(ServiceBase):
         """
         docs = []
         try:
-            desktop = get_desktop()
-            comps = desktop.getComponents() if desktop is not None else None
-            enum = comps.createEnumeration() if comps else None
-            while enum is not None and enum_has_more(enum):
-                doc = enum.nextElement()
+            for doc in iter_open_models(get_desktop(), label="open_documents"):
                 try:
-                    if doc.supportsService("com.sun.star.document.OfficeDocument") and not is_scratch_document(doc):
+                    if doc.supportsService("com.sun.star.document.OfficeDocument"):
                         docs.append(doc)
                 except Exception as exc:
                     log.debug("open_documents: skip component (%s)", type(exc).__name__)

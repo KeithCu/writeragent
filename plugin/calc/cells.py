@@ -38,7 +38,7 @@ from plugin.calc.base import CALC_RANGE_LIST_NOTE, ToolCalcRangeBase
 from plugin.calc.calc_utils import range_args
 from plugin.calc.inspector import CellInspector, grid_to_rows
 from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, parse_then_by
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import RollbackFailedError, UndoStepOrRollback
 from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
 
 # Verbose per-cell dicts for a large range (A1:H500) exceed the chat context and the provider rejects the request (HTTP 400).
@@ -155,6 +155,10 @@ def _mutate_ranges(
                 return make_tool_ok(**single)
             return make_tool_ok(message=single)
         return make_tool_ok(message=done_message)
+    except RollbackFailedError:
+        # The guard's message already says the ranges may be partly edited;
+        # the suffixes below would contradict it with "one Ctrl+Z undoes them".
+        raise
     except Exception as exc:
         if is_disposal(exc):
             raise

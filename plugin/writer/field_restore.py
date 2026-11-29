@@ -14,21 +14,19 @@ restore them back into live UNO text fields afterwards.
 from __future__ import annotations
 
 from bisect import bisect_right
+from html import unescape as html_unescape
 import logging
 import re
 import uuid
 from typing import Any
+from urllib.parse import quote as url_quote, unquote as url_unquote
 
 import uno
 
 from plugin.doc.text_helpers import FAILED, go_right, iter_elements, iter_portions
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
-from .html_export import (
-    PAGE_FIELD_SERVICES,
-    PAGE_NUMBER_NUMBERING_TYPE_NAMES,
-    PAGE_NUMBER_NUMBERING_TYPE_VALS,
-)
+from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE
 
 log = logging.getLogger("writeragent.writer")
 
@@ -66,28 +64,9 @@ _FIELD_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _FIELD_TITLE_TO_SERVICE = {
-    **PAGE_FIELD_SERVICES,
-    "time": "com.sun.star.text.textfield.DateTime",
-    "date": "com.sun.star.text.textfield.DateTime",
-    "chapter": "com.sun.star.text.textfield.Chapter",
-    "author-name": "com.sun.star.text.textfield.Author",
-    "author-initials": "com.sun.star.text.textfield.Author",
-    "file-name": "com.sun.star.text.textfield.FileName",
+    **{title: spec.service for title, spec in HEADER_FIELD_SPECS.items()},
     "title": "com.sun.star.text.textfield.docinfo.Title",
     "subject": "com.sun.star.text.textfield.docinfo.Subject",
-}
-
-_FIELD_FLAG_PROPERTIES: dict[str, tuple[str, bool]] = {
-    "date": ("IsDate", True),
-    "time": ("IsDate", False),
-    "author-name": ("FullName", True),
-    "author-initials": ("FullName", False),
-}
-
-_PAGE_NUMBER_SUBTYPE_VALS: dict[str, str] = {
-    "0": "PREV",
-    "1": "CURRENT",
-    "2": "NEXT",
 }
 
 _MAX_NESTED_TEXT_DEPTH = 4
@@ -110,39 +89,65 @@ def _matching_span_end(html: str, start_pos: int) -> int | None:
     return None
 
 
+def _parse_enum_attr(
+    raw: str,
+    names_by_val: dict[int, str],
+    valid_vals: dict[str, int],
+    default: str,
+    label: str,
+) -> str:
+    token = raw.strip().upper()
+    if token in valid_vals:
+        return token
+    if token.isdigit() and int(token) in names_by_val:
+        return names_by_val[int(token)]
+    log.warning("Unknown %s attribute %r, defaulting to %s", label, raw, default)
+    return default
+
+
 def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
-    props = []
-    if title == "page-number":
-        st_raw = attrs.get("data-subtype")
-        if st_raw is not None:
-            st_raw_upper = st_raw.strip().upper()
-            st_name = _PAGE_NUMBER_SUBTYPE_VALS.get(st_raw_upper, st_raw_upper)
-            if st_name not in ("PREV", "CURRENT", "NEXT"):
-                log.warning("Unknown PageNumber SubType attribute %r, defaulting to CURRENT", st_raw)
-                st_name = "CURRENT"
-            if st_name != "CURRENT":
-                props.append(f"subtype={st_name}")
-        off_raw = attrs.get("data-offset")
-        if off_raw is not None:
-            try:
-                off_val = int(off_raw)
-                if off_val != 0:
-                    props.append(f"offset={off_val}")
-            except ValueError:
-                pass
-    if title in PAGE_FIELD_SERVICES:
-        num_raw = attrs.get("data-numbering-type")
-        if num_raw is not None:
-            nt_raw = num_raw.strip().upper()
-            if nt_raw in PAGE_NUMBER_NUMBERING_TYPE_VALS:
-                nt_name = nt_raw
-            elif nt_raw.isdigit() and int(nt_raw) in PAGE_NUMBER_NUMBERING_TYPE_NAMES:
-                nt_name = PAGE_NUMBER_NUMBERING_TYPE_NAMES[int(nt_raw)]
-            else:
-                log.warning("Unknown field NumberingType attribute %r, defaulting to ARABIC", num_raw)
-                nt_name = "ARABIC"
-            if nt_name != "ARABIC":
-                props.append(f"numbering_type={nt_name}")
+    props: list[str] = []
+    spec = HEADER_FIELD_SPECS.get(title)
+    if spec is not None:
+        is_fixed = attrs.get("data-fixed", "").strip().lower() in ("true", "1")
+        fixed_emitted = False
+        for prop in spec.props:
+            if prop.kind in ("fixed_text", "fixed_datetime"):
+                if not is_fixed:
+                    continue
+                if not fixed_emitted:
+                    props.append("fixed=1")
+                    fixed_emitted = True
+                raw = attrs.get(prop.attr)
+                if raw is None:
+                    continue
+                if prop.kind == "fixed_text":
+                    props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
+                else:
+                    dt_raw = raw.strip()
+                    if UNO_DATETIME_RE.fullmatch(dt_raw):
+                        props.append(f"{prop.token_key}={dt_raw}")
+                    elif dt_raw:
+                        log.warning("Invalid field datetime attribute %r, dropping", raw)
+                continue
+            raw = attrs.get(prop.attr)
+            if raw is None:
+                continue
+            if prop.kind in ("enum_int", "page_subtype"):
+                assert prop.names is not None and prop.vals is not None
+                name = _parse_enum_attr(raw, prop.names, prop.vals, prop.default, prop.label)
+                if name != prop.default:
+                    props.append(f"{prop.token_key}={name}")
+            elif prop.kind in ("int", "level"):
+                try:
+                    val = int(raw)
+                except ValueError:
+                    continue
+                if prop.kind == "level" and not 0 <= val <= 9:
+                    log.warning("Out-of-range Chapter Level attribute %r, dropping", raw)
+                    continue
+                if val != prop.default:
+                    props.append(f"{prop.token_key}={val}")
 
     prop_str = ("|" + "|".join(props)) if props else ""
     return f"[[WA-FIELD:{field_nonce}:{title}{prop_str}]]"
@@ -167,7 +172,7 @@ def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
         for attr_m in _ATTR_RE.finditer(tag_str):
             name = attr_m.group(1).lower()
             val = attr_m.group(2) if attr_m.group(2) is not None else attr_m.group(3)
-            attrs[name] = val
+            attrs[name] = html_unescape(val)
 
         title = attrs.get("title", "").strip().lower()
         if title not in _FIELD_TITLE_TO_SERVICE:
@@ -190,17 +195,50 @@ def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
     return "".join(out_chunks)
 
 
-def _page_field_properties(title: str, props: dict[str, str]) -> list[tuple[str, Any]]:
-    # LibreOffice creates both fields with NumberingType 0 (CHARS_UPPER_LETTER), which
-    # shows three pages as "C", so NumberingType is always set.
-    pairs: list[tuple[str, Any]] = [
-        ("NumberingType", PAGE_NUMBER_NUMBERING_TYPE_VALS[props.get("numbering_type", "ARABIC")]),
-    ]
-    if title == "page-number":
-        pairs += [
-            ("SubType", uno.Enum("com.sun.star.text.PageNumberType", props.get("subtype", "CURRENT"))),
-            ("Offset", int(props.get("offset", "0"))),
-        ]
+def _parse_uno_datetime(dt_str: str) -> Any:
+    """Parse YYYY-MM-DDTHH:MM:SS into a com.sun.star.util.DateTime struct."""
+    m = UNO_DATETIME_RE.fullmatch(dt_str)
+    if not m:
+        return None
+    dt: Any = uno.createUnoStruct("com.sun.star.util.DateTime")
+    dt.Year, dt.Month, dt.Day, dt.Hours, dt.Minutes, dt.Seconds = (int(g) for g in m.groups())
+    return dt
+
+
+def _restored_field_properties(title: str, props: dict[str, str]) -> list[tuple[str, Any]]:
+    spec = HEADER_FIELD_SPECS.get(title)
+    if spec is None:
+        return []
+    pairs: list[tuple[str, Any]] = [spec.fixed_flag] if spec.fixed_flag is not None else []
+    fixed_set = False
+    for prop in spec.props:
+        if prop.kind in ("fixed_text", "fixed_datetime"):
+            if props.get("fixed") != "1":
+                continue
+            if not fixed_set:
+                pairs.append(("IsFixed", True))
+                fixed_set = True
+            if prop.token_key not in props:
+                continue
+            if prop.kind == "fixed_text":
+                # For Author, Content and CurrentPresentation both map to FIELD_PROP_PAR1 (unomap.cxx:830-832).
+                pairs.append((prop.uno_name, url_unquote(props[prop.token_key])))
+            else:
+                dt_val = _parse_uno_datetime(props[prop.token_key])
+                if dt_val is not None:
+                    pairs.append((prop.uno_name, dt_val))
+        elif prop.kind == "page_subtype":
+            raw_val = props.get(prop.token_key)
+            pairs.append((prop.uno_name, uno.Enum("com.sun.star.text.PageNumberType", raw_val if raw_val is not None else str(prop.default))))
+        elif prop.kind == "enum_int":
+            assert prop.vals is not None
+            raw_val = props.get(prop.token_key)
+            if prop.always_set or (raw_val is not None and raw_val in prop.vals):
+                pairs.append((prop.uno_name, prop.vals[raw_val if raw_val is not None else str(prop.default)]))
+        elif prop.kind in ("int", "level"):
+            raw_val = props.get(prop.token_key)
+            if prop.always_set or raw_val is not None:
+                pairs.append((prop.uno_name, int(raw_val) if raw_val is not None else int(prop.default)))
     return pairs
 
 
@@ -214,12 +252,7 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
         reraise_if_disposed(e)
         log.debug("_insert_restored_field createInstance failed for %s: %s", service, e)
         raise ToolExecutionError("Could not restore the %s field." % title) from e
-    props = props or {}
-    pairs = (
-        _page_field_properties(title, props)
-        if title in PAGE_FIELD_SERVICES
-        else ([_FIELD_FLAG_PROPERTIES[title]] if title in _FIELD_FLAG_PROPERTIES else [])
-    )
+    pairs = _restored_field_properties(title, props or {})
     for name, value in pairs:
         try:
             field.setPropertyValue(name, value)

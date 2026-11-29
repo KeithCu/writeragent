@@ -335,3 +335,46 @@ def test_workflow_finished_same_on_both_backends(monkeypatch: Any, backend: Any)
     )
     assert structured["status"] == "ok"
     assert structured["answer"] == '{"a": 1}'
+
+
+def test_inner_writer_delegate_prompt_carries_review_rules(monkeypatch: Any) -> None:
+    """Writer string-world delegation passes 'Writer' label so sub-agent prompt includes WRITER_REVIEW_MODES_RULES."""
+    from eval_worlds import WriterWorld
+    from plugin.framework.prompts import WRITER_REVIEW_MODES_RULES
+
+    fake_inner = _FakeInnerClient(
+        [
+            {
+                "content": "",
+                "tool_calls": [
+                    _tc("workflow_finished", {"answer": "Done."}, tid="c1")
+                ],
+                "usage": {},
+            },
+        ]
+    )
+    monkeypatch.setattr(llm_chat_eval, "_build_api_config", lambda **kw: {"model": kw["model"]})
+    monkeypatch.setattr(llm_chat_eval, "LlmClient", lambda cfg, ctx: fake_inner)
+    monkeypatch.setattr(llm_chat_eval, "_eval_tools", lambda **kw: [])
+
+    state = WriterWorld("")
+    out = json.loads(
+        llm_chat_eval._run_specialized_inner(
+            kind="writer",
+            domain="tables",
+            task="Check tables",
+            state=state,
+            client=None,
+            endpoint="http://unused",
+            api_key="",
+            model="test-model",
+            backend="string",
+            max_tokens=256,
+            verbose=False,
+            student="llm",
+            usage_acc={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            trace=[],
+        )
+    )
+    assert out["status"] == "ok"
+    assert WRITER_REVIEW_MODES_RULES in fake_inner.calls[0][0]["content"]

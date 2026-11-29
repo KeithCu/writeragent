@@ -8,7 +8,7 @@ import pytest
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer.html_export import (
     _apply_image_export_options,
-    _inject_page_field_attributes,
+    _inject_header_field_attributes,
     _range_to_content_via_temp_doc,
     strip_embedded_image_data,
 )
@@ -506,8 +506,8 @@ def test_document_to_content_max_chars_does_not_split_a_tag():
     assert "<" not in body or body.rfind("<") < body.rfind(">")
 
 
-def test_extract_page_fields_reads_properties():
-    from plugin.writer.html_export import extract_page_fields
+def test_extract_header_fields_reads_properties():
+    from plugin.writer.html_export import extract_header_fields
 
     field = MagicMock()
     field.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.PageNumber"
@@ -519,13 +519,13 @@ def test_extract_page_fields_reads_properties():
     para.createEnumeration.return_value = FakeUnoEnum([portion])
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([para])
-    assert extract_page_fields(MagicMock(), text) == [
+    assert extract_header_fields(MagicMock(), text) == [
         {"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}
     ]
 
 
-def test_extract_page_fields_reads_a_table_cell():
-    from plugin.writer.html_export import extract_page_fields
+def test_extract_header_fields_reads_a_table_cell():
+    from plugin.writer.html_export import extract_header_fields
 
     field = MagicMock()
     field.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.PageNumber"
@@ -547,13 +547,13 @@ def test_extract_page_fields_reads_a_table_cell():
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([table])
 
-    assert extract_page_fields(MagicMock(), text) == [
+    assert extract_header_fields(MagicMock(), text) == [
         {"title": "page-number", "SubType": 1, "Offset": 2, "NumberingType": 4}
     ]
 
 
-def test_extract_page_fields_no_field_returns_empty():
-    from plugin.writer.html_export import extract_page_fields
+def test_extract_header_fields_no_field_returns_empty():
+    from plugin.writer.html_export import extract_header_fields
 
     portion = MagicMock()
     portion.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else None
@@ -563,7 +563,37 @@ def test_extract_page_fields_no_field_returns_empty():
     text = MagicMock()
     text.createEnumeration.return_value = FakeUnoEnum([para])
 
-    assert extract_page_fields(MagicMock(), text) == []
+    assert extract_header_fields(MagicMock(), text) == []
+
+
+def test_extract_header_fields_unreadable_date_keeps_roman_page_number():
+    from plugin.writer.html_export import extract_header_fields
+
+    bad_date = MagicMock()
+    bad_date.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.DateTime"
+    bad_date.getPropertyValue.side_effect = lambda name: True if name == "IsDate" else (_ for _ in ()).throw(RuntimeError("boom"))
+    p_date = MagicMock()
+    p_date.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else bad_date
+
+    pn = MagicMock()
+    pn.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.textfield.PageNumber"
+    pn.getPropertyValue.side_effect = lambda name: {"SubType": 1, "Offset": 0, "NumberingType": 3}[name]
+    p_pn = MagicMock()
+    p_pn.getPropertyValue.side_effect = lambda name: "TextField" if name == "TextPortionType" else pn
+
+    para = MagicMock()
+    para.supportsService.return_value = False
+    para.createEnumeration.return_value = FakeUnoEnum([p_date, p_pn])
+    text = MagicMock()
+    text.createEnumeration.return_value = FakeUnoEnum([para])
+
+    fields = extract_header_fields(MagicMock(), text)
+    assert fields == [
+        {"title": "date"},
+        {"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 3},
+    ]
+    out = _inject_header_field_attributes('<p><span title="date"/> <span title="page-number"/></p>', fields)
+    assert out == '<p><span title="date"/> <span title="page-number" data-numbering-type="ROMAN_LOWER"/></p>'
 
 
 def test_xtext_injects_nonzero_page_offset():
@@ -576,7 +606,7 @@ def test_xtext_injects_nonzero_page_offset():
     with (
         patch.object(html_export, "new_blank_writer", return_value=temp),
         patch.object(html_export.range_copy, "copy_xtext_into_doc"),
-        patch.object(html_export, "extract_page_fields", return_value=fields),
+        patch.object(html_export, "extract_header_fields", return_value=fields),
         patch.object(html_export, "document_to_content", return_value=html),
     ):
         out = html_export.xtext_to_content(MagicMock(), MagicMock(), MagicMock())
@@ -585,73 +615,99 @@ def test_xtext_injects_nonzero_page_offset():
     assert "data-numbering-type" not in out
 
 
-def test_inject_page_field_attributes_defaults_omitted():
+def test_inject_header_field_attributes_defaults_omitted():
     inp = '<p><span title="page-number"></span></p>'
     fields = [{"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 4}]
-    assert _inject_page_field_attributes(inp, fields) == inp
+    assert _inject_header_field_attributes(inp, fields) == inp
 
 
-def test_inject_page_field_attributes_non_defaults_in_order():
+def test_inject_header_field_attributes_non_defaults_in_order():
     inp = '<p><span title="page-number"></span></p>'
     fields = [{"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}]
-    out = _inject_page_field_attributes(inp, fields)
+    out = _inject_header_field_attributes(inp, fields)
     assert '<span title="page-number" data-subtype="NEXT" data-offset="1" data-numbering-type="ROMAN_LOWER"></span>' in out
 
 
-def test_inject_page_field_attributes_self_closing_tag():
+def test_inject_header_field_attributes_self_closing_tag():
     inp = '<p><span title="page-number"/></p>'
     fields = [{"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}]
-    out = _inject_page_field_attributes(inp, fields)
+    out = _inject_header_field_attributes(inp, fields)
     assert '<span title="page-number" data-subtype="NEXT" data-offset="1" data-numbering-type="ROMAN_LOWER"/>' in out
 
 
-def test_inject_page_field_attributes_page_count():
+def test_inject_header_field_attributes_page_count():
     inp = '<p>Page <span title="page-number"/> of <span title="page-count"/></p>'
     fields = [
         {"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 4},
         {"title": "page-count", "NumberingType": 2},
     ]
-    out = _inject_page_field_attributes(inp, fields)
+    out = _inject_header_field_attributes(inp, fields)
     assert out == '<p>Page <span title="page-number"/> of <span title="page-count" data-numbering-type="ROMAN_UPPER"/></p>'
-    assert _inject_page_field_attributes(inp, list(reversed(fields))) == inp
+    assert _inject_header_field_attributes(inp, list(reversed(fields))) == inp
 
 
-def test_inject_page_field_attributes_count_mismatch_returns_unchanged():
+def test_inject_header_field_attributes_count_mismatch_returns_unchanged():
     two_spans = '<p><span title="page-number"></span><span title="page-number"></span></p>'
     one_field = [{"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3}]
-    assert _inject_page_field_attributes(two_spans, one_field) == two_spans
+    assert _inject_header_field_attributes(two_spans, one_field) == two_spans
 
     one_span = '<p><span title="page-number"></span></p>'
     two_fields = [
         {"title": "page-number", "SubType": 2, "Offset": 1, "NumberingType": 3},
         {"title": "page-number", "SubType": 1, "Offset": 0, "NumberingType": 4},
     ]
-    assert _inject_page_field_attributes(one_span, two_fields) == one_span
+    assert _inject_header_field_attributes(one_span, two_fields) == one_span
 
 
-def test_inject_page_field_attributes_empty_fields_returns_unchanged():
+def test_inject_header_field_attributes_empty_fields_returns_unchanged():
     inp = '<p><span title="page-number"></span></p>'
-    assert _inject_page_field_attributes(inp, []) == inp
+    assert _inject_header_field_attributes(inp, []) == inp
+
+
+def test_inject_header_field_attributes_header_fields():
+    inp = (
+        '<p><span title="file-name"/> | <span title="date">1/2/20</span> | '
+        '<span title="author-name">Other Person</span> | <span title="chapter"/></p>'
+    )
+    fields = [
+        {"title": "file-name", "FileFormat": 2, "IsFixed": False},
+        {"title": "date", "IsFixed": True, "DateTimeValue": "2020-01-02T00:00:00"},
+        {"title": "author-name", "IsFixed": True, "Content": "Other Person"},
+        {"title": "chapter", "ChapterFormat": 2, "Level": 1},
+    ]
+    out = _inject_header_field_attributes(inp, fields)
+    assert '<span title="file-name" data-file-format="NAME"/>' in out
+    assert '<span title="date" data-fixed="true" data-datetime="2020-01-02T00:00:00">' in out
+    assert '<span title="author-name" data-fixed="true" data-content="Other Person">' in out
+    assert '<span title="chapter" data-chapter-format="NAME_NUMBER" data-level="1"/>' in out
 
 
 def test_page_field_converters():
     from types import SimpleNamespace
 
     from plugin.writer.html_export import (
-        _numbering_type_to_name,
-        _page_number_subtype_to_name,
+        _PAGE_NUMBER_SUBTYPE_NAMES,
+        PAGE_NUMBER_NUMBERING_TYPE_NAMES,
+        PAGE_NUMBER_NUMBERING_TYPE_VALS,
+        _enum_token,
     )
 
-    assert _page_number_subtype_to_name(2) == "NEXT"
-    assert _page_number_subtype_to_name("2") == "NEXT"
-    assert _page_number_subtype_to_name("next") == "NEXT"
-    assert _page_number_subtype_to_name(SimpleNamespace(value="PREV")) == "PREV"
-    assert _page_number_subtype_to_name(99) == "CURRENT"
+    def _subtype(v):
+        return _enum_token(v, _PAGE_NUMBER_SUBTYPE_NAMES, ("PREV", "CURRENT", "NEXT"), "CURRENT", "PageNumber SubType")
 
-    assert _numbering_type_to_name(4) == "ARABIC"
-    assert _numbering_type_to_name("ARABIC") == "ARABIC"
-    assert _numbering_type_to_name("roman_upper") == "ROMAN_UPPER"
-    assert _numbering_type_to_name(99) == "ARABIC"
+    def _numtype(v):
+        return _enum_token(v, PAGE_NUMBER_NUMBERING_TYPE_NAMES, PAGE_NUMBER_NUMBERING_TYPE_VALS, "ARABIC", "field NumberingType")
+
+    assert _subtype(2) == "NEXT"
+    assert _subtype("2") == "NEXT"
+    assert _subtype("next") == "NEXT"
+    assert _subtype(SimpleNamespace(value="PREV")) == "PREV"
+    assert _subtype(99) == "CURRENT"
+
+    assert _numtype(4) == "ARABIC"
+    assert _numtype("ARABIC") == "ARABIC"
+    assert _numtype("roman_upper") == "ROMAN_UPPER"
+    assert _numtype(99) == "ARABIC"
 
 
 def test_uno_read_probes_default_on_ordinary_errors():
@@ -1043,14 +1099,18 @@ def test_raise_if_empty_export_uses_visible_text_when_deletions_pending():
     model = MagicMock()
     model.getText.return_value.getString.return_value = "\nSECRET\n"
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export.visible_range_text", return_value="\n\n"):
+    deletions = MagicMock()
+    deletions.__bool__.return_value = True
+    deletions.visible_text.return_value = "\n\n"
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=deletions) as tracked_cls:
         hx._raise_if_empty_export(model, "", "empty")
+    tracked_cls.assert_called_once_with(model)
 
-    with patch("plugin.writer.html_export.TrackedDeletions", return_value=True), \
-         patch("plugin.writer.html_export.visible_range_text", return_value="Visible"):
+    deletions.visible_text.return_value = "Visible"
+    with patch("plugin.writer.html_export.TrackedDeletions", return_value=deletions) as tracked_cls:
         with pytest.raises(ToolExecutionError, match="empty"):
             hx._raise_if_empty_export(model, "", "empty")
+    tracked_cls.assert_called_once_with(model)
 
 
 def test_full_fallback_without_deletions_exports_the_model():

@@ -1423,7 +1423,7 @@ def test_replace_header_footer_undo_leak_says_text_was_written():
     seen = _cursors_for(text_obj, "Annex")
     um = doc.getUndoManager.return_value
     um.isLocked.return_value = False
-    um.leaveUndoContext.side_effect = RuntimeError("leave failed")
+    um.leaveUndoContext.side_effect = [RuntimeError("leave failed"), None]
     res = _replace(doc)
     assert res["status"] == "error"
     assert res["code"] == "UNDO_CONTEXT_LEAK"
@@ -1446,7 +1446,7 @@ def test_replace_header_footer_refused_write_is_not_reported_as_written():
     res = _replace(doc)
     assert res["status"] == "error"
     assert "write boom" in res["message"]
-    assert "could not be rolled back" not in res["message"]
+    assert "Rollback failed" not in res["message"]
     assert res.get("code") != "ROLLBACK_FAILED"
 
 

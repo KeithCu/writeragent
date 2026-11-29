@@ -99,8 +99,9 @@ def test_delegate_status_workflow_finished_ok(
     assert result["status"] == "ok"
     assert result["answer"] == "Navigated to page 3"
     assert "shapes_created" not in result
-    from plugin.framework.prompts import DELEGATE_ANCHOR_RULE
+    from plugin.framework.prompts import DELEGATE_ANCHOR_RULE, WRITER_REVIEW_MODES_RULES
     assert DELEGATE_ANCHOR_RULE in mock_run_inner.call_args.kwargs["instructions"]
+    assert WRITER_REVIEW_MODES_RULES in mock_run_inner.call_args.kwargs["instructions"]
 
 
 def test_delegate_status_inner_tool_error(
