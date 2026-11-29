@@ -117,7 +117,7 @@ def test_list_branch_uno_files_selects_stem_and_1hop_uno_tests_and_caps_large_ex
     assert "exceed cap (1)" in captured.err
 
 
-def test_main_scales_timeout_honours_env_and_distinguishes_124_and_75(
+def test_main_scales_timeout_honours_env_and_reports_124(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     monkeypatch.delenv("SKIP_UNO", raising=False)
@@ -126,7 +126,7 @@ def test_main_scales_timeout_honours_env_and_distinguishes_124_and_75(
     monkeypatch.setattr(
         tbu,
         "list_branch_uno_files",
-        lambda repo_root: [f"tests/writer/test_f{idx}_uno.py" for idx in range(15)],
+        lambda repo_root: [f"tests/writer/test_f{idx}_uno.py" for idx in range(25)],
     )
     probe = tmp_path / "uno-probe.sh"
     probe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -140,12 +140,12 @@ def test_main_scales_timeout_honours_env_and_distinguishes_124_and_75(
 
     monkeypatch.setattr(tbu.subprocess, "run", _run(124))
     assert tbu.main([], repo_root=tmp_path) == 124
-    assert seen_cmds[0][:3] == [str(probe), "--timeout", "375"]
-    assert "timed out after 375s (exit 124)" in capsys.readouterr().err
+    assert seen_cmds[0][:3] == [str(probe), "--timeout", "625"]
+    assert "timed out after 625s (exit 124)" in capsys.readouterr().err
 
     monkeypatch.setattr(tbu.subprocess, "run", _run(75))
     assert tbu.main([], repo_root=tmp_path) == 75
-    assert "all slots busy (exit 75)" in capsys.readouterr().err
+    assert "UNO tests failed (exit 75)" in capsys.readouterr().err
 
     monkeypatch.setenv("UNO_PROBE_TIMEOUT", "900")
     monkeypatch.setattr(tbu.subprocess, "run", _run(0))
