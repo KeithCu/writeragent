@@ -458,11 +458,12 @@ def _restore_image_placeholders(model: Any, kept: list[_KeptImage]) -> None:
 
 
 class keep_placeholder_images:  # Named like a function: callers write ``with keep_placeholder_images(...):``.
-    """Yield *content* with data-less images swapped for markers; put the pictures back after.
+    """Return *content* with data-less images swapped for markers; put the pictures back after.
 
     Callers that delete content before entering this context (such as
     ``_edit_full_document`` clearing leading tables) pass *pre_swapped* from
     ``capture_placeholder_images`` so pictures are read before anything is deleted.
+
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
     ``plugin.doc.compound_undo.UndoStepOrRollback``).

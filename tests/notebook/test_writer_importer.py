@@ -1984,3 +1984,19 @@ def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.M
     monkeypatch.setattr(writer_importer, "_display_size_units", lambda *_a, **_k: (1000, 1000))
     with pytest.raises(DocumentDisposedError):
         writer_importer._insert_image_in_flow(MagicMock(), raw=b"\x89PNG", mime="image/png", images_before=0, ctx=MagicMock(), field_w=10000)
+
+
+def test_batch_document_updates_preserves_pyuno_exception_and_unlocks() -> None:
+    from plugin.notebook.writer_importer import _batch_document_updates
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    doc = MagicMock()
+    err = PyUnoSimulatedException("control insert boom")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with _batch_document_updates(doc):
+            raise err
+
+    assert caught.value is err
+    doc.lockControllers.assert_called_once_with()
+    doc.unlockControllers.assert_called_once_with()

@@ -76,6 +76,7 @@ class sync_host_dispatch:  # Named like a function: callers write ``with sync_ho
     While in this context off the main thread, blocking operations that wait on the
     LibreOffice main thread (such as main.call) will immediately raise
     RuntimeError rather than deadlocking for 30s.
+
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
     ``plugin.doc.compound_undo.UndoStepOrRollback``).
@@ -137,6 +138,7 @@ class background_if_dummy_thread:  # Named like a function: callers write ``with
     A ``threading.Thread``, the Python main thread, and the designated
     pump thread are unchanged. Call this at LO entry points whose body
     must keep marshaling (proofreading PE2I, ``=PY()`` / ``=PROMPT()``).
+
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
     ``plugin.doc.compound_undo.UndoStepOrRollback``).

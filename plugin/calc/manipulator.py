@@ -897,6 +897,10 @@ class _WriteErrors:
         return None
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        # A refusal (CalcError) or a bridge error such as a missing sheet
+        # (UnoObjectError) keeps its own code and details, and disposal
+        # passes through so execute_safe maps it to DOCUMENT_DISPOSED; only
+        # unexpected LibreOffice errors get the array probe and CalcError text.
         if exc is None or not isinstance(exc, Exception) or isinstance(exc, WriterAgentException) or is_disposal(exc):
             return None
         try:

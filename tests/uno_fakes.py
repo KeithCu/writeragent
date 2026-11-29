@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 
+# Keep this exact function name: _exception_leaving_native_doc (tests/testing_utils.py)
+# recognises a pyuno exception by type(exc).__setattr__.__name__ == "_uno_struct__setattr__".
 def _uno_struct__setattr__(self: object, name: str, value: object) -> None:
     if name == "__traceback__":
         raise RuntimeError(

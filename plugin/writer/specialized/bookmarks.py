@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
 
 from plugin.doc.compound_undo import UndoLock
 from plugin.doc.document_helpers import is_cacheable_doc_key
@@ -92,11 +95,11 @@ class _Untracked:
     """
 
     _doc: Any
-    _ignore_cache: Any
+    _ignore_cache: AbstractContextManager[None]
     _undo_lock: UndoLock
     _was_modified: bool | None
 
-    def __init__(self, doc: Any, ignore_cache: Any) -> None:
+    def __init__(self, doc: Any, ignore_cache: AbstractContextManager[None]) -> None:
         self._doc = doc
         self._ignore_cache = ignore_cache
         self._undo_lock = UndoLock(doc)
@@ -109,8 +112,10 @@ class _Untracked:
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
         try:
-            self._ignore_cache.__exit__(exc_type, exc, tb)
-            self._undo_lock.__exit__(exc_type, exc, tb)
+            try:
+                self._ignore_cache.__exit__(exc_type, exc, tb)
+            finally:
+                self._undo_lock.__exit__(exc_type, exc, tb)
         finally:
             if self._was_modified is not None:
                 try:

@@ -48,6 +48,7 @@ class focus_preserved:  # Named like a function: callers write ``with focus_pres
     When given, it runs on exit instead of ``restore.setFocus()``, so focus
     stays with the active frame session rather than pulling into a background
     document window.
+
     Implemented as a class rather than ``@contextmanager`` so a UNO exception
     from the block reaches the caller unchanged (see
     ``plugin.doc.compound_undo.UndoStepOrRollback``).
