@@ -58,12 +58,10 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import (
     UndoLock,
-    UndoOutcome,
     UndoStepOrRollback,
     UndoUnavailable,
     WriterCompoundUndo,
     commit_or_rollback,
-    rollback_failed_error,
 )
 from plugin.doc.text_helpers import (
     FAILED,
@@ -664,28 +662,23 @@ class EditReviewSession:
         its own accept/reject outcome. Returns ``apply_fn``'s return value.
 
         The edit is one undo step in every review mode, so one Ctrl+Z removes it whether or
-        not a session is active. When ``apply_fn`` raises, the step is undone while it is still
-        the newest one (``UndoStepOrRollback``); otherwise a helper's own rollback nested inside
-        this group could not run, because ``XUndoManager.undo`` refuses while a context is open
+        not a session is active. When ``apply_fn`` raises, ``UndoStepOrRollback`` undoes the
+        step while it is still the newest one, or raises ``RollbackFailedError`` if it could
+        not be undone. Otherwise a helper's own rollback nested inside this group could not
+        run, because ``XUndoManager.undo`` refuses while a context is open
         (``UndoManagerHelper_Impl::impl_doUndoRedo``, framework/source/fwe/helper/undomanagerhelper.cxx).
         Inside a caller's undo group the step joins that group and the caller's rollback applies.
         A rollback inside ``apply_fn`` must therefore raise: an error dict returned after a
         partial write leaves that write in the document.
         """
-        group = UndoStepOrRollback(self.doc, _AGENT_EDIT_UNDO_TITLE, warn=False)
-        try:
-            with group:
-                if not self._active:
-                    # The user's own Track Changes recording still makes redlines; note them so
-                    # left_tracked_changes can report the edit whatever the review mode.
-                    if self._first_snapshot is None and is_recording_changes(self.doc):
-                        self._first_snapshot = self._redline_idents()
-                    return apply_fn()
-                return self._record_tagged(apply_fn, original_preview, proposed_preview)
-        except Exception as exc:
-            if group.rollback_error is not None:
-                raise rollback_failed_error(group.rollback_error, exc) from exc
-            raise
+        with UndoStepOrRollback(self.doc, _AGENT_EDIT_UNDO_TITLE, warn=False):
+            if not self._active:
+                # The user's own Track Changes recording still makes redlines; note them so
+                # left_tracked_changes can report the edit whatever the review mode.
+                if self._first_snapshot is None and is_recording_changes(self.doc):
+                    self._first_snapshot = self._redline_idents()
+                return apply_fn()
+            return self._record_tagged(apply_fn, original_preview, proposed_preview)
 
     def _record_tagged(self, apply_fn: Callable[[], Any], original_preview: str, proposed_preview: str) -> Any:
         """Run *apply_fn* in an active session, then tag and anchor what it recorded.
@@ -1137,10 +1130,7 @@ def record_html_atomically(
             "Cannot apply this content edit atomically (no usable undo context); "
             "refusing rather than risk a half-applied edit.")
 
-    if (failed := outcome.rollback_failure) is not None:
-        raise ToolExecutionError(failed["message"], code="ROLLBACK_FAILED")
-
-    outcome.raise_mutate_error()
+    outcome.raise_failure()
 
     return result_holder[0] if result_holder else None
 
@@ -1200,24 +1190,6 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
     return result
 
 
-def _raise_batch_failure(outcome: UndoOutcome, mutate_errors: list[Exception]) -> None:
-    """Re-raise the primary mutation error from a compound undo batch.
-
-    ``commit_or_rollback`` clears ``mutate_error`` when the rollback itself fails
-    (``plugin/doc/compound_undo.py`` ``commit_or_rollback``, ROLLBACK_FAILED branch),
-    so each batch closure records its exception and re-raises it here. The caller
-    then sees the real failure type (for example the drifted-offset RuntimeError),
-    not a rollback message. The closures return None, so ROLLBACK_FAILED with
-    nothing recorded raises the rollback message rather than reporting a
-    half-applied edit as success.
-    """
-    if (failed := outcome.rollback_failure) is not None:
-        if mutate_errors:
-            raise mutate_errors[0]
-        raise RuntimeError(failed.get("message"))
-    outcome.raise_mutate_error()
-
-
 def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, new_text: str,
                             split: bool) -> bool:
     """Record a format-preserving replace as ONE reviewable change, or -- when *split* (review
@@ -1233,18 +1205,12 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
         original = found.getString()
         keeps = not is_recording_changes(doc) or recorded_replace_keeps_formatting(found)
         if split_author:
-            whole_exc: list[Exception] = []
-
             def do_mutate() -> None:
-                try:
-                    session.record_mutation(
-                        lambda: replace_preserving_format(
-                            doc, found, new_text,
-                            in_undo_context=True, split_author=split_author),
-                        original_preview=_preview(original), proposed_preview=_preview(new_text))
-                except Exception as exc:
-                    whole_exc.append(exc)
-                    raise
+                session.record_mutation(
+                    lambda: replace_preserving_format(
+                        doc, found, new_text,
+                        in_undo_context=True, split_author=split_author),
+                    original_preview=_preview(original), proposed_preview=_preview(new_text))
 
             try:
                 outcome = commit_or_rollback(
@@ -1263,7 +1229,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                     original_preview=_preview(original), proposed_preview=_preview(new_text))
                 return keeps
 
-            _raise_batch_failure(outcome, whole_exc)
+            outcome.raise_failure()
         else:
             session.record_mutation(
                 lambda: replace_preserving_format(
@@ -1307,7 +1273,6 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
             return _whole()
 
     undo_title = next_surgical_undo_title()
-    surgical_exc: list[Exception] = []
 
     def do_surgical() -> None:
         for se in sorted(result.sub_edits, key=lambda e: e.old_start, reverse=True):
@@ -1320,14 +1285,10 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                                           in_undo_context=True,
                                           split_author=split_author)
 
-            try:
-                session.record_mutation(
-                    apply_se,
-                    original_preview=_preview(se.old_text),
-                    proposed_preview=_preview(se.new_text))
-            except Exception as exc:
-                surgical_exc.append(exc)
-                raise
+            session.record_mutation(
+                apply_se,
+                original_preview=_preview(se.old_text),
+                proposed_preview=_preview(se.new_text))
 
     try:
         outcome = commit_or_rollback(
@@ -1341,7 +1302,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                   "for atomicity")
         return _whole()
 
-    _raise_batch_failure(outcome, surgical_exc)
+    outcome.raise_failure()
     return True
 
 

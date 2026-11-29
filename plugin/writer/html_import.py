@@ -2279,12 +2279,7 @@ def replace_xtext_with_html(
     except UndoUnavailable:
         raise ToolExecutionError("Could not enter undo context for header/footer import.", code="UNDO_UNAVAILABLE")
 
-    if (failed := outcome.rollback_failure) is not None:
-        raise ToolExecutionError(
-            f"the header/footer was written and could not be rolled back: {failed.get('message')}",
-            code="ROLLBACK_FAILED",
-        )
-    outcome.raise_mutate_error()
+    outcome.raise_failure()
     return report
 
 

@@ -262,10 +262,12 @@ def test_replace_xtext_with_html_rollback_failure_keeps_code():
     undo_mgr.undo.side_effect = RuntimeError("undo boom")
     model.getUndoManager.return_value = undo_mgr
 
-    with pytest.raises(ToolExecutionError, match="could not be rolled back") as exc_info:
+    with pytest.raises(ToolExecutionError, match="Rollback failed") as exc_info:
         replace_xtext_with_html(text, "<p>New</p>", model=model)
 
     assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "import boom" in str(exc_info.value)
+    assert "undo boom" in str(exc_info.value)
 
 
 
