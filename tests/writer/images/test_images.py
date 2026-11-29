@@ -2516,7 +2516,7 @@ def test_image_set_properties_and_crop_clean_rollback_messages():
     ctx = TestingFactory.create_context(doc_type="writer")
     obj = MagicMock()
     obj.getSize.return_value = MagicMock(Width=1000, Height=500)
-    clean_rollback = UndoOutcome(nothing_landed=True, mutate_error=RuntimeError("boom"))
+    clean_rollback = UndoOutcome(rolled_back=True, mutate_error=RuntimeError("boom"))
 
     with (
         patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=obj),
