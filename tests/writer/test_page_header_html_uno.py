@@ -2057,6 +2057,13 @@ def test_header_fields_keep_properties_on_roundtrip_uno(ctx, doc):
         header.insertTextContent(cur, fn, False)
         header.insertString(cur, " | ", False)
 
+        fn_fixed = doc.createInstance("com.sun.star.text.textfield.FileName")
+        fn_fixed.setPropertyValue("FileFormat", 0)  # FULL
+        fn_fixed.setPropertyValue("IsFixed", True)
+        fn_fixed.setPropertyValue("CurrentPresentation", "X")
+        header.insertTextContent(cur, fn_fixed, False)
+        header.insertString(cur, " | ", False)
+
         dt = doc.createInstance("com.sun.star.text.textfield.DateTime")
         dt.setPropertyValue("IsDate", True)
         dt.setPropertyValue("IsFixed", True)
@@ -2064,6 +2071,12 @@ def test_header_fields_keep_properties_on_roundtrip_uno(ctx, doc):
         dv.Year, dv.Month, dv.Day = 2020, 1, 2
         dt.setPropertyValue("DateTimeValue", dv)
         header.insertTextContent(cur, dt, False)
+        header.insertString(cur, " | ", False)
+
+        dt_live = doc.createInstance("com.sun.star.text.textfield.DateTime")
+        dt_live.setPropertyValue("IsDate", True)
+        dt_live.setPropertyValue("IsFixed", False)
+        header.insertTextContent(cur, dt_live, False)
         header.insertString(cur, " | ", False)
 
         au = doc.createInstance("com.sun.star.text.textfield.Author")
@@ -2086,7 +2099,7 @@ def test_header_fields_keep_properties_on_roundtrip_uno(ctx, doc):
         doc.getTextFields().refresh()
 
         restored_header = style.getPropertyValue("HeaderText")
-        fields_by_svc = {}
+        fields_by_svc: dict[str, list] = {}
         para_enum = restored_header.createEnumeration()
         while enum_has_more(para_enum):
             para = para_enum.nextElement()
@@ -2097,25 +2110,35 @@ def test_header_fields_keep_properties_on_roundtrip_uno(ctx, doc):
                     tf = portion.getPropertyValue("TextField")
                     for svc in ("FileName", "DateTime", "Author", "Chapter"):
                         if tf.supportsService(f"com.sun.star.text.textfield.{svc}"):
-                            fields_by_svc[svc] = tf
+                            fields_by_svc.setdefault(svc, []).append(tf)
 
         assert set(fields_by_svc) == {"FileName", "DateTime", "Author", "Chapter"}, fields_by_svc
+        assert len(fields_by_svc["FileName"]) == 2
+        assert len(fields_by_svc["DateTime"]) == 2
 
-        rf_fn = fields_by_svc["FileName"]
+        rf_fn, rf_fn_fixed = fields_by_svc["FileName"]
         assert rf_fn.getPropertyValue("FileFormat") == 2
+        assert rf_fn.getPropertyValue("IsFixed") is False
         assert rf_fn.getPropertyValue("CurrentPresentation") == "contract"
 
-        rf_dt = fields_by_svc["DateTime"]
+        assert rf_fn_fixed.getPropertyValue("FileFormat") == 0
+        assert rf_fn_fixed.getPropertyValue("IsFixed") is True
+        assert rf_fn_fixed.getPropertyValue("CurrentPresentation") == "X"
+
+        rf_dt, rf_dt_live = fields_by_svc["DateTime"]
         assert rf_dt.getPropertyValue("IsDate") is True
         assert rf_dt.getPropertyValue("IsFixed") is True
         rf_dv = rf_dt.getPropertyValue("DateTimeValue")
         assert (rf_dv.Year, rf_dv.Month, rf_dv.Day) == (2020, 1, 2)
 
-        rf_au = fields_by_svc["Author"]
+        assert rf_dt_live.getPropertyValue("IsDate") is True
+        assert rf_dt_live.getPropertyValue("IsFixed") is False
+
+        rf_au = fields_by_svc["Author"][0]
         assert rf_au.getPropertyValue("IsFixed") is True
         assert rf_au.getPropertyValue("FullName") is True
         assert rf_au.getPropertyValue("Content") == "Other Person"
 
-        rf_ch = fields_by_svc["Chapter"]
+        rf_ch = fields_by_svc["Chapter"][0]
         assert rf_ch.getPropertyValue("ChapterFormat") == 2
         assert rf_ch.getPropertyValue("Level") == 1

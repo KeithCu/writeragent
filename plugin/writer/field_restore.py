@@ -26,15 +26,7 @@ import uno
 from plugin.doc.text_helpers import FAILED, go_right, iter_elements, iter_portions
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
-from .html_export import (
-    CHAPTER_FORMAT_NAMES,
-    CHAPTER_FORMAT_VALS,
-    FILE_FORMAT_NAMES,
-    FILE_FORMAT_VALS,
-    PAGE_FIELD_SERVICES,
-    PAGE_NUMBER_NUMBERING_TYPE_NAMES,
-    PAGE_NUMBER_NUMBERING_TYPE_VALS,
-)
+from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE
 
 log = logging.getLogger("writeragent.writer")
 
@@ -72,28 +64,9 @@ _FIELD_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _FIELD_TITLE_TO_SERVICE = {
-    **PAGE_FIELD_SERVICES,
-    "time": "com.sun.star.text.textfield.DateTime",
-    "date": "com.sun.star.text.textfield.DateTime",
-    "chapter": "com.sun.star.text.textfield.Chapter",
-    "author-name": "com.sun.star.text.textfield.Author",
-    "author-initials": "com.sun.star.text.textfield.Author",
-    "file-name": "com.sun.star.text.textfield.FileName",
+    **{title: spec.service for title, spec in HEADER_FIELD_SPECS.items()},
     "title": "com.sun.star.text.textfield.docinfo.Title",
     "subject": "com.sun.star.text.textfield.docinfo.Subject",
-}
-
-_FIELD_FLAG_PROPERTIES: dict[str, tuple[str, bool]] = {
-    "date": ("IsDate", True),
-    "time": ("IsDate", False),
-    "author-name": ("FullName", True),
-    "author-initials": ("FullName", False),
-}
-
-_PAGE_NUMBER_SUBTYPE_VALS: dict[str, str] = {
-    "0": "PREV",
-    "1": "CURRENT",
-    "2": "NEXT",
 }
 
 _MAX_NESTED_TEXT_DEPTH = 4
@@ -133,68 +106,48 @@ def _parse_enum_attr(
 
 
 def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
-    props = []
-    if title == "page-number":
-        st_raw = attrs.get("data-subtype")
-        if st_raw is not None:
-            st_raw_upper = st_raw.strip().upper()
-            st_name = _PAGE_NUMBER_SUBTYPE_VALS.get(st_raw_upper, st_raw_upper)
-            if st_name not in ("PREV", "CURRENT", "NEXT"):
-                log.warning("Unknown PageNumber SubType attribute %r, defaulting to CURRENT", st_raw)
-                st_name = "CURRENT"
-            if st_name != "CURRENT":
-                props.append(f"subtype={st_name}")
-        off_raw = attrs.get("data-offset")
-        if off_raw is not None:
-            try:
-                off_val = int(off_raw)
-                if off_val != 0:
-                    props.append(f"offset={off_val}")
-            except ValueError:
-                pass
-    if title in PAGE_FIELD_SERVICES:
-        num_raw = attrs.get("data-numbering-type")
-        if num_raw is not None:
-            nt_name = _parse_enum_attr(
-                num_raw, PAGE_NUMBER_NUMBERING_TYPE_NAMES, PAGE_NUMBER_NUMBERING_TYPE_VALS, "ARABIC", "field NumberingType",
-            )
-            if nt_name != "ARABIC":
-                props.append(f"numbering_type={nt_name}")
-    elif title == "file-name":
-        ff_raw = attrs.get("data-file-format")
-        if ff_raw is not None:
-            ff_name = _parse_enum_attr(ff_raw, FILE_FORMAT_NAMES, FILE_FORMAT_VALS, "FULL", "FileName FileFormat")
-            if ff_name != "FULL":
-                props.append(f"file_format={ff_name}")
-        if attrs.get("data-fixed", "").strip().lower() in ("true", "1"):
-            props.append("fixed=1")
-            if "data-content" in attrs:
-                props.append(f"content={url_quote(attrs['data-content'], safe='')}")
-    elif title in ("date", "time"):
-        if attrs.get("data-fixed", "").strip().lower() in ("true", "1"):
-            props.append("fixed=1")
-            dt_raw = attrs.get("data-datetime", "").strip()
-            if dt_raw:
-                props.append(f"datetime={dt_raw}")
-    elif title in ("author-name", "author-initials"):
-        if attrs.get("data-fixed", "").strip().lower() in ("true", "1"):
-            props.append("fixed=1")
-            if "data-content" in attrs:
-                props.append(f"content={url_quote(attrs['data-content'], safe='')}")
-    elif title == "chapter":
-        cf_raw = attrs.get("data-chapter-format")
-        if cf_raw is not None:
-            cf_name = _parse_enum_attr(cf_raw, CHAPTER_FORMAT_NAMES, CHAPTER_FORMAT_VALS, "NAME", "Chapter ChapterFormat")
-            if cf_name != "NAME":
-                props.append(f"chapter_format={cf_name}")
-        lvl_raw = attrs.get("data-level")
-        if lvl_raw is not None:
-            try:
-                lvl_val = int(lvl_raw)
-                if lvl_val != 0:
-                    props.append(f"level={lvl_val}")
-            except ValueError:
-                pass
+    props: list[str] = []
+    spec = HEADER_FIELD_SPECS.get(title)
+    if spec is not None:
+        is_fixed = attrs.get("data-fixed", "").strip().lower() in ("true", "1")
+        fixed_emitted = False
+        for prop in spec.props:
+            if prop.kind in ("fixed_text", "fixed_datetime"):
+                if not is_fixed:
+                    continue
+                if not fixed_emitted:
+                    props.append("fixed=1")
+                    fixed_emitted = True
+                raw = attrs.get(prop.attr)
+                if raw is None:
+                    continue
+                if prop.kind == "fixed_text":
+                    props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
+                else:
+                    dt_raw = raw.strip()
+                    if UNO_DATETIME_RE.fullmatch(dt_raw):
+                        props.append(f"{prop.token_key}={dt_raw}")
+                    elif dt_raw:
+                        log.warning("Invalid field datetime attribute %r, dropping", raw)
+                continue
+            raw = attrs.get(prop.attr)
+            if raw is None:
+                continue
+            if prop.kind in ("enum_int", "page_subtype"):
+                assert prop.names is not None and prop.vals is not None
+                name = _parse_enum_attr(raw, prop.names, prop.vals, prop.default, prop.label)
+                if name != prop.default:
+                    props.append(f"{prop.token_key}={name}")
+            elif prop.kind in ("int", "level"):
+                try:
+                    val = int(raw)
+                except ValueError:
+                    continue
+                if prop.kind == "level" and not 0 <= val <= 9:
+                    log.warning("Out-of-range Chapter Level attribute %r, dropping", raw)
+                    continue
+                if val != prop.default:
+                    props.append(f"{prop.token_key}={val}")
 
     prop_str = ("|" + "|".join(props)) if props else ""
     return f"[[WA-FIELD:{field_nonce}:{title}{prop_str}]]"
@@ -242,23 +195,9 @@ def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
     return "".join(out_chunks)
 
 
-def _page_field_properties(title: str, props: dict[str, str]) -> list[tuple[str, Any]]:
-    # LibreOffice creates both fields with NumberingType 0 (CHARS_UPPER_LETTER), which
-    # shows three pages as "C", so NumberingType is always set.
-    pairs: list[tuple[str, Any]] = [
-        ("NumberingType", PAGE_NUMBER_NUMBERING_TYPE_VALS[props.get("numbering_type", "ARABIC")]),
-    ]
-    if title == "page-number":
-        pairs += [
-            ("SubType", uno.Enum("com.sun.star.text.PageNumberType", props.get("subtype", "CURRENT"))),
-            ("Offset", int(props.get("offset", "0"))),
-        ]
-    return pairs
-
-
 def _parse_uno_datetime(dt_str: str) -> Any:
     """Parse YYYY-MM-DDTHH:MM:SS into a com.sun.star.util.DateTime struct."""
-    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})", dt_str)
+    m = UNO_DATETIME_RE.fullmatch(dt_str)
     if not m:
         return None
     dt: Any = uno.createUnoStruct("com.sun.star.util.DateTime")
@@ -267,35 +206,39 @@ def _parse_uno_datetime(dt_str: str) -> Any:
 
 
 def _restored_field_properties(title: str, props: dict[str, str]) -> list[tuple[str, Any]]:
-    if title in PAGE_FIELD_SERVICES:
-        return _page_field_properties(title, props)
-    pairs: list[tuple[str, Any]] = [_FIELD_FLAG_PROPERTIES[title]] if title in _FIELD_FLAG_PROPERTIES else []
-    if title == "file-name":
-        if "file_format" in props and props["file_format"] in FILE_FORMAT_VALS:
-            pairs.append(("FileFormat", FILE_FORMAT_VALS[props["file_format"]]))
-        if props.get("fixed") == "1":
-            pairs.append(("IsFixed", True))
-            if "content" in props:
-                pairs.append(("CurrentPresentation", url_unquote(props["content"])))
-    elif title in ("date", "time"):
-        if props.get("fixed") == "1":
-            pairs.append(("IsFixed", True))
-            if "datetime" in props:
-                dt_val = _parse_uno_datetime(props["datetime"])
+    spec = HEADER_FIELD_SPECS.get(title)
+    if spec is None:
+        return []
+    pairs: list[tuple[str, Any]] = [spec.fixed_flag] if spec.fixed_flag is not None else []
+    fixed_set = False
+    for prop in spec.props:
+        if prop.kind in ("fixed_text", "fixed_datetime"):
+            if props.get("fixed") != "1":
+                continue
+            if not fixed_set:
+                pairs.append(("IsFixed", True))
+                fixed_set = True
+            if prop.token_key not in props:
+                continue
+            if prop.kind == "fixed_text":
+                # For Author, Content and CurrentPresentation both map to FIELD_PROP_PAR1 (unomap.cxx:830-832).
+                pairs.append((prop.uno_name, url_unquote(props[prop.token_key])))
+            else:
+                dt_val = _parse_uno_datetime(props[prop.token_key])
                 if dt_val is not None:
-                    pairs.append(("DateTimeValue", dt_val))
-    elif title in ("author-name", "author-initials"):
-        if props.get("fixed") == "1":
-            pairs.append(("IsFixed", True))
-            if "content" in props:
-                val = url_unquote(props["content"])
-                pairs.append(("Content", val))
-                pairs.append(("CurrentPresentation", val))
-    elif title == "chapter":
-        if "chapter_format" in props and props["chapter_format"] in CHAPTER_FORMAT_VALS:
-            pairs.append(("ChapterFormat", CHAPTER_FORMAT_VALS[props["chapter_format"]]))
-        if "level" in props:
-            pairs.append(("Level", int(props["level"])))
+                    pairs.append((prop.uno_name, dt_val))
+        elif prop.kind == "page_subtype":
+            raw_val = props.get(prop.token_key)
+            pairs.append((prop.uno_name, uno.Enum("com.sun.star.text.PageNumberType", raw_val if raw_val is not None else str(prop.default))))
+        elif prop.kind == "enum_int":
+            assert prop.vals is not None
+            raw_val = props.get(prop.token_key)
+            if prop.always_set or (raw_val is not None and raw_val in prop.vals):
+                pairs.append((prop.uno_name, prop.vals[raw_val if raw_val is not None else str(prop.default)]))
+        elif prop.kind in ("int", "level"):
+            raw_val = props.get(prop.token_key)
+            if prop.always_set or raw_val is not None:
+                pairs.append((prop.uno_name, int(raw_val) if raw_val is not None else int(prop.default)))
     return pairs
 
 

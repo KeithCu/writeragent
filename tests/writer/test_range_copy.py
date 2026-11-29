@@ -378,8 +378,8 @@ def test_copy_field_into_copies_fixed_and_format_properties():
         ),
         (
             "com.sun.star.text.textfield.Author",
-            {"FullName": True, "IsFixed": True, "Content": "Other Person", "CurrentPresentation": "Other Person"},
-            {"FullName": True, "IsFixed": True, "Content": "Other Person", "CurrentPresentation": "Other Person"},
+            {"FullName": True, "IsFixed": True, "Content": "Other Person"},
+            {"FullName": True, "IsFixed": True, "Content": "Other Person"},
         ),
         ("com.sun.star.text.textfield.Chapter", {"ChapterFormat": 2, "Level": 1}, {"ChapterFormat": 2, "Level": 1}),
     ):
