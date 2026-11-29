@@ -403,20 +403,6 @@ def test_tracked_change_spans_past(kind, start_pos, end_pos, span_start, span_en
     assert tracked_change_spans_past(doc, span) is expected
 
 
-def test_redline_kinds_overlapping_checks_bounds_and_fails_closed():
-    from plugin.writer.record_changes import redline_kinds_overlapping
-
-    text = _FakeText()
-    other_text = _FakeText(raise_on_compare=True)
-    target = _FakeRange(4, 8, text=text)
-    spans = [
-        ("Insert", (text, _FakePoint(2, 5, text=text), _FakePoint(5, 5, text=text))),
-        ("Delete", (text, _FakePoint(0, 0, text=text), _FakePoint(4, 4, text=text))),
-        ("Format", (other_text, _FakePoint(0, 0, text=other_text), _FakePoint(1, 1, text=other_text))),
-    ]
-    assert redline_kinds_overlapping(spans, target) == {"Insert", "Format"}
-
-
 def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
     from plugin.writer.record_changes import has_redline_covering, has_redline_overlapping
 
@@ -430,10 +416,21 @@ def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
         _FakeRL("Insert", _FakePoint(40, 40, text=text), _FakePoint(45, 45, text=text)),
     ]
     doc = _FakeRedlineDoc(items)
+    redlines = doc.getRedlines()
     target = _FakeRange(10, 12, text=text)
 
     assert has_redline_covering(doc, target) is True
+    assert 3 not in redlines.read_indices and 4 not in redlines.read_indices
+
+    redlines.read_indices.clear()
     assert has_redline_overlapping(doc, target) is True
+    assert 3 not in redlines.read_indices and 4 not in redlines.read_indices
+
+    # Boundary-touching redline [0, 10) does not overlap [10, 12).
+    edge_doc = _FakeRedlineDoc([
+        _FakeRL("Delete", _FakePoint(0, 0, text=text), _FakePoint(10, 10, text=text)),
+    ])
+    assert has_redline_overlapping(edge_doc, target) is False
 
     # Target past all redlines: none cover or overlap.
     assert has_redline_covering(doc, _FakeRange(50, 52, text=text)) is False

@@ -2318,7 +2318,7 @@ def test_body_blocks_fast_paths_paragraphs_without_overlapping_deletions():
 
     deletions = MagicMock()
     deletions.state_at.return_value = DeletionState(False)
-    deletions.overlaps.side_effect = lambda el: el is para2
+    deletions.overlaps.side_effect = lambda el, **_kw: el is para2
 
     with patch("plugin.doc.text_helpers.TrackedDeletions", return_value=deletions):
         text, offsets, struck = read_visible_body(model)
@@ -2326,5 +2326,6 @@ def test_body_blocks_fast_paths_paragraphs_without_overlapping_deletions():
     assert text == "plain paragraph\nlive"
     assert offsets == []
     assert struck == []
+    deletions.overlaps.assert_any_call(para1, include_edges=True)
     para1.createEnumeration.assert_not_called()
     para2.createEnumeration.assert_called_once_with()
