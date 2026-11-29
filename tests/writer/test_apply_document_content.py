@@ -1112,8 +1112,8 @@ def test_outline_undo_says_when_rollback_fails():
     with patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="Agent Edit"):
         with pytest.raises(ToolExecutionError) as exc_info:
             ApplyDocumentContent()._outline_undo(doc, session, failing_run)
-    assert exc_info.value.code == "HYPERLINK_UPDATE_FAILED"
-    assert "could not be rolled back" in str(exc_info.value)
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "undo failed" in str(exc_info.value)
     assert "boom" in str(exc_info.value)
 
     mgr.undo.side_effect = None
@@ -1710,7 +1710,6 @@ def test_one_string_and_list_content_reach_import_the_same() -> None:
 
 
 def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() -> None:
-    from types import SimpleNamespace
 
     ctx = _edit_ctx()
     tables = MagicMock()
@@ -1730,15 +1729,13 @@ def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() 
          ), \
          patch("plugin.writer.apply_document_content.commit_or_rollback") as mock_cor:
         def run_mutate(_doc, _title, mutate, session=None):
+            from plugin.doc.compound_undo import UndoOutcome
+
             try:
                 mutate()
-                return SimpleNamespace(
-                    mutate_error=None, rolled_back=False, nothing_landed=False, rollback_error=None
-                )
+                return UndoOutcome()
             except Exception as exc:
-                return SimpleNamespace(
-                    mutate_error=exc, rolled_back=True, nothing_landed=True, rollback_error=None
-                )
+                return UndoOutcome(mutate_error=exc, rolled_back=True)
 
         mock_cor.side_effect = run_mutate
         res = ApplyDocumentContent().execute(

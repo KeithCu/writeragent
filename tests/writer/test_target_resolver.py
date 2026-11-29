@@ -179,6 +179,7 @@ def test_resolve_target_cursor_case_sensitive_forwarding(monkeypatch):
 
 def _insert_ctx():
     doc = MagicMock()
+    doc.getPropertyValue.side_effect = lambda name: False if name == "RecordChanges" else MagicMock()
     undo_mgr = MagicMock()
     undo_mgr.isLocked.return_value = False
     entered: dict[str, str] = {}
@@ -203,8 +204,9 @@ def test_insert_at_target_search_deletes_then_inserts_inside_the_bracket(monkeyp
 
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
-    res = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, fake_insert, what="the thing")
+    res, recorded = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, fake_insert, what="the thing")
     assert res is None
+    assert recorded is False
     # The delete and the insert both run inside the outer undo group (record_mutation's own group nests in it).
     assert call_order[0][0] == "enterUndoContext"
     assert call_order[-1] == "leaveUndoContext"
@@ -223,7 +225,7 @@ def test_insert_at_target_replace_match_false_keeps_the_match(monkeypatch):
         inserted_cursors.append(c)
         return None
 
-    res = insert_at_target(
+    res, recorded = insert_at_target(
         ctx,
         {"target": "search", "old_content": "needle"},
         fake_insert,
@@ -231,6 +233,7 @@ def test_insert_at_target_replace_match_false_keeps_the_match(monkeypatch):
         replace_match=False,
     )
     assert res is None
+    assert recorded is False
     cursor.setString.assert_not_called()
     assert inserted_cursors == [cursor]
 
@@ -241,16 +244,18 @@ def test_insert_at_target_non_search_is_one_undo_step(monkeypatch):
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
     # Default undo_title starts with "WriterAgent edit#"
-    res = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing")
+    res, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing")
     assert res is None
+    assert recorded is False
     cursor.setString.assert_not_called()
     # The first group entered is the outer one; record_mutation's nests inside it.
     assert str(undo_mgr.enterUndoContext.call_args_list[0].args[0]).startswith("WriterAgent edit#")
 
     # Explicit undo_title uses the provided string
     undo_mgr.reset_mock()
-    res = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing", undo_title="Custom Title")
+    res, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing", undo_title="Custom Title")
     assert res is None
+    assert recorded is False
     cursor.setString.assert_not_called()
     assert undo_mgr.enterUndoContext.call_args_list[0].args == ("Custom Title",)
 
@@ -259,8 +264,9 @@ def test_insert_at_target_resolver_error_is_the_tool_error(monkeypatch):
     ctx, undo_mgr = _insert_ctx()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", MagicMock(side_effect=ValueError("nope")))
 
-    res = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, lambda c: None, what="the thing")
+    res, recorded = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, lambda c: None, what="the thing")
     assert res == {"status": "error", "code": "TOOL_EXECUTION_ERROR", "message": "nope"}
+    assert recorded is False
     undo_mgr.enterUndoContext.assert_not_called()
 
 
@@ -272,8 +278,9 @@ def test_insert_at_target_insert_failure_rolls_back_with_code(monkeypatch):
     def bad_insert(c: Any) -> None:
         raise RuntimeError("boom")
 
-    res = insert_at_target(ctx, {"target": "end"}, bad_insert, what="the thing", code="INSERT_FRAME_FAILED")
+    res, recorded = insert_at_target(ctx, {"target": "end"}, bad_insert, what="the thing", code="INSERT_FRAME_FAILED")
     assert res is not None
+    assert recorded is False
     assert res["status"] == "error"
     assert res["code"] == "INSERT_FRAME_FAILED"
     assert res["message"] == "Failed to insert the thing; the change was rolled back (boom)."
@@ -286,8 +293,9 @@ def test_insert_at_target_locked_undo_changes_nothing(monkeypatch):
     cursor = MagicMock()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
-    res = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, lambda c: None, what="the thing")
+    res, recorded = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, lambda c: None, what="the thing")
     assert res is not None
+    assert recorded is False
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
     assert "the document was not changed" in res["message"]
@@ -300,8 +308,9 @@ def test_insert_at_target_insert_error_dict_is_returned_after_rollback(monkeypat
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
     err_dict = {"status": "error", "code": "INVALID_PARAM", "message": "already exists"}
-    res = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
+    res, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
     assert res == err_dict
+    assert recorded is False
     undo_mgr.undo.assert_called_once()
 
 
@@ -350,8 +359,9 @@ def test_insert_at_target_error_dict_rolls_back_and_drops_session_changes(monkey
     session.changes = []
     session.record_mutation.side_effect = lambda fn: fn()
     with patch("plugin.writer.target_resolver.run_in_review_session", side_effect=lambda _d, _c, fn: fn(session)) as run_rev:
-        res_on = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
+        res_on, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
     assert res_on == err_dict
+    assert recorded is False
     run_rev.assert_called_once()
     session.discard_changes_since.assert_called_once_with(0)
     undo_mgr.undo.assert_called_once()
@@ -401,3 +411,23 @@ def test_request_insert_range_uses_pinned_range_without_reading_controller():
 
     assert request_insert_range(ctx) == (pinned_rng, False)
     ctx.doc.getCurrentController.assert_not_called()
+
+
+def test_insert_at_target_returns_recorded_state(monkeypatch):
+    ctx, _ = _insert_ctx()
+    cursor = MagicMock()
+    monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
+    monkeypatch.setattr("plugin.writer.target_resolver.is_recording_changes", lambda doc: True)
+
+    err, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing")
+    assert err is None
+    assert recorded is True
+
+    err, recorded = insert_at_target(
+        ctx,
+        {"target": "end"},
+        lambda c: {"status": "error", "code": "FAIL", "message": "nope"},
+        what="the thing",
+    )
+    assert err == {"status": "error", "code": "FAIL", "message": "nope"}
+    assert recorded is False

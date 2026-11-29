@@ -4,9 +4,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compound undo context helper for grouping document mutations into a single undo step.
 
-LibrePy and WriterAgent both use this to wrap document modifications into one Ctrl+Z step
-without depending on ``edit_review.py``. ``UndoStepOrRollback`` adds automatic rollback-on-raise
-for multi-step Calc writes and egress helpers.
+LibrePy and WriterAgent both use ``WriterCompoundUndo`` to wrap document modifications into
+one Ctrl+Z step without depending on ``edit_review.py``. ``UndoStepOrRollback`` and
+``commit_or_rollback`` add automatic rollback on failure and raise or return
+``RollbackFailedError`` (code ``ROLLBACK_FAILED``) whenever the edit failed and could not
+be undone.
 """
 
 from __future__ import annotations
@@ -15,7 +17,13 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
-from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, reraise_if_disposed
+from plugin.framework.errors import (
+    ToolExecutionError,
+    WriterAgentException,
+    format_error_payload,
+    is_disposal,
+    reraise_if_disposed,
+)
 
 log = logging.getLogger(__name__)
 
@@ -106,8 +114,8 @@ class WriterCompoundUndo:
     _open: bool
     entered: bool
     leave_error: BaseException | None
-    rollback_error: BaseException | None
-    left_no_entry: bool
+    rollback_reason: BaseException | str | None
+    deferred_to_outer: bool
     _titles_before: tuple[str, ...] | None
 
     def __init__(self, doc: Any, title: str, *, warn: bool = True) -> None:
@@ -118,8 +126,8 @@ class WriterCompoundUndo:
         self._open = False
         self.entered = False
         self.leave_error = None
-        self.rollback_error = None
-        self.left_no_entry = False
+        self.rollback_reason = None
+        self.deferred_to_outer = False
         self._titles_before = None
         try:
             if not hasattr(doc, "getUndoManager"):
@@ -185,33 +193,38 @@ class WriterCompoundUndo:
         A successful rollback also clears Redo so the rolled-back group cannot
         be re-applied via Redo.
 
-        An empty group leaves no entry (``SfxUndoManager::ImplLeaveListAction``),
-        so unchanged titles set ``left_no_entry = True`` and return False. At a full
-        undo stack, ``EnterListAction`` drops the oldest entry on entry and
-        ``ImplLeaveListAction`` does not restore it, so an empty group leaves
-        ``before[:-1]``. ``left_no_entry`` is set only when the closed group was
-        empty and outermost. With an enclosing group open, or after a non-empty
-        stack was cleared, it stays False because the stack cannot tell.
+        Sets ``rollback_reason`` and returns False whenever the context entered
+        but could not be rolled back (close failed, stack unreadable, another
+        entry sits on top, the stack was cleared, or ``undo`` raised). Leaves
+        ``rollback_reason`` as None when the context never entered, when an
+        empty outermost group left no entry (``SfxUndoManager::ImplLeaveListAction``,
+        ``svl/source/undo/undo.cxx``), or when an enclosing undo group is open so
+        the outer guard owns the rollback.
         """
-        if not self.entered or self._open or self._titles_before is None or self._undo_manager is None:
+        self.rollback_reason = None
+        self.deferred_to_outer = False
+        if not self.entered or self._undo_manager is None:
+            return False
+        if self._open:
+            self.rollback_reason = self.leave_error
+            return False
+        if self._titles_before is None:
+            self.rollback_reason = _UNDO_STACK_UNREADABLE
             return False
         try:
-            # Direct read kept so read failures land in self.rollback_error for ROLLBACK_FAILED rather than returning None.
+            # Direct read kept so read failures land in self.rollback_reason for ROLLBACK_FAILED rather than returning None.
             raw = self._undo_manager.getAllUndoActionTitles()
             after = tuple(raw or ())
             # EnterListAction drops the oldest entry when the undo stack is at its step limit
             # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx), and
             # ImplLeaveListAction removes an empty group without restoring it, leaving before[:-1].
-            # An empty list after a non-empty one is an edit that cleared the stack
-            # (sw UndoManager::DelAllUndoObj), so it says nothing about what landed.
+            # While an enclosing group is open, top-level titles include it and never change,
+            # and isUndoPossible is False (UndoManagerHelper::isUndoPossible,
+            # framework/source/fwe/helper/undomanagerhelper.cxx:944-951).
             if after == self._titles_before or (after and after == self._titles_before[:-1]):
-                # While an enclosing group is open the top-level titles include it and never
-                # change, and isUndoPossible is False (UndoManagerHelper::isUndoPossible,
-                # framework/source/fwe/helper/undomanagerhelper.cxx). When after is empty,
-                # before was also empty, so no outer group is open (an open outer group
-                # would be a title entry) and isUndoPossible is skipped because it is False
-                # on an empty stack.
-                self.left_no_entry = not after or bool(self._undo_manager.isUndoPossible())
+                # Left no entry (ImplLeaveListAction), or an enclosing group owns the undo;
+                # when after is empty, before was also empty so no outer group is open.
+                self.deferred_to_outer = bool(after and not self._undo_manager.isUndoPossible())
                 return False
             if after and after[0] == self._title:
                 self._undo_manager.undo()
@@ -220,12 +233,31 @@ class WriterCompoundUndo:
                 # and this method already returns False when self._open is True.
                 self._undo_manager.clearRedo()
                 return True
+            # An empty after after a non-empty before is an edit that cleared the stack
+            # (sw UndoManager::DelAllUndoObj), so it says nothing about what landed.
+            self.rollback_reason = _NOT_NEWEST_UNDO_STEP
             return False
         except Exception as e:
             reraise_if_disposed(e)
-            self.rollback_error = e
+            self.rollback_reason = e
             log.exception("rollback_if_top failed (title=%r)", self._title)
             return False
+
+
+class RollbackFailedError(ToolExecutionError):
+    """The edit failed and was not undone, so the document may hold part of it."""
+
+    def __init__(self, reason: object, cause: object) -> None:
+        details = cause.details if isinstance(cause, WriterAgentException) else None
+        super().__init__(
+            f"Rollback failed; the document may be only partly edited ({reason}). Cause: {cause}",
+            code="ROLLBACK_FAILED",
+            details=details or None,
+        )
+
+
+_NOT_NEWEST_UNDO_STEP = "the edit was not the newest undo step, so it was not undone"
+_UNDO_STACK_UNREADABLE = "the undo stack could not be read, so the edit was not undone"
 
 
 class UndoStepOrRollback(WriterCompoundUndo):
@@ -234,13 +266,14 @@ class UndoStepOrRollback(WriterCompoundUndo):
     The body's edits land in one group titled *title*. If the body raises, the group is
     closed and then undone, but only while it is still the newest undo entry
     (``rollback_if_top``), so a user edit that landed on top is never undone in its place.
-    The exception is always re-raised, and a disposed document is not rolled back.
-    ``rolled_back`` says whether the undo ran; ``rollback_error`` holds the exception when the
-    undo raised; a caller that reports the body's failure must turn a set ``rollback_error`` into
-    ``rollback_failed_error``, or it reports a partial edit as a clean refusal. With a missing or
-    locked undo manager the
-    body runs without a group (``entered`` is False) and nothing can be rolled back;
-    callers that must refuse in that state should use ``commit_or_rollback``.
+    When the undo runs (or an empty outermost group leaves no entry, or an enclosing
+    group is open to roll back instead), the original exception propagates. When the body
+    failed and could not be undone (``rollback_reason`` is set), ``__exit__`` raises
+    ``RollbackFailedError`` chained from the body exception so callers never report a
+    partial edit as a clean failure. A disposed document is not rolled back and propagates
+    ``DocumentDisposedError``. With a missing or locked undo manager the body runs without
+    a group (``entered`` is False) and nothing can be rolled back; callers that must refuse
+    in that state should use ``commit_or_rollback``.
 
     Implemented as a class rather than ``@contextmanager``, as every context manager that
     wraps UNO calls should be. When an exception leaves the block, the generator wrapper
@@ -264,22 +297,12 @@ class UndoStepOrRollback(WriterCompoundUndo):
         self.close()
         if isinstance(exc, Exception) and not is_disposal(exc):
             self.rolled_back = self.rollback_if_top()
+            if self.rollback_reason is not None:
+                raise RollbackFailedError(self.rollback_reason, exc) from exc
 
 
 class UndoUnavailable(RuntimeError):
     """Raised when an undo manager cannot be entered or is locked."""
-
-
-def rollback_failed_error(rollback_error: BaseException, cause: object) -> ToolExecutionError:
-    """The ROLLBACK_FAILED error for an edit that failed and whose undo then raised.
-
-    The document may hold part of the edit. *cause* is the original failure (an exception
-    or an error message), kept in the text so the reason for the rollback is not lost.
-    """
-    return ToolExecutionError(
-        f"Rollback failed; the document may be only partly edited ({rollback_error}). Cause: {cause}",
-        code="ROLLBACK_FAILED",
-    )
 
 
 @dataclass(frozen=True)
@@ -287,43 +310,33 @@ class UndoOutcome:
     """Result of :func:`commit_or_rollback`.
 
     ``rolled_back`` is True only when ``rollback_if_top`` actually ran undo.
-    ``nothing_landed`` is True when undo ran or the closed outermost group left no undo entry.
-    False on success, when the group did not close, when another entry sits on top, when an
-    enclosing undo group is still open, and when the edit cleared a non-empty undo stack.
     ``error`` is None when the edit succeeded (or when mutate raised and was rolled
-    back; then ``mutate_error`` holds the exception). Otherwise it is one of three dicts:
+    back or left no entry; then ``mutate_error`` holds the exception). Otherwise it is
+    one of three dicts:
 
-    * the dict ``mutate`` returned. Rollback was tried only if the undo context closed.
+    * the dict ``mutate`` returned, when rollback succeeded or left no entry.
     * ``code == "UNDO_CONTEXT_LEAK"``: mutate succeeded but ``leaveUndoContext`` failed.
       The edit is in the document, nothing was rolled back, and the undo group is still
-      open. A caller that checks only ``ROLLBACK_FAILED`` is therefore reporting "the edit
-      landed; the undo group is still open". ``page.py`` and ``styles.py`` turn it into
-      an error that says the text was written.
-    * ``code == "ROLLBACK_FAILED"`` (checked via :attr:`rollback_failure`): mutate failed
-      and the undo that should have reverted it raised. The message carries the original
-      cause; ``mutate_error`` is None even if mutate raised.
+      open. ``page.py`` and ``styles.py`` turn it into an error that says the text was
+      written.
+    * ``code == "ROLLBACK_FAILED"`` (paired with :attr:`rollback_failure`): mutate failed
+      and could not be undone (``undo`` raised, ``leaveUndoContext`` failed, or the group
+      was not the newest top-level undo step). ``error`` is ``format_error_payload`` of
+      ``rollback_failure`` and ``mutate_error`` is None.
     Document disposal still raises from :func:`commit_or_rollback`; it is never stored
     on ``mutate_error``.
-    ``group_closed`` is False when ``leaveUndoContext`` failed: the undo group is still
-    open, nothing was rolled back, and whatever mutate wrote is still in the document.
-    ``nothing_landed`` is never True in that state.
     """
 
     error: dict[str, Any] | None = None
     rolled_back: bool = False
-    nothing_landed: bool = False
     mutate_error: Exception | None = None
-    group_closed: bool = True
+    rollback_failure: RollbackFailedError | None = None
+    deferred: bool = False
 
-    @property
-    def rollback_failure(self) -> dict[str, Any] | None:
-        """The ROLLBACK_FAILED error dict when the rollback itself raised, else None."""
-        if self.error is not None and self.error.get("code") == "ROLLBACK_FAILED":
-            return self.error
-        return None
-
-    def raise_mutate_error(self) -> None:
-        """Re-raise a failed ``mutate`` when the caller uses exception flow."""
+    def raise_failure(self) -> None:
+        """Re-raise a failed rollback or mutate error when the caller uses exception flow."""
+        if self.rollback_failure is not None:
+            raise self.rollback_failure
         if self.mutate_error is not None:
             raise self.mutate_error
 
@@ -340,7 +353,8 @@ def commit_or_rollback(
     Missing or locked undo manager raises UndoUnavailable.
     Rolls back on error dict or exception from mutate. Document disposal is re-raised
     immediately (not returned on the outcome). Other mutate exceptions are returned on
-    ``UndoOutcome.mutate_error``.
+    ``UndoOutcome.mutate_error``, unless rollback failed, in which case ``rollback_failure``
+    holds the ``RollbackFailedError`` and ``error`` holds its formatted payload.
 
     Optional ``session`` (duck-typed review session with ``changes`` and
     ``discard_changes_since``) lets Writer paths drop review records after rollback
@@ -356,6 +370,7 @@ def commit_or_rollback(
     error: dict[str, Any] | None = None
     exc_cause: Exception | None = None
     rolled_back = False
+    rollback_failure: RollbackFailedError | None = None
     changes_snapshot: int | None = None
     if session is not None:
         changes_snapshot = len(session.changes)
@@ -372,14 +387,8 @@ def commit_or_rollback(
         except Exception as exc:
             if is_disposal(exc):
                 exc_cause = exc
-        if not left and error is None and exc_cause is None and group.leave_error is not None:
-            error = {
-                "status": "error",
-                "code": "UNDO_CONTEXT_LEAK",
-                "message": f"Could not close the undo context; the document may stay in one undo group ({group.leave_error}).",
-            }
         failed = error is not None or exc_cause is not None
-        if failed and left:
+        if failed:
             undone = group.rollback_if_top()
             if undone:
                 rolled_back = True
@@ -390,26 +399,34 @@ def commit_or_rollback(
                         session.discard_changes_since(changes_snapshot)
                     except Exception:
                         log.debug("commit_or_rollback: session discard failed", exc_info=True)
-            if group.rollback_error is not None:
-                # Keep the original cause and use a code distinct from a clean rollback.
-                cause = str(error.get("message")) if error and error.get("message") else str(exc_cause)
-                error = format_error_payload(rollback_failed_error(group.rollback_error, cause))
+            if group.rollback_reason is not None:
+                if exc_cause is not None:
+                    cause: object = exc_cause
+                else:
+                    assert error is not None
+                    cause = error.get("message", error)
+                rollback_failure = RollbackFailedError(group.rollback_reason, cause)
+                error = format_error_payload(rollback_failure)
                 exc_cause = None
-
-    nothing_landed = rolled_back or group.left_no_entry
+        elif not left and group.leave_error is not None:
+            error = {
+                "status": "error",
+                "code": "UNDO_CONTEXT_LEAK",
+                "message": f"Could not close the undo context; the document may stay in one undo group ({group.leave_error}).",
+            }
 
     if exc_cause is not None:
         reraise_if_disposed(exc_cause)
         return UndoOutcome(
             error=error,
             rolled_back=rolled_back,
-            nothing_landed=nothing_landed,
             mutate_error=exc_cause,
-            group_closed=left,
+            rollback_failure=rollback_failure,
+            deferred=group.deferred_to_outer,
         )
     return UndoOutcome(
         error=error,
         rolled_back=rolled_back,
-        nothing_landed=nothing_landed,
-        group_closed=left,
+        rollback_failure=rollback_failure,
+        deferred=group.deferred_to_outer,
     )

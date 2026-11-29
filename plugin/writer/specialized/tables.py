@@ -16,7 +16,7 @@ from typing import Any, Callable, TypeVar
 
 _T = TypeVar("_T")
 
-from plugin.doc.compound_undo import UndoStepOrRollback, rollback_failed_error
+from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
     KeepViewSelection,
@@ -677,28 +677,27 @@ def _column_span(grid: list[list[_Box]], left: int, right: int) -> int:
 def _wide_box(grid: list[list[_Box]], idx: int) -> tuple[int, int, int, int] | None:
     """Widest merged box in column *idx*: ``(row, col, span, doomed_columns)``, or None.
 
-    Only named cells count; a box covered by a vertical merge is reported through
-    the cell that starts above it.
+    Covered boxes (``name is None`` from a vertical merge) are included when checking
+    whether a row has multiple boxes in the band or contributes to the doomed span,
+    because ``SwDoc::DeleteCol`` expands across them too; the reported cell is the
+    widest named cell in the band.
 
     ``SwXTableColumns::removeByIndex`` (``sw/source/core/unocore/unotbl.cxx``) calls
     ``SwDoc::DeleteCol`` (``sw/source/core/docnode/ndtbl.cxx``), which expands the
     selection across any wider cell; a full-width row makes LibreOffice delete the whole table.
     """
-    coords = [
-        (row, col)
-        for row, col in _column_band(grid, idx)
-        if grid[row][col][0] is not None
-    ]
-    rows = [row for row, _col in coords]
+    band = _column_band(grid, idx)
+    rows = [row for row, _col in band]
     if len(set(rows)) == len(rows):
         return None
+    named = [(row, col) for row, col in band if grid[row][col][0] is not None]
     spans = [
         (_column_span(grid, grid[row][col][1], grid[row][col][2]), row, col)
-        for row, col in coords
+        for row, col in named
     ]
     span, row, col = max(spans, key=lambda item: item[0])
-    left_min = min(grid[r][c][1] for r, c in coords)
-    right_max = max(grid[r][c][2] for r, c in coords)
+    left_min = min(grid[r][c][1] for r, c in band)
+    right_max = max(grid[r][c][2] for r, c in band)
     doomed = _column_span(grid, left_min, right_max)
     return row, col, span, doomed
 
@@ -948,20 +947,14 @@ def _delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: st
 def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], _T]) -> _T:
     """Run a Writer table mutation with optional review inside an undo rollback guard.
 
-    A failed rollback is reported as ROLLBACK_FAILED because the band, table or cell edit may
-    already be in the document.
+    A failed rollback raises ``RollbackFailedError`` from the guard because the band,
+    table or cell edit may already be in the document.
     """
     # The guard stays outside record_mutation, which keeps its own undo group open while apply
     # runs: XUndoManager.undo refuses inside an open context (impl_doUndoRedo in
     # framework/source/fwe/helper/undomanagerhelper.cxx).
-    group = UndoStepOrRollback(doc, title)
-    try:
-        with group:
-            return record_write(doc, uno_ctx, apply)[0]
-    except Exception as exc:
-        if group.rollback_error is not None:
-            raise rollback_failed_error(group.rollback_error, exc) from exc
-        raise
+    with UndoStepOrRollback(doc, title):
+        return record_write(doc, uno_ctx, apply)[0]
 
 
 def _protected_with_hosts(doc: Any, table: Any, names: list[str], nesting: dict[str, Any]) -> list[str]:

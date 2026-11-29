@@ -1857,23 +1857,11 @@ def apply_to_cursors(
             )
         if outcome.mutate_error is not None:
             error = outcome.mutate_error
-            if not outcome.group_closed:
-                return [], make_tool_error(
-                    "Applied to %d of %d; failed on one match: %s. The undo step could not be closed, so part of the change may be in the document."
-                    % (len(reports), len(cursors), error),
-                    code="TOOL_EXECUTION_ERROR",
-                )
-            # True when the group was undone or left no undo entry (the first write was refused).
-            if outcome.nothing_landed:
-                return [], make_tool_error(
-                    "Nothing was changed: %s" % (error,),
-                    # set_cursor_properties raises ValueError for a value Writer rejects.
-                    code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
-                )
+            msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
             return [], make_tool_error(
-                "Applied to %d of %d; failed on one match: %s. The change could not be rolled back, so part of it may still be in the document."
-                % (len(reports), len(cursors), error),
-                code="TOOL_EXECUTION_ERROR",
+                msg,
+                # set_cursor_properties raises ValueError for a value Writer rejects.
+                code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
             )
 
         err = outcome.error
@@ -1885,12 +1873,7 @@ def apply_to_cursors(
                     % (label, len(reports), err.get("message")),
                     code="UNDO_CONTEXT_LEAK",
                 )
-            if outcome.rollback_failure is not None:
-                return [], make_tool_error(
-                    "Applied to %d of %d; failed on one match: %s. Earlier matches stay applied."
-                    % (len(reports), len(cursors), err.get("message")),
-                    code="ROLLBACK_FAILED",
-                )
+            return [], err
         return reports, None
 
 

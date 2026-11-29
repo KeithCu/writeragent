@@ -33,7 +33,6 @@ from plugin.doc.text_helpers import (
     starts_at_or_after,
     table_visible_text,
     visible_portions,
-    visible_range_text,
     walk_cap_warning,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
@@ -947,7 +946,8 @@ def _raise_if_empty_export(model: Any, content: str, why: str) -> None:
     def has_text() -> bool:
         body = model.getText()
         # Portions cannot see content-control text, so the raw text decides when nothing is struck.
-        text = visible_range_text(model, body) if TrackedDeletions(model) else body.getString()
+        deletions = TrackedDeletions(model)
+        text = deletions.visible_text(body) if deletions else body.getString()
         return bool(text.strip())
 
     if uno_read(has_text, True):
@@ -959,6 +959,7 @@ _PAGE_NUMBER_SUBTYPE_NAMES: dict[int, str] = {
     1: "CURRENT",
     2: "NEXT",
 }
+_PAGE_NUMBER_SUBTYPE_VALS: dict[str, int] = {name: val for val, name in _PAGE_NUMBER_SUBTYPE_NAMES.items()}
 
 # Span titles whose fields carry a NumberingType, mapped to the field service.
 PAGE_FIELD_SERVICES: dict[str, str] = {
@@ -966,8 +967,114 @@ PAGE_FIELD_SERVICES: dict[str, str] = {
     "page-count": "com.sun.star.text.textfield.PageCount",
 }
 
-_PAGE_FIELD_SPAN_RE = re.compile(
-    r'<span\b(?=[^>]*\btitle=["\'](%s)["\'])[^>]*>' % "|".join(PAGE_FIELD_SERVICES),
+FILE_FORMAT_NAMES: dict[int, str] = {
+    0: "FULL",
+    1: "PATH",
+    2: "NAME",
+    3: "NAME_AND_EXT",
+}
+FILE_FORMAT_VALS: dict[str, int] = {name: val for val, name in FILE_FORMAT_NAMES.items()}
+
+CHAPTER_FORMAT_NAMES: dict[int, str] = {
+    0: "NAME",
+    1: "NUMBER",
+    2: "NAME_NUMBER",
+    3: "NO_PREFIX_SUFFIX",
+    4: "DIGIT",
+}
+CHAPTER_FORMAT_VALS: dict[str, int] = {name: val for val, name in CHAPTER_FORMAT_NAMES.items()}
+
+UNO_DATETIME_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})")
+
+
+class FieldPropSpec(NamedTuple):
+    """Spec for one header-field property across export, tokenise, and restore."""
+
+    uno_name: str
+    attr: str
+    token_key: str
+    kind: str  # "enum_int", "page_subtype", "int", "level", "fixed_text", "fixed_datetime"
+    default: Any = None
+    always_set: bool = False
+    names: dict[int, str] | None = None
+    vals: dict[str, int] | None = None
+    label: str = ""
+
+
+class HeaderFieldSpec(NamedTuple):
+    """Spec for one exported/restorable header field span title."""
+
+    service: str
+    props: tuple[FieldPropSpec, ...]
+    fixed_flag: tuple[str, bool] | None = None
+
+
+_NUMBERING_TYPE_SPEC = FieldPropSpec(
+    "NumberingType", "data-numbering-type", "numbering_type", "enum_int",
+    default="ARABIC", always_set=True,
+    names=PAGE_NUMBER_NUMBERING_TYPE_NAMES, vals=PAGE_NUMBER_NUMBERING_TYPE_VALS,
+    label="field NumberingType",
+)
+_PAGE_SUBTYPE_SPEC = FieldPropSpec(
+    "SubType", "data-subtype", "subtype", "page_subtype",
+    default="CURRENT", always_set=True,
+    names=_PAGE_NUMBER_SUBTYPE_NAMES, vals=_PAGE_NUMBER_SUBTYPE_VALS,
+    label="PageNumber SubType",
+)
+_PAGE_OFFSET_SPEC = FieldPropSpec("Offset", "data-offset", "offset", "int", default=0, always_set=True)
+_FILE_FORMAT_SPEC = FieldPropSpec(
+    "FileFormat", "data-file-format", "file_format", "enum_int",
+    default="FULL", names=FILE_FORMAT_NAMES, vals=FILE_FORMAT_VALS,
+    label="FileName FileFormat",
+)
+_CHAPTER_FORMAT_SPEC = FieldPropSpec(
+    "ChapterFormat", "data-chapter-format", "chapter_format", "enum_int",
+    default="NAME", names=CHAPTER_FORMAT_NAMES, vals=CHAPTER_FORMAT_VALS,
+    label="Chapter ChapterFormat",
+)
+_CHAPTER_LEVEL_SPEC = FieldPropSpec("Level", "data-level", "level", "level", default=0)
+
+HEADER_FIELD_SPECS: dict[str, HeaderFieldSpec] = {
+    "page-number": HeaderFieldSpec(
+        "com.sun.star.text.textfield.PageNumber",
+        (_PAGE_SUBTYPE_SPEC, _PAGE_OFFSET_SPEC, _NUMBERING_TYPE_SPEC),
+    ),
+    "page-count": HeaderFieldSpec(
+        "com.sun.star.text.textfield.PageCount",
+        (_NUMBERING_TYPE_SPEC,),
+    ),
+    "file-name": HeaderFieldSpec(
+        "com.sun.star.text.textfield.FileName",
+        (_FILE_FORMAT_SPEC, FieldPropSpec("CurrentPresentation", "data-content", "content", "fixed_text")),
+    ),
+    "date": HeaderFieldSpec(
+        "com.sun.star.text.textfield.DateTime",
+        (FieldPropSpec("DateTimeValue", "data-datetime", "datetime", "fixed_datetime"),),
+        fixed_flag=("IsDate", True),
+    ),
+    "time": HeaderFieldSpec(
+        "com.sun.star.text.textfield.DateTime",
+        (FieldPropSpec("DateTimeValue", "data-datetime", "datetime", "fixed_datetime"),),
+        fixed_flag=("IsDate", False),
+    ),
+    "author-name": HeaderFieldSpec(
+        "com.sun.star.text.textfield.Author",
+        (FieldPropSpec("Content", "data-content", "content", "fixed_text"),),
+        fixed_flag=("FullName", True),
+    ),
+    "author-initials": HeaderFieldSpec(
+        "com.sun.star.text.textfield.Author",
+        (FieldPropSpec("Content", "data-content", "content", "fixed_text"),),
+        fixed_flag=("FullName", False),
+    ),
+    "chapter": HeaderFieldSpec(
+        "com.sun.star.text.textfield.Chapter",
+        (_CHAPTER_FORMAT_SPEC, _CHAPTER_LEVEL_SPEC),
+    ),
+}
+
+_HEADER_FIELD_SPAN_RE = re.compile(
+    r'<span\b(?=[^>]*\btitle=["\'](%s)["\'])[^>]*>' % "|".join(HEADER_FIELD_SPECS),
     re.IGNORECASE,
 )
 
@@ -990,53 +1097,77 @@ def _enum_token(value: Any, names_by_value: dict[int, str], valid_names: Any, de
     return default
 
 
-def _page_number_subtype_to_name(subtype: Any) -> str:
-    """Return a readable SubType enum name ('PREV', 'CURRENT', 'NEXT')."""
-    return _enum_token(subtype, _PAGE_NUMBER_SUBTYPE_NAMES, ("PREV", "CURRENT", "NEXT"), "CURRENT", "PageNumber SubType")
+def _format_uno_datetime(dt: Any) -> str | None:
+    """Format a com.sun.star.util.DateTime struct as YYYY-MM-DDTHH:MM:SS."""
+    if dt is None:
+        return None
+    return f"{dt.Year:04d}-{dt.Month:02d}-{dt.Day:02d}T{dt.Hours:02d}:{dt.Minutes:02d}:{dt.Seconds:02d}"
 
 
-def _numbering_type_to_name(num_type: Any) -> str:
-    """Return a readable NumberingType enum name (e.g. 'ROMAN_UPPER', 'ARABIC')."""
-    return _enum_token(num_type, PAGE_NUMBER_NUMBERING_TYPE_NAMES, PAGE_NUMBER_NUMBERING_TYPE_VALS, "ARABIC", "field NumberingType")
-
-
-def _page_field_props(field: Any) -> dict[str, Any] | None:
-    """Return the span title and properties of a PageNumber or PageCount field, else None."""
-    for title, service in PAGE_FIELD_SERVICES.items():
-        if field.supportsService(service):
-            names = ("SubType", "Offset", "NumberingType") if title == "page-number" else ("NumberingType",)
-            return {"title": title, **{name: field.getPropertyValue(name) for name in names}}
+def _header_field_title(field: Any) -> str | None:
+    """Return the exported span title for *field*, else None."""
+    for title, spec in HEADER_FIELD_SPECS.items():
+        if not field.supportsService(spec.service):
+            continue
+        if spec.fixed_flag is None:
+            return title
+        flag_name, want = spec.fixed_flag
+        if bool(field.getPropertyValue(flag_name)) is want:
+            return title
     return None
 
 
-def extract_page_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
-    """Walk *text_obj* in document order and collect PageNumber and PageCount field properties."""
+def _header_field_props(field: Any, title: str) -> dict[str, Any]:
+    """Read *title* properties from *field* into an export dict."""
+    out: dict[str, Any] = {"title": title}
+    for prop in HEADER_FIELD_SPECS[title].props:
+        if prop.kind in ("fixed_text", "fixed_datetime"):
+            is_fixed = bool(field.getPropertyValue("IsFixed"))
+            out["IsFixed"] = is_fixed
+            if is_fixed:
+                val = field.getPropertyValue(prop.uno_name)
+                out[prop.uno_name] = _format_uno_datetime(val) if prop.kind == "fixed_datetime" else val
+        elif prop.kind in ("int", "level"):
+            out[prop.uno_name] = int(field.getPropertyValue(prop.uno_name))
+        else:
+            out[prop.uno_name] = field.getPropertyValue(prop.uno_name)
+    return out
+
+
+def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
+    """Walk *text_obj* in document order and collect header/footer field properties."""
     fields: list[dict[str, Any]] = []
     for para, state in iter_xtext_paragraphs(text_obj, TrackedDeletions(model).state_at(text_obj)):
         # Must skip the same fields as copy_xtext_into_doc, or the title check skips attribute injection.
         for portion, _unused in visible_portions(para, abort_on_portion_error=True, state=state):
             if uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") == "TextField":
                 try:
-                    # A failed read skips the field instead of inventing CURRENT/0/ARABIC.
-                    props = _page_field_props(portion.getPropertyValue("TextField"))
+                    tf = portion.getPropertyValue("TextField")
+                    title = _header_field_title(tf)
                 except Exception as e:
-                    log.debug("extract_page_fields TextField processing failed: %s", e)
+                    log.debug("extract_header_fields TextField title read failed: %s", e)
                     continue
-                if props is not None:
-                    fields.append(props)
+                if title is None:
+                    continue
+                try:
+                    fields.append(_header_field_props(tf, title))
+                except Exception as e:
+                    # Keep a title-only placeholder so later fields stay aligned with exported spans.
+                    log.debug("extract_header_fields %s property read failed: %s", title, e)
+                    fields.append({"title": title})
     return fields
 
 
-def _inject_page_field_attributes(content: str, fields: list[dict[str, Any]]) -> str:
-    """Add data-subtype/offset/numbering-type to page-number and page-count spans; defaults are omitted."""
+def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) -> str:
+    """Add data-* attributes for non-default header/footer field properties; defaults are omitted."""
     if not content or not fields:
         return content
-    spans = list(_PAGE_FIELD_SPAN_RE.finditer(content))
+    spans = list(_HEADER_FIELD_SPAN_RE.finditer(content))
     span_titles = [m.group(1).lower() for m in spans]
     field_titles = [f["title"] for f in fields]
     if span_titles != field_titles:
         log.warning(
-            "xtext_to_content: page fields mismatch. Extracted %s, found spans %s. Skipping attribute injection.",
+            "xtext_to_content: header fields mismatch. Extracted %s, found spans %s. Skipping attribute injection.",
             field_titles, span_titles,
         )
         return content
@@ -1044,19 +1175,25 @@ def _inject_page_field_attributes(content: str, fields: list[dict[str, Any]]) ->
     last_end = 0
     for match, props in zip(spans, fields):
         attrs = ""
-        # Only inject attributes if different from defaults:
-        # com.sun.star.text.PageNumberType.CURRENT = 1
-        # Offset = 0
-        # ARABIC = 4
-        if props["title"] == "page-number":
-            st_name = _page_number_subtype_to_name(props["SubType"])
-            if st_name != "CURRENT":
-                attrs += f' data-subtype="{st_name}"'
-            if props["Offset"] != 0:
-                attrs += f' data-offset="{props["Offset"]}"'
-        nt_name = _numbering_type_to_name(props["NumberingType"])
-        if nt_name != "ARABIC":
-            attrs += f' data-numbering-type="{nt_name}"'
+        title = props["title"]
+        for spec in HEADER_FIELD_SPECS[title].props:
+            if spec.kind in ("fixed_text", "fixed_datetime"):
+                if props.get("IsFixed"):
+                    attrs += ' data-fixed="true"'
+                    val = props.get(spec.uno_name)
+                    if val:
+                        attrs += f' {spec.attr}="{html_escape(str(val), quote=True)}"'
+                continue
+            if spec.uno_name not in props:
+                continue
+            val = props[spec.uno_name]
+            if spec.kind in ("enum_int", "page_subtype"):
+                assert spec.names is not None and spec.vals is not None
+                name = _enum_token(val, spec.names, spec.vals, spec.default, spec.label)
+                if name != spec.default:
+                    attrs += f' {spec.attr}="{name}"'
+            elif val != spec.default:
+                attrs += f' {spec.attr}="{val}"'
         out.append(content[last_end:match.start()])
         out.append(xhtml_post.inject_attr(match.group(0), attrs) if attrs else match.group(0))
         last_end = match.end()
@@ -1078,7 +1215,7 @@ def xtext_to_content(
     copied into a hidden Writer body's text and run through the same
     XHTML + postprocess stack as ``get_content``.
     """
-    extracted_fields = extract_page_fields(model, text_obj)
+    extracted_fields = extract_header_fields(model, text_obj)
 
     temp_doc = new_blank_writer(ctx)
     if not temp_doc:
@@ -1099,7 +1236,7 @@ def xtext_to_content(
         )
         content = substitute_math_placeholders(content, math_records, ctx)
 
-        content = _inject_page_field_attributes(content, extracted_fields)
+        content = _inject_header_field_attributes(content, extracted_fields)
 
         return content
     finally:

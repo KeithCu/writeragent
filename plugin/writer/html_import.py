@@ -543,7 +543,7 @@ def pending_change_authors(model: Any, region: Any | None = None) -> list[str]:
     authors: list[str] = []
     seen: set[str] = set()
     for rl in iter_elements_limited(redlines.createEnumeration(), redlines.getCount()):
-        if rl.getPropertyValue("RedlineType") not in ("Insert", "Delete"):
+        if rl.getPropertyValue("RedlineType") not in record_changes.INSERT_DELETE_REDLINES:
             continue
         text, _start, _end = redline_bounds(rl)
         if region is not None:
@@ -2279,12 +2279,7 @@ def replace_xtext_with_html(
     except UndoUnavailable:
         raise ToolExecutionError("Could not enter undo context for header/footer import.", code="UNDO_UNAVAILABLE")
 
-    if (failed := outcome.rollback_failure) is not None:
-        raise ToolExecutionError(
-            f"the header/footer was written and could not be rolled back: {failed.get('message')}",
-            code="ROLLBACK_FAILED",
-        )
-    outcome.raise_mutate_error()
+    outcome.raise_failure()
     return report
 
 
