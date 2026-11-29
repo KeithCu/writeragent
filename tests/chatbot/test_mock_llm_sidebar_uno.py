@@ -2250,9 +2250,18 @@ def test_g18_hitl_blocks_record(ctx):
             time.sleep(0.2)
             uno_click(controls["send"])
         if not _wait_send_label("Accept", timeout=20.0) and not approval_active(listener=sl):
-            if approval_active(listener=sl):
-                press_reject(listener=sl)
-            wait_idle(listener=sl, timeout=30.0)
+            # Leave the sidebar idle on skip so g21 does not inherit a pending turn or approval.
+            if not wait_idle(listener=sl, timeout=30.0):
+                controls = getattr(_session, "controls", None) or {}
+                send_ctrl = controls.get("send")
+                if approval_active(listener=sl) or (
+                    send_ctrl is not None and "accept" in _label(send_ctrl).lower()
+                ):
+                    if sl is not None:
+                        press_reject(listener=sl)
+                    elif controls.get("clear") is not None:
+                        uno_click(controls["clear"])
+                    wait_idle(listener=sl, timeout=30.0)
             raise unittest.SkipTest("G18 HITL Accept never appeared")
         press_record(listener=sl)
         st = send_state(listener=sl)

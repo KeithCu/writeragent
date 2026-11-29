@@ -44,6 +44,13 @@ test body). Dispose during close is now **logged** (`LIFECYCLE close_doc dispose
 After a non-pooled close, the harness probes `desktop.getComponents()` and
 prints `LIFECYCLE office dead after close` if URP is already gone.
 
+Before `doc.close(True)`, `close_doc` runs `gc.collect()` then sleeps 50 ms
+(all apps, not Draw-only). That is a **release-order settle** so URP can
+finish `~SvxShape` / `SdrObject` before the drawing item pool dies — not
+proof LibreOffice is healthy. If SalAbort still prints, `#698` fail-closed
+still names that test. Details and soak rates:
+[salabort-svxshape-close.md](../archive/salabort-svxshape-close.md).
+
 ### Windows office death report
 
 When `urp_bridge_dead` is set at the end of `run_all_tests`, `_report_office_exit` waits up to 10 s (`_OFFICE_EXIT_WAIT_SEC`) for `_office.soffice_proc` and prints `OFFICE EXIT soffice_exit=<code> pids=<pids>`. On Windows it also queries the Application event log for `EventID=1000` entries mentioning `soffice` and prints each line as `OFFICE CRASH EVENT | <line>` (`onInitSignal` in `sal/osl/w32/signal.cxx` only excludes `SOFFICE.EXE` from WER, so `soffice.bin` crashes passed on by sal can still emit event 1000).
@@ -57,14 +64,7 @@ When `urp_bridge_dead` is set at the end of `run_all_tests`, `_report_office_exi
 | `0x40000015` (expected, unconfirmed) | VCL `SalAbort` (`RaiseException` + `FatalAppExitW`, no stderr marker on `_WIN32`) | `vcl/source/app/salplug.cxx:SalAbort` |
 | `0` | clean exit, or `SalAbort`'s `RaiseException(0)` when sal returns `EXCEPTION_EXECUTE_HANDLER` (check the crash-event lines) | `vcl/source/app/salplug.cxx:SalAbort`, `sal/osl/w32/signal.cxx:signalHandlerFunction` |
 
-On Windows, `run_all_tests` also logs `OFFICE RESOURCES after <suite> pid=<pid> gdi=<cur>/<peak> user=<cur>/<peak> handles=<n> private_mb=<mb>` after each suite. Windows release builds do not set `ENABLE_HEADLESS` (`configure.ac` requires `using_freetype_fontconfig`), so `vcl/source/app/salplug.cxx:CreateSalInstance` falls through to the `"win"` VCL plugin and every hidden frame allocates real HWNDs and GDI/USER objects. Shard 2 deaths on Windows (GHA runs `46200094474`, `46218554528`, `46220788958`) all landed at tests 242–243 of the third office instance rather than on a single victim test.
-
-Before `doc.close(True)`, `close_doc` runs `gc.collect()` then sleeps 50 ms
-(all apps, not Draw-only). That is a **release-order settle** so URP can
-finish `~SvxShape` / `SdrObject` before the drawing item pool dies — not
-proof LibreOffice is healthy. If SalAbort still prints, `#698` fail-closed
-still names that test. Details and soak rates:
-[salabort-svxshape-close.md](../archive/salabort-svxshape-close.md).
+On Windows, `run_all_tests` also logs `OFFICE RESOURCES after <suite> pid=<pid> gdi=<cur>/<peak> user=<cur>/<peak> handles=<n> private_mb=<mb>` after each suite. Windows release builds do not set `ENABLE_HEADLESS` (`configure.ac` requires `using_freetype_fontconfig`), so `vcl/source/app/salplug.cxx:CreateSalInstance` falls through to the `"win"` VCL plugin and every hidden frame allocates real HWNDs and GDI/USER objects. Shard 2 deaths on Windows (GHA runs `46200094474`, `46218554528`, `46220788958`) all landed at tests 242–243 of the third office instance rather than on a single victim test. Added-scope restart-on-death is deferred pending Keith's decision on reversing the #3998 no-second-office rule above.
 
 **`@with_native_doc` Impress/Draw teardown (Windows):** GHA 35413789298
 (master `609490ec`, 0.8.77) and the same abort on `29079e14`: 122 UNO
