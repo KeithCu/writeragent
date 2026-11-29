@@ -14,12 +14,16 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
+import logging
+from typing import Any, cast
+
 from plugin.framework import keystore
 from plugin.framework.config import (
     api_key_field_text,
     save,
     get_config,
     get_current_endpoint,
+    is_secret_patch_key,
     migrate_secrets_to_keystore,
 )
 from plugin.framework.client.model_fetcher import (
@@ -28,11 +32,12 @@ from plugin.framework.client.model_fetcher import (
     get_text_model,
 )
 from plugin.framework.i18n import N_, _
+from plugin.framework.queue_executor import main
 from plugin.framework.url_utils import normalize_endpoint_url
-
-from typing import Any, cast
+from plugin.framework.worker_pool import BackgroundHandle, run_in_background
 
 from plugin import _manifest
+from plugin.chatbot.dialogs import msgbox
 from plugin.chatbot.settings_fields import (
     build_module_field_specs,
     changed_config_values,
@@ -40,6 +45,8 @@ from plugin.chatbot.settings_fields import (
     stored_select_value,
 )
 from plugin.chatbot.settings_tab_order import iter_settings_field_modules
+
+log = logging.getLogger(__name__)
 
 # English labels stored in image_default_aspect and mapped to image-tool enums.
 # Marked with N_() so gettext extracts them while values remain English strings.
@@ -202,7 +209,11 @@ _LRU_FOR_KEY: dict[str, tuple[str, bool]] = {
 }
 
 
-def apply_settings_result(ctx: Any, result: dict[str, Any], field_specs: list[dict[str, Any]] | None = None) -> None:
+def apply_settings_result(
+    ctx: Any,
+    result: dict[str, Any],
+    field_specs: list[dict[str, Any]] | None = None,
+) -> BackgroundHandle | None:
     """Apply settings dialog result to config. Shared by Writer and Calc.
 
     ``field_specs`` may be the list the dialog built at open; it is rebuilt only when omitted.
@@ -353,12 +364,27 @@ def apply_settings_result(ctx: Any, result: dict[str, Any], field_specs: list[di
     for save_key, val, lru_key, endpoint in lru_rows:
         if save_key in changed:
             _stage_lru(changed, val, lru_key, endpoint)
-    if changed:
-        save(changed)
-    # Migrate only on Settings OK, not inside save(): save() also runs at startup
-    # and from background savers while holding _config_write_lock, where
-    # migrating could pop an OS unlock prompt with nobody at Settings.
-    migrate_secrets_to_keystore()
+    non_secret = {k: v for k, v in changed.items() if not is_secret_patch_key(k)}
+    secret = {k: v for k, v in changed.items() if is_secret_patch_key(k)}
+    if non_secret:
+        save(non_secret)
+    if not secret and not keystore.can_store():
+        return None
+
+    # Secret writes and legacy-slot migration can open an OS keyring unlock
+    # prompt; run them off the UI thread so Settings OK never freezes LibreOffice.
+    def _save_secrets() -> None:
+        try:
+            if secret:
+                save(secret)
+            migrate_secrets_to_keystore()
+        except Exception as exc:
+            log.exception("Failed to save settings secrets")
+            if ctx is not None:
+                msg = _("Failed to save settings: {0}").format(exc)
+                main.post(lambda: msgbox(ctx, _("Error"), msg))
+
+    return run_in_background(_save_secrets, name="settings-secret-save", dedicated=True)
 
 
 def _stage_lru(dest: dict[str, Any], val: Any, lru_key: str, endpoint: str) -> None:

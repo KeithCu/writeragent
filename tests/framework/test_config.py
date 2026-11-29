@@ -1932,3 +1932,57 @@ def test_configured_venv_path_strips_and_maps_unset_to_empty():
     assert configured_venv_path() == "/opt/venv"
     save({"scripting.python_venv_path": ""})
     assert configured_venv_path() == ""
+
+
+def test_secret_save_and_migrate_do_not_hold_config_write_lock_during_keystore(fake_keystore):
+    import threading
+
+    from plugin.framework import keystore
+    from plugin.framework.config import get_api_key_for_endpoint, migrate_secrets_to_keystore
+
+    keystore.reset_for_tests(fake_keystore)
+    entered = threading.Event()
+    release = threading.Event()
+    orig_set = fake_keystore.set
+
+    def _blocking_set(name, value):
+        entered.set()
+        release.wait(timeout=5)
+        orig_set(name, value)
+
+    fake_keystore.set = _blocking_set
+    t = threading.Thread(
+        target=save,
+        args=({"api_keys_by_endpoint": {"https://openrouter.ai/api": "sk-bg"}},),
+    )
+    t.start()
+    try:
+        assert entered.wait(timeout=5)
+        # Non-secret save must not block on _config_write_lock while set_secret is waiting.
+        save({"temperature": 0.4})
+        assert get_config("temperature") == 0.4
+    finally:
+        release.set()
+        t.join(timeout=5)
+
+    assert get_api_key_for_endpoint("https://openrouter.ai/api") == "sk-bg"
+
+    # Also verify migrate_secrets_to_keystore does not hold _config_write_lock across set_secret.
+    keystore.reset_for_tests(None)
+    legacy = "https://api.openai.com/v1"
+    save({"api_keys_by_endpoint": {legacy: "sk-legacy"}})
+    keystore.reset_for_tests(fake_keystore)
+    ref = get_config("api_keys_by_endpoint")[legacy]
+    assert keystore.is_ref(ref) or ref == "sk-legacy"
+
+    entered.clear()
+    release.clear()
+    t2 = threading.Thread(target=migrate_secrets_to_keystore)
+    t2.start()
+    try:
+        assert entered.wait(timeout=5)
+        save({"temperature": 0.6})
+        assert get_config("temperature") == 0.6
+    finally:
+        release.set()
+        t2.join(timeout=5)

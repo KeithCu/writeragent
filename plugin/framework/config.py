@@ -103,9 +103,10 @@ LRU_MAX_ITEMS = 10
 
 _resolved_config_path = None
 _config_uninitialized_warned: bool = False
-# RLock: save holds this while loading; GET-path persist helpers take it
-# too. Same-thread get_config during a nested call must not deadlock.
+# RLock: save holds this while loading/committing JSON; never held across OS keystore calls.
 _config_write_lock = threading.RLock()
+# Serializes secret keystore writes and legacy-slot migrations without blocking non-secret saves.
+_secret_write_lock = threading.RLock()
 
 
 def _resolve_config_path_from_ctx(ctx: Any) -> str:
@@ -561,25 +562,49 @@ def _without_defaults(validated: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in validated.items() if not _config_schema.is_default_value(k, v)}
 
 
-def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
-    """Save a config patch. Validate, drop defaults, write, invalidate, emit."""
-    if not patch:
-        return
-    path = get_config_file_path()
+def is_secret_patch_key(key: str) -> bool:
+    """True when *key* routes secret values through the OS keystore."""
+    return (
+        key == "api_keys_by_endpoint"
+        or _config_schema.is_secret_config_key(key)
+        or key in _config_schema.SECRET_ENTRY_FIELDS
+    )
 
+
+def _resolve_secret_patch(snapshot: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """Resolve secret writes against the OS keystore outside ``_config_write_lock``."""
+    resolved: dict[str, Any] = {}
+    for k, v in patch.items():
+        if k == "api_keys_by_endpoint" and isinstance(v, dict):
+            cur = snapshot.get(k)
+            cur_map = cur if isinstance(cur, dict) else {}
+            slots: dict[str, Any] = {}
+            for slot, secret in v.items():
+                slot_key = str(slot)
+                if secret is _DROP_SLOT:
+                    slots[slot_key] = _DROP_SLOT
+                else:
+                    slots[slot_key] = _secret_to_store(_api_key_secret_name(slot_key), cur_map.get(slot_key), secret)
+            resolved[k] = slots
+        elif _config_schema.is_secret_config_key(k):
+            resolved[k] = _secret_to_store(k, snapshot.get(k), v)
+        elif k in _config_schema.SECRET_ENTRY_FIELDS and isinstance(v, dict):
+            resolved[k] = _merge_secret_entries(k, snapshot.get(k), v)
+        else:
+            resolved[k] = v
+    return resolved
+
+
+def _commit_patch(path: str, resolved: dict[str, Any]) -> list[tuple[str, Any, Any]]:
     effective: list[tuple[str, Any, Any]] = []
     with _config_write_lock:
         loaded = _load(path, fail_on_unrepairable=True)
         merged = dict(loaded)
-        for k, v in patch.items():
+        for k, v in resolved.items():
             if k == "api_keys_by_endpoint" and isinstance(v, dict):
-                merged[k] = _merge_api_key_slots(merged.get(k, {}), v)
+                merged[k] = _apply_api_key_slots(merged.get(k, {}), v)
             elif k == "reasoning_effort" and isinstance(v, dict):
                 merged[k] = _merge_reasoning_effort_slots(merged.get(k, {}), v)
-            elif _config_schema.is_secret_config_key(k):
-                merged[k] = _secret_to_store(k, merged.get(k), v)
-            elif k in _config_schema.SECRET_ENTRY_FIELDS and isinstance(v, dict):
-                merged[k] = _merge_secret_entries(k, merged.get(k), v)
             else:
                 merged[k] = v
 
@@ -587,7 +612,7 @@ def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
 
         to_write = _without_defaults(validated)
 
-        for k in patch:
+        for k in resolved:
             try:
                 default = _config_schema.resolve_default(k)
             except ConfigError:
@@ -598,11 +623,29 @@ def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
                 effective.append((k, new_val, old_val))
 
         if not effective or to_write == loaded:
-            return
+            return []
 
         _commit_config_write(path, to_write, failed="Failed to save config")
+    return effective
 
-    _emit_pending(effective, event_key=event_key)
+
+def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
+    """Save a config patch. Validate, drop defaults, write, invalidate, emit."""
+    if not patch:
+        return
+    path = get_config_file_path()
+
+    if any(is_secret_patch_key(k) for k in patch):
+        with _secret_write_lock:
+            with _config_write_lock:
+                snapshot = _load(path, fail_on_unrepairable=True)
+            resolved = _resolve_secret_patch(snapshot, patch)
+            effective = _commit_patch(path, resolved)
+    else:
+        effective = _commit_patch(path, patch)
+
+    if effective:
+        _emit_pending(effective, event_key=event_key)
 
 
 # --- Per-endpoint API keys ---
@@ -692,7 +735,7 @@ def _merge_secret_entries(key: str, current: Any, new: dict[str, Any]) -> dict[s
 _DROP_SLOT: Any = object()
 
 
-def _merge_api_key_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
+def _apply_api_key_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
     """Return *current* with only the URL slots in *patch* replaced."""
     base = dict(current) if isinstance(current, dict) else {}
     for slot, secret in patch.items():
@@ -700,7 +743,7 @@ def _merge_api_key_slots(current: Any, patch: dict[str, Any]) -> dict[str, Any]:
         if secret is _DROP_SLOT:
             base.pop(slot_key, None)
             continue
-        base[slot_key] = _secret_to_store(_api_key_secret_name(slot_key), base.get(slot_key), secret)
+        base[slot_key] = secret
     return base
 
 
@@ -842,7 +885,7 @@ def migrate_secrets_to_keystore() -> None:
     """Move any plain-text API keys and password config values into the OS keystore."""
     if not keystore.can_store():
         return
-    with _config_write_lock:
+    with _secret_write_lock:
         patch: dict[str, Any] = {}
         orphans: list[str] = []
         slots = get_config("api_keys_by_endpoint")
