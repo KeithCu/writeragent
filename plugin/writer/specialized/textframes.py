@@ -373,7 +373,7 @@ class FrameInsert(ToolWriterTextFramesBase):
                     frame_text.insertString(frame_cursor, text, False)
             return None
 
-        err = insert_at_target(
+        err, _recorded = insert_at_target(
             ctx,
             kwargs,
             mutate,

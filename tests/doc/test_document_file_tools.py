@@ -340,6 +340,7 @@ def test_document_save_and_export_missing_folder(tmp_path):
 
 def _make_calc_doc(sheet_names: tuple[str, ...], *, filter_name: str = "calc8"):
     doc = _make_model(url="file:///tmp/book.ods", uid="uid-calc")
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     doc.getArgs.return_value = (SimpleNamespace(Name="FilterName", Value=filter_name),)
     sheets = MagicMock()
     sheets.getCount.return_value = len(sheet_names)

@@ -141,7 +141,7 @@ def insert_slash_formula_on_main(
     try:
         try:
             outcome = commit_or_rollback(model, _(FORMULA_UNDO_TITLE), mutate)
-            outcome.raise_mutate_error()
+            outcome.raise_failure()
         except Exception as exc:
             log.exception("slash /formula insert failed")
             host.append_output("\n" + format_error_message(exc) + "\n")

@@ -183,51 +183,29 @@ def test_commit_or_rollback_mutation_surfaces_wrapper_errors():
     assert res.get("code") == "WRAPPER"
 
 
-def test_commit_or_rollback_mutation_open_group_omits_rollback_msg_and_extras():
-    from plugin.doc.compound_undo import UndoOutcome
+def test_commit_or_rollback_mutation_rollback_failure_returns_owner_dict():
+    from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome
     from plugin.doc.undo import commit_or_rollback_mutation
+    from plugin.framework.errors import format_error_payload
 
     doc = MagicMock()
-    open_outcome = UndoOutcome(mutate_error=RuntimeError("boom"), group_closed=False)
-    with patch("plugin.doc.undo.commit_or_rollback", return_value=open_outcome):
+    rb = RollbackFailedError("leave failed", RuntimeError("boom"))
+    rb_outcome = UndoOutcome(error=format_error_payload(rb), rollback_failure=rb)
+    with patch("plugin.doc.undo.commit_or_rollback", return_value=rb_outcome):
         res = commit_or_rollback_mutation(
             doc,
             "Title",
             lambda: None,
             "Undo unavail",
-            "Rollback failed",
+            "Change rolled back",
             code="CUSTOM_ERR",
             deleted=0,
         )
     assert res is not None
     assert res["status"] == "error"
-    assert res["code"] == "CUSTOM_ERR"
-    assert "Rollback failed" not in res["message"]
-    assert "undo step could not be closed" in res["message"]
-    assert "deleted" not in res
-
-
-def test_commit_or_rollback_mutation_not_rolled_back_omits_rollback_msg_and_extras():
-    from plugin.doc.compound_undo import UndoOutcome
-    from plugin.doc.undo import commit_or_rollback_mutation
-
-    doc = MagicMock()
-    not_rolled_back = UndoOutcome(mutate_error=RuntimeError("boom"), nothing_landed=False)
-    with patch("plugin.doc.undo.commit_or_rollback", return_value=not_rolled_back):
-        res = commit_or_rollback_mutation(
-            doc,
-            "Title",
-            lambda: None,
-            "Undo unavail",
-            "Rollback failed",
-            code="CUSTOM_ERR",
-            deleted=0,
-        )
-    assert res is not None
-    assert res["status"] == "error"
-    assert res["code"] == "CUSTOM_ERR"
-    assert "Rollback failed" not in res["message"]
-    assert "may still be in the document" in res["message"]
+    assert res["code"] == "ROLLBACK_FAILED"
+    assert "Change rolled back" not in res["message"]
+    assert "leave failed" in res["message"]
     assert "deleted" not in res
 
 

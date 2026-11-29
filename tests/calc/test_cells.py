@@ -2275,6 +2275,7 @@ def test_cells_schema_refuses_mistyped_args(name: str, kwargs: dict[str, Any]):
 
 def _missing_sheet_doc() -> MagicMock:
     doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     sheets = doc.getSheets.return_value
     sheets.hasByName.side_effect = lambda name: name in ("Sheet1", "Data")
     sheets.getElementNames.return_value = ("Sheet1", "Data")
@@ -2503,3 +2504,34 @@ def test_set_style_integer_colors_and_negative_rejected():
     assert bad_hex["status"] == "error"
     assert bad_hex["code"] == "INVALID_PARAM"
     bad_manip.return_value.set_cell_style.assert_not_called()
+
+
+def test_mutate_ranges_failed_rollback_reports_rollback_failed():
+    from plugin.calc.cells import _mutate_ranges
+    from plugin.doc.compound_undo import RollbackFailedError
+    from plugin.framework.errors import UnoObjectError
+    from plugin.tests.testing_utils import FakeUndoManager
+
+    doc = MagicMock()
+    fake_undo = FakeUndoManager(undo_error=RuntimeError("undo broke"))
+    doc.getUndoManager.return_value = fake_undo
+
+    def _apply(step):
+        if step == "A1":
+            fake_undo.record()
+            return {"message": "wrote"}
+        raise UnoObjectError("No sheet named 'B'.", details={"hint": "h"})
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        _mutate_ranges(
+            doc,
+            ["A1", "B1"],
+            undo_title="WriterAgent: Write ranges",
+            apply_one=_apply,
+            done_message="done",
+        )
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "undo broke" in str(exc_info.value)
+    assert "No sheet named 'B'." in str(exc_info.value)
+    assert "Ctrl+Z" not in str(exc_info.value)
+    assert exc_info.value.details["hint"] == "h"
