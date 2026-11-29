@@ -963,7 +963,9 @@ def _insert_header_logo(doc, target_text, img_path, anchor_type, *, name="LogoPi
     return g
 
 
-@native_test
+# Twelve documents x two header get/set round trips, each opening a hidden scratch Writer
+# for the XHTML export; ~8 s on Linux CI, 15-33 s on Windows runners.
+@native_test(timeout=90)
 def test_header_logo_roundtrip_matrix_uno(ctx):
     from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
     from plugin.tests.testing_utils import TestingFactory
