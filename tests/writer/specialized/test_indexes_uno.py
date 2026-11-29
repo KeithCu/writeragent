@@ -1575,5 +1575,8 @@ def test_refresh_toc_entry_refuses_insertion_and_format_change_uno(ctx, doc):
         assert res_fmt.get("status") == "error", res_fmt
         assert res_fmt.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_fmt
         assert "Heading B" not in doc.getText().getString()
+
+        reject_all_changes(doc, ctx)
+        assert find_first(doc, "Heading A").getPropertyValue("CharWeight") == 100.0
     finally:
         toc.IsProtected = True

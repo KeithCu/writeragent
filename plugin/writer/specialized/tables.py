@@ -84,8 +84,6 @@ _CELL_INSERTION_REFUSAL = (
     "on the rewrite is recorded as a tracked change unless the insertion is of the table or row itself, "
     "which the user must accept or reject first. Do not accept or reject the insertion yourself."
 )
-
-
 _ROW_INSERTION_REFUSAL = (
     "Cell %s of table '%s' is in a row that another author inserted as a pending tracked change. With Track "
     "Changes off, writing into it would keep the row when the user rejects that insertion, so the cell was not "
@@ -102,6 +100,9 @@ def _refuse_unrecorded_cell_write(
         if code is not None:
             msg = _CELL_DELETION_REFUSAL if code == "MATCH_CROSSES_DELETION" else _CELL_INSERTION_REFUSAL
             raise ToolExecutionError(msg % (cell_name, name), code=code)
+    # An untracked write into any cell of a pending row keeps that row on Reject All (observed by
+    # probe; no single SwTableLine::UpdateTextChangesOnly branch pins it). Rows by the agent or
+    # office user are left editable by decision, whereas text insertions above are a separate case.
     row = tracked_row_of(ranges[0]) if ranges else None
     if (
         row is not None
@@ -112,6 +113,8 @@ def _refuse_unrecorded_cell_write(
         )
     ):
         raise ToolExecutionError(_ROW_INSERTION_REFUSAL % (cell_name, name), code="MATCH_IN_PENDING_INSERTION")
+
+
 _STRUCK_ROW_REFUSAL = (
     "Cell %s of table '%s' is in a row that is pending deletion as a tracked change (table_get_cells "
     "lists it in deleted_rows). Writing into it would keep the row when the user accepts the deletion, "

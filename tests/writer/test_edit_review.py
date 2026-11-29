@@ -1712,3 +1712,9 @@ def test_edit_is_recorded_uses_review_snapshot():
     ):
         assert edit_is_recorded(doc, review=True) is True
         assert edit_is_recorded(doc, review=None) is False
+
+    with (
+        patch("plugin.writer.edit_review.review_recording_enabled", return_value=True),
+        patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
+    ):
+        assert edit_is_recorded(doc, review=False) is False

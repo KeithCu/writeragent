@@ -2313,7 +2313,7 @@ def test_format_change_check_all_matches_one_scan():
 
 
 def test_replace_refusal_routes_by_recorded():
-    from plugin.writer.search import replace_refusal
+    from plugin.writer.search import SELECTION_CROSSES_DELETION_MESSAGE, replace_refusal
 
     doc = MagicMock()
     found = MagicMock()
@@ -2328,6 +2328,15 @@ def test_replace_refusal_routes_by_recorded():
     assert own is False
     fmt_check.assert_not_called()
     td_cls.assert_called_once_with(doc)
+
+    with (
+        patch("plugin.writer.search.TrackedDeletions"),
+        patch("plugin.writer.search.unrecorded_replace_refusals", return_value=["MATCH_CROSSES_DELETION"]),
+    ):
+        refused, own = replace_refusal(doc, found, recorded=False, selection=True)
+    assert refused["code"] == "MATCH_CROSSES_DELETION"
+    assert refused["message"].startswith(SELECTION_CROSSES_DELETION_MESSAGE)
+    assert own is False
 
     with (
         patch("plugin.writer.search.TrackedDeletions") as td_cls,

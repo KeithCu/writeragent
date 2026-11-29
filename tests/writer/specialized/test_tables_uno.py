@@ -2300,22 +2300,25 @@ def test_unrecorded_set_cell_refuses_cell_of_other_authors_inserted_row_uno(ctx,
     assert t1.getRows().getCount() == 3
 
     # Agent's own row and the office user's own row remain editable with Track Changes off.
-    for own_author in (review_authors.INSERT_AUTHOR, review_authors.office_author(ctx)):
+    for idx, own_author in enumerate((review_authors.INSERT_AUTHOR, review_authors.office_author(ctx)), start=2):
+        tbl_name = f"T{idx}"
+        tbl = _lettered_table(doc, tbl_name)
         with recording_as(doc, ctx, author=own_author):
-            _dispatch_in_cell(doc, ctx, t1, "A1", ".uno:InsertRowsAfter")
+            _dispatch_in_cell(doc, ctx, tbl, "A1", ".uno:InsertRowsAfter")
         with _review_mode(doc, "off"):
-            res_own = TableSetCell().execute_safe(tool_ctx, name="T1", cell="C2", text="ok")
+            res_own = TableSetCell().execute_safe(tool_ctx, name=tbl_name, cell="C2", text="ok")
             assert res_own.get("status") == "ok", (own_author, res_own)
         reject_all_changes(doc, ctx)
 
     # With Track Changes on, writing into Alice's inserted row succeeds and Reject All removes the row.
+    t4 = _lettered_table(doc, "T4")
     with recording_as(doc, ctx, author="Alice"):
-        _dispatch_in_cell(doc, ctx, t1, "A1", ".uno:InsertRowsAfter")
+        _dispatch_in_cell(doc, ctx, t4, "A1", ".uno:InsertRowsAfter")
     with _review_mode(doc, "record"):
-        res_rec = TableSetCell().execute_safe(tool_ctx, name="T1", cell="C2", text="zz")
+        res_rec = TableSetCell().execute_safe(tool_ctx, name="T4", cell="C2", text="zz")
         assert res_rec.get("status") == "ok", res_rec
     reject_all_changes(doc, ctx)
-    assert t1.getRows().getCount() == 3
+    assert t4.getRows().getCount() == 3
 
 
 @native_test
@@ -2324,8 +2327,13 @@ def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
     """While recording, table_set_cell refuses a cell carrying another author's pending Format redline."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     t1 = _lettered_table(doc, "T1")
+    b1 = t1.getCellByName("B1")
+    cur = b1.createTextCursor()
+    cur.gotoEnd(True)
+    before_weight = cur.getPropertyValue("CharWeight")
     with recording_as(doc, ctx, author="Bob"):
-        t1.getCellByName("B1").setPropertyValue("CharWeight", 150.0)
+        cur.setPropertyValue("CharWeight", 150.0)
+    assert cur.getPropertyValue("CharWeight") == 150.0
     redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
     assert redlines_before == [("Format", "Bob")], redlines_before
 
@@ -2336,5 +2344,10 @@ def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
         assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
 
     reject_all_changes(doc, ctx)
-    assert t1.getCellByName("B1").getString() == "b1"
-    assert t1.getCellByName("B1").getPropertyValue("CharWeight") == 100.0
+    assert b1.getString() == "b1"
+    after_cur = b1.createTextCursor()
+    after_cur.gotoEnd(True)
+    assert after_cur.getPropertyValue("CharWeight") == before_weight, (
+        before_weight,
+        after_cur.getPropertyValue("CharWeight"),
+    )
