@@ -550,10 +550,13 @@ def iter_open_models(
     Registered scratch documents (see ``plugin.framework.scratch_writer``) are
     skipped: the user did not open them, so they must not be a lookup target,
     count as an open file, or make a single match ambiguous.
-    An element that fails to resolve is skipped; an enumeration failure ends
-    the walk. With *strict* a real disposal is re-raised; without it the walk
-    also skips models whose ``getCurrentController`` raises. With
-    *propagate_enum_errors* any enumeration failure is re-raised directly.
+    An element that fails to resolve is skipped. By default an enumeration
+    failure ends the walk; with *strict* a real disposal is re-raised, and
+    without it the walk also skips models whose ``getCurrentController``
+    raises. *propagate_enum_errors* overrides *strict* and re-raises any
+    enumeration failure directly (needed by ``get_open_documents``, whose
+    contract re-raises runtime errors through ``reraise_listener_boundary``
+    instead of returning a partial list).
     """
     if desktop is None:
         return
@@ -562,6 +565,7 @@ def iter_open_models(
 
     try:
         comps = desktop.getComponents()
+        # An empty desktop is [] rather than an error (get_open_documents contract).
         if not comps:
             return
         enum = comps.createEnumeration()
@@ -579,6 +583,11 @@ def iter_open_models(
                 if model is not None and not strict:
                     model.getCurrentController()
             except Exception as e:
+                # Leftover hidden HTML-paste Writers can stay on the desktop, and
+                # probing them can raise, including PyUNO "Couldn't convert traceback ... getTypes".
+                # Skip the component so one broken entry does not abort the walk.
+                # Do not log exc_info: formatting a UNO exception can raise the same
+                # traceback-conversion RuntimeException.
                 log.debug("%s element error: %s", label, type(e).__name__)
                 continue
             if model is not None:

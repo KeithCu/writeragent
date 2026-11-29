@@ -726,6 +726,7 @@ def test_iter_open_models_skips_scratch_documents(monkeypatch):
 
 
 def test_iter_open_models_empty_components_returns_empty():
+    """An empty desktop (getComponents() returning None) is not an error even in raise mode."""
     from plugin.framework.uno_context import iter_open_models
 
     desktop = MagicMock()

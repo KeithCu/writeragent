@@ -223,37 +223,6 @@ def resolve_listing_directory(ctx: Any, active_model: Any) -> str | None:
     return get_work_directory(ctx)
 
 
-def _office_model_from_desktop_element(elem: Any) -> Any | None:
-    """Document model for a desktop component, wrapped at this boundary.
-
-    If the element has a controller, use ``controller.getModel()``;
-    otherwise the element is the model.
-    ``guard_uno`` here is the chokepoint (viral wrap from ``get_desktop()`` is
-    not enough for MagicMock tests, and matches panel / open_document_for_read).
-    """
-    if elem is None:
-        return None
-    model = elem
-    try:
-        if hasattr(elem, "getController") and elem.getController():
-            model = elem.getController().getModel()
-    except Exception as exc:
-        # Leftover hidden HTML-paste Writers can stay on the desktop, and
-        # getController/getModel on them can raise, including PyUNO
-        # "Couldn't convert traceback … getTypes". Skip the component so one
-        # broken entry does not abort list_nearby_files.
-        # Do not log exc_info: formatting a UNO exception can raise the same
-        # traceback-conversion RuntimeException.
-        log.debug(
-            "_office_model_from_desktop_element: skip component (%s)",
-            type(exc).__name__,
-        )
-        return None
-    if model is None:
-        return None
-    return guard_uno(model)
-
-
 def _collect_open_file_urls(
     ctx: Any,
     *,
@@ -708,9 +677,7 @@ def get_open_documents(uno_ctx: Any, active_model: Any = None) -> list[dict[str,
         assert_main_thread("document_research.get_open_documents")
         desktop = get_desktop(uno_ctx)
         for raw_model in iter_open_models(desktop, propagate_enum_errors=True, label="get_open_documents"):
-            model: Any = _office_model_from_desktop_element(raw_model)
-            if model is None or not hasattr(model, "getURL"):
-                continue
+            model: Any = guard_uno(raw_model)
             # Same filter as MCP's _real_active_document: the Start Center is a live component but
             # not an OfficeDocument, so skip it — listing it would confuse multi-document targeting.
             if not uno_read(
