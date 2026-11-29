@@ -286,6 +286,47 @@ def test_prepare_windows_writer_factory_reactivates_keeper(
         plugin_tu.set_harness_keeper_uid("")
 
 
+def test_prepare_windows_writer_factory_skips_pooled_harness_writers(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import plugin.tests.testing_utils as plugin_tu
+
+    keeper = MagicMock(name="keeper")
+    keeper.RuntimeUID = "1"
+    keeper.supportsService.side_effect = lambda svc: svc.endswith("TextDocument")
+    frame = MagicMock(name="keeper_frame")
+    keeper.getCurrentController.return_value.getFrame.return_value = frame
+
+    pooled_writer = MagicMock(name="pooled_writer")
+    pooled_writer.RuntimeUID = "5"
+    pooled_writer.supportsService.side_effect = lambda svc: svc.endswith("TextDocument")
+
+    notebook_host = MagicMock(name="notebook_host")
+    notebook_host.RuntimeUID = "6"
+    notebook_host.supportsService.side_effect = lambda svc: svc.endswith("TextDocument")
+
+    paste_writer = MagicMock(name="paste_writer")
+    paste_writer.RuntimeUID = "26"
+    paste_writer.supportsService.side_effect = lambda svc: svc.endswith("TextDocument")
+
+    desktop = MagicMock()
+    desktop.getComponents.return_value.createEnumeration.return_value = FakeUnoEnum(
+        [keeper, pooled_writer, notebook_host, paste_writer]
+    )
+    monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda _ctx: desktop)
+    plugin_tu._NATIVE_DOC_POOL.clear()
+    plugin_tu._NATIVE_DOC_POOL[(1, "writer", True)] = pooled_writer
+    plugin_tu._NATIVE_DOC_POOL[(1, "notebook_host", True)] = notebook_host
+    plugin_tu.set_harness_keeper_uid("1", keeper)
+    try:
+        assert plugin_tu.prepare_windows_writer_factory(object()) == 1
+        assert plugin_tu._windows_leftover_open() == 1
+    finally:
+        plugin_tu._NATIVE_DOC_POOL.clear()
+        plugin_tu._set_windows_leftover_open(0)
+        plugin_tu.set_harness_keeper_uid("")
+
+
 def test_testing_utils_import_names_are_one_module():
     import plugin.tests.testing_utils as plugin_tu
     import tests.testing_utils as tests_tu
@@ -842,7 +883,7 @@ def test_native_doc_impress_teardown_skips_close_when_windows_leftovers(
     monkeypatch.setattr(
         tr.current_office(),
         "request_recycle",
-        lambda: recycle_calls.append("recycle"),
+        lambda reason: recycle_calls.append(reason),
     )
     saved = tu._windows_leftover_open()
     tu._set_windows_leftover_open(1)
@@ -850,7 +891,7 @@ def test_native_doc_impress_teardown_skips_close_when_windows_leftovers(
         with TestingFactory.native_doc(object(), "impress") as got:
             assert got is doc
         assert health_docs == ["impress"]
-        assert recycle_calls == ["recycle"]
+        assert recycle_calls == ["impress close skipped"]
     finally:
         tu._set_windows_leftover_open(saved)
 
@@ -887,7 +928,7 @@ def test_native_doc_draw_teardown_skips_close_when_windows_leftovers(
     monkeypatch.setattr(
         tr.current_office(),
         "request_recycle",
-        lambda: recycle_calls.append("recycle"),
+        lambda reason: recycle_calls.append(reason),
     )
     saved = tu._windows_leftover_open()
     tu._set_windows_leftover_open(2)
@@ -895,7 +936,7 @@ def test_native_doc_draw_teardown_skips_close_when_windows_leftovers(
         with TestingFactory.native_doc(object(), "draw") as got:
             assert got is doc
         assert health_docs == ["draw"]
-        assert recycle_calls == ["recycle"]
+        assert recycle_calls == ["draw close skipped"]
     finally:
         tu._set_windows_leftover_open(saved)
 

@@ -289,13 +289,51 @@ def test_native_suite_sort_key_posix_keeps_path_order(monkeypatch) -> None:
 
 
 def test_office_recycle_request_is_consumed_once() -> None:
-    """Windows Impress teardown asks the runner to recycle after the suite."""
+    """Recycle requests preserve distinct reasons and clear on consume."""
     office = current_office()
-    office.recycle_after_suite = False
-    assert office.consume_recycle_request() is False
-    office.request_recycle()
-    assert office.consume_recycle_request() is True
-    assert office.consume_recycle_request() is False
+    office.consume_recycle_request()
+    assert office.consume_recycle_request() == ""
+    office.request_recycle("timeout")
+    office.request_recycle("draw close skipped")
+    office.request_recycle("timeout")
+    assert office.consume_recycle_request() == "timeout, draw close skipped"
+    assert office.consume_recycle_request() == ""
+
+
+def test_recycle_harness_office_forgets_old_office_and_logs_reason(monkeypatch) -> None:
+    import tests.testing_utils as tu
+
+    office = current_office()
+    saved_proc = office.soffice_proc
+    saved_user_profile = office.options.use_user_profile
+    new_ctx = object()
+    keeper_sentinel = object()
+    logged: list[str] = []
+
+    monkeypatch.setattr(tr, "_terminate_bootstrap_soffice", lambda: None)
+    monkeypatch.setattr(tr.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(tr, "_soffice_pids", lambda: "1234")
+    monkeypatch.setattr(tr, "_bootstrap_office", lambda: new_ctx)
+    monkeypatch.setattr(tr, "_rebootstrap_ctx", lambda _ctx: None)
+    monkeypatch.setattr(tr, "_open_keeper", lambda _ctx: keeper_sentinel)
+    monkeypatch.setattr(tr, "_progress_verbose", lambda msg: logged.append(msg))
+    monkeypatch.setattr(office.options, "use_user_profile", False)
+
+    tu._NATIVE_DOC_POOL.clear()
+    tu._NATIVE_DOC_POOL[(1, "writer", True)] = object()
+    tu._set_windows_leftover_open(3)
+    try:
+        got_ctx, got_keeper = tr._recycle_harness_office(object(), "timeout")
+        assert got_ctx is new_ctx
+        assert got_keeper is keeper_sentinel
+        assert tu._windows_leftover_open() == 0
+        assert len(tu._NATIVE_DOC_POOL) == 0
+        assert any("reason=timeout" in line for line in logged)
+    finally:
+        tu._NATIVE_DOC_POOL.clear()
+        tu._set_windows_leftover_open(0)
+        office.soffice_proc = saved_proc
+        office.options.use_user_profile = saved_user_profile
 
 
 def test_alias_runner_module_points_package_name_at_main(monkeypatch) -> None:
@@ -868,7 +906,7 @@ def test_failed_recycle_fails_the_run(monkeypatch, tmp_path) -> None:
         "from plugin.testing_runner import current_office, native_test\n"
         "@native_test\n"
         "def test_ok(ctx):\n"
-        "    current_office().request_recycle()\n"
+        "    current_office().request_recycle('test')\n"
     )
     ctx = types.SimpleNamespace(getServiceManager=lambda: object())
     summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, ctx)
@@ -1022,7 +1060,7 @@ def test_last_suite_skipped_recycle_does_not_probe_wedged_office(monkeypatch, tm
         "@teardown\n"
         "def _td(ctx):\n"
         "    ctx.dead = True\n"
-        "    current_office().request_recycle()\n"
+        "    current_office().request_recycle('test')\n"
     )
     summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, _Ctx(), filters=["test_a_uno"])
 

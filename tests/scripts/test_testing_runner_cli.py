@@ -660,7 +660,7 @@ def test_run_module_suite_timeout_recycles_office_and_skips_rest_of_suite(monkey
     assert failed == 1
     assert second_ran is False
     assert office.urp_bridge_dead is False
-    assert office.consume_recycle_request() is True
+    assert office.consume_recycle_request() == "timeout"
     assert any("Timeout" in line for line in suite_log)
     assert any("NOT RUN after timeout: test_after" in line for line in suite_log)
 
@@ -704,7 +704,7 @@ def test_run_module_suite_post_return_probe_timeout_recycles_office(monkeypatch)
     assert passed == 0
     assert failed == 1
     assert office.urp_bridge_dead is False
-    assert office.consume_recycle_request() is True
+    assert office.consume_recycle_request() == "timeout"
     assert any("Timeout" in line and "soffice stopped; office recycled" in line for line in suite_log)
 
 
@@ -723,7 +723,7 @@ def test_run_module_suite_timeout_without_managed_soffice_skips_recycle(monkeypa
     passed, failed, suite_log = tr.run_module_suite(object(), module, "fake.inproc")
     assert passed == 0
     assert failed == 1
-    assert office.consume_recycle_request() is False
+    assert office.consume_recycle_request() == ""
     assert any("soffice not managed by this runner; no kill" in line for line in suite_log)
 
 

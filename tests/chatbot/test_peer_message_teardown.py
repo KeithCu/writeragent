@@ -32,7 +32,7 @@ def _patch_teardown_env(monkeypatch: pytest.MonkeyPatch, *, raw_close: bool):
         lambda ctx, doc: order.append(("reactivate", ctx, doc)),
     )
     monkeypatch.setattr(
-        tr.current_office(), "request_recycle", lambda: recycle_calls.append("recycle")
+        tr.current_office(), "request_recycle", lambda reason: recycle_calls.append(reason)
     )
     return order, recycle_calls
 
@@ -66,7 +66,7 @@ def test_teardown_peer_pair_windows_closes_impress_skips_writer(
             "post_settle",
             ("reactivate", ctx, writer),
         ]
-        assert recycle_calls == ["recycle"]
+        assert recycle_calls == ["peer impress raw close"]
         assert peer._windows_impress_raw_closed is True
     finally:
         peer._windows_impress_raw_closed = False
@@ -85,7 +85,7 @@ def test_teardown_peer_pair_windows_skips_second_impress_close(
         peer._teardown_peer_pair(MagicMock(name="writer2"), impress2, ctx)
         closed_impress = [item[1] for item in order if isinstance(item, tuple) and item[0] == "close_draw_family"]
         assert closed_impress == [impress1]
-        assert recycle_calls == ["recycle", "recycle"]
+        assert recycle_calls == ["peer impress raw close", "peer second impress close skipped"]
     finally:
         peer._windows_impress_raw_closed = False
 
@@ -121,8 +121,8 @@ def test_close_skips_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(peer, "_windows_skip_doc_close", lambda: True)
     monkeypatch.setattr(TestingFactory, "close_doc", lambda _doc: calls.append("close_doc"))
     monkeypatch.setattr(
-        tr.current_office(), "request_recycle", lambda: recycle_calls.append("recycle")
+        tr.current_office(), "request_recycle", lambda reason: recycle_calls.append(reason)
     )
     assert peer._close(doc) is None
     assert calls == []
-    assert recycle_calls == ["recycle"]
+    assert recycle_calls == ["peer close skipped"]
