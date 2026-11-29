@@ -23,14 +23,12 @@ from plugin.framework.errors import best_effort, make_tool_error, uno_read, user
 from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import (
     close_scratch_document,
-    is_scratch_document,
     load_scratch_document,
 )
 from plugin.framework.send_cancellation import SendCancellation, SendCancelled, is_cancelled
 from plugin.framework.thread_guard import assert_main_thread, guard_uno
 from plugin.framework.uno_context import (
     create_property_value,
-    enum_has_more,
     get_desktop,
     get_runtime_uid,
     iter_open_models,
@@ -705,13 +703,24 @@ def get_open_documents(uno_ctx: Any, active_model: Any = None) -> list[dict[str,
     list: it leaves as ``ListenerBoundary``. A runtime error is re-raised as
     itself, not as disposal and not as ``[]``.
     """
+    docs = []
     try:
         assert_main_thread("document_research.get_open_documents")
         desktop = get_desktop(uno_ctx)
-        comps = desktop.getComponents()
-        if not comps:
-            return []
-        enum = comps.createEnumeration()
+        for raw_model in iter_open_models(desktop, propagate_enum_errors=True, label="get_open_documents"):
+            model: Any = _office_model_from_desktop_element(raw_model)
+            if model is None or not hasattr(model, "getURL"):
+                continue
+            # Same filter as MCP's _real_active_document: the Start Center is a live component but
+            # not an OfficeDocument, so skip it — listing it would confuse multi-document targeting.
+            if not uno_read(
+                lambda: model.supportsService("com.sun.star.document.OfficeDocument"),
+                True,
+            ):
+                continue
+            entry = document_entry(model)
+            entry["is_active"] = _is_same_document(model, active_model)
+            docs.append(entry)
     except Exception as exc:
         # A disposed desktop (and the main-thread guard, if it fires
         # under a later except Exception) is not "no documents".
@@ -720,31 +729,4 @@ def get_open_documents(uno_ctx: Any, active_model: Any = None) -> list[dict[str,
         # the classifier. ``[]`` stays the answer only when the desktop
         # has nothing to enumerate.
         reraise_listener_boundary(exc)
-    docs = []
-    while enum is not None:
-        try:
-            if not enum_has_more(enum):
-                break
-            elem = enum.nextElement()
-        except Exception as exc:
-            # An enumeration failure (such as a disposed desktop or runtime error)
-            # must propagate through reraise_listener_boundary rather than returning
-            # a partial or empty document list.
-            reraise_listener_boundary(exc)
-        model: Any = _office_model_from_desktop_element(elem)
-        if model is None or not hasattr(model, "getURL"):
-            continue
-        # Same filter as MCP's _real_active_document: the Start Center is a live component but
-        # not an OfficeDocument, so skip it — listing it would confuse multi-document targeting.
-
-        if not uno_read(
-            lambda: model.supportsService("com.sun.star.document.OfficeDocument"),
-            True,
-        ):
-            continue
-        if is_scratch_document(model):
-            continue
-        entry = document_entry(model)
-        entry["is_active"] = _is_same_document(model, active_model)
-        docs.append(entry)
     return docs

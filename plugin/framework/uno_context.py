@@ -532,7 +532,13 @@ def enum_has_more(enum: Any) -> bool:
     return enum.hasMoreElements() is True
 
 
-def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_open_models") -> Generator[Any, None, None]:
+def iter_open_models(
+    desktop: Any,
+    *,
+    strict: bool = True,
+    propagate_enum_errors: bool = False,
+    label: str = "iter_open_models",
+) -> Generator[Any, None, None]:
     """Iterate open document models from desktop components enumeration.
 
     LibreOffice's desktop enumeration is a finite snapshot
@@ -546,7 +552,8 @@ def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_op
     count as an open file, or make a single match ambiguous.
     An element that fails to resolve is skipped; an enumeration failure ends
     the walk. With *strict* a real disposal is re-raised; without it the walk
-    also skips models whose ``getCurrentController`` raises.
+    also skips models whose ``getCurrentController`` raises. With
+    *propagate_enum_errors* any enumeration failure is re-raised directly.
     """
     if desktop is None:
         return
@@ -555,6 +562,8 @@ def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_op
 
     try:
         comps = desktop.getComponents()
+        if not comps:
+            return
         enum = comps.createEnumeration()
         while enum_has_more(enum):
             elem = enum.nextElement()
@@ -575,6 +584,8 @@ def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_op
             if model is not None:
                 yield model
     except Exception as e:
+        if propagate_enum_errors:
+            raise
         if strict:
             reraise_if_disposed(e, uno_disposal_message(e), object_type="Desktop")
         return

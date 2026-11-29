@@ -725,6 +725,26 @@ def test_iter_open_models_skips_scratch_documents(monkeypatch):
     assert list(iter_open_models(desktop)) == [user_model]
 
 
+def test_iter_open_models_empty_components_returns_empty():
+    from plugin.framework.uno_context import iter_open_models
+
+    desktop = MagicMock()
+    desktop.getComponents.return_value = None
+    assert list(iter_open_models(desktop, propagate_enum_errors=True)) == []
+
+
+def test_iter_open_models_propagate_enum_errors():
+    from plugin.framework.uno_context import iter_open_models
+
+    desktop = MagicMock()
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = RuntimeError("enum boom")
+    desktop.getComponents.return_value.createEnumeration.return_value = enum
+
+    with pytest.raises(RuntimeError, match="enum boom"):
+        list(iter_open_models(desktop, propagate_enum_errors=True))
+
+
 def test_resolve_document_by_url_skips_scratch_document(monkeypatch):
     import plugin.framework.scratch_writer as scratch_writer
     from plugin.framework.thread_guard import unwrap_uno
