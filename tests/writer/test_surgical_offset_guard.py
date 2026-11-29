@@ -714,3 +714,5 @@ def test_run_in_undo_group_surfaces_undo_context_leak():
     with pytest.raises(ToolExecutionError) as exc_info:
         run_in_undo_group(FakeDoc(um), session, lambda: "ok", enter_session=False)
     assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "The edit was applied" in str(exc_info.value)
+    assert "Do not repeat the call." in str(exc_info.value)

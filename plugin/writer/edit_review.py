@@ -1140,6 +1140,12 @@ def run_in_undo_group(
     if (failed := outcome.rollback_failure) is not None:
         raise ToolExecutionError(failed["message"], code="ROLLBACK_FAILED")
     if outcome.error is not None:
+        if outcome.error.get("code") == "UNDO_CONTEXT_LEAK":
+            raise ToolExecutionError(
+                f"The edit was applied, but its undo step could not be closed ({outcome.error['message']}). "
+                "Do not repeat the call.",
+                code="UNDO_CONTEXT_LEAK",
+            )
         raise ToolExecutionError(outcome.error["message"], code=outcome.error["code"])
 
     outcome.raise_mutate_error()
