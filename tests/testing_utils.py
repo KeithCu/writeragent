@@ -205,11 +205,12 @@ def reactivate_harness_keeper(desktop=None) -> bool:
 def prepare_windows_writer_factory(ctx) -> int:
     """Harness-only: log leftover paste Writers and reactivate the keeper.
 
-    After HTML paste on Windows, leftover Writers (uids 26/27) stay open when
-    ``close`` is skipped; closing them wedges later factory loads. Enum leftovers
-    (read-only; safe before load) and ``setActiveFrame`` the keeper—do not close
-    leftovers. Returns how many non-keeper Writers are still open. Windows-only
-    caller. Call before every Windows ``private:factory/`` load (Writer or Calc).
+    After HTML paste on Windows, leftover paste Writers (uids 26/27) stay open when
+    ``close`` is skipped; closing them wedges later factory loads. Harness Writers are
+    closed normally. Enum leftovers (read-only; safe before load) and ``setActiveFrame``
+    the keeper—do not close paste leftovers. Returns how many non-keeper Writers are still
+    open. Windows-only caller. Call before every Windows ``private:factory/`` load (Writer
+    or Calc).
     """
     if ctx is None:
         return 0
@@ -1455,6 +1456,8 @@ class TestingFactory:
                         doc = candidate
                         pooled = True
                 except Exception:
+                    # Reset failed: replace on every platform; Calc may hit the scalc-factory hang
+                    # _windows_should_reuse_calc guards, accepted because a half-reset pooled doc poisons later tests.
                     TestingFactory.close_doc(candidate)
                     doc = None
             if doc is None:

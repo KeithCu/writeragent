@@ -14,7 +14,7 @@ Windows CI harness cleanup notes (if present under `docs/archive/`).
 
 | Path | Reuse? | Open | Close |
 |------|--------|------|-------|
-| Calc `@with_native_doc` | Yes (wipe-and-reuse pool) | Factory only on first use / dead pool | Close only if reset fails; `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`) |
+| Calc `@with_native_doc` | Yes (wipe-and-reuse pool) | Factory only on first use / dead pool | Close and replace on every platform if reset fails (even on Windows with leftovers > 0, so watch for `scalc` factory hangs on the next Windows dispatch); `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`) |
 | Writer `@with_native_doc` | Yes (wipe-and-reuse pool by default across all platforms; pass `reuse=False` for fresh doc; notebook suites `test_notebook_runner_uno` and `test_writer_importer_uno` use a separate `notebook_host` pool on all platforms because `_reset_writer_doc` does not clear `WriterAgentNotebookJson` or form-run listeners) | Factory on first use / dead pool | Close only if reset fails or `reuse=False` |
 | Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0: skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows bare `close(True)`). Math OLE Draw still uses `close_doc` so that skip stays |
 
@@ -335,7 +335,7 @@ leftovers `['34','27','26']`). Leftover Math Draw is not that hang.
 returned, then raw `close(True)`; the next Hidden `_blank` detect
 hung — consecutive leftover Hidden `_blank` (34597506651). Windows
 notebook loads now use `TestingFactory.close_doc` (skip Writer close
-while leftovers remain). Trail start/end now writes both runner
+while leftovers remain; skip removed in WIN-USER-GDI-LEAK, see line 67). Trail start/end now writes both runner
 modules; `format_lifecycle_breadcrumb` adopts from the sibling if
 this copy is empty.
 
@@ -697,7 +697,7 @@ that close), `insert_math_draw: math_insert start/done` then
 `LIFECYCLE close_doc dispose` / `office dead after close doc_type=draw`),
 `import_filter_uno: load start`
 for both notebook import-filter tests when leftovers are not yet
-open, `close_doc: skip writer close` or `close_doc: start` (not raw
+open, `close_doc: skip writer close` (skip removed in WIN-USER-GDI-LEAK; see line 67) or `close_doc: start` (not raw
 `doc.close(True)`), both `notebook.test_import_filter_uno` tests
 `TEST end … OK` or detect `TEST end … SKIP` if leftovers already
 exist (no 30s Timeout on `detect_without_filtername`), leftover
