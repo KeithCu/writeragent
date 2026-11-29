@@ -37,7 +37,7 @@ from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
-from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback
+from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback, undo_unavailable_error
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page
@@ -239,7 +239,7 @@ def _commit_form_batch(
     ctx: Any,
     title: str,
     mutate: Any,
-    undo_message: str,
+    what: str,
 ) -> dict[str, Any] | None:
     doc = ctx.doc
     try:
@@ -259,7 +259,7 @@ def _commit_form_batch(
             return error
         outcome.raise_failure()
     except UndoUnavailable:
-        return make_tool_error(undo_message, code="UNDO_UNAVAILABLE")
+        return format_error_payload(undo_unavailable_error(what))
     return None
 
 
@@ -568,7 +568,7 @@ class FormCreate(ToolWriterFormBase):
             ctx,
             "Form Create",
             mutate,
-            "Cannot create form controls atomically (no usable undo context).",
+            "this form creation",
         )
         if batch_err is not None:
             return batch_err
@@ -692,7 +692,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
             ctx,
             "Form Generate",
             mutate,
-            "Cannot generate form controls atomically (no usable undo context).",
+            "this form generation",
         )
         if batch_err is not None:
             return batch_err
@@ -894,7 +894,7 @@ class FormEditControl(ToolWriterFormBase):
             ctx.doc,
             _("WriterAgent: Edit form control"),
             mutate,
-            "Cannot edit form control atomically (no usable undo context).",
+            "this form control edit",
             "Could not edit form control",
         )
         if batch_err is not None:
@@ -945,7 +945,7 @@ class FormDeleteControl(ToolWriterFormBase):
             ctx.doc,
             _("WriterAgent: Delete form control"),
             mutate,
-            "Cannot delete form control atomically (no usable undo context).",
+            "this form control deletion",
             "Could not delete form control",
         )
         if batch_err is not None:

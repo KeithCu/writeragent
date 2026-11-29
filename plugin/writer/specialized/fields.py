@@ -236,7 +236,7 @@ class FieldsDelete(ToolWriterFieldBase):
             doc,
             undo_title,
             mutate,
-            undo_unavailable_msg="Cannot delete fields atomically (no usable undo context).",
+            what="this field deletion",
             rollback_msg="Failed to delete fields; the change was rolled back",
             deleted_count=0,
         )

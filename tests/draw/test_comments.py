@@ -60,10 +60,11 @@ class _MockUndoManager:
     def __init__(self):
         self.entered = False
         self.left = False
+        self.locked = False
         self.titles: list[str] = []
 
     def isLocked(self) -> bool:
-        return False
+        return self.locked
 
     def enterUndoContext(self, title: str) -> None:
         self.entered = True
@@ -293,13 +294,16 @@ def test_add_rolls_back_when_not_enumerated():
 
 
 def test_add_undo_unavailable():
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     page = _FakePage([])
     doc = _FakeDoc([page])
-    doc.getUndoManager = lambda: None  # type: ignore[method-assign]
+    doc.getUndoManager().locked = True
     ctx = _FakeContext(doc)
     with _bridge(page=page):
         res = AddPageComment().execute(ctx, text="nope", page=0)
     assert res["code"] == "UNDO_UNAVAILABLE" and len(page._anns) == 0
+    assert res["message"] == undo_unavailable_message("this page comment change")
 
 
 def test_delete_by_index_and_missing_index():

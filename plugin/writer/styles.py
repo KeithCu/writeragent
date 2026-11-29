@@ -34,7 +34,7 @@ from com.sun.star.uno import RuntimeException
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoUnavailable, WriterCompoundUndo, commit_or_rollback, undo_unavailable_message
+from plugin.doc.compound_undo import UndoUnavailable, WriterCompoundUndo, commit_or_rollback, undo_unavailable_error
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
@@ -52,6 +52,7 @@ from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
     ToolExecutionError,
+    format_error_payload,
     is_disposal,
     make_tool_error,
     name_miss_details,
@@ -1872,7 +1873,7 @@ def apply_to_cursors(
         # previous edit and leave the style in place
         # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx).
         except UndoUnavailable:
-            return [], make_tool_error(undo_unavailable_message(label), code="UNDO_UNAVAILABLE")
+            return [], format_error_payload(undo_unavailable_error(label))
         if outcome.mutate_error is not None:
             error = outcome.mutate_error
             msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"

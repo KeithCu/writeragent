@@ -229,14 +229,13 @@ def _commit(
     mutate: Callable[[], None],
     result: dict[str, Any] | Callable[[], dict[str, Any]],
     *,
-    undo_unavailable_msg: str | None = None,
     rollback_msg: str | None = None,
 ) -> dict[str, Any]:
     err = commit_or_rollback_mutation(
         ctx.doc,
         title,
         mutate,
-        undo_unavailable_msg or f"Undo is unavailable; could not {what}.",
+        f"the request to {what}",
         rollback_msg or f"Failed to {what}; the change was rolled back",
         code=code,
     )
@@ -435,7 +434,6 @@ class SectionCreate(ToolWriterSectionBase):
             "CREATE_SECTION_FAILED",
             mutate,
             lambda: {"status": "ok", "section_name": section.getName()},
-            undo_unavailable_msg="Undo is unavailable; no section was created.",
             rollback_msg="Failed to create the section (a range that partly overlaps another section is refused); the change was rolled back",
         )
 
