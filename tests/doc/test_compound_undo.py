@@ -207,15 +207,6 @@ def test_writer_compound_undo_try_enter_returns_none_when_unavailable():
     doc_locked.getUndoManager.return_value.isLocked.return_value = True
     assert WriterCompoundUndo.try_enter(doc_locked, "WriterAgent: locked") is None
 
-    # None manager
-    doc_none = MagicMock()
-    doc_none.getUndoManager.return_value = None
-    assert WriterCompoundUndo.try_enter(doc_none, "WriterAgent: none") is None
-
-    # Missing getUndoManager
-    doc_missing = object()
-    assert WriterCompoundUndo.try_enter(doc_missing, "WriterAgent: missing") is None
-
     # Non-disposal enter error
     doc_err = MagicMock()
     doc_err.getUndoManager.return_value.isLocked.return_value = False
@@ -251,7 +242,9 @@ def test_writer_compound_undo_rollback_if_top():
     mgr.clearRedo.assert_called_once()
 
     # Never entered -> returns False
-    cu_unentered = WriterCompoundUndo(object(), "WriterAgent: unentered")
+    doc_locked = MagicMock()
+    doc_locked.getUndoManager.return_value.isLocked.return_value = True
+    cu_unentered = WriterCompoundUndo(doc_locked, "WriterAgent: unentered")
     assert cu_unentered.entered is False
     assert cu_unentered.rollback_if_top() is False
 
@@ -278,12 +271,6 @@ def test_undo_titles_returns_tuple_newest_first():
 
 
 def test_undo_titles_none_when_unreadable():
-    assert undo_titles(object()) is None
-
-    doc_none = MagicMock()
-    doc_none.getUndoManager.return_value = None
-    assert undo_titles(doc_none) is None
-
     doc_err = MagicMock()
     doc_err.getUndoManager.return_value.getAllUndoActionTitles.side_effect = RuntimeError("fail")
     assert undo_titles(doc_err) is None
@@ -504,17 +491,12 @@ def test_commit_or_rollback_success():
     mgr.undo.assert_not_called()
 
 
-def test_commit_or_rollback_locked_or_missing_raises_undo_unavailable():
+def test_commit_or_rollback_locked_raises_undo_unavailable():
     from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback
 
-    doc1 = MagicMock()
-    doc1.getUndoManager.return_value = None
+    doc, mgr = _mock_undo_doc(locked=True)
     with pytest.raises(UndoUnavailable):
-        commit_or_rollback(doc1, "Title", lambda: None)
-
-    doc2, mgr = _mock_undo_doc(locked=True)
-    with pytest.raises(UndoUnavailable):
-        commit_or_rollback(doc2, "Title", lambda: None)
+        commit_or_rollback(doc, "Title", lambda: None)
     mgr.enterUndoContext.assert_not_called()
 
 

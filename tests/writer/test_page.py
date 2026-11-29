@@ -2154,6 +2154,8 @@ def test_set_header_footer_keeps_error_code():
 
 
 def test_replace_header_footer_codes():
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     # Locked undo with two matches and all_matches -> UNDO_UNAVAILABLE, nothing written
     doc, text_obj = _replace_doc([_text_portion("Annex and Annex")], hay="Annex and Annex")
     seen = _cursors_for(text_obj, "Annex and Annex")
@@ -2161,22 +2163,24 @@ def test_replace_header_footer_codes():
     res = _replace(doc, all_matches=True)
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
+    assert undo_unavailable_message("this header or footer replacement") in res["message"]
     assert seen and all(c.written is None for c in seen)
 
-    # Locked undo with one match and failing setString -> ROLLBACK_FAILED
+    # Locked undo with one match -> UNDO_UNAVAILABLE, nothing written
     doc2, text_obj2 = _replace_doc([_text_portion("Annex")], hay="Annex")
-    failing_cursor = MagicMock()
-    failing_cursor.getString.return_value = "Annex"
-    failing_cursor.setString.side_effect = RuntimeError("write boom")
-    text_obj2.createTextCursorByRange.side_effect = lambda _rng: failing_cursor
+    seen2 = _cursors_for(text_obj2, "Annex")
     doc2.getUndoManager.return_value.isLocked.return_value = True
     res2 = _replace(doc2)
     assert res2["status"] == "error"
-    assert res2["code"] == "ROLLBACK_FAILED"
-    assert "was written" not in res2["message"]
+    assert res2["code"] == "UNDO_UNAVAILABLE"
+    assert undo_unavailable_message("this header or footer replacement") in res2["message"]
+    assert seen2 and all(c.written is None for c in seen2)
 
     # setString fails and undo raises -> ROLLBACK_FAILED
     doc3, text_obj3 = _replace_doc([_text_portion("Annex")], hay="Annex")
+    failing_cursor = MagicMock()
+    failing_cursor.getString.return_value = "Annex"
+    failing_cursor.setString.side_effect = RuntimeError("write boom")
     text_obj3.createTextCursorByRange.side_effect = lambda _rng: failing_cursor
     um3 = doc3.getUndoManager.return_value
     um3.isLocked.return_value = False

@@ -73,9 +73,9 @@ class UndoLock:
 
     def __enter__(self) -> Any:
         raw_doc = unwrap_uno(self._doc)
-        if not hasattr(raw_doc, "getUndoManager"):
-            return None
-        um = uno_read(raw_doc.getUndoManager, None)
+        # SfxBaseModel::MethodEntryCheck (sfxbasemodel.cxx) throws NotInitializedException
+        # for a model that is still loading.
+        um = uno_read(lambda: raw_doc.getUndoManager(), None)
         if um is None:
             return None
         self._um = um
@@ -137,19 +137,13 @@ def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Ca
 def undo_titles(doc: Any) -> tuple[str, ...] | None:
     """Return the undo-stack titles of ``doc`` as a tuple, newest first.
 
-    ``()`` means the stack is empty. ``None`` means the titles could not be read: the
-    document has no undo manager, ``getUndoManager()`` returned None, or the read raised.
+    ``()`` means the stack is empty. ``None`` means the read raised.
     Callers that compare two snapshots must treat ``None`` as unknown and refuse, never
     as an empty stack. A disposed document is re-raised as ``DocumentDisposedError`` so a
     closed document is not mistaken for an unreadable stack.
     """
-    if not hasattr(doc, "getUndoManager"):
-        return None
     try:
-        um = doc.getUndoManager()
-        if um is None:
-            return None
-        return tuple(um.getAllUndoActionTitles() or ())
+        return tuple(doc.getUndoManager().getAllUndoActionTitles() or ())
     except Exception as exc:
         reraise_if_disposed(exc)
         log.exception("undo_titles: could not read undo titles")
@@ -180,7 +174,7 @@ class WriterCompoundUndo:
     _titles_before: tuple[str, ...] | None
 
     def __init__(self, doc: Any, title: str, *, warn: bool = True) -> None:
-        # warn=False keeps a missing or locked undo manager out of the log, for callers that
+        # warn=False keeps a locked undo manager out of the log, for callers that
         # run on every edit and treat a body without a group as normal.
         self._title = title
         self._undo_manager = None
@@ -191,15 +185,7 @@ class WriterCompoundUndo:
         self.deferred_to_outer = False
         self._titles_before = None
         try:
-            if not hasattr(doc, "getUndoManager"):
-                if warn:
-                    log.warning("WriterCompoundUndo: doc has no getUndoManager, undo grouping skipped (title=%r)", title)
-                return
             um = doc.getUndoManager()
-            if um is None:
-                if warn:
-                    log.warning("WriterCompoundUndo: getUndoManager() returned None, undo grouping skipped (title=%r)", title)
-                return
             if is_undo_locked(um):
                 if warn:
                     log.warning("WriterCompoundUndo: undo manager is locked, undo grouping skipped (title=%r)", title)
@@ -332,7 +318,7 @@ class UndoStepOrRollback(WriterCompoundUndo):
     failed and could not be undone (``rollback_reason`` is set), ``__exit__`` raises
     ``RollbackFailedError`` chained from the body exception so callers never report a
     partial edit as a clean failure. A disposed document is not rolled back and propagates
-    ``DocumentDisposedError``. With a missing or locked undo manager the body runs without
+    ``DocumentDisposedError``. With a locked undo manager the body runs without
     a group (``entered`` is False) and nothing can be rolled back; callers that must refuse
     in that state should use ``commit_or_rollback``.
 
@@ -426,7 +412,7 @@ def commit_or_rollback(
 ) -> UndoOutcome:
     """Run mutate inside an undo context with title.
 
-    Missing or locked undo manager raises UndoUnavailable.
+    A locked undo manager, or one whose enterUndoContext raises, raises UndoUnavailable.
     Rolls back on error dict or exception from mutate. Document disposal is re-raised
     immediately (not returned on the outcome). Other mutate exceptions are returned on
     ``UndoOutcome.mutate_error``, unless rollback failed, in which case ``rollback_failure``
@@ -441,7 +427,7 @@ def commit_or_rollback(
     """
     group = WriterCompoundUndo.try_enter(doc, title)
     if group is None:
-        raise UndoUnavailable("Undo manager is missing, locked, or could not be entered.")
+        raise UndoUnavailable("Undo manager is locked or could not be entered.")
 
     error: dict[str, Any] | None = None
     exc_cause: Exception | None = None

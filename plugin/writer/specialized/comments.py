@@ -363,7 +363,7 @@ class CommentDelete(ToolWriterCommentBase):
             doc,
             undo_title,
             mutate,
-            undo_unavailable_msg="Cannot delete comments atomically (no usable undo context).",
+            what="this comment deletion",
             rollback_msg="Failed to delete comments; the change was rolled back",
             deleted=0,
         )
@@ -423,7 +423,7 @@ class CommentResolve(ToolWriterCommentBase):
             doc,
             undo_title,
             mutate,
-            undo_unavailable_msg="Cannot resolve comment atomically (no usable undo context).",
+            what="this comment resolve",
             rollback_msg="Failed to resolve comment; the change was rolled back",
         )
         if err is not None:
@@ -477,7 +477,7 @@ class CommentEdit(ToolWriterCommentBase):
             doc,
             undo_title,
             mutate,
-            undo_unavailable_msg="Cannot edit comment atomically (no usable undo context).",
+            what="this comment edit",
             rollback_msg="Failed to edit comment; the change was rolled back",
         )
         if err is not None:

@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import RollbackFailedError, UndoUnavailable, commit_or_rollback
+from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback, undo_unavailable_error
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -1240,6 +1240,7 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
 def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: str) -> tuple[int, int]:
     """setString from the last match backward. Returns (fields, shapes).
 
+    Refuses with UNDO_UNAVAILABLE, writing nothing, when LibreOffice is not recording undo.
     A failed replace raises ToolExecutionError with the undo layer's code.
     A refused write that changed nothing raises the plain error.
     A failed before-scan raises before anything is written; a failed after-scan
@@ -1259,31 +1260,20 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
 
     try:
         outcome = commit_or_rollback(doc, title, mutate)
-    except UndoUnavailable:
-        if len(cursors) > 1:
-            raise ToolExecutionError(
-                "Cannot replace every match in one undo step. Nothing was changed.", code="UNDO_UNAVAILABLE"
-            )
-        try:
-            mutate()
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
-            raise RollbackFailedError(
-                "undo is unavailable, so the replacement could not be undone", exc
-            ) from exc
-    else:
-        if outcome.rollback_failure is not None:
-            raise outcome.rollback_failure
-        mut_exc = outcome.mutate_error
-        if mut_exc is not None:
-            raise ToolExecutionError(str(mut_exc)) from mut_exc
-        err = outcome.error
-        if err is not None:
-            # The text is already in the header or footer and the undo group is still open,
-            # so the message must not read as "nothing was replaced".
-            message = "the replacement was written, but its undo step could not be closed (%s)" % err["message"]
-            raise ToolExecutionError(message, code=err["code"])
+    except UndoUnavailable as exc:
+        # Writing anyway would add no undo entry, so Ctrl+Z would revert the user's previous edit instead.
+        raise undo_unavailable_error("this header or footer replacement") from exc
+    if outcome.rollback_failure is not None:
+        raise outcome.rollback_failure
+    mut_exc = outcome.mutate_error
+    if mut_exc is not None:
+        raise ToolExecutionError(str(mut_exc)) from mut_exc
+    err = outcome.error
+    if err is not None:
+        # The text is already in the header or footer and the undo group is still open,
+        # so the message must not read as "nothing was replaced".
+        message = "the replacement was written, but its undo step could not be closed (%s)" % err["message"]
+        raise ToolExecutionError(message, code=err["code"])
     after = after_box[0]
     return len(after["fields"]), len(after["images"])
 

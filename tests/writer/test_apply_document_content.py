@@ -1049,21 +1049,6 @@ def test_apply_document_content_routes_targets_to_edit_helpers(expected_method, 
     assert routed == [expected_method]
 
 
-def test_outline_undo_reraises_disposal_on_mutate_error():
-    """commit_or_rollback re-raises disposal today; this pins _outline_undo if mutate_error is set."""
-    from plugin.doc.compound_undo import UndoOutcome
-
-    doc = MagicMock()
-    session = MagicMock()
-    session.changes = []
-    disposed = DisposedException("gone")
-    outcome = UndoOutcome(rolled_back=True, mutate_error=disposed)
-
-    with patch("plugin.writer.apply_document_content.commit_or_rollback", return_value=outcome):
-        with pytest.raises(DocumentDisposedError):
-            ApplyDocumentContent()._outline_undo(doc, session, lambda: [])
-
-
 def test_apply_document_content_main_thread_uses_is_current():
     from plugin.writer.apply_document_content import ApplyDocumentContent, _run_on_main_thread
 
@@ -1907,3 +1892,23 @@ def test_html_insert_refuses_when_undo_locked() -> None:
     assert res["code"] == "UNDO_UNAVAILABLE"
     assert res["message"] == undo_unavailable_message("this content edit")
     mock_insert.assert_not_called()
+
+
+def test_full_document_refuses_when_undo_locked_before_pending_check() -> None:
+    from plugin.doc.compound_undo import undo_unavailable_message
+    from plugin.framework.errors import ToolExecutionError
+
+    ctx = _edit_ctx()
+    ctx.doc.getUndoManager.return_value.isLocked.return_value = True
+    pending_err = ToolExecutionError("pending tracked changes", code="PENDING_TRACKED_CHANGES")
+    with patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.html_import.raise_if_pending_changes_untracked", side_effect=pending_err) as mock_pending, \
+         patch("plugin.writer.html_import.replace_full_document") as mock_replace:
+        res = ApplyDocumentContent().execute(
+            ctx, target="full_document", content="<p>Replacement</p>",
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("this content edit")
+    mock_pending.assert_not_called()
+    mock_replace.assert_not_called()

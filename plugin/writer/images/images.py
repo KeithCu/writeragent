@@ -1073,7 +1073,7 @@ class ImageSetProperties(ToolWriterImageBase):
             ctx.doc,
             _("WriterAgent: Set image properties"),
             _mutate,
-            "Undo is locked; the image properties were not changed.",
+            "this image property change",
             "Failed to set image properties; the change was rolled back",
         )
         if mutation_err is not None:
@@ -1207,7 +1207,7 @@ class ImageCropAndHighlight(ToolWriterImageBase):
             ctx.doc,
             _("WriterAgent: Crop and highlight image"),
             _mutate,
-            "Undo is locked; the image was not cropped or marked.",
+            "this image crop and highlight",
             "Failed to crop or highlight image; the change was rolled back",
         )
         if err is not None:

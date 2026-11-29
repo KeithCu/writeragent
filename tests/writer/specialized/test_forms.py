@@ -447,13 +447,15 @@ def test_commit_form_batch_rollback_failed_flag_is_false(monkeypatch):
     def mutate():
         raise ValueError("field failed")
 
-    res = forms._commit_form_batch(SimpleNamespace(doc=doc, ctx=MagicMock()), "Form Create", mutate, "undo msg")
+    res = forms._commit_form_batch(SimpleNamespace(doc=doc, ctx=MagicMock()), "Form Create", mutate, "this form creation")
     assert res is not None
     assert res.get("code") == "ROLLBACK_FAILED"
     assert res.get("rolled_back") is False
 
 
 def test_form_create_locked_undo_manager_rejects(monkeypatch):
+    from plugin.doc.compound_undo import undo_unavailable_message
+
     tool = FormCreate()
     called = []
     monkeypatch.setattr("plugin.writer.specialized.forms._create_control", lambda *a, **k: called.append(True))
@@ -467,6 +469,7 @@ def test_form_create_locked_undo_manager_rejects(monkeypatch):
 
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("this form creation")
     assert len(called) == 0
     mgr.enterUndoContext.assert_not_called()
 
