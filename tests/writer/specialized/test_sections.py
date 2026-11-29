@@ -472,6 +472,7 @@ def test_section_create_refuses_spanning_tracked_change(monkeypatch) -> None:
     ctx = MagicMock(doc=doc)
 
     monkeypatch.setattr(sections_mod, "_paragraph_span", lambda *args, **kwargs: cursor)
+    monkeypatch.setattr(sections_mod, "edit_lock", lambda _doc, _cur: None)
     monkeypatch.setattr(sections_mod, "tracked_change_spans_past", lambda _doc, _cur: True)
 
     res = SectionCreate().execute(ctx, name="S1", locator="paragraph:0")

@@ -128,8 +128,8 @@ _NUMBER_CELL_REFUSAL = (
 _NOT_RECORDED_HELP = (
     "Do not retry; tell the user. If the table or its text is a pending tracked insertion, "
     "the user must accept or reject that first; "
-    "if the table is in a protected section (Format > Sections) or a protected merged cell "
-    "reaches in (Table > Unprotect Cells), the user must unprotect it."
+    "if a protected cell merged down from a row above reaches in (Table > Unprotect Cells), "
+    "the user must unprotect it."
 )
 
 
@@ -329,22 +329,24 @@ def _writer_nesting(
     return child_nesting, hosted, cell_counts
 
 
-def _table_parent(doc: Any, table: Any) -> dict[str, Any] | None:
-    """Nesting from the anchor XText: ``_not_nested()`` when it is the body.
+def _table_parent(table: Any) -> dict[str, Any] | None:
+    """Nesting from the top-left cell's ``ParentText``: ``_not_nested()`` unless hosted in another cell.
 
-    None means the anchor lives in another XText (cell, frame, header) or cannot be
-    read, so the caller keeps the cell walk. PyUNO hands out distinct wrappers for
-    one UNO object, so compare with ``uno_same``, never ``is``.
+    ``getAnchor().getText()`` is None for every text table. ``ParentText`` of the top-left
+    cell is the containing XText: the body, a frame, a header or footer, or the host
+    ``SwXCell`` (``SwXCell::getPropertyValue``, ``FN_UNO_PARENT_TEXT`` in ``unotbl.cxx`` ->
+    ``sw::CreateParentXText`` in ``unoobj2.cxx``). None means the table is nested or
+    unreadable, and the caller does the cell walk to name the host.
     """
     def probe() -> dict[str, Any] | None:
-        anchor_text = table.getAnchor().getText()
-        return _not_nested() if uno_same(anchor_text, doc.getText()) else None
+        parent = table.getCellByPosition(0, 0).getPropertyValue("ParentText")
+        return None if parent.getImplementationName() == "SwXCell" else _not_nested()
     return uno_read(probe, None)
 
 
 def _nesting_for(doc: Any, table: Any, name: str) -> dict[str, Any]:
-    """Direct-parent nesting dict for one table (full cell walk only when nested)."""
-    parent = _table_parent(doc, table)
+    """Direct-parent nesting dict for one table (full cell walk only for a table inside another table's cell)."""
+    parent = _table_parent(table)
     if parent is not None:
         return parent
     return _writer_nesting(doc)[0].get(name, _not_nested())
@@ -1465,6 +1467,20 @@ class TableSetCell(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
+def _insert_cursor_cell(table: Any, axis: str, idx: int, count: int) -> str:
+    """Cell box ``SwXTableRows``/``SwXTableColumns::insertByIndex`` (``unotbl.cxx``) put the cursor in.
+
+    Resolves ``sw_GetCellName(0, idx)`` / ``(idx, 0)``, or the last row's first box /
+    first row's last box when appending at *count*. Writer disables Insert Rows/Columns
+    when the caret's cell is protected (``_tabsh.sdi``).
+    """
+    if axis == "row":
+        row_cells = _band_cell_names(table, "row", min(idx, count - 1))
+        return row_cells[0] if row_cells else "A1"
+    first = _band_cell_names(table, "row", 0)
+    return first[min(idx, len(first) - 1)] if first else "A1"
+
+
 class ManageTableStructure(ToolWriterTableBase):
     """Insert or delete one row or column of a Writer or Draw/Impress table."""
 
@@ -1476,7 +1492,7 @@ class ManageTableStructure(ToolWriterTableBase):
         "A Writer column index counts the cells of the first row. An insert shifts later indexes at once, "
         "also while changes are recorded; a tracked delete shifts nothing until the user accepts it. "
         "Writer: refuses delete if the row/column hosts a nested table (that would destroy it); "
-        "refuses to delete a row or column that holds a protected cell or sits in a protected section; "
+        "refuses to delete a row or column that holds a protected cell, or to insert at a protected cell, and refuses both in a protected section; "
         "refuses to delete a row in which a non-empty cell spanning several rows starts (as a tracked change, also an empty one that is first or last in the row); "
         "refuses to delete a column that a wider (merged) cell covers together with other columns; "
         "while changes are recorded, refuses to delete from a table, or delete a row, that is itself a "
@@ -1525,6 +1541,10 @@ class ManageTableStructure(ToolWriterTableBase):
             table = _require_table(ctx.doc, name)
             band = table.getRows() if axis_arg == "row" else table.getColumns()
             count = band.getCount()
+            if insert and idx <= count:
+                cursor_cell = _insert_cursor_cell(table, axis_arg, idx, count)
+                if (lock := edit_lock(ctx.doc, table.getCellByName(cursor_cell), cells=(cursor_cell,), table=table)) is not None:
+                    return lock.error()
             band_names = _band_cell_names(table, axis_arg, idx) if not insert else []
             if not insert and idx < count and count > 1:
                 nested = _hosted_in_band(table, axis_arg, idx)
@@ -1697,7 +1717,8 @@ class TableSplitCell(ToolWriterTableBase):
         "any nested table stay in the first part; the new parts are empty. Splitting a merged cell "
         "into as many parts as it spans undoes the merge. Cell names are renumbered afterwards, so "
         "use the returned cell_names. Ctrl+Z undoes it in one step. While changes are recorded, a split "
-        "into rows is a tracked change; a split into columns never is."
+        "into rows is a tracked change; a split into columns never is. "
+        "Refuses a protected cell, or one in a protected section or protected host cell."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -1731,6 +1752,9 @@ class TableSplitCell(ToolWriterTableBase):
             table, (cell_name,) = _resolve_writer_cells(ctx.doc, name, [cell_raw])
         except ValueError as ve:
             return self._tool_error(str(ve))
+        # SwDoc::SplitTable (ndtbl.cxx) refuses only DDE tables; Writer disables FN_TABLE_SPLIT_CELLS here (_tabsh.sdi).
+        if (lock := edit_lock(ctx.doc, table.getCellByName(cell_name), cells=(cell_name,), table=table)) is not None:
+            return lock.error()
         cursor = table.createCursorByCellName(cell_name)
         # Count is the number of new cells, and Horizontal=True adds horizontal dividing lines
         # (more rows): SwXTextTableCursor::splitRange passes !Horizontal as bVert to SwDoc::SplitTable.

@@ -145,7 +145,11 @@ class FakeTable:
             getPropertyValue=lambda prop: (
                 self._row_spans.get(name, 1)
                 if prop == "RowSpan"
-                else (name in self._protected if prop == "IsProtected" else None)
+                else (
+                    name in self._protected
+                    if prop == "IsProtected"
+                    else (self._anchor_text if prop == "ParentText" else None)
+                )
             ),
         )
 
@@ -274,9 +278,13 @@ class FakeParentTable(FakeTable):
 
 
 class FakeBodyText:
-    def __init__(self):
+    def __init__(self, impl="SwXBodyText"):
+        self._impl = impl
         self.inserts = []
         self.removed = []
+
+    def getImplementationName(self):
+        return self._impl
 
     def getEnd(self):
         return "BODY_END"
@@ -482,9 +490,9 @@ def test_delete_top_level_table_does_not_walk_other_tables():
     assert called == []
 
 
-def test_nesting_falls_back_to_scan_when_anchor_is_not_body():
+def test_nesting_walks_cells_when_parent_text_is_a_cell():
     body = FakeBodyText()
-    child = FakeTable(1, 1, cells={"A1": "nested-alpha"}, name="Child", anchor_text=SimpleNamespace())
+    child = FakeTable(1, 1, cells={"A1": "nested-alpha"}, name="Child", anchor_text=FakeBodyText(impl="SwXCell"))
     parent = FakeParentTable(
         2,
         2,
@@ -520,7 +528,7 @@ def test_get_table_cells_optional_cell_reads_only_that_cell():
     assert res["status"] == "ok"
     assert res["cells"] == {"C3": "z"}
     assert res["cell"] == "C3"
-    assert calls == ["C3"]
+    assert calls == ["C3", "A1"]  # A1 is read only for its ParentText
 
 
 def test_get_table_cells_optional_cell_on_host_cell():
@@ -1089,7 +1097,7 @@ def test_table_insert_wrong_start_node_tells_caller_to_pass_parent_cell():
 
 
 def test_table_delete_nested_via_anchor():
-    host = FakeBodyText()
+    host = FakeBodyText(impl="SwXCell")
     child = FakeTable(1, 1, name="Child", anchor_text=host)
     parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]}, name="Parent")
     ctx = SimpleNamespace(doc=FakeWriterDoc({"Parent": parent, "Child": child}))
@@ -1940,3 +1948,58 @@ def test_cell_content_crlf_empty_paragraphs_is_empty():
         createEnumeration=lambda: FakeUnoEnum([FakeParagraph(), FakeParagraph("x")]),
     )
     assert _cell_content(non_empty_cell) == _TEXT_CONTENT
+
+
+def test_nesting_for_reads_parent_text_when_anchor_text_is_none():
+    body = FakeBodyText()
+    target = FakeTable(1, 1, cells={"A1": "ok"}, name="T", anchor_text=body)
+    target.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
+
+    class ExplodingTable:
+        def getCellNames(self):
+            raise AssertionError("cell walk should not run")
+
+    doc = SimpleNamespace(
+        getTextTables=lambda: FakeTables({"T": target, "Other": ExplodingTable()}),
+        getText=lambda: body,
+    )
+    res = TableGetCells().execute(SimpleNamespace(doc=doc), name="T", cell="A1")
+    assert res["status"] == "ok"
+    assert res["nesting"] == {"is_nested": False, "parent_table": None, "parent_cell": None}
+
+
+def test_split_refuses_protected_cell():
+    body = FakeBodyText()
+    table = FakeTable(2, 2, protected={"A1"}, name="T", anchor_text=body)
+    table.createCursorByCellName = lambda _c: (_ for _ in ()).throw(AssertionError("cursor should not be made"))
+    doc = FakeWriterDoc({"T": table}, body=body)
+    res = TableSplitCell().execute(
+        SimpleNamespace(doc=doc), name="T", cell="A1", direction="rows", parts=2
+    )
+    assert res["status"] == "error"
+    assert res["code"] == "CELLS_PROTECTED"
+
+
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_insert_refuses_protected_cursor_cell(axis):
+    body = FakeBodyText()
+    table = FakeTable(2, 2, protected={"A1"}, name="T", anchor_text=body)
+    doc = FakeWriterDoc({"T": table}, body=body)
+    res = ManageTableStructure().execute(
+        SimpleNamespace(doc=doc), action="insert", axis=axis, name="T", index=0
+    )
+    assert res["status"] == "error"
+    assert res["code"] == "CELLS_PROTECTED"
+    band = table.getRows() if axis == "row" else table.getColumns()
+    assert band.inserts == []
+
+
+def test_insert_allows_row_at_0_when_only_b2_is_protected():
+    body = FakeBodyText()
+    table = FakeTable(2, 2, protected={"B2"}, name="T", anchor_text=body)
+    doc = FakeWriterDoc({"T": table}, body=body)
+    res = ManageTableStructure().execute(
+        SimpleNamespace(doc=doc), action="insert", axis="row", name="T", index=0
+    )
+    assert res["status"] == "ok"
+    assert table.getRows().inserts == [(0, 1)]

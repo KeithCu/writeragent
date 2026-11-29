@@ -1873,3 +1873,81 @@ def test_all_matches_style_tools_report_skipped_crossing_matches_uno(ctx, doc):
     assert off_res.get("status") == "ok", off_res
     assert off_res.get("applied_count") == 2, off_res
     assert "more match(es)" not in off_res.get("message", ""), off_res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_tools_refuse_protected_content_uno(ctx, doc):
+    """apply_style and style_format_text refuse protected sections/cells and skip them on all_matches."""
+    from tests.writer.doc_builders import insert_named_table
+
+    reset_body(doc, ctx, "Seller one.", "Seller two.", "After.")
+    ps = body_paragraphs(doc.getText())
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("Locked")
+    sec_cur = doc.getText().createTextCursorByRange(ps[1])
+    doc.getText().insertTextContent(sec_cur, sec, True)
+    sec.setPropertyValue("IsProtected", True)
+
+    tbl = insert_named_table(doc, "T", 1, 1, {"A1": "CellText"})
+    tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    try:
+        # 1. Single search match inside protected section is refused
+        before_style = ps[1].getPropertyValue("ParaStyleName")
+        sty_res = ApplyStyle().execute(
+            tool_ctx, style="Heading 1", family="ParagraphStyles", target="search", old_content="Seller two"
+        )
+        assert sty_res.get("status") == "error", sty_res
+        assert sty_res.get("code") == "PROTECTED_SECTION", sty_res
+        assert ps[1].getPropertyValue("ParaStyleName") == before_style
+
+        # 2. all_matches formats outside match, skips inside, and notes 'Locked'
+        fmt_res = StyleFormatText().execute(
+            tool_ctx,
+            target="search",
+            old_content="Seller",
+            all_matches=True,
+            properties={"CharWeight": 150.0},
+        )
+        assert fmt_res.get("status") == "ok", fmt_res
+        assert fmt_res.get("applied_count") == 1, fmt_res
+        assert "'Locked'" in fmt_res.get("message", ""), fmt_res
+        outside_cur = doc.getText().createTextCursorByRange(ps[0].getStart())
+        outside_cur.goRight(6, True)
+        inside_cur = doc.getText().createTextCursorByRange(ps[1].getStart())
+        inside_cur.goRight(6, True)
+        assert outside_cur.getPropertyValue("CharWeight") == 150.0
+        assert inside_cur.getPropertyValue("CharWeight") != 150.0
+
+        # 3. Match inside protected table cell is refused
+        cell_res = StyleFormatText().execute(
+            tool_ctx, target="search", old_content="CellText", properties={"CharWeight": 150.0}
+        )
+        assert cell_res.get("status") == "error", cell_res
+        assert cell_res.get("code") == "CELLS_PROTECTED", cell_res
+
+        # 4. target="beginning" inside a protected first section is refused
+        first_sec = doc.createInstance("com.sun.star.text.TextSection")
+        first_sec.setName("FirstLocked")
+        first_cur = doc.getText().createTextCursorByRange(ps[0])
+        doc.getText().insertTextContent(first_cur, first_sec, True)
+        first_sec.setPropertyValue("IsProtected", True)
+        try:
+            beg_res = ApplyStyle().execute(
+                tool_ctx, style="Heading 1", family="ParagraphStyles", target="beginning"
+            )
+            assert beg_res.get("status") == "error", beg_res
+            assert beg_res.get("code") == "PROTECTED_SECTION", beg_res
+
+            # 5. target="full_document" is exempted even when the document opens with a protected section
+            full_res = StyleFormatText().execute(
+                tool_ctx, target="full_document", properties={"CharWeight": 150.0}
+            )
+            assert full_res.get("status") == "ok", full_res
+        finally:
+            first_sec.setPropertyValue("IsProtected", False)
+    finally:
+        sec.setPropertyValue("IsProtected", False)
+        tbl.getCellByName("A1").setPropertyValue("IsProtected", False)

@@ -1802,12 +1802,7 @@ class ApplyDocumentContent(ToolBase):
                     res["message"].rstrip()
                     + f" {inserted} more match(es) are part of another author's pending tracked insertion and were not changed."
                 )
-            if res.get("status") == "ok" and locks:
-                subjects = ", ".join(repr(n) for n in dict.fromkeys(lock.subject for lock in locks))
-                res["message"] = (
-                    res["message"].rstrip()
-                    + f" {len(locks)} more match(es) are in protected or linked content ({subjects}) and were not changed."
-                )
+            html_import.append_locked_matches_note(res, locks)
             if res.get("status") == "ok" and len(editable) < len(uncrossed):
                 skipped = len(uncrossed) - len(editable)
                 res["message"] = (

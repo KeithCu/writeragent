@@ -2553,3 +2553,23 @@ def test_deletion_shape_skips_redline_scan_when_no_break_eligible():
     covering.assert_not_called()
     overlapping.assert_not_called()
     model.getRedlines.assert_not_called()
+
+
+def test_append_locked_matches_note():
+    from plugin.writer.html_import import EditLock, append_locked_matches_note
+
+    locks = [
+        EditLock("PROTECTED_SECTION", "Locked", "msg1"),
+        EditLock("PROTECTED_SECTION", "Locked", "msg2"),
+    ]
+    res = {"status": "ok", "message": "Done."}
+    append_locked_matches_note(res, locks)
+    assert res["message"] == "Done. 2 more match(es) are in protected or linked content ('Locked') and were not changed."
+
+    unchanged_empty = {"status": "ok", "message": "Done."}
+    append_locked_matches_note(unchanged_empty, [])
+    assert unchanged_empty["message"] == "Done."
+
+    unchanged_err = {"status": "error", "message": "Failed."}
+    append_locked_matches_note(unchanged_err, locks)
+    assert unchanged_err["message"] == "Failed."
