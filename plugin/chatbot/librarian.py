@@ -9,7 +9,7 @@ import getpass
 from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.framework.errors import best_effort
-from plugin.framework.logging import redact_sensitive_payload_for_log
+from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.chatbot.sub_agent_tools import SubAgentSessionToolBase
 from plugin.chatbot.memory import format_upsert_memory_chat_line, format_user_memory_prompt_block, MemoryTool
 
@@ -175,7 +175,7 @@ TOOLS FOR COMPLETION:
         if name == "memory_upsert" and callable(chat_append_callback):
             chat_append_callback(format_upsert_memory_chat_line(arguments))
         elif append_thinking_callback:
-            safe_args = redact_sensitive_payload_for_log(arguments)
+            safe_args = format_tool_args_for_thinking(arguments)
             append_thinking_callback(f"Running tool: {name} with {safe_args}\n")
         if status_callback:
             status_callback(f"{name}...")

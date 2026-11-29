@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 _ZAI_CODING_PLAN_ENDPOINT = "https://api.z.ai/api/coding/paas/v4"
 
 # Issue #570: Ollama/llama.cpp died at prefill (Windows AV or prompt overflow).
+# Ollama 0.20+ reports the same runner death as "model runner has unexpectedly stopped".
 _LLAMA_SERVER_CRASH_MARKERS = (
     "llama-server process has terminated",
     "0xc0000005",

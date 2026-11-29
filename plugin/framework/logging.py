@@ -173,21 +173,11 @@ def _redact_sensitive_inplace(o: Any) -> None:
         inline_data = o.get("inlineData")
         if isinstance(inline_data, dict) and isinstance(inline_data.get("data"), str):
             inline_data["data"] = LOG_REDACT_IMAGE_PLACEHOLDER % len(inline_data["data"])
-        for key, v in list(o.items()):
-            if isinstance(v, str):
-                redacted = redact_url_credentials_in_text(v)
-                if redacted != v:
-                    o[key] = redacted
-            else:
-                _redact_sensitive_inplace(v)
+        for v in o.values():
+            _redact_sensitive_inplace(v)
     elif isinstance(o, list):
-        for idx, item in enumerate(o):
-            if isinstance(item, str):
-                redacted = redact_url_credentials_in_text(item)
-                if redacted != item:
-                    o[idx] = redacted
-            else:
-                _redact_sensitive_inplace(item)
+        for item in o:
+            _redact_sensitive_inplace(item)
 
 
 FLUSH_INTERVAL_SEC = 1.0
@@ -336,11 +326,14 @@ def _shared_debug_file_handler() -> OptionalFlushFileHandler:
 
 def redact_sensitive_payload_for_log(obj: Any) -> Any:
     """Deep copy of a payload with secrets, audio/image base64, and long signatures masked (logs, approval cards, echoes)."""
-    if isinstance(obj, str):
-        return redact_url_credentials_in_text(obj)
     out = deepcopy(obj)
     _redact_sensitive_inplace(out)
     return out
+
+
+def format_tool_args_for_thinking(args: Any) -> str:
+    """Format tool arguments for the thinking pane with secret keys and URL credentials redacted."""
+    return redact_url_credentials_in_text(str(redact_sensitive_payload_for_log(args)))
 
 
 def get_debug_log_path() -> str | None:

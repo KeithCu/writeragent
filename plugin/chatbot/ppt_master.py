@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable, TYPE_CHECKING
 
 from plugin.chatbot.sub_agent_tools import SubAgentSessionToolBase, session_tool_parameters
-from plugin.framework.logging import redact_sensitive_payload_for_log
+from plugin.framework.logging import format_tool_args_for_thinking
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -53,7 +53,7 @@ def _run_ppt_master_venv_agent(
             if text:
                 status_callback(str(text))
         elif kind == "tool" and append_thinking_callback:
-            safe_args = redact_sensitive_payload_for_log(event.get("arguments", ""))
+            safe_args = format_tool_args_for_thinking(event.get("arguments", ""))
             append_thinking_callback(f"Running tool: {event.get('name')} {safe_args}\n")
         elif kind == "thinking" and append_thinking_callback:
             text = event.get("text")
