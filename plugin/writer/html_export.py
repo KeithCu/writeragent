@@ -1216,7 +1216,44 @@ def _header_field_title(field: Any) -> str | None:
     return None
 
 
-def _header_field_props(field: Any, title: str, model: Any = None) -> dict[str, Any]:
+def _format_uno_locale(loc: Any) -> str:
+    """Format a com.sun.star.lang.Locale struct as a BCP-47-style tag."""
+    lang = (loc.Language or "").strip()
+    if not lang:
+        return ""
+    country = (loc.Country or "").strip()
+    variant = (loc.Variant or "").strip()
+    parts = [lang]
+    if country:
+        parts.append(country)
+    if variant:
+        parts.append(variant)
+    return "-".join(parts)
+
+
+def _read_number_format(field: Any, title: str, model: Any) -> tuple[str, str] | None:
+    """Return ``(FormatString, locale_tag)`` for non-standard DateTime formats, else None."""
+    key = int(field.getPropertyValue("NumberFormat"))
+    if not key:
+        return None
+
+    def _lookup() -> tuple[str, str] | None:
+        nf = model.getNumberFormats()
+        fmt_props = nf.getByKey(key)
+        loc = fmt_props.getPropertyValue("Locale")
+        # Skip the locale's standard date (2) or time (4) format so default fields emit no attribute.
+        std_key = nf.getStandardFormat(2 if title == "date" else 4, loc)
+        if key == std_key:
+            return None
+        fmt_str = fmt_props.getPropertyValue("FormatString")
+        if not fmt_str:
+            return None
+        return (fmt_str, _format_uno_locale(loc))
+
+    return uno_read(_lookup, None)
+
+
+def _header_field_props(field: Any, title: str, model: Any) -> dict[str, Any]:
     """Read *title* properties from *field* into an export dict."""
     out: dict[str, Any] = {"title": title}
     for prop in HEADER_FIELD_SPECS[title].props:
@@ -1227,12 +1264,9 @@ def _header_field_props(field: Any, title: str, model: Any = None) -> dict[str, 
                 val = field.getPropertyValue(prop.uno_name)
                 out[prop.uno_name] = _format_uno_datetime(val) if prop.kind == "fixed_datetime" else val
         elif prop.kind == "number_format":
-            if model is not None:
-                key = int(field.getPropertyValue(prop.uno_name))
-                if key:
-                    fmt_str = model.getNumberFormats().getByKey(key).getPropertyValue("FormatString")
-                    if fmt_str and fmt_str != "General":
-                        out[prop.uno_name] = fmt_str
+            nf_val = _read_number_format(field, title, model)
+            if nf_val is not None:
+                out[prop.uno_name] = nf_val
         elif prop.kind in ("int", "level"):
             out[prop.uno_name] = int(field.getPropertyValue(prop.uno_name))
         else:
@@ -1293,7 +1327,14 @@ def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) 
             if spec.uno_name not in props:
                 continue
             val = props[spec.uno_name]
-            if spec.kind in ("enum_int", "page_subtype"):
+            if spec.kind == "number_format":
+                val = props[spec.uno_name]
+                fmt_str, loc_tag = val if isinstance(val, tuple) else (val, "")
+                if fmt_str:
+                    attrs += f' {spec.attr}="{html_escape(str(fmt_str), quote=True)}"'
+                    if loc_tag:
+                        attrs += f' data-number-format-locale="{html_escape(loc_tag, quote=True)}"'
+            elif spec.kind in ("enum_int", "page_subtype"):
                 assert spec.names is not None and spec.vals is not None
                 name = _enum_token(val, spec.names, spec.vals, spec.default, spec.label)
                 if name != spec.default:

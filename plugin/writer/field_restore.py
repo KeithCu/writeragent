@@ -52,9 +52,12 @@ log = logging.getLogger("writeragent.writer")
 #   user-defined, word-count
 #
 # Restore only a letterhead-useful subset for now (page/date plus chapter,
-# author, file name, doc title/subject). Extending ``_FIELD_TITLE_TO_SERVICE``
-# is intentional and easy when a real bug arrives. GetReference / cross-ref is
-# a separate loss class (different markup, not this XSLT ``title=`` path).
+# author, file name, doc title/subject, and DocStat counts: word-count,
+# character-count, paragraph-count, table-count, image-count, object-count).
+# The subset is defined by ``HEADER_FIELD_SPECS`` in ``html_export.py``
+# (``_FIELD_TITLE_TO_SERVICE`` is derived from it); extend ``HEADER_FIELD_SPECS``
+# when a real bug arrives. GetReference / cross-ref is a separate loss class
+# (different markup, not this XSLT ``title=`` path).
 _TAG_BODY = r'(?:"[^"]*"|\'[^\']*\'|[^>"\'])*'
 _FIELD_SPAN_OPEN_RE = re.compile(r'<span\b' + _TAG_BODY + r'>', re.IGNORECASE)
 _SPAN_TAG_RE = re.compile(r'<span\b' + _TAG_BODY + r'>|</span\s*>', re.IGNORECASE)
@@ -139,6 +142,9 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
             elif prop.kind == "number_format":
                 if raw:
                     props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
+                    loc_raw = attrs.get("data-number-format-locale", "").strip()
+                    if loc_raw:
+                        props.append(f"number_format_locale={url_quote(loc_raw, safe='')}")
             elif prop.kind in ("int", "level"):
                 try:
                     val = int(raw)
@@ -206,22 +212,32 @@ def _parse_uno_datetime(dt_str: str) -> Any:
     return dt
 
 
-def _resolve_number_format_key(model: Any, fmt_str: str) -> int | None:
+def _parse_uno_locale(tag: str) -> Any:
+    """Parse a BCP-47-style tag into a com.sun.star.lang.Locale struct."""
+    parts = tag.strip().split("-")
+    loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
+    loc.Language = parts[0] if parts else ""
+    loc.Country = parts[1] if len(parts) > 1 else ""
+    loc.Variant = "-".join(parts[2:]) if len(parts) > 2 else ""
+    return loc
+
+
+def _resolve_number_format_key(model: Any, fmt_str: str, loc_tag: str = "") -> int | None:
     """Return the NumberFormats key for *fmt_str* in *model*, adding it if absent."""
     try:
         nf = model.getNumberFormats()
-        locale = model.getPropertyValue("CharLocale")
+        locale = _parse_uno_locale(loc_tag) if loc_tag else model.getPropertyValue("CharLocale")
         key = nf.queryKey(fmt_str, locale, False)
         if key == -1:
             key = nf.addNew(fmt_str, locale)
         return int(key)
     except Exception as e:
         reraise_if_disposed(e)
-        log.warning("Could not resolve NumberFormat %r: %s", fmt_str, e)
+        log.warning("Could not resolve NumberFormat %r (%r): %s", fmt_str, loc_tag, e)
         return None
 
 
-def _restored_field_properties(title: str, props: dict[str, str], model: Any = None) -> list[tuple[str, Any]]:
+def _restored_field_properties(title: str, props: dict[str, str]) -> list[tuple[str, Any]]:
     spec = HEADER_FIELD_SPECS.get(title)
     if spec is None:
         return []
@@ -245,10 +261,9 @@ def _restored_field_properties(title: str, props: dict[str, str], model: Any = N
                     pairs.append((prop.uno_name, dt_val))
         elif prop.kind == "number_format":
             raw_val = props.get(prop.token_key)
-            if raw_val and model is not None:
-                key = _resolve_number_format_key(model, url_unquote(raw_val))
-                if key is not None:
-                    pairs.append((prop.uno_name, key))
+            if raw_val:
+                loc_tag = url_unquote(props.get("number_format_locale", ""))
+                pairs.append((prop.uno_name, (url_unquote(raw_val), loc_tag)))
         elif prop.kind == "page_subtype":
             raw_val = props.get(prop.token_key)
             pairs.append((prop.uno_name, uno.Enum("com.sun.star.text.PageNumberType", raw_val if raw_val is not None else str(prop.default))))
@@ -274,8 +289,14 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
         reraise_if_disposed(e)
         log.debug("_insert_restored_field createInstance failed for %s: %s", service, e)
         raise ToolExecutionError("Could not restore the %s field." % title) from e
-    pairs = _restored_field_properties(title, props or {}, model=model)
+    pairs = _restored_field_properties(title, props or {})
     for name, value in pairs:
+        if name == "NumberFormat" and isinstance(value, tuple):
+            fmt_str, loc_tag = value
+            key = _resolve_number_format_key(model, fmt_str, loc_tag)
+            if key is None:
+                continue
+            value = key
         try:
             field.setPropertyValue(name, value)
         except Exception as e:

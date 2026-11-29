@@ -134,6 +134,10 @@ def test_insert_restored_field_author_fullname_flag():
             "[[WA-FIELD:test1234:date|number_format=MMMM%20d%2C%20yyyy]]",
         ),
         (
+            '<span title="date" data-number-format="TT. MMMM JJJJ" data-number-format-locale="de-DE">29. November 2026</span>',
+            "[[WA-FIELD:test1234:date|number_format=TT.%20MMMM%20JJJJ|number_format_locale=de-DE]]",
+        ),
+        (
             '<span title="time" data-number-format="HH:mm:ss">14:30:00</span>',
             "[[WA-FIELD:test1234:time|number_format=HH%3Amm%3Ass]]",
         ),
@@ -958,16 +962,34 @@ def test_find_tokens_finds_token_nested_in_content_control():
 
 
 def test_insert_restored_field_resolves_number_format():
+    import uno
+
     model, text_range, field, _text = _mock_field_range()
+    char_locale = uno.createUnoStruct("com.sun.star.lang.Locale")
+    char_locale.Language = "en"
+    char_locale.Country = "US"
     nf = MagicMock()
     nf.queryKey.return_value = -1
     nf.addNew.return_value = 10041
     model.getNumberFormats.return_value = nf
-    model.getPropertyValue.return_value = "en-US"
+    model.getPropertyValue.return_value = char_locale
 
     _insert_restored_field(model, text_range, "date", {"number_format": "MMMM%20d%2C%20yyyy"})
 
-    nf.queryKey.assert_called_once_with("MMMM d, yyyy", "en-US", False)
-    nf.addNew.assert_called_once_with("MMMM d, yyyy", "en-US")
+    nf.queryKey.assert_called_once_with("MMMM d, yyyy", char_locale, False)
+    nf.addNew.assert_called_once_with("MMMM d, yyyy", char_locale)
     field.setPropertyValue.assert_any_call("IsDate", True)
     field.setPropertyValue.assert_any_call("NumberFormat", 10041)
+
+    # Explicit locale overrides CharLocale.
+    nf.reset_mock()
+    nf.queryKey.return_value = 10099
+    _insert_restored_field(
+        model,
+        text_range,
+        "date",
+        {"number_format": "TT.%20MMMM%20JJJJ", "number_format_locale": "de-DE"},
+    )
+    passed_locale = nf.queryKey.call_args.args[1]
+    assert (passed_locale.Language, passed_locale.Country) == ("de", "DE")
+    field.setPropertyValue.assert_any_call("NumberFormat", 10099)

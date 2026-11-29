@@ -2180,13 +2180,21 @@ def test_header_datetime_number_format_roundtrip_uno(ctx, doc):
     header.setString("")
 
     nf = doc.getNumberFormats()
-    locale = doc.getPropertyValue("CharLocale")
-    date_key = nf.queryKey("MMMM d, yyyy", locale, False)
+    # Explicit en-US and de-DE locales so the month-name assertions do not depend on the profile locale.
+    en_us = uno.createUnoStruct("com.sun.star.lang.Locale")
+    en_us.Language, en_us.Country = "en", "US"
+    de_de = uno.createUnoStruct("com.sun.star.lang.Locale")
+    de_de.Language, de_de.Country = "de", "DE"
+
+    date_key = nf.queryKey("MMMM d, yyyy", en_us, False)
     if date_key == -1:
-        date_key = nf.addNew("MMMM d, yyyy", locale)
-    time_key = nf.queryKey("HH:mm:ss", locale, False)
+        date_key = nf.addNew("MMMM d, yyyy", en_us)
+    time_key = nf.queryKey("HH:mm:ss", en_us, False)
     if time_key == -1:
-        time_key = nf.addNew("HH:mm:ss", locale)
+        time_key = nf.addNew("HH:mm:ss", en_us)
+    de_key = nf.queryKey("TT. MMMM JJJJ", de_de, False)
+    if de_key == -1:
+        de_key = nf.addNew("TT. MMMM JJJJ", de_de)
 
     dt_val = uno.createUnoStruct("com.sun.star.util.DateTime")
     dt_val.Year, dt_val.Month, dt_val.Day = 2020, 1, 2
@@ -2204,22 +2212,31 @@ def test_header_datetime_number_format_roundtrip_uno(ctx, doc):
     f_time.setPropertyValue("DateTimeValue", dt_val)
     f_time.setPropertyValue("NumberFormat", time_key)
 
+    f_de = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    f_de.setPropertyValue("IsDate", True)
+    f_de.setPropertyValue("IsFixed", True)
+    f_de.setPropertyValue("DateTimeValue", dt_val)
+    f_de.setPropertyValue("NumberFormat", de_key)
+
     header.insertTextContent(header.getEnd(), f_date, False)
     header.insertString(header.getEnd(), " | ", False)
     header.insertTextContent(header.getEnd(), f_time, False)
+    header.insertString(header.getEnd(), " | ", False)
+    header.insertTextContent(header.getEnd(), f_de, False)
     doc.getTextFields().refresh()
 
     got = _get(doc, ctx, "header")
     assert got["status"] == "ok", got
     assert "data-number-format=" in got["content"], got["content"]
+    assert 'data-number-format-locale="de-DE"' in got["content"], got["content"]
 
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     doc.getTextFields().refresh()
 
     restored = _collect_header_fields(style.getPropertyValue("HeaderText"))
-    assert len(restored) == 2, restored
-    rf_date, rf_time = restored
+    assert len(restored) == 3, restored
+    rf_date, rf_time, rf_de = restored
     assert rf_date.supportsService("com.sun.star.text.textfield.DateTime")
     assert rf_date.getPropertyValue("IsDate") is True
     assert rf_date.getPresentation(False) == "January 2, 2020"
@@ -2229,6 +2246,14 @@ def test_header_datetime_number_format_roundtrip_uno(ctx, doc):
     assert rf_time.getPropertyValue("IsDate") is False
     assert rf_time.getPresentation(False) == "14:05:09"
     assert nf.getByKey(rf_time.getPropertyValue("NumberFormat")).getPropertyValue("FormatString") == "HH:MM:SS"
+
+    assert rf_de.supportsService("com.sun.star.text.textfield.DateTime")
+    assert rf_de.getPropertyValue("IsDate") is True
+    assert rf_de.getPresentation(False) == "02. Januar 2020"
+    de_props = nf.getByKey(rf_de.getPropertyValue("NumberFormat"))
+    assert de_props.getPropertyValue("FormatString") == "TT. MMMM JJJJ"
+    de_loc = de_props.getPropertyValue("Locale")
+    assert (de_loc.Language, de_loc.Country) == ("de", "DE")
 
 
 @native_test
@@ -2264,7 +2289,7 @@ def test_header_docinfo_fixed_and_docstat_fields_roundtrip_uno(ctx, doc):
     for svc in docstat_services:
         header.insertString(header.getEnd(), " | ", False)
         f_stat = doc.createInstance(svc)
-        f_stat.setPropertyValue("NumberingType", 4)
+        f_stat.setPropertyValue("NumberingType", 2)  # ROMAN_UPPER (non-default)
         header.insertTextContent(header.getEnd(), f_stat, False)
     doc.getTextFields().refresh()
 
@@ -2289,5 +2314,7 @@ def test_header_docinfo_fixed_and_docstat_fields_roundtrip_uno(ctx, doc):
     assert restored[0].getPresentation(False) == "Frozen Title"
     assert restored[1].getPropertyValue("IsFixed") is True
     assert restored[1].getPresentation(False) == "Frozen Subject"
-    # ParagraphCount (index 4) is at least 1 for the body paragraph.
-    assert restored[4].getPresentation(False).isdigit()
+    for tf in restored[2:]:
+        assert tf.getPropertyValue("NumberingType") == 2
+    pres = restored[4].getPresentation(False)
+    assert pres in ("I", "II"), f"Unexpected ParagraphCount presentation: {pres!r}"
