@@ -2877,7 +2877,7 @@ def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
             doc.getText().insertString(cur, inserted, False)
 
     with review_mode("off"):
-        reset_body(doc, "Alpha beta gamma")
+        reset_body(doc, ctx, "Alpha beta gamma")
         _insert_after("Alpha ", "NEW ", "Alice")
         redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
         assert redlines_before == [("Insert", "Alice")], redlines_before
@@ -2909,7 +2909,7 @@ def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
         assert doc.getText().getString() == "Alpha beta gamma"
 
         # (d) all_matches skips Alice's insertion, edits the plain match, and counts the skip.
-        reset_body(doc, "fee ")
+        reset_body(doc, ctx, "fee ")
         _insert_after("fee ", "fee ", "Alice")
         res_all = tool.execute(
             tctx, target="search", old_content="fee", content="cost", all_matches=True
@@ -2921,13 +2921,13 @@ def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
         assert doc.getText().getString() == "cost ", repr(doc.getText().getString())
 
         # (e) WriterAgent's own pending insertion stays editable with Track Changes off.
-        reset_body(doc, "Alpha beta gamma")
+        reset_body(doc, ctx, "Alpha beta gamma")
         _insert_after("Alpha ", "NEW ", review_authors.INSERT_AUTHOR)
         res_own = tool.execute(tctx, target="search", old_content="NEW", content="OWN")
         assert res_own.get("status") == "ok", res_own
 
         # (f) With Track Changes on, Alice's insertion can be replaced and Reject All restores the base text.
-        reset_body(doc, "Alpha beta gamma")
+        reset_body(doc, ctx, "Alpha beta gamma")
         _insert_after("Alpha ", "NEW ", "Alice")
         doc.setPropertyValue("RecordChanges", True)
         try:

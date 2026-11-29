@@ -2177,10 +2177,10 @@ def test_unrecorded_set_cell_host_checks_host_paragraphs_uno(ctx, doc):
         doc.getText().setString("")
         outer = insert_named_table(doc, "Outer", 2, 2, {"A1": "a1", "B2": "host text here"})
         res_ins = TableInsert().execute(
-            tool_ctx, parent="Outer", cell="B2", rows=1, columns=1, data=[["N1"]], name="Inner"
+            tool_ctx, parent="Outer", cell="B2", rows=1, columns=1, data=[["N1"]]
         )
         assert res_ins.get("status") == "ok", res_ins
-        return outer, doc.getTextTables().getByName("Inner")
+        return outer, doc.getTextTables().getByName(res_ins["table_name"])
 
     with _review_mode(doc, "off"):
         # (a) Alice's deletion in host text is refused with MATCH_CROSSES_DELETION.
