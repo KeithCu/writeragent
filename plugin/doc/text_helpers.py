@@ -127,6 +127,20 @@ def iter_elements_limited(enum: Any, limit: int) -> Generator[Any, None, None]:
         yield enum.nextElement()
 
 
+def held_redlines(redlines: Any) -> list[Any]:
+    """Every redline of *redlines* (``doc.getRedlines()``), fetched once and kept referenced
+    until the caller's scan ends.
+
+    Over the test pipe each release of a remote ``SwXRedline`` runs on its own bridge thread, and
+    its destructor (``SvtListener::~SvtListener`` / ``EndListeningAll``,
+    ``svl/source/notify/listener.cxx``) unregisters without the SolarMutex while the next fetch
+    broadcasts ``FindRedlineHint`` on the same notifier (``SwXRedlines::GetObject``,
+    ``sw/source/core/unocore/unoredlines.cxx``), which can corrupt soffice's heap;
+    ``tests/writer/doc_builders.list_redlines`` holds them for the same reason.
+    """
+    return list(iter_elements_limited(redlines.createEnumeration(), int(redlines.getCount())))
+
+
 def walk_cap_warning(kind: str, seen: int, limit: int) -> str:
     """Agent-facing note when a text walk stopped at a hard cap.
 
@@ -864,8 +878,8 @@ class TrackedDeletions:
         redlines = uno_read(lambda: doc.getRedlines(), None)
         if redlines is None or not uno_read(lambda: redlines.hasElements(), False):
             return
-        enum = uno_read(lambda: redlines.createEnumeration(), None)
-        for rl in iter_elements(enum):
+        # Every redline stays referenced until the scan ends (see held_redlines).
+        for rl in held_redlines(redlines):
             if uno_read(lambda: str(rl.getPropertyValue("RedlineType")), None) != "Delete":
                 continue
             bounds = uno_read(lambda: redline_bounds(rl), None)

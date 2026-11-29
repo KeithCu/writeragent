@@ -1543,10 +1543,60 @@ def _build_tracked_deletions(deletions):
 
     rl_doc = MagicMock()
     rl_doc.getRedlines.return_value.hasElements.return_value = True
+    rl_doc.getRedlines.return_value.getCount.return_value = len(deletions)
     rl_doc.getRedlines.return_value.createEnumeration.return_value = FakeUnoEnum(
         [_FakeDeleteRedline(_FakeSpan(t, s, e)) for t, s, e in deletions]
     )
     return TrackedDeletions(rl_doc)
+
+
+def test_tracked_deletions_hold_every_redline_until_the_scan_ends():
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    text = _FakeXText()
+    released: list[bool] = []
+    seen: list[bool] = []
+
+    class _TrackedDelete(_FakeDeleteRedline):
+        def __del__(self):
+            released.append(True)
+
+    class _CheckingDelete(_FakeDeleteRedline):
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                seen.append(bool(released))
+            return super().getPropertyValue(name)
+
+    class _StreamingEnum:
+        def __init__(self):
+            self._step = 0
+
+        def hasMoreElements(self):
+            return self._step < 2
+
+        def nextElement(self):
+            self._step += 1
+            if self._step == 1:
+                return _TrackedDelete(_FakeSpan(text, 1, 2))
+            return _CheckingDelete(_FakeSpan(text, 3, 4))
+
+    class _StreamingRedlines:
+        def hasElements(self):
+            return True
+
+        def getCount(self):
+            return 2
+
+        def createEnumeration(self):
+            return _StreamingEnum()
+
+    class _StreamingDoc:
+        def getRedlines(self):
+            return _StreamingRedlines()
+
+    td = TrackedDeletions(_StreamingDoc())
+    assert seen == [False]
+    assert bool(td)
 
 
 def test_tracked_deletions_match_a_linear_scan():
