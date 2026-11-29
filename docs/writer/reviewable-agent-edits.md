@@ -333,9 +333,9 @@ registered no change returns at once and carries the same fields only if it left
 
 ## MCP vs sidebar
 
-Both shells run the same `EditReviewSession.wait_for_review()`:
-
 The review rules reach the sidebar prompt, the `review-modes` manual topic (MCP and the agent backend) and Writer sub-agents from one constant (`WRITER_REVIEW_MODES_RULES`); in delegate mode, MCP reaches `tracking_manage` only through that sub-agent.
+
+Both shells run the same `EditReviewSession.wait_for_review()`:
 
 * **MCP** marks the mutating tool `long_running` so the call blocks on the HTTP thread (one
   request, one response — the response comes back after review). The per-document mutation gate

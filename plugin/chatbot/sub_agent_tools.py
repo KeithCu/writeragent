@@ -200,6 +200,7 @@ def get_sub_agent_instructions(mode_instructions: str, *, tool_names: Sequence[s
         parts.append(SUB_AGENT_HTML_CONTENT_RULES.strip())
         # Sub-agents have no manual_read, so the examples ride along.
         parts.append(HTML_MATH_AND_LINK_EXAMPLES.strip())
+        # These writing tools are Writer-only, so this is the Writer gate for review rules.
         parts.append(WRITER_REVIEW_MODES_RULES)
     if "apply_content" in tool_set:
         parts.append(APPLY_DOCUMENT_TARGET_RULES.strip())
