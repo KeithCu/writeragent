@@ -34,11 +34,11 @@ The 50 test cases live in [`ideas.md`](ideas.md) (20 Writer, 20 Calc, 5 Draw, 5 
 
 `DrawWorld` in `eval_worlds.py` shipped the tree/`shape_connect` path (no separate `--backend drawjson`) and is now frozen. Remaining gaps (`image_generate`, vision/multimodal, and LO geometry/z-order) belong to the `--backend lo` lane (`tools_lo.py` / `test_*_uno.py`), not `DrawWorld` simulator work. **Screenshots are not needed**.
 
-**Recommended path (non-LO first)**:
+**Shipped string path (`--backend string`)**:
 - **DrawWorld** (shipped): Keeps in-memory shapes and renders them with the live `build_shape_tree` (`plugin/draw/tree.py`). Supports `shape_get_tree`, `shape_upsert` (flowchart-*, connectors), `shape_connect`, `shape_group`, `shape_get_summary`. `dispatch_string_tool` extended for Draw tools. Final state for judging = serialized tree JSON (structural diff on nodes, connections, text, geometry with tolerances) or LLM-as-Judge on tree.
 - `plugin/draw/tree.py:GetDrawTree` is the perfect "DOM" — recursive JSON with `type`, `text`, `geometry`, `connected_start`/`connected_end` (by name/text), `children` for groups. Its description explicitly says "Use this instead of requesting a screenshot to understand the layout, text, connections, and hierarchy of objects (like flowcharts or diagrams)."
-- For `image_generate` (`plugin/writer/images.py`, `plugin/writer/image_utils.py`): Mock `ImageService.image_generate` to return fixed temp path; state adds an "image" node to tree or HTML sentinel. Judge on tool result JSON (`status: "ok"`) + presence in final tree.
-- Verification: Extend `eval_core.py` for tree-based `expected_contains` (node paths) or JSON-aware judge. No pixel comparison.
+- Image generation and vision/multimodal evals belong on `--backend lo` (`scripts/prompt_optimization/tools_lo.py`) with real fixtures (e.g., `multimodal_vision.odt`), not `DrawWorld` simulator mocks.
+- Verification: `eval_core.py` checks `expected_contains`, result oracles, and optional LLM-as-judge on the exported tree JSON. No pixel comparison.
 
 **LO transition**: Use `--backend lo` with Draw doc (`private:factory/sdraw`) + real tools for fidelity tests (real insertion, styles, z-order, rendering). See `tests/draw/test_draw_uno.py` for patterns (`_exec_tool`, assertions on JSON + UNO counts/positions). `get_draw_context_for_chat` in `plugin/draw/bridge.py` provides lighter text summary.
 
@@ -63,7 +63,7 @@ See previous analysis for architecture diagram (StringBackend → DrawJSONBacken
 - Categorize by LO requirement (see above).
 
 ### B. Multimodal & Image Evaluation
-- Mock `image_generate` + tree/image node in state.
+- Run via `--backend lo` (`scripts/prompt_optimization/tools_lo.py`), not `DrawWorld` simulator mocks.
 - Fixtures: `tests/fixtures/multimodal_vision.odt`, image assets.
 - Judge on inserted image metadata + caption accuracy.
 
@@ -191,7 +191,7 @@ Cross-links: [`oss-20b-eval.md`](oss-20b-eval.md),
 
 ## Open
 
-- `[eng L few]` Multimodal and image eval: mock `image_generate` with an image node in state, add vision fixtures, and judge inserted image metadata and caption accuracy. (§ B. Multimodal & Image Evaluation)
+- `[eng L few]` Multimodal and image eval via `--backend lo` (`tools_lo.py`): add vision fixtures (`tests/fixtures/multimodal_vision.odt`) and judge inserted image metadata and caption accuracy. (§ B. Multimodal & Image Evaluation)
 - `[eng S few]` Add fixtures `long_summarization.odt` (only `tests/fixtures/summarization_long.odt` exists) and `complex_calc.ods`, plus Draw tree golds for `org_chart_gen` and `solar_sld_gen` in `scripts/prompt_optimization/gold_standards.json` (`flowchart_gen` already has one). (§ C. Test Fixtures)
 - `[eng S few]` Dedicated UNO tests for the Draw eval path under `tests/draw/` (`tests/scripts/test_scripted_eval_pack.py::test_scripted_lo_pack_all_pass` already covers `--backend lo --student scripted` for `org_chart_gen` and `solar_sld_gen`, and `tests/draw/test_draw_uno.py` tests `test_get_draw_tree` / `test_upsert_and_verify_shape`). (§ D. Advanced Reporting & CI)
 - `[eng M few]` Score `=PY` spill placement on the LO backend instead of only dest on the string `CalcWorld`. (§ F. Calc `=PY()` placement (shipped in the 17-task pack))
