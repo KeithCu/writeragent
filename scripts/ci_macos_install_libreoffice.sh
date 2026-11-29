@@ -8,6 +8,12 @@
 # re-spin a release under the same file name (for example, the 26.8.3 re-spin
 # of 2026-11-28), leaving mirrors serving two different files and causing any
 # pinned hash to fail on half of them.
+#
+# To regenerate tdf-libreoffice-build-key.asc if TDF rotates its signing key:
+# fetch from keyserver.ubuntu.com, verify the fingerprint, then run:
+#   gpg --export --export-options export-minimal --armor C2839ECAD9408FBE9531C3E9F434A1EFAFEEAEA3
+#
+# Any install failure must stop this step here, not surface later in typ (GHA 46200092291).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,12 +34,14 @@ gpg --batch --homedir "$tmp/gnupg" --import "$here/tdf-libreoffice-build-key.asc
 gpg --batch --homedir "$tmp/gnupg" --verify "$dmg.asc" "$dmg"
 
 hdiutil attach -nobrowse -readonly -mountpoint "$tmp/mnt" "$dmg"
+trap 'hdiutil detach "$tmp/mnt" >/dev/null 2>&1 || true' EXIT
 ditto "$tmp/mnt/LibreOffice.app" /Applications/LibreOffice.app
 hdiutil detach "$tmp/mnt"
 test -x /Applications/LibreOffice.app/Contents/MacOS/soffice
 
 echo "/Applications/LibreOffice.app/Contents/MacOS" >> "$GITHUB_PATH"
 
+# Diagnostics only: || true here does not apply to the install steps above.
 # officehelper.py is in Contents/Resources (not the framework python3).
 # Dump the app layout so a future UNO bootstrap miss is diagnosable.
 APP="/Applications/LibreOffice.app"

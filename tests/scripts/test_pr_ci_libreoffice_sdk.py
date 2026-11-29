@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -138,7 +139,7 @@ def test_macos_libreoffice_install_steps_use_one_script_and_fail_hard(
             )
             assert result.returncode != 0, (
                 f"{workflow_path.name} job {job_id!r} step {step.get('name')!r} "
-                "must fail when brew fails on libreoffice"
+                "must fail when `brew info --cask libreoffice` fails"
             )
 
 
@@ -210,16 +211,19 @@ def test_macos_libreoffice_install_refuses_unsigned_dmg(
     env = os.environ.copy()
     env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
     env["GITHUB_PATH"] = str(tmp_path / "ghpath")
-    env["RUNNER_TEMP"] = str(tmp_path)
 
-    result = subprocess.run(
-        ["bash", str(_MACOS_INSTALL_SCRIPT)],
-        cwd=_REPO_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    # Keep RUNNER_TEMP short so GnuPG's macOS homedir sockets stay under the
+    # 104-byte sun_path limit.
+    with tempfile.TemporaryDirectory(prefix="wa", dir="/tmp") as short_tmp:
+        env["RUNNER_TEMP"] = short_tmp
+        result = subprocess.run(
+            ["bash", str(_MACOS_INSTALL_SCRIPT)],
+            cwd=_REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     assert result.returncode != 0
     assert not calls_log.exists(), "hdiutil/ditto must not run when verification fails"
     assert f"{mirror_url}.asc" in curl_urls_log.read_text(encoding="utf-8").splitlines()
