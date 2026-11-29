@@ -2680,7 +2680,7 @@ def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx,
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_full_document_refuses_over_foreign_format_change_uno(ctx, doc):
-    """Recorded full_document replace refuses over another author's Format redline; Track Changes off proceeds."""
+    """Recorded full_document replace refuses over another author's Format redline; after Reject All, Track Changes off proceeds."""
     reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
     with recording_as(doc, ctx, "Alice"):
         find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
@@ -2948,3 +2948,79 @@ def test_apply_content_selection_refuses_crossing_deletion_unless_recorded_uno(c
         doc.setPropertyValue("RecordChanges", False)
         review_authors.end(ctx, prev_author)
         save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
+    """With Track Changes off, replacing another author's pending insertion is refused (search, anchors, dry_run, all_matches), while WriterAgent's own insertion and recorded edits work."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _insert_after(needle: str, inserted: str, author: str) -> None:
+        anchor = find_first(doc, needle)
+        cur = doc.getText().createTextCursorByRange(anchor.getEnd())
+        with recording_as(doc, ctx, author=author):
+            doc.getText().insertString(cur, inserted, False)
+
+    with review_mode("off"):
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", "Alice")
+        redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+        assert redlines_before == [("Insert", "Alice")], redlines_before
+
+        # (a) Search replace over Alice's insertion is refused.
+        res_search = tool.execute(tctx, target="search", old_content="NEW", content="OLD")
+        assert res_search.get("status") == "error", res_search
+        assert res_search.get("code") == "MATCH_IN_PENDING_INSERTION", res_search
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        # (b) Anchor replace over Alice's insertion is refused.
+        res_anchor = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="NEW",
+            end_anchor="beta",
+            content="X",
+        )
+        assert res_anchor.get("status") == "error", res_anchor
+        assert res_anchor.get("code") == "MATCH_IN_PENDING_INSERTION", res_anchor
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        # (c) Dry run tags the match with edit_refused.
+        dry = tool.execute(tctx, target="search", old_content="NEW", content="OLD", dry_run=True)
+        assert dry.get("status") == "ok", dry
+        assert dry["replaceable"][0].get("edit_refused") == "MATCH_IN_PENDING_INSERTION", dry
+
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma"
+
+        # (d) all_matches skips Alice's insertion, edits the plain match, and counts the skip.
+        reset_body(doc, ctx, "fee ")
+        _insert_after("fee ", "fee ", "Alice")
+        res_all = tool.execute(
+            tctx, target="search", old_content="fee", content="cost", all_matches=True
+        )
+        assert res_all.get("status") == "ok", res_all
+        assert res_all.get("replaced_count") == 1, res_all
+        assert "1 more match(es) are part of another author's pending tracked insertion" in res_all.get("message", ""), res_all
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "cost ", repr(doc.getText().getString())
+
+        # (e) WriterAgent's own pending insertion stays editable with Track Changes off.
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", review_authors.INSERT_AUTHOR)
+        res_own = tool.execute(tctx, target="search", old_content="NEW", content="OWN")
+        assert res_own.get("status") == "ok", res_own
+
+        # (f) With Track Changes on, Alice's insertion can be replaced and Reject All restores the base text.
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", "Alice")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_rec = tool.execute(tctx, target="search", old_content="NEW", content="OLD")
+            assert res_rec.get("status") == "ok", res_rec
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma", repr(doc.getText().getString())

@@ -1904,7 +1904,7 @@ def test_run_writer_mutation_with_optional_review_import_error():
 
     from plugin.writer.html_import import run_writer_mutation_with_optional_review
 
-    apply_fn = MagicMock()
+    apply_fn = MagicMock(return_value="outcome")
     real_import = __import__
 
     def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
@@ -1912,9 +1912,13 @@ def test_run_writer_mutation_with_optional_review_import_error():
             raise ImportError("No module named 'plugin.writer.edit_review'")
         return real_import(name, globals, locals, fromlist, level)
 
-    with patch("builtins.__import__", side_effect=import_without_edit_review):
-        run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn)
-    apply_fn.assert_called_once()
+    with (
+        patch("builtins.__import__", side_effect=import_without_edit_review),
+        patch("plugin.writer.html_import.record_changes.is_recording_changes", side_effect=[False, True]),
+    ):
+        assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", False)
+        assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", True)
+    assert apply_fn.call_count == 2
 
 
 @contextmanager

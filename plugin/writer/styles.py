@@ -1780,11 +1780,12 @@ def _live_cursors(scope: Any, deletions: TrackedDeletions) -> list[Any]:
     A recorded character format over a foreign Delete stacks on it
     (``PreAppendFormatRedline`` -> ``PreAppendForeignRedline``,
     ``DocumentRedlineManager.cxx``), and Accept All then keeps the struck text.
+    Collapsed cursors spanning a lone empty paragraph are kept so paragraph
+    properties still reach it.
     """
     if not deletions.overlaps(scope):
         return [scope]
     text = scope.getText()
-    state = deletions.state_at(scope)
     cursors: list[Any] = []
     run: list[Any] = []
 
@@ -1794,15 +1795,16 @@ def _live_cursors(scope: Any, deletions: TrackedDeletions) -> list[Any]:
         cursor = text.createTextCursorByRange(items[0].getStart())
         cursor.gotoRange(items[-1].getEnd(), True)
         items.clear()
-        if not cursor.isCollapsed():
+        if not cursor.isCollapsed() or (cursor.isStartOfParagraph() and cursor.isEndOfParagraph()):
             cursors.append(cursor)
 
     for el in iter_elements(scope.createEnumeration()):
         if is_text_table(el):
             flush(run)
-            if state.in_delete:
+            if deletions.state_at(el).in_delete:
                 continue
-            # Set properties on cursors inside each cell, never the cell XText itself.
+            # Set properties on cursors inside each cell, never the cell XText itself:
+            # setting properties on an SwXCell sets cell properties, not character properties.
             for name in el.getCellNames():
                 for c in covering_cursors(el.getCellByName(name)):
                     cursors.extend(_live_cursors(c, deletions))
@@ -1810,6 +1812,7 @@ def _live_cursors(scope: Any, deletions: TrackedDeletions) -> list[Any]:
             run.append(el)
         else:
             flush(run)
+            state = deletions.state_at(el)
             gap: list[Any] = []
             for portion, _chunk in visible_portions(el, state=state):
                 if state.saw_delete:
@@ -2111,8 +2114,7 @@ class ApplyStyle(ToolBase):
             return err
 
         res = self._success(style_name, family, target, reports, char_tracked=char_tracked)
-        if skipped:
-            res["message"] = res["message"].rstrip() + search_mod.skipped_crossing_note(skipped)
+        search_mod.append_skipped_crossing_note(res, skipped)
         if res.get("tracked"):
             _flag_stacked_format_redlines(res, ctx.doc, cursors)
         if foreign:
@@ -2317,8 +2319,7 @@ class StyleFormatText(ToolWriterStyleBase):
             res["message"] = "No direct formatting was changed on %s (could not reset: %s)." % (
                 scope_desc, ", ".join(not_reset)
             )
-        if skipped:
-            res["message"] = res["message"].rstrip() + search_mod.skipped_crossing_note(skipped)
+        search_mod.append_skipped_crossing_note(res, skipped)
 
         warnings: list[str] = []
         for font_prop in FONT_NAME_PROPERTIES:

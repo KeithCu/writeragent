@@ -1767,8 +1767,8 @@ def test_style_format_text_warns_that_list_level_cannot_be_undone_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_full_document_format_while_recording_leaves_pending_deletions_uno(ctx, doc):
-    """Recorded full_document formatting skips pending deletions (including across breaks and in tables)."""
-    reset_body(doc, ctx, "Alpha one DEL1 here.", "Beta two plain DEL2", "DEL3 three.")
+    """Recorded full_document formatting skips pending deletions (including whole-paragraph, across breaks, and in tables)."""
+    reset_body(doc, ctx, "Alpha one DEL1 here.", "Beta two plain DEL2", "DEL3 three.", "Gone para.", "Before table.")
     text = doc.getText()
     table = doc.createInstance("com.sun.star.text.TextTable")
     table.initialize(1, 2)
@@ -1777,7 +1777,7 @@ def test_full_document_format_while_recording_leaves_pending_deletions_uno(ctx, 
     table.getCellByName("B1").setString("other cell")
     tail = text.createTextCursor()
     tail.gotoEnd(False)
-    text.insertString(tail, "Tail para.", False)
+    text.insertString(tail, "Tail para. DEL4 end.", False)
 
     strike_substring(doc, text, "DEL1 ", ctx=ctx, author="Alice")
     with recording_as(doc, ctx, "Alice"):
@@ -1786,17 +1786,23 @@ def test_full_document_format_while_recording_leaves_pending_deletions_uno(ctx, 
         cross_break = text.createTextCursorByRange(del_start.getStart())
         cross_break.gotoRange(del_end.getEnd(), True)
         cross_break.setString("")
+        gone = find_first(doc, "Gone para.")
+        after_gone = find_first(doc, "Before table.")
+        whole_del = text.createTextCursorByRange(gone.getStart())
+        whole_del.gotoRange(after_gone.getStart(), True)
+        whole_del.setString("")
     strike_substring(doc, table.getCellByName("A1"), "DELCELL", ctx=ctx, author="Alice")
+    strike_substring(doc, text, "DEL4 ", ctx=ctx, author="Alice")
 
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     with review_mode("record"):
         res = StyleFormatText().execute(tool_ctx, target="full_document", properties={"CharPosture": 2})
     assert res.get("status") == "ok", res
     alice_deletes = [r for r in list_redlines(doc) if r["RedlineAuthor"] == "Alice" and r["type"] == "Delete"]
-    assert len(alice_deletes) == 3, list_redlines(doc)
+    assert len(alice_deletes) == 5, list_redlines(doc)
 
     accept_all_changes(doc, ctx)
-    assert body_texts(text) == ["Alpha one here.", "Beta two plain three.", "Tail para."], body_texts(text)
+    assert body_texts(text) == ["Alpha one here.", "Beta two plain three.", "Before table.", "Tail para. end."], body_texts(text)
     assert table.getCellByName("A1").getString() == "cell keep "
     for para in body_paragraphs(text):
         p_enum = para.createEnumeration()

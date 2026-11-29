@@ -32,6 +32,7 @@ from compute_service.server import create_wsgi_app
 from compute_service.vision import shutdown_vision_pool
 from compute_service.wsgi_server import REQUEST_READ_TIMEOUT_SEC, request_conn
 from plugin.framework.child_runtime import Deadline
+from plugin.framework.managed_subprocess import kill_process_tree
 
 
 def _wsgi_vision_post(app, meta: dict[str, Any], image: bytes | bytearray | None = None, *, headers: dict[str, str] | None = None, send_host: bool = True) -> tuple[str, list[tuple[str, str]], dict]:
@@ -3182,10 +3183,7 @@ def test_sigterm_abandons_inflight_execute_and_exits(tmp_path: Path) -> None:
         if proc is not None and proc.poll() is None:
             # SIGKILL, not a second SIGTERM. A second SIGTERM hits
             # os._exit(1) and fails the clean-exit assertion.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                proc.kill()
+            kill_process_tree(proc)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

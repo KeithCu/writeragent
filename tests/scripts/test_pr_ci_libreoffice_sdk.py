@@ -1,15 +1,20 @@
-"""Ubuntu PR CI must ship unoidl-write so ``make rdb-core`` can run.
+"""CI LibreOffice install step checks for Ubuntu and macOS workflows.
 
-``make build-core`` always rebuilds ``extension-core/XPythonFunction.rdb``.
-That step calls ``unoidl-write`` from the LibreOffice SDK. On Ubuntu the
-binary is in ``libreoffice-dev``, not the ``libreoffice`` metapackage.
+Ubuntu PR CI must ship ``unoidl-write`` so ``make rdb-core`` can run
+(``libreoffice-dev``, not the ``libreoffice`` metapackage). macOS PR CI and
+release verification must fail at the Homebrew install step when the cask
+cannot be downloaded or installed instead of swallowing the error.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -83,3 +88,45 @@ def test_ubuntu_lo_cache_uses_v6_and_only_seeds_on_master() -> None:
 
     for yml_path in (_REPO_ROOT / ".github").rglob("*.yml"):
         assert "actions/cache@v4" not in yml_path.read_text(encoding="utf-8"), yml_path
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="requires bash and POSIX executable stub")
+def test_macos_libreoffice_install_step_fails_when_cask_download_fails(
+    tmp_path: Path,
+) -> None:
+    """GHA 46200092291 / 46200149504: cask checksum mismatch was swallowed and typ failed later."""
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    brew_stub = stub_dir / "brew"
+    brew_stub.write_text(
+        '#!/bin/sh\ncase " $* " in\n  *" libreoffice "*) exit 1 ;;\nesac\nexit 0\n',
+        encoding="utf-8",
+    )
+    brew_stub.chmod(0o755)
+
+    env = os.environ.copy()
+    env["PATH"] = f"{stub_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["GITHUB_PATH"] = str(tmp_path / "ghpath")
+
+    for workflow_path in (_WORKFLOW, _RELEASE_VERIFY):
+        data = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        macos_steps = [
+            (job_id, step)
+            for job_id, job in (data.get("jobs") or {}).items()
+            for step in (job.get("steps") or [])
+            if step.get("if") == "runner.os == 'macOS'"
+        ]
+        assert macos_steps, f"{workflow_path.name} has no macOS LibreOffice install steps"
+        for job_id, step in macos_steps:
+            run_script = step["run"]
+            result = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", run_script],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert result.returncode != 0, (
+                f"{workflow_path.name} job {job_id!r} step {step.get('name')!r} "
+                "must fail when brew fails on libreoffice"
+            )
