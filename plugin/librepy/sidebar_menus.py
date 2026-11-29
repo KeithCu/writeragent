@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Callable
+from com.sun.star.awt import Rectangle
 
 from plugin.framework.doc_type import is_calc, is_writer
 from plugin.framework.errors import best_effort
@@ -100,8 +101,6 @@ def librepy_hamburger_actions(*, is_calc_doc: bool, is_writer_doc: bool, doc: An
 
 
 def execute_popup_under_button(popup: Any, button_ctrl: Any) -> int:
-    from com.sun.star.awt import Rectangle
-
     peer = button_ctrl.getPeer()
     if peer is None:
         log.warning("execute_popup_under_button: button has no peer; not showing the popup")

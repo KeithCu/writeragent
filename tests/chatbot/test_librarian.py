@@ -96,7 +96,7 @@ def test_get_libreoffice_user_display_name_prefers_givenname(value, value_2, exp
     ctx.ctx = ctx
     ctx.getServiceManager.return_value = smgr
 
-    with patch.dict("sys.modules", {"com.sun.star.beans": MagicMock()}):
+    with patch("plugin.chatbot.librarian.NamedValue", MagicMock()):
         assert get_libreoffice_user_display_name(ctx) == expected
 
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import TYPE_CHECKING, Any, cast
+from com.sun.star.awt import Point, Size
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.draw.tree import ensure_shape_name
@@ -259,7 +260,6 @@ def coerce_int_or_raise(value: Any, default: int) -> int:
 
 def insert_draw_table(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     """Create a TableShape on a Draw/Impress page. Returns a tool-result dict."""
-    from com.sun.star.awt import Point, Size
     from plugin.draw.bridge import DrawBridge
 
     rows = cast("int", kwargs.get("rows"))

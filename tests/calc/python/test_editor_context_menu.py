@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-import sys
-import types
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -88,87 +86,65 @@ def test_looks_like_cell_context_menu_separator_is_not_a_cell_menu():
     assert _looks_like_cell_context_menu(empty) is False
 
 
-def test_notify_inserts_entry_when_source_window_has_no_controller():
-    ui_mod = types.ModuleType("com.sun.star.ui")
-    ui_mod.__path__ = []
-
+def test_notify_inserts_entry_when_source_window_has_no_controller(monkeypatch):
     class _StubXContextMenuInterceptor:
         pass
 
     class _StubSeparatorType:
         LINE = 0
 
-    ui_mod.XContextMenuInterceptor = _StubXContextMenuInterceptor
-    ui_mod.ActionTriggerSeparatorType = _StubSeparatorType
-
-    action_mod = types.ModuleType("com.sun.star.ui.ContextMenuInterceptorAction")
     IGNORED_SENTINEL = object()
     CONTINUE_MODIFIED_SENTINEL = object()
-    action_mod.IGNORED = IGNORED_SENTINEL
-    action_mod.CONTINUE_MODIFIED = CONTINUE_MODIFIED_SENTINEL
 
-    saved_ui = sys.modules.get("com.sun.star.ui")
-    saved_action = sys.modules.get("com.sun.star.ui.ContextMenuInterceptorAction")
-    saved_interceptor = mod._interceptor
+    monkeypatch.setattr(mod, "XContextMenuInterceptor", _StubXContextMenuInterceptor)
+    monkeypatch.setattr(mod, "ActionTriggerSeparatorType", _StubSeparatorType)
+    monkeypatch.setattr(mod, "IGNORED", IGNORED_SENTINEL)
+    monkeypatch.setattr(mod, "CONTINUE_MODIFIED", CONTINUE_MODIFIED_SENTINEL)
+    monkeypatch.setattr(mod, "_interceptor", None)
 
-    sys.modules["com.sun.star.ui"] = ui_mod
-    sys.modules["com.sun.star.ui.ContextMenuInterceptorAction"] = action_mod
-    mod._interceptor = None
+    interceptor = mod._get_interceptor()
 
-    try:
-        interceptor = mod._get_interceptor()
+    cut_item = MagicMock()
+    cut_item.getPropertyValue.return_value = ".uno:Cut"
 
-        cut_item = MagicMock()
-        cut_item.getPropertyValue.return_value = ".uno:Cut"
+    created_instances: list[MagicMock] = []
 
-        created_instances: list[MagicMock] = []
+    def _create_instance(service_name: str) -> MagicMock:
+        instance = MagicMock(name=service_name)
+        created_instances.append(instance)
+        return instance
 
-        def _create_instance(service_name: str) -> MagicMock:
-            instance = MagicMock(name=service_name)
-            created_instances.append(instance)
-            return instance
+    factory = MagicMock()
+    factory.createInstance.side_effect = _create_instance
 
-        factory = MagicMock()
-        factory.createInstance.side_effect = _create_instance
+    container = MagicMock()
+    container.getCount.return_value = 2
+    insert_cell_item = MagicMock()
+    insert_cell_item.getPropertyValue.return_value = ".uno:InsertCell"
+    container.getByIndex.side_effect = lambda idx: cut_item if idx == 0 else insert_cell_item
+    container.queryInterface.return_value = factory
 
-        container = MagicMock()
-        container.getCount.return_value = 2
-        insert_cell_item = MagicMock()
-        insert_cell_item.getPropertyValue.return_value = ".uno:InsertCell"
-        container.getByIndex.side_effect = lambda idx: cut_item if idx == 0 else insert_cell_item
-        container.queryInterface.return_value = factory
+    class PlainSourceWindow:
+        pass
 
-        class PlainSourceWindow:
-            pass
+    class Event:
+        def __init__(self, source_window: Any, trig_container: Any) -> None:
+            self.SourceWindow = source_window
+            self.ActionTriggerContainer = trig_container
 
-        class Event:
-            def __init__(self, source_window: Any, trig_container: Any) -> None:
-                self.SourceWindow = source_window
-                self.ActionTriggerContainer = trig_container
+    event = Event(PlainSourceWindow(), container)
 
-        event = Event(PlainSourceWindow(), container)
+    result = interceptor.notifyContextMenuExecute(event)
 
-        result = interceptor.notifyContextMenuExecute(event)
+    assert result is CONTINUE_MODIFIED_SENTINEL
 
-        assert result is CONTINUE_MODIFIED_SENTINEL
-
-        command_urls = [
-            call.args[1]
-            for inst in created_instances
-            for call in inst.setPropertyValue.call_args_list
-            if call.args and call.args[0] == "CommandURL"
-        ]
-        assert any(str(url).endswith(":scripting.edit_python_cell") for url in command_urls)
-    finally:
-        mod._interceptor = saved_interceptor
-        if saved_ui is not None:
-            sys.modules["com.sun.star.ui"] = saved_ui
-        else:
-            sys.modules.pop("com.sun.star.ui", None)
-        if saved_action is not None:
-            sys.modules["com.sun.star.ui.ContextMenuInterceptorAction"] = saved_action
-        else:
-            sys.modules.pop("com.sun.star.ui.ContextMenuInterceptorAction", None)
+    command_urls = [
+        call.args[1]
+        for inst in created_instances
+        for call in inst.setPropertyValue.call_args_list
+        if call.args and call.args[0] == "CommandURL"
+    ]
+    assert any(str(url).endswith(":scripting.edit_python_cell") for url in command_urls)
 
 
 def test_register_controller_dedups_uno_identity():

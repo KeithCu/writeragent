@@ -17,6 +17,8 @@ import re
 import struct
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 import uno
+from com.sun.star.awt import Point, Size
+from com.sun.star.xml import AttributeData
 
 from plugin.calc.calc_utils import get_cell_geometry, selection_top_left_cell, sheet_is_rtl
 from plugin.calc.python.formula_edit import match_py_alias, normalize_formula_string
@@ -157,8 +159,6 @@ def _intrinsic_aspect(data: bytes) -> tuple[int, int] | None:
 
 def _aspect_size(aspect: tuple[int, int] | None, long_side: int = DEFAULT_CHART_SIZE_WIDTH) -> Any:
     """Calculate Size maintaining aspect ratio, with the longer side set to long_side."""
-    from com.sun.star.awt import Size
-
     if aspect is None:
         return Size(long_side, round(long_side * DEFAULT_CHART_SIZE_HEIGHT / DEFAULT_CHART_SIZE_WIDTH))
     w, h = aspect
@@ -252,8 +252,6 @@ def _record_plot_tag(shape: Any, target_cell: Any, sha: str | None) -> None:
     effect when it is set back on the shape. An unchanged tag skips that write, so a recalc
     with the same image does not mark the document modified.
     """
-    from com.sun.star.xml import AttributeData
-
     _sheet, col, row = _cell_address_key(target_cell)
     owner = (col, row)
     anchor = _anchor_cell(shape)
@@ -692,8 +690,6 @@ def _position_new_plot(
     spill_cols: int = 1,
 ) -> None:
     """Anchor, size, position, and set initial visibility on a new plot shape."""
-    from com.sun.star.awt import Point
-
     cell_pos, cell_size = get_cell_geometry(sheet, target_cell)
     try:
         is_merged = target_cell.IsMerged
@@ -810,8 +806,6 @@ def _place_new_plot(
 
 def _refit_to_aspect(shape: Any, aspect: tuple[int, int], rtl: bool) -> None:
     """Resize a non-fill plot shape to *aspect*, keeping its long side and anchoring corner."""
-    from com.sun.star.awt import Point
-
     try:
         if shape.getPropertyValue("ResizeWithCell"):
             return

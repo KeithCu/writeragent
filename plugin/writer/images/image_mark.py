@@ -31,6 +31,9 @@ import tempfile
 from typing import Any, cast
 
 import uno
+from com.sun.star.awt import Point, Size
+from com.sun.star.drawing.FillStyle import NONE as FILL_NONE
+from com.sun.star.drawing.LineStyle import NONE as LINE_NONE
 
 from plugin.doc import visual_helpers
 from plugin.framework.scratch_writer import close_scratch_document, load_scratch_document
@@ -151,10 +154,6 @@ def mark_rectangles(marks: list[tuple[Box, str, int]], region: Box, stroke: int)
 
 def bake(ctx: Any, graphic: Any, region: Box, marks: list[tuple[Box, str, int]], stroke: int) -> Any:
     """Return a new XGraphic: *graphic* cut to *region* (pixels) with *marks* drawn on it."""
-    from com.sun.star.awt import Point, Size
-    from com.sun.star.drawing.FillStyle import NONE as FILL_NONE
-    from com.sun.star.drawing.LineStyle import NONE as LINE_NONE
-
     smgr = ctx.ServiceManager
     width_px, height_px = visual_helpers.pixel_size(graphic)
     rx, ry, rw, rh = region

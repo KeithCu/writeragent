@@ -68,7 +68,7 @@ Explain the code that is here **now** for a reader who does not know this projec
 These are the most common findings in recent reviews (details and examples: [docs/framework/excess-complexity-archaeology.md](docs/framework/excess-complexity-archaeology.md)). Avoid them in new code.
 - **No defensive code for states that can't occur.** No `getattr`/`hasattr`/`isinstance`/`try` guards around values whose type or presence is already guaranteed (a method every document has, a dict a function always returns, a generated module's attribute).
 - **Decide a fact once.** Validate, default, clamp or look something up at one owner and pass the result along; don't re-check it at every layer or inside a loop.
-- **Imports at the top.** Use an in-function import only at a host/child/bundle boundary, for real weight, or for a named cycle, and say which in a short comment. Never repeat a guarded import of the same module in several functions; use one helper.
+- **Imports at the top.** Use an in-function import only at a host/child/bundle boundary, for real weight, or for a named cycle, and say which in a short comment. Never repeat a guarded import of the same module in several functions; use one helper. `from com.sun.star` imports never go inside a function: PyUNO's `_uno_import` keeps the `ImportError`, so each call leaves a cycle holding the caller's UNO proxies until GC.
 - **One owner, no copies.** Before writing a helper, search for an existing one (e.g. doc-type detection); call it instead of adding a near-copy.
 - **No investigation residue.** Remove timers, extra logging and debug dumps added while chasing a bug before committing.
 - **Public API, not private reach-ins.** Don't read another module's `_private` names; expose a property or function.

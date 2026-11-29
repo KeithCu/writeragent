@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import getpass
 from typing import TYPE_CHECKING, Any, Callable
+from com.sun.star.beans import NamedValue
 
 from plugin.framework.errors import best_effort
 from plugin.framework.logging import format_tool_args_for_thinking
@@ -53,8 +54,6 @@ def get_libreoffice_user_display_name(ctx: Any) -> str | None:
         return None
 
     def _read() -> str | None:
-        from com.sun.star.beans import NamedValue
-
         smgr = uno_ctx.getServiceManager()
         provider = smgr.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", uno_ctx)
         node = NamedValue()

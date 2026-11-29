@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import uno
+from com.sun.star.awt import Point
 from plugin.doc.document_helpers import UNKNOWN_DOC_KEY, compute_doc_key
 from plugin.framework.errors import is_disposal
 from plugin.framework.queue_executor import main
@@ -107,9 +108,6 @@ class ReviewModifyListener(BaseModifyListener):
 
 def _dock_top(lm: Any) -> bool:
     try:
-        # com.sun.star names resolve through PyUNO's import hook (pyuno/source/module/uno.py _uno_import); importing here keeps a missing type inside this try.
-        from com.sun.star.awt import Point
-
         area = uno.Enum("com.sun.star.ui.DockingArea", "DOCKINGAREA_TOP")
         pos = Point()
         pos.X = 0

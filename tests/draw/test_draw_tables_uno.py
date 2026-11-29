@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+import gc
+import inspect
 import json
+import types
 from typing import Any
 
-from plugin.draw.tables import iter_table_shapes
+from plugin.draw.tables import insert_draw_table, iter_table_shapes
+from plugin.framework.blocking_wait import automatic_gc_suspended
+from plugin.framework.tool import ToolContext
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from tests.draw.draw_tool_helpers import exec_tool_json
@@ -231,3 +236,19 @@ def test_draw_table_insert_names_shape(ctx: Any, doc: Any) -> None:
     assert name1 and name2 and name1 != name2, (res1, res2)
     assert page.getByIndex(res1["index"]).Name == name1
     assert page.getByIndex(res2["index"]).Name == name2
+
+
+@native_test
+@with_native_doc("draw")
+def test_draw_table_insert_frees_its_frame_without_gc(ctx: Any, doc: Any) -> None:
+    tctx = ToolContext(doc, ctx, "draw", {}, "test")
+    with automatic_gc_suspended():
+        res = insert_draw_table(tctx, rows=1, columns=1)
+        cur = inspect.currentframe()
+        leaked = [
+            r.f_code.co_name
+            for r in gc.get_referrers(tctx)
+            if isinstance(r, types.FrameType) and r is not cur
+        ]
+    assert res.get("status") == "ok", res
+    assert leaked == [], leaked

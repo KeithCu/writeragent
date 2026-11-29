@@ -8,8 +8,6 @@
 #
 # Unit tests for Writer change context menu disposal handling.
 
-import sys
-import types
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -37,6 +35,11 @@ def _reset_context_menu_state(review_registry: dict[str, Any], monkeypatch: pyte
 def _build_listener() -> Any:
     ctx = MagicMock()
     broadcaster = MagicMock()
+    broadcaster.getFrames.return_value = None
+    broadcaster.getCurrentFrame.return_value = None
+    desktop = ctx.ServiceManager.createInstanceWithContext.return_value
+    desktop.getFrames.return_value = None
+    desktop.getCurrentFrame.return_value = None
     ctx.getServiceManager.return_value.createInstanceWithContext.return_value = broadcaster
     rva.install(ctx)
     return broadcaster.addDocumentEventListener.call_args[0][0]
@@ -223,48 +226,26 @@ def test_on_unload_event_removes_registered_interceptor(review_registry: dict[st
 
 
 @pytest.fixture
-def uno_menu_stubs():
-    saved_ui = sys.modules.get("com.sun.star.ui")
-    saved_action = sys.modules.get("com.sun.star.ui.ContextMenuInterceptorAction")
-    orig_interceptor_cls = change_context_menu._interceptor_cls
-
-    ui_mod = types.ModuleType("com.sun.star.ui")
-    ui_mod.__path__ = []
-
+def uno_menu_stubs(monkeypatch):
     class _StubXContextMenuInterceptor:
         pass
 
     class _StubSeparatorType:
         LINE = 0
 
-    ui_mod.XContextMenuInterceptor = _StubXContextMenuInterceptor
-    ui_mod.ActionTriggerSeparatorType = _StubSeparatorType
-
-    action_mod = types.ModuleType("com.sun.star.ui.ContextMenuInterceptorAction")
     ignored_sentinel = object()
     continue_modified_sentinel = object()
-    action_mod.IGNORED = ignored_sentinel
-    action_mod.CONTINUE_MODIFIED = continue_modified_sentinel
 
-    sys.modules["com.sun.star.ui"] = ui_mod
-    sys.modules["com.sun.star.ui.ContextMenuInterceptorAction"] = action_mod
-    change_context_menu._interceptor_cls = None
+    monkeypatch.setattr(change_context_menu, "XContextMenuInterceptor", _StubXContextMenuInterceptor)
+    monkeypatch.setattr(change_context_menu, "ActionTriggerSeparatorType", _StubSeparatorType)
+    monkeypatch.setattr(change_context_menu, "IGNORED", ignored_sentinel)
+    monkeypatch.setattr(change_context_menu, "CONTINUE_MODIFIED", continue_modified_sentinel)
+    monkeypatch.setattr(change_context_menu, "_interceptor_cls", None)
 
-    try:
-        yield SimpleNamespace(
-            ignored=ignored_sentinel,
-            continue_modified=continue_modified_sentinel,
-        )
-    finally:
-        change_context_menu._interceptor_cls = orig_interceptor_cls
-        if saved_ui is not None:
-            sys.modules["com.sun.star.ui"] = saved_ui
-        else:
-            sys.modules.pop("com.sun.star.ui", None)
-        if saved_action is not None:
-            sys.modules["com.sun.star.ui.ContextMenuInterceptorAction"] = saved_action
-        else:
-            sys.modules.pop("com.sun.star.ui.ContextMenuInterceptorAction", None)
+    return SimpleNamespace(
+        ignored=ignored_sentinel,
+        continue_modified=continue_modified_sentinel,
+    )
 
 
 def test_build_menu_ignored_without_agent_changes(uno_menu_stubs, monkeypatch):

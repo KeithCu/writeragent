@@ -6,7 +6,6 @@
 import base64
 from contextlib import ExitStack, contextmanager
 import os
-import sys
 import tempfile
 import time
 from types import SimpleNamespace
@@ -1207,7 +1206,7 @@ def test_image_crop_bake_failure_is_tool_execution_error():
         patch("plugin.writer.images.images.visual_helpers.graphic_from_object", return_value=MagicMock()),
         patch("plugin.doc.visual_helpers.pixel_size", return_value=(100, 80)),
         patch("plugin.writer.images.images.image_mark.bake", side_effect=RuntimeError("bake failed")),
-        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
     ):
         res = ImageCropAndHighlight().execute_safe(ctx, name="Pic", crop_box=[0, 0, 10, 10], units="px")
     assert res["status"] != "ok"
@@ -1228,8 +1227,8 @@ def test_image_crop_and_highlight_in_record_mode_says_it_is_not_tracked():
         patch("plugin.doc.visual_helpers.pixel_size", return_value=(100, 80)),
         patch("plugin.writer.images.images.image_mark.bake", return_value=MagicMock()),
         patch("plugin.writer.images.images.commit_or_rollback_mutation", return_value=None),
-        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
-        patch.object(sys.modules["com.sun.star.awt"], "Size", MagicMock, create=True),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
+        patch("plugin.writer.images.images.Size", MagicMock),
     ):
         res = ImageCropAndHighlight().execute(ctx, name="Pic", crop_box=[0, 0, 10, 10], units="px")
     assert res["status"] == "ok", res
@@ -1247,8 +1246,8 @@ def test_image_crop_and_highlight_bake_value_error_is_invalid_parameter():
         patch("plugin.writer.images.images.visual_helpers.graphic_from_object", return_value=graphic),
         patch("plugin.doc.visual_helpers.pixel_size", return_value=(50000, 50000)),
         patch("plugin.writer.images.images.image_mark.bake", side_effect=ValueError("Region exceeds maximum bake limit")),
-        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
-        patch.object(sys.modules["com.sun.star.awt"], "Size", MagicMock, create=True),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
+        patch("plugin.writer.images.images.Size", MagicMock),
     ):
         res = ImageCropAndHighlight().execute(ctx, name="Pic", crop_box=[0, 0, 45000, 45000], units="px")
     assert res["status"] != "ok"
@@ -1275,8 +1274,8 @@ def test_image_crop_rejects_non_positive_width_mm():
         patch("plugin.writer.images.images.image_mark.bake", return_value=MagicMock()),
         patch("plugin.writer.images.images.visual_helpers.safe_set_property", return_value=True),
         patch("plugin.writer.images.images.visual_helpers.has_uno_property", return_value=True),
-        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
-        patch.object(sys.modules["com.sun.star.awt"], "Size", MagicMock, create=True),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
+        patch("plugin.writer.images.images.Size", MagicMock),
     ):
         # 1. width_mm = 0 is rejected
         res = ImageCropAndHighlight().execute(ctx, name="Pic", crop_box=[0, 0, 10, 10], width_mm=0, units="px")
@@ -1329,8 +1328,8 @@ def test_image_crop_reports_frame_failures():
         patch("plugin.writer.images.images.visual_helpers.graphic_from_object", return_value=MagicMock()),
         patch("plugin.doc.visual_helpers.pixel_size", return_value=(100, 80)),
         patch("plugin.writer.images.images.image_mark.bake", return_value=baked_graphic) as mock_bake,
-        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
-        patch.object(sys.modules["com.sun.star.awt"], "Size", MagicMock, create=True),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
+        patch("plugin.writer.images.images.Size", MagicMock),
     ):
         # GraphicCrop present, but safe_set_property returns False -> SET_CROP_FAILED
         obj.reset_mock()
@@ -1380,8 +1379,8 @@ def test_image_crop_locked_undo_writes_nothing():
         patch("plugin.writer.images.images.visual_helpers.graphic_from_object", return_value=MagicMock()),
         patch("plugin.doc.visual_helpers.pixel_size", return_value=(100, 80)),
         patch("plugin.writer.images.images.image_mark.bake", return_value=MagicMock()),
-        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
-        patch.object(sys.modules["com.sun.star.awt"], "Size", MagicMock, create=True),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
+        patch("plugin.writer.images.images.Size", MagicMock),
     ):
         res = ImageCropAndHighlight().execute(ctx, name="Pic", crop_box=[0, 0, 10, 10], units="px")
         assert res["status"] != "ok"
@@ -1816,7 +1815,7 @@ def test_image_set_properties_tiny_width_mm_clamps_to_one_unit():
     with (
         patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic),
         patch("plugin.writer.images.images.visual_helpers.safe_set_property", side_effect=_record_size),
-        patch.object(sys.modules["com.sun.star.awt"], "Size", MagicMock, create=True),
+        patch("plugin.writer.images.images.Size", MagicMock),
     ):
         res = ImageSetProperties().execute(ctx, name="Pic", width_mm=0.001)
         assert res["status"] == "ok"
@@ -2533,7 +2532,7 @@ def test_image_set_properties_and_crop_clean_rollback_messages():
         patch("plugin.doc.visual_helpers.pixel_size", return_value=(100, 80)),
         patch("plugin.writer.images.images.image_mark.bake", return_value=MagicMock()),
         patch("plugin.doc.undo.commit_or_rollback", return_value=clean_rollback),
-        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
+        patch("plugin.writer.images.images.GraphicCrop", MagicMock),
     ):
         res_crop = ImageCropAndHighlight().execute_safe(ctx, name="Pic", crop_box=[0, 0, 10, 10], units="px")
     assert res_crop["status"] != "ok"

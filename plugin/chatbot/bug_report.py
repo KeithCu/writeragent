@@ -31,6 +31,7 @@ import platform
 import sys
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
+from com.sun.star.system import SystemShellExecuteFlags
 
 from plugin.framework.client.http_security import collect_secrets, redact_secrets, secrets_from_target
 from plugin.framework.errors import best_effort
@@ -248,8 +249,6 @@ def open_url_in_browser(ctx: Any, url: str) -> bool:
 
     if ctx:
         def _open_shell() -> bool:
-            from com.sun.star.system import SystemShellExecuteFlags
-
             smgr = ctx.getServiceManager()
             shell = smgr.createInstanceWithContext("com.sun.star.system.SystemShellExecute", ctx)
             shell.execute(url, "", SystemShellExecuteFlags.URIS_ONLY)

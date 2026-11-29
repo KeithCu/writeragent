@@ -503,6 +503,7 @@ def defer_until_drain_done(fn: Callable[[], None]) -> None:
 def _new_xcallback(fn: Callable[[], None]) -> Any:
     """UNO ``XCallback`` whose ``notify`` runs *fn* on the main thread."""
     # crosshair: off
+    # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice), so XCallback is resolved here, once per callback object.
     import unohelper
     from com.sun.star.awt import XCallback
 

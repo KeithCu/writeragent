@@ -33,6 +33,7 @@ import logging
 import os
 import threading
 from typing import Any
+from com.sun.star.beans import NamedValue
 
 from plugin.framework import config
 from plugin.framework.config import atomic_write_text, user_config_dir
@@ -104,9 +105,6 @@ def _disarm() -> None:
 
 
 def _author_access(ctx: Any) -> Any:
-    # com.sun.star names resolve through PyUNO's import hook (pyuno/source/module/uno.py _uno_import); importing here keeps a missing type inside this try.
-    from com.sun.star.beans import NamedValue
-
     smgr = ctx.getServiceManager()
     provider = smgr.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
     node = NamedValue()

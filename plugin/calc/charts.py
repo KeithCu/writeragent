@@ -61,6 +61,7 @@ from plugin.writer.record_changes import insert_recorded_content
 from plugin.writer.specialized_base import ToolWriterChartBase
 from plugin.writer.target_resolver import request_selection_range
 import uno
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 _MAX_CHART_DATA_CELLS = 10_000
 
@@ -1123,8 +1124,6 @@ class WriterEmbeds:
 
         # Same CLSID that DrawPage.create sets on an OLE2Shape.
         chart_obj.CLSID = CHART_CLSID_DRAW_OLE
-        from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
-
         chart_obj.AnchorType = AS_CHARACTER
 
         # Try to set name before insertion
@@ -1158,8 +1157,6 @@ class WriterEmbeds:
                 raise
             # Fallback: Try AT_PARAGRAPH
             log.debug("First insertion attempt failed (%s). Trying AT_PARAGRAPH anchor...", e)
-            from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
-
             chart_obj.AnchorType = AT_PARAGRAPH
             text.insertTextContent(cursor, chart_obj, False)
             log.info("Successfully inserted chart object with AT_PARAGRAPH.")
@@ -1175,8 +1172,6 @@ class WriterEmbeds:
         actual_name = _listed_chart_name(chart_obj) or name
 
         try:
-            from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
-
             # If we didn't already set AT_PARAGRAPH in the catch block, try setting AS_CHARACTER now
             if chart_obj.AnchorType != AT_PARAGRAPH:
                 chart_obj.AnchorType = AS_CHARACTER

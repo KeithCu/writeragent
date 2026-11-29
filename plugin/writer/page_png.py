@@ -11,6 +11,7 @@ import tempfile
 from typing import Any, Callable, cast
 
 import uno
+from com.sun.star.beans import PropertyValue
 
 from plugin.doc.text_helpers import clone_text_range, jump_view_cursor_to_page
 from plugin.framework.errors import best_effort, reraise_if_disposed
@@ -51,8 +52,6 @@ def export_current_page_png(
     (``svtools/source/filter/DocumentToGraphicRenderer.cxx``), which falls back to page 1 when
     there is no view cursor. *page* only names the page in error text.
     """
-    from com.sun.star.beans import PropertyValue
-
     def export(tmp_path: str) -> None:
         url = uno.systemPathToFileUrl(tmp_path)
         if pixel_size is None:

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import unquote
 import uno
+from com.sun.star.awt import Point
 
 from plugin.calc.address_utils import MAX_COL, MAX_ROW, format_address, parse_address, qualify_a1, split_sheet_prefix
 from plugin.calc.calc_utils import query_interface, resolve_sheet_and_cell
@@ -236,8 +237,6 @@ def _char_index_at_point(control: Any, x: int, y: int) -> int | None:
     axtext = _accessible_text(control)
     if axtext is None:
         return None
-    from com.sun.star.awt import Point
-
     idx = best_effort(lambda: axtext.getIndexAtPoint(Point(x, y)), "cell link: getIndexAtPoint failed")
     if isinstance(idx, int) and idx >= 0:
         return idx

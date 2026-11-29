@@ -11,6 +11,8 @@ import threading
 from typing import Any
 
 import unohelper
+from com.sun.star.ui import ActionTriggerSeparatorType, XContextMenuInterceptor
+from com.sun.star.ui.ContextMenuInterceptorAction import CONTINUE_MODIFIED, IGNORED
 
 from plugin.calc.calc_utils import query_interface
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
@@ -84,9 +86,6 @@ def _get_interceptor() -> Any:
     global _interceptor
     if _interceptor is not None:
         return _interceptor
-
-    from com.sun.star.ui import ActionTriggerSeparatorType, XContextMenuInterceptor
-    from com.sun.star.ui.ContextMenuInterceptorAction import IGNORED, CONTINUE_MODIFIED
 
     class _CalcCellContextMenuInterceptor(unohelper.Base, XContextMenuInterceptor):  # type: ignore[misc, valid-type]
         def notifyContextMenuExecute(self, aEvent: Any) -> Any:  # noqa: N802 — UNO API

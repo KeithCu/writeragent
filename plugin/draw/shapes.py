@@ -22,9 +22,11 @@ import logging
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import uno
+from com.sun.star.awt import Point, Size
+from com.sun.star.beans import PropertyValue
+from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
+from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
-# The com.sun.star.* imports in this file stay inside functions (host boundary): those
-# names resolve only inside LibreOffice or with UNO stubs.
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.visual_helpers import (
@@ -150,8 +152,6 @@ def _try_writer_anchor_shape_before_add(shape: Any) -> None:
     Uses ``TextContentAnchorType.AT_PAGE`` when the property exists (``text.Shape``).
     """
     try:
-        from com.sun.star.text.TextContentAnchorType import AT_PAGE
-
         shape.setPropertyValue("AnchorType", AT_PAGE)
     except Exception as ex:
         if is_disposal(ex):
@@ -225,12 +225,8 @@ def _apply_enhanced_custom_shape_type(
 
     When *adjustment* is ``None``, the preset's default adjustment values are kept.
     """
-    from com.sun.star.beans import PropertyValue
-
     props: list[Any] = [PropertyValue(Name="Type", Value=custom_shape_type)]
     if adjustment is not None:
-        from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
-
         adj = EnhancedCustomShapeAdjustmentValue()
         adj.Value = adjustment
         adj.State = uno.Enum("com.sun.star.beans.PropertyState", "DIRECT_VALUE")
@@ -302,8 +298,6 @@ def _set_line_endpoints(shape: Any, x: int, y: int, width: int, height: int) -> 
     relative to its existing bounding box (and Writer ignores negative direction),
     so endpoints must be written through PolyPolygon instead.
     """
-    from com.sun.star.awt import Point
-
     # Writer's SwXShape::getPosition returns anchor-relative coords while PolyPolygon
     # is in draw-layer page coords; add the current bbox-to-position delta so both
     # Draw/Calc (delta 0) and Writer land at the caller's coordinates.
@@ -448,8 +442,6 @@ _DEFAULT_ARROWHEAD_WIDTH = 300
 
 def _arrow_coords() -> Any:
     """PolyPolygonBezierCoords for LibreOffice's built-in 'Arrow' triangle (XLineEndList::Create, svx/source/xoutdev/xtablend.cxx:62-67)."""
-    from com.sun.star.awt import Point
-
     normal = _drawing_enum("PolygonFlags", "NORMAL")
     return uno.createUnoStruct(
         "com.sun.star.drawing.PolyPolygonBezierCoords",
@@ -802,8 +794,6 @@ class UpsertShape(_AnyDocumentShapeTool):
 
 
 def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-    from com.sun.star.awt import Point, Size
-
     action = kwargs["action"]
     bridge = DrawBridge(ctx.doc)
     page, actual_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
@@ -1014,8 +1004,6 @@ class ConnectShapes(_AnyDocumentShapeTool):
 
 
 def _execute_connect_shapes(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-    from com.sun.star.awt import Point, Size
-
     page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
 
     start_addr, start_shape, _sp, start_err = _lookup_ref(page, kwargs["start"])
@@ -1186,8 +1174,6 @@ def _shape_box(shape: Any) -> tuple[int, int, int, int]:
 
 
 def _apply_box(shape: Any, box: tuple[int, int, int, int]) -> None:
-    from com.sun.star.awt import Point
-
     x, y, _w, _h = box
     pos = shape.getPosition()
     if pos.X != x or pos.Y != y:
