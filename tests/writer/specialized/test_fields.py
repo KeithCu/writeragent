@@ -19,6 +19,9 @@ def mock_ctx():
     # Fields APIs (getTextFields, etc.) stay MagicMock; factory owns ToolContext wiring.
     doc = MagicMock()
     doc.getPropertyValue.return_value = False
+    doc.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    sel_cursor = doc.getCurrentController.return_value.getSelection.return_value.getByIndex.return_value.getText.return_value.createTextCursorByRange.return_value
+    sel_cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     mgr = MagicMock()
     mgr.isLocked.return_value = False
     entered = {"depth": 0}
@@ -119,6 +122,8 @@ def test_fields_insert(mock_ctx):
     doc.getCurrentController.return_value = mock_controller
     mock_controller.getViewCursor.return_value = mock_view_cursor
     mock_view_cursor.getText.return_value = mock_text
+    sel_cursor = mock_controller.getSelection.return_value.getByIndex.return_value.getText.return_value.createTextCursorByRange.return_value
+    sel_cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
 
     # Setup mock field instance
     mock_field = MagicMock()
@@ -291,6 +296,7 @@ def test_fields_insert_search_rolls_back_failed_insert(mock_ctx, monkeypatch):
 
     mock_cursor = MagicMock()
     mock_text = MagicMock()
+    mock_text.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     mock_cursor.getText.return_value = mock_text
 
     def _fail_insert(*_args, **_kwargs):
@@ -318,6 +324,7 @@ def test_fields_insert_search_locked_undo_does_not_delete(mock_ctx, monkeypatch)
     doc.getUndoManager.return_value = mgr
 
     mock_cursor = MagicMock()
+    mock_cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda ctx, t, o, **k: mock_cursor)
     mock_field = MagicMock()
     doc.createInstance.return_value = mock_field
@@ -731,6 +738,7 @@ def test_fields_delete_prepare_coerces_list_elements_and_refuses_bool():
 @pytest.mark.parametrize("recording", [True, False])
 def test_fields_insert_flags_tracked_only_when_recorded(mock_ctx, recording: bool):
     cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
         patch("plugin.writer.target_resolver.is_recording_changes", return_value=recording),

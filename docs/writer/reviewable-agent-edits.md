@@ -63,7 +63,7 @@ Extend / Edit Selection stop when the selection contains, touches, or lies insid
 
 Extend/Edit read `extend_selection_system_prompt` / `edit_selection_system_prompt` from `writeragent.json`; `additional_instructions` stays the chat prompt (the shared Edit dialog still saves its Extra instructions there for Calc and Settings, but Writer does not use it as its system prompt).
 
-`table_delete` refuses with `CELLS_PROTECTED` when the table has, or is nested in, a protected cell
+`table_delete` refuses via `edit_lock` (`CELLS_PROTECTED` / `PROTECTED_SECTION`) when the table has, or is nested in, a protected cell or sits in a protected section
 (whether or not changes are recorded). It cannot use `removeTextContent` under tracking: Writer
 records nothing for it (nor for removing every row), so the table would vanish unreviewable. It
 places the caret in a non-nested
@@ -78,7 +78,7 @@ row or column delete inside such a table. Deleting it anyway loses the insertion
 LibreOffice takes the text back and the rollback's Undo returns it as per-cell insertions, and for
 another author the deletions stack on the cell text while the table or row insertion itself is dropped,
 so either way Reject All leaves an empty table or row. If LibreOffice records nothing for another
-reason (protected section) it also refuses with `TABLE_DELETE_NOT_TRACKABLE`. `EditReviewSession.record_mutation` anchors multi-cell `table_delete` and row/column deletes in the
+reason (e.g. a protected merged cell reaching into the band) it also refuses with `TABLE_BAND_NOT_DELETED` / `TABLE_DELETE_NOT_TRACKABLE` (table and row/column deletes in a protected section refuse `PROTECTED_SECTION` via `edit_lock` before any dispatch). `EditReviewSession.record_mutation` anchors multi-cell `table_delete` and row/column deletes in the
 first cell that changes, and `inline_review` resolves them one cell at a time in a single compound
 undo step. Writer anchors each **empty** row with a U+200D but records no redline for it, so the
 tool deletes those anchors with tracking on — without that, Accept All left the empty rows behind as

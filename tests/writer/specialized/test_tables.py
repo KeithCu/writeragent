@@ -302,6 +302,9 @@ class FakeWriterDoc:
     def getTextTables(self):
         return FakeTables(self._tables_map)
 
+    def getTextSections(self):
+        return SimpleNamespace(hasElements=lambda: False)
+
     def getText(self):
         return self._body
 
@@ -335,6 +338,7 @@ class FakeTables:
 def _ctx(tables):
     doc = SimpleNamespace(
         getTextTables=lambda: FakeTables(tables),
+        getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
         getRedlines=lambda: SimpleNamespace(getCount=lambda: 0, createEnumeration=lambda: FakeUnoEnum([])),
     )
     return SimpleNamespace(doc=doc)
@@ -1050,8 +1054,17 @@ def test_table_insert_unknown_parent_or_cell():
     assert bad_cell["status"] == "error" and "Its cells are:" in bad_cell["message"]
 
 
+class _FakeViewCursor(str):
+    def getStart(self):
+        return self
+
+    def getText(self):
+        cursor = SimpleNamespace(getPropertyValue=lambda _prop: None)
+        return SimpleNamespace(createTextCursorByRange=lambda _rng: cursor)
+
+
 def test_table_insert_body_uses_view_cursor_or_end():
-    doc = FakeWriterDoc({}, view_cursor="VIEW")
+    doc = FakeWriterDoc({}, view_cursor=_FakeViewCursor("VIEW"))
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
     assert res["status"] == "ok"
     assert res["nesting"]["is_nested"] is False
@@ -1069,7 +1082,7 @@ def test_table_insert_wrong_start_node_tells_caller_to_pass_parent_cell():
         raise RuntimeError("End of content node doesn't have the proper start node")
 
     body.insertTextContent = boom
-    doc = FakeWriterDoc({}, body=body, view_cursor="IN_CELL")
+    doc = FakeWriterDoc({}, body=body, view_cursor=_FakeViewCursor("IN_CELL"))
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
     assert res["status"] == "error"
     assert "parent" in res["message"] and "cell" in res["message"]

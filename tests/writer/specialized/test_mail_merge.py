@@ -35,6 +35,7 @@ def _create_mock_ctx():
     ctx = MagicMock()
     doc = MagicMock()
     doc.getPropertyValue.return_value = False
+    doc.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     ctx.doc = doc
     comp_ctx = MagicMock()
     ctx.ctx = comp_ctx
@@ -252,6 +253,7 @@ def test_insert_field_basic():
     ctx, doc, comp_ctx, smgr = _create_mock_ctx()
 
     cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getText().createTextCursor.return_value = cursor_mock
     doc.getTextFieldMasters.return_value = MagicMock(hasByName=lambda name: False)
 
@@ -285,6 +287,7 @@ def test_insert_field_search_rolls_back_failed_insert(monkeypatch):
     ctx, doc, comp_ctx, smgr = _create_mock_ctx()
 
     cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getTextFieldMasters.return_value = MagicMock(hasByName=lambda name: False)
 
     master_mock = MagicMock()
@@ -295,6 +298,7 @@ def test_insert_field_search_rolls_back_failed_insert(monkeypatch):
     doc.getUndoManager.return_value = mgr
 
     text_mock = MagicMock()
+    text_mock.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     cursor_mock.getText.return_value = text_mock
 
     def _fail_insert(*_args, **_kwargs):
@@ -319,6 +323,7 @@ def test_insert_field_search_locked_undo_does_not_delete(monkeypatch):
     ctx, doc, comp_ctx, smgr = _create_mock_ctx()
 
     cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getTextFieldMasters.return_value = MagicMock(hasByName=lambda name: False)
 
     master_mock = MagicMock()
@@ -605,6 +610,7 @@ def test_database_context_and_mail_merge_are_not_document_factory_services(tmp_p
 def test_insert_field_flags_tracked_only_when_recorded(recording: bool):
     ctx, doc, _comp_ctx, _smgr = _create_mock_ctx()
     cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
         patch("plugin.writer.target_resolver.is_recording_changes", return_value=recording),

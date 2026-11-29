@@ -271,6 +271,7 @@ def test_frame_insert_default_size_and_undo_path():
     doc.createInstance.return_value = frame
     cursor = MagicMock()
     host_text = MagicMock()
+    host_text.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     cursor.getText.return_value = host_text
     ctx = MagicMock(doc=doc)
 
@@ -338,7 +339,7 @@ def test_frame_insert_pending_review_on_recorded_search_delete(target, collapsed
     doc.createInstance.return_value = frame
     cursor = MagicMock()
     cursor.isCollapsed.return_value = collapsed
-    cursor.getText.return_value = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     ctx = MagicMock(doc=doc)
 
     def _commit(_doc, _title, mutate, *_args, **_kwargs):
