@@ -18,11 +18,11 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Iterator
+from typing import Any
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import bounds_cover, iter_elements_limited, redline_bounds
-from plugin.framework.errors import reraise_if_disposed, uno_read
+from plugin.doc.text_helpers import bounds_cover, held_redlines, redline_bounds
+from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 
 log = logging.getLogger("writeragent.writer")
@@ -79,12 +79,21 @@ class record_changes:  # Named like a function: callers write ``with record_chan
         return self._was_recording
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if is_recording_changes(self._doc) != self._was_recording:
-            try:
+        try:
+            if is_recording_changes(self._doc) != self._was_recording:
                 self._doc.setPropertyValue("RecordChanges", self._was_recording)
-            except Exception as exc_restore:
+        except Exception as exc_restore:
+            # A closed document has nothing left to restore. While the block's own exception
+            # unwinds, the failure is only logged so that exception reaches the caller; after a
+            # finished block a disposal is raised so the caller does not report success.
+            if exc_type is None:
                 reraise_if_disposed(exc_restore)
-                log.warning("record_changes: failed to restore RecordChanges=%s", self._was_recording)
+            log_fn = log.debug if is_disposal(exc_restore) else log.warning
+            log_fn(
+                "record_changes: failed to restore RecordChanges=%s (%s)",
+                self._was_recording,
+                type(exc_restore).__name__,
+            )
 
 
 def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) -> bool:
@@ -115,22 +124,6 @@ def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) ->
     return True
 
 
-def _iter_redlines(doc: Any) -> Iterator[Any]:
-    redlines = doc.getRedlines()
-    return iter_elements_limited(redlines.createEnumeration(), int(redlines.getCount()))
-
-
-def _held_redlines(doc: Any) -> list[Any]:
-    """Every redline of *doc*, fetched once, for a scan that reads them all before any is released.
-
-    Over the test pipe each release of a remote ``SwXRedline`` runs on its own bridge thread, and
-    its destructor unregisters without the SolarMutex while the next fetch broadcasts on the same
-    notifier (``SwXRedline::~SwXRedline``, ``sw/source/core/unocore/unoredline.cxx``), which can
-    corrupt soffice's heap; ``tests/writer/doc_builders.list_redlines`` holds them for the same reason.
-    """
-    return list(_iter_redlines(doc))
-
-
 def _readable_bounds(rl: Any) -> tuple[Any, Any, Any] | None:
     """``redline_bounds`` of *rl*, or None when they cannot be read.
 
@@ -151,7 +144,7 @@ def redline_spans(doc: Any) -> list[RedlineSpan]:
     Stale once the document is edited: build a new list after a write.
     """
     spans: list[RedlineSpan] = []
-    for rl in _held_redlines(doc):
+    for rl in held_redlines(doc.getRedlines()):
         try:
             spans.append((str(rl.getPropertyValue("RedlineType")), redline_bounds(rl)))
         except Exception as exc:
@@ -163,7 +156,7 @@ _HeldRedlines = dict[int, tuple[Any, tuple[Any, Any, Any] | None]]
 
 
 def _held_bounds(redlines: Any, idx: int, held: _HeldRedlines) -> tuple[Any, Any, Any] | None:
-    """Fetch and hold the redline proxy at *idx* for the scan's lifetime (see ``_held_redlines``)."""
+    """Fetch and hold the redline proxy at *idx* for the scan's lifetime (see ``held_redlines``)."""
     if idx not in held:
         rl = redlines.getByIndex(idx)
         held[idx] = (rl, _readable_bounds(rl))
@@ -263,8 +256,8 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
     insertion must also extend past both ends of the range, so the point left where the range
     was is still inside it. The redlines are read once for all ranges.
     """
-    # Every redline stays referenced until the scan ends (see _held_redlines).
-    held = _held_redlines(doc)
+    # Every redline stays referenced until the scan ends (see held_redlines).
+    held = held_redlines(doc.getRedlines())
     insertions = [
         bounds
         for rl in held
@@ -295,7 +288,7 @@ def overlapping_redline_authors(doc: Any, ranges: list[Any], kind: str) -> set[s
     """
     bounds = [(r.getStart(), r.getEnd()) for r in ranges]
     authors: set[str] = set()
-    for rl in _held_redlines(doc):
+    for rl in held_redlines(doc.getRedlines()):
         bounds_read = _readable_bounds(rl) if rl.getPropertyValue("RedlineType") == kind else None
         if bounds_read is None:
             continue
@@ -331,7 +324,7 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
     if cur.isStartOfParagraph() and cur.goLeft(1, False):
         prev_end = cur.getStart()
 
-    for rl in _iter_redlines(doc):
+    for rl in held_redlines(doc.getRedlines()):
         kind = rl.getPropertyValue("RedlineType")
         if kind not in INSERT_DELETE_REDLINES:
             continue
@@ -360,7 +353,7 @@ def tracked_change_spans_past(doc: Any, text_range: Any) -> bool:
     ends at or inside the span resolves to the same text. ``tracked_change_before_point``
     checks a single collapsed insertion point and would refuse safe spans.
     """
-    for rl in _iter_redlines(doc):
+    for rl in held_redlines(doc.getRedlines()):
         kind = rl.getPropertyValue("RedlineType")
         if kind not in INSERT_DELETE_REDLINES:
             continue
