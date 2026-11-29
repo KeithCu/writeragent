@@ -29,6 +29,7 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_texts,
     find_first,
+    list_redline_types,
     list_redlines,
     recording_as,
     reject_all_changes,
@@ -1160,8 +1161,7 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert refused["status"] == "error" and refused["code"] == "MATCH_CROSSES_DELETION", refused
-    assert doc.getRedlines().getCount() == 1
-    assert doc.getRedlines().getByIndex(0).RedlineType == "Delete"
+    assert list_redline_types(doc) == ["Delete"]
 
     # Paragraph styles turn recording off for the write and record only ParagraphFormat, leaving Delete intact.
     doc.setPropertyValue("RecordChanges", True)
@@ -1175,10 +1175,7 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
     assert para_ok["status"] == "ok", para_ok
     assert visible_range_text(doc, text) == "Word here"
-    assert any(
-        doc.getRedlines().getByIndex(i).RedlineType == "Delete"
-        for i in range(doc.getRedlines().getCount())
-    )
+    assert "Delete" in list_redline_types(doc)
 
     applied = ApplyStyle().execute(
         tool_ctx, style="Emphasis", family="CharacterStyles", target="search", old_content="Word here",
@@ -1187,7 +1184,7 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
     )
     assert applied["status"] == "ok", applied
     assert visible_range_text(doc, text) == "Word here"
-    types = [doc.getRedlines().getByIndex(i).RedlineType for i in range(doc.getRedlines().getCount())]
+    types = list_redline_types(doc)
     assert types.count("Delete") == 1, types
 
     # Multi-paragraph needle across a deletion is also refused while recording.
@@ -1204,8 +1201,7 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert multi_refused["status"] == "error" and multi_refused["code"] == "MATCH_CROSSES_DELETION", multi_refused
-    assert doc.getRedlines().getCount() == 1
-    assert doc.getRedlines().getByIndex(0).RedlineType == "Delete"
+    assert list_redline_types(doc) == ["Delete"]
 
 
 def _para_portion_snapshot(para):

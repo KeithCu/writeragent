@@ -58,8 +58,8 @@ def test_redlined_contract_fixture_loads_uno(ctx):
         try:
             redlines = doc.getRedlines()
             deletes = inserts = multi_hits = table_redlines = 0
-            for idx in range(redlines.getCount()):
-                rl = redlines.getByIndex(idx)
+            held = [redlines.getByIndex(idx) for idx in range(redlines.getCount())]
+            for rl in held:
                 assert rl.getPropertyValue("RedlineAuthor") == AUTHOR
                 kind = rl.getPropertyValue("RedlineType")
                 if kind == "Delete":

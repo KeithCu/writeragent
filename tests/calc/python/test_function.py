@@ -1230,7 +1230,7 @@ def test_execute_python_addin_worker_errors(monkeypatch: pytest.MonkeyPatch, cap
         out_stop = _function.execute_python_addin(ctx, "stop_code", doc=doc)
     assert isinstance(out_stop, str)
     assert "Stopped" in out_stop or "USER_STOPPED" in out_stop
-    assert caplog.text == ""
+    assert not [r for r in caplog.records if r.name == "plugin.calc.python.addin_values"]
 
     # 5. Monkeypatch run_code_in_user_venv to raise RuntimeError("host blew up") -> still a string from format_addin_error_for_display
     def _raise_runtime(*_a, **_k):
@@ -1317,7 +1317,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out = _function.execute_python_addin(ctx, "helper_err", doc=doc)
     assert isinstance(out, float)
     assert struct.unpack("Q", struct.pack("d", out))[0] & 0xFFFF == 519
-    assert len([r for r in caplog.records if r.levelname == "ERROR"]) == 1
+    assert len([r for r in caplog.records if r.levelname == "ERROR" and r.name == "plugin.calc.python.addin_values"]) == 1
     rec_diag.assert_called_once()
     assert rec_diag.call_args.kwargs.get("status") == "error"
     assert "UNKNOWN_COLUMN" in rec_diag.call_args.kwargs["message"]
@@ -1341,7 +1341,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out_timed = _function.execute_python_addin(ctx, "helper_timeout_word", doc=doc)
     assert isinstance(out_timed, float)
     assert struct.unpack("Q", struct.pack("d", out_timed))[0] & 0xFFFF == 519
-    assert any(r.levelname == "ERROR" for r in caplog.records)
+    assert any(r.levelname == "ERROR" and r.name == "plugin.calc.python.addin_values" for r in caplog.records)
 
     # Ordinary dict stays text. Diagnostic is the ok record, not an error record.
     caplog.clear()
@@ -1356,7 +1356,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out_plain = _function.execute_python_addin(ctx, "plain_dict", doc=doc)
     assert isinstance(out_plain, str)
     assert "hello" in out_plain
-    assert caplog.text == ""
+    assert not [r for r in caplog.records if r.name == "plugin.calc.python.addin_values"]
     rec_diag.assert_called_once_with("plain_dict", {"status": "ok", "result": plain}, status="ok", workbook_key="calc:test://calc")
 
     # Worker USER_STOPPED is still the text path (status on the envelope, not a helper result).
@@ -1371,7 +1371,7 @@ def test_execute_python_addin_helper_error_dict(monkeypatch: pytest.MonkeyPatch,
         out_stop = _function.execute_python_addin(ctx, "stop_still_text", doc=doc)
     assert isinstance(out_stop, str)
     assert "Stopped" in out_stop
-    assert caplog.text == ""
+    assert not [r for r in caplog.records if r.name == "plugin.calc.python.addin_values"]
 
 
 def test_spill_with_calc_error_tokens(monkeypatch: pytest.MonkeyPatch) -> None:

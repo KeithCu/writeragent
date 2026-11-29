@@ -4,6 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for get_string_without_tracked_deletions paragraph vs multi-para walks."""
 
+import uno
+
 from plugin.doc.text_helpers import get_string_without_tracked_deletions, visible_portions
 from plugin.framework.uno_context import enum_has_more, get_desktop
 from plugin.testing_runner import native_test
@@ -523,7 +525,7 @@ def test_removes_anchored_matches_accept_all_uno(ctx, doc):
         from com.sun.star.beans import PropertyValue
         pv = PropertyValue()
         pv.Name = "URL"
-        pv.Value = "file://" + img_path
+        pv.Value = uno.systemPathToFileUrl(img_path)
         graphic = provider.queryGraphic((pv,))
 
         def _check(name, expected, setup_fn, *, target_fn=None):

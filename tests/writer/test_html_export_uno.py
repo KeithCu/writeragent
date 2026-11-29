@@ -11,7 +11,7 @@ import uno  # noqa: F401
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, body_shape, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, body_shape, list_redline_types, reject_all_changes
 
 
 @native_test
@@ -968,11 +968,7 @@ def test_range_read_table_cells_uno(ctx: Any, doc: Any) -> None:
     del_cur.goLeft(len("GONE"), True)
     with record_changes(doc, True):
         del_cur.setString("")
-    redlines = doc.getRedlines()
-    assert any(
-        str(redlines.getByIndex(idx).getPropertyValue("RedlineType")) == "Delete"
-        for idx in range(redlines.getCount())
-    )
+    assert "Delete" in list_redline_types(doc)
 
     # Row 2: merged then split cell.
     row_cur = tbl.createCursorByCellName("A2")
