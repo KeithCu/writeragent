@@ -24,6 +24,12 @@ def _sheet(name: str) -> MagicMock:
     return sheet
 
 
+def _calc_doc() -> MagicMock:
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
+    return doc
+
+
 def test_resolve_prefix_wins_over_sheet_name():
     doc = MagicMock()
     summary = _sheet("Summary")
@@ -93,7 +99,7 @@ def test_resolve_range_or_address_unqualified_name_prefers_sheet_local():
     Calc shadows a workbook name with the same sheet-local name. Checking
     doc.NamedRanges first returned the global referred cells.
     """
-    doc = MagicMock()
+    doc = _calc_doc()
     global_cells = object()
     local_cells = object()
 
@@ -167,7 +173,7 @@ def test_resolve_range_or_address_qualified_named_range():
 
 
 def test_resolve_range_or_address_global_only_named_range():
-    doc = MagicMock()
+    doc = _calc_doc()
     global_cells = object()
     global_named = MagicMock()
     global_named.getReferredCells.return_value = global_cells
@@ -184,7 +190,7 @@ def test_resolve_range_or_address_global_only_named_range():
 
 
 def test_resolve_range_or_address_other_visible_sheet_wins():
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.NamedRanges.hasByName.return_value = False
 
     active = _sheet("Sheet1")
@@ -211,7 +217,7 @@ def test_resolve_range_or_address_other_visible_sheet_wins():
 
 
 def test_resolve_range_or_address_hidden_sheet_is_not_fallback():
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.NamedRanges.hasByName.return_value = False
 
     active = _sheet("Sheet1")
@@ -314,7 +320,7 @@ def test_find_named_range_range_with_colon_skips_uno():
 
 
 def test_find_named_range_beyond_xfd_name_still_found():
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.NamedRanges.hasByName.side_effect = lambda n: n == "TAX2024"
     global_named = MagicMock()
     doc.NamedRanges.getByName.return_value = global_named
@@ -337,9 +343,14 @@ def test_get_active_sheet_not_a_spreadsheet_raises_uno_object_error():
     with pytest.raises(UnoObjectError, match="Active document is not a spreadsheet"):
         bridge.get_active_sheet()
 
+    writer_doc = MagicMock()
+    writer_doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    with pytest.raises(UnoObjectError, match="Active document is not a spreadsheet"):
+        CalcBridge(writer_doc).get_active_sheet()
+
 
 def test_get_active_sheet_missing_sheet_raises_uno_object_error():
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.getCurrentController.return_value.getActiveSheet.return_value = None
     bridge = CalcBridge(doc)
     with pytest.raises(UnoObjectError, match="No active sheet found"):
@@ -347,7 +358,7 @@ def test_get_active_sheet_missing_sheet_raises_uno_object_error():
 
 
 def test_resolve_range_or_address_named_expression_falls_through():
-    doc = MagicMock()
+    doc = _calc_doc()
     named = MagicMock()
     named.getReferredCells.return_value = None
     doc.NamedRanges.hasByName.side_effect = lambda n: n == "Total"
@@ -408,7 +419,7 @@ def test_sheet_or_active_missing_name_lists_available():
 
 def test_sheet_or_active_empty_name_is_active_sheet():
     active = _sheet("Sheet1")
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.getCurrentController.return_value.getActiveSheet.return_value = active
 
     bridge = CalcBridge(doc)
@@ -429,7 +440,7 @@ def test_resolve_cell_single_cell_named_range_returns_owning_sheet():
     active.NamedRanges.hasByName.side_effect = lambda n: n == "Note"
     active.NamedRanges.getByName.return_value = named
 
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.getCurrentController.return_value.getActiveSheet.return_value = active
     sheets = MagicMock()
     sheets.hasByName.return_value = False
@@ -449,7 +460,7 @@ def test_resolve_cell_multi_cell_named_range_raises():
     active.NamedRanges.hasByName.side_effect = lambda n: n == "Block"
     active.NamedRanges.getByName.return_value = named
 
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.getCurrentController.return_value.getActiveSheet.return_value = active
     sheets = MagicMock()
     sheets.hasByName.return_value = False
@@ -466,7 +477,7 @@ def test_resolve_cell_a1_uses_sheet_name_default():
     data = _sheet("Data")
     data.NamedRanges.hasByName.return_value = False
 
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.NamedRanges.hasByName.return_value = False
     doc.getCurrentController.return_value.getActiveSheet.return_value = active
     sheets = MagicMock()
@@ -484,7 +495,7 @@ def test_resolve_range_or_address_bare_range_uses_sheet_name():
     sentinel = object()
     data.getCellRangeByPosition.return_value = sentinel
 
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.getCurrentController.return_value.getActiveSheet.return_value = active
     sheets = MagicMock()
     sheets.hasByName.side_effect = lambda n: n == "Data"
@@ -503,7 +514,7 @@ def test_resolve_range_or_address_named_range_ignores_sheet_name():
     named = MagicMock()
     named.getReferredCells.return_value = cells
 
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.NamedRanges.hasByName.side_effect = lambda n: n == "Totals"
     doc.NamedRanges.getByName.return_value = named
     doc.getCurrentController.return_value.getActiveSheet.return_value = active
@@ -520,7 +531,7 @@ def test_resolve_range_or_address_prefixed_range_wins_over_sheet_name():
     sentinel = object()
     data.getCellRangeByPosition.return_value = sentinel
 
-    doc = MagicMock()
+    doc = _calc_doc()
     doc.getCurrentController.return_value.getActiveSheet.return_value = active
     sheets = MagicMock()
     sheets.hasByName.side_effect = lambda n: n == "Data"

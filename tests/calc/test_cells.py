@@ -2275,6 +2275,7 @@ def test_cells_schema_refuses_mistyped_args(name: str, kwargs: dict[str, Any]):
 
 def _missing_sheet_doc() -> MagicMock:
     doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.sheet.SpreadsheetDocument"
     sheets = doc.getSheets.return_value
     sheets.hasByName.side_effect = lambda name: name in ("Sheet1", "Data")
     sheets.getElementNames.return_value = ("Sheet1", "Data")
