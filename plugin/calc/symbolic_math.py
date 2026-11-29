@@ -13,7 +13,8 @@ from plugin.framework.errors import CalcError
 from plugin.framework.queue_executor import main
 from plugin.scripting.helper_domain import run_domain
 from plugin.scripting.helper_registry import names
-from plugin.scripting.symbolic import insert_symbolic_result_into_doc
+from plugin.scripting.symbolic import insert_symbolic_result_into_doc, insert_symbolic_result_into_writer
+from plugin.writer.edit_review import flag_tracked
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -86,11 +87,17 @@ class SymbolicMathTool(ToolCalcPythonBase):
             return result
 
         try:
-            main.call(insert_symbolic_result_into_doc, ctx.ctx, ctx.doc, result, display_block=display_block)
-            # Calc writes cells via tabular_egress; math_inserted is true only when a Math object is inserted.
             is_calc = ctx.doc_type == "calc"
+            if is_calc:
+                main.call(insert_symbolic_result_into_doc, ctx.ctx, ctx.doc, result, display_block=display_block)
+                recorded = False
+            else:
+                recorded = main.call(insert_symbolic_result_into_writer, ctx.ctx, ctx.doc, result, display_block=display_block)
+            # Calc writes cells via tabular_egress; math_inserted is true only when a Math object is inserted.
             result["math_inserted"] = not is_calc
             result["message"] = "Symbolic result written to active sheet" if is_calc else "Math formula inserted in document"
+            if recorded:
+                flag_tracked(result)
         except CalcError:
             # Occupied target cells: propagate so execute_safe preserves code and details.
             raise
