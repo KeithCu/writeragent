@@ -21,9 +21,10 @@ def _run_ppt_master_venv_agent(
     history_text: str | None = None,
     topic: str | None = None,
 ) -> dict[str, Any]:
-    from plugin.framework.errors import ToolExecutionError, format_error_payload
+    from plugin.framework.errors import user_stopped_payload
     from plugin.framework.send_cancellation import is_cancelled
     from plugin.ppt_master.venv.host import run_ppt_master_venv_turn
+    from plugin.ppt_master.venv.ipc import PPT_MASTER_STOPPED_MSG
     from plugin.scripting.session_manager import ppt_master_session_id
 
     status_callback = ctx.status_callback
@@ -59,7 +60,7 @@ def _run_ppt_master_venv_agent(
                 append_thinking_callback(str(text))
 
     if is_cancelled(scope):
-        return format_error_payload(ToolExecutionError("PPT-Master stopped by user.", code="USER_STOPPED"))
+        return user_stopped_payload(PPT_MASTER_STOPPED_MSG)
 
     return run_ppt_master_venv_turn(
         query=query,

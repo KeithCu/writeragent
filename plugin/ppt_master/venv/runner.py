@@ -17,7 +17,7 @@ from plugin.chatbot.smol_examples import get_examples_block
 from plugin.chatbot.web_research_chat import clip_sub_agent_history
 from plugin.framework.errors import user_stopped_payload
 from plugin.framework.prompts import get_chat_response_format_instructions
-from plugin.ppt_master.venv.ipc import UserStopped, emit_worker_event, rpc_tool
+from plugin.ppt_master.venv.ipc import PPT_MASTER_STOPPED_MSG, UserStopped, emit_worker_event, rpc_tool
 from plugin.ppt_master.venv.model import HostRpcModel
 from plugin.ppt_master.venv.path_ops import resolve_project_file, resolve_under_root, run_script
 from plugin.ppt_master.venv.skill_context import load_skill_context, resolve_data_root_from_env
@@ -262,7 +262,7 @@ def run_turn(payload: dict[str, Any]) -> dict[str, Any]:
                 # Smol wraps a host Stop inside the step error and would take
                 # another step. Return the same payload as the pre-turn check.
                 if _is_user_stopped(step.error):
-                    return user_stopped_payload("PPT-Master stopped by user.")
+                    return user_stopped_payload(PPT_MASTER_STOPPED_MSG)
                 parts = [f"Step {step.step_number}:\n"]
                 if step.model_output:
                     parts.append(f"{str(step.model_output).strip()}\n")
@@ -278,7 +278,7 @@ def run_turn(payload: dict[str, Any]) -> dict[str, Any]:
                 final_ans = step.output
     except Exception as exc:
         if _is_user_stopped(exc):
-            return user_stopped_payload("PPT-Master stopped by user.")
+            return user_stopped_payload(PPT_MASTER_STOPPED_MSG)
         raise
 
     return {"status": "ok", "result": str(final_ans) if final_ans is not None else ""}
