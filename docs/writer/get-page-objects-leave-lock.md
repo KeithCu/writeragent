@@ -13,3 +13,5 @@ The sequence is encapsulated in `with_view_cursor_left_body_locked` (`plugin/doc
 **Unlock-retry** only for table/frame/graphic anchors: a locked `getAnchor()` hop can leave `getPage()==0` (stale layout). Ordinary paragraph ranges treat 0 as "not on this page" (no unlock churn). Live probe: retries fired on tables only; frames/graphics/paragraph shapes returned a real page while locked.
 
 **No view hop** when `AnchorType` is `AT_PAGE` (`AnchorPageNo` on shapes, frames, graphics). Do not use `jumpToEndOfPage` + body `createTextCursorByRange` for shapes (`RuntimeException` when page end sits in a cell/frame).
+
+`page_get_objects` resolves the view cursor first, and a view without one (Print Preview) returns `Cannot resolve view cursor page:` for every argument form.
