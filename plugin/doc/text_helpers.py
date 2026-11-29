@@ -988,9 +988,11 @@ class TrackedDeletions:
         )
 
     def text_of(self, text_range: Any) -> str:
-        """Text of *text_range*: line-normalized ``getString()`` unless a pending deletion strikes
-        part of it, then ``visible_text``. Normalizing avoids a portion walk in the common case
-        where nothing in the range is struck while still stripping Windows ``\\r\\n`` line endings."""
+        """Text of *text_range*: ``getString()`` unless a pending deletion strikes part of it,
+        then ``visible_text``. Reading ``getString()`` directly avoids a portion walk in the common
+        case where nothing is struck. Both branches are line-normalized because ``getString()``
+        goes through the ASCII writer, which emits the system line end (CRLF on Windows;
+        ``SwUnoCursorHelper::GetTextFromPam``)."""
         raw_or_visible = (
             self.visible_text(text_range) if self.overlaps(text_range) else text_range.getString()
         )

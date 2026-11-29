@@ -237,7 +237,7 @@ def shape_summary_line(address: int | str, shape: Any, deletions: TrackedDeletio
         line += ": pos(%d, %d) size(%dx%d)" % (geom["x"], geom["y"], geom["width"], geom["height"])
     get_string = getattr(shape, "getString", None)
     if deletions is not None and kind == "TextFrame":
-        text = uno_read(lambda: normalize_linebreaks(deletions.text_of(shape)), "")
+        text = uno_read(lambda: deletions.text_of(shape), "")
     elif callable(get_string):
         text = uno_read(lambda: normalize_linebreaks(str(get_string() or "")), "")
     else:
