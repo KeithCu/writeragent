@@ -1130,6 +1130,12 @@ def test_wait_mode_also_annotated():
     assert out["message"] != "x"
 
 
+def test_flag_tracked_without_message_has_no_leading_space():
+    out = _flag_tracked_with_mode("record", {"status": "ok"})
+    assert out["message"]
+    assert not out["message"].startswith(" ")
+
+
 def test_flag_untracked_replaced_pending_survives_mode_off():
     from plugin.writer.edit_review import flag_untracked
 

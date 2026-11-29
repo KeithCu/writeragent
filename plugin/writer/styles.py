@@ -49,6 +49,7 @@ from plugin.doc.text_helpers import (
     writable_char_names,
 )
 from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
+from plugin.framework.i18n import _
 from plugin.framework.errors import (
     ToolExecutionError,
     is_disposal,
@@ -2632,7 +2633,7 @@ class StyleClone(ToolWriterStyleBase):
         if style_family.hasByName(new_name):
             return self._tool_error("Style '%s' already exists in %s." % (new_name, family), code="INVALID_PARAM")
 
-        with WriterCompoundUndo(doc, "WriterAgent: Clone style"):
+        with WriterCompoundUndo(doc, _("WriterAgent: Clone style")):
             if family == "PageStyles":
                 stats = copy_page_style(doc, style_name, new_name)
             else:

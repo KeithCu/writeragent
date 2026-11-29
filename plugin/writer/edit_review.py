@@ -258,10 +258,12 @@ def flag_tracked(result: dict[str, Any]) -> None:
     mode = get_agent_edit_review_mode()
     if mode != "off":
         result["review_mode"] = mode
-        result["message"] = (result.get("message") or "") + (
-            " Applied as a tracked change pending the user's review — do not accept or reject it"
+        note = (
+            "Applied as a tracked change pending the user's review — do not accept or reject it"
             " yourself, and you will not be notified whether it is later accepted or rejected."
         )
+        msg = result.get("message") or ""
+        result["message"] = f"{msg} {note}" if msg else note
 
 
 def flag_tracked_delete(result: dict[str, Any], what: str) -> None:
@@ -1619,7 +1621,7 @@ class _WriterStreamedSessionBase:
         self.last_write_error = None
         self._token = _review_scan.make_agent_token(uuid.uuid4().hex[:8], 0) if track_reviewable else None
         self._headings = headings_if_touched(doc, [text_range])
-        self._compound_undo = WriterCompoundUndo(doc, self._UNDO_CONTEXT_TITLE)
+        self._compound_undo = WriterCompoundUndo(doc, _(self._UNDO_CONTEXT_TITLE))
         try:
             self._preview = self._open_preview()
         except Exception:
@@ -1727,7 +1729,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
     (known limitation, see :class:`WriterCompoundUndo`).
     """
 
-    _UNDO_CONTEXT_TITLE: ClassVar[str] = "WriterAgent: Edit selection"
+    _UNDO_CONTEXT_TITLE: ClassVar[str] = N_("WriterAgent: Edit selection")
 
     generated_text: str
     preserve_paragraph_breaks: bool
@@ -1835,7 +1837,7 @@ class WriterStreamedAppendSession(_WriterStreamedSessionBase):
     or includes a table.
     """
 
-    _UNDO_CONTEXT_TITLE: ClassVar[str] = "WriterAgent: Extend selection"
+    _UNDO_CONTEXT_TITLE: ClassVar[str] = N_("WriterAgent: Extend selection")
 
     appended_text: str
 

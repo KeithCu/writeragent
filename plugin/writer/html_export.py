@@ -1010,7 +1010,7 @@ def _raise_if_empty_export(model: Any, content: str, why: str) -> None:
 
     def has_text() -> bool:
         body = model.getText()
-        # Portions cannot see content-control text, so the raw text decides when nothing is struck.
+        # Skip the portion walk when nothing is struck; body.getString() still excludes table cells.
         deletions = TrackedDeletions(model)
         text = deletions.visible_text(body) if deletions else body.getString()
         return bool(text.strip())

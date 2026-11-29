@@ -279,7 +279,7 @@ def test_resolve_all_exact_retry_and_noop_suppression():
     with patch("plugin.writer.inline_review._resolve_all_agent_changes", return_value=res):
         n, msg = resolve_all_with_feedback(_shown_model(), MagicMock(), True)
     assert n == 0
-    assert "None could be resolved here -- each overlaps with one of your own tracked changes" in msg
+    assert "None could be resolved here -- each overlaps with another tracked change" in msg
 
 
 def test_resolve_all_exact_retry_removes_strict_sibling_included_in_bulk_count():

@@ -993,7 +993,9 @@ def protected_cell_error(doc: Any, text_range: Any) -> dict[str, Any] | None:
     )
 
 
-def _require_no_protected_cells(doc: Any, table: Any, name: str, nesting: dict[str, Any]) -> None:
+def _require_no_protected_cells(
+    doc: Any, table: Any, name: str, nesting: dict[str, Any], *, from_clear: bool = False
+) -> None:
     """Refuse to delete a table that has, or sits inside, a protected cell.
 
     LibreOffice's Delete Table does nothing then (SwDoc::DeleteRowCol, ndtbl.cxx; SwEditShell::Delete,
@@ -1002,19 +1004,31 @@ def _require_no_protected_cells(doc: Any, table: Any, name: str, nesting: dict[s
     """
     cells = _protected_with_hosts(doc, table, _writer_named_cells(table), nesting)
     if cells:
-        raise ToolExecutionError(_protected_refusal("delete", "table '%s'" % name, cells), code="CELLS_PROTECTED")
+        if from_clear:
+            msg = (
+                "Clearing the last text of table '%s' would delete the table, which is refused "
+                "because cell(s) %s are protected. Use table_set_cell to clear just an unprotected "
+                "cell, or ask the user to unprotect them first (Table > Unprotect Cells)."
+                % (name, ", ".join(cells))
+            )
+        else:
+            msg = _protected_refusal("delete", "table '%s'" % name, cells)
+        raise ToolExecutionError(msg, code="CELLS_PROTECTED")
 
 
-def delete_writer_table(doc: Any, uno_ctx: Any, table: Any, name: str, nesting: dict[str, Any]) -> bool:
+def delete_writer_table(
+    doc: Any, uno_ctx: Any, table: Any, name: str, nesting: dict[str, Any], *, from_clear: bool = False
+) -> bool:
     """Remove *table*. True when the deletion was recorded as a tracked change.
 
     Refuses with ``CELLS_PROTECTED`` when the table has, or sits inside, a protected cell.
-    ``table_delete`` and ``apply_content`` both call this. The caller
-    wraps it in the EditReviewSession it already has, so RecordChanges is on
-    before the tracked path runs. A second review wrapper here would nest
-    sessions and tag the redlines twice.
+    ``from_clear`` means ``apply_content`` is clearing the table's last text, so the refusal
+    says that and points to ``table_set_cell``. ``table_delete`` and ``apply_content`` both call
+    this. The caller wraps it in the EditReviewSession it already has, so RecordChanges is on
+    before the tracked path runs. A second review wrapper here would nest sessions and tag the
+    redlines twice.
     """
-    _require_no_protected_cells(doc, table, name, nesting)
+    _require_no_protected_cells(doc, table, name, nesting, from_clear=from_clear)
     if uno_read(lambda: is_recording_changes(doc), False):
         if _table_pending_insertion(doc, table, name, redline_spans(doc)):
             raise _pending_insertion_error("Table '%s'" % name, "table")
@@ -1038,7 +1052,7 @@ def record_table_deletions(session: Any, doc: Any, ctx: Any, doomed: list[tuple[
 
         def _apply(table: Any = table, name: str = name, nesting: dict[str, Any] = nesting) -> None:
             nonlocal tracked
-            if delete_writer_table(doc, uno_ctx, table, name, nesting):
+            if delete_writer_table(doc, uno_ctx, table, name, nesting, from_clear=True):
                 tracked = True
 
         session.record_mutation(_apply)
@@ -1507,7 +1521,8 @@ class ManageTableStructure(ToolWriterTableBase):
                         )
                     return False
 
-                tracked = _mutate_or_rollback(ctx.doc, uno_ctx, "WriterAgent: Delete %s" % axis_arg, _apply)
+                undo_title = _("WriterAgent: Delete row") if axis_arg == "row" else _("WriterAgent: Delete column")
+                tracked = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
             rows, cols = table_dims(table)
             result: dict[str, Any] = {"status": "ok", "table_name": name, "rows": rows, "cols": cols}
             label = "Row" if axis_arg == "row" else "Column"
@@ -1799,7 +1814,7 @@ class TableDelete(ToolWriterTableBase):
     description: str = (
         "Delete a table by name. Writer: removes a top-level or nested TextTable from its "
         "containing XText. Nested children of the deleted table are removed with it — this is "
-        "the intentional remove (do not use table_set_cell, which refuses host cells). "
+        "the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). "
         "Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, "
         "a table that is itself a pending tracked insertion (TABLE_DELETE_NOT_TRACKABLE). "
         "Draw/Impress: removes the TableShape from the page."
@@ -1834,7 +1849,7 @@ class TableDelete(ToolWriterTableBase):
                 # be recorded, not silently applied.
                 return delete_writer_table(ctx.doc, uno_ctx, table, name, nesting)
 
-            tracked = _mutate_or_rollback(ctx.doc, uno_ctx, "WriterAgent: Delete table", _apply)
+            tracked = _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Delete table"), _apply)
             result = {
                 "status": "ok",
                 "message": "Table deleted",
