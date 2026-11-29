@@ -25,6 +25,7 @@ from plugin.audio.tts_service import (
     uses_sentence_by_sentence,
 )
 from plugin.framework.send_cancellation import SendCancellation, wait_for_approval
+from plugin.framework.worker_pool import BackgroundHandle
 
 
 def test_clean_text_for_speech_markdown():
@@ -458,7 +459,7 @@ def test_stop_drops_ready_clips_and_ignores_late_synth(tmp_path):
     second_entered = threading.Event()
     late_written = threading.Event()
     first_playing = threading.Event()
-    producers: list[Any] = []
+    producers: list[BackgroundHandle] = []
     late_path = tmp_path / "S.wav"
 
     real_run_in_background = tts.run_in_background
