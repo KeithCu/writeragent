@@ -363,6 +363,27 @@ def test_hypothesis_api_suffix_shape(url: str) -> None:
     assert suffix in {"/v1", "/v4", "/api/paas/v4", "/v1beta/openai"}
 
 
+def test_path_from_file_url_scheme_case_and_unc(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugin.framework.url_utils import path_from_file_url
+
+    # Check the POSIX rules first, even on Windows; the nt rules (UNC paths) are below.
+    monkeypatch.setattr("plugin.framework.url_utils.os.name", "posix")
+    assert path_from_file_url("FILE:///tmp/x") == "/tmp/x"
+    assert path_from_file_url("File:/tmp/x") == "/tmp/x"
+    assert path_from_file_url("file://localhost/tmp/x") == "/tmp/x"
+    assert path_from_file_url("file://server/share/a") == "/share/a"
+    assert path_from_file_url("file:tmp") is None
+    assert path_from_file_url("FILE:") is None
+
+    monkeypatch.setattr("plugin.framework.url_utils.os.name", "nt")
+    assert path_from_file_url("file:///C:/x") == r"C:\x"
+    assert path_from_file_url("FILE:///C:/x") == r"C:\x"
+    assert path_from_file_url("file://localhost/C:/x") == r"C:\x"
+    assert path_from_file_url("file://LocalHost/C:/Users/a") == r"C:\Users\a"
+    assert path_from_file_url("file://server/share/a") == r"\\server\share\a"
+    assert path_from_file_url("file://server/C:/x") == r"\\server\C:\x"
+
+
 # CrossHair marked slow (excluded from default make test).
 @pytest.mark.verification
 @pytest.mark.slow

@@ -586,8 +586,8 @@ def test_heading_rename_while_user_records_uno(ctx, doc) -> None:
     redlines = doc.getRedlines()
     link_authors = []
     heading_authors = []
-    for i in range(redlines.getCount()):
-        rl = redlines.getByIndex(i)
+    held = [redlines.getByIndex(i) for i in range(redlines.getCount())]
+    for rl in held:
         author = str(rl.getPropertyValue("RedlineAuthor") or "")
         cur = rl.getPropertyValue("RedlineStart").getText().createTextCursorByRange(rl.getPropertyValue("RedlineStart"))
         cur.gotoRange(rl.getPropertyValue("RedlineEnd"), True)
@@ -671,8 +671,8 @@ def test_heading_rename_in_review_mode_uno(ctx, doc) -> None:
     # Every redline covering the link text ("here") carries a wa-review: token.
     redlines = doc.getRedlines()
     link_comments = []
-    for i in range(redlines.getCount()):
-        rl = redlines.getByIndex(i)
+    held = [redlines.getByIndex(i) for i in range(redlines.getCount())]
+    for rl in held:
         cur = rl.getPropertyValue("RedlineStart").getText().createTextCursorByRange(rl.getPropertyValue("RedlineStart"))
         cur.gotoRange(rl.getPropertyValue("RedlineEnd"), True)
         if str(cur.getString() or "") == "here":

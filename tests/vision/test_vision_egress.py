@@ -146,6 +146,36 @@ def test_insert_vision_result_into_writer_uses_prepare_and_insert(mock_prepare, 
     mock_insert.assert_called_once_with(doc, ctx, cursor, "<p>line</p>", apply_styles=False)
 
 
+@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_insert_vision_result_into_writer_failed_rollback_reports_rollback_failed(mock_prepare, mock_insert, _review):
+    from plugin.doc.compound_undo import RollbackFailedError
+    from plugin.tests.testing_utils import FakeUndoManager
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    fake_undo = FakeUndoManager(undo_error=RuntimeError("undo broke"))
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    doc.getUndoManager.return_value = fake_undo
+    ctx = MagicMock()
+    mock_prepare.return_value = MagicMock()
+
+    def _fail_insert(*_args, **_kwargs):
+        fake_undo.record()
+        raise RuntimeError("insert boom")
+
+    mock_insert.side_effect = _fail_insert
+    result = {"status": "ok", "helper": "extract_text", "html": "<p>line</p>"}
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        insert_vision_result_into_writer(ctx, doc, result)
+
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "insert boom" in str(exc_info.value)
+    assert "undo broke" in str(exc_info.value)
+
+
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_without_edit_review(mock_prepare, mock_insert):
@@ -526,7 +556,7 @@ def test_writer_delete_image_after_insert_on_removes_graphic(mock_prepare, mock_
         patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get,
         patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete,
     ):
-        outcome = insert_vision_result_into_writer(
+        outcome, _recorded = insert_vision_result_into_writer(
             ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": True}
         )
 
@@ -558,7 +588,7 @@ def test_writer_delete_image_after_insert_deletes_in_review_mode(mock_prepare, m
         patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic),
         patch("plugin.doc.visual_helpers.delete_graphic", return_value=True) as mock_delete,
     ):
-        outcome = insert_vision_result_into_writer(
+        outcome, _recorded = insert_vision_result_into_writer(
             ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": True}
         )
 
@@ -590,7 +620,7 @@ def test_writer_delete_image_not_trackable_returns_image_kept_without_rollback(m
             side_effect=ToolExecutionError("cannot record", code="IMAGE_DELETE_NOT_TRACKABLE"),
         ),
     ):
-        outcome = insert_vision_result_into_writer(
+        outcome, _recorded = insert_vision_result_into_writer(
             MagicMock(), doc, result, params={"image_name": "Img1", "delete_image_after_insert": True}
         )
 
@@ -614,7 +644,7 @@ def test_writer_review_mode_without_delete_setting_returns_inserted(mock_prepare
     result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
 
     with patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete:
-        outcome = insert_vision_result_into_writer(
+        outcome, _recorded = insert_vision_result_into_writer(
             MagicMock(), doc, result, params={"image_name": "Img1", "delete_image_after_insert": False}
         )
 
@@ -665,7 +695,7 @@ def test_writer_delete_image_after_insert_off_keeps_graphic(mock_prepare, mock_i
     result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
 
     with patch("plugin.doc.visual_helpers.delete_graphic") as mock_delete:
-        outcome = insert_vision_result_into_writer(
+        outcome, _recorded = insert_vision_result_into_writer(
             MagicMock(), doc, result, params={"image_name": "Img1", "delete_image_after_insert": False}
         )
 
@@ -720,14 +750,14 @@ def test_calc_delete_image_after_insert_on_and_off(mock_calc_html):
     with stack:
         assert (
             insert_vision_result(ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": True})
-            == "image_deleted"
+            == ("image_deleted", False)
         )
         mock_delete.assert_called_once_with(ctx, doc, graphic)
 
         mock_delete.reset_mock()
         assert (
             insert_vision_result(ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": False})
-            == "inserted"
+            == ("inserted", False)
         )
         mock_delete.assert_not_called()
 
@@ -745,7 +775,7 @@ def test_calc_structured_delete_image_after_insert_on_and_off(mock_calc_struct):
     with stack:
         assert (
             insert_vision_result(ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": True})
-            == "image_deleted"
+            == ("image_deleted", False)
         )
         mock_calc_struct.assert_called_once_with(doc, result, image_name="Img1", graphic=None)
         mock_delete.assert_called_once_with(ctx, doc, graphic)
@@ -753,7 +783,7 @@ def test_calc_structured_delete_image_after_insert_on_and_off(mock_calc_struct):
         mock_delete.reset_mock()
         assert (
             insert_vision_result(ctx, doc, result, params={"image_name": "Img1", "delete_image_after_insert": False})
-            == "inserted"
+            == ("inserted", False)
         )
         mock_delete.assert_not_called()
 
@@ -794,7 +824,7 @@ def test_writer_empty_ocr_inserts_nothing_and_keeps_image(mock_prepare, mock_ins
             MagicMock(), doc, dict(_NO_TEXT_RESULT), params={"image_name": "Img1", "delete_image_after_insert": True}
         )
 
-    assert outcome == "empty"
+    assert outcome == ("empty", False)
     mock_prepare.assert_not_called()
     mock_insert.assert_not_called()
     mock_delete.assert_not_called()
@@ -813,7 +843,7 @@ def test_calc_empty_ocr_inserts_nothing_and_keeps_image(mock_calc_html, mock_cal
             MagicMock(), doc, dict(_NO_TEXT_RESULT), params={"image_name": "Img1", "delete_image_after_insert": True}
         )
 
-    assert outcome == "empty"
+    assert outcome == ("empty", False)
     mock_calc_html.assert_not_called()
     mock_calc_struct.assert_not_called()
     mock_delete.assert_not_called()
@@ -823,7 +853,7 @@ def test_empty_html_without_text_is_empty_not_error():
     from plugin.vision.vision_egress import insert_vision_result
 
     paddle_empty = {"status": "ok", "helper": "extract_structure", "html": "", "full_text": ""}
-    assert insert_vision_result(MagicMock(), MagicMock(), paddle_empty) == "empty"
+    assert insert_vision_result(MagicMock(), MagicMock(), paddle_empty) == ("empty", False)
 
 
 @pytest.mark.parametrize("mode", ["html", "structured"])
@@ -852,7 +882,7 @@ def test_calc_delete_kept_graphic_ignores_name_lookup(_mock_html, _mock_struct, 
             graphic=kept_shape,
         )
 
-    assert outcome == "image_deleted"
+    assert outcome == ("image_deleted", False)
     mock_delete.assert_called_once_with(ctx, doc, kept_shape)
 
 
@@ -884,7 +914,7 @@ def test_insert_vision_item_resolves_duplicate_names_by_discovered_index():
     graphics = [("Pic", shape_a), ("Pic", shape_b)]
     result = {"status": "ok", "helper": "extract_structure", "html": "<p>b</p>", "full_text": "b", "image_name": "Pic", "discovered_index": 1}
 
-    with patch("plugin.vision.vision_egress.insert_vision_result", return_value="inserted") as mock_insert:
+    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert:
         outcome = insert_vision_item(ctx, doc, result, {"delete_image_after_insert": True}, graphics)
 
     assert outcome == "inserted"

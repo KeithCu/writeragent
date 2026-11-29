@@ -66,7 +66,6 @@ Still [`uno_context.py`](../../plugin/framework/uno_context.py), plus the resear
 | `uno_same` | `uno_context` | UNO object identity: `is` → `==` (`PyUNO_cmp` compares wrapped UNO `Any`s, and the debug thread-guard proxy unwraps `_target` in `__eq__`). PyUNO wrappers, not a thread-proxy requirement. Calc shapes canvas uses it to match the active sheet to `getByIndex` (distinct wrappers). |
 | `resolve_document_by_url` | `uno_context` | Walk desktop components; match normalized URL **or** RuntimeUID; return `(model, doc_type)` (registered scratch documents excluded). A failed `nextElement` ends the walk (the enumeration may not advance). A fetched element that then raises is skipped. LibreOffice's desktop enumeration is a finite snapshot (`OComponentAccess::createEnumeration`, `OComponentEnumeration::nextElement`), so the walk needs no limit. |
 | `get_open_documents` | `document_research` | List open OfficeDocuments with name/url/uid/path/type/active/modified (untitled kept; registered scratch documents, including hidden research reads, excluded). |
-| `_office_model_from_desktop_element` | `document_research` | Frame-or-model → `guard_uno(model)` for desktop walks. |
 | `open_document_for_read` | `document_research` | Hidden+read-only `load_scratch_document` (`_blank`, HTML files forced to `HTML (StarWriter)`, URL dropped with `attachResource("", ())` so every read loads its own copy and File > Open / `document_open` cannot adopt it), or reuse an already-open component (returning an error if already open as `"unknown"`). A load that is not returned (unsupported type, or an exception after load) is closed. |
 | `close_document_research_document` | `document_research` | Close via `close_scratch_document` only if this call loaded a hidden sibling (not a user-visible doc). |
 | `load_pptx_as_impress_doc` | `uno_pptx_import` | Hidden+read-only `load_scratch_document` (`ReadOnly=True`) with URL dropped (`attachResource("", ())`) so the import copy takes no lock file and cannot be adopted. |
@@ -86,7 +85,7 @@ LibrePy Run Python Script, text analytics, Excel auto-open, and Writer selection
 |--------|---------|
 | `normalize_linebreaks` | `\r\n` / `\r` → `\n` so offsets match (Windows UNO/clipboard). |
 | `DeletionState` | Carries `in_delete` across consecutive paragraphs of one `XText` (`visible_portions` / `get_string_without_tracked_deletions`). Redline markers exist only in start/end paragraphs (`lcl_FillRedlineArray`), so middle paragraphs and struck tables need the shared state. `saw_delete` records that a Delete marker was read. `visible_portions` resets `para_live`, `para_opens`, and `para_frame` per paragraph, and `lead_live` records whether the paragraph where an open deletion starts has visible content before it; `strikes_paragraph(para, opened)` returns True when a pending deletion leaves nothing visible of *para*. |
-| `TrackedDeletions` / `redline_bounds` / `bounds_cover` | Reads a Writer document's pending `Delete` redlines once (`redline_bounds` resolves a table `RedlineStart` via `getAnchor()`); share per request, rebuild after an edit or export. `state_at(text_range)` seeds `DeletionState` at the start of a range, paragraph, cursor, or table (seeding from a leading table's anchor when present); `bounds_cover(bounds, text_range)` is true when one change of any type spans the whole range; `overlaps(text_range)` is true when a pending Delete redline strikes part of *text_range*; `visible_text(text_range)` reads visible text of a whole `XText` or any range inside one (own-text cursor for cell hits, lead-drop for astral prefixes, and enumeration fallback across table edges); `text_of(text_range)` returns raw `getString()` unless `overlaps(text_range)`, then `visible_text(text_range)`; `keeps_frame(portion)` is true when a Frame portion holds an object Accept All keeps; `crossing_matches(pattern)` yields ranges where *pattern* matches visible text on both sides of a pending deletion in one paragraph. Every bound is compared because a body deletion also strikes table cells, which are other `XText`s (`SwXText::CheckForOwnMember`), so bounds cannot be grouped by text. |
+| `TrackedDeletions` / `redline_bounds` / `bounds_cover` | Reads a Writer document's pending `Delete` redlines once (`redline_bounds` resolves a table `RedlineStart` via `getAnchor()`); share per request, rebuild after an edit or export. `state_at(text_range)` seeds `DeletionState` at the start of a range, paragraph, cursor, or table (seeding from a leading table's anchor when present); `bounds_cover(bounds, text_range)` is true when one change of any type spans the whole range; `overlaps(text_range)` is true when a pending Delete redline strikes part of *text_range*; `visible_text(text_range)` reads visible text of a whole `XText` or any range inside one (own-text cursor for cell hits, lead-drop for astral prefixes, and enumeration fallback across table edges); `text_of(text_range)` returns line-normalized `getString()` unless `overlaps(text_range)`, then `visible_text(text_range)`; `keeps_frame(portion)` is true when a Frame portion holds an object Accept All keeps; `crossing_matches(pattern)` yields ranges where *pattern* matches visible text on both sides of a pending deletion in one paragraph. Every bound is compared because a body deletion also strikes table cells, which are other `XText`s (`SwXText::CheckForOwnMember`), so bounds cannot be grouped by text. |
 | `paragraph_cursor` | Create a text cursor spanning the whole paragraph that holds the start of *position*. |
 | `visible_range_text` | Convenience wrapper for a single read: `TrackedDeletions(doc).visible_text(text_range)` (any range or whole `XText` of *doc*, table-edge-safe, astral-safe, and search-hit-safe). |
 | `iter_xtext_paragraphs` / `iter_table_paragraphs` | Lazy `(para, state)` paragraph walks across an `XText` and its tables (including nested tables). Skips tables reached inside `state.in_delete`; each live cell gets a fresh `DeletionState()`. |
@@ -280,14 +279,14 @@ There is **no** single shared converter. Live implementations:
 | `get_document_path` | `text_helpers` | URL → path | Repair then `file://` prefix; `uno.fileUrlToSystemPath`. |
 | `system_path_from_url` | `document_research` | URL → path | Accepts `file:`; uses shared `normalize_file_url`; then `fileUrlToSystemPath` + `abspath`. `resolve_path_or_name` uses this so a `file:` URL (including ones from `research_list_nearby_files` / `document_list_open`) is an absolute path, not a listing filter. |
 | `get_extension_path` | `uno_context` | URL → path | `file://` → `fileUrlToSystemPath`; else returns the URL string (`vnd.sun.star.extension://…`). |
-| `path_from_file_url` | `scripting/sandbox.py` | URL → path | **stdlib only** (`urlparse`/`unquote`); Windows drive + UNC. |
+| `path_from_file_url` | `framework/url_utils.py` | URL → path | **stdlib only** (`urlparse`/`unquote`); Windows drive + UNC. |
 | `_system_dir_from_file_url` | `scripting/session_manager.py` | URL → parent dir | **stdlib, no UNO** (off-main `=PY()`); Windows drive letter. |
 
 **Why two conversion styles exist**
 
 - `urljoin("file:", path)` produced `file:/home/...` (two slashes). `loadComponentFromURL` needs `file:///home/...`. `Path.as_uri()` is the documented fix (`url_utils.path_to_file_url`, tests in `tests/framework/test_url_utils.py` and `tests/doc/test_document_research.py`).
 - `uno.systemPathToFileUrl` / `fileUrlToSystemPath` are OS-correct **when UNO is available on the main thread**.
-- Sandbox and Calc session-id parsing **must not** call UNO (off-main / stdlib-only). They reimplement a subset with explicit Windows branches.
+- Sandbox (via `url_utils.path_from_file_url`) and Calc session-id parsing **must not** call UNO (off-main / stdlib-only, with explicit Windows drive/UNC branches).
 
 **Should callers share one helper?**
 
@@ -296,7 +295,7 @@ There is **no** single shared converter. Live implementations:
 | `Path.as_uri()` sites (`document_research`, `embeddings_fs`, `format`) | **Landed** as `url_utils.path_to_file_url` (filesystem section). Same stdlib, no UNO, no `@deal`. |
 | `uno.systemPathToFileUrl` at GraphicProvider / `loadComponentFromURL` image/math sites | Optional later; behavior matches `Path.as_uri()` on POSIX. Leave until a Windows mismatch is proven. |
 | `get_document_path` vs `system_path_from_url` | **Landed the `file:/` repair** on `get_document_path` via shared `url_utils.normalize_file_url`. Research still adds `abspath`. |
-| sandbox / session_manager stdlib parsers | **Stay separate** — no UNO, Windows UNC/drive, off-main. |
+| `url_utils.path_from_file_url` / `session_manager` stdlib parsers | **Landed for sandbox** (`url_utils.path_from_file_url`, no UNO, Windows UNC/drive, off-main); `session_manager` stays separate. |
 | `mail_merge._to_file_url` | Domain helper; can call a shared path→URL once one exists. |
 
 ### 2.2 Document-URL identity (trailing slash, `file:/` vs `file:///`)
@@ -306,7 +305,7 @@ There is **no** single shared converter. Live implementations:
 | `uno_context.normalize_doc_url` | strip; drop trailing `/` | Does not repair `file:/` vs `file:///`. |
 | `document_scripts_identity` | imports `normalize_doc_url` | URL-only; empty if untitled. |
 | `url_utils.normalize_file_url` | `file:/path` → `file:///path` | Does not strip trailing slash. |
-| sandbox / session_manager | same `file:/` → `file://` + rest | Then stdlib parse. Stay local (no UNO). |
+| `url_utils.path_from_file_url` / `session_manager` | same `file:/` → `file://` + rest | Then stdlib parse (no UNO, off-main). |
 
 `resolve_document_by_url` compares `_doc_identity_url(model.getURL())` to `_doc_identity_url(url)`, which repairs `file:/` to `file:///` and unifies `file:` percent-encoding before `normalize_doc_url`. When no URL or uid matches, it compares device and inode of the request's file with each open document's file (`_file_stat`), so symlinks, hard links, and letter-case variants match the open document while an exact URL or uid match wins. `open_document_for_read` **does** run `normalize_file_url` before resolve. `get_document_path` now repairs before `fileUrlToSystemPath`.
 
@@ -403,7 +402,7 @@ Most converters rely on UNO or `Path.as_uri()` and have **no** extra Windows bra
 
 Explicit POSIX/Windows splits that exist today:
 
-- `sandbox.path_from_file_url`: `os.name == "nt"` drive-letter (`/C:` → `C:\`) and UNC (`file://server/share`).
+- `url_utils.path_from_file_url`: `os.name == "nt"` drive-letter (`/C:` → `C:\`) and UNC (`file://server/share`).
 - `session_manager._system_dir_from_file_url`: same drive-letter strip; no UNC branch.
 - `text_helpers.normalize_linebreaks`: comments Windows `\r\n` from UNO/clipboard.
 - Tests name the POSIX `file:///` requirement (`test_path_to_file_url_uses_three_slashes_on_unix`).
@@ -422,8 +421,8 @@ Classification: **intentional split** (keep) / **accidental copy** (unify later)
 |------|-------------------|-------|
 | `uno_context.normalize_doc_url` vs `document_scripts._normalize_doc_url` | Trailing-slash strip | **Landed.** Script identity imports `normalize_doc_url`; the document_scripts copy is gone. |
 | `document_research._path_to_file_url` vs `embeddings_fs.path_to_file_url` vs `format._file_url` | `Path(abspath).as_uri()` | **Landed.** Shared `url_utils.path_to_file_url` (filesystem section). Old copies deleted; no aliases. |
-| `url_utils.normalize_file_url` vs sandbox vs session_manager `file:/` repair | `file:/` → `file://` + rest | **Landed for UNO callers** (`get_document_path` + research). Sandbox / session_manager stay stdlib. |
-| Desktop component walks | `resolve_document_by_url`, `get_open_documents`, `_collect_open_file_urls` | All enumerate `desktop.getComponents()`. Research already has `_office_model_from_desktop_element`; resolve has a slightly different frame-vs-model walk. GHA 34593327841: leftover HTML-paste Writers must be skipped per-component (`getController` / `getURL` can raise PyUNO traceback-conversion); do not abort the whole nearby listing. `resolve_document_by_url` still skips that fetched element, and stops when `nextElement` itself fails. |
+| `url_utils.normalize_file_url` vs `path_from_file_url` vs `session_manager` `file:/` repair | `file:/` → `file://` + rest | **Landed for UNO callers** (`get_document_path` + research). Sandbox uses `url_utils.path_from_file_url` (stdlib); `session_manager` stays stdlib. |
+| Desktop component walks | `resolve_document_by_url`, `open_documents`, `get_open_documents`, `_collect_open_file_urls` | All walk open models through `uno_context.iter_open_models` (with `propagate_enum_errors=True` for `get_open_documents`). `iter_open_models` skips broken elements per-component (including leftover HTML-paste Writers raising PyUNO traceback-conversion, GHA 34593327841) without aborting the listing, and `get_open_documents` wraps each yielded model with `guard_uno`. |
 
 ### 3.2 Intentional splits (do not collapse)
 
@@ -434,7 +433,7 @@ Classification: **intentional split** (keep) / **accidental copy** (unify later)
 | `visual_helpers` vs `doc_type` | Visual adds `WebDocument` (checked first) and unknown→`"writer"`; research uses `doc_type_family_label`. |
 | `visual_helpers` vs `image_tools` | Lookup/properties vs insert/gallery/GraphicProvider. Wrappers already delegate. |
 | `get_document_from_frame` vs `get_active_document` | Sidebar must bind the **frame’s** document, not Desktop current (wrong-doc bug). |
-| sandbox / session_manager URL→path vs UNO converters | Off-main, no PyUNO. |
+| `url_utils.path_from_file_url` / `session_manager` URL→path vs UNO converters | Off-main, no PyUNO, Windows drive/UNC. |
 | `uno_read` vs `uno_call` | `uno_read` returns default on non-disposal Exception; `uno_call` wraps non-disposal failures as `UnoObjectError`. |
 | LibrePy vs WriterAgent dispatch parsers | Two OXT protocol ids. |
 | PathSettings `Work` vs `UserConfig` vs `Storage_writable` | Different directories. |
@@ -487,7 +486,7 @@ Unifying `detect_doc_type` onto `doc_type_label_for_enum` would change unknown �
 
 **Notebook markdown images**
 
-`writer_importer._resolve_markdown_image_path` resolves `file:` URLs via `_file_url_to_local_path` ([`plugin/notebook/writer_importer.py`](../../plugin/notebook/writer_importer.py)): `normalize_file_url` (`url_utils`), then `uno.fileUrlToSystemPath`, falling back on the shared stdlib `path_from_file_url` helper ([`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py)).
+`writer_importer._resolve_markdown_image_path` resolves `file:` URLs via `_file_url_to_local_path` ([`plugin/notebook/writer_importer.py`](../../plugin/notebook/writer_importer.py)): `normalize_file_url` (`url_utils`), then `uno.fileUrlToSystemPath`, falling back on the shared stdlib `path_from_file_url` helper ([`plugin/framework/url_utils.py`](../../plugin/framework/url_utils.py)).
 
 ### 3.5 `uno_context.py` scope creep
 
@@ -509,7 +508,7 @@ Do **not** re-merge a monolithic `uno_helpers.py`. Prefer the smallest existing 
 2. HTTP `url_utils` policy vs document identity (except the one stdlib `path_to_file_url` in the filesystem section).
 3. `get_document_from_frame` for sidebars vs `get_active_document` for menus/MCP.
 4. `visual_helpers` vs `image_tools` (wrappers already delegate).
-5. sandbox / session_manager stdlib file-URL parsers (no UNO, Windows).
+5. `url_utils.path_from_file_url` (used by sandbox off-main) / `session_manager` stdlib file-URL parsers (no UNO, Windows).
 6. `private:factory/*` loaders (different factory + Hidden/`_blank` contracts).
 7. LibrePy vs WriterAgent dispatch protocol parsers.
 8. PathSettings property meanings (`Work` / `UserConfig` / `Storage_writable`).
@@ -519,7 +518,7 @@ Do **not** re-merge a monolithic `uno_helpers.py`. Prefer the smallest existing 
 
 1. **Delete `document_scripts._normalize_doc_url`.** **Landed.** Callers import public `uno_context.normalize_doc_url`. Tests: `tests/doc/test_document.py`, `tests/scripting/test_document_scripts.py`.
 2. **UNO-free `path_to_file_url`.** **Landed** in `url_utils` filesystem / document `file:` section (not HTTP helpers, not `text_helpers`, not a new `file_urls.py`). `document_research`, `embeddings_fs`, and `format` import it; old copies deleted; no aliases. Tests: `tests/framework/test_url_utils.py`, `tests/doc/test_document_research.py`, `tests/embeddings/test_embeddings_fs.py`.
-3. **Document URL→path: teach `get_document_path` the `file:/` repair.** **Landed.** Shared `url_utils.normalize_file_url`; `get_document_path` and `system_path_from_url` both use it. Sandbox / session_manager stdlib copies stay. Tests: `tests/doc/test_text_helpers.py`, `tests/doc/test_document_research.py`.
+3. **Document URL→path: teach `get_document_path` the `file:/` repair.** **Landed.** Shared `url_utils.normalize_file_url`; `get_document_path` and `system_path_from_url` both use it. Sandbox uses `url_utils.path_from_file_url` (stdlib, off-main); `session_manager` copy stays. Tests: `tests/doc/test_text_helpers.py`, `tests/doc/test_document_research.py`.
 
 ### P2 — candidate unify after documenting behavior
 
@@ -534,7 +533,7 @@ Do **not** re-merge a monolithic `uno_helpers.py`. Prefer the smallest existing 
 9. Stop adding UI to `uno_context`. **Landed:** stream-focus listeners and the pin are `FrameSession`, not process globals. `focus_preserved` moved to `vcl_pumping` (re-exported by `uno_context`), and takes the panel's Ask field explicitly.
 10. GraphicProvider icon load → **Landed.** `load_menu_graphic` (`menu_icon_dpi.py`) is the single loader with stock-URL and disk fallback.
 11. Point remaining `uno.systemPathToFileUrl` image/math sites at the P1 helper **after** a Windows smoke check.
-12. Notebook `file://` strip fallback → **Landed.** `plugin/notebook/writer_importer.py` (`_file_url_to_local_path`) now falls back to `plugin/scripting/sandbox.py` (`path_from_file_url`). Tests: `tests/notebook/test_writer_importer.py`.
+12. Notebook `file://` strip fallback → **Landed.** `plugin/notebook/writer_importer.py` (`_file_url_to_local_path`) now falls back to `plugin/framework/url_utils.py` (`path_from_file_url`). Tests: `tests/notebook/test_writer_importer.py`.
 13. `DocumentService.doc_key` → `get_runtime_uid` (or uid-or-url like MCP). **Landed.** Tree / proximity / FTS caches key on `uid:` / `url:`; modify and unload emit `document:cache_invalidated`. Tests: `tests/writer/test_document_helpers.py`, `tests/writer/test_tree.py`, `tests/writer/test_tree_uno.py`.
 14. Promote `uno_context._normalize_doc_url` to public name when P1 lands. **Landed** as `normalize_doc_url`.
 

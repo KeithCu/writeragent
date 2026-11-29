@@ -1758,3 +1758,58 @@ def test_partial_turn_rejected_finish_then_max_steps_is_incomplete(turn_calls):
     assert out["message"] == "ran out of steps"
     assert out["edits"] == {"edit_doc": 1}
     assert "result" not in out
+
+
+def test_smol_agent_executor_default_thinking_echo_redacts_url_credentials() -> None:
+    from types import SimpleNamespace
+    from plugin.chatbot.smol_agent import SmolAgentExecutor
+    from plugin.contrib.smolagents.memory import ToolCall
+
+    thinking_lines: list[str] = []
+    ctx = SimpleNamespace(
+        append_thinking_callback=thinking_lines.append,
+        status_callback=None,
+        send_cancellation=None,
+    )
+    executor = SmolAgentExecutor(ctx)  # type: ignore[arg-type]
+
+    step = ToolCall(
+        name="fetch_url",
+        arguments={"api_key": "sk-smol-exec-secret", "url": "https://example.com/a?token=tok-smol-exec"},
+        id="c1",
+    )
+    agent = MagicMock()
+    agent.run.return_value = [step]
+
+    result = executor.execute_safe(agent, "task", stop_message="stopped", error_prefix="failed")
+    assert result is None
+    assert len(thinking_lines) == 1
+    assert "sk-smol-exec-secret" not in thinking_lines[0]
+    assert "tok-smol-exec" not in thinking_lines[0]
+    assert "Running tool: fetch_url with " in thinking_lines[0]
+
+
+def test_document_open_tool_handler_thinking_echo_redacts_url_credentials() -> None:
+    from types import SimpleNamespace
+    from plugin.chatbot.smol_agent import document_open_tool_handler
+    from plugin.contrib.smolagents.memory import ToolCall
+
+    thinking_lines: list[str] = []
+    ctx = SimpleNamespace(
+        append_thinking_callback=thinking_lines.append,
+        status_callback=None,
+        chat_append_callback=None,
+    )
+    handler = document_open_tool_handler(ctx)  # type: ignore[arg-type]
+    handler(
+        ToolCall(
+            name="fetch_url",
+            arguments={"api_key": "sk-doc-open-secret", "url": "https://example.com/b?key=key-doc-open"},
+            id="c2",
+        )
+    )
+
+    assert len(thinking_lines) == 1
+    assert "sk-doc-open-secret" not in thinking_lines[0]
+    assert "key-doc-open" not in thinking_lines[0]
+    assert "Running tool: fetch_url with " in thinking_lines[0]

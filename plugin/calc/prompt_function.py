@@ -98,7 +98,7 @@ def execute_prompt_addin(ctx: Any, message: str, system_prompt: Any, model: Any,
                 else:
                     resolved_system = _optional_text(system_prompt) or str(get_config("extend_selection_system_prompt") or "").strip() or CALC_PROMPT_CELL_SYSTEM_PROMPT
 
-                config = get_api_config()
+                config = get_api_config(with_api_key=False)
                 model_name = _optional_text(model)
                 if model_name:
                     config = dict(config, model=model_name)

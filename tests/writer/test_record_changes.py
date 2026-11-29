@@ -230,6 +230,46 @@ def test_redline_kinds_covering():
     ])
     assert redline_kinds_covering(redline_spans(doc), target) == {"Delete", "Insert"}
 
+    # Every redline stays referenced until the scan finishes (_held_redlines).
+    held_alive: list[bool] = []
+
+    class _TrackedRL(_FakeRL):
+        def __del__(self):
+            held_alive.append(True)
+
+    class _CheckingRL(_FakeRL):
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                assert not held_alive, "earlier redline was released before scan finished"
+            return super().getPropertyValue(name)
+
+    class _StreamingEnum:
+        def __init__(self):
+            self._step = 0
+
+        def hasMoreElements(self):
+            return self._step < 2
+
+        def nextElement(self):
+            self._step += 1
+            if self._step == 1:
+                return _TrackedRL("Insert", _FakePoint(0, 0, text=text), _FakePoint(2, 2, text=text))
+            return _CheckingRL("Delete", _FakePoint(3, 3, text=text), _FakePoint(5, 5, text=text))
+
+    class _StreamingRedlines:
+        def getCount(self):
+            return 2
+
+        def createEnumeration(self):
+            return _StreamingEnum()
+
+    class _StreamingDoc:
+        def getRedlines(self):
+            return _StreamingRedlines()
+
+    assert len(redline_spans(_StreamingDoc())) == 2
+    assert held_alive == [True]
+
     class _DisposedRL:
         def getPropertyValue(self, name):
             if name == "RedlineStart":

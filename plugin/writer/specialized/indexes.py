@@ -40,7 +40,6 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, uno_any
 
 from plugin.writer.edit_review import (
-    INSERT_DELETE_REDLINES,
     collapsed_anchor,
     edit_is_recorded,
     flag_tracked,
@@ -61,7 +60,7 @@ from plugin.writer.hyperlink_fixup import (
     restore_links,
     write_link_look,
 )
-from plugin.writer.record_changes import is_recording_changes, tracked_change_before_point
+from plugin.writer.record_changes import INSERT_DELETE_REDLINES, is_recording_changes, tracked_change_before_point
 from plugin.writer.review_scan import document_has_tracked_insert_or_delete
 from plugin.writer.specialized_base import (
     ToolWriterIndexBase,
@@ -1400,8 +1399,8 @@ class IndexesCreate(ToolWriterIndexBase):
             if tracked_change_before_point(doc, cursor.getStart()):
                 return self._tool_error(
                     "The index would split a pending tracked change, and accepting or rejecting it "
-                    "would then delete other text. Accept or reject that change first, or insert "
-                    "the index elsewhere (for example target='beginning').",
+                    "would then delete other text. Do not accept or reject that change; insert "
+                    "the index elsewhere (for example target='beginning'), or ask the user to resolve it first.",
                     code="INDEX_IN_TRACKED_CHANGE",
                 )
             strike = kwargs.get("target", "selection") == "search"
@@ -1425,7 +1424,7 @@ class IndexesCreate(ToolWriterIndexBase):
             index.update()
             return None
 
-        error = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False)
+        error, _recorded = insert_at_target(ctx, kwargs, mutate, what="the index", replace_match=False)
         if error is not None:
             return error
 
@@ -1529,15 +1528,10 @@ class IndexesAddMark(ToolWriterIndexBase):
         what: str,
         result: dict[str, Any],
     ) -> dict[str, Any]:
-        recorded = False
-
         def mutate(cursor: Any) -> None:
-            nonlocal recorded
-            # The review session has already turned recording on in Record/Wait.
-            recorded = is_recording_changes(ctx.doc)
             cursor.getText().insertTextContent(cursor, content, False)
 
-        err = insert_at_target(
+        err, recorded = insert_at_target(
             ctx,
             kwargs,
             mutate,

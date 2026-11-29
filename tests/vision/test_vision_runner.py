@@ -221,7 +221,7 @@ def test_run_and_insert_vision_for_selection_loops_by_name(mock_pairs, mock_run,
     doc = MagicMock()
     mock_pairs.return_value = [(n, MagicMock()) for n in names]
 
-    with patch("plugin.vision.vision_egress.insert_vision_result") as insert:
+    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as insert:
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_text", params={"lang": "en"})
 
     assert result["status"] == "ok"
@@ -257,7 +257,7 @@ def test_run_and_insert_vision_for_selection_image_name_short_circuits(mock_pair
         "warnings": [],
     }
 
-    with patch("plugin.vision.vision_egress.insert_vision_result") as insert:
+    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as insert:
         result = run_and_insert_vision_for_selection(
             ctx,
             doc,
@@ -304,7 +304,7 @@ def test_run_and_insert_continues_past_failed_image(mock_pairs, mock_run, _mock_
         return {"status": "ok", "helper": helper, "full_text": name, "html": f"<p>{name}</p>", "metrics": {}, "warnings": []}
 
     mock_run.side_effect = _run
-    with patch("plugin.vision.vision_egress.insert_vision_result") as insert:
+    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as insert:
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_text")
 
     # A failed image is reported but does not block the rest: Img3 still runs and inserts.
@@ -336,7 +336,7 @@ def test_cancel_reaches_run_vision(_mock_pairs, _mock_resolve, mock_run_vision, 
     scope = SendCancellation()
     with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **k: fn(*a)), \
             patch("plugin.vision.vision_runner._resolve_locale_language", return_value="en"), \
-            patch("plugin.vision.vision_egress.insert_vision_result"):
+            patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)):
         run_and_insert_vision_for_selection(ctx, MagicMock(), helper="extract_text", cancel=scope)
     assert mock_run_vision.call_args.kwargs["cancel"] is scope
 
@@ -348,7 +348,7 @@ def test_run_and_insert_single_image_failure_returns_its_error(mock_pairs, mock_
     ctx = MagicMock()
     mock_pairs.return_value = [("Img1", MagicMock())]
     mock_run.return_value = {"status": "error", "code": "VISION_ERROR", "message": "boom"}
-    with patch("plugin.vision.vision_egress.insert_vision_result") as insert:
+    with patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as insert:
         result = run_and_insert_vision_for_selection(ctx, MagicMock(), helper="extract_text")
     assert result["message"] == "boom"
     assert result["partial"] is False
@@ -472,6 +472,7 @@ def test_ocr_rpc_runs_outside_main_thread_marshal():
 
     def fake_insert(*args, **kwargs):
         seen["insert"] = depth["n"]
+        return "inserted", False
 
     with patch("plugin.framework.queue_executor.main.call", side_effect=fake_exec), patch(
         "plugin.vision.vision_runner.run_vision", side_effect=fake_run_vision
@@ -502,7 +503,7 @@ def test_vision_insert_marshaled_with_unscoped_scope():
         patch("plugin.vision.vision_runner.resolve_vision_image", return_value=(MagicMock(), b"png")),
         patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})),
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[("Img1", MagicMock())]),
-        patch("plugin.vision.vision_egress.insert_vision_result"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)),
     ):
         ctx = MagicMock()
         result = run_and_insert_vision_for_selection(ctx, MagicMock(), helper="extract_structure")
@@ -530,7 +531,7 @@ def test_stop_break_reports_partial_and_stopped():
         patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})),
         patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_run),
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=mock_pairs),
-        patch("plugin.vision.vision_egress.insert_vision_result"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)),
     ):
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_text", cancel=scope)
 
@@ -664,7 +665,7 @@ def test_run_and_insert_tracks_deleted_images(outcomes, expected_deleted, expect
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[(n, MagicMock()) for n in names]),
         patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_fake_run_vision),
-        patch("plugin.vision.vision_egress.insert_vision_result", side_effect=outcomes),
+        patch("plugin.vision.vision_egress.insert_vision_result", side_effect=[(o, False) for o in outcomes]),
     ):
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
 
@@ -700,7 +701,7 @@ def test_run_and_insert_partial_failure_preserves_deleted_images(outcome, expect
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[(n, MagicMock()) for n in names]),
         patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_run),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value=outcome),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=(outcome, False)),
     ):
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
 
@@ -732,7 +733,7 @@ def test_run_and_insert_cancelled_after_delete_preserves_deleted_images(outcome,
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[(n, MagicMock()) for n in names]),
         patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_run),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value=outcome),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=(outcome, False)),
     ):
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
 
@@ -756,7 +757,7 @@ def test_run_and_insert_tool_error_on_second_of_three_continues_and_returns_part
     def _insert(_ctx, _doc, res, *, params=None, graphic=None):
         if fail_at == "insert" and (params or {}).get("image_name") == "Img2":
             raise ToolExecutionError("Image 'Img2' not found.", code="IMAGE_NOT_FOUND")
-        return "inserted"
+        return "inserted", False
 
     with (
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
@@ -784,7 +785,7 @@ def test_run_and_insert_first_deleted_then_second_insert_raises_preserves_delete
     def _insert(_ctx, _doc, res, *, params=None, graphic=None):
         if (params or {}).get("image_name") == "Img2":
             raise ToolExecutionError("Image 'Img2' not found.", code="IMAGE_NOT_FOUND")
-        return "image_deleted"
+        return "image_deleted", False
 
     with (
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
@@ -815,7 +816,7 @@ def test_run_and_insert_unexpected_exception_stops_after_first_or_raises_when_em
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[(n, MagicMock()) for n in names]),
         patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_run_second_boom),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value="inserted"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)),
     ):
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
 
@@ -892,7 +893,7 @@ def test_run_and_insert_cancelled_after_failure_lists_completed_image_names():
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[(n, MagicMock()) for n in names]),
         patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_run),
-        patch("plugin.vision.vision_egress.insert_vision_result", return_value="inserted"),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)),
     ):
         result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
 
@@ -1090,7 +1091,7 @@ def test_run_and_insert_keeps_shape_across_selection_change(img_name):
     def fake_insert(_ctx, _doc, _res, *, params=None, graphic=None):
         del params
         inserted_graphics.append(graphic)
-        return "inserted"
+        return "inserted", False
 
     with (
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
@@ -1129,7 +1130,7 @@ def test_run_and_insert_writer_named_image_passes_none_graphic_and_looks_up_by_n
     def fake_insert(_ctx, _doc, _res, *, params=None, graphic=None):
         del params
         inserted_graphics.append(graphic)
-        return "inserted"
+        return "inserted", False
 
     with (
         patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
@@ -1169,3 +1170,22 @@ def test_run_trusted_vision_kept_shape_closed_doc_raises_disposed(img_name):
             run_trusted_vision(ctx, doc, helper="extract_text", params={"image_name": img_name}, graphic=kept_shape)
 
     mock_run_vision.assert_not_called()
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_run_and_insert_sets_recorded_only_when_insert_recorded(recorded):
+    ctx = MagicMock()
+    doc = MagicMock()
+    with (
+        patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **kw: fn(*a)),
+        patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[("Img1", MagicMock())]),
+        patch("plugin.vision.vision_runner.run_trusted_vision", side_effect=_fake_run_vision),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", recorded)),
+    ):
+        result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_structure", insert_into_document=True)
+
+    assert result["status"] == "ok"
+    if recorded:
+        assert result["recorded"] is True
+    else:
+        assert "recorded" not in result

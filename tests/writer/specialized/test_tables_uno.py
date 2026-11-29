@@ -25,6 +25,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
     insert_named_table,
+    list_redline_types,
     list_redlines,
     recording_as,
     reject_all_changes,
@@ -556,18 +557,12 @@ def test_tracked_table_and_band_delete_failures_and_nested_uno(ctx, doc):
         )
         assert err_band["status"] == "error" and err_band["code"] == "TABLE_DELETE_NOT_TRACKABLE"
         assert ptbl.getCellByName("A1").getString() == "p1"
-        assert all(
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineType") == "Insert"
-            for i in range(doc.getRedlines().getCount())
-        )
+        assert all(t == "Insert" for t in list_redline_types(doc))
         err_tbl = TableDelete().execute_safe(tool_ctx, name="PendingTbl")
         assert err_tbl["status"] == "error" and err_tbl["code"] == "TABLE_DELETE_NOT_TRACKABLE"
         assert ptbl.getCellByName("A1").getString() == "p1"
         assert ptbl.getCellByName("A2").getString() == "p2"
-        assert all(
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineType") == "Insert"
-            for i in range(doc.getRedlines().getCount())
-        )
+        assert all(t == "Insert" for t in list_redline_types(doc))
         # The refusals dispatched nothing, so the table's own insertion is intact and Reject All removes it.
         reject_all_changes(doc, ctx)
         assert doc.getRedlines().getCount() == 0
@@ -637,28 +632,19 @@ def test_record_mode_table_row_col_delete_tagged_as_one_change_uno(ctx, doc):
     try:
         res_row = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name=t_name, index=1)
         assert res_row["status"] == "ok" and res_row.get("pending_review") is True, res_row
-        tokens_row = {
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        }
+        tokens_row = {r["RedlineComment"] for r in list_redlines(doc)}
         assert len(tokens_row) == 1 and all(is_agent_token(t) for t in tokens_row)
         reject_all_changes(doc, ctx)
 
         res_col = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="column", name=t_name, index=1)
         assert res_col["status"] == "ok" and res_col["pending_review"] is True
-        tokens_col = {
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        }
+        tokens_col = {r["RedlineComment"] for r in list_redlines(doc)}
         assert len(tokens_col) == 1 and all(is_agent_token(t) for t in tokens_col)
         reject_all_changes(doc, ctx)
 
         res_tbl = TableDelete().execute_safe(tool_ctx, name=t_name)
         assert res_tbl["status"] == "ok" and res_tbl["pending_review"] is True
-        tokens_tbl = {
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        }
+        tokens_tbl = {r["RedlineComment"] for r in list_redlines(doc)}
         assert len(tokens_tbl) == 1 and all(is_agent_token(t) for t in tokens_tbl)
         accept_all_changes(doc, ctx)
         assert not doc.getTextTables().hasByName(t_name)
@@ -802,6 +788,30 @@ def test_column_delete_refuses_wider_cell_and_split_recovers_uno(ctx, doc):
     tbl4 = doc.getTextTables().getByName(t4)
     row1 = [tbl4.getCellByName(c).getString() for c in ("A1", "B1", "C1", "D1")]
     assert row1 == ["a1", "", "d1", "e1"], row1
+
+
+@native_test
+@with_native_doc("writer")
+def test_column_delete_refuses_beside_vertical_merge_uno(ctx, doc):
+    """Deleting a column beside a covered vertical-merge box must refuse instead of taking B3."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    t_name = TableInsert().execute(
+        tool_ctx,
+        rows=3,
+        columns=3,
+        data=[["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]],
+    )["table_name"]
+    table = doc.getTextTables().getByName(t_name)
+    _set_table_separators(table, (6399, 7199))
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="B1:C1")["status"] == "ok"
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="C2:C3")["status"] == "ok"
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="A2:B2")["status"] == "ok"
+    before = {n: table.getCellByName(n).getString() for n in table.getCellNames()}
+
+    res = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="column", name=t_name, index=1)
+    assert res["status"] == "error", res
+    assert res["code"] == "COLUMN_HAS_SPANNING_CELL", res
+    assert {n: table.getCellByName(n).getString() for n in table.getCellNames()} == before
 
 
 @native_test
@@ -2139,3 +2149,79 @@ def test_table_insert_with_data_is_one_undo_step_with_review_off_uno(ctx, doc):
             assert doc.getRedlines().getCount() == 0, user_records
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_set_cell_refuses_other_authors_inserted_text_uno(ctx, doc):
+    """With Track Changes off, table_set_cell refuses another author's row-insertion anchor, inserted cell text, and inserted table."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    t1 = _lettered_table(doc, "T1")
+    with recording_as(doc, ctx, author="Alice"):
+        _dispatch_in_cell(doc, ctx, t1, "A1", ".uno:InsertRowsAfter")
+        t1.getCellByName("B2").setString("alice")
+        insert_named_table(doc, "TA", 2, 2, {"A1": "ta1"})
+
+    assert t1.getRows().getCount() == 4
+    redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+    with _review_mode(doc, "off"):
+        for tbl_name, cell_name in (("T1", "A2"), ("T1", "B2"), ("TA", "A1"), ("TA", "B2")):
+            res = TableSetCell().execute_safe(tool_ctx, name=tbl_name, cell=cell_name, text="zz")
+            assert res.get("status") == "error", (tbl_name, cell_name, res)
+            assert res.get("code") == "MATCH_IN_PENDING_INSERTION", (tbl_name, cell_name, res)
+            assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+    reject_all_changes(doc, ctx)
+    assert t1.getRows().getCount() == 3
+    assert not doc.getTextTables().hasByName("TA")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_set_cell_host_checks_host_paragraphs_uno(ctx, doc):
+    """With Track Changes off, a nested-host cell checks its host paragraphs for pending deletions and foreign insertions, not the nested table."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    def _setup_host():
+        reject_all_changes(doc, ctx)
+        doc.getText().setString("")
+        outer = insert_named_table(doc, "Outer", 2, 2, {"A1": "a1", "B2": "host text here"})
+        res_ins = TableInsert().execute(
+            tool_ctx, parent="Outer", cell="B2", rows=1, columns=1, data=[["N1"]]
+        )
+        assert res_ins.get("status") == "ok", res_ins
+        return outer, doc.getTextTables().getByName(res_ins["table_name"])
+
+    with _review_mode(doc, "off"):
+        # (a) Alice's deletion in host text is refused with MATCH_CROSSES_DELETION.
+        outer, _inner = _setup_host()
+        with recording_as(doc, ctx, author="Alice"):
+            strike_substring(doc, outer.getCellByName("B2"), "here")
+        res_del = TableSetCell().execute_safe(tool_ctx, name="Outer", cell="B2", text="rewritten")
+        assert res_del.get("status") == "error" and res_del.get("code") == "MATCH_CROSSES_DELETION", res_del
+        reject_all_changes(doc, ctx)
+        assert TableGetCells().execute(tool_ctx, name="Outer")["cells"]["B2"] == "host text here"
+
+        # (b) Alice's insertion in host text is refused with MATCH_IN_PENDING_INSERTION.
+        outer, _inner = _setup_host()
+        host_cell = outer.getCellByName("B2")
+        cur = host_cell.createTextCursor()
+        cur.gotoStart(False)
+        with recording_as(doc, ctx, author="Alice"):
+            host_cell.insertString(cur, "ALICE ", False)
+        res_ins_host = TableSetCell().execute_safe(tool_ctx, name="Outer", cell="B2", text="rewritten")
+        assert res_ins_host.get("status") == "error" and res_ins_host.get("code") == "MATCH_IN_PENDING_INSERTION", res_ins_host
+        reject_all_changes(doc, ctx)
+        assert TableGetCells().execute(tool_ctx, name="Outer")["cells"]["B2"] == "host text here"
+
+        # (c) Alice's insertion only inside the nested table does not block rewriting the host paragraphs.
+        _outer, inner = _setup_host()
+        inner_cell = inner.getCellByName("A1")
+        icur = inner_cell.createTextCursor()
+        icur.gotoEnd(False)
+        with recording_as(doc, ctx, author="Alice"):
+            inner_cell.insertString(icur, " alice", False)
+        res_ok = TableSetCell().execute_safe(tool_ctx, name="Outer", cell="B2", text="rewritten")
+        assert res_ok.get("status") == "ok", res_ok
+        assert TableGetCells().execute(tool_ctx, name="Outer")["cells"]["B2"] == "rewritten"
+        assert inner.getCellByName("A1").getString() == "N1 alice"

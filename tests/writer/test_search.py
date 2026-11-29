@@ -1482,6 +1482,11 @@ class _SampleFakeDoc:
         tf.createEnumeration.return_value.hasMoreElements.return_value = False
         return tf
 
+    def getRedlines(self):
+        rl = MagicMock()
+        rl.getCount.return_value = 0
+        return rl
+
 
 def _sample_apply_replace(doc, old_content, content, *, all_matches=False, case_sensitive=None):
     from plugin.tests.testing_utils import TestingFactory
@@ -2244,3 +2249,28 @@ def test_find_text_ranges_skips_unmeasurable_hits_and_fills_limit():
         rows_many = find_text_ranges(doc, "yy", limit=1)
     assert rows_many == [{"start": 5, "end": 7, "text": "yy"}]
     assert rvb.call_count <= 4
+
+
+def test_unrecorded_replace_refusals_per_range():
+    from plugin.writer.search import unrecorded_replace_refusals
+
+    doc = MagicMock()
+    d = MagicMock(name="deleted")
+    i = MagicMock(name="inserted")
+    plain = MagicMock(name="plain")
+
+    class _FakeDeletions:
+        def overlaps(self, rng):
+            return rng is d
+
+    def _fake_foreign(doc_arg, ranges, author):
+        assert doc_arg is doc
+        return any(r is i for r in ranges)
+
+    with patch("plugin.writer.search.overlaps_foreign_insertion", side_effect=_fake_foreign):
+        assert unrecorded_replace_refusals(doc, _FakeDeletions(), []) == []
+        assert unrecorded_replace_refusals(doc, _FakeDeletions(), [d, i, plain]) == [
+            "MATCH_CROSSES_DELETION",
+            "MATCH_IN_PENDING_INSERTION",
+            None,
+        ]

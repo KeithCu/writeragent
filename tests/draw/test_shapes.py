@@ -1685,3 +1685,39 @@ def test_shape_align_and_distribute_refuse_inline_page_shapes():
         shapes[0].setPosition.assert_not_called()
         assert shapes[1].setPosition.call_args.args[0].Y == 500
         shapes[2].setPosition.assert_not_called()
+
+
+def test_delete_shape_grouped_text_boxes_failed_rollback_reports_rollback_failed():
+    from plugin.tests.testing_utils import FakeUndoManager
+
+    fake_undo = FakeUndoManager(undo_error=RuntimeError("undo broke"))
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+    doc.getUndoManager.return_value = fake_undo
+    ctx = MagicMock()
+    ctx.doc = doc
+
+    shape = MagicMock()
+    shape.supportsService.return_value = False
+    frame = MagicMock()
+    parent = MagicMock()
+
+    def _remove(_item):
+        fake_undo.record()
+        raise RuntimeError("remove boom")
+
+    parent.remove.side_effect = _remove
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes._lookup_ref", return_value=(0, shape, parent, None)),
+        patch("plugin.draw.shapes.shape_text_boxes", return_value=[("0.0", shape, frame)]),
+        patch("plugin.draw.shapes.is_group", return_value=True),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (MagicMock(), 0)
+        res = DeleteShape().execute(ctx, index=0)
+
+    assert res["status"] == "error"
+    assert res["code"] == "ROLLBACK_FAILED"
+    assert "remove boom" in res["message"]
+    assert "undo broke" in res["message"]

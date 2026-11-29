@@ -20,6 +20,7 @@ from plugin.doc.specialized_catalog import InnerToolCall, normalize_inner_result
 from plugin.framework.json_utils import safe_json_loads
 from plugin.framework.config import normalize_endpoint_url
 from plugin.framework.client.llm_client import LlmClient
+from plugin.framework.doc_type import agent_label
 from plugin.framework.prompts import build_specialized_sub_agent_instructions
 
 # PyUNO: `com.sun.star` imports inside plugin.writer require uno first.
@@ -335,7 +336,7 @@ def _run_specialized_inner(
             {
                 "role": "system",
                 "content": build_specialized_sub_agent_instructions(
-                    kind,
+                    agent_label(kind),
                     domain,
                     extra=(
                         (

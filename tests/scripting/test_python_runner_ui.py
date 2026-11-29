@@ -642,6 +642,8 @@ def _setup_dialog_and_listeners(doc=None, code="result = 1"):
     inst._current_scripts = {}
     inst._script_origin_map = {}
     inst._closed = False
+    inst._active_script_name = ""
+    inst._suppress_select = False
 
     dlg = MagicMock()
     code_ctrl = MagicMock()
@@ -1053,3 +1055,109 @@ def test_execute_and_insert_result_releases_pin_when_venv_raises():
     assert outcome.get("ok") is False
     assert "boom" in outcome.get("message", "")
     mock_release.assert_called_once_with("doc:tok")
+
+
+def _setup_dirty_dialog(scripts: dict[str, str], active_name: str, edited_code: str):
+    inst, controls, trigger = _setup_dialog_and_listeners(code=edited_code)
+    inst._current_scripts = dict(scripts)
+    inst._script_origin_map = {name: ui.SCRIPT_ORIGIN_USER for name in scripts}
+    inst._active_script_name = active_name
+    select_ctrl = controls["ScriptSelect"]
+    names = list(scripts.keys())
+    select_ctrl.getItems.return_value = tuple(names)
+    select_ctrl.getSelectedItemPos.return_value = names.index(active_name)
+    item_listener = select_ctrl.addItemListener.call_args.args[0]
+    return inst, controls, trigger, item_listener
+
+
+@pytest.mark.parametrize("choice", ["cancel", "discard", "save"])
+def test_native_dialog_switch_prompts_when_dirty(choice: str):
+    inst, controls, _trigger, item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n", "Beta": "b = 2\n"},
+        active_name="Alpha",
+        edited_code="a = 99",
+    )
+    select_ctrl = controls["ScriptSelect"]
+    code_ctrl = controls["CodeEdit"]
+    # Simulate UNO updating selection before itemStateChanged fires.
+    select_ctrl.getSelectedItemPos.return_value = 1
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
+        patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
+        patch.object(ui, "save") as mock_cfg_save,
+    ):
+        item_listener.itemStateChanged(MagicMock())
+
+    mock_ask.assert_called_once()
+    if choice == "cancel":
+        mock_save_origin.assert_not_called()
+        mock_cfg_save.assert_not_called()
+        code_ctrl.setText.assert_not_called()
+        select_ctrl.selectItemPos.assert_called_once_with(0, True)
+        select_ctrl.setText.assert_called_once_with("Alpha")
+        assert inst._active_script_name == "Alpha"
+    elif choice == "discard":
+        mock_save_origin.assert_not_called()
+        mock_cfg_save.assert_called_once_with({inst._name_config_key: "Beta"})
+        code_ctrl.setText.assert_called_once_with("b = 2\n")
+        assert inst._active_script_name == "Beta"
+    else:
+        mock_save_origin.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER, "a = 99")
+        mock_cfg_save.assert_called_once_with({inst._name_config_key: "Beta"})
+        code_ctrl.setText.assert_called_once_with("b = 2\n")
+        assert inst._active_script_name == "Beta"
+
+
+@pytest.mark.parametrize("choice", ["cancel", "discard", "save"])
+def test_native_dialog_new_prompts_when_dirty(choice: str):
+    inst, _controls, trigger, _item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n"},
+        active_name="Alpha",
+        edited_code="a = 99",
+    )
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
+        patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
+        patch.object(ui, "show_new_script_dialog", return_value=None) as mock_new_dlg,
+    ):
+        trigger("BtnNew")
+
+    mock_ask.assert_called_once()
+    if choice == "cancel":
+        mock_save_origin.assert_not_called()
+        mock_new_dlg.assert_not_called()
+    elif choice == "discard":
+        mock_save_origin.assert_not_called()
+        mock_new_dlg.assert_called_once()
+    else:
+        mock_save_origin.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER, "a = 99")
+        mock_new_dlg.assert_called_once()
+
+
+def test_native_dialog_clean_switch_and_new_do_not_prompt():
+    inst, controls, trigger, item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n", "Beta": "b = 2\n"},
+        active_name="Alpha",
+        edited_code="a = 1",
+    )
+    select_ctrl = controls["ScriptSelect"]
+    code_ctrl = controls["CodeEdit"]
+    select_ctrl.getSelectedItemPos.return_value = 1
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit") as mock_ask,
+        patch.object(ui, "save") as mock_cfg_save,
+        patch.object(ui, "show_new_script_dialog", return_value=None) as mock_new_dlg,
+    ):
+        item_listener.itemStateChanged(MagicMock())
+        assert inst._active_script_name == "Beta"
+        code_ctrl.setText.assert_called_once_with("b = 2\n")
+        mock_cfg_save.assert_called_once_with({inst._name_config_key: "Beta"})
+
+        code_ctrl.getModel.return_value.Text = "b = 2"
+        trigger("BtnNew")
+        mock_new_dlg.assert_called_once()
+
+    mock_ask.assert_not_called()

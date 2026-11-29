@@ -177,6 +177,9 @@ class _EvalDoc:
         self._modified = modified
         self.set_modified_calls: list[bool] = []
 
+    def supportsService(self, service: str) -> bool:
+        return service == "com.sun.star.sheet.SpreadsheetDocument"
+
     def getSheets(self) -> _EvalSheets:
         return self.sheets
 
@@ -374,6 +377,11 @@ def test_evaluate_formula_flags_array_results():
     filter_res = EvaluateFormula().execute(_eval_ctx(_EvalDoc()), formula="=FILTER(A1:A5;A1:A5>0)", cell="A1")
     assert filter_res["status"] == "ok"
     assert filter_res["requires_array"] is True
+    nested_py = EvaluateFormula().execute(_eval_ctx(_EvalDoc()), formula='=TRANSPOSE(PY("result = [1, 2]"))', cell="A1")
+    assert nested_py["status"] == "ok"
+    assert nested_py["requires_array"] is True
+    assert "only the top-left value" in nested_py["note"]
+    assert "write_range" not in nested_py["note"]
 
 
 def test_evaluate_formula_cleanup_failure_still_propagates_disposed_document(monkeypatch):
