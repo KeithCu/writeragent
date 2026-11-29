@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import plugin.writer.specialized.embedded as embedded_mod
 from plugin.app import get_tools
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.tests.testing_utils import WriterDocStub
 from plugin.writer.specialized.embedded import EmbeddedInsert
 
@@ -105,7 +106,7 @@ def _make_embed_ctx(
             getServiceManager=lambda: _fake_config(
                 clsid,
                 factory=embedded_mod._EMBED_FACTORY,
-                doc_service=embedded_mod._SPREADSHEET_DOC_SERVICE,
+                doc_service=CALC_DOCUMENT_SERVICE,
             )
         ),
     )
@@ -117,7 +118,7 @@ def test_spreadsheet_clsid_from_registry():
     ctx.getServiceManager.return_value = _fake_config(
         "AbC",
         factory=embedded_mod._EMBED_FACTORY,
-        doc_service=embedded_mod._SPREADSHEET_DOC_SERVICE,
+        doc_service=CALC_DOCUMENT_SERVICE,
     )
     assert embedded_mod._spreadsheet_clsid(ctx) == "AbC"
 
@@ -127,7 +128,7 @@ def test_spreadsheet_clsid_rejects_wrong_factory():
     ctx.getServiceManager.return_value = _fake_config(
         "AbC",
         factory="com.sun.star.embed.WrongFactory",
-        doc_service=embedded_mod._SPREADSHEET_DOC_SERVICE,
+        doc_service=CALC_DOCUMENT_SERVICE,
     )
     try:
         embedded_mod._spreadsheet_clsid(ctx)

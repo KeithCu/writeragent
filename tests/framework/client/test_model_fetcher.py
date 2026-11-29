@@ -5,6 +5,7 @@ import tempfile
 from unittest.mock import patch
 from plugin.framework.client.model_fetcher import endpoint_url_suitable_for_v1_models_fetch
 import pytest
+from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 
 class TestEndpointUrlSuitableForModelFetch:
 
@@ -2358,7 +2359,8 @@ def test_catalog_missing_key_log_hides_userinfo(caplog):
         ):
             mf.fetch_available_models("https://u:Hunter2pw@api.together.xyz", api_key_override="")
         assert "api.together.xyz" in caplog.text
-        assert "unauthenticated" in caplog.text
+        if not is_release_build():  # log.debug call site is stripped in release bundles
+            assert "unauthenticated" in caplog.text
         assert "Hunter2pw" not in caplog.text
     finally:
         mf._catalog_memos.clear()
@@ -2386,6 +2388,8 @@ def test_catalog_bad_port_after_gate_returns_none(caplog):
 def test_native_vision_log_hides_userinfo(caplog):
     import logging
     import plugin.framework.client.model_fetcher as mf
+
+    skip_if_release_build("log.debug stripped in release bundle")
 
     mf._catalog_memos.clear()
     mf._catalog_fetch_waiters.clear()

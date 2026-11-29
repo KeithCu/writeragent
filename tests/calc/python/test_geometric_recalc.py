@@ -801,7 +801,7 @@ def test_truncated_sheet_installs_empty_index_for_workbook(monkeypatch):
     )
     col, pred = _mean_range_and_pred()
     with (
-        patch("plugin.calc.python.geometric_recalc.read_document_property", return_value=None),
+        patch("plugin.doc.udprops.read_document_property", return_value=None),
         patch("plugin.calc.python.geometric_recalc.set_document_property"),
         patch("plugin.chatbot.dialogs.msgbox"),
         patch("plugin.framework.queue_executor.main.is_current", return_value=True),
@@ -845,7 +845,7 @@ def test_load_and_save_geometric_registry(monkeypatch):
         if name == GEOMETRIC_REGISTRY_PROP:
             saved_payload = value
 
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", mock_get_prop)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", mock_get_prop)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", mock_set_prop)
 
     doc = CalcDocStub(url="file:///geo.ods", props={"RuntimeUID": "uid-geo"})
@@ -882,7 +882,7 @@ def test_flag_on_attaches_all_sheets(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     reconcile("ctx", doc)
     assert sheet1.getCellByPosition(0, 1).getFormula() == '=PY("b";A1)'
@@ -902,7 +902,7 @@ def test_after_save_attaches_predecessor(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     after_py_cell_save(doc, cell)
     assert cell.getFormula() == '=PY("second";A1)'
@@ -935,7 +935,7 @@ def test_document_open_flag_on_reconciles(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     maybe_geometric_on_document_open("ctx", doc)
     assert sheet.getCellByPosition(0, 1).getFormula() == '=PY("b";A1)'
@@ -951,7 +951,7 @@ def test_reentrancy_skips_nested_repair(monkeypatch):
     sheet.getCellByPosition(0, 0).setFormula('=PY("a")')
     sheet.getCellByPosition(0, 1).setFormula('=PY("b")')
     monkeypatch.setattr(geo, "geometric_flag_enabled", lambda: True)
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     geo._RUNTIME.repairing = True
     try:
@@ -972,7 +972,7 @@ def test_cap_hit_sheet_skipped_on_reconcile(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     with (
         patch("plugin.framework.queue_executor.main.is_current", return_value=True),
@@ -999,7 +999,7 @@ def test_cap_hit_msgbox_persists_across_reconcile_without_shared_set(monkeypatch
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     with (
         patch("plugin.framework.queue_executor.main.is_current", return_value=True),
@@ -1176,7 +1176,7 @@ def test_ensure_strip_index_empty_registry_skips_discovery(monkeypatch):
         mock_discover,
     )
     with (
-        patch("plugin.calc.python.geometric_recalc.read_document_property", lambda _doc, _name, default=None: None),
+        patch("plugin.doc.udprops.read_document_property", lambda _doc, _name, default=None: None),
         patch("plugin.framework.queue_executor.main.is_current", return_value=True),
     ):
         ensure_geometric_strip_index_for_eval(_eval_cell(doc))
@@ -1204,7 +1204,7 @@ def test_ensure_strip_index_hydrates_from_udprop():
     )
     with (
         patch(
-            "plugin.calc.python.geometric_recalc.read_document_property",
+            "plugin.doc.udprops.read_document_property",
             lambda _doc, name, default=None: (
                 payload if name == GEOMETRIC_REGISTRY_PROP else default
             ),
@@ -1244,7 +1244,7 @@ def test_flag_off_rebuilds_nonempty_strip_index_and_keeps_user_data(monkeypatch)
     )
     with (
         patch(
-            "plugin.calc.python.geometric_recalc.read_document_property",
+            "plugin.doc.udprops.read_document_property",
             lambda _doc, name, default=None: (
                 payload if name == GEOMETRIC_REGISTRY_PROP else default
             ),
@@ -1286,7 +1286,7 @@ def test_flag_off_nonempty_index_still_strips_unanimous_leftover(monkeypatch):
     )
     with (
         patch(
-            "plugin.calc.python.geometric_recalc.read_document_property",
+            "plugin.doc.udprops.read_document_property",
             lambda _doc, name, default=None: (
                 payload if name == GEOMETRIC_REGISTRY_PROP else default
             ),
@@ -1312,7 +1312,7 @@ def test_flag_on_keeps_nonempty_strip_index_until_reconcile(monkeypatch):
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
     with (
-        patch("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None),
+        patch("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None),
         patch("plugin.framework.queue_executor.main.is_current", return_value=True),
     ):
         ensure_geometric_strip_index_for_eval(_eval_cell(doc))
@@ -1336,7 +1336,7 @@ def test_ensure_strip_index_off_main_is_noop(monkeypatch: pytest.MonkeyPatch):
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: False
     )
     with (
-        patch("plugin.calc.python.geometric_recalc.read_document_property") as mock_get_prop,
+        patch("plugin.doc.udprops.read_document_property") as mock_get_prop,
         patch("plugin.framework.queue_executor.main.is_current", return_value=False),
     ):
         cell = _eval_cell(doc, on_main=False)
@@ -1455,7 +1455,7 @@ def test_dispatcher_debounce_coalesces_two_modifies(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
 
     event = SimpleNamespace(Source=sheet)
@@ -1503,7 +1503,7 @@ def test_dispatcher_insert_retargets_successor(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     flush_sheet_modify_pass_for_tests("ctx", doc, sheet)
     third = sheet.getCellByPosition(0, 2).getFormula()
@@ -1537,7 +1537,7 @@ def test_dispatcher_delete_first_removes_field(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     flush_sheet_modify_pass_for_tests("ctx", doc, sheet)
     assert formula_data_args(sheet.getCellByPosition(0, 1).getFormula())
@@ -1591,7 +1591,7 @@ def test_data_edit_rebuilds_strip_safe_index(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
     flush_sheet_modify_pass_for_tests("ctx", doc, sheet)
     wk = calc_workbook_base_session_id(doc)
@@ -1719,7 +1719,7 @@ def test_save_geometric_registry_skips_when_unchanged(monkeypatch):
     set_calls = []
 
     monkeypatch.setattr(
-        "plugin.calc.python.geometric_recalc.read_document_property",
+        "plugin.doc.udprops.read_document_property",
         lambda _doc, prop, default=None: expected_payload if prop == GEOMETRIC_REGISTRY_PROP else default,
     )
     monkeypatch.setattr(
@@ -1743,7 +1743,7 @@ def test_two_documents_with_one_url_keep_separate_strip_state(monkeypatch: pytes
     replace_geometric_strip_safe("uid-user", frozenset({EvalIndexKey("uid-user", "np.mean(data)", 2)}))
     _RUNTIME.records[("uid-user", "Sheet1", "A2")] = GeometricRecord(predecessor="A1")
 
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_kw: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_kw: None)
     ensure_geometric_strip_index_for_eval(_eval_cell(doc_copy))
     assert ("uid-user", "Sheet1", "A2") in _RUNTIME.records
 
@@ -1805,7 +1805,7 @@ def test_unreadable_sheet_name_is_not_attached(monkeypatch):
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.geometric_flag_enabled", lambda: True
     )
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", lambda *_a, **_k: None)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", lambda *_a, **_k: None)
     monkeypatch.setattr("plugin.calc.python.geometric_recalc.set_document_property", lambda *_a, **_k: None)
 
     reconcile_geometric_sheet("ctx", doc, sheet)
@@ -1890,7 +1890,7 @@ def test_failed_geometric_registry_read_is_not_overwritten(monkeypatch: pytest.M
             raise RuntimeError("UDProp read failed")
         return stored_payload if prop == GEOMETRIC_REGISTRY_PROP else default
 
-    monkeypatch.setattr("plugin.calc.python.geometric_recalc.read_document_property", _read_prop)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", _read_prop)
     monkeypatch.setattr(
         "plugin.calc.python.geometric_recalc.set_document_property",
         lambda _doc, prop, val: set_calls.append((prop, val)),
@@ -1904,3 +1904,30 @@ def test_failed_geometric_registry_read_is_not_overwritten(monkeypatch: pytest.M
     fail_read = False
     load_geometric_registry_for_doc(doc, wk)
     assert records_for_sheet(wk, "Sheet1")["A2"].predecessor == "A1"
+
+
+def test_reconcile_returns_early_when_registry_load_fails(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from plugin.calc.python import geometric_recalc as gr
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    doc = MagicMock()
+    doc.RuntimeUID = "uid-reconcile-fail"
+    doc.getSheets.return_value.getCount.return_value = 1
+    state = WorkbookState.for_doc(doc)
+    assert state is not None
+
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", MagicMock(side_effect=RuntimeError("UDProp read failed")))
+    repair_mock = MagicMock()
+    monkeypatch.setattr(gr, "_repair_one_sheet", repair_mock)
+    save_mock = MagicMock()
+    monkeypatch.setattr(gr, "save_geometric_registry_for_doc", save_mock)
+    rebuild_mock = MagicMock()
+    monkeypatch.setattr(gr, "_rebuild_strip_safe_from_doc", rebuild_mock)
+
+    gr.reconcile(MagicMock(), doc)
+
+    repair_mock.assert_not_called()
+    save_mock.assert_not_called()
+    rebuild_mock.assert_not_called()

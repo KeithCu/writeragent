@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
-from plugin.framework.errors import ToolExecutionError, format_error_payload, resolve_exception_message
+from plugin.framework.errors import ToolExecutionError, format_error_payload, resolve_exception_message, user_stopped_payload
 from plugin.framework.ipc import DEFAULT_MAX_PAYLOAD_BYTES, IpcFrameError, pack_pickle_frame
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
@@ -59,7 +59,7 @@ def handle_llm_request(payload: dict[str, Any]) -> dict[str, Any]:
         is_stopped = is_cancelled(cancel) or client.stopped() is True
 
         if is_stopped:
-            return format_error_payload(ToolExecutionError("Stopped by user.", code="USER_STOPPED"))
+            return user_stopped_payload("Stopped by user.")
 
         return {
             "status": "ok",

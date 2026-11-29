@@ -1087,6 +1087,12 @@ def test_get_writer_sections_hides_multi_paragraph_tracked_deletions(monkeypatch
                 def hasElements(self):
                     return True
 
+                def getCount(self):
+                    return 0
+
+                def createEnumeration(self):
+                    return FakeUnoEnum([])
+
             return _Redlines()
 
     sections = ta._get_writer_sections(Doc())

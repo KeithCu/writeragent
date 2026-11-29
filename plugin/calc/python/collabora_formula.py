@@ -44,6 +44,7 @@ from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.python.formula_edit import match_py_alias
 from plugin.calc.python.formula_locator_cache import iter_range_formula_texts
 from plugin.doc.compound_undo import UndoLock
+from plugin.framework.doc_type import is_calc
 from plugin.framework.errors import best_effort, reraise_if_disposed
 from plugin.framework.thread_guard import guard_uno
 
@@ -130,9 +131,7 @@ def maybe_rewrite_collabora_py_formulas(doc: Any) -> int:
     still persists writeragent tokens (Collabora Online would then need a
     writeragent alias to evaluate those files).
     """
-    if doc is None:
-        return 0
-    if not doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"):
+    if not is_calc(doc):
         return 0
 
     doc = guard_uno(doc)

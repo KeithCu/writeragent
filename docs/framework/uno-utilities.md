@@ -279,14 +279,13 @@ There is **no** single shared converter. Live implementations:
 | `get_document_path` | `text_helpers` | URL → path | Repair then `file://` prefix; `uno.fileUrlToSystemPath`. |
 | `system_path_from_url` | `document_research` | URL → path | Accepts `file:`; uses shared `normalize_file_url`; then `fileUrlToSystemPath` + `abspath`. `resolve_path_or_name` uses this so a `file:` URL (including ones from `research_list_nearby_files` / `document_list_open`) is an absolute path, not a listing filter. |
 | `get_extension_path` | `uno_context` | URL → path | `file://` → `fileUrlToSystemPath`; else returns the URL string (`vnd.sun.star.extension://…`). |
-| `path_from_file_url` | `framework/url_utils.py` | URL → path | **stdlib only** (`urlparse`/`unquote`); Windows drive + UNC. |
-| `_system_dir_from_file_url` | `scripting/session_manager.py` | URL → parent dir | **stdlib, no UNO** (off-main `=PY()`); Windows drive letter. |
+| `path_from_file_url` | `framework/url_utils.py` | URL → path | **stdlib only** (`urlparse`/`unquote`); Windows drive + UNC. Used by `scripting/sandbox.py` and `notebook/writer_importer.py`. |
 
 **Why two conversion styles exist**
 
 - `urljoin("file:", path)` produced `file:/home/...` (two slashes). `loadComponentFromURL` needs `file:///home/...`. `Path.as_uri()` is the documented fix (`url_utils.path_to_file_url`, tests in `tests/framework/test_url_utils.py` and `tests/doc/test_document_research.py`).
 - `uno.systemPathToFileUrl` / `fileUrlToSystemPath` are OS-correct **when UNO is available on the main thread**.
-- Sandbox (via `url_utils.path_from_file_url`) and Calc session-id parsing **must not** call UNO (off-main / stdlib-only, with explicit Windows drive/UNC branches).
+- Sandbox and notebook import fallback (via `url_utils.path_from_file_url`) **must not** call UNO (off-main / stdlib-only, with explicit Windows drive/UNC branches).
 
 **Should callers share one helper?**
 
@@ -295,7 +294,7 @@ There is **no** single shared converter. Live implementations:
 | `Path.as_uri()` sites (`document_research`, `embeddings_fs`, `format`) | **Landed** as `url_utils.path_to_file_url` (filesystem section). Same stdlib, no UNO, no `@deal`. |
 | `uno.systemPathToFileUrl` at GraphicProvider / `loadComponentFromURL` image/math sites | Optional later; behavior matches `Path.as_uri()` on POSIX. Leave until a Windows mismatch is proven. |
 | `get_document_path` vs `system_path_from_url` | **Landed the `file:/` repair** on `get_document_path` via shared `url_utils.normalize_file_url`. Research still adds `abspath`. |
-| `url_utils.path_from_file_url` / `session_manager` stdlib parsers | **Landed for sandbox** (`url_utils.path_from_file_url`, no UNO, Windows UNC/drive, off-main); `session_manager` stays separate. |
+| `url_utils.path_from_file_url` stdlib parser | **Landed** (`url_utils.path_from_file_url`, no UNO, Windows UNC/drive, off-main); single stdlib parser, no other copy. |
 | `mail_merge._to_file_url` | Domain helper; can call a shared path→URL once one exists. |
 
 ### 2.2 Document-URL identity (trailing slash, `file:/` vs `file:///`)
@@ -305,7 +304,7 @@ There is **no** single shared converter. Live implementations:
 | `uno_context.normalize_doc_url` | strip; drop trailing `/` | Does not repair `file:/` vs `file:///`. |
 | `document_scripts_identity` | imports `normalize_doc_url` | URL-only; empty if untitled. |
 | `url_utils.normalize_file_url` | `file:/path` → `file:///path` | Does not strip trailing slash. |
-| `url_utils.path_from_file_url` / `session_manager` | same `file:/` → `file://` + rest | Then stdlib parse (no UNO, off-main). |
+| `url_utils.path_from_file_url` | `file:/` → `file://` + rest | Then stdlib parse (no UNO, off-main). |
 
 `resolve_document_by_url` compares `_doc_identity_url(model.getURL())` to `_doc_identity_url(url)`, which repairs `file:/` to `file:///` and unifies `file:` percent-encoding before `normalize_doc_url`. When no URL or uid matches, it compares device and inode of the request's file with each open document's file (`_file_stat`), so symlinks, hard links, and letter-case variants match the open document while an exact URL or uid match wins. `open_document_for_read` **does** run `normalize_file_url` before resolve. `get_document_path` now repairs before `fileUrlToSystemPath`.
 
@@ -403,7 +402,6 @@ Most converters rely on UNO or `Path.as_uri()` and have **no** extra Windows bra
 Explicit POSIX/Windows splits that exist today:
 
 - `url_utils.path_from_file_url`: `os.name == "nt"` drive-letter (`/C:` → `C:\`) and UNC (`file://server/share`).
-- `session_manager._system_dir_from_file_url`: same drive-letter strip; no UNC branch.
 - `text_helpers.normalize_linebreaks`: comments Windows `\r\n` from UNO/clipboard.
 - Tests name the POSIX `file:///` requirement (`test_path_to_file_url_uses_three_slashes_on_unix`).
 
@@ -421,7 +419,7 @@ Classification: **intentional split** (keep) / **accidental copy** (unify later)
 |------|-------------------|-------|
 | `uno_context.normalize_doc_url` vs `document_scripts._normalize_doc_url` | Trailing-slash strip | **Landed.** Script identity imports `normalize_doc_url`; the document_scripts copy is gone. |
 | `document_research._path_to_file_url` vs `embeddings_fs.path_to_file_url` vs `format._file_url` | `Path(abspath).as_uri()` | **Landed.** Shared `url_utils.path_to_file_url` (filesystem section). Old copies deleted; no aliases. |
-| `url_utils.normalize_file_url` vs `path_from_file_url` vs `session_manager` `file:/` repair | `file:/` → `file://` + rest | **Landed for UNO callers** (`get_document_path` + research). Sandbox uses `url_utils.path_from_file_url` (stdlib); `session_manager` stays stdlib. |
+| `url_utils.normalize_file_url` vs `path_from_file_url` | `file:/` → `file://` + rest | **Landed for UNO callers** (`get_document_path` + research). Off-main/stdlib callers use `url_utils.path_from_file_url` (single stdlib parser, no other copy). |
 | Desktop component walks | `resolve_document_by_url`, `open_documents`, `get_open_documents`, `_collect_open_file_urls` | All walk open models through `uno_context.iter_open_models` (with `propagate_enum_errors=True` for `get_open_documents`). `iter_open_models` skips broken elements per-component (including leftover HTML-paste Writers raising PyUNO traceback-conversion, GHA 34593327841) without aborting the listing, and `get_open_documents` wraps each yielded model with `guard_uno`. |
 
 ### 3.2 Intentional splits (do not collapse)
@@ -433,7 +431,7 @@ Classification: **intentional split** (keep) / **accidental copy** (unify later)
 | `visual_helpers` vs `doc_type` | Visual adds `WebDocument` (checked first) and unknown→`"writer"`; research uses `doc_type_family_label`. |
 | `visual_helpers` vs `image_tools` | Lookup/properties vs insert/gallery/GraphicProvider. Wrappers already delegate. |
 | `get_document_from_frame` vs `get_active_document` | Sidebar must bind the **frame’s** document, not Desktop current (wrong-doc bug). |
-| `url_utils.path_from_file_url` / `session_manager` URL→path vs UNO converters | Off-main, no PyUNO, Windows drive/UNC. |
+| `url_utils.path_from_file_url` URL→path vs UNO converters | Off-main, no PyUNO, Windows drive/UNC. |
 | `uno_read` vs `uno_call` | `uno_read` returns default on non-disposal Exception; `uno_call` wraps non-disposal failures as `UnoObjectError`. |
 | LibrePy vs WriterAgent dispatch parsers | Two OXT protocol ids. |
 | PathSettings `Work` vs `UserConfig` vs `Storage_writable` | Different directories. |
@@ -508,7 +506,7 @@ Do **not** re-merge a monolithic `uno_helpers.py`. Prefer the smallest existing 
 2. HTTP `url_utils` policy vs document identity (except the one stdlib `path_to_file_url` in the filesystem section).
 3. `get_document_from_frame` for sidebars vs `get_active_document` for menus/MCP.
 4. `visual_helpers` vs `image_tools` (wrappers already delegate).
-5. `url_utils.path_from_file_url` (used by sandbox off-main) / `session_manager` stdlib file-URL parsers (no UNO, Windows).
+5. `url_utils.path_from_file_url` (used by sandbox off-main and notebook import fallback; no UNO, Windows).
 6. `private:factory/*` loaders (different factory + Hidden/`_blank` contracts).
 7. LibrePy vs WriterAgent dispatch protocol parsers.
 8. PathSettings property meanings (`Work` / `UserConfig` / `Storage_writable`).
@@ -518,7 +516,7 @@ Do **not** re-merge a monolithic `uno_helpers.py`. Prefer the smallest existing 
 
 1. **Delete `document_scripts._normalize_doc_url`.** **Landed.** Callers import public `uno_context.normalize_doc_url`. Tests: `tests/doc/test_document.py`, `tests/scripting/test_document_scripts.py`.
 2. **UNO-free `path_to_file_url`.** **Landed** in `url_utils` filesystem / document `file:` section (not HTTP helpers, not `text_helpers`, not a new `file_urls.py`). `document_research`, `embeddings_fs`, and `format` import it; old copies deleted; no aliases. Tests: `tests/framework/test_url_utils.py`, `tests/doc/test_document_research.py`, `tests/embeddings/test_embeddings_fs.py`.
-3. **Document URL→path: teach `get_document_path` the `file:/` repair.** **Landed.** Shared `url_utils.normalize_file_url`; `get_document_path` and `system_path_from_url` both use it. Sandbox uses `url_utils.path_from_file_url` (stdlib, off-main); `session_manager` copy stays. Tests: `tests/doc/test_text_helpers.py`, `tests/doc/test_document_research.py`.
+3. **Document URL→path: teach `get_document_path` the `file:/` repair.** **Landed.** Shared `url_utils.normalize_file_url`; `get_document_path` and `system_path_from_url` both use it. Off-main/stdlib callers use `url_utils.path_from_file_url`. Tests: `tests/doc/test_text_helpers.py`, `tests/doc/test_document_research.py`.
 
 ### P2 — candidate unify after documenting behavior
 

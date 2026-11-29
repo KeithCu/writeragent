@@ -38,7 +38,8 @@ from plugin.chatbot.panel import (
 from plugin.chatbot.rich_text_control import debug_env_active
 from plugin.chatbot.send_state import SendEvent, SendEventKind
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
-from plugin.framework.errors import best_effort, uno_read
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
+from plugin.framework.errors import best_effort, uno_read, user_stopped_payload
 from plugin.framework.worker_pool import run_in_background
 
 if TYPE_CHECKING:
@@ -1623,7 +1624,7 @@ def component_is_calc(doc: Any) -> bool:
     _require_debug()
     if doc is None:
         return False
-    return uno_read(lambda: bool(doc.supportsService("com.sun.star.sheet.SpreadsheetDocument")), False)
+    return uno_read(lambda: bool(doc.supportsService(CALC_DOCUMENT_SERVICE)), False)
 
 
 def iter_desktop_components(ctx: Any) -> list[Any]:
@@ -3163,7 +3164,7 @@ def _apply_fake_vision(mode: str) -> None:
                 deadline = time.monotonic() + 6.0
                 while time.monotonic() < deadline:
                     if is_cancelled(cancel):
-                        result = {"status": "error", "code": "USER_STOPPED", "message": "Cancelled by user."}
+                        result = user_stopped_payload("Cancelled by user.")
                         break
                     time.sleep(0.05)
             if result["status"] == "ok":
