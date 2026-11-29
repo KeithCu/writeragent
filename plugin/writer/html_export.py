@@ -1058,7 +1058,7 @@ class FieldPropSpec(NamedTuple):
     uno_name: str
     attr: str
     token_key: str
-    kind: str  # "enum_int", "page_subtype", "int", "level", "fixed_text", "fixed_datetime"
+    kind: str  # "enum_int", "page_subtype", "int", "level", "fixed_text", "fixed_datetime", "number_format"
     default: Any = None
     always_set: bool = False
     names: dict[int, str] | None = None
@@ -1098,6 +1098,8 @@ _CHAPTER_FORMAT_SPEC = FieldPropSpec(
     label="Chapter ChapterFormat",
 )
 _CHAPTER_LEVEL_SPEC = FieldPropSpec("Level", "data-level", "level", "level", default=0)
+_NUMBER_FORMAT_SPEC = FieldPropSpec("NumberFormat", "data-number-format", "number_format", "number_format", default="")
+_FIXED_PRESENTATION_SPEC = FieldPropSpec("CurrentPresentation", "data-content", "content", "fixed_text")
 
 HEADER_FIELD_SPECS: dict[str, HeaderFieldSpec] = {
     "page-number": HeaderFieldSpec(
@@ -1108,18 +1110,42 @@ HEADER_FIELD_SPECS: dict[str, HeaderFieldSpec] = {
         "com.sun.star.text.textfield.PageCount",
         (_NUMBERING_TYPE_SPEC,),
     ),
+    "word-count": HeaderFieldSpec(
+        "com.sun.star.text.textfield.WordCount",
+        (_NUMBERING_TYPE_SPEC,),
+    ),
+    "character-count": HeaderFieldSpec(
+        "com.sun.star.text.textfield.CharacterCount",
+        (_NUMBERING_TYPE_SPEC,),
+    ),
+    "paragraph-count": HeaderFieldSpec(
+        "com.sun.star.text.textfield.ParagraphCount",
+        (_NUMBERING_TYPE_SPEC,),
+    ),
+    "table-count": HeaderFieldSpec(
+        "com.sun.star.text.textfield.TableCount",
+        (_NUMBERING_TYPE_SPEC,),
+    ),
+    "image-count": HeaderFieldSpec(
+        "com.sun.star.text.textfield.GraphicObjectCount",
+        (_NUMBERING_TYPE_SPEC,),
+    ),
+    "object-count": HeaderFieldSpec(
+        "com.sun.star.text.textfield.EmbeddedObjectCount",
+        (_NUMBERING_TYPE_SPEC,),
+    ),
     "file-name": HeaderFieldSpec(
         "com.sun.star.text.textfield.FileName",
-        (_FILE_FORMAT_SPEC, FieldPropSpec("CurrentPresentation", "data-content", "content", "fixed_text")),
+        (_FILE_FORMAT_SPEC, _FIXED_PRESENTATION_SPEC),
     ),
     "date": HeaderFieldSpec(
         "com.sun.star.text.textfield.DateTime",
-        (FieldPropSpec("DateTimeValue", "data-datetime", "datetime", "fixed_datetime"),),
+        (FieldPropSpec("DateTimeValue", "data-datetime", "datetime", "fixed_datetime"), _NUMBER_FORMAT_SPEC),
         fixed_flag=("IsDate", True),
     ),
     "time": HeaderFieldSpec(
         "com.sun.star.text.textfield.DateTime",
-        (FieldPropSpec("DateTimeValue", "data-datetime", "datetime", "fixed_datetime"),),
+        (FieldPropSpec("DateTimeValue", "data-datetime", "datetime", "fixed_datetime"), _NUMBER_FORMAT_SPEC),
         fixed_flag=("IsDate", False),
     ),
     "author-name": HeaderFieldSpec(
@@ -1135,6 +1161,14 @@ HEADER_FIELD_SPECS: dict[str, HeaderFieldSpec] = {
     "chapter": HeaderFieldSpec(
         "com.sun.star.text.textfield.Chapter",
         (_CHAPTER_FORMAT_SPEC, _CHAPTER_LEVEL_SPEC),
+    ),
+    "title": HeaderFieldSpec(
+        "com.sun.star.text.textfield.docinfo.Title",
+        (_FIXED_PRESENTATION_SPEC,),
+    ),
+    "subject": HeaderFieldSpec(
+        "com.sun.star.text.textfield.docinfo.Subject",
+        (_FIXED_PRESENTATION_SPEC,),
     ),
 }
 
@@ -1182,7 +1216,7 @@ def _header_field_title(field: Any) -> str | None:
     return None
 
 
-def _header_field_props(field: Any, title: str) -> dict[str, Any]:
+def _header_field_props(field: Any, title: str, model: Any = None) -> dict[str, Any]:
     """Read *title* properties from *field* into an export dict."""
     out: dict[str, Any] = {"title": title}
     for prop in HEADER_FIELD_SPECS[title].props:
@@ -1192,6 +1226,13 @@ def _header_field_props(field: Any, title: str) -> dict[str, Any]:
             if is_fixed:
                 val = field.getPropertyValue(prop.uno_name)
                 out[prop.uno_name] = _format_uno_datetime(val) if prop.kind == "fixed_datetime" else val
+        elif prop.kind == "number_format":
+            if model is not None:
+                key = int(field.getPropertyValue(prop.uno_name))
+                if key:
+                    fmt_str = model.getNumberFormats().getByKey(key).getPropertyValue("FormatString")
+                    if fmt_str and fmt_str != "General":
+                        out[prop.uno_name] = fmt_str
         elif prop.kind in ("int", "level"):
             out[prop.uno_name] = int(field.getPropertyValue(prop.uno_name))
         else:
@@ -1215,7 +1256,7 @@ def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
                 if title is None:
                     continue
                 try:
-                    fields.append(_header_field_props(tf, title))
+                    fields.append(_header_field_props(tf, title, model))
                 except Exception as e:
                     # Keep a title-only placeholder so later fields stay aligned with exported spans.
                     log.debug("extract_header_fields %s property read failed: %s", title, e)
@@ -1258,7 +1299,7 @@ def _inject_header_field_attributes(content: str, fields: list[dict[str, Any]]) 
                 if name != spec.default:
                     attrs += f' {spec.attr}="{name}"'
             elif val != spec.default:
-                attrs += f' {spec.attr}="{val}"'
+                attrs += f' {spec.attr}="{html_escape(str(val), quote=True)}"'
         out.append(content[last_end:match.start()])
         out.append(xhtml_post.inject_attr(match.group(0), attrs) if attrs else match.group(0))
         last_end = match.end()

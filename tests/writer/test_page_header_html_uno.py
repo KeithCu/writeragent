@@ -2155,3 +2155,139 @@ def test_header_logo_past_tag_limit_round_trips_uno(ctx, doc):
     assert got2["status"] == "ok", got2
     assert images[0] in (got2.get("images") or []), got2
     assert "<img" not in _region_text(doc, "header").getString()
+
+
+def _collect_header_fields(header):
+    """Return all TextField objects in *header* in paragraph/portion order."""
+    fields = []
+    para_enum = header.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        portion_enum = para.createEnumeration()
+        while enum_has_more(portion_enum):
+            portion = portion_enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "TextField":
+                fields.append(portion.getPropertyValue("TextField"))
+    return fields
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_datetime_number_format_roundtrip_uno(ctx, doc):
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("")
+
+    nf = doc.getNumberFormats()
+    locale = doc.getPropertyValue("CharLocale")
+    date_key = nf.queryKey("MMMM d, yyyy", locale, False)
+    if date_key == -1:
+        date_key = nf.addNew("MMMM d, yyyy", locale)
+    time_key = nf.queryKey("HH:mm:ss", locale, False)
+    if time_key == -1:
+        time_key = nf.addNew("HH:mm:ss", locale)
+
+    dt_val = uno.createUnoStruct("com.sun.star.util.DateTime")
+    dt_val.Year, dt_val.Month, dt_val.Day = 2020, 1, 2
+    dt_val.Hours, dt_val.Minutes, dt_val.Seconds = 14, 5, 9
+
+    f_date = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    f_date.setPropertyValue("IsDate", True)
+    f_date.setPropertyValue("IsFixed", True)
+    f_date.setPropertyValue("DateTimeValue", dt_val)
+    f_date.setPropertyValue("NumberFormat", date_key)
+
+    f_time = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    f_time.setPropertyValue("IsDate", False)
+    f_time.setPropertyValue("IsFixed", True)
+    f_time.setPropertyValue("DateTimeValue", dt_val)
+    f_time.setPropertyValue("NumberFormat", time_key)
+
+    header.insertTextContent(header.getEnd(), f_date, False)
+    header.insertString(header.getEnd(), " | ", False)
+    header.insertTextContent(header.getEnd(), f_time, False)
+    doc.getTextFields().refresh()
+
+    got = _get(doc, ctx, "header")
+    assert got["status"] == "ok", got
+    assert "data-number-format=" in got["content"], got["content"]
+
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    doc.getTextFields().refresh()
+
+    restored = _collect_header_fields(style.getPropertyValue("HeaderText"))
+    assert len(restored) == 2, restored
+    rf_date, rf_time = restored
+    assert rf_date.supportsService("com.sun.star.text.textfield.DateTime")
+    assert rf_date.getPropertyValue("IsDate") is True
+    assert rf_date.getPresentation(False) == "January 2, 2020"
+    assert nf.getByKey(rf_date.getPropertyValue("NumberFormat")).getPropertyValue("FormatString") == "MMMM D, YYYY"
+
+    assert rf_time.supportsService("com.sun.star.text.textfield.DateTime")
+    assert rf_time.getPropertyValue("IsDate") is False
+    assert rf_time.getPresentation(False) == "14:05:09"
+    assert nf.getByKey(rf_time.getPropertyValue("NumberFormat")).getPropertyValue("FormatString") == "HH:MM:SS"
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_docinfo_fixed_and_docstat_fields_roundtrip_uno(ctx, doc):
+    doc.getText().setString("Hello world from Writer")
+
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("")
+
+    f_title = doc.createInstance("com.sun.star.text.textfield.docinfo.Title")
+    f_title.setPropertyValue("IsFixed", True)
+    f_title.setPropertyValue("CurrentPresentation", "Frozen Title")
+
+    f_subject = doc.createInstance("com.sun.star.text.textfield.docinfo.Subject")
+    f_subject.setPropertyValue("IsFixed", True)
+    f_subject.setPropertyValue("CurrentPresentation", "Frozen Subject")
+
+    docstat_services = (
+        "com.sun.star.text.textfield.WordCount",
+        "com.sun.star.text.textfield.CharacterCount",
+        "com.sun.star.text.textfield.ParagraphCount",
+        "com.sun.star.text.textfield.TableCount",
+        "com.sun.star.text.textfield.GraphicObjectCount",
+        "com.sun.star.text.textfield.EmbeddedObjectCount",
+    )
+
+    header.insertTextContent(header.getEnd(), f_title, False)
+    header.insertString(header.getEnd(), " | ", False)
+    header.insertTextContent(header.getEnd(), f_subject, False)
+    for svc in docstat_services:
+        header.insertString(header.getEnd(), " | ", False)
+        f_stat = doc.createInstance(svc)
+        f_stat.setPropertyValue("NumberingType", 4)
+        header.insertTextContent(header.getEnd(), f_stat, False)
+    doc.getTextFields().refresh()
+
+    got = _get(doc, ctx, "header")
+    assert got["status"] == "ok", got
+
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    doc.getTextFields().refresh()
+
+    restored = _collect_header_fields(style.getPropertyValue("HeaderText"))
+    expected_services = (
+        "com.sun.star.text.textfield.docinfo.Title",
+        "com.sun.star.text.textfield.docinfo.Subject",
+        *docstat_services,
+    )
+    assert len(restored) == len(expected_services), restored
+    for tf, svc in zip(restored, expected_services):
+        assert tf.supportsService(svc), f"Expected {svc}, got {tf.getSupportedServiceNames()}"
+
+    assert restored[0].getPropertyValue("IsFixed") is True
+    assert restored[0].getPresentation(False) == "Frozen Title"
+    assert restored[1].getPropertyValue("IsFixed") is True
+    assert restored[1].getPresentation(False) == "Frozen Subject"
+    # ParagraphCount (index 4) is at least 1 for the body paragraph.
+    assert restored[4].getPresentation(False).isdigit()

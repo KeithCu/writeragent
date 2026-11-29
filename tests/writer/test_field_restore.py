@@ -55,8 +55,16 @@ def test_rewrite_exported_field_spans_page_count_numbering_type(attrs: str, expe
             id="mapped_title",
         ),
         pytest.param(
-            '<p><span title="word-count"/> <span title="keywords"/></p>',
-            '<p><span title="word-count"/> <span title="keywords"/></p>',
+            '<p><span title="word-count"/> <span title="character-count"/> <span title="paragraph-count"/> '
+            '<span title="table-count"/> <span title="image-count"/> <span title="object-count"/></p>',
+            "<p>[[WA-FIELD:test1234:word-count]] [[WA-FIELD:test1234:character-count]] "
+            "[[WA-FIELD:test1234:paragraph-count]] [[WA-FIELD:test1234:table-count]] "
+            "[[WA-FIELD:test1234:image-count]] [[WA-FIELD:test1234:object-count]]</p>",
+            id="mapped_docstat_titles",
+        ),
+        pytest.param(
+            '<p><span title="description"/> <span title="keywords"/></p>',
+            '<p><span title="description"/> <span title="keywords"/></p>',
             id="unmapped_titles",
         ),
     ],
@@ -120,6 +128,26 @@ def test_insert_restored_field_author_fullname_flag():
         (
             '<span title="chapter" data-level="-1"/>',
             "[[WA-FIELD:test1234:chapter]]",
+        ),
+        (
+            '<span title="date" data-number-format="MMMM d, yyyy">November 29, 2026</span>',
+            "[[WA-FIELD:test1234:date|number_format=MMMM%20d%2C%20yyyy]]",
+        ),
+        (
+            '<span title="time" data-number-format="HH:mm:ss">14:30:00</span>',
+            "[[WA-FIELD:test1234:time|number_format=HH%3Amm%3Ass]]",
+        ),
+        (
+            '<span title="title" data-fixed="true" data-content="Annual Report">Annual Report</span>',
+            "[[WA-FIELD:test1234:title|fixed=1|content=Annual%20Report]]",
+        ),
+        (
+            '<span title="subject" data-fixed="true" data-content="Q4 Summary">Q4 Summary</span>',
+            "[[WA-FIELD:test1234:subject|fixed=1|content=Q4%20Summary]]",
+        ),
+        (
+            '<span title="word-count" data-numbering-type="ROMAN_UPPER"/>',
+            "[[WA-FIELD:test1234:word-count|numbering_type=ROMAN_UPPER]]",
         ),
     ],
 )
@@ -927,3 +955,19 @@ def test_find_tokens_finds_token_nested_in_content_control():
     hits = find_tokens(xtext, prefix, token_re)
     assert len(hits) == 1
     xtext.createTextCursorByRange.assert_called_once_with("NESTED_START")
+
+
+def test_insert_restored_field_resolves_number_format():
+    model, text_range, field, _text = _mock_field_range()
+    nf = MagicMock()
+    nf.queryKey.return_value = -1
+    nf.addNew.return_value = 10041
+    model.getNumberFormats.return_value = nf
+    model.getPropertyValue.return_value = "en-US"
+
+    _insert_restored_field(model, text_range, "date", {"number_format": "MMMM%20d%2C%20yyyy"})
+
+    nf.queryKey.assert_called_once_with("MMMM d, yyyy", "en-US", False)
+    nf.addNew.assert_called_once_with("MMMM d, yyyy", "en-US")
+    field.setPropertyValue.assert_any_call("IsDate", True)
+    field.setPropertyValue.assert_any_call("NumberFormat", 10041)

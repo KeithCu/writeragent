@@ -64,9 +64,7 @@ _FIELD_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 _FIELD_TITLE_TO_SERVICE = {
-    **{title: spec.service for title, spec in HEADER_FIELD_SPECS.items()},
-    "title": "com.sun.star.text.textfield.docinfo.Title",
-    "subject": "com.sun.star.text.textfield.docinfo.Subject",
+    title: spec.service for title, spec in HEADER_FIELD_SPECS.items()
 }
 
 _MAX_NESTED_TEXT_DEPTH = 4
@@ -138,6 +136,9 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
                 name = _parse_enum_attr(raw, prop.names, prop.vals, prop.default, prop.label)
                 if name != prop.default:
                     props.append(f"{prop.token_key}={name}")
+            elif prop.kind == "number_format":
+                if raw:
+                    props.append(f"{prop.token_key}={url_quote(raw, safe='')}")
             elif prop.kind in ("int", "level"):
                 try:
                     val = int(raw)
@@ -205,7 +206,22 @@ def _parse_uno_datetime(dt_str: str) -> Any:
     return dt
 
 
-def _restored_field_properties(title: str, props: dict[str, str]) -> list[tuple[str, Any]]:
+def _resolve_number_format_key(model: Any, fmt_str: str) -> int | None:
+    """Return the NumberFormats key for *fmt_str* in *model*, adding it if absent."""
+    try:
+        nf = model.getNumberFormats()
+        locale = model.getPropertyValue("CharLocale")
+        key = nf.queryKey(fmt_str, locale, False)
+        if key == -1:
+            key = nf.addNew(fmt_str, locale)
+        return int(key)
+    except Exception as e:
+        reraise_if_disposed(e)
+        log.warning("Could not resolve NumberFormat %r: %s", fmt_str, e)
+        return None
+
+
+def _restored_field_properties(title: str, props: dict[str, str], model: Any = None) -> list[tuple[str, Any]]:
     spec = HEADER_FIELD_SPECS.get(title)
     if spec is None:
         return []
@@ -227,6 +243,12 @@ def _restored_field_properties(title: str, props: dict[str, str]) -> list[tuple[
                 dt_val = _parse_uno_datetime(props[prop.token_key])
                 if dt_val is not None:
                     pairs.append((prop.uno_name, dt_val))
+        elif prop.kind == "number_format":
+            raw_val = props.get(prop.token_key)
+            if raw_val and model is not None:
+                key = _resolve_number_format_key(model, url_unquote(raw_val))
+                if key is not None:
+                    pairs.append((prop.uno_name, key))
         elif prop.kind == "page_subtype":
             raw_val = props.get(prop.token_key)
             pairs.append((prop.uno_name, uno.Enum("com.sun.star.text.PageNumberType", raw_val if raw_val is not None else str(prop.default))))
@@ -252,7 +274,7 @@ def _insert_restored_field(model: Any, text_range: Any, title: str, props: dict[
         reraise_if_disposed(e)
         log.debug("_insert_restored_field createInstance failed for %s: %s", service, e)
         raise ToolExecutionError("Could not restore the %s field." % title) from e
-    pairs = _restored_field_properties(title, props or {})
+    pairs = _restored_field_properties(title, props or {}, model=model)
     for name, value in pairs:
         try:
             field.setPropertyValue(name, value)
