@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import gc
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -255,6 +256,22 @@ def test_close_scratch_document_keeps_uid_registered_when_close_raises(isolated_
     with pytest.raises(RuntimeError, match="vetoed"):
         sw.close_scratch_document(doc)
     assert sw.is_scratch_document(doc) is True
+
+
+def test_close_scratch_document_suspends_automatic_gc_during_close(
+    isolated_scratch_registry, gc_enabled_restored
+):
+    sw = isolated_scratch_registry
+    doc = _fake_uid_doc("103")
+    seen_enabled: list[bool] = []
+    doc.close.side_effect = lambda _deliver: seen_enabled.append(gc.isenabled())
+    desktop = MagicMock()
+    desktop.loadComponentFromURL.return_value = doc
+
+    sw.load_scratch_document(desktop, "private:factory/sdraw")
+    sw.close_scratch_document(doc)
+    assert seen_enabled == [False]
+    assert gc.isenabled() is True
 
 
 def test_run_after_scratch_loads_defers_until_nested_loads_finish(isolated_scratch_registry):

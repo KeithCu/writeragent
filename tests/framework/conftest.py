@@ -4,9 +4,24 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Framework test fixtures (Layer B UNO thread-safety enforcement)."""
 
+import gc
+
 import pytest
 
 from tests.framework.thread_safety import UnoThreadSafetySession
+
+
+@pytest.fixture
+def gc_enabled_restored():
+    was = gc.isenabled()
+    gc.enable()
+    try:
+        yield
+    finally:
+        if was:
+            gc.enable()
+        else:
+            gc.disable()
 
 
 @pytest.fixture

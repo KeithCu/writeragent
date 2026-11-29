@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_disposal_message
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import create_property_value, get_desktop, get_runtime_uid
@@ -91,7 +92,14 @@ def close_scratch_document(doc: Any) -> None:
     A failed close raises and leaves the id registered, because the document may still be open.
     """
     uid = get_runtime_uid(doc)  # read first; a closed model cannot answer
-    doc.close(True)
+    # PyUNO drops the GIL during close(True) (pyuno_callable.cxx:PyUNO_callable_call),
+    # so automatic GC in a URP client can free proxy cycles and send URP releases on a
+    # separate thread (bridge.cxx:Bridge::makeReleaseCall) while soffice is closing, and
+    # soffice aborts (salplug.cxx:SalAbort). Collection resumes when the ``with`` exits,
+    # after close returns. Inside soffice, gc_policy already keeps automatic GC off, so
+    # this only matters for URP clients.
+    with automatic_gc_suspended():
+        doc.close(True)
     with _scratch_lock:
         _scratch_uids.discard(uid)
 

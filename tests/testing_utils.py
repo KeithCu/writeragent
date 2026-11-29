@@ -632,14 +632,10 @@ def close_draw_family_doc(doc):
         time.sleep(_DRAW_FAMILY_PRE_CLOSE_SETTLE_S)
         step = "close"
     _progress_verbose("close_draw_family: %s(True) start svc=%s uid=%s" % (step, svc, uid))
-    # PyUNO drops the GIL during close(True) (pyuno_callable.cxx:PyUNO_callable_call),
-    # so another runner thread can trigger automatic GC mid-close. uno.py:_uno_import
-    # keeps ImportError in py_import_exc, leaving a frame cycle that holds page,
-    # shape, and model proxies from function-level UNO imports; freeing that cycle
-    # mid-close sends URP releases on a separate thread (bridge.cxx:Bridge::makeReleaseCall)
-    # and soffice aborts (salplug.cxx:SalAbort). Pausing GC defers collection until
-    # close returns, when automatic_gc_suspended's restore safely collects. The try
-    # is inside the with so a close failure is logged before GC is restored and collected.
+    # uno.py:_uno_import keeps ImportError in py_import_exc, leaving a frame cycle that
+    # holds page, shape, and model proxies from function-level UNO imports; see
+    # close_scratch_document for why automatic GC must stay paused during close(True).
+    # The try is inside the with so a close failure is logged before GC is restored and collected.
     with automatic_gc_suspended():
         try:
             if hasattr(doc, "close"):
