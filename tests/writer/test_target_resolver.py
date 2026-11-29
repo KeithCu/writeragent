@@ -177,6 +177,11 @@ def test_resolve_target_cursor_case_sensitive_forwarding(monkeypatch):
     assert calls[-1] == ("needle", False)
 
 
+@pytest.fixture(autouse=True)
+def _no_edit_lock(monkeypatch):
+    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
+
+
 def _insert_ctx():
     doc = MagicMock()
     undo_mgr = MagicMock()
@@ -185,6 +190,7 @@ def _insert_ctx():
     undo_mgr.enterUndoContext.side_effect = lambda title: entered.setdefault("title", title)
     undo_mgr.getAllUndoActionTitles.side_effect = lambda: (entered.get("title"),) if "title" in entered else ()
     doc.getUndoManager.return_value = undo_mgr
+    doc.getTextSections.return_value.hasElements.return_value = False
     ctx = SimpleNamespace(doc=doc, ctx=MagicMock(), services=MagicMock())
     return ctx, undo_mgr
 
@@ -401,3 +407,24 @@ def test_request_insert_range_uses_pinned_range_without_reading_controller():
 
     assert request_insert_range(ctx) == (pinned_rng, False)
     ctx.doc.getCurrentController.assert_not_called()
+
+
+def test_insert_at_target_returns_lock_error_without_inserting(monkeypatch):
+    from plugin.writer.html_import import EditLock
+
+    ctx, undo_mgr = _insert_ctx()
+    cursor = MagicMock()
+    monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
+    monkeypatch.setattr(
+        "plugin.writer.specialized.tables.edit_lock",
+        lambda *a, **k: EditLock("PROTECTED_SECTION", "Sec1", "Locked by Sec1"),
+    )
+    insert = MagicMock()
+
+    res = insert_at_target(ctx, {"target": "end"}, insert, what="the thing")
+    assert res is not None
+    assert res["status"] == "error"
+    assert res["code"] == "PROTECTED_SECTION"
+    assert res["message"] == "Locked by Sec1"
+    insert.assert_not_called()
+    undo_mgr.enterUndoContext.assert_not_called()

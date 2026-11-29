@@ -166,6 +166,7 @@ def insert_at_target(
     an error dict to abort (the step is
     rolled back and that dict is returned unchanged). Returns None on success, else the
     tool error: the resolver's message for a bad target or a search miss;
+    the protection lock (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED) when the target is inside protected content;
     UNDO_UNAVAILABLE "Cannot insert {what} as one undo step (no usable undo context);
     the document was not changed."; or `code` with "Failed to insert {what}; the change
     was rolled back (cause)." when insert raises (or, when the change was not undone, a
@@ -184,6 +185,10 @@ def insert_at_target(
         )
     except ValueError as ve:
         return make_tool_error(str(ve))
+    from plugin.writer.specialized.tables import edit_lock  # in-function: tables imports request_selection_range from this module (cycle)
+
+    if (lock := edit_lock(ctx.doc, cursor)) is not None:
+        return lock.error()
     delete_match = replace_match and target == "search"
     if delete_match:
         refused = search_mod.crossing_match_error(ctx.doc, cursor, recorded=edit_is_recorded(ctx.doc))

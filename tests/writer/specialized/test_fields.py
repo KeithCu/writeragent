@@ -14,6 +14,11 @@ from plugin.writer.specialized.fields import (
 from tests.writer.test_document_helpers import _DocWithUserDefinedProperties, _UserDefinedProperties
 
 
+@pytest.fixture(autouse=True)
+def _no_edit_lock(monkeypatch):
+    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
+
+
 @pytest.fixture
 def mock_ctx():
     # Fields APIs (getTextFields, etc.) stay MagicMock; factory owns ToolContext wiring.

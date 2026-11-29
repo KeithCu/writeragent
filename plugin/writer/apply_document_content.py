@@ -47,7 +47,8 @@ from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.search import replace_text_in_shape
 from plugin.writer.specialized.tables import (
     delete_leading_tables,
-    protected_cell_error,
+    edit_lock,
+    raise_if_protected_cells,
     record_table_deletions,
     refuse_edit_over_pending_insertion,
 )
@@ -426,13 +427,6 @@ def _outside_indexes(found: Any) -> bool:
     return html_import.enclosing_index(found) is None
 
 
-def _section_lock(doc: Any, found: Any) -> html_import.SectionLock | None:
-    """``html_import.section_lock`` for *found*; a document without sections skips the per-match read."""
-    if doc.getTextSections().hasElements() is not True:
-        return None
-    return html_import.section_lock(found)
-
-
 def _find_ranges(
     doc: Any, pattern: str, regex: bool, cs: bool | None, *, limit: int
 ) -> tuple[list[Any], search_mod.MatchMode]:
@@ -620,6 +614,8 @@ class ApplyDocumentContent(ToolBase):
         "do NOT pass the whole document as old_content. "
         "Use target='beginning', 'end', or 'selection' to insert. "
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
+        "selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does "
+        "(PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell. "
         "An empty replacement that removes the last text in a table deletes that table."
     )
     parameters: dict[str, Any] | None = {
@@ -1041,7 +1037,7 @@ class ApplyDocumentContent(ToolBase):
             row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
             if refuse_crossing and deletions.overlaps(found):
                 row["edit_refused"] = "MATCH_CROSSES_DELETION"
-            elif (lock := _section_lock(ctx.doc, found)) is not None:
+            elif (lock := edit_lock(ctx.doc, found)) is not None:
                 row["edit_refused"] = lock.code
             if rewrites_outline:
                 # The override is one destination for the match execute would edit.
@@ -1441,6 +1437,7 @@ class ApplyDocumentContent(ToolBase):
     ) -> dict[str, Any]:
         html_import.raise_if_hidden_section(ctx.doc)
         html_import.raise_if_protected_sections(ctx.doc)
+        raise_if_protected_cells(ctx.doc)
         content = params.content
         plain = params.plain
         has_table = params.has_table
@@ -1488,6 +1485,9 @@ class ApplyDocumentContent(ToolBase):
         plain = params.plain
         has_table = params.has_table
         target = params.target
+        edge = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
+        if (lock := edit_lock(ctx.doc, edge)) is not None:
+            return lock.error()
         # The insert can land at the end of a selection at the document edge; Writer
         # stretches the view selection over text inserted at its end, so put it back.
         with KeepViewSelection(uno_read(lambda: ctx.doc.getCurrentController(), None)), session:
@@ -1501,14 +1501,9 @@ class ApplyDocumentContent(ToolBase):
 
             report = record_html_atomically(
                 session, ctx.doc, mutate, proposed_preview=plain)
-        if target == "end":
-            msg = "Inserted content at end."
-            anchor = collapsed_anchor(ctx.doc.getText().getEnd())
-        else:
-            msg = "Inserted content at beginning."
-            anchor = collapsed_anchor(ctx.doc.getText().getStart())
+        msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
         res = attach_edited_context(
-            {"status": "ok", "message": msg}, ctx.doc, anchor)
+            {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(edge))
         return html_import_styles.attach_write_report(res, report)
 
     def _edit_selection(
@@ -1520,6 +1515,8 @@ class ApplyDocumentContent(ToolBase):
         # Anchor BEFORE the edit: the selection insert clears the selection first, so only a
         # collapsed position (not the selection range itself) survives the replace.
         rng, after_object = request_insert_range(ctx)
+        if rng is not None and uno_read(lambda: rng.getText(), None) is not None and (lock := edit_lock(ctx.doc, rng)) is not None:
+            return lock.error()
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
         # erases a struck span. A caret is exempt: TrackedDeletions.overlaps is half-open, so a
         # caret strictly inside a struck span counts as overlapping, yet a caret insert erases nothing.
@@ -1738,8 +1735,8 @@ class ApplyDocumentContent(ToolBase):
                 )
             elif (refused := search_mod.crossing_match_error(doc, found, recorded=recorded)) is not None:
                 res = refused
-            elif (lock := _section_lock(doc, found)) is not None:
-                res = self._tool_error(lock.message, code=lock.code)
+            elif (lock := edit_lock(doc, found)) is not None:
+                res = lock.error()
             elif not recorded and (kind := _range_object_kind(found)) is not None:
                 res = self._tool_error(
                     f"The range from start_anchor through end_anchor contains a {kind} that reads do not show; "
@@ -1747,8 +1744,6 @@ class ApplyDocumentContent(ToolBase):
                     "Choose anchors that leave it outside the range, or ask the user to turn on Track Changes.",
                     code="OBJECT_IN_ANCHOR_RANGE",
                 )
-            elif (protected := protected_cell_error(doc, found)) is not None:
-                res = protected
             else:
                 _kept, format_refusal, own_format = _format_change_check(doc, [found], recorded)
                 if format_refusal is not None:
@@ -1774,19 +1769,18 @@ class ApplyDocumentContent(ToolBase):
         deletions = TrackedDeletions(doc) if params.position == "replace" and not recorded else None
         first = params.occurrence or 0
         picked = ranges if params.all_matches else ranges[first : first + 1]
-        # A match that crosses a deletion or sits in a protected or linked section is not edited.
+        # A match that crosses a deletion or sits in protected or linked content is not edited.
         # all_matches skips it and edits the rest; a single match is refused with its reason.
         uncrossed: list[Any] = []
         crossing = 0
-        locks: list[html_import.SectionLock] = []
+        locks: list[html_import.EditLock] = []
         for r in picked:
             if deletions and deletions.overlaps(r):
                 crossing += 1
-            elif (lock := _section_lock(doc, r)) is not None:
+            elif (lock := edit_lock(doc, r)) is not None:
                 locks.append(lock)
             else:
                 uncrossed.append(r)
-        protected = next((err for r in uncrossed if (err := protected_cell_error(doc, r)) is not None), None)
         # A match over another author's pending formatting change is skipped the same way (all_matches)
         # or refused (a single match).
         replacing = params.position == "replace"
@@ -1795,9 +1789,7 @@ class ApplyDocumentContent(ToolBase):
         )
         inside_own = _inside_own_insertion(doc, editable, params.track_reviewable and replacing)
         # Empty ranges fall through to the existing miss / drawing-shape path (models often send occurrence=0).
-        if protected is not None:
-            res = protected
-        elif picked and not uncrossed and locks:
+        if picked and not uncrossed and locks:
             res = make_tool_error(locks[0].message, code=locks[0].code, top_level={"replaced_count": 0})
         elif picked and not uncrossed:
             res = make_tool_error(
@@ -1823,11 +1815,10 @@ class ApplyDocumentContent(ToolBase):
                     + f" {crossing} more match(es) run across a pending tracked deletion and were not changed."
                 )
             if res.get("status") == "ok" and locks:
-                names = ", ".join(repr(n) for n in dict.fromkeys(lock.section for lock in locks))
+                subjects = ", ".join(repr(n) for n in dict.fromkeys(lock.subject for lock in locks))
                 res["message"] = (
                     res["message"].rstrip()
-                    + f" {len(locks)} more match(es) are inside the protected or linked section(s) {names}"
-                    " and were not changed."
+                    + f" {len(locks)} more match(es) are in protected or linked content ({subjects}) and were not changed."
                 )
             if res.get("status") == "ok" and len(editable) < len(uncrossed):
                 skipped = len(uncrossed) - len(editable)

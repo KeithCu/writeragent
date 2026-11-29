@@ -2640,6 +2640,7 @@ def _check_section_refusals(ctx, source_url):
         # all_matches edits the open match and skips the two locked ones, as it skips crossing matches.
         many = tool.execute(tctx, target="search", old_content="text.", content="words.", all_matches=True)
         assert many["status"] == "ok" and many["replaced_count"] == 1, many
+        assert "Locked" in many["message"] and "Linked" in many["message"], many["message"]
         assert [p.getString() for p in body_paragraphs(text)][:3] == ["Free words.", "Locked text.", "Linked source text."]
 
 
@@ -2861,3 +2862,170 @@ def test_apply_content_selection_refuses_crossing_deletion_unless_recorded_uno(c
         doc.setPropertyValue("RecordChanges", False)
         review_authors.end(ctx, prev_author)
         save({"doc.agent_edit_review_mode": prev_mode})
+
+
+def _insert_section_between(doc, head: str, sec_name: str, sec_text: str, tail: str, *, protected: bool = True):
+    from plugin.doc.text_helpers import iter_elements
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    words = [head, sec_text, tail] if tail else [head, sec_text]
+    for idx, word in enumerate(words):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, word, False)
+    els = list(iter_elements(text.createEnumeration()))
+    sec_cur = text.createTextCursorByRange(els[1].getStart())
+    sec_cur.gotoRange(els[1].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName(sec_name)
+    text.insertTextContent(sec_cur, sec, True)
+    if protected:
+        sec.setPropertyValue("IsProtected", True)
+    return sec
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selection_edit_refuses_protected_section_uno(ctx, doc):
+    sec = _insert_section_between(doc, "Head", "SelSec", "Locked body", "Tail")
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    try:
+        # Pinned selection inside the protected section is refused.
+        inside = sec.getAnchor().getStart()
+        doc.getCurrentController().select(inside)
+        res_in = tool.execute(tctx, target="selection", content="NEWSEL")
+        assert res_in.get("code") == "PROTECTED_SECTION", res_in
+        assert body_texts(text) == ["Head", "Locked body", "Tail"]
+
+        # Select-All spanning the protected section is refused and keeps protection intact.
+        whole = text.createTextCursor()
+        whole.gotoStart(False)
+        whole.gotoEnd(True)
+        doc.getCurrentController().select(whole)
+        res_all = tool.execute(tctx, target="selection", content="REPLACED")
+        assert res_all.get("code") == "PROTECTED_SECTION", res_all
+        assert sec.getPropertyValue("IsProtected") is True
+        assert body_texts(text) == ["Head", "Locked body", "Tail"]
+
+        # Unprotecting lets the same selection edit succeed.
+        sec.setPropertyValue("IsProtected", False)
+        res_ok = tool.execute(tctx, target="selection", content="REPLACED")
+        assert res_ok.get("status") == "ok", res_ok
+        assert body_texts(text) == ["REPLACED"]
+    finally:
+        sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_object_selected_in_protected_section_refuses_uno(ctx, doc):
+    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+
+    sec = _insert_section_between(doc, "Head", "ObjSec", "In section ", "Tail", protected=False)
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("AnchorType", AS_CHARACTER)
+    pic.setPropertyValue("Width", 500)
+    pic.setPropertyValue("Height", 500)
+    sec.getAnchor().getText().insertTextContent(sec.getAnchor().getEnd(), pic, False)
+    sec.setPropertyValue("IsProtected", True)
+    try:
+        doc.getCurrentController().select(pic)
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="selection", content="AFTER_PIC"
+        )
+        assert res.get("code") == "PROTECTED_SECTION", res
+        assert "AFTER_PIC" not in doc.getText().getString()
+    finally:
+        sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_at_end_and_beginning_refuse_protected_section_uno(ctx, doc):
+    from plugin.doc.text_helpers import iter_elements
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    # Trailing protected section refuses target='end'.
+    tail_sec = _insert_section_between(doc, "Lead", "TailSec", "Tail locked", "")
+    try:
+        res_end = tool.execute(tctx, target="end", content="Appended")
+        assert res_end.get("code") == "PROTECTED_SECTION", res_end
+        assert body_texts(text) == ["Lead", "Tail locked"]
+    finally:
+        tail_sec.setPropertyValue("IsProtected", False)
+
+    # Leading protected section refuses target='beginning'.
+    reset_body(doc, ctx, "")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Head locked", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Tail", False)
+    els = list(iter_elements(text.createEnumeration()))
+    sec_cur = text.createTextCursorByRange(els[0].getStart())
+    sec_cur.gotoRange(els[0].getEnd(), True)
+    head_sec = doc.createInstance("com.sun.star.text.TextSection")
+    head_sec.setName("HeadSec")
+    text.insertTextContent(sec_cur, head_sec, True)
+    head_sec.setPropertyValue("IsProtected", True)
+    try:
+        res_beg = tool.execute(tctx, target="beginning", content="Prepended")
+        assert res_beg.get("code") == "PROTECTED_SECTION", res_beg
+        assert body_texts(text) == ["Head locked", "Tail"]
+    finally:
+        head_sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_anchors_enclosing_protected_section_refuse_uno(ctx, doc):
+    sec = _insert_section_between(doc, "START_ANCHOR", "SpanSec", "Protected middle", "END_ANCHOR")
+    try:
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            start_anchor="START_ANCHOR",
+            end_anchor="END_ANCHOR",
+            content="WIPED",
+        )
+        assert res.get("code") == "PROTECTED_SECTION", res
+        assert body_texts(doc.getText()) == ["START_ANCHOR", "Protected middle", "END_ANCHOR"]
+    finally:
+        sec.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_refuses_protected_table_cell_uno(ctx, doc):
+    text = doc.getText()
+    text.setString("Intro\n")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    tbl.setName("Fees")
+    text.insertTextContent(text.getEnd(), tbl, False)
+    tbl.getCellByName("A1").setString("Locked fee")
+    tbl.getCellByName("B1").setString("100")
+    tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    for recording in (False, True):
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            res = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+            assert res.get("code") == "CELLS_PROTECTED", (recording, res)
+            assert doc.getTextTables().hasByName("Fees")
+            assert doc.getRedlines().getCount() == 0
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+    tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
+    ok = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert ok.get("status") == "ok", ok
+    assert doc.getTextTables().getCount() == 0

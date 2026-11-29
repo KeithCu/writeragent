@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import plugin.writer.specialized.embedded as embedded_mod
 from plugin.app import get_tools
 from plugin.tests.testing_utils import WriterDocStub
 from plugin.writer.specialized.embedded import EmbeddedInsert
+
+
+@pytest.fixture(autouse=True)
+def _no_edit_lock(monkeypatch):
+    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
 
 
 def test_embedded_insert_in_delegate_catalog_not_default():

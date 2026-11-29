@@ -499,3 +499,22 @@ def test_recorded_replace_refuses_word_inserted_row_text_uno(ctx):
                     assert d.getTextTables().getByIndex(0).getRows().getCount() == 3
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_all_matches_skips_protected_cell_match_uno(ctx, doc):
+    doc.getText().setString("Open FEE here.\n")
+    tbl = insert_named_table(doc, "ProtAll", 1, 2, {"A1": "Locked FEE", "B1": "Other"})
+    tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    try:
+        res = ApplyDocumentContent().execute_safe(
+            tool_ctx, target="search", old_content="FEE", content=["RATE"], all_matches=True
+        )
+        assert res["status"] == "ok" and res["replaced_count"] == 1, res
+        assert "1 more match(es)" in res["message"], res["message"]
+        assert "Open RATE here." in doc.getText().getString()
+        assert tbl.getCellByName("A1").getString() == "Locked FEE"
+    finally:
+        tbl.getCellByName("A1").setPropertyValue("IsProtected", False)

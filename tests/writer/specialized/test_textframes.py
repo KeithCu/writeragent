@@ -15,6 +15,11 @@ from plugin.writer.specialized import textframes
 from plugin.writer.specialized.textframes import FrameGetInfo, FrameSetProperties
 
 
+@pytest.fixture(autouse=True)
+def _no_edit_lock(monkeypatch):
+    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
+
+
 def test_frame_get_info_anchor_type_uses_enum_name():
     frame = MagicMock()
     size = MagicMock()

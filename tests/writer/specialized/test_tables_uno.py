@@ -1168,10 +1168,13 @@ def test_protected_cell_band_delete_refused_and_covered_band_not_deleted_uno(ctx
     assert ok_res["status"] == "ok", ok_res
     assert tbl.getRows().getCount() == 2
 
-    # Protect A1, then merge A1:A2: row 1 holds only B2, C2, so precheck passes and LO skips.
+    # Protect A1, then merge A1:A2 via UNO (TableMergeCells refuses protected cells):
+    # row 1 holds only B2, C2, so precheck passes and LO skips the protected covered box.
     cov_tbl = _make_3x3_lettered_table(doc, "CoveredProt")
     cov_tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
-    assert TableMergeCells().execute(tool_ctx, name="CoveredProt", cell_range="A1:A2")["status"] == "ok"
+    cov_cur = cov_tbl.createCursorByCellName("A1")
+    cov_cur.gotoCellByName("A2", True)
+    assert cov_cur.mergeRange()
     cov_res = ManageTableStructure().execute_safe(
         tool_ctx, action="delete", axis="row", name="CoveredProt", index=1
     )
@@ -1395,21 +1398,27 @@ def test_protected_section_refusal_while_recording_uno(ctx, doc):
     tbl.getCellByName("A2").setString("s2")
     sec.setPropertyValue("IsProtected", True)
 
-    doc.setPropertyValue("RecordChanges", True)
     try:
-        err_row = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="SecTbl", index=0)
-        assert err_row["status"] == "error" and err_row["code"] == "TABLE_DELETE_NOT_TRACKABLE", err_row
-        assert "protected section" in err_row["message"] and "did not record" in err_row["message"], err_row
-        assert tbl.getRows().getCount() == 2
-        assert tbl.getCellByName("A2").getString() == "s2"
+        for recording in (False, True):
+            doc.setPropertyValue("RecordChanges", recording)
+            err_cell = TableSetCell().execute_safe(tool_ctx, name="SecTbl", cell="A1", text="changed")
+            assert err_cell["status"] == "error" and err_cell["code"] == "PROTECTED_SECTION", (recording, err_cell)
+            assert tbl.getCellByName("A1").getString() == "s1"
 
-        err_tbl = TableDelete().execute_safe(tool_ctx, name="SecTbl")
-        assert err_tbl["status"] == "error" and err_tbl["code"] == "TABLE_DELETE_NOT_TRACKABLE", err_tbl
-        assert "protected section" in err_tbl["message"] and "did not record" in err_tbl["message"], err_tbl
-        assert doc.getTextTables().hasByName("SecTbl")
-        assert tbl.getCellByName("A1").getString() == "s1"
-        assert tbl.getCellByName("A2").getString() == "s2"
+            err_row = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="SecTbl", index=0)
+            assert err_row["status"] == "error" and err_row["code"] == "PROTECTED_SECTION", (recording, err_row)
+            assert "ProtSec" in err_row["message"], err_row
+            assert tbl.getRows().getCount() == 2
+            assert tbl.getCellByName("A2").getString() == "s2"
 
+            err_tbl = TableDelete().execute_safe(tool_ctx, name="SecTbl")
+            assert err_tbl["status"] == "error" and err_tbl["code"] == "PROTECTED_SECTION", (recording, err_tbl)
+            assert "ProtSec" in err_tbl["message"], err_tbl
+            assert doc.getTextTables().hasByName("SecTbl")
+            assert tbl.getCellByName("A1").getString() == "s1"
+            assert tbl.getCellByName("A2").getString() == "s2"
+
+        doc.setPropertyValue("RecordChanges", True)
         sec.setPropertyValue("IsProtected", False)
         ok_row = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name="SecTbl", index=0)
         assert ok_row["status"] == "ok" and ok_row["pending_review"] is True, ok_row
@@ -2139,3 +2148,48 @@ def test_table_insert_with_data_is_one_undo_step_with_review_off_uno(ctx, doc):
             assert doc.getRedlines().getCount() == 0, user_records
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_merge_refuses_protected_cell_uno(ctx, doc):
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    tbl.setName("MergeProt")
+    doc.getText().insertTextContent(doc.getText().getEnd(), tbl, False)
+    tbl.getCellByName("B1").setPropertyValue("IsProtected", True)
+    before = tuple(tbl.getCellNames())
+
+    res = TableMergeCells().execute_safe(tool_ctx, name="MergeProt", cell_range="A1:B1")
+    assert res["status"] == "error" and res["code"] == "CELLS_PROTECTED", res
+    assert tuple(tbl.getCellNames()) == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_insert_refuses_protected_host_and_section_uno(ctx, doc):
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    text = doc.getText()
+
+    host = doc.createInstance("com.sun.star.text.TextTable")
+    host.initialize(1, 1)
+    host.setName("HostProt")
+    text.insertTextContent(text.getEnd(), host, False)
+    host.getCellByName("A1").setPropertyValue("IsProtected", True)
+
+    res_host = TableInsert().execute_safe(tool_ctx, rows=1, columns=1, parent="HostProt", cell="A1")
+    assert res_host["status"] == "error" and res_host["code"] == "CELLS_PROTECTED", res_host
+    assert doc.getTextTables().getCount() == 1
+
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("ProtInsertSec")
+    text.insertTextContent(text.getEnd(), sec, False)
+    sec.getAnchor().setString("Inside section")
+    sec.setPropertyValue("IsProtected", True)
+    caret = sec.getAnchor().getStart()
+    doc.getCurrentController().select(caret)
+
+    res_sec = TableInsert().execute_safe(tool_ctx, rows=1, columns=1)
+    assert res_sec["status"] == "error" and res_sec["code"] == "PROTECTED_SECTION", res_sec
+    assert doc.getTextTables().getCount() == 1

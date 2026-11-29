@@ -17,8 +17,8 @@ from plugin.tests.testing_utils import DisposedException
 
 @pytest.fixture(autouse=True)
 def _matches_outside_protected_cells():
-    """Mock matches read as protected table cells; the protected-cell refusal has its own UNO test."""
-    with patch("plugin.writer.apply_document_content.protected_cell_error", return_value=None):
+    """Mock matches read as unprotected; the protection refusals have their own UNO tests."""
+    with patch("plugin.writer.apply_document_content.edit_lock", return_value=None):
         yield
 
 def _edit_ctx():

@@ -24,6 +24,11 @@ from plugin.writer.specialized.indexes import (
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
 
+@pytest.fixture(autouse=True)
+def _no_edit_lock(monkeypatch):
+    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
+
+
 def test_canonicalize_bibliography_field_name():
     assert canonicalize_bibliography_field_name("Identifier") == "Identifier"
     assert canonicalize_bibliography_field_name("IDENTIFIER") == "Identifier"

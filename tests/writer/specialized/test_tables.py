@@ -139,7 +139,14 @@ class FakeTable:
     def getCellByName(self, name):
         if self._explicit_names is not None and name not in self._explicit_names:
             raise RuntimeError("no cell %s" % name)
-        return SimpleNamespace(
+        cursor = SimpleNamespace(
+            getPropertyValue=lambda prop: (
+                self
+                if prop == "TextTable"
+                else (SimpleNamespace(getPropertyValue=lambda p: name if p == "CellName" else None) if prop == "Cell" else None)
+            ),
+        )
+        cell = SimpleNamespace(
             getString=lambda: self._cells.get(name, ""),
             setString=lambda v: self._cells.__setitem__(name, v),
             getPropertyValue=lambda prop: (
@@ -148,6 +155,10 @@ class FakeTable:
                 else (name in self._protected if prop == "IsProtected" else None)
             ),
         )
+        cell.getStart = lambda: cell
+        cell.getEnd = lambda: cell
+        cell.getText = lambda: SimpleNamespace(createTextCursorByRange=lambda _rng: cursor)
+        return cell
 
     def getCellByPosition(self, col, row):
         return self.getCellByName(_cell_name(col, row))
@@ -296,6 +307,9 @@ class FakeWriterDoc:
     def getTextTables(self):
         return FakeTables(self._tables_map)
 
+    def getTextSections(self):
+        return SimpleNamespace(hasElements=lambda: False)
+
     def getText(self):
         return self._body
 
@@ -327,7 +341,10 @@ class FakeTables:
 
 
 def _ctx(tables):
-    doc = SimpleNamespace(getTextTables=lambda: FakeTables(tables))
+    doc = SimpleNamespace(
+        getTextTables=lambda: FakeTables(tables),
+        getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
+    )
     return SimpleNamespace(doc=doc)
 
 
@@ -1041,8 +1058,17 @@ def test_table_insert_unknown_parent_or_cell():
     assert bad_cell["status"] == "error" and "Its cells are:" in bad_cell["message"]
 
 
+class _FakeViewCursor(str):
+    def getStart(self):
+        return self
+
+    def getText(self):
+        cursor = SimpleNamespace(getPropertyValue=lambda _prop: None)
+        return SimpleNamespace(createTextCursorByRange=lambda _rng: cursor)
+
+
 def test_table_insert_body_uses_view_cursor_or_end():
-    doc = FakeWriterDoc({}, view_cursor="VIEW")
+    doc = FakeWriterDoc({}, view_cursor=_FakeViewCursor("VIEW"))
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
     assert res["status"] == "ok"
     assert res["nesting"]["is_nested"] is False
@@ -1060,7 +1086,7 @@ def test_table_insert_wrong_start_node_tells_caller_to_pass_parent_cell():
         raise RuntimeError("End of content node doesn't have the proper start node")
 
     body.insertTextContent = boom
-    doc = FakeWriterDoc({}, body=body, view_cursor="IN_CELL")
+    doc = FakeWriterDoc({}, body=body, view_cursor=_FakeViewCursor("IN_CELL"))
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
     assert res["status"] == "error"
     assert "parent" in res["message"] and "cell" in res["message"]
@@ -1125,8 +1151,21 @@ class _TrackingCell:
             return self._name in self._table._protected
         return None
 
+    def getStart(self):
+        return self
+
     def getEnd(self):
         return SimpleNamespace(_table=self._table, _cell_name=self._name)
+
+    def getText(self):
+        cursor = SimpleNamespace(
+            getPropertyValue=lambda prop: (
+                self._table
+                if prop == "TextTable"
+                else (SimpleNamespace(getPropertyValue=lambda p: self._name if p == "CellName" else None) if prop == "Cell" else None)
+            ),
+        )
+        return SimpleNamespace(createTextCursorByRange=lambda _rng: cursor)
 
     def createEnumeration(self):
         text = self.getString()

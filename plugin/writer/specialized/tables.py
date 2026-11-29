@@ -12,7 +12,10 @@ mode is on.
 """
 import itertools
 import logging
-from typing import Any, Callable, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, TypeVar
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 _T = TypeVar("_T")
 
@@ -33,7 +36,7 @@ from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import enum_has_more, execute_dispatch, resolve_uno_context, supports_service, uno_same
 from plugin.writer.edit_review import edit_is_recorded, flag_tracked, flag_untracked, record_write
-from plugin.writer.html_import import non_text_portion_type, replace_preserving_format
+from plugin.writer.html_import import EditLock, in_header_footer, non_text_portion_type, replace_preserving_format, section_lock
 from plugin.writer import review_authors
 from plugin.writer.record_changes import (
     RedlineSpan,
@@ -606,15 +609,6 @@ def _protected_cells(table: Any, names: list[str]) -> list[str]:
     return [name for name in names if table.getCellByName(name).getPropertyValue("IsProtected")]
 
 
-def _protected_refusal(verb: str, what: str, cells: list[str]) -> str:
-    """Refusal message when *what* ("this row", "table 'T'", "cell A1 of table 'T'") cannot be changed because *cells* are protected."""
-    return (
-        "Cannot %s %s: cell(s) %s are protected. Leave it and ask the user to unprotect "
-        "them first (Table > Unprotect Cells), then %s it; do not change protected cells."
-        % (verb, what, ", ".join(cells), verb)
-    )
-
-
 def _split_rows_call(row_span: int) -> str:
     """``table_split_cell`` call string for splitting a cell spanning *row_span* rows."""
     call = "table_split_cell (direction='rows', parts=%d)" % min(row_span, 20)
@@ -961,48 +955,88 @@ def _protected_with_hosts(doc: Any, table: Any, names: list[str], nesting: dict[
     return cells
 
 
-def protected_cell_error(doc: Any, text_range: Any) -> dict[str, Any] | None:
-    """``CELLS_PROTECTED`` error when a text edit at *text_range* would change a protected cell, else None.
+def edit_lock(
+    doc: Any, text_range: Any, *, cells: "Sequence[str]" = (), table: Any = None
+) -> EditLock | None:
+    """The one protection guard. None when editing at *text_range* changes no protected content.
 
-    The range's own cell counts, and so does every cell hosting its table, as in ``table_set_cell``.
+    Sections first (section_lock, skipped when the document has none), then the range's own cell,
+    the extra *cells* of the same table (a row, column, block or whole table) and every host cell.
     """
-    cursor = text_range.getText().createTextCursorByRange(text_range.getStart())
-    table = cursor.getPropertyValue("TextTable")
+    if doc.getTextSections().hasElements() and (lock := section_lock(doc, text_range)) is not None:
+        return lock
     if table is None:
-        return None
+        cursor = text_range.getText().createTextCursorByRange(text_range.getStart())
+        if cursor is None:
+            return None
+        table = cursor.getPropertyValue("TextTable")
+        if table is None:
+            return None
+        own = cursor.getPropertyValue("Cell").getPropertyValue("CellName")
+        names = list(dict.fromkeys([own, *cells]))
+    else:
+        names = list(dict.fromkeys(cells))
     name = table.getName()
-    cell_name = cursor.getPropertyValue("Cell").getPropertyValue("CellName")
-    protected = _protected_with_hosts(doc, table, [cell_name], _nesting_for(doc, table, name))
+    protected = _protected_with_hosts(doc, table, names, _nesting_for(doc, table, name))
     if not protected:
         return None
-    return make_tool_error(
-        _protected_refusal("change", "text in cell %s of table '%s'" % (cell_name, name), protected),
-        code="CELLS_PROTECTED",
+    own_set = set(names)
+    subject = ", ".join(f"{c} of table '{name}'" if c in own_set else c for c in protected)
+    return EditLock(
+        "CELLS_PROTECTED",
+        subject,
+        f"Protected cell(s) {subject} block this edit; nothing was changed. "
+        "Ask the user to unprotect them first (Table > Unprotect Cells); do not change protected cells.",
     )
 
 
-def _require_no_protected_cells(doc: Any, table: Any, name: str, nesting: dict[str, Any]) -> None:
-    """Refuse to delete a table that has, or sits inside, a protected cell.
+def raise_if_protected_cells(model: Any) -> None:
+    """Refuse full_document when any body table has a protected cell.
+
+    A nested table's anchor text is None, so it counts as body (even if nested inside a header).
+    """
+    tables = model.getTextTables()
+    if not tables.hasElements():
+        return
+    protected: list[str] = []
+    for name in tables.getElementNames():
+        table = tables.getByName(name)
+        if in_header_footer(table.getAnchor().getText()):
+            continue
+        for cell_name in _protected_cells(table, _writer_named_cells(table)):
+            protected.append(f"{cell_name} of table '{name}'")
+    if protected:
+        raise ToolExecutionError(
+            "Document has protected table cell(s) (%s) and target='full_document' would delete them; "
+            "nothing was changed. Edit the text outside them with target='search' "
+            "(old_content, or anchors that do not span a protected cell). "
+            "Only if the user wants them replaced, ask the user to unprotect the cells first (Table > Unprotect Cells)."
+            % ", ".join(protected),
+            code="CELLS_PROTECTED",
+        )
+
+
+def _require_no_protected_cells(doc: Any, table: Any) -> None:
+    """Refuse to delete a table that has, or sits inside, a protected cell or protected section.
 
     LibreOffice's Delete Table does nothing then (SwDoc::DeleteRowCol, ndtbl.cxx; SwEditShell::Delete,
     eddel.cxx), but SwXTextTable::dispose (unotbl.cxx) passes RowColMode::DeleteProtected, so
     removeTextContent would delete it. Like LibreOffice, cells of tables nested inside do not count.
     """
-    cells = _protected_with_hosts(doc, table, _writer_named_cells(table), nesting)
-    if cells:
-        raise ToolExecutionError(_protected_refusal("delete", "table '%s'" % name, cells), code="CELLS_PROTECTED")
+    names = _writer_named_cells(table)
+    if (lock := edit_lock(doc, table.getCellByName(names[0]), cells=names, table=table)) is not None:
+        raise ToolExecutionError(lock.message, code=lock.code)
 
 
 def delete_writer_table(doc: Any, uno_ctx: Any, table: Any, name: str, nesting: dict[str, Any]) -> bool:
     """Remove *table*. True when the deletion was recorded as a tracked change.
 
-    Refuses with ``CELLS_PROTECTED`` when the table has, or sits inside, a protected cell.
-    ``table_delete`` and ``apply_content`` both call this. The caller
-    wraps it in the EditReviewSession it already has, so RecordChanges is on
-    before the tracked path runs. A second review wrapper here would nest
-    sessions and tag the redlines twice.
+    Refuses with ``CELLS_PROTECTED`` or ``PROTECTED_SECTION`` when the table has, or sits inside,
+    a protected cell or protected section. ``table_delete`` and ``apply_content`` both call this.
+    The caller wraps it in the EditReviewSession it already has, so RecordChanges is on before the
+    tracked path runs. A second review wrapper here would nest sessions and tag the redlines twice.
     """
-    _require_no_protected_cells(doc, table, name, nesting)
+    _require_no_protected_cells(doc, table)
     if uno_read(lambda: is_recording_changes(doc), False):
         if _table_pending_insertion(doc, table, name, redline_spans(doc)):
             raise _pending_insertion_error("Table '%s'" % name, "table")
@@ -1240,7 +1274,8 @@ class TableSetCell(ToolWriterTableBase):
         "text (the formula is removed); while changes are recorded such a cell is refused "
         "(CELL_VALUE_NOT_TRACKABLE), because rejecting would not bring the formula back. A cell that "
         "hosts a nested table keeps that table and rewrites only the host paragraphs; edit the nested "
-        "table by its own name. Refuses a protected cell (CELLS_PROTECTED), a cell in a row pending "
+        "table by its own name. Refuses a protected cell or a cell in a protected section "
+        "(CELLS_PROTECTED, PROTECTED_SECTION), a cell in a row pending "
         "deletion (MATCH_CROSSES_DELETION), while changes are recorded a cell holding another author's "
         "pending insertion of its table or row (CELL_IN_PENDING_INSERTION) and, while Track Changes is off, "
         "a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION)."
@@ -1296,12 +1331,8 @@ class TableSetCell(ToolWriterTableBase):
                 result["nested_tables"] = nested
             if result["old_text"] == normalize_linebreaks(new):
                 return result
-            protected = _protected_with_hosts(ctx.doc, table, [cell_name], _nesting_for(ctx.doc, table, name))
-            if protected:
-                return self._tool_error(
-                    _protected_refusal("change", "cell %s of table '%s'" % (cell_name, name), protected),
-                    code="CELLS_PROTECTED",
-                )
+            if (lock := edit_lock(ctx.doc, cell, cells=(cell_name,), table=table)) is not None:
+                return lock.error()
             pos = writer_cell_position(cell_name)
             if pos is not None and _row_pending_deletion(ctx.doc, table, pos[1]):
                 return self._tool_error(_STRUCK_ROW_REFUSAL % (cell_name, name), code="MATCH_CROSSES_DELETION")
@@ -1380,7 +1411,7 @@ class ManageTableStructure(ToolWriterTableBase):
         "A Writer column index counts the cells of the first row. An insert shifts later indexes at once, "
         "also while changes are recorded; a tracked delete shifts nothing until the user accepts it. "
         "Writer: refuses delete if the row/column hosts a nested table (that would destroy it); "
-        "refuses to delete a row or column that holds a protected cell; "
+        "refuses to delete a row or column that holds a protected cell or sits in a protected section; "
         "refuses to delete a row in which a non-empty cell spanning several rows starts (as a tracked change, also an empty one that is first or last in the row); "
         "refuses to delete a column that a wider (merged) cell covers together with other columns; "
         "while changes are recorded, refuses to delete from a table, or delete a row, that is itself a "
@@ -1429,6 +1460,7 @@ class ManageTableStructure(ToolWriterTableBase):
             table = _require_table(ctx.doc, name)
             band = table.getRows() if axis_arg == "row" else table.getColumns()
             count = band.getCount()
+            band_names: list[str] = []
             if not insert and idx < count and count > 1:
                 nested = _hosted_in_band(table, axis_arg, idx)
                 if nested:
@@ -1440,14 +1472,9 @@ class ManageTableStructure(ToolWriterTableBase):
                         % (axis_arg, ", ".join(nested), axis_arg, axis_arg)
                     )
                 # SwDoc::DeleteRow / DeleteCol (ndtbl.cxx) skip protected cells silently.
-                protected = _protected_with_hosts(
-                    ctx.doc, table, _band_cell_names(table, axis_arg, idx), _nesting_for(ctx.doc, table, name)
-                )
-                if protected:
-                    return self._tool_error(
-                        _protected_refusal("delete", "this %s" % axis_arg, protected),
-                        code="CELLS_PROTECTED",
-                    )
+                band_names = _band_cell_names(table, axis_arg, idx)
+                if (lock := edit_lock(ctx.doc, table.getCellByName(band_names[0]), cells=band_names, table=table)) is not None:
+                    return lock.error()
                 if axis_arg == "row":
                     # PrepareDelBoxes (sw/source/core/table/swnewtable.cxx) hands the covered box below only
                     # the remaining span, so whatever the spanning cell holds goes with its start row.
@@ -1471,7 +1498,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 # with a U+200D dummy character in its cells.
                 _unused, tracked = record_write(ctx.doc, uno_ctx, lambda: edit_table_band(band, action, idx, axis_arg))
             else:
-                band_cells = [table.getCellByName(n) for n in _band_cell_names(table, axis_arg, idx)]
+                band_cells = [table.getCellByName(n) for n in (band_names or _band_cell_names(table, axis_arg, idx))]
                 struck_before = _struck_delete_count(ctx.doc, band_cells)
 
                 def _apply() -> bool:
@@ -1511,6 +1538,20 @@ class ManageTableStructure(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
+def _block_cell_names(table: Any, first: str, last: str) -> list[str]:
+    """Cell names inside the rectangle defined by *first* and *last* (corners only if non-A1)."""
+    p1 = writer_cell_position(first)
+    p2 = writer_cell_position(last)
+    if p1 is None or p2 is None:
+        return [first, last]
+    c0, r0 = min(p1[0], p2[0]), min(p1[1], p2[1])
+    c1, r1 = max(p1[0], p2[0]), max(p1[1], p2[1])
+    return [
+        n for n in _writer_named_cells(table)
+        if (pos := writer_cell_position(n)) is not None and c0 <= pos[0] <= c1 and r0 <= pos[1] <= r1
+    ]
+
+
 class TableMergeCells(ToolWriterTableBase):
     """Merge a rectangular block of Writer table cells into one cell."""
 
@@ -1523,7 +1564,8 @@ class TableMergeCells(ToolWriterTableBase):
         "block cuts through an already-merged cell, LibreOffice grows the block to cover it. Cell "
         "names are renumbered per row afterwards (after merging A1:B2 in a 3×3 table the old C1 "
         "is B1), so use the returned cell_names or table_get_cells before the next edit. Ctrl+Z "
-        "undoes it in one step. Not a tracked change even when review mode is on."
+        "undoes it in one step. Not a tracked change even when review mode is on. "
+        "Refuses a block with a protected cell or inside a protected section."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -1551,6 +1593,8 @@ class TableMergeCells(ToolWriterTableBase):
             return self._tool_error(str(ve))
         if first == last:
             return self._tool_error("cell_range must cover at least two cells.", code="INVALID_PARAM")
+        if (lock := edit_lock(ctx.doc, table.getCellByName(first), cells=_block_cell_names(table, first, last), table=table)) is not None:
+            return lock.error()
         # createCursorByCellName raises a bare RuntimeException on a name that is not a real cell
         # (e.g. lower-case 'a1'), so both corners are resolved against getCellNames() first.
         cursor = table.createCursorByCellName(first)
@@ -1654,6 +1698,7 @@ class TableInsert(ToolWriterTableBase):
     description: str = (
         "Insert a table. Writer: text table at the view cursor (or document end); "
         "pass parent + cell to nest inside an existing table cell (inserts at the cell end). "
+        "Refuses a protected host cell or a caret in a protected section. "
         "Draw/Impress: TableShape. parent/cell are Writer-only. "
         "Optional data is a 2D array of cell strings."
     )
@@ -1713,32 +1758,37 @@ class TableInsert(ToolWriterTableBase):
                 check_grid(data, rows, columns, reject_non_list=False)
 
             doc = ctx.doc
+            host: Any = None
             host_cell_name = ""
+            cursor: Any = None
+            if parent:
+                parent_table = _get_table(doc, parent)
+                names = _writer_named_cells(parent_table)
+                host_cell_name = _resolve_cell_name(cell_raw, names) or ""
+                if not host_cell_name:
+                    raise ValueError(_unknown_cell_message(cell_raw, parent, names))
+                host = parent_table.getCellByName(host_cell_name)
+                if (lock := edit_lock(doc, host, cells=(host_cell_name,), table=parent_table)) is not None:
+                    return lock.error()
+            else:
+                cursor = request_selection_range(ctx)
+                if cursor is not None and (lock := edit_lock(doc, cursor)) is not None:
+                    return lock.error()
             written_cells = 0
             created_name = ""
 
             def _apply() -> None:
-                nonlocal host_cell_name, written_cells, created_name
+                nonlocal written_cells, created_name
                 table = doc.createInstance("com.sun.star.text.TextTable")
                 table.initialize(rows, columns)
-                if parent:
-                    parent_table = _get_table(doc, parent)
-                    names = _writer_named_cells(parent_table)
-                    host_cell_name = _resolve_cell_name(cell_raw, names) or ""
-                    if not host_cell_name:
-                        raise ValueError(
-                            _unknown_cell_message(cell_raw, parent, names)
-                        )
-                    host = parent_table.getCellByName(host_cell_name)
+                if host is not None:
                     # After existing cell text so setString-refuse still applies to the host.
                     host.insertTextContent(host.getEnd(), table, False)
                 else:
                     text = doc.getText()
-                    cursor = request_selection_range(ctx)
-                    if cursor is None:
-                        cursor = text.getEnd()
+                    target = cursor if cursor is not None else text.getEnd()
                     try:
-                        text.insertTextContent(cursor, table, False)
+                        text.insertTextContent(target, table, False)
                     except Exception as exc:
                         if is_disposal(exc):
                             raise

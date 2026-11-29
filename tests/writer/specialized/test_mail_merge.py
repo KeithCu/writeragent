@@ -18,6 +18,11 @@ from plugin.writer.specialized.mail_merge import (
 
 
 @pytest.fixture(autouse=True)
+def _no_edit_lock(monkeypatch):
+    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _fill_mail_merge_defaults(monkeypatch):
     """Inject schema defaults for direct tool.execute() calls in unit tests."""
     for cls in (ListDataSources, RegisterDataSource, InsertField, RunMerge):

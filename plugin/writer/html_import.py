@@ -45,7 +45,7 @@ from plugin.doc.text_helpers import (
     writable_char_names,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
-from plugin.framework.errors import ToolExecutionError, best_effort, reraise_if_disposed, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, supports_service, uno_any, uno_same
@@ -419,7 +419,7 @@ def _host_text(text: Any) -> Any:
     return text
 
 
-def _in_header_footer(text: Any) -> bool:
+def in_header_footer(text: Any) -> bool:
     """Return True when *text* lives inside a Writer header or footer.
 
     Walks ``ParentText`` up through table cells and text frames
@@ -445,7 +445,7 @@ def _iter_body_sections(model: Any) -> Iterator[tuple[str, Any]]:
     sections = model.getTextSections()
     for name in sections.getElementNames():
         section = sections.getByName(name)
-        if not _in_header_footer(section.getAnchor().getText()):
+        if not in_header_footer(section.getAnchor().getText()):
             yield name, section
 
 
@@ -497,42 +497,63 @@ def raise_if_protected_sections(model: Any) -> None:
         )
 
 
-class SectionLock(NamedTuple):
-    """Why a range cannot be edited: an error code, the section's name, and a message for the model."""
+class EditLock(NamedTuple):
+    """Why an edit must not happen: error code, what is locked (section name or cell list), model-facing message."""
 
     code: str
-    section: str
+    subject: str
     message: str
 
+    def error(self) -> dict[str, Any]:
+        return make_tool_error(self.message, code=self.code)
 
-def section_lock(text_range: Any) -> SectionLock | None:
-    """The lock when *text_range* starts or ends in a protected or linked section, else None.
 
-    UNO writes ignore section protection, so an edit there would change text the user
-    locked, which Writer refuses by hand (``SwPaM::HasReadonlySel``,
-    ``sw/source/core/crsr/pam.cxx``). A file- or DDE-linked section is overwritten from its
-    source on the next link update (``SwIntrnlSectRefLink::DataChanged``,
-    ``sw/source/core/docnode/section.cxx``), so an edit there is lost. An index section such
-    as a TOC is protected by default, and its rows are rebuilt from the headings, so the
-    message for it points at the heading and the TOC-entry tools instead of unprotecting.
+def section_lock(doc: Any, text_range: Any) -> EditLock | None:
+    """The lock when *text_range* touches a protected or linked section, else None.
+
+    Matches Writer's ``SwPaM::HasReadonlySel`` (``sw/source/core/crsr/pam.cxx``):
+    refuses when start or end lies in a protected section or when a non-collapsed
+    range encloses a protected non-index section (skipping ``ToxHeader``/``ToxContent``).
+    A file- or DDE-linked section at start or end is also refused because it is
+    overwritten from its source on update (``SwIntrnlSectRefLink::DataChanged``,
+    ``sw/source/core/docnode/section.cxx``). An index section such as a TOC is
+    protected by default, so its message points at the heading and TOC-entry tools.
     """
     for point in (text_range.getStart(), text_range.getEnd()):
         for section in _sections_at(point):
             name = section.getName()
             if section.getPropertyValue("IsProtected"):
                 if section.getPropertyValue("DocumentIndex") is not None:
-                    return SectionLock("PROTECTED_SECTION", name, (
-                        f"The match is inside the index {name!r} (such as a table of contents), whose rows "
+                    return EditLock("PROTECTED_SECTION", name, (
+                        f"The edit falls inside the index {name!r} (such as a table of contents), whose rows "
                         "the next index update rebuilds from the headings; nothing was changed. Edit the "
                         "heading itself, or change one row with index_refresh_toc_entry, "
                         "index_insert_toc_entry or index_delete_toc_entry."))
-                return SectionLock("PROTECTED_SECTION", name, (
-                    f"The match is inside the protected section {name!r}; nothing was changed. "
+                return EditLock("PROTECTED_SECTION", name, (
+                    f"The edit falls inside the protected section {name!r}; nothing was changed. "
                     "Only if the user wants that text edited, unprotect it first with section_set_protection."))
             if section.getPropertyValue("FileLink").FileURL or section.getPropertyValue("DDECommandType"):
-                return SectionLock("LINKED_SECTION", name, (
-                    f"The match is inside the section {name!r}, which is linked to another source and is "
+                return EditLock("LINKED_SECTION", name, (
+                    f"The edit falls inside the section {name!r}, which is linked to another source and is "
                     "overwritten from it when the link updates; nothing was changed. Tell the user to edit the source."))
+    text = text_range.getText()
+    start = text_range.getStart()
+    end = text_range.getEnd()
+    if text.compareRegionStarts(start, end) != 0:
+        sections = doc.getTextSections()
+        for name in sections.getElementNames():
+            section = sections.getByName(name)
+            if not (section.getPropertyValue("IsProtected") and section.getPropertyValue("DocumentIndex") is None):
+                continue
+            anchor = section.getAnchor()
+            if (
+                uno_same(anchor.getText(), text)
+                and text.compareRegionStarts(start, anchor) >= 0
+                and text.compareRegionEnds(end, anchor) <= 0
+            ):
+                return EditLock("PROTECTED_SECTION", name, (
+                    f"The edit would replace the whole protected section {name!r}; nothing was changed. "
+                    "Edit the text outside it, or only if the user wants it replaced, unprotect it first with section_set_protection."))
     return None
 
 
@@ -549,7 +570,7 @@ def pending_change_authors(model: Any, region: Any | None = None) -> list[str]:
         if region is not None:
             if not uno_same(_host_text(text), region):
                 continue
-        elif _in_header_footer(text):
+        elif in_header_footer(text):
             continue
         author = str(rl.getPropertyValue("RedlineAuthor") or "Unknown Author")
         if author not in seen:
