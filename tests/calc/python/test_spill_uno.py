@@ -36,6 +36,7 @@ def _disable_office_autocalc(doc: Any) -> None:
     formula cell is never interpreted by a read (ScFormulaCell::NeedsInterpret,
     sc/inc/formulacell.hxx), and UNO setFormula passes bInteraction=false to
     ScDocFunc::SetFormulaCell (sc/source/ui/docshell/docfunc.cxx), so it is not interpreted there either.
+    The pooled-doc reset (_reset_calc_doc in tests/testing_utils.py) turns AutoCalc back on.
     """
     doc.enableAutomaticCalculation(False)
 
