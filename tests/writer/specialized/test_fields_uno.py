@@ -275,3 +275,29 @@ def test_field_list_flags_field_inside_pending_deletion_uno(ctx, doc):
     res = TestingFactory.execute_tool(doc, ctx, "field_list", {}, doc_type="writer")
     flagged = {row["presentation"]: row.get("pending_deletion", False) for row in res["fields"]}
     assert flagged == {"KEEPF": False, "GONEF": True}, res
+
+
+@native_test
+@with_native_doc("writer")
+def test_field_insert_bare_count_fields_arabic_uno(ctx, doc):
+    """Bare PageCount and WordCount from field_insert default to Arabic digits, not letters."""
+    set_body_text(doc, "alpha beta ")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    for field_name in ("PageCount", "WordCount"):
+        res = FieldsInsert().execute(tool_ctx, field=field_name, target="end")
+        assert res["status"] == "ok", res
+    doc.getTextFields().refresh()
+
+    numbering_types = []
+    para_enum = doc.getText().createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        portion_enum = para.createEnumeration()
+        while enum_has_more(portion_enum):
+            portion = portion_enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "TextField":
+                numbering_types.append(portion.getPropertyValue("TextField").getPropertyValue("NumberingType"))
+    assert numbering_types == [4, 4]
+    rendered = doc.getText().getString()
+    assert rendered.startswith("alpha beta "), repr(rendered)
+    assert rendered[len("alpha beta "):].isdigit(), repr(rendered)
