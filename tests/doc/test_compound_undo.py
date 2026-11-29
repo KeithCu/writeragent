@@ -8,8 +8,8 @@ from plugin.doc.compound_undo import (
     UndoLock,
     UndoStepOrRollback,
     WriterCompoundUndo,
-    _is_undo_locked,
     add_undo_action,
+    is_undo_locked,
     undo_titles,
 )
 from plugin.framework.errors import DocumentDisposedError, WriterAgentException, format_error_payload
@@ -171,10 +171,10 @@ def test_is_undo_locked_only_is_true_counts_as_locked():
     class _NoIsLocked:
         pass
 
-    assert _is_undo_locked(_Locked()) is True
-    assert _is_undo_locked(_UnlockedBool()) is False
-    assert _is_undo_locked(_UnlockedInt()) is False
-    assert _is_undo_locked(_NoIsLocked()) is False
+    assert is_undo_locked(_Locked()) is True
+    assert is_undo_locked(_UnlockedBool()) is False
+    assert is_undo_locked(_UnlockedInt()) is False
+    assert is_undo_locked(_NoIsLocked()) is False
 
 
 def test_writer_compound_undo_enters_when_islocked_returns_one():

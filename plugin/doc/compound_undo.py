@@ -35,7 +35,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def _is_undo_locked(um: Any) -> bool:
+def is_undo_locked(um: Any) -> bool:
+    """Return True when *um* reports that undo recording is currently locked."""
     fn = getattr(um, "isLocked", None)
     if fn is None:
         return False
@@ -45,7 +46,8 @@ def _is_undo_locked(um: Any) -> bool:
 class UndoLock:
     """Keep writes off the document's undo stack: ``with UndoLock(doc) as um:``.
 
-    ``hide=False`` locks recording (nothing is recorded, Redo is left alone).
+    Without this, the first Ctrl+Z presses undo invisible bookkeeping instead of the
+    visible edit. ``hide=False`` locks recording (nothing is recorded, Redo is left alone).
     ``hide=True`` merges the writes into the newest undo entry with
     ``enterHiddenUndoContext`` when one exists (UndoManagerHelper_Impl::impl_enterUndoContext
     throws EmptyUndoStackException on an empty stack, framework/source/fwe/helper/
@@ -82,7 +84,7 @@ class UndoLock:
 
     def _take(self) -> None:
         um = self._um
-        if _is_undo_locked(um):
+        if is_undo_locked(um):
             return
         if self._hide and um.isUndoPossible():
             um.enterHiddenUndoContext()
@@ -109,6 +111,7 @@ def _undo_action(title: str, on_undo: Callable[[], Any], on_redo: Callable[[], A
     from com.sun.star.document import XUndoAction
 
     class _UndoAction(unohelper.Base, XUndoAction):
+        # XUndoAction.Title (readonly). Python UNO requires a property; getTitle() alone fails addUndoAction.
         @property  # type: ignore[misc]
         def Title(self) -> str:  # type: ignore[override]  # ty: ignore[invalid-property-type-override]  # pyright: ignore[reportIncompatibleMethodOverride]
             return title
@@ -197,7 +200,7 @@ class WriterCompoundUndo:
                 if warn:
                     log.warning("WriterCompoundUndo: getUndoManager() returned None, undo grouping skipped (title=%r)", title)
                 return
-            if _is_undo_locked(um):
+            if is_undo_locked(um):
                 if warn:
                     log.warning("WriterCompoundUndo: undo manager is locked, undo grouping skipped (title=%r)", title)
                 return

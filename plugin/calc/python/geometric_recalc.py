@@ -28,7 +28,6 @@ from plugin.calc.python.cell_discovery import (
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, reset_sheet_modify_runtime_for_tests
 from plugin.calc.python.workbook_state import WorkbookState
-from plugin.doc.compound_undo import UndoLock
 from plugin.calc.python.geometric_recalc_core import (
     CONFIG_KEY,
     FEATURE_TITLE,
@@ -40,6 +39,7 @@ from plugin.calc.python.geometric_recalc_core import (
     compute_eval_index,
     compute_sheet_repair,
 )
+from plugin.doc.compound_undo import UndoLock
 from plugin.doc.udprops import get_document_property, set_document_property
 from plugin.framework.config import get_config
 from plugin.framework.errors import best_effort, is_disposal, uno_read

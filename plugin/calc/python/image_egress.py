@@ -21,7 +21,7 @@ import uno
 from plugin.calc.calc_utils import get_cell_geometry, selection_top_left_cell, sheet_is_rtl
 from plugin.calc.python.formula_edit import match_py_alias, normalize_formula_string
 from plugin.calc.python.formula_locator_cache import locate_formula_cell_in_doc
-from plugin.doc.compound_undo import UndoLock, add_undo_action
+from plugin.doc.compound_undo import UndoLock, add_undo_action, is_undo_locked
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
@@ -455,7 +455,7 @@ def _drop_extra_plot_slots(draw_page: Any, slots: list[tuple[Any, int]], image_c
 
 def _attach_to_newest_undo(um: Any, on_undone: Callable[[], None]) -> None:
     """Merge *on_undone* into the newest undo entry without changing its title or count."""
-    if um.isLocked() or um.isRedoPossible():
+    if is_undo_locked(um) or um.isRedoPossible():
         return  # leaving a non-empty context clears the redo stack
     um.enterHiddenUndoContext()  # raises EmptyUndoStackException when there is no entry
     try:

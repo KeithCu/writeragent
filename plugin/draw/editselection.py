@@ -300,7 +300,6 @@ def do_draw_extend_edit(
 
     undo = WriterCompoundUndo(model, title)
 
-    # Draw/Impress setString does not push child undo actions; attach our XUndoAction instead.
     try:
         _register_text_edit_undo(model, undo, text_obj_originals, final_texts, title)
     except Exception as exc:
