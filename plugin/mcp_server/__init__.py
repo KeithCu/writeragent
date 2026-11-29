@@ -161,10 +161,16 @@ class McpModule(ModuleBase):
     def _on_config_changed(self, **data: Any) -> None:
         from plugin.framework.queue_executor import main
 
+        # Background savers (keystore etc.) emit config:changed off the UI thread;
+        # route registration, the start-failure dialog and _sync_tunnel()'s off-thread
+        # probe assume main. bound_scope=None: a config change is not part of any
+        # Send, so a stopped Send must not drop it.
         if not main.is_current():
-            main.post(self._on_config_changed, bound_scope=None, **data)
+            main.post(self._apply_config_changed, bound_scope=None, **data)
             return
+        self._apply_config_changed(**data)
 
+    def _apply_config_changed(self, **data: Any) -> None:
         key = data.get("key", "")
         prefix = f"{self.name}."
         # Every save lists its changed keys, bulk saves included, so this runs before the lifecycle filter.
@@ -341,7 +347,7 @@ class McpModule(ModuleBase):
             if not ok and tunnel.last_error and tunnel.last_error != before:
                 log.error("Failed to start MCP public tunnel via %s: %s", provider, tunnel.last_error)
 
-        # config:changed runs this on the UI thread, and get_secret_config() /
+        # _on_config_changed marshals to the UI thread, and get_secret_config() /
         # start()'s binary_available() (subprocess, timeout 10s) can block on
         # an OS unlock prompt or a hung provider --version, freezing Settings.
         # Leave the UI thread first. The probe also runs outside

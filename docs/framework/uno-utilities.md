@@ -294,7 +294,7 @@ There is **no** single shared converter. Live implementations:
 | `Path.as_uri()` sites (`document_research`, `embeddings_fs`, `format`) | **Landed** as `url_utils.path_to_file_url` (filesystem section). Same stdlib, no UNO, no `@deal`. |
 | `uno.systemPathToFileUrl` at GraphicProvider / `loadComponentFromURL` image/math sites | Optional later; behavior matches `Path.as_uri()` on POSIX. Leave until a Windows mismatch is proven. |
 | `get_document_path` vs `system_path_from_url` | **Landed the `file:/` repair** on `get_document_path` via shared `url_utils.normalize_file_url`. Research still adds `abspath`. |
-| `url_utils.path_from_file_url` stdlib parser | **Landed** (`url_utils.path_from_file_url`, no UNO, Windows UNC/drive, off-main); `session_manager._system_dir_from_file_url` was removed in #1361. |
+| `url_utils.path_from_file_url` stdlib parser | **Landed** (`url_utils.path_from_file_url`, no UNO, Windows UNC/drive, off-main); single stdlib parser, no other copy. |
 | `mail_merge._to_file_url` | Domain helper; can call a shared path→URL once one exists. |
 
 ### 2.2 Document-URL identity (trailing slash, `file:/` vs `file:///`)
@@ -419,7 +419,7 @@ Classification: **intentional split** (keep) / **accidental copy** (unify later)
 |------|-------------------|-------|
 | `uno_context.normalize_doc_url` vs `document_scripts._normalize_doc_url` | Trailing-slash strip | **Landed.** Script identity imports `normalize_doc_url`; the document_scripts copy is gone. |
 | `document_research._path_to_file_url` vs `embeddings_fs.path_to_file_url` vs `format._file_url` | `Path(abspath).as_uri()` | **Landed.** Shared `url_utils.path_to_file_url` (filesystem section). Old copies deleted; no aliases. |
-| `url_utils.normalize_file_url` vs `path_from_file_url` | `file:/` → `file://` + rest | **Landed for UNO callers** (`get_document_path` + research). Off-main/stdlib callers use `url_utils.path_from_file_url` (`session_manager._system_dir_from_file_url` was removed in #1361). |
+| `url_utils.normalize_file_url` vs `path_from_file_url` | `file:/` → `file://` + rest | **Landed for UNO callers** (`get_document_path` + research). Off-main/stdlib callers use `url_utils.path_from_file_url` (single stdlib parser, no other copy). |
 | Desktop component walks | `resolve_document_by_url`, `open_documents`, `get_open_documents`, `_collect_open_file_urls` | All walk open models through `uno_context.iter_open_models` (with `propagate_enum_errors=True` for `get_open_documents`). `iter_open_models` skips broken elements per-component (including leftover HTML-paste Writers raising PyUNO traceback-conversion, GHA 34593327841) without aborting the listing, and `get_open_documents` wraps each yielded model with `guard_uno`. |
 
 ### 3.2 Intentional splits (do not collapse)

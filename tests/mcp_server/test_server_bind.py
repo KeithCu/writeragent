@@ -516,42 +516,56 @@ def test_tool_exposure_mode_change_advances_catalog_without_rebind(monkeypatch):
 def test_on_config_changed_off_ui_thread_posts_to_main(monkeypatch):
     import threading
 
-    from plugin.framework.queue_executor import main
+    from plugin.framework.queue_executor import MainThread, Policy, main
 
-    old = _Listener(18765)
-    old.running = True
-    mod, _cfg, created, _dialogs = _module_with_listener(
-        monkeypatch,
-        old,
-        {"mcp_enabled": True, "mcp_port": 19000, "host": "127.0.0.1", "use_ssl": False, "tunnel_enabled": False},
-    )
-    posted = []
+    old_policy = main.policy
+    try:
+        # 1. Under test_inline policy, real main.post must not recurse on _on_config_changed.
+        MainThread.install(Policy.test_inline)
+        old = _Listener(18765)
+        old.running = True
+        mod, _cfg, created, _dialogs = _module_with_listener(
+            monkeypatch,
+            old,
+            {"mcp_enabled": True, "mcp_port": 19000, "host": "127.0.0.1", "use_ssl": False, "tunnel_enabled": False},
+        )
+        worker = threading.Thread(
+            target=mod._on_config_changed,
+            kwargs={"key": "mcp.mcp_port", "value": 19000, "ctx": "bg-ctx"},
+        )
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert old.stop_count == 1
+        assert created == []
 
-    def fake_post(fn, *args, bound_scope=None, **kwargs):
-        posted.append((fn, args, {"bound_scope": bound_scope, **kwargs}))
+        # 2. Under test_marshal policy, off-thread _on_config_changed enqueues _apply_config_changed
+        # and does not run inline; draining on main performs the rebind.
+        old2 = _Listener(19000)
+        old2.running = True
+        mod2, _cfg2, created2, _dialogs2 = _module_with_listener(
+            monkeypatch,
+            old2,
+            {"mcp_enabled": True, "mcp_port": 19001, "host": "127.0.0.1", "use_ssl": False, "tunnel_enabled": False},
+        )
+        MainThread.install(Policy.test_marshal)
+        monkeypatch.setattr(main, "_get_async_callback", lambda: object())
+        monkeypatch.setattr(main, "_poke_main_thread", lambda: None)
 
-    monkeypatch.setattr(main, "post", fake_post)
+        worker2 = threading.Thread(
+            target=mod2._on_config_changed,
+            kwargs={"key": "mcp.mcp_port", "value": 19001, "ctx": "bg-ctx"},
+        )
+        worker2.start()
+        worker2.join(timeout=5)
+        assert not worker2.is_alive()
 
-    worker = threading.Thread(
-        target=mod._on_config_changed,
-        kwargs={"key": "mcp.mcp_port", "value": 19000, "ctx": "bg-ctx"},
-    )
-    worker.start()
-    worker.join(timeout=5)
-    assert not worker.is_alive()
+        assert old2.stop_count == 0
+        assert created2 == []
 
-    # Background thread must not rebind inline; it posts to main with bound_scope=None.
-    assert old.stop_count == 0
-    assert created == []
-    assert len(posted) == 1
-    fn, args, kwargs = posted[0]
-    assert fn == mod._on_config_changed
-    assert args == ()
-    assert kwargs == {"bound_scope": None, "key": "mcp.mcp_port", "value": 19000, "ctx": "bg-ctx"}
-
-    # Running the posted callback on the main thread performs the rebind.
-    kwargs.pop("bound_scope")
-    fn(*args, **kwargs)
-    assert old.stop_count == 1
-    assert len(created) == 1
-    assert created[0].port == 19000
+        main.process_queue()
+        assert old2.stop_count == 1
+        assert len(created2) == 1
+        assert created2[0].port == 19001
+    finally:
+        MainThread.install(old_policy)

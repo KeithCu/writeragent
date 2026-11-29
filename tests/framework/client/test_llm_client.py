@@ -452,6 +452,45 @@ def test_streaming_tool_calls_skip_redaction_when_debug_disabled(monkeypatch):
             max_tokens=100,
             tools=[{"type": "function", "function": {"name": "foo", "description": "x"}}],
         )
-        assert len(redact_calls) >= 1
+        assert any(isinstance(c, list) and c and c[0].get("id") == "call_1" for c in redact_calls)
+    finally:
+        client_logger.setLevel(old_level)
+
+
+def test_sync_retry_skips_redaction_when_debug_disabled(monkeypatch):
+    import logging
+
+    import plugin.framework.client.llm_client as llm_client_mod
+
+    config = {"endpoint": "http://127.0.0.1:5000", "model": "test", "request_timeout": 60}
+    messages = [{"role": "user", "content": "retry-secret-check"}]
+    redact_calls = []
+    real_redact = llm_client_mod.redact_sensitive_payload_for_log
+
+    def spy_redact(obj):
+        redact_calls.append(obj)
+        return real_redact(obj)
+
+    monkeypatch.setattr(llm_client_mod, "redact_sensitive_payload_for_log", spy_redact)
+    client_logger = logging.getLogger("plugin.framework.client.llm_client")
+    old_level = client_logger.level
+
+    def fake_exchange(_method, _path, _body, _headers, *, on_retry=None, **_kwargs):
+        if on_retry is not None:
+            on_retry()
+        return {"choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}
+
+    try:
+        client_logger.setLevel(logging.INFO)
+        client = LlmClient(config, MagicMock())
+        monkeypatch.setattr(client, "_exchange_json", fake_exchange)
+        result = client.request_with_tools(messages, max_tokens=100, stream=False)
+        assert result["content"] == "ok"
+        assert redact_calls == []
+
+        client_logger.setLevel(logging.DEBUG)
+        result = client.request_with_tools(messages, max_tokens=100, stream=False)
+        assert result["content"] == "ok"
+        assert any(c is messages for c in redact_calls)
     finally:
         client_logger.setLevel(old_level)
