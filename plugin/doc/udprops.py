@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Callable
+from typing import Any
 
 import uno
 
@@ -63,34 +63,27 @@ def read_document_property(model: Any, name: str, default: Any = None) -> Any:
     return default
 
 
-def read_json_dict_property(
-    model: Any,
-    name: str,
-    *,
-    label: str = "",
-    reader: Callable[[Any, str, Any], Any] = read_document_property,
-) -> dict[str, Any] | None:
+def read_json_dict_property(model: Any, name: str) -> dict[str, Any] | None:
     """Read and parse a JSON-object document property.
 
     Returns ``None`` when reading the property fails (so callers do not mark
     an unloaded registry as loaded), ``{}`` when the property is absent, empty,
     or unparsable, and the decoded ``dict`` otherwise. Re-raises disposal.
     """
-    desc = label or name
     try:
-        raw = reader(model, name, None)
+        raw = read_document_property(model, name, None)
     except Exception as exc:
         reraise_if_disposed(exc)
-        log.exception("Failed to load %s from document property", desc)
+        log.exception("Failed to load %s from document property", name)
         return None
     if not isinstance(raw, str) or not raw.strip():
         return {}
     try:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
-            raise ValueError(f"Expected dict in {desc}, got {type(payload).__name__}")
+            raise ValueError(f"Expected dict in {name}, got {type(payload).__name__}")
     except Exception:
-        log.warning("%s payload is unparsable; resetting to empty", desc, exc_info=True)
+        log.warning("%s payload is unparsable; resetting to empty", name, exc_info=True)
         return {}
     return payload
 

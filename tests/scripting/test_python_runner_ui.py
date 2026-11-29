@@ -83,7 +83,9 @@ def test_report_script_dialog_error_bare_runtime_exception_shows_its_text():
 def test_native_dialog_close(toolkit_teardown, set_visible_raises, expected_dispose_calls):
     inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
     inst._closed = False
+    inst._current_scripts = {}
     dlg = MagicMock()
+    dlg.getControl.return_value.getModel.return_value.Text = ""
     if set_visible_raises:
         dlg.setVisible.side_effect = DisposedException("Peer disposed")
     inst._dlg = dlg
@@ -1255,3 +1257,38 @@ def test_native_dialog_clean_delete_and_cancel_do_not_prompt():
 
     mock_ask.assert_not_called()
     dlg.endDialog.assert_called_once_with(0)
+
+
+@pytest.mark.parametrize("choice", ["cancel", "discard", "save"])
+def test_native_dialog_window_closing_prompts_when_dirty(choice: str):
+    inst, _controls, _trigger, _item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n"},
+        active_name="Alpha",
+        edited_code="a = 99",
+    )
+    inst._modeless = True
+    dlg = inst._dlg
+    assert dlg is not None
+    listener = ui.ModelessWindowClosingListener(inst)
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
+        patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
+        patch.object(ui, "close_modeless_dialog") as mock_close_dlg,
+    ):
+        listener.on_window_closing(MagicMock())
+
+    mock_ask.assert_called_once()
+    if choice == "cancel":
+        mock_save_origin.assert_not_called()
+        mock_close_dlg.assert_not_called()
+        assert inst._closed is False
+        assert inst._dlg is dlg
+    else:
+        if choice == "save":
+            mock_save_origin.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER, "a = 99")
+        else:
+            mock_save_origin.assert_not_called()
+        mock_close_dlg.assert_called_once_with(dlg, toolkit_teardown=True, log_label="native script dialog")
+        assert inst._closed is True
+        assert inst._dlg is None

@@ -39,8 +39,9 @@ from plugin.calc.python.geometric_recalc_core import (
     compute_eval_index,
     compute_sheet_repair,
 )
+from plugin.doc import udprops
 from plugin.doc.compound_undo import UndoLock
-from plugin.doc.udprops import read_document_property, read_json_dict_property, set_document_property
+from plugin.doc.udprops import read_json_dict_property, set_document_property
 from plugin.framework.config import get_config
 from plugin.framework.doc_type import is_calc
 from plugin.framework.errors import best_effort, is_disposal, uno_read
@@ -135,12 +136,7 @@ def load_geometric_registry_for_doc(doc: Any, workbook_key: str) -> None:
     with _RUNTIME.lock:
         if workbook_key in _RUNTIME.loaded_workbooks:
             return
-    payload = read_json_dict_property(
-        doc,
-        GEOMETRIC_REGISTRY_PROP,
-        label="geometric registry",
-        reader=read_document_property,
-    )
+    payload = read_json_dict_property(doc, GEOMETRIC_REGISTRY_PROP)
     if payload is None:
         return
     sheets = payload.get("sheets")
@@ -173,7 +169,7 @@ def save_geometric_registry_for_doc(doc: Any, workbook_key: str) -> None:
                     continue
                 sheets.setdefault(sheet, {})[addr] = rec.predecessor
         payload = json.dumps({"sheets": sheets})
-        if read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None) == payload:
+        if udprops.read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None) == payload:
             return
         set_document_property(doc, GEOMETRIC_REGISTRY_PROP, payload)
     except Exception as exc:
@@ -449,6 +445,8 @@ def reconcile(
     load_geometric_registry_for_doc(doc, workbook_key)
     with _RUNTIME.lock:
         if workbook_key not in _RUNTIME.loaded_workbooks:
+            # A failed load leaves an empty map; repairing from it would retarget cells without
+            # their stored predecessors (and skips ensure_sheet_modify_listener until a later load succeeds).
             return
     _RUNTIME.repairing = True
     repaired_sheets: dict[str, list[GeometricCell]] = {}

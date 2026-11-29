@@ -37,8 +37,8 @@ from plugin.calc.python.geometric_recalc import (
 )
 from plugin.calc.python.spill import arm_spill_registry
 from plugin.calc.python.workbook_state import WorkbookState
-from plugin.framework.doc_type import is_calc
-from plugin.framework.errors import best_effort
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc
+from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import is_scratch_uid
 from plugin.framework.uno_context import get_runtime_uid
@@ -333,7 +333,8 @@ def _doc_from_event(event: Any) -> Any | None:
         source = event.Source
     except Exception:
         source = None
-    if source is not None and is_calc(source):
+    # Runs inline on LibreOffice's event thread; avoid @main_thread_only is_calc.
+    if source is not None and uno_read(lambda: source.supportsService(CALC_DOCUMENT_SERVICE), False):
         return source
     try:
         if source is not None:

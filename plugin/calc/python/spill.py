@@ -43,7 +43,7 @@ from plugin.calc.python.formula_locator_cache import (
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, migrate_sheet_rename, sheet_modify_scope
 from plugin.calc.python.workbook_state import SETTLE_DELAY_SEC, WorkbookState
 from plugin.doc.compound_undo import UndoLock
-from plugin.doc.udprops import read_document_property, read_json_dict_property, set_document_property
+from plugin.doc.udprops import read_json_dict_property, set_document_property
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.queue_executor import main
 
@@ -461,12 +461,7 @@ def load_spill_registry_for_doc(doc: Any, state: WorkbookState) -> None:
     """Load the registry from UserDefinedProperties until it succeeds; later calls do nothing."""
     if state.loaded or not state.key:
         return
-    data = read_json_dict_property(
-        doc,
-        SPILL_REGISTRY_PROP,
-        label="spill registry",
-        reader=read_document_property,
-    )
+    data = read_json_dict_property(doc, SPILL_REGISTRY_PROP)
     if data is None:
         return
     for key, value in data.items():

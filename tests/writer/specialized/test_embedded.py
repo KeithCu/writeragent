@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import plugin.writer.specialized.embedded as embedded_mod
 from plugin.app import get_tools
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.tests.testing_utils import WriterDocStub
 from plugin.writer.specialized.embedded import EmbeddedInsert
 
@@ -99,8 +100,6 @@ def _make_embed_ctx(
     if element_names is not None:
         container.getElementNames.side_effect = element_names
     doc.getEmbeddedObjects.return_value = container
-    from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
-
     ctx = MagicMock(
         doc=doc,
         ctx=MagicMock(
@@ -115,8 +114,6 @@ def _make_embed_ctx(
 
 
 def test_spreadsheet_clsid_from_registry():
-    from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
-
     ctx = MagicMock()
     ctx.getServiceManager.return_value = _fake_config(
         "AbC",
@@ -127,8 +124,6 @@ def test_spreadsheet_clsid_from_registry():
 
 
 def test_spreadsheet_clsid_rejects_wrong_factory():
-    from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
-
     ctx = MagicMock()
     ctx.getServiceManager.return_value = _fake_config(
         "AbC",
