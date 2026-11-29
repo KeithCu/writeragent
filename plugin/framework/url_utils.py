@@ -165,12 +165,44 @@ def path_to_file_url(path: str) -> str:
     return Path(os.path.abspath(path)).as_uri()
 
 
+def path_from_file_url(raw: str) -> str | None:
+    """Convert a ``file://`` / ``file:/`` URL to a filesystem path (stdlib only)."""
+    # crosshair: off
+    # file: URLs are normalized case-insensitively with RFC 8089 localhost handling and correct UNC
+    # formatting so paths like FILE:///tmp/x and file://localhost/C:/x resolve safely.
+    text = raw.strip()
+    if len(text) < 5 or text[:5].lower() != "file:":
+        return None
+    text = "file:" + text[5:]
+    if text.startswith("file:/") and not text.startswith("file://"):
+        text = "file://" + text[len("file:") :]
+    if not text.startswith("file://"):
+        return None
+    parsed = urllib.parse.urlparse(text)
+    unquoted = urllib.parse.unquote(parsed.path)
+    host = parsed.netloc
+    if host.lower() == "localhost":
+        host = ""
+    if os.name == "nt":
+        if host:
+            tail = unquoted[1:] if unquoted.startswith("/") else unquoted
+            tail = tail.replace("/", "\\")
+            path = "\\\\" + host + ("\\" + tail if tail else "")
+        elif len(unquoted) >= 3 and unquoted[0] == "/" and unquoted[2] == ":":
+            path = unquoted[1:].replace("/", "\\")
+        else:
+            path = unquoted
+    else:
+        path = unquoted
+    return path or None
+
+
 def normalize_file_url(url: str) -> str:
     """Repair ``file:/path`` URLs (one slash) to ``file:///home/...``.
 
     ``loadComponentFromURL`` and ``fileUrlToSystemPath`` need three slashes.
     Shared by ``get_document_path`` and document-research URL→path.
-    Sandbox / session_manager keep their own stdlib copies (no UNO, Windows).
+    ``session_manager`` keeps its own stdlib copy (no UNO, Windows).
     """
     raw = url.strip()
     if raw.startswith("file:/") and not raw.startswith("file://"):

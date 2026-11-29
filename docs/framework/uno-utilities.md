@@ -280,7 +280,7 @@ There is **no** single shared converter. Live implementations:
 | `get_document_path` | `text_helpers` | URL → path | Repair then `file://` prefix; `uno.fileUrlToSystemPath`. |
 | `system_path_from_url` | `document_research` | URL → path | Accepts `file:`; uses shared `normalize_file_url`; then `fileUrlToSystemPath` + `abspath`. `resolve_path_or_name` uses this so a `file:` URL (including ones from `research_list_nearby_files` / `document_list_open`) is an absolute path, not a listing filter. |
 | `get_extension_path` | `uno_context` | URL → path | `file://` → `fileUrlToSystemPath`; else returns the URL string (`vnd.sun.star.extension://…`). |
-| `path_from_file_url` | `scripting/sandbox.py` | URL → path | **stdlib only** (`urlparse`/`unquote`); Windows drive + UNC. |
+| `path_from_file_url` | `framework/url_utils.py` | URL → path | **stdlib only** (`urlparse`/`unquote`); Windows drive + UNC. |
 | `_system_dir_from_file_url` | `scripting/session_manager.py` | URL → parent dir | **stdlib, no UNO** (off-main `=PY()`); Windows drive letter. |
 
 **Why two conversion styles exist**
@@ -403,7 +403,7 @@ Most converters rely on UNO or `Path.as_uri()` and have **no** extra Windows bra
 
 Explicit POSIX/Windows splits that exist today:
 
-- `sandbox.path_from_file_url`: `os.name == "nt"` drive-letter (`/C:` → `C:\`) and UNC (`file://server/share`).
+- `url_utils.path_from_file_url`: `os.name == "nt"` drive-letter (`/C:` → `C:\`) and UNC (`file://server/share`).
 - `session_manager._system_dir_from_file_url`: same drive-letter strip; no UNC branch.
 - `text_helpers.normalize_linebreaks`: comments Windows `\r\n` from UNO/clipboard.
 - Tests name the POSIX `file:///` requirement (`test_path_to_file_url_uses_three_slashes_on_unix`).
@@ -487,7 +487,7 @@ Unifying `detect_doc_type` onto `doc_type_label_for_enum` would change unknown �
 
 **Notebook markdown images**
 
-`writer_importer._resolve_markdown_image_path` resolves `file:` URLs via `_file_url_to_local_path` ([`plugin/notebook/writer_importer.py`](../../plugin/notebook/writer_importer.py)): `normalize_file_url` (`url_utils`), then `uno.fileUrlToSystemPath`, falling back on the shared stdlib `path_from_file_url` helper ([`plugin/scripting/sandbox.py`](../../plugin/scripting/sandbox.py)).
+`writer_importer._resolve_markdown_image_path` resolves `file:` URLs via `_file_url_to_local_path` ([`plugin/notebook/writer_importer.py`](../../plugin/notebook/writer_importer.py)): `normalize_file_url` (`url_utils`), then `uno.fileUrlToSystemPath`, falling back on the shared stdlib `path_from_file_url` helper ([`plugin/framework/url_utils.py`](../../plugin/framework/url_utils.py)).
 
 ### 3.5 `uno_context.py` scope creep
 
@@ -534,7 +534,7 @@ Do **not** re-merge a monolithic `uno_helpers.py`. Prefer the smallest existing 
 9. Stop adding UI to `uno_context`. **Landed:** stream-focus listeners and the pin are `FrameSession`, not process globals. `focus_preserved` moved to `vcl_pumping` (re-exported by `uno_context`), and takes the panel's Ask field explicitly.
 10. GraphicProvider icon load → **Landed.** `load_menu_graphic` (`menu_icon_dpi.py`) is the single loader with stock-URL and disk fallback.
 11. Point remaining `uno.systemPathToFileUrl` image/math sites at the P1 helper **after** a Windows smoke check.
-12. Notebook `file://` strip fallback → **Landed.** `plugin/notebook/writer_importer.py` (`_file_url_to_local_path`) now falls back to `plugin/scripting/sandbox.py` (`path_from_file_url`). Tests: `tests/notebook/test_writer_importer.py`.
+12. Notebook `file://` strip fallback → **Landed.** `plugin/notebook/writer_importer.py` (`_file_url_to_local_path`) now falls back to `plugin/framework/url_utils.py` (`path_from_file_url`). Tests: `tests/notebook/test_writer_importer.py`.
 13. `DocumentService.doc_key` → `get_runtime_uid` (or uid-or-url like MCP). **Landed.** Tree / proximity / FTS caches key on `uid:` / `url:`; modify and unload emit `document:cache_invalidated`. Tests: `tests/writer/test_document_helpers.py`, `tests/writer/test_tree.py`, `tests/writer/test_tree_uno.py`.
 14. Promote `uno_context._normalize_doc_url` to public name when P1 lands. **Landed** as `normalize_doc_url`.
 

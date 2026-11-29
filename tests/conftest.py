@@ -303,7 +303,7 @@ def _file_url_to_system_path_without_pyuno(url: str) -> str:
     """
     from urllib.parse import urlparse
 
-    from plugin.scripting.sandbox import path_from_file_url
+    from plugin.framework.url_utils import path_from_file_url
 
     host = urlparse(url).netloc.lower()
     if host not in ("", "localhost") and os.name != "nt":
