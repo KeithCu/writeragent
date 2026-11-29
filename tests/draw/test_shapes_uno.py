@@ -1404,7 +1404,10 @@ def _check_group_index_and_duplicates(ctx, doc, doc_type):
     assert result["index"] == 1, result
     group = page.getByIndex(result["index"])
     assert "GroupShape" in group.getShapeType()
-    assert group.Name == result["name"]
+    assert group.Name == result["name"], (
+        f"group.Name={group.Name!r} != result={result!r}; "
+        f"page={[page.getByIndex(i).Name for i in range(page.getCount())]!r}"
+    )
     assert sorted(group.getByIndex(i).Name for i in range(group.getCount())) == ["A", "C"]
     # An edit by the returned index must reach the group and leave D, the last shape, alone.
     renamed = UpsertShape().execute(tctx, action="edit", index=result["index"], name="Flag", page=0)
