@@ -31,9 +31,8 @@ import re
 import struct
 import tempfile
 import time
-from contextlib import contextmanager
 from types import SimpleNamespace
-from typing import Any, Generator, final
+from typing import Any, final
 from urllib.parse import unquote
 
 
@@ -125,29 +124,39 @@ _OL_START_RE = re.compile(r"""(?is)<ol\b[^>]*\bstart\s*=\s*["']?(\d+)""")
 # ---------------------------------------------------------------------------
 
 
-@contextmanager
-def _batch_document_updates(doc: Any) -> Generator[None, None, None]:
+class _batch_document_updates:  # Named like a function: callers write ``with _batch_document_updates(doc):``.
     """Suppress view/layout while inserting many in-flow controls.
 
     Hidden-document import would need a second Writer, a content copy, and a
     form controller that often does not exist until the doc is shown. Locking
     ``XModel`` controllers on the live document is the same idea with one
     object: no scroll-to-end, no per-cell LayoutIdle. Nested lock is counted
-    in LibreOffice; always pair unlock in ``finally``.
+    in LibreOffice; always pair unlock in ``__exit__``.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
     """
-    locked = False
-    try:
+
+    _doc: Any
+    _locked: bool
+
+    def __init__(self, doc: Any) -> None:
+        self._doc = doc
+        self._locked = False
+
+    def __enter__(self) -> None:
         try:
-            doc.lockControllers()
-            locked = True
+            self._doc.lockControllers()
+            self._locked = True
             log.info("notebook import lockControllers")
         except Exception:
             log.debug("notebook import lockControllers failed", exc_info=True)
-        yield
-    finally:
-        if locked:
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if self._locked:
             try:
-                doc.unlockControllers()
+                self._doc.unlockControllers()
                 log.info("notebook import unlockControllers")
             except Exception:
                 log.debug("notebook import unlockControllers failed", exc_info=True)
@@ -1270,8 +1279,7 @@ def _split_markdown_image_src(raw: str) -> str:
 
 def _file_url_to_local_path(src: str) -> str:
     """Convert a file: URL to a local filesystem path with percent-decoding."""
-    from plugin.framework.url_utils import normalize_file_url
-    from plugin.scripting.sandbox import path_from_file_url
+    from plugin.framework.url_utils import normalize_file_url, path_from_file_url
 
     norm = normalize_file_url(src)
     try:

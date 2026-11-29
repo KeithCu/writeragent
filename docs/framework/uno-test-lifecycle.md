@@ -51,6 +51,21 @@ proof LibreOffice is healthy. If SalAbort still prints, `#698` fail-closed
 still names that test. Details and soak rates:
 [salabort-svxshape-close.md](../archive/salabort-svxshape-close.md).
 
+### Windows office death report
+
+When `urp_bridge_dead` is set at the end of `run_all_tests`, `_report_office_exit` waits up to 10 s (`_OFFICE_EXIT_WAIT_SEC`) for `_office.soffice_proc` and prints `OFFICE EXIT soffice_exit=<code> pids=<pids>`. On Windows it also queries the Application event log for `EventID=1000` entries mentioning `soffice` and prints each line as `OFFICE CRASH EVENT | <line>` (`onInitSignal` in `sal/osl/w32/signal.cxx` only excludes `SOFFICE.EXE` from WER, so `soffice.bin` crashes passed on by sal can still emit event 1000).
+
+`desktop/win32/source/loader.cxx:officeloader_impl` forwards `GetExitCodeProcess` from `soffice.bin` as `soffice.exe`'s exit code:
+
+| Exit code | Meaning | Source |
+|---|---|---|
+| `255` | sal's own handler chose `osl_Signal_ActKillApp` | `sal/osl/w32/signal.cxx:signalHandlerFunction` |
+| raw NTSTATUS (e.g. `3221225477 (0xC0000005)`) | handler passed the exception on (`EXCEPTION_CONTINUE_SEARCH`) | `sal/osl/w32/signal.cxx:signalHandlerFunction` |
+| `0x40000015` (expected, unconfirmed) | VCL `SalAbort` (`RaiseException` + `FatalAppExitW`, no stderr marker on `_WIN32`) | `vcl/source/app/salplug.cxx:SalAbort` |
+| `0` | clean exit, or `SalAbort`'s `RaiseException(0)` when sal returns `EXCEPTION_EXECUTE_HANDLER` (check the crash-event lines) | `vcl/source/app/salplug.cxx:SalAbort`, `sal/osl/w32/signal.cxx:signalHandlerFunction` |
+
+On Windows, `run_all_tests` also logs `OFFICE RESOURCES after <suite> pid=<pid> gdi=<cur>/<peak> user=<cur>/<peak> handles=<n> private_mb=<mb>` after each suite. Windows release builds do not set `ENABLE_HEADLESS` (`configure.ac` requires `using_freetype_fontconfig`), so `vcl/source/app/salplug.cxx:CreateSalInstance` falls through to the `"win"` VCL plugin and every hidden frame allocates real HWNDs and GDI/USER objects. Shard 2 deaths on Windows (GHA runs `46200094474`, `46218554528`, `46220788958`) all landed at tests 242–243 of the third office instance rather than on a single victim test. Added-scope restart-on-death is deferred pending Keith's decision on reversing the #3998 no-second-office rule above.
+
 **`@with_native_doc` Impress/Draw teardown (Windows):** GHA 35413789298
 (master `609490ec`, 0.8.77) and the same abort on `29079e14`: 122 UNO
 tests passed, leftover Writer reuse (`leftover_open=1`), then
@@ -815,6 +830,8 @@ terminal. `TEST end … OK` also prints `exit=` (`-` while the child lives).
 
 `*_uno.py` tests run in a separate Python process over URP. For code that soffice runs itself—for example `=PY()` / `=PROMPT()` during `setFormula` or `calculateAll`, add-in calls, document event or modify listeners, and dispatches—soffice runs its own installed copy in another process: `_seed_throwaway_profile` seeds a build of the worktree when running in a linked git worktree (a failed worktree build ends the run), and copies the user-level installed OXT in the main checkout, CI, and release verification. `unittest.mock.patch` and monkeypatching in the test process therefore do nothing there. Drive real inputs instead (failing code, real tokens, or a real over-limit sleep). When soffice must see a setting, use `profile_setting(key, value)` (it waits out soffice's 2 s config cache on entry and exit, so the value does not leak into the next test), `patch_profile_config` (then `settle_soffice_config`), or `repo_venv_in_profile` from `tests/harness/uno_profile_config.py`. To exercise a timeout, lower the setting instead of waiting out the default; the `=PY()` timeout test in `tests/calc/python/test_function_uno.py` sets `scripting.python_exec_timeout` to its 1 s minimum. Put pure mapping checks in pytest (`tests/calc/python/test_function.py`). Client `save()` also reaches the live profile, including after a recycle, and needs the same `settle_soffice_config` wait. A patch in a UNO test is fine when the test calls the patched module's function directly in-process, for example `PythonFunction(ctx).py(doc, …)`.
 
+A UNO test that calls `perform_deferred_spill` or `cleanup_orphans` itself, on a spillable `=PY()` formula, shares the cells with the spill that soffice's own WriterAgent copy (separate `WorkbookState`) performs for that formula. Such a test turns AutoCalc off first (`_disable_office_autocalc` in `tests/calc/python/test_spill_uno.py`), so soffice never interprets the formula (`ScFormulaCell::NeedsInterpret`, `sc/inc/formulacell.hxx`); the pooled-doc reset turns AutoCalc back on.
+
 ### Use only the standard library and LibreOffice
 
 CI runs `*_uno.py` with LibreOffice's Python, which has no `pytest` and may lack `Pillow`. A missing module fails the test. Use `unittest.TestCase().assertRaises…` and `unittest.SkipTest`.
@@ -833,7 +850,7 @@ Writer's `getString()` joins paragraphs with CRLF on Windows (`SwUnoCursorHelper
 
 ### Close reloaded documents inside `TemporaryDirectory`
 
-On Windows an open file handle cannot be unlinked, so `with tempfile.TemporaryDirectory()` fails with `WinError 32` if the `finally: reloaded.close(True)` runs outside the `with` block. Place `reloaded = None` and `try: ... finally: if reloaded is not None: reloaded.close(True)` inside the `with tempfile.TemporaryDirectory()` block.
+On Windows an open document holds its file (`SfxMedium::LockOrigFileOnDemand`, `sfx2/source/doc/docfile.cxx`), so `with tempfile.TemporaryDirectory()` fails with `WinError 32` while any document saved or loaded there is still open. Place `reloaded = None` and `try: ... finally: if reloaded is not None: reloaded.close(True)` inside the `with` block. Do not `storeAsURL` the pooled `@with_native_doc` Writer or Calc into a temporary directory: the pool wipes that document but does not close it, so it keeps the lock and its URL into later tests. Open an owned document with `TestingFactory.create_native_doc` inside the `with` block and close it there.
 
 ### Give each open of a saved file its own copy
 
@@ -980,7 +997,7 @@ SalAbort / child exit after an OK body prints
 `office death before TEST call` for the gap). That is harness attribution,
 not a product retry.
 
-Grep: `LIFECYCLE`, `previous=`, `Unspecified Application Error`, `soffice_exit=`.
+Grep: `LIFECYCLE`, `previous=`, `Unspecified Application Error`, `soffice_exit=`, `OFFICE EXIT`.
 The victim is `current=`; the likely killer is `previous=` / `last_ok=` when
 `result=OK`.
 

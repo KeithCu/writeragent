@@ -262,10 +262,12 @@ def test_replace_xtext_with_html_rollback_failure_keeps_code():
     undo_mgr.undo.side_effect = RuntimeError("undo boom")
     model.getUndoManager.return_value = undo_mgr
 
-    with pytest.raises(ToolExecutionError, match="could not be rolled back") as exc_info:
+    with pytest.raises(ToolExecutionError, match="Rollback failed") as exc_info:
         replace_xtext_with_html(text, "<p>New</p>", model=model)
 
     assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "import boom" in str(exc_info.value)
+    assert "undo boom" in str(exc_info.value)
 
 
 
@@ -1904,7 +1906,7 @@ def test_run_writer_mutation_with_optional_review_import_error():
 
     from plugin.writer.html_import import run_writer_mutation_with_optional_review
 
-    apply_fn = MagicMock()
+    apply_fn = MagicMock(return_value="outcome")
     real_import = __import__
 
     def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
@@ -1912,9 +1914,13 @@ def test_run_writer_mutation_with_optional_review_import_error():
             raise ImportError("No module named 'plugin.writer.edit_review'")
         return real_import(name, globals, locals, fromlist, level)
 
-    with patch("builtins.__import__", side_effect=import_without_edit_review):
-        run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn)
-    apply_fn.assert_called_once()
+    with (
+        patch("builtins.__import__", side_effect=import_without_edit_review),
+        patch("plugin.writer.html_import.record_changes.is_recording_changes", side_effect=[False, True]),
+    ):
+        assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", False)
+        assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", True)
+    assert apply_fn.call_count == 2
 
 
 @contextmanager
@@ -2522,3 +2528,28 @@ def test_split_nested_links_handles_inner_links_and_leaves_malformed_or_bookmark
     assert _split_nested_links(quoted_id_text) == (
         '<p><a href="o" title="see id=5">a </a><a href="i">b</a><a href="o" title="see id=5"> c</a></p>'
     )
+
+
+def test_deletion_shape_skips_redline_scan_when_no_break_eligible():
+    from plugin.writer import html_import, record_changes
+
+    model = MagicMock()
+    text_obj = MagicMock()
+    rng = MagicMock()
+    prev_cur = MagicMock()
+    prev_cur.goLeft.return_value = False
+    follow_cur = MagicMock()
+    follow_cur.goRight.return_value = False
+    text_obj.createTextCursorByRange.side_effect = [prev_cur, follow_cur]
+
+    with (
+        patch.object(record_changes, "has_redline_covering") as covering,
+        patch.object(record_changes, "has_redline_overlapping") as overlapping,
+    ):
+        shape, doomed = html_import._deletion_shape(model, text_obj, rng)
+
+    assert shape == "text"
+    assert doomed is rng
+    covering.assert_not_called()
+    overlapping.assert_not_called()
+    model.getRedlines.assert_not_called()

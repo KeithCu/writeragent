@@ -282,6 +282,8 @@ def test_insert_field_basic():
 
 
 def test_insert_field_search_rolls_back_failed_insert(monkeypatch):
+    from plugin.tests.testing_utils import FakeUndoManager
+
     ctx, doc, comp_ctx, smgr = _create_mock_ctx()
 
     cursor_mock = MagicMock()
@@ -292,17 +294,18 @@ def test_insert_field_search_rolls_back_failed_insert(monkeypatch):
     field_mock = MagicMock()
     doc.createInstance.side_effect = [master_mock, field_mock]
 
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    entered = {}
-    mgr.enterUndoContext.side_effect = lambda t: entered.__setitem__("title", t)
-    mgr.getAllUndoActionTitles.side_effect = lambda: (entered.get("title"),)
+    mgr = FakeUndoManager()
     doc.getUndoManager.return_value = mgr
 
     text_mock = MagicMock()
     text_mock.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     cursor_mock.getText.return_value = text_mock
-    text_mock.insertTextContent.side_effect = RuntimeError("insert failed")
+
+    def _fail_insert(*_args, **_kwargs):
+        mgr.record()
+        raise RuntimeError("insert failed")
+
+    text_mock.insertTextContent.side_effect = _fail_insert
 
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda ctx, t, o, **k: cursor_mock)
 
@@ -313,7 +316,7 @@ def test_insert_field_search_rolls_back_failed_insert(monkeypatch):
     assert "rolled back" in res["message"]
     assert "insert failed" in res["message"]
     cursor_mock.setString.assert_called_once_with("")
-    mgr.undo.assert_called_once()
+    assert mgr.undone == 1
 
 
 def test_insert_field_search_locked_undo_does_not_delete(monkeypatch):
@@ -610,7 +613,7 @@ def test_insert_field_flags_tracked_only_when_recorded(recording: bool):
     cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.specialized.mail_merge.insert_recorded_content", return_value=recording),
+        patch("plugin.writer.target_resolver.is_recording_changes", return_value=recording),
     ):
         res = InsertField().execute(
             ctx,

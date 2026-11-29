@@ -1112,8 +1112,8 @@ def test_outline_undo_says_when_rollback_fails():
     with patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="Agent Edit"):
         with pytest.raises(ToolExecutionError) as exc_info:
             ApplyDocumentContent()._outline_undo(doc, session, failing_run)
-    assert exc_info.value.code == "HYPERLINK_UPDATE_FAILED"
-    assert "could not be rolled back" in str(exc_info.value)
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "undo failed" in str(exc_info.value)
     assert "boom" in str(exc_info.value)
 
     mgr.undo.side_effect = None
@@ -1359,10 +1359,9 @@ def test_emptied_table_delete_reraises_disposed():
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[(MagicMock(), "T1")]), \
          patch("plugin.writer.apply_document_content.record_table_deletions",
                       side_effect=DisposedException("gone")):
-        with pytest.raises(Exception) as exc_info:
+        with pytest.raises(DocumentDisposedError):
             ApplyDocumentContent().execute(
                 ctx, target="search", old_content="x", content="")
-    assert "DisposedException" in type(exc_info.value).__name__
 
 
 @pytest.mark.timeout(5)
@@ -1710,7 +1709,6 @@ def test_one_string_and_list_content_reach_import_the_same() -> None:
 
 
 def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() -> None:
-    from types import SimpleNamespace
 
     ctx = _edit_ctx()
     tables = MagicMock()
@@ -1730,15 +1728,13 @@ def test_all_matches_table_insert_unchanged_count_returns_table_insert_failed() 
          ), \
          patch("plugin.writer.apply_document_content.commit_or_rollback") as mock_cor:
         def run_mutate(_doc, _title, mutate, session=None):
+            from plugin.doc.compound_undo import UndoOutcome
+
             try:
                 mutate()
-                return SimpleNamespace(
-                    mutate_error=None, rolled_back=False, nothing_landed=False, rollback_error=None
-                )
+                return UndoOutcome()
             except Exception as exc:
-                return SimpleNamespace(
-                    mutate_error=exc, rolled_back=True, nothing_landed=True, rollback_error=None
-                )
+                return UndoOutcome(mutate_error=exc, rolled_back=True)
 
         mock_cor.side_effect = run_mutate
         res = ApplyDocumentContent().execute(
@@ -1872,3 +1868,55 @@ def test_dry_run_refuses_what_the_edit_refuses() -> None:
     assert res["code"] == "INVALID_PARAM"
     assert res["code"] == expected["code"]
     assert res["message"] == expected["message"]
+
+
+@pytest.mark.parametrize("content", ["bar", "<b>bar</b>"])
+def test_single_search_replace_refuses_when_undo_locked(content: str) -> None:
+    from plugin.doc.compound_undo import undo_unavailable_message
+
+    ctx = _edit_ctx()
+    ctx.doc.getUndoManager.return_value.isLocked.return_value = True
+    found = MagicMock()
+    found.getString.return_value = "foo"
+    found.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(False, False))), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.record_preserve_replace") as mock_preserve, \
+         patch("plugin.writer.html_import.replace_single_range_with_content") as mock_html:
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="foo", content=content,
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("this content edit")
+    mock_preserve.assert_not_called()
+    mock_html.assert_not_called()
+
+
+def test_html_insert_refuses_when_undo_locked() -> None:
+    from plugin.doc.compound_undo import undo_unavailable_message
+
+    ctx = _edit_ctx()
+    ctx.doc.getUndoManager.return_value.isLocked.return_value = True
+    with patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.html_import.insert_content_at_position") as mock_insert:
+        res = ApplyDocumentContent().execute(
+            ctx, target="end", content="<p>Added</p>",
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("this content edit")
+    mock_insert.assert_not_called()
+
+
+def test_format_change_check_skips_redlines_when_unrecorded() -> None:
+    from plugin.writer.apply_document_content import _format_change_check
+
+    class _NoRedlineReadDoc:
+        def getRedlines(self) -> Any:
+            raise AssertionError("getRedlines must not be read when unrecorded")
+
+    kept, refusal, own = _format_change_check(_NoRedlineReadDoc(), ["r"], False)
+    assert kept == ["r"]
+    assert refusal is None
+    assert own is False

@@ -924,3 +924,81 @@ def test_single_accept_reread_failure_undoes_and_reports():
     assert res["status"] == "error"
     assert "re-read" in res["message"]
     ctx.doc.getUndoManager().undo.assert_called_once()
+
+
+def test_hidden_markup_overlap_refusal_quotes_listed_index():
+    ctx, dispatcher, _frame, _ = _create_mock_ctx()
+    text_mock = MagicMock()
+    text_mock.compareRegionStarts.return_value = -1
+
+    def _mk(author, comment):
+        r = _fake_redline(comment, author=author, text_mock=text_mock)
+        start = MagicMock()
+        start.getText.return_value = text_mock
+        orig = r.getPropertyValue.side_effect
+        r.getPropertyValue.side_effect = lambda prop, o=orig, s=start: s if prop in ("RedlineStart", "RedlineEnd") else o(prop)
+        return r
+
+    r_a = _mk("Alice", "first")
+    r_b = _mk("Bob", "second")
+    # Listed order (hidden markup): [r_a, r_b] -> r_b is at index 1.
+    # Shown order (RedlinesShown): [r_b, r_a] -> r_b moves to target_index 0.
+    enum_calls = {"n": 0}
+    redlines_mock = MagicMock()
+    redlines_mock.getCount.return_value = 2
+
+    def _create_enum():
+        enum_calls["n"] += 1
+        seq = [r_a, r_b] if enum_calls["n"] == 1 else [r_b, r_a]
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = lambda: len(seq) > 0
+        enum.nextElement.side_effect = lambda: seq.pop(0)
+        return enum
+
+    redlines_mock.createEnumeration.side_effect = _create_enum
+    ctx.doc.getRedlines.return_value = redlines_mock
+
+    shown_cm = MagicMock()
+    shown_cm.__enter__.return_value = SimpleNamespace(changed=True)
+    shown_cm.__exit__.return_value = False
+    with patch("plugin.writer.tracking.RedlinesShown", return_value=shown_cm):
+        res = ManageTrackedChanges().execute(ctx, action="accept", index=1)
+
+    assert res["status"] == "error"
+    assert "index 1 overlaps" in res["message"]
+    assert "index 0" not in res["message"]
+    dispatcher.executeDispatch.assert_not_called()
+
+
+def test_track_changes_stop_warns_about_record_wait_mode():
+    ctx, _, _, _ = _create_mock_ctx()
+    with patch("plugin.writer.tracking.get_agent_edit_review_mode", return_value="record"):
+        res = TrackChangesStop().execute(ctx)
+    assert res["status"] == "ok"
+    assert "Record or Wait" in res["warning"]
+    assert "tracking_stop has no effect on agent edits" in res["warning"]
+
+
+def test_track_changes_stop_with_pending_changes_in_off_mode_omits_record_wait_note():
+    ctx, _, _, _ = _create_mock_ctx()
+    ctx.doc.getRedlines.return_value.getCount.return_value = 2
+    with patch("plugin.writer.tracking.get_agent_edit_review_mode", return_value="off"):
+        res = TrackChangesStop().execute(ctx)
+    assert res["status"] == "ok"
+    assert "2 pending tracked changes" in res["warning"]
+    assert "tracking_stop has no effect on agent edits" not in res["warning"]
+
+
+def test_hidden_markup_overlap_other_bounds_error_omits_shown_index():
+    from plugin.writer.tracking import _overlap_refusal
+
+    target_text = MagicMock()
+    start = MagicMock()
+    start.getText.return_value = target_text
+    r_other = MagicMock()
+    r_other.getPropertyValue.side_effect = RuntimeError("unreadable bounds")
+    msg = _overlap_refusal(1, 0, [MagicMock(), r_other], start, start)
+    assert msg is not None
+    assert "another tracked change" in msg
+    assert "index 1" not in msg
+    assert "index 0" not in msg

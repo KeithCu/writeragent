@@ -1157,3 +1157,21 @@ def test_append_finish_fallback_names_a_failed_setstring(monkeypatch):
     assert warning is not None
     assert "setString failed" in warning
     assert "text was kept" not in warning
+
+
+def test_ignore_cache_invalidation_preserves_pyuno_exception_and_restores_depth():
+    from plugin.doc import document_helpers
+    from plugin.doc.document_helpers import DocumentService
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    svc = DocumentService()
+    start_depth = document_helpers._IGNORE_DEPTH
+    err = PyUnoSimulatedException("cache ignore boom")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with svc.ignore_cache_invalidation():
+            assert document_helpers._IGNORE_DEPTH == start_depth + 1
+            raise err
+
+    assert caught.value is err
+    assert document_helpers._IGNORE_DEPTH == start_depth

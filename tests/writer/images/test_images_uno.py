@@ -14,7 +14,7 @@ from plugin.tests.testing_utils import logo_32_path, pinned_writer_tool_context,
 from plugin.writer.images.image_tools import insert_image_at_locator
 from plugin.writer.images.images import ImageDelete, ImageGetInfo, ImageInsert, ImageList
 from plugin.draw.shapes import DeleteShape
-from tests.writer.doc_builders import list_redlines
+from tests.writer.doc_builders import list_redline_types, list_redlines
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
 
 
@@ -134,8 +134,7 @@ def _verify_recorded_insert(doc, ctx, insert_fn, text_obj, *, undo_redo=False):
     expected_text = text_obj.getString()
     before_graphics = doc.getGraphicObjects().getCount()
     assert insert_fn() is not None
-    assert doc.getRedlines().getCount() == 1
-    assert doc.getRedlines().getByIndex(0).getPropertyValue("RedlineType") == "Insert"
+    assert list_redline_types(doc) == ["Insert"]
     assert "x" not in text_obj.getString()
 
     if undo_redo:
@@ -144,8 +143,7 @@ def _verify_recorded_insert(doc, ctx, insert_fn, text_obj, *, undo_redo=False):
         assert doc.getRedlines().getCount() == 0
         assert text_obj.getString() == expected_text
         um.redo()
-        assert doc.getRedlines().getCount() == 1
-        assert doc.getRedlines().getByIndex(0).getPropertyValue("RedlineType") == "Insert"
+        assert list_redline_types(doc) == ["Insert"]
 
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
     assert doc.getRedlines().getCount() == 0
@@ -153,8 +151,7 @@ def _verify_recorded_insert(doc, ctx, insert_fn, text_obj, *, undo_redo=False):
     assert doc.getGraphicObjects().getCount() == before_graphics
 
     assert insert_fn() is not None
-    assert doc.getRedlines().getCount() == 1
-    assert doc.getRedlines().getByIndex(0).getPropertyValue("RedlineType") == "Insert"
+    assert list_redline_types(doc) == ["Insert"]
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
     assert doc.getRedlines().getCount() == 0
     assert doc.getGraphicObjects().getCount() == before_graphics + 1
@@ -224,8 +221,7 @@ def test_image_insert_and_delete_tracked_uno(ctx, doc):
             assert res_hdr0["pending_review"] is True
             assert "review_mode" not in res_hdr0
             assert res_hdr0.get("style_unreviewed") is True
-            assert doc.getRedlines().getCount() == 1
-            assert doc.getRedlines().getByIndex(0).getPropertyValue("RedlineType") == "Insert"
+            assert list_redline_types(doc) == ["Insert"]
             header_obj = hdr_text.getPropertyValue("HeaderText")
             assert "x" not in header_obj.getString()
             execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")

@@ -52,7 +52,11 @@ Before vs. after `TrackedDeletions` binary search on the redlined 301-page fixtu
 | get_tree heading_only | 0.548 | 0.491 |
 | get_tree default | 0.603 | 0.482 |
 
+Measured on `2026-11-28` (DN-A5, LibreOffice `26.8.3.1`, `Intel Core Ultra 7 258V`, load average 5–10): for the redlined 301-page fixture, `get_content full` reads from a hidden copy written by `_store_flat_odf_showing_changes` (~0.29–0.51 s export + ~1.35–1.80 s hidden load), raising the median from 6.40 s to 7.63 s (+1.2 s, ~+19%; no-changes path unchanged at 3.00 s in the same run).
+
 ## Observations
+
+- **Extra hidden-copy load on redlined full reads:** `get_content` with pending deletions loads one more hidden copy via `_hidden_copy_showing_changes`, which raises exposure to the intermittent `soffice` URP crash (B7) in UNO test runs.
 
 - **`search` (~3.1× slower than no-changes):** `TrackedDeletions` (`plugin/doc/text_helpers.py`) splits pending deletions into ordered runs and binary searches `SwXTextRange` bounds in `overlaps`, instead of scanning all 244 deletions per hit across ~3,791 hits. Part of the remaining cost over no-changes is #4006's portion walk of each split paragraph and `visible_text` call for overlapping hits.
 - **`table_get_cells` (~1.8× slower than no-changes):** `TrackedDeletions.state_at` (`plugin/doc/text_helpers.py`) uses the same binary search per cell.

@@ -31,7 +31,7 @@ def writer_ctx():
     return ctx
 
 
-@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_doc")
+@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_writer", return_value=False)
 @patch("plugin.framework.queue_executor.main.call")
 @patch("plugin.calc.symbolic_math.run_domain")
 def test_symbolic_math_happy_path(mock_run, mock_main_thread, mock_insert, writer_ctx):
@@ -71,7 +71,7 @@ def test_symbolic_math_in_python_domain():
     assert "math_run_symbolic" in names
     assert "python_run_script" in names
 
-@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_doc")
+@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_writer", return_value=False)
 @patch("plugin.framework.queue_executor.main.call")
 @patch("plugin.calc.symbolic_math.run_domain")
 def test_symbolic_math_keeps_ipc_off_main_thread(mock_run, mock_main_thread, mock_insert, writer_ctx):
@@ -196,7 +196,7 @@ def test_symbolic_math_forwards_tool_context_for_stop(mock_run, writer_ctx):
     assert mock_run.call_args.args[2] is writer_ctx.doc
 
 
-@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_doc")
+@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_writer")
 @patch("plugin.calc.symbolic_math.run_domain")
 def test_symbolic_math_does_not_insert_stopped_result(mock_run, mock_insert, writer_ctx):
     mock_run.return_value = {"status": "error", "code": "USER_STOPPED", "message": "Stopped."}
@@ -338,3 +338,47 @@ def test_symbolic_math_accepted_keys_match_child_signatures(mock_run, writer_ctx
     accepted = set(result["message"].split("Accepted: ")[1].rstrip(".").split(", "))
     assert accepted == expected
     mock_run.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", ["off", "record"])
+@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_writer", return_value=True)
+@patch("plugin.framework.queue_executor.main.call")
+@patch("plugin.calc.symbolic_math.run_domain")
+def test_symbolic_math_writer_flags_recorded_insert(mock_run, mock_main_thread, _mock_insert, writer_ctx, mode):
+    mock_run.return_value = {
+        "status": "ok",
+        "helper": "symbolic_simplify",
+        "latex": "2",
+        "text": "2",
+    }
+    mock_main_thread.side_effect = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+
+    with patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value=mode):
+        result = _tool().execute_safe(writer_ctx, helper="symbolic_simplify", params={"expression": "1+1"})
+
+    assert result["status"] == "ok"
+    assert result["tracked"] is True
+    assert result["pending_review"] is True
+    if mode == "off":
+        assert "review_mode" not in result
+    else:
+        assert result["review_mode"] == "record"
+
+
+@patch("plugin.calc.symbolic_math.insert_symbolic_result_into_writer", return_value=False)
+@patch("plugin.framework.queue_executor.main.call")
+@patch("plugin.calc.symbolic_math.run_domain")
+def test_symbolic_math_writer_unrecorded_has_no_tracked(mock_run, mock_main_thread, _mock_insert, writer_ctx):
+    mock_run.return_value = {
+        "status": "ok",
+        "helper": "symbolic_simplify",
+        "latex": "2",
+        "text": "2",
+    }
+    mock_main_thread.side_effect = lambda fn, *args, **kwargs: fn(*args, **kwargs)
+
+    result = _tool().execute_safe(writer_ctx, helper="symbolic_simplify", params={"expression": "1+1"})
+
+    assert result["status"] == "ok"
+    assert "tracked" not in result
+    assert "pending_review" not in result

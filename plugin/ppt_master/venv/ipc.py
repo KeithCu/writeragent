@@ -53,6 +53,9 @@ def _read_host_response(context: str) -> dict[str, Any]:
     return response
 
 
+PPT_MASTER_STOPPED_MSG = "PPT-Master stopped by user."
+
+
 class UserStopped(Exception):
     """Host reported Stop. The child turn must return USER_STOPPED.
 

@@ -374,6 +374,40 @@ def test_insert_vision_structure_merge_failure_undoes_write(mock_anchor, mock_br
     assert fake_undo.undone == 1
 
 
+@patch("plugin.calc.vision_egress.CellManipulator")
+@patch("plugin.calc.vision_egress.CalcBridge")
+@patch("plugin.calc.vision_egress.calc_output_anchor_from_graphic", return_value=("Sheet1", 0, 0))
+def test_insert_vision_structure_failed_rollback_raises_rollback_failed(
+    mock_anchor, mock_bridge, mock_manipulator_cls
+):
+    from plugin.doc.compound_undo import RollbackFailedError
+
+    manipulator = MagicMock()
+    manipulator.merge_cells.side_effect = RuntimeError("merge boom")
+    mock_manipulator_cls.return_value = manipulator
+    fake_undo = FakeUndoManager(undo_error=RuntimeError("undo broke"))
+    doc = MagicMock()
+    doc.getUndoManager.return_value = fake_undo
+
+    result = {
+        "helper": "extract_structure",
+        "tables": [
+            {
+                "name": "t",
+                "columns": ["A", "B"],
+                "rows": [["1", "2"]],
+                "spans": [{"row": 0, "col": 0, "rowspan": 1, "colspan": 2}],
+            }
+        ],
+    }
+    with pytest.raises(RollbackFailedError) as exc_info:
+        insert_vision_structure_into_calc(doc, result)
+
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "merge boom" in str(exc_info.value)
+    assert "undo broke" in str(exc_info.value)
+
+
 def test_calc_output_anchor_uses_kept_graphic_not_selection():
     doc = MagicMock()
     doc.getSheets.return_value.getByIndex.return_value.getName.return_value = "Sheet1"

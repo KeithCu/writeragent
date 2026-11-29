@@ -347,13 +347,10 @@ class InsertField(ToolWriterMailMergeBase):
         field = doc.createInstance("com.sun.star.text.textfield.Database")
         field.attachTextFieldMaster(master)
 
-        recorded = False
-
         def insert(cursor: Any) -> None:
-            nonlocal recorded
-            recorded = insert_recorded_content(doc, cursor.getText(), cursor, field)
+            insert_recorded_content(doc, cursor.getText(), cursor, field)
 
-        err = insert_at_target(
+        err, recorded = insert_at_target(
             ctx,
             kwargs,
             insert,

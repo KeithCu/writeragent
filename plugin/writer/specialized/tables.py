@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 _T = TypeVar("_T")
 
-from plugin.doc.compound_undo import UndoStepOrRollback, rollback_failed_error
+from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
     KeepViewSelection,
@@ -46,6 +46,7 @@ from plugin.writer.record_changes import (
     redline_spans,
 )
 from plugin.writer.review_scan import scan_redlines
+from plugin.writer.search import unrecorded_replace_refusals
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
@@ -53,6 +54,7 @@ from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_
 from ..table_nesting import (
     cell_hosted_table_names,
     cell_plain_siblings,
+    host_paragraphs,
     set_host_paragraphs,
 )  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..target_resolver import request_selection_range
@@ -74,6 +76,23 @@ _CELL_DELETION_REFUSAL = (
     "user; with Track Changes on the rewrite is recorded as a tracked change. Do not accept or reject "
     "the deletion yourself."
 )
+_CELL_INSERTION_REFUSAL = (
+    "Cell %s of table '%s' holds another author's pending tracked insertion. With Track Changes off, "
+    "rewriting it would change that insertion without a trace (rejecting it would keep the new text, "
+    "or the table or row it inserted), so the cell was not changed. Tell the user; with Track Changes "
+    "on the rewrite is recorded as a tracked change unless the insertion is of the table or row itself, "
+    "which the user must accept or reject first. Do not accept or reject the insertion yourself."
+)
+
+
+def _refuse_unrecorded_cell_write(
+    doc: Any, deletions: TrackedDeletions, ranges: list[Any], cell_name: str, name: str
+) -> None:
+    """Raise ToolExecutionError when an unrecorded cell write would alter a pending tracked change."""
+    for code in unrecorded_replace_refusals(doc, deletions, ranges):
+        if code is not None:
+            msg = _CELL_DELETION_REFUSAL if code == "MATCH_CROSSES_DELETION" else _CELL_INSERTION_REFUSAL
+            raise ToolExecutionError(msg % (cell_name, name), code=code)
 _STRUCK_ROW_REFUSAL = (
     "Cell %s of table '%s' is in a row that is pending deletion as a tracked change (table_get_cells "
     "lists it in deleted_rows). Writing into it would keep the row when the user accepts the deletion, "
@@ -652,28 +671,27 @@ def _column_span(grid: list[list[_Box]], left: int, right: int) -> int:
 def _wide_box(grid: list[list[_Box]], idx: int) -> tuple[int, int, int, int] | None:
     """Widest merged box in column *idx*: ``(row, col, span, doomed_columns)``, or None.
 
-    Only named cells count; a box covered by a vertical merge is reported through
-    the cell that starts above it.
+    Covered boxes (``name is None`` from a vertical merge) are included when checking
+    whether a row has multiple boxes in the band or contributes to the doomed span,
+    because ``SwDoc::DeleteCol`` expands across them too; the reported cell is the
+    widest named cell in the band.
 
     ``SwXTableColumns::removeByIndex`` (``sw/source/core/unocore/unotbl.cxx``) calls
     ``SwDoc::DeleteCol`` (``sw/source/core/docnode/ndtbl.cxx``), which expands the
     selection across any wider cell; a full-width row makes LibreOffice delete the whole table.
     """
-    coords = [
-        (row, col)
-        for row, col in _column_band(grid, idx)
-        if grid[row][col][0] is not None
-    ]
-    rows = [row for row, _col in coords]
+    band = _column_band(grid, idx)
+    rows = [row for row, _col in band]
     if len(set(rows)) == len(rows):
         return None
+    named = [(row, col) for row, col in band if grid[row][col][0] is not None]
     spans = [
         (_column_span(grid, grid[row][col][1], grid[row][col][2]), row, col)
-        for row, col in coords
+        for row, col in named
     ]
     span, row, col = max(spans, key=lambda item: item[0])
-    left_min = min(grid[r][c][1] for r, c in coords)
-    right_max = max(grid[r][c][2] for r, c in coords)
+    left_min = min(grid[r][c][1] for r, c in band)
+    right_max = max(grid[r][c][2] for r, c in band)
     doomed = _column_span(grid, left_min, right_max)
     return row, col, span, doomed
 
@@ -923,20 +941,14 @@ def _delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: st
 def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], _T]) -> _T:
     """Run a Writer table mutation with optional review inside an undo rollback guard.
 
-    A failed rollback is reported as ROLLBACK_FAILED because the band, table or cell edit may
-    already be in the document.
+    A failed rollback raises ``RollbackFailedError`` from the guard because the band,
+    table or cell edit may already be in the document.
     """
     # The guard stays outside record_mutation, which keeps its own undo group open while apply
     # runs: XUndoManager.undo refuses inside an open context (impl_doUndoRedo in
     # framework/source/fwe/helper/undomanagerhelper.cxx).
-    group = UndoStepOrRollback(doc, title)
-    try:
-        with group:
-            return record_write(doc, uno_ctx, apply)[0]
-    except Exception as exc:
-        if group.rollback_error is not None:
-            raise rollback_failed_error(group.rollback_error, exc) from exc
-        raise
+    with UndoStepOrRollback(doc, title):
+        return record_write(doc, uno_ctx, apply)[0]
 
 
 def _protected_with_hosts(doc: Any, table: Any, names: list[str], nesting: dict[str, Any]) -> list[str]:
@@ -1022,7 +1034,7 @@ def raise_if_protected_cells(model: Any) -> None:
         )
 
 
-def _require_no_protected_cells(doc: Any, table: Any) -> None:
+def _require_no_protected_cells(doc: Any, table: Any, *, from_clear: bool = False) -> None:
     """Refuse to delete a table that has, or sits inside, a protected cell or protected section.
 
     LibreOffice's Delete Table does nothing then (SwDoc::DeleteRowCol, ndtbl.cxx; SwEditShell::Delete,
@@ -1031,18 +1043,30 @@ def _require_no_protected_cells(doc: Any, table: Any) -> None:
     """
     names = _writer_named_cells(table)
     if (lock := edit_lock(doc, table.getCellByName(names[0]), cells=names, table=table)) is not None:
+        if from_clear and lock.code == "CELLS_PROTECTED":
+            raise ToolExecutionError(
+                "Clearing the last text of table '%s' would delete the table, which is refused "
+                "because cell(s) %s are protected. Use table_set_cell to clear just an unprotected "
+                "cell, or ask the user to unprotect them first (Table > Unprotect Cells)."
+                % (table.getName(), lock.subject),
+                code="CELLS_PROTECTED",
+            )
         raise ToolExecutionError(lock.message, code=lock.code)
 
 
-def delete_writer_table(doc: Any, uno_ctx: Any, table: Any, name: str, nesting: dict[str, Any]) -> bool:
+def delete_writer_table(
+    doc: Any, uno_ctx: Any, table: Any, name: str, nesting: dict[str, Any], *, from_clear: bool = False
+) -> bool:
     """Remove *table*. True when the deletion was recorded as a tracked change.
 
     Refuses with ``CELLS_PROTECTED`` or ``PROTECTED_SECTION`` when the table has, or sits inside,
-    a protected cell or protected section. ``table_delete`` and ``apply_content`` both call this.
-    The caller wraps it in the EditReviewSession it already has, so RecordChanges is on before the
-    tracked path runs. A second review wrapper here would nest sessions and tag the redlines twice.
+    a protected cell or protected section. ``from_clear`` means ``apply_content`` is clearing the
+    table's last text, so the refusal says that and points to ``table_set_cell``. ``table_delete``
+    and ``apply_content`` both call this. The caller wraps it in the EditReviewSession it already
+    has, so RecordChanges is on before the tracked path runs. A second review wrapper here would
+    nest sessions and tag the redlines twice.
     """
-    _require_no_protected_cells(doc, table)
+    _require_no_protected_cells(doc, table, from_clear=from_clear)
     if uno_read(lambda: is_recording_changes(doc), False):
         if _table_pending_insertion(doc, table, name, redline_spans(doc)):
             raise _pending_insertion_error("Table '%s'" % name, "table")
@@ -1066,7 +1090,7 @@ def record_table_deletions(session: Any, doc: Any, ctx: Any, doomed: list[tuple[
 
         def _apply(table: Any = table, name: str = name, nesting: dict[str, Any] = nesting) -> None:
             nonlocal tracked
-            if delete_writer_table(doc, uno_ctx, table, name, nesting):
+            if delete_writer_table(doc, uno_ctx, table, name, nesting, from_clear=True):
                 tracked = True
 
         session.record_mutation(_apply)
@@ -1284,7 +1308,9 @@ class TableSetCell(ToolWriterTableBase):
         "(CELLS_PROTECTED, PROTECTED_SECTION), a cell in a row pending "
         "deletion (MATCH_CROSSES_DELETION), while changes are recorded a cell holding another author's "
         "pending insertion of its table or row (CELL_IN_PENDING_INSERTION) and, while Track Changes is off, "
-        "a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION)."
+        "a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION) or another author's pending "
+        "insertion (MATCH_IN_PENDING_INSERTION); for a cell that hosts nested tables only its host "
+        "paragraphs are checked."
     )
     is_mutation: bool | None = True
     parameters: dict[str, Any] | None = {
@@ -1351,12 +1377,17 @@ class TableSetCell(ToolWriterTableBase):
 
             def _apply() -> None:
                 nonlocal recorded
-                if nested:
-                    # setString on a host cell wipes nested TextTables. Rewrite host paragraphs instead.
-                    set_host_paragraphs(cell, new)
-                    recorded = is_recording_changes(ctx.doc)
-                    return
                 recording = is_recording_changes(ctx.doc)
+                if nested:
+                    # setString on a host cell wipes nested TextTables, so only host paragraphs are
+                    # written and those paragraphs are what is checked.
+                    if not recording:
+                        _refuse_unrecorded_cell_write(
+                            ctx.doc, deletions, list(host_paragraphs(cell)), cell_name, name
+                        )
+                    set_host_paragraphs(cell, new)
+                    recorded = recording
+                    return
                 spans = redline_spans(ctx.doc) if recording else []
                 span = cell.createTextCursor()
                 span.gotoStart(False)
@@ -1367,13 +1398,10 @@ class TableSetCell(ToolWriterTableBase):
                 span.gotoEnd(True)
                 if recording:
                     refuse_edit_over_pending_insertion(ctx.doc, span, review_authors.office_author(uno_ctx), spans)
-                # An untracked replace writes into the struck run, and setString removes another
-                # author's deletion.
-                elif deletions.overlaps(span):
-                    raise ToolExecutionError(
-                        _CELL_DELETION_REFUSAL % (cell_name, name),
-                        code="MATCH_CROSSES_DELETION",
-                    )
+                # An untracked replace writes into the struck run or splits new text out of
+                # another author's insertion, and setString removes a deletion.
+                else:
+                    _refuse_unrecorded_cell_write(ctx.doc, deletions, [span], cell_name, name)
                 # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An
                 # in-place replace would keep them, and Writer would recompute the cell text over
                 # the edit.
@@ -1523,7 +1551,8 @@ class ManageTableStructure(ToolWriterTableBase):
                         )
                     return False
 
-                tracked = _mutate_or_rollback(ctx.doc, uno_ctx, "WriterAgent: Delete %s" % axis_arg, _apply)
+                undo_title = _("WriterAgent: Delete row") if axis_arg == "row" else _("WriterAgent: Delete column")
+                tracked = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
             rows, cols = table_dims(table)
             result: dict[str, Any] = {"status": "ok", "table_name": name, "rows": rows, "cols": cols}
             label = "Row" if axis_arg == "row" else "Column"
@@ -1841,7 +1870,7 @@ class TableDelete(ToolWriterTableBase):
     description: str = (
         "Delete a table by name. Writer: removes a top-level or nested TextTable from its "
         "containing XText. Nested children of the deleted table are removed with it — this is "
-        "the intentional remove (do not use table_set_cell, which refuses host cells). "
+        "the intentional remove (table_set_cell only rewrites the host paragraphs and keeps nested tables). "
         "Refuses a table that has, or is nested in, a protected cell, and, while changes are recorded, "
         "a table that is itself a pending tracked insertion (TABLE_DELETE_NOT_TRACKABLE). "
         "Draw/Impress: removes the TableShape from the page."
@@ -1876,7 +1905,7 @@ class TableDelete(ToolWriterTableBase):
                 # be recorded, not silently applied.
                 return delete_writer_table(ctx.doc, uno_ctx, table, name, nesting)
 
-            tracked = _mutate_or_rollback(ctx.doc, uno_ctx, "WriterAgent: Delete table", _apply)
+            tracked = _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Delete table"), _apply)
             result = {
                 "status": "ok",
                 "message": "Table deleted",

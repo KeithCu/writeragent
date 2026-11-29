@@ -133,7 +133,7 @@ config:
     widget: number
     internal: true
     label: Agent edit diff threshold
-    helper: "Max changed-word fraction (0-1) before a Record/Wait replace falls back to one whole-block tracked change instead of word-level changes."
+    helper: "Max changed-word fraction (0-1) before a plain replace falls back to one whole-block replace instead of word-level edits."
 
   agent_edit_max_surgical_runs:
     type: int

@@ -779,7 +779,7 @@ def test_rebootstrap_follows_the_new_office_profile(monkeypatch, tmp_path: Path)
     }
 
 
-def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any) -> dict[str, Any]:
+def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any, *, filters: list[str] | None = None) -> dict[str, Any]:
     plugin_dir = tmp_path / "plugin"
     tests_dir = tmp_path / "tests"
     plugin_dir.mkdir()
@@ -798,7 +798,7 @@ def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any) -> d
     office.consume_recycle_request()
     monkeypatch.setattr(office, "urp_bridge_dead", False)
     monkeypatch.setattr(office.options, "use_user_profile", False)
-    monkeypatch.setattr(office.options, "filters", [])
+    monkeypatch.setattr(office.options, "filters", filters or [])
     monkeypatch.setattr(office.options, "soak_repeat", 1)
     monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
     monkeypatch.setattr(tr, "_rebootstrap_ctx", lambda _ctx: None)
@@ -879,3 +879,153 @@ def test_failed_recycle_fails_the_run(monkeypatch, tmp_path) -> None:
     assert "test_a_uno" in names
     assert "test_b_uno" not in names
     assert "office" in names
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        (0, "0"),
+        (255, "255"),
+        (-11, "-11"),
+        (3221225477, "3221225477 (0xC0000005)"),
+    ],
+)
+def test_format_exit_code_shows_windows_status_in_hex(code: int, expected: str) -> None:
+    assert tr._format_exit_code(code) == expected
+
+
+def test_dead_office_reports_exit_code_once(monkeypatch, tmp_path, capsys) -> None:
+    """When URP dies mid-run, the runner reports the launcher exit code once."""
+
+    class _FakeProc:
+        def poll(self) -> int:
+            return 3221225477
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 3221225477
+
+    monkeypatch.setattr(tr, "_soffice_pids", lambda: "-")
+    suite_a = (
+        "from plugin.testing_runner import current_office, native_test\n"
+        "@native_test\n"
+        "def test_boom(ctx):\n"
+        "    current_office().soffice_proc = ctx.proc\n"
+        "    raise RuntimeError('Binary URP bridge disposed during call')\n"
+    )
+    ctx = types.SimpleNamespace(getServiceManager=lambda: object(), proc=_FakeProc())
+    summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, ctx)
+
+    err = capsys.readouterr().err
+    assert err.count("OFFICE EXIT soffice_exit=3221225477 (0xC0000005)") == 1
+    assert "test_b_uno" not in [entry["name"] for entry in summary["suites"]]
+
+
+def test_soffice_resources_note_samples_only_soffice_bin(monkeypatch) -> None:
+    recorded_pids: list[int] = []
+    csv_out = (
+        '"soffice.exe","100","Console","1","10 K"\r\n'
+        '"soffice.bin","200","Console","1","120 K"\r\n'
+        '"python.exe","300","Console","1","50 K"\r\n'
+    )
+    monkeypatch.setattr(tr.subprocess, "check_output", lambda *_a, **_k: csv_out)
+
+    def fake_resources(pid: int) -> tr._ProcessResources:
+        recorded_pids.append(pid)
+        return tr._ProcessResources(
+            gdi=10, gdi_peak=20, user=30, user_peak=40, handles=50, private_mb=128
+        )
+
+    monkeypatch.setattr(tr, "_win32_process_resources", fake_resources)
+    note = tr._soffice_resources_note()
+    assert recorded_pids == [200]
+    assert "pid=200 gdi=10/20 user=30/40 handles=50 private_mb=128" in note
+
+    monkeypatch.setattr(tr.sys, "platform", "win32")
+    assert tr._soffice_pids() == "100,200"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 API test")
+def test_win32_process_resources_reads_this_process() -> None:
+    r = tr._win32_process_resources(os.getpid())
+    assert r.handles > 0
+    assert r.private_mb >= 1
+    assert r.gdi_peak >= r.gdi
+    assert r.user_peak >= r.user
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 event log test")
+def test_windows_crash_event_query_runs() -> None:
+    lines = tr._windows_crash_event_lines()
+    assert all(not line.startswith("unavailable") for line in lines)
+
+
+def test_dead_office_after_last_suite_fails_the_run(monkeypatch, tmp_path, capsys) -> None:
+    """An office that dies in the last suite's teardown must still fail the run and report exit."""
+    monkeypatch.setattr(tr, "_bootstrap_office", lambda *_a, **_k: None)
+    monkeypatch.setattr(tr, "_soffice_pids", lambda: "-")
+
+    class _FakeProc:
+        def poll(self) -> int:
+            return 3221225477
+
+        def wait(self, timeout: int | None = None) -> int:
+            return 3221225477
+
+    class _Ctx:
+        dead = False
+        proc = _FakeProc()
+
+        def getServiceManager(self):
+            if self.dead:
+                raise RuntimeError("Binary URP bridge already disposed")
+            return object()
+
+    suite_a = (
+        "from plugin.testing_runner import current_office, native_test, teardown\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n"
+        "@teardown\n"
+        "def _td(ctx):\n"
+        "    ctx.dead = True\n"
+        "    current_office().soffice_proc = ctx.proc\n"
+    )
+    summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, _Ctx(), filters=["test_a_uno"])
+
+    assert summary.get("total_passed") == 1
+    assert summary.get("total_failed") == 1
+    names = [entry["name"] for entry in summary["suites"]]
+    assert "test_a_uno" in names
+    assert "office" in names
+    err = capsys.readouterr().err
+    assert err.count("OFFICE EXIT soffice_exit=3221225477 (0xC0000005)") == 1
+
+
+def test_last_suite_skipped_recycle_does_not_probe_wedged_office(monkeypatch, tmp_path) -> None:
+    """When the last suite skips recycle (skip_keeper_close), do not probe a wedged office."""
+    terminated: list[int] = []
+    monkeypatch.setattr(tr, "_terminate_bootstrap_soffice", lambda: terminated.append(1))
+
+    class _Ctx:
+        dead = False
+
+        def getServiceManager(self):
+            if self.dead:
+                raise RuntimeError("wedged office")
+            return object()
+
+    suite_a = (
+        "from plugin.testing_runner import current_office, native_test, teardown\n"
+        "@native_test\n"
+        "def test_ok(ctx):\n"
+        "    pass\n"
+        "@teardown\n"
+        "def _td(ctx):\n"
+        "    ctx.dead = True\n"
+        "    current_office().request_recycle()\n"
+    )
+    summary = _run_two_uno_suites(monkeypatch, tmp_path, suite_a, _Ctx(), filters=["test_a_uno"])
+
+    assert summary.get("total_passed") == 1
+    assert summary.get("total_failed", 0) == 0
+    assert terminated == [1]

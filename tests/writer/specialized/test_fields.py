@@ -288,19 +288,22 @@ def test_fields_skip_annotations_in_list_and_delete(mock_ctx):
 
 
 def test_fields_insert_search_rolls_back_failed_insert(mock_ctx, monkeypatch):
+    from plugin.tests.testing_utils import FakeUndoManager
+
     doc = mock_ctx.doc
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    entered = {}
-    mgr.enterUndoContext.side_effect = lambda t: entered.__setitem__("title", t)
-    mgr.getAllUndoActionTitles.side_effect = lambda: (entered.get("title"),)
+    mgr = FakeUndoManager()
     doc.getUndoManager.return_value = mgr
 
     mock_cursor = MagicMock()
     mock_text = MagicMock()
     mock_text.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     mock_cursor.getText.return_value = mock_text
-    mock_text.insertTextContent.side_effect = RuntimeError("insert failed")
+
+    def _fail_insert(*_args, **_kwargs):
+        mgr.record()
+        raise RuntimeError("insert failed")
+
+    mock_text.insertTextContent.side_effect = _fail_insert
 
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda ctx, t, o, **k: mock_cursor)
     mock_field = MagicMock()
@@ -311,7 +314,7 @@ def test_fields_insert_search_rolls_back_failed_insert(mock_ctx, monkeypatch):
     assert "rolled back" in res["message"]
     assert "insert failed" in res["message"]
     mock_cursor.setString.assert_called_once_with("")
-    mgr.undo.assert_called_once()
+    assert mgr.undone == 1
 
 
 def test_fields_insert_search_locked_undo_does_not_delete(mock_ctx, monkeypatch):
@@ -738,7 +741,7 @@ def test_fields_insert_flags_tracked_only_when_recorded(mock_ctx, recording: boo
     cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.specialized.fields.insert_recorded_content", return_value=recording),
+        patch("plugin.writer.target_resolver.is_recording_changes", return_value=recording),
     ):
         res = FieldsInsert().execute(mock_ctx, field="PageNumber", target="selection")
 

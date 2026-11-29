@@ -40,7 +40,7 @@ else:
         pass
 
 from plugin.calc.address_utils import parse_address, split_sheet_prefix
-from plugin.calc.array_formula import returns_array
+from plugin.calc.array_formula import nests_py_call, returns_array
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.calc_utils import cell_value_and_type
 from plugin.calc.error_detector import ERROR_TYPES
@@ -270,8 +270,15 @@ class EvaluateFormula(ToolCalcErrorBase):
         eval_result = make_tool_ok(formula=formula_string, result=result, result_type=result_type_str)
         if returns_array(formula_string):
             eval_result["requires_array"] = True
+            # write_range refuses a nested =PY array formula (_refuse_py_array_write).
+            if nests_py_call(formula_string):
+                action = (
+                    "Write =PY to its own cell and use the cells it fills, "
+                    "or do the whole calculation in one =PY."
+                )
+            else:
+                action = "Write it with write_range to get the full result."
             eval_result["note"] = (
-                "Calc does not spill arrays: only the top-left value is reported. "
-                "Write it with write_range to get the full result."
+                f"Calc does not spill arrays: only the top-left value is reported. {action}"
             )
         return eval_result

@@ -21,6 +21,7 @@ from tests.writer.doc_builders import (
     reject_all_changes,
     reset_body,
     review_mode,
+    tagged_runs,
 )
 
 
@@ -1914,14 +1915,9 @@ def test_record_mode_pending_review_matches_redlines_uno(ctx, doc):
         res_stack = tool.execute(tctx, target="search", old_content=" USERINS", content="")
         assert res_stack["status"] == "ok", res_stack
         assert res_stack["pending_review"] is True
-        redlines = doc.getRedlines()
-        deletes = [
-            redlines.getByIndex(i)
-            for i in range(redlines.getCount())
-            if redlines.getByIndex(i).RedlineType == "Delete"
-        ]
+        deletes = [r for r in list_redlines(doc) if r["type"] == "Delete"]
         assert deletes
-        assert all(not str(rl.RedlineComment or "").startswith("wa-review:") for rl in deletes)
+        assert all(not rl["RedlineComment"].startswith("wa-review:") for rl in deletes)
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -2039,18 +2035,19 @@ def test_apply_content_refuses_crossing_deletion_and_handles_all_matches_uno(ctx
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as case_doc:
         _setup_crossing(case_doc, "Word here there")
-        orig_author = case_doc.getRedlines().getByIndex(0).getPropertyValue("RedlineAuthor")
+        orig_author = list_redlines(case_doc)[0]["RedlineAuthor"]
         tctx = native_writer_tool_context(case_doc, ctx)
         res = tool.execute_safe(tctx, target="search", old_content="Word there", content="Word here")
         assert res["status"] == "error" and res["code"] == "MATCH_CROSSES_DELETION", res
         assert visible_range_text(case_doc, case_doc.getText()) == "Word there"
-        assert case_doc.getRedlines().getCount() == 1
-        assert case_doc.getRedlines().getByIndex(0).RedlineAuthor == orig_author
-        assert case_doc.getRedlines().getByIndex(0).RedlineComment == "keep-me"
+        reds = list_redlines(case_doc)
+        assert len(reds) == 1
+        assert reds[0]["RedlineAuthor"] == orig_author
+        assert reds[0]["RedlineComment"] == "keep-me"
 
     with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as case_doc:
         _setup_crossing(case_doc, "Word here there")
-        orig_author = case_doc.getRedlines().getByIndex(0).getPropertyValue("RedlineAuthor")
+        orig_author = list_redlines(case_doc)[0]["RedlineAuthor"]
         tctx = native_writer_tool_context(case_doc, ctx)
         case_doc.setPropertyValue("RecordChanges", True)
         try:
@@ -2534,6 +2531,10 @@ def test_user_recording_with_review_off_reports_tracked_uno(ctx):
 @with_native_doc("writer")
 def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ctx, doc):
     """A recorded whole-paragraph plain replace over bold and plain runs gives the new text one run's look; say so."""
+    from plugin.framework.config import get_config, save
+    from plugin.framework.uno_context import enum_has_more
+    from tests.writer.doc_builders import accept_all_changes
+
     text = doc.getText()
     text.setString("The Supplier shall deliver the Goods within thirty days.")
     for word in ("Supplier", "Goods"):
@@ -2542,6 +2543,8 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
         doc.findFirst(sd).setPropertyValue("CharWeight", 150.0)
     tool_ctx = native_writer_tool_context(doc, ctx)
 
+    prev_thresh = get_config("doc.agent_edit_diff_threshold")
+    save({"doc.agent_edit_diff_threshold": 0.0})
     doc.setPropertyValue("RecordChanges", True)
     try:
         res = ApplyDocumentContent().execute(
@@ -2552,9 +2555,44 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
         )
     finally:
         doc.setPropertyValue("RecordChanges", False)
+        save({"doc.agent_edit_diff_threshold": prev_thresh})
     assert res["status"] == "ok", res
     assert "(formatting preserved)" not in res["message"], res
     assert "gone after Accept" in res["message"], res
+    accept_all_changes(doc, ctx)
+    enum = body_paragraphs(doc.getText())[0].createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+            assert portion.getPropertyValue("CharWeight") <= 100, portion.getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
+    """Default untracked apply_content over a formatted clause keeps bold, italic and link boundaries."""
+    clause = (
+        "The Supplier shall deliver the Goods to the Buyer within thirty days of the Order Date, "
+        "and the Buyer shall pay the Price as set out in Schedule A within sixty days after delivery."
+    )
+    new = clause.replace("thirty", "forty")
+    reset_body(doc, ctx, clause)
+    for word in ("Supplier", "Goods"):
+        find_first(doc, word).setPropertyValue("CharWeight", 150.0)
+    find_first(doc, "Order Date").setPropertyValue("CharPosture", uno.Enum("com.sun.star.awt.FontSlant", "ITALIC"))
+    find_first(doc, "Schedule A").setPropertyValue("HyperLinkURL", "https://example.org/sched-a")
+
+    before = tagged_runs(doc)
+    with review_mode("off"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content=clause,
+            content=[new],
+        )
+    assert res["status"] == "ok", res
+    assert "(formatting preserved)" in res["message"], res
+    assert tagged_runs(doc) == before, tagged_runs(doc)
 
 
 @native_test
@@ -2672,6 +2710,93 @@ def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx,
     with review_mode("record"):
         res = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx), target="search", old_content="two plain text", content="two simple text"
+        )
+    assert res.get("status") == "ok", res
+    assert res.get("style_unreviewed") is True, res
+    assert res.get("warnings"), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_refuses_over_foreign_format_change_uno(ctx, doc):
+    """Recorded full_document replace refuses over another author's Format redline; after Reject All, Track Changes off proceeds."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+    with review_mode("off"):
+        plain_res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert plain_res.get("status") == "ok", plain_res
+    assert body_texts(doc.getText()) == ["Replaced all."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_refuses_over_foreign_format_in_leading_table_uno(ctx, doc):
+    """Recorded full_document replace checks leading-table cells for foreign Format redlines."""
+    text = doc.getText()
+    text.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    text.insertTextContent(text.getStart(), table, False)
+    table.getCellByName("A1").setString("Lead cell plain")
+    table.getCellByName("B1").setString("Other")
+    with recording_as(doc, ctx, "Alice"):
+        cell_cursor = table.getCellByName("A1").createTextCursor()
+        cell_cursor.gotoStart(False)
+        cell_cursor.gotoEnd(True)
+        cell_cursor.setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_selection_replace_refuses_over_foreign_format_change_uno(ctx, doc):
+    """Recorded non-collapsed selection replace refuses over another author's pending Format redline."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    doc.getCurrentController().select(find_first(doc, "two plain text"))
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="selection", content="two simple text"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
+    """Recorded full_document replace over the agent's own Format redline warns that Reject All keeps it."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, review_authors.INSERT_AUTHOR):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
         )
     assert res.get("status") == "ok", res
     assert res.get("style_unreviewed") is True, res
@@ -3055,3 +3180,126 @@ def test_full_document_refuses_protected_table_cell_uno(ctx, doc):
                 doc.setPropertyValue("RecordChanges", False)
     finally:
         lead_tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
+    from plugin.doc.compound_undo import undo_unavailable_message
+    from plugin.framework.config import get_config, save
+
+    prev_mode = get_config("doc.agent_edit_review_mode")
+    save({"doc.agent_edit_review_mode": "off"})
+    try:
+        text = doc.getText()
+        text.setString("First clause.")
+        um = doc.getUndoManager()
+        um.enterUndoContext("User edit")
+        text.insertString(text.getEnd(), " Second clause.", False)
+        um.leaveUndoContext()
+
+        snap_text = text.getString()
+        snap_titles = tuple(um.getAllUndoActionTitles() or ())
+        tctx = native_writer_tool_context(doc, ctx)
+        tool = ApplyDocumentContent()
+        expected_msg = undo_unavailable_message("this content edit")
+
+        um.lock()
+        try:
+            plain_res = tool.execute(tctx, target="search", old_content="Second", content="Updated")
+            html_res = tool.execute(tctx, target="search", old_content="Second", content="<b>Updated</b>")
+            insert_res = tool.execute(tctx, target="end", content="<p>Tail</p>")
+        finally:
+            um.unlock()
+
+        for res in (plain_res, html_res, insert_res):
+            assert res.get("status") == "error", res
+            assert res.get("code") == "UNDO_UNAVAILABLE", res
+            assert res.get("message") == expected_msg, res
+        assert text.getString() == snap_text
+        assert tuple(um.getAllUndoActionTitles() or ()) == snap_titles
+
+        # Unlocked: plain search replace succeeds and is undoable in one step.
+        ok_res = tool.execute(tctx, target="search", old_content="Second", content="Updated")
+        assert ok_res.get("status") == "ok", ok_res
+        assert text.getString() == "First clause. Updated clause."
+        um.undo()
+        assert text.getString() == snap_text
+    finally:
+        save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
+    """With Track Changes off, replacing another author's pending insertion is refused (search, anchors, dry_run, all_matches), while WriterAgent's own insertion and recorded edits work."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _insert_after(needle: str, inserted: str, author: str) -> None:
+        anchor = find_first(doc, needle)
+        cur = doc.getText().createTextCursorByRange(anchor.getEnd())
+        with recording_as(doc, ctx, author=author):
+            doc.getText().insertString(cur, inserted, False)
+
+    with review_mode("off"):
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", "Alice")
+        redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+        assert redlines_before == [("Insert", "Alice")], redlines_before
+
+        # (a) Search replace over Alice's insertion is refused.
+        res_search = tool.execute(tctx, target="search", old_content="NEW", content="OLD")
+        assert res_search.get("status") == "error", res_search
+        assert res_search.get("code") == "MATCH_IN_PENDING_INSERTION", res_search
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        # (b) Anchor replace over Alice's insertion is refused.
+        res_anchor = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="NEW",
+            end_anchor="beta",
+            content="X",
+        )
+        assert res_anchor.get("status") == "error", res_anchor
+        assert res_anchor.get("code") == "MATCH_IN_PENDING_INSERTION", res_anchor
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        # (c) Dry run tags the match with edit_refused.
+        dry = tool.execute(tctx, target="search", old_content="NEW", content="OLD", dry_run=True)
+        assert dry.get("status") == "ok", dry
+        assert dry["replaceable"][0].get("edit_refused") == "MATCH_IN_PENDING_INSERTION", dry
+
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma"
+
+        # (d) all_matches skips Alice's insertion, edits the plain match, and counts the skip.
+        reset_body(doc, ctx, "fee ")
+        _insert_after("fee ", "fee ", "Alice")
+        res_all = tool.execute(
+            tctx, target="search", old_content="fee", content="cost", all_matches=True
+        )
+        assert res_all.get("status") == "ok", res_all
+        assert res_all.get("replaced_count") == 1, res_all
+        assert "1 more match(es) are part of another author's pending tracked insertion" in res_all.get("message", ""), res_all
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "cost ", repr(doc.getText().getString())
+
+        # (e) WriterAgent's own pending insertion stays editable with Track Changes off.
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", review_authors.INSERT_AUTHOR)
+        res_own = tool.execute(tctx, target="search", old_content="NEW", content="OWN")
+        assert res_own.get("status") == "ok", res_own
+
+        # (f) With Track Changes on, Alice's insertion can be replaced and Reject All restores the base text.
+        reset_body(doc, ctx, "Alpha beta gamma")
+        _insert_after("Alpha ", "NEW ", "Alice")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_rec = tool.execute(tctx, target="search", old_content="NEW", content="OLD")
+            assert res_rec.get("status") == "ok", res_rec
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma", repr(doc.getText().getString())

@@ -6,10 +6,9 @@
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass
 import threading
-from typing import Any, Generator
+from typing import Any
 
 from plugin.framework.errors import best_effort
 from plugin.framework.uno_context import enum_has_more, uno_same
@@ -32,23 +31,38 @@ def _current_control_index() -> ControlIndex | None:
     return getattr(_local, "index", None)
 
 
-@contextlib.contextmanager
-def control_lookup_scope(doc: Any) -> Generator[None, None, None]:
-    """Hold a draw-page control index for *doc* on this thread across nested calls."""
-    # crosshair: off  # threading.local() is engine-hostile
-    if doc is None:
-        yield
-        return
-    prev = _current_control_index()
-    if prev is not None and uno_same(prev.doc, doc):
-        yield
-        return
-    idx = build_control_index(doc)
-    _local.index = idx
-    try:
-        yield
-    finally:
-        _local.index = prev
+class control_lookup_scope:  # Named like a function: callers write ``with control_lookup_scope(doc):``.
+    """Hold a draw-page control index for *doc* on this thread across nested calls.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    _doc: Any
+    _prev: ControlIndex | None
+    _restore: bool
+
+    def __init__(self, doc: Any) -> None:
+        self._doc = doc
+        self._prev = None
+        self._restore = False
+
+    def __enter__(self) -> None:
+        # crosshair: off  # threading.local() is engine-hostile
+        if self._doc is None:
+            return None
+        prev = _current_control_index()
+        if prev is not None and uno_same(prev.doc, self._doc):
+            return None
+        idx = build_control_index(self._doc)
+        self._prev = prev
+        self._restore = True
+        _local.index = idx
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        if self._restore:
+            _local.index = self._prev
 
 
 def build_control_index(doc: Any) -> ControlIndex:

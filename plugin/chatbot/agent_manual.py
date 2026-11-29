@@ -116,7 +116,7 @@ _WRITER_TOPICS: tuple[_Topic, ...] = (
     _Topic(
         "review-modes",
         WRITER_REVIEW_MODES_RULES,
-        "tracked changes off/record/wait; never resolve your own",
+        "tracked changes off/record/wait; when you must not accept or reject",
     ),
     _Topic(
         "search",

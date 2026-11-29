@@ -30,13 +30,12 @@ from __future__ import annotations
 
 import logging
 import weakref
-from contextlib import contextmanager
 from itertools import islice
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Sequence
+    from collections.abc import Callable, Sequence
 
 from plugin.framework import doc_type as _doc_type
 from plugin.doc import text_helpers as _text_helpers
@@ -51,15 +50,15 @@ from plugin.framework.errors import (
     best_effort, uno_call, uno_read,
 )
 from plugin.framework.event_bus import get_event_bus
-from plugin.framework.scratch_writer import is_scratch_document, run_after_scratch_loads
+from plugin.framework.scratch_writer import run_after_scratch_loads
 from plugin.framework.service import ServiceBase
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_context import (
-    enum_has_more,
     get_active_document,
     get_ctx,
     get_desktop,
     get_runtime_uid,
+    iter_open_models,
     normalize_doc_url,
     resolve_document_by_url as _resolve_document_by_url,
 )
@@ -142,7 +141,7 @@ def _writer_anchor_note(shape: Any, deletions: _text_helpers.TrackedDeletions) -
         cur = anchor.getText().createTextCursorByRange(anchor.getStart())
         cur.gotoStartOfParagraph(False)
         cur.gotoEndOfParagraph(True)
-        return _text_helpers.normalize_linebreaks(deletions.text_of(cur)).strip()
+        return deletions.text_of(cur).strip()
 
     excerpt = uno_read(read_excerpt, "")
     if excerpt:
@@ -594,6 +593,23 @@ def _ensure_cache_listener(doc: Any, key: str) -> None:
     _CACHE_LISTENERS[key] = _CacheListenerPair(key, modify, unload, doc)
 
 
+class _CacheInvalidationIgnored:
+    """Suppress modify-driven cache drops (reentrant).
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    def __enter__(self) -> None:
+        global _IGNORE_DEPTH
+        _IGNORE_DEPTH += 1
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        global _IGNORE_DEPTH
+        _IGNORE_DEPTH -= 1
+
+
 class DocumentService(ServiceBase):
     name: str | None = "document"
 
@@ -617,13 +633,9 @@ class DocumentService(ServiceBase):
         """
         docs = []
         try:
-            desktop = get_desktop()
-            comps = desktop.getComponents() if desktop is not None else None
-            enum = comps.createEnumeration() if comps else None
-            while enum is not None and enum_has_more(enum):
-                doc = enum.nextElement()
+            for doc in iter_open_models(get_desktop(), label="open_documents"):
                 try:
-                    if doc.supportsService("com.sun.star.document.OfficeDocument") and not is_scratch_document(doc):
+                    if doc.supportsService("com.sun.star.document.OfficeDocument"):
                         docs.append(doc)
                 except Exception as exc:
                     log.debug("open_documents: skip component (%s)", type(exc).__name__)
@@ -784,20 +796,14 @@ class DocumentService(ServiceBase):
             _ensure_cache_listener(doc, key)
         return key
 
-    @contextmanager
-    def ignore_cache_invalidation(self) -> Generator[None, None, None]:
+    def ignore_cache_invalidation(self) -> _CacheInvalidationIgnored:
         """Suppress modify-driven cache drops (reentrant).
 
         The ``_mcp_`` bookmark insert and strip run inside this so those mutations do not
         thrash the heading tree. Nested ``with`` is required (strip then
         restore during save). Queued modifies are dropped, not flushed.
         """
-        global _IGNORE_DEPTH
-        _IGNORE_DEPTH += 1
-        try:
-            yield
-        finally:
-            _IGNORE_DEPTH -= 1
+        return _CacheInvalidationIgnored()
 
     def get_paragraph_ranges(self, doc: Any) -> list[Any]:
         """Return list of top-level paragraph elements."""

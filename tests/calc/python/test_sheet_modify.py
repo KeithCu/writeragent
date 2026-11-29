@@ -427,9 +427,25 @@ def test_rename_keeps_geometric_registry_when_memory_is_empty(monkeypatch: pytes
 
     doc = CalcDocStub(props={"RuntimeUID": "uid-rename-geom"})
     stored = {"value": json.dumps({"version": 1, "sheets": {"Sheet1": {"A2": "A1"}}})}
-    monkeypatch.setattr(gr, "get_document_property", lambda _d, _n, default=None: stored["value"])
+    monkeypatch.setattr(gr, "read_document_property", lambda _d, _n, default=None: stored["value"])
     monkeypatch.setattr(gr, "set_document_property", lambda _d, _n, v: stored.__setitem__("value", v))
 
     migrate_sheet_rename(doc, "Sheet1", "New")
 
     assert json.loads(stored["value"])["sheets"] == {"New": {"A2": "A1"}}
+
+
+def test_sheet_modify_scope_preserves_pyuno_exception_and_restores_depth() -> None:
+    import plugin.calc.python.sheet_modify as sm
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    start_depth = sm._DISPATCH_DEPTH
+    err = PyUnoSimulatedException("spill boom")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with sm.sheet_modify_scope():
+            assert sm._DISPATCH_DEPTH == start_depth + 1
+            raise err
+
+    assert caught.value is err
+    assert sm._DISPATCH_DEPTH == start_depth

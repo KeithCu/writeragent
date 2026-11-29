@@ -485,18 +485,25 @@ def test_recorded_replace_refuses_word_inserted_row_text_uno(ctx):
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "record"})
     try:
+        # A skipped close_doc on Windows leaves the last copy locked.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-            path = Path(folder) / "row_changes.docx"
-            ROW_CHANGES.write(path)
             for all_matches in (False, True):
+                # On Windows TestingFactory.close_doc can leave the previous Writer open. Its system
+                # file lock makes a second load of the same file read-only (SfxMedium::LockOrigFileOnDemand,
+                # sfx2/source/doc/docfile.cxx), which disables Reject All, so each open gets its own file.
+                path = Path(folder) / ("row_changes_%d.docx" % all_matches)
+                ROW_CHANGES.write(path)
                 with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as d:
+                    assert not d.isReadonly()
                     tool_ctx = TestingFactory.create_context(doc=d, ctx=ctx, env="native")
                     res = ApplyDocumentContent().execute_safe(
                         tool_ctx, target="search", old_content="New", content=["Newer"], all_matches=all_matches
                     )
                     assert res["status"] == "error" and res["code"] == "CELL_IN_PENDING_INSERTION", res
                     reject_all_changes(d, ctx)
-                    assert d.getTextTables().getByIndex(0).getRows().getCount() == 3
+                    table = d.getTextTables().getByIndex(0)
+                    assert table.getRows().getCount() == 3
+                    assert [table.getCellByName("A%d" % r).getString() for r in (1, 2, 3)] == ["Item", "Old", "Kept"]
     finally:
         save({"doc.agent_edit_review_mode": prev})
 

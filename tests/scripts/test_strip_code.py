@@ -29,3 +29,29 @@ def test_thread_guard_release_stub_public_surface() -> None:
 def test_thread_guard_release_stub_has_no_postmortem_comments() -> None:
     for marker in ("What was wrong", "How it happened", "Why this change fixes it"):
         assert marker not in THREAD_GUARD_RELEASE_STUB
+
+
+def test_thread_guard_release_stub_context_managers_preserve_pyuno_exception() -> None:
+    import pytest
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    stub_ns: dict[str, object] = {}
+    exec(THREAD_GUARD_RELEASE_STUB, stub_ns)
+
+    sync_host_dispatch = stub_ns["sync_host_dispatch"]
+    in_sync_host_dispatch = stub_ns["in_sync_host_dispatch"]
+    background_if_dummy_thread = stub_ns["background_if_dummy_thread"]
+
+    err_sync = PyUnoSimulatedException("stub sync boom")
+    with pytest.raises(PyUnoSimulatedException) as caught_sync:
+        with sync_host_dispatch():  # type: ignore[operator]
+            assert in_sync_host_dispatch() is True  # type: ignore[operator]
+            raise err_sync
+    assert caught_sync.value is err_sync
+    assert in_sync_host_dispatch() is False  # type: ignore[operator]
+
+    err_bg = PyUnoSimulatedException("stub bg boom")
+    with pytest.raises(PyUnoSimulatedException) as caught_bg:
+        with background_if_dummy_thread("proofreading"):  # type: ignore[operator]
+            raise err_bg
+    assert caught_bg.value is err_bg

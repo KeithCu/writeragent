@@ -20,11 +20,10 @@
 from __future__ import annotations
 
 from collections import Counter
-from contextlib import contextmanager
 from itertools import chain
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Callable, Generator, Literal, NamedTuple, Sequence, TypeGuard
+from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, Sequence, TypeGuard
 
 from com.sun.star.awt import FontWeight
 from com.sun.star.awt.FontSlant import ITALIC, NONE
@@ -111,13 +110,17 @@ class MergeOutcome(NamedTuple):
     hidden_cells: list[str]
 
 
-class _DeleteHeldBack(Exception):
+class _DeleteHeldBack(CalcError):
     """Internal sentinel that rolls back a delete that would break formulas.
 
     Using a private sentinel ensures that only this refusal becomes
     ``REFS_WOULD_BREAK``, while UNO and disposal errors from ``removeByIndex``
-    keep propagating unchanged.
+    keep propagating unchanged. Raised inside ``UndoStepOrRollback`` so the guard
+    undoes the deletion, and if rollback fails, ``RollbackFailedError`` keeps this
+    message and ``details``.
     """
+
+    code: str = "REFS_WOULD_BREAK"
 
 
 def _ref_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
@@ -879,6 +882,47 @@ def delimited_text_message(range_name: str, s: str, *, single_cell: bool) -> str
 # ── Manipulator ────────────────────────────────────────────────────────
 
 
+class _WriteErrors:
+    """Translate unexpected UNO write failures into ``CalcError`` without masking disposal.
+
+    Implemented as a class rather than ``@contextmanager`` so a UNO exception
+    from the block reaches the caller unchanged (see
+    ``plugin.doc.compound_undo.UndoStepOrRollback``).
+    """
+
+    _manipulator: CellManipulator
+    _range_str: str
+
+    def __init__(self, manipulator: CellManipulator, range_str: str) -> None:
+        self._manipulator = manipulator
+        self._range_str = range_str
+
+    def __enter__(self) -> None:
+        return None
+
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
+        # A refusal (CalcError) or a bridge error such as a missing sheet
+        # (UnoObjectError) keeps its own code and details, and disposal
+        # passes through so execute_safe maps it to DOCUMENT_DISPOSED; only
+        # unexpected LibreOffice errors get the array probe and CalcError text.
+        if exc is None or not isinstance(exc, Exception) or isinstance(exc, WriterAgentException) or is_disposal(exc):
+            return None
+        try:
+            _cell_range, addr, sheet = self._manipulator._resolve_range_sheet(self._range_str)
+            self._manipulator._raise_if_intersects_array(
+                sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=False
+            )
+        except CalcError:
+            raise
+        except Exception:
+            log.debug("array-formula intersection probe failed for %s", self._range_str, exc_info=True)
+
+        # UNO often yields str(e) == ""; keep a usable message for the agent.
+        msg = str(exc) or getattr(exc, "Message", None) or type(exc).__name__
+        log.exception("Range formula write failed for %s", self._range_str)
+        raise CalcError(msg) from exc
+
+
 class CellManipulator:
     """Manages data writing and style application to cells."""
 
@@ -1580,31 +1624,9 @@ class CellManipulator:
                 format_warning = f"; date/time format pass failed for {range_str}"
         return format_warning
 
-    @contextmanager
-    def _write_errors(self, range_str: str) -> Generator[None, None, None]:
+    def _write_errors(self, range_str: str) -> _WriteErrors:
         """Shared by plan_write and commit_write so a failure in either is explained the same way."""
-        try:
-            yield
-        except WriterAgentException:
-            # A refusal (CalcError) or a bridge error such as a missing sheet
-            # (UnoObjectError) keeps its own code and details; only unexpected
-            # LibreOffice errors get the array probe and the CalcError text.
-            raise
-        except Exception as e:
-            if is_disposal(e):
-                raise
-            try:
-                _cell_range, addr, sheet = self._resolve_range_sheet(range_str)
-                self._raise_if_intersects_array(sheet, addr.StartColumn, addr.StartRow, addr.EndColumn, addr.EndRow, allow_contained=False)
-            except CalcError:
-                raise
-            except Exception:
-                log.debug("array-formula intersection probe failed for %s", range_str, exc_info=True)
-
-            # UNO often yields str(e) == ""; keep a usable message for the agent.
-            msg = str(e) or getattr(e, "Message", None) or type(e).__name__
-            log.exception("Range formula write failed for %s", range_str)
-            raise CalcError(msg) from e
+        return _WriteErrors(self, range_str)
 
     def _refuse_py_inside_own_data(
         self,
@@ -2199,8 +2221,9 @@ class CellManipulator:
         # is far more code than deleting inside an undo group and rolling back.
         group = UndoStepOrRollback(doc, title)
         result: dict[str, Any] = {}
-        broken: list[tuple[str, int, int]] = []
-        broken_names: list[tuple[str, str]] = []
+        details: dict[str, Any] | None = None
+        what = ""
+        held: _DeleteHeldBack | None = None
         try:
             with group:
                 result = self._structure_mutate(structure_type, start, count, insert=False, sheet=target, index=index)
@@ -2211,41 +2234,36 @@ class CellManipulator:
                     key=lambda t: (t[0], t[2], t[1]),
                 )
                 broken_names = sorted(_ref_named_ranges(doc) - names_before)
-                if (broken or broken_names) and not confirm:
-                    raise _DeleteHeldBack()
-        except _DeleteHeldBack:
-            pass
+                if broken or broken_names:
+                    n = len(broken) + len(broken_names)
+                    sample = [qualify_a1(s, format_address(c, r)) for s, c, r in broken[:_MAX_REPORTED_CELLS]]
+                    details = {"sheet": name, "refs_broken": n, "broken_cells": sample}
+                    if broken_names:
+                        details["broken_names"] = [
+                            {"name": nm, "scope": sc} for sc, nm in broken_names[:_MAX_REPORTED_CELLS]
+                        ]
+                    what = _broken_refs_summary(len(broken), sample, broken_names)
+                    if not confirm:
+                        raise _DeleteHeldBack(
+                            f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!.",
+                            details=details,
+                        )
+        except _DeleteHeldBack as exc:
+            held = exc
 
-        if broken or broken_names:
-            n = len(broken) + len(broken_names)
-            sample = [qualify_a1(s, format_address(c, r)) for s, c, r in broken[:_MAX_REPORTED_CELLS]]
-            details: dict[str, Any] = {"sheet": name, "refs_broken": n, "broken_cells": sample}
-            if broken_names:
-                details["broken_names"] = [
-                    {"name": nm, "scope": sc} for sc, nm in broken_names[:_MAX_REPORTED_CELLS]
-                ]
-            what = _broken_refs_summary(len(broken), sample, broken_names)
-            if not confirm:
-                if group.rolled_back:
-                    um = doc.getUndoManager()
-                    # Without clearing this redo entry, Ctrl+Y would perform the deletion that
-                    # was just refused.
-                    if um.getAllRedoActionTitles()[:1] == (title,):
-                        best_effort(um.clearRedo, "clearRedo after held-back delete failed")
-                    raise CalcError(
-                        f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!. "
-                        "Nothing was deleted. Tell the user which formulas or named ranges would break; "
-                        "call delete_structure again with confirm=true only if they still want it.",
-                        code="REFS_WOULD_BREAK",
-                        details=details,
-                    )
-                if group.rollback_error is not None:
-                    raise CalcError(
-                        f"Rollback failed after refusing to delete {count} {structure_type} on sheet {name}; "
-                        f"the deletion may remain in the document ({group.rollback_error}).",
-                        code="ROLLBACK_FAILED",
-                        details=details,
-                    )
+        if details is not None:
+            if held is not None and group.rolled_back:
+                um = doc.getUndoManager()
+                # Without clearing this redo entry, Ctrl+Y would perform the deletion that
+                # was just refused.
+                if um.getAllRedoActionTitles()[:1] == (title,):
+                    best_effort(um.clearRedo, "clearRedo after held-back delete failed")
+                raise CalcError(
+                    f"{held.message} Nothing was deleted. Tell the user which formulas or named ranges would break; "
+                    "call delete_structure again with confirm=true only if they still want it.",
+                    code="REFS_WOULD_BREAK",
+                    details=details,
+                )
             result.update(details)
             undo_note = (
                 "One Ctrl+Z undoes the deletion."

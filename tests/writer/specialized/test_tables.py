@@ -196,6 +196,12 @@ class FakeParagraph:
     def createContentEnumeration(self, service):
         return FakeUnoEnum(list(self._anchored))
 
+    def getStart(self):
+        return None
+
+    def getEnd(self):
+        return None
+
 
 class FakePortion:
     def __init__(self, **props):
@@ -333,6 +339,7 @@ def _ctx(tables):
     doc = SimpleNamespace(
         getTextTables=lambda: FakeTables(tables),
         getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
+        getRedlines=lambda: SimpleNamespace(getCount=lambda: 0, createEnumeration=lambda: FakeUnoEnum([])),
     )
     return SimpleNamespace(doc=doc)
 
@@ -1771,6 +1778,20 @@ def _grid_from_seps(seps_per_row, cell_names):
             1,
             ("B2", 2, 2),
         ),
+        # Covered box [7199, 10000] beside B3 [6399, 7199] with B1 [6399, 10000] -> B1 spans 2 cols
+        (
+            [[6399], [7199], [6399, 7199]],
+            ["A1", "B1", "A2", "B2", "A3", "B3"],
+            1,
+            ("B1", 2, 2),
+        ),
+        # Plain vertical merge B2:B3 without horizontal span -> None
+        (
+            [[3333, 6666], [3333, 6666], [3333, 6666]],
+            ["A1", "B1", "C1", "A2", "B2", "C2", "A3", "C3"],
+            1,
+            None,
+        ),
     ],
 )
 def test_wide_box(seps_per_row, cell_names, idx, expected):
@@ -1902,6 +1923,8 @@ def test_record_table_deletions_refuses_protected_cell():
     with pytest.raises(ToolExecutionError) as exc_info:
         record_table_deletions(session, doc, None, [(table, "Fee")])
     assert exc_info.value.code == "CELLS_PROTECTED"
+    assert "table_set_cell" in str(exc_info.value)
+    assert "Cannot delete" not in str(exc_info.value)
     assert body.removed == []
 
 

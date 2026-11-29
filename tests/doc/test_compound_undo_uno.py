@@ -38,7 +38,7 @@ def test_undo_step_or_rollback_restores_calc_cells_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_nested_failure_after_write_is_not_nothing_landed_uno(ctx, doc):
+def test_nested_failure_after_write_defers_to_outer_uno(ctx, doc):
     text = doc.getText()
     outer = WriterCompoundUndo(doc, "Outer")
     assert outer.entered
@@ -49,7 +49,7 @@ def test_nested_failure_after_write_is_not_nothing_landed_uno(ctx, doc):
 
         outcome = commit_or_rollback(doc, "Inner", insert_and_fail)
         assert outcome.rolled_back is False
-        assert outcome.nothing_landed is False
+        assert outcome.rollback_failure is None
         assert "PARTIAL" in text.getString()
     finally:
         outer.close()
@@ -58,12 +58,12 @@ def test_nested_failure_after_write_is_not_nothing_landed_uno(ctx, doc):
         doc, "EmptyOutermost", lambda: (_ for _ in ()).throw(RuntimeError("refused"))
     )
     assert outcome_outer.rolled_back is False
-    assert outcome_outer.nothing_landed is True
+    assert outcome_outer.rollback_failure is None
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_edit_that_clears_the_undo_stack_is_not_nothing_landed_uno(ctx, doc):
+def test_edit_that_clears_the_undo_stack_is_a_rollback_failure_uno(ctx, doc):
     um = doc.getUndoManager()
     um.reset()
     text = doc.getText()
@@ -80,8 +80,28 @@ def test_edit_that_clears_the_undo_stack_is_not_nothing_landed_uno(ctx, doc):
 
     outcome = commit_or_rollback(doc, "ClearStack", write_clear_and_fail)
     assert outcome.rolled_back is False
-    assert outcome.nothing_landed is False
+    assert outcome.rollback_failure is not None
+    assert outcome.rollback_failure.code == "ROLLBACK_FAILED"
     assert "PARTIAL" in text.getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_undo_step_or_rollback_inside_open_group_does_not_raise_uno(ctx, doc):
+    um = doc.getUndoManager()
+    text = doc.getText()
+    um.enterUndoContext("Outer")
+    try:
+        try:
+            with UndoStepOrRollback(doc, "Inner"):
+                text.insertString(text.getEnd(), "PARTIAL", False)
+                raise RuntimeError("inner boom")
+        except RuntimeError as exc:
+            assert str(exc) == "inner boom"
+        else:
+            raise AssertionError("Expected RuntimeError to propagate")
+    finally:
+        um.leaveUndoContext()
 
 
 @native_test

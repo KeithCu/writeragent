@@ -19,6 +19,8 @@ from tests.writer.doc_builders import (
     body_paragraphs,
     body_shape,
     body_texts,
+    list_redline_types,
+    list_redlines,
     reject_all_changes,
     reset_body,
     seed_styled_body,
@@ -2251,8 +2253,7 @@ def test_html_import_math_with_style_while_recording_leaves_no_format_redline_un
         save({flag: "record"})
         res = ApplyDocumentContent().execute(tctx, target="end", content=[html])
         assert res.get("status") == "ok", res
-        redlines = doc.getRedlines()
-        types = [redlines.getByIndex(i).getPropertyValue("RedlineType") for i in range(redlines.getCount())]
+        types = list_redline_types(doc)
         assert "Format" not in types, types
         reject_all_changes(doc, ctx)
         assert text.getString() == orig
@@ -3675,8 +3676,7 @@ def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: 
             assert rng.getString() == "old words", repr(rng.getString())
             replace_preserving_format(doc, rng, "ZZ", in_undo_context=False)
 
-            rls = doc.getRedlines()
-            authors = [str(rls.getByIndex(i).getPropertyValue("RedlineAuthor")) for i in range(rls.getCount())]
+            authors = [r["RedlineAuthor"] for r in list_redlines(doc)]
             assert authors.count("Alice") == 4, (mode, authors)
             if mode == "off":
                 assert "Bob" not in authors, authors
@@ -4132,6 +4132,8 @@ def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -
         with tempfile.TemporaryDirectory() as tmpdir:
             for name, seeder, old_text, new_html, store_odf in cases:
                 seeder()
+                if name == "alice_insert_heading":
+                    accept_all_changes(doc, ctx)
                 save({flag: "off"})
                 res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_text, content=[new_html])
                 assert res.get("status") == "ok", (name, "untracked", res)
@@ -4322,3 +4324,41 @@ def test_recorded_inline_replace_across_list_items_undoes_in_one_step_uno(ctx: A
             assert doc.getRedlines().getCount() == 0, mode
     finally:
         save({flag: prev})
+
+
+@native_test
+@with_native_doc("writer")
+def test_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
+    """Data-URI images past the 256-char tag limit must import as graphics, not literal text."""
+    import base64
+
+    from plugin.tests.testing_utils import TestingFactory, logo_32_path
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    with open(logo_32_path(), "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = f'<p>Pic: <img src="data:image/png;base64,{b64}" width="32" height="32" alt="x"/></p>'
+    res = ApplyDocumentContent().execute(tool_ctx, target="end", content=html)
+    assert res.get("status") == "ok", res
+    assert doc.getGraphicObjects().getCount() == 1
+    assert "<img" not in doc.getText().getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_bare_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
+    """A bare data-URI <img> without a wrapping <p> must still take the HTML import path."""
+    import base64
+
+    from plugin.tests.testing_utils import TestingFactory, logo_32_path
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    with open(logo_32_path(), "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    html = f'<img src="data:image/png;base64,{b64}" width="32" height="32"/>'
+    res = ApplyDocumentContent().execute(tool_ctx, target="end", content=html)
+    assert res.get("status") == "ok", res
+    assert doc.getGraphicObjects().getCount() == 1
+    assert "<img" not in doc.getText().getString()

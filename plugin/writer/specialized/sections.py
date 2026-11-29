@@ -32,6 +32,7 @@ from plugin.doc.text_helpers import (
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import mm_to_unit
 from plugin.framework.errors import ToolExecutionError, make_tool_error
+from plugin.framework.i18n import _
 
 from ..edit_review import flag_style_unreviewed
 from ..page import apply_column_layout, column_layout_error
@@ -424,7 +425,7 @@ class SectionCreate(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Create section",
+            _("WriterAgent: Create section"),
             "create the section",
             "CREATE_SECTION_FAILED",
             mutate,
@@ -460,7 +461,7 @@ class SectionDelete(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Delete section",
+            _("WriterAgent: Delete section"),
             "delete the section",
             "DELETE_SECTION_FAILED",
             mutate,
@@ -504,7 +505,7 @@ class SectionSetColumns(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Set section columns",
+            _("WriterAgent: Set section columns"),
             "set section columns",
             "SET_SECTION_COLUMNS_FAILED",
             mutate,
@@ -546,7 +547,7 @@ class SectionSetProtection(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Set section protection",
+            _("WriterAgent: Set section protection"),
             "set section protection",
             "SET_SECTION_PROTECTION_FAILED",
             mutate,
@@ -605,7 +606,7 @@ class SectionSetVisibility(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Set section visibility",
+            _("WriterAgent: Set section visibility"),
             "set section visibility",
             "SET_SECTION_VISIBILITY_FAILED",
             mutate,
@@ -655,7 +656,7 @@ class SectionSetPassword(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Set section password",
+            _("WriterAgent: Set section password"),
             "set section password",
             "SET_SECTION_PASSWORD_FAILED",
             mutate,
@@ -710,7 +711,7 @@ class SectionRename(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Rename section",
+            _("WriterAgent: Rename section"),
             "rename the section",
             "RENAME_SECTION_FAILED",
             mutate,
@@ -766,7 +767,7 @@ class SectionSetMargins(ToolWriterSectionBase):
 
         return _commit(
             ctx,
-            "WriterAgent: Set section margins",
+            _("WriterAgent: Set section margins"),
             "set section margins",
             "SET_SECTION_MARGINS_FAILED",
             mutate,

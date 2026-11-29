@@ -238,6 +238,7 @@ class TestPromptToolMatching:
         from plugin.framework.prompts import (
             APPLY_DOCUMENT_TARGET_RULES,
             SUB_AGENT_HTML_CONTENT_RULES,
+            WRITER_REVIEW_MODES_RULES,
         )
 
         html_rules = SUB_AGENT_HTML_CONTENT_RULES.strip()
@@ -246,20 +247,24 @@ class TestPromptToolMatching:
         # Brainstorming / writing_plan: content rules present, target='search' rules absent
         b_instr = get_sub_agent_instructions("BASE", tool_names=["brainstorming_save_design_spec"])
         assert html_rules in b_instr
+        assert WRITER_REVIEW_MODES_RULES in b_instr
         assert target_rules not in b_instr
 
         w_instr = get_sub_agent_instructions("BASE", tool_names=["writing_plan_write_section"])
         assert html_rules in w_instr
+        assert WRITER_REVIEW_MODES_RULES in w_instr
         assert target_rules not in w_instr
 
         # Deep research with apply_content: both present
         d_instr = get_sub_agent_instructions("BASE", tool_names=["apply_content"])
         assert html_rules in d_instr
+        assert WRITER_REVIEW_MODES_RULES in d_instr
         assert target_rules in d_instr
 
         # No HTML tools: neither present
         plain_instr = get_sub_agent_instructions("BASE", tool_names=["other_tool"])
         assert html_rules not in plain_instr
+        assert WRITER_REVIEW_MODES_RULES not in plain_instr
         assert target_rules not in plain_instr
 
 

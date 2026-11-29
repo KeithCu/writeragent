@@ -112,3 +112,36 @@ def test_get_suggested_user_name_prefers_libreoffice_over_os(return_value, expec
     with patch("plugin.chatbot.librarian.get_libreoffice_user_display_name", return_value=return_value):
         with patch("plugin.chatbot.librarian.get_os_login_name", return_value="keithcu"):
             assert get_suggested_user_name(ctx) == expected
+
+
+def test_run_librarian_agent_redacts_thinking_tool_arguments():
+    from types import SimpleNamespace
+    from plugin.chatbot.librarian import _run_librarian_agent
+
+    captured_handler = None
+    thinking_lines: list[str] = []
+
+    def fake_run_smol_side_turn(*_args, **kwargs):
+        nonlocal captured_handler
+        captured_handler = kwargs["tool_call_handler"]
+        return {"status": "ok"}
+
+    ctx = MagicMock()
+    ctx.append_thinking_callback = thinking_lines.append
+    ctx.chat_append_callback = None
+    ctx.status_callback = None
+
+    with patch("plugin.chatbot.smol_agent.run_smol_side_turn", side_effect=fake_run_smol_side_turn):
+        _run_librarian_agent(ctx, query="hi")
+
+    assert captured_handler is not None
+    step = SimpleNamespace(
+        name="fetch_url",
+        arguments={"api_key": "sk-librarian-secret", "url": "https://example.com/a?token=tok-librarian-1"},
+    )
+    captured_handler(step)
+
+    assert len(thinking_lines) == 1
+    assert "sk-librarian-secret" not in thinking_lines[0]
+    assert "tok-librarian-1" not in thinking_lines[0]
+    assert "Running tool: fetch_url with " in thinking_lines[0]
