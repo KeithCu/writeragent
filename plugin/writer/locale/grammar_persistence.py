@@ -335,15 +335,14 @@ class DocumentPersistence:
         by_locale[locale] = by_locale.pop(_LEGACY_LOCALE)
 
     def _clear_rows_for_identity_switch_locked(self) -> None:
-        """Drop sentence rows and ignore ids from the previous checker.
+        """Drop sentence rows from the previous checker while keeping ignore rules.
 
-        Caller holds ``_lock``. Ignore-rule ids belong to that checker's
-        errors. Keeping them after a switch re-persists rules for errors that
-        were just discarded. Recheck uses ``clear`` and keeps ignore rules.
+        Caller holds ``_lock``. Ids from another checker match nothing, so
+        keeping the document's ignore-rule list across a provider switch
+        preserves user choices without affecting the new checker.
         """
         self._entries.clear()
         self._session_accessed.clear()
-        self._ignored_rules.clear()
 
     def _reject_unknown_cache(self, version: object) -> None:
         """Drop a blob whose schema this build does not know how to read."""
@@ -435,13 +434,14 @@ class DocumentPersistence:
                             continue
                         decoded_entries.setdefault(fp, {})[loc] = errs
 
-            if load_entries:
+            if blob_identity is not None:
                 raw_ignored = data.get("ignored_rules")
                 if isinstance(raw_ignored, list):
                     for r in raw_ignored:
                         if isinstance(r, str):
                             decoded_ignored.add(r)
 
+            if load_entries:
                 if version == 4:
                     locales = data.get("locales")
                     if isinstance(locales, dict):
@@ -454,15 +454,14 @@ class DocumentPersistence:
 
             # Swap/merge under _lock at the end
             with self._lock:
+                if decoded_ignored:
+                    self._ignored_rules.update(decoded_ignored)
                 adopt = self._session_identity is None or self._session_identity == blob_identity
                 if adopt:
                     self._blob_identity = blob_identity
                     if not load_entries:
                         self._entries.clear()
-                        self._ignored_rules.clear()
                     else:
-                        if not self._ignored_rules:
-                            self._ignored_rules = decoded_ignored
                         for fp, by_loc in decoded_entries.items():
                             target_by_loc = self._entries.setdefault(fp, {})
                             for loc, errs in by_loc.items():

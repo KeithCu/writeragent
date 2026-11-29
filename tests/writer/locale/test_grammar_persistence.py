@@ -305,7 +305,7 @@ class TestGrammarPersistence:
         finally:
             gp.grammar_registry.clear_all()
 
-    def test_v3_model_mismatch_skips_entries(self) -> None:
+    def test_v3_model_mismatch_skips_entries_and_keeps_ignored_rules(self) -> None:
         from plugin.writer.locale import grammar_persistence as gp
 
         model = MagicMock()
@@ -318,7 +318,15 @@ class TestGrammarPersistence:
                  patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(cached)):
                 dp = gp.DocumentPersistence("doc-mismatch", model=model)
             assert len(dp._entries) == 0
-            assert dp._ignored_rules == set()
+            assert dp._ignored_rules == {"old-harper-rule"}
+            dp.ensure_identity(_TEST_IDENT)
+            assert dp._ignored_rules == {"old-harper-rule"}
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value=_TEST_IDENT), \
+                 patch("plugin.doc.udprops.set_document_property") as mock_set:
+                dp._persist_to_udprops()
+            written = json.loads(str(mock_set.call_args[0][2]))
+            assert written["model"] == _TEST_IDENT
+            assert written["ignored_rules"] == ["old-harper-rule"]
         finally:
             gp.grammar_registry.clear_all()
 
@@ -376,8 +384,8 @@ class TestGrammarPersistence:
         finally:
             gp.grammar_registry.clear_all()
 
-    def test_identity_switch_drops_loaded_ignored_rules(self) -> None:
-        """A checker switch clears ignore ids that were valid for the old identity."""
+    def test_identity_switch_keeps_loaded_ignored_rules(self) -> None:
+        """A checker switch drops cached sentence rows but keeps the document's ignore rules."""
         from plugin.writer.locale import grammar_persistence as gp
 
         model = MagicMock()
@@ -392,13 +400,42 @@ class TestGrammarPersistence:
             dp.ensure_identity(_TEST_IDENT)
             assert "old-rule" in dp._ignored_rules
             dp.ensure_identity("harper")
-            assert dp._ignored_rules == set()
+            assert dp._ignored_rules == {"old-rule"}
             assert dp._entries == {}
             with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value="harper"), \
                  patch("plugin.doc.udprops.set_document_property") as mock_set:
                 dp._persist_to_udprops()
             written = json.loads(str(mock_set.call_args[0][2]))
-            assert written["ignored_rules"] == []
+            assert written["model"] == "harper"
+            assert written["ignored_rules"] == ["old-rule"]
+        finally:
+            gp.grammar_registry.clear_all()
+
+    def test_v4_provider_switch_on_load_drops_sentences_keeps_ignored_rules_and_saves(self) -> None:
+        """Loading a v4 blob from another provider drops sentence rows but keeps and re-saves ignore rules."""
+        from plugin.writer.locale import grammar_persistence as gp
+
+        model = MagicMock()
+        cached = {
+            "version": 4,
+            "model": "harper",
+            "locales": {"en-US": {"good": ["fp_clean"], "bad": {}}},
+            "ignored_rules": ["harper-rule-1", "harper-rule-2"],
+        }
+        gp.grammar_registry.clear_all()
+        try:
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value="llm:gpt-4"), \
+                 patch("plugin.doc.udprops.get_document_property", return_value=json.dumps(cached)):
+                dp = gp.DocumentPersistence("doc-v4-switch", model=model)
+            assert dp._entries == {}
+            assert dp._ignored_rules == {"harper-rule-1", "harper-rule-2"}
+            dp.ensure_identity("llm:gpt-4")
+            with patch("plugin.writer.locale.grammar_settings.checker_identity", return_value="llm:gpt-4"), \
+                 patch("plugin.doc.udprops.set_document_property") as mock_set:
+                dp._persist_to_udprops()
+            written = json.loads(str(mock_set.call_args[0][2]))
+            assert written["model"] == "llm:gpt-4"
+            assert set(written["ignored_rules"]) == {"harper-rule-1", "harper-rule-2"}
         finally:
             gp.grammar_registry.clear_all()
 
