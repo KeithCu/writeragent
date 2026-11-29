@@ -1333,3 +1333,49 @@ def test_full_read_copy_failure_raises_without_falling_back_to_live_store():
 
     read_filter.assert_not_called()
     sw.assert_not_called()
+
+
+def test_hidden_copy_showing_changes_closes_copy_and_preserves_pyuno_like_exception():
+    from plugin.writer import html_export as hx
+
+    class PyUnoLikeException(Exception):
+        def __setattr__(self, name, value):
+            if name == "__traceback__":
+                raise RuntimeError("Couldn't convert <traceback object> to a UNO type")
+            super().__setattr__(name, value)
+
+    copy_doc = MagicMock()
+    temp_buf = MagicMock()
+    temp_buf.__enter__.return_value = ("/tmp/x.fodt", "file:///tmp/x.fodt")
+    exc = PyUnoLikeException("uno error")
+
+    with patch("plugin.writer.html_export.with_temp_buffer", return_value=temp_buf), \
+         patch("plugin.writer.html_export._store_flat_odf_showing_changes"), \
+         patch("plugin.writer.html_export.get_desktop", return_value=MagicMock()), \
+         patch("plugin.writer.html_export.load_scratch_document", return_value=copy_doc), \
+         patch("plugin.writer.html_export.close_scratch_document") as close_copy:
+        with pytest.raises(PyUnoLikeException) as exc_info:
+            with hx._hidden_copy_showing_changes(MagicMock(), MagicMock()) as source:
+                assert source is copy_doc
+                raise exc
+
+    assert exc_info.value is exc
+    close_copy.assert_called_once_with(copy_doc)
+    temp_buf.__exit__.assert_called_once()
+
+
+def test_hidden_copy_showing_changes_cleans_temp_buffer_when_load_fails():
+    from plugin.writer import html_export as hx
+
+    temp_buf = MagicMock()
+    temp_buf.__enter__.return_value = ("/tmp/x.fodt", "file:///tmp/x.fodt")
+
+    with patch("plugin.writer.html_export.with_temp_buffer", return_value=temp_buf), \
+         patch("plugin.writer.html_export._store_flat_odf_showing_changes"), \
+         patch("plugin.writer.html_export.get_desktop", return_value=MagicMock()), \
+         patch("plugin.writer.html_export.load_scratch_document", return_value=None):
+        with pytest.raises(ToolExecutionError, match="no scratch document"):
+            with hx._hidden_copy_showing_changes(MagicMock(), MagicMock()):
+                pass
+
+    temp_buf.__exit__.assert_called_once()

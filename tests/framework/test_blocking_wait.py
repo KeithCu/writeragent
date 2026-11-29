@@ -334,3 +334,18 @@ def test_automatic_gc_suspended_under_active_gc_policy_keeps_gc_disabled(
             assert not gc.isenabled()
     assert not gc.isenabled()
     assert not collect_calls
+
+
+def test_automatic_gc_suspended_preserves_pyuno_like_exception(gc_enabled_restored):
+    class PyUnoLikeException(Exception):
+        def __setattr__(self, name, value):
+            if name == "__traceback__":
+                raise RuntimeError("Couldn't convert <traceback object> to a UNO type")
+            super().__setattr__(name, value)
+
+    exc = PyUnoLikeException("uno error")
+    with pytest.raises(PyUnoLikeException) as exc_info:
+        with automatic_gc_suspended():
+            raise exc
+    assert exc_info.value is exc
+    assert gc.isenabled()
