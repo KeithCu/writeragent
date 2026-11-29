@@ -3,7 +3,13 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, commit_or_rollback, undo_titles
+from plugin.doc.compound_undo import (
+    UndoContextLeakError,
+    UndoStepOrRollback,
+    WriterCompoundUndo,
+    commit_or_rollback,
+    undo_titles,
+)
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 
@@ -102,6 +108,23 @@ def test_undo_step_or_rollback_inside_open_group_does_not_raise_uno(ctx, doc):
             raise AssertionError("Expected RuntimeError to propagate")
     finally:
         um.leaveUndoContext()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_undo_step_or_rollback_reports_unbalanced_leave_uno(ctx, doc):
+    um = doc.getUndoManager()
+    text = doc.getText()
+    try:
+        with UndoStepOrRollback(doc, "WriterAgent: Probe leak"):
+            text.insertString(text.getEnd(), "LEAKED", False)
+            um.leaveUndoContext()
+    except UndoContextLeakError as exc:
+        assert exc.code == "UNDO_CONTEXT_LEAK"
+        assert "no active undo context" in str(exc)
+    else:
+        raise AssertionError("Expected UndoContextLeakError")
+    assert "LEAKED" in text.getString()
 
 
 @native_test

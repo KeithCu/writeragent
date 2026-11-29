@@ -1404,6 +1404,7 @@ def test_apply_style_all_matches_leave_failure_is_not_ok():
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
     assert res["status"] == "error"
     assert res["code"] == "UNDO_CONTEXT_LEAK"
+    assert res["applied_count"] == 2
     assert "could not be closed" in res["message"]
     assert "leave failed" in res["message"]
 

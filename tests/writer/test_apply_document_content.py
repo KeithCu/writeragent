@@ -908,11 +908,12 @@ def test_target_end_entity_decoded_proposed_preview():
     assert mock_record.call_args[1]["proposed_preview"] == "<b>hi</b>"
 
 
-def test_shape_edit_leave_undo_context_failure_does_not_fail_edit():
+def test_shape_replace_leak_is_not_reported_as_replaced():
     ctx = _edit_ctx()
     shape = MagicMock()
     shape.Name = "TestShape"
     undo = MagicMock()
+    undo.isLocked.return_value = False
     undo.leaveUndoContext.side_effect = RuntimeError("leave undo failed")
     ctx.doc.getUndoManager.return_value = undo
 
@@ -923,8 +924,10 @@ def test_shape_edit_leave_undo_context_failure_does_not_fail_edit():
         res = ApplyDocumentContent().execute(
             ctx, target="search", old_content="foo", content="bar"
         )
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 1
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_CONTEXT_LEAK"
+    assert "leave undo failed" in res["message"]
+    assert "review_bypassed" not in res
 
 
 def test_content_list_item_must_be_string():
@@ -1109,6 +1112,23 @@ def test_outline_undo_says_when_rollback_fails():
     assert exc_info2.value.code == "HYPERLINK_UPDATE_FAILED"
     assert "was rolled back" in str(exc_info2.value)
     assert "could not be rolled back" not in str(exc_info2.value)
+
+
+def test_outline_undo_raises_undo_context_leak():
+    from plugin.doc.compound_undo import UndoContextLeakError, UndoOutcome
+    from plugin.framework.errors import format_error_payload
+
+    doc = MagicMock()
+    session = MagicMock()
+    leak = UndoContextLeakError(RuntimeError("leave failed"))
+    with patch(
+        "plugin.writer.apply_document_content.commit_or_rollback",
+        return_value=UndoOutcome(error=format_error_payload(leak), leak_failure=leak),
+    ):
+        with pytest.raises(ToolExecutionError) as exc_info:
+            ApplyDocumentContent()._outline_undo(doc, session, lambda: [])
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "leave failed" in str(exc_info.value)
 
 
 def test_outline_undo_propagates_disposed_document():

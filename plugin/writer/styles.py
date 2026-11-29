@@ -1885,13 +1885,8 @@ def apply_to_cursors(
 
         err = outcome.error
         if err is not None:
-            if err.get("code") == "UNDO_CONTEXT_LEAK":
-                return [], make_tool_error(
-                    "Applied %s to %d match(es), but the undo step could not be closed (%s). "
-                    "The changes are in the document and the undo context is still open."
-                    % (label, len(reports), err.get("message")),
-                    code="UNDO_CONTEXT_LEAK",
-                )
+            if outcome.leak_failure is not None:
+                err = {**err, "applied_count": len(reports)}
             return [], err
         return reports, None
 

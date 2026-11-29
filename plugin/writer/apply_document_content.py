@@ -779,8 +779,7 @@ class ApplyDocumentContent(ToolBase):
                 msg = f"Outline hyperlink update failed; the text change was rolled back ({mutate_err})."
             raise ToolExecutionError(msg, code="HYPERLINK_UPDATE_FAILED") from mutate_err
 
-        if outcome.rollback_failure is not None:
-            raise outcome.rollback_failure
+        outcome.raise_failure()
 
         return reports_holder[0] if reports_holder else []
 
@@ -817,8 +816,9 @@ class ApplyDocumentContent(ToolBase):
                         f"Failed to update shape text: {exc}",
                         code="TOOL_EXECUTION_ERROR",
                     )
-                if outcome.rollback_failure is not None:
-                    return format_error_payload(outcome.rollback_failure)
+                failure = outcome.rollback_failure or outcome.leak_failure
+                if failure is not None:
+                    return format_error_payload(failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
                     return {
                         "status": "ok",
@@ -1707,6 +1707,10 @@ class ApplyDocumentContent(ToolBase):
             payload_err["partial_failure"] = True
             payload_err["attempted"] = count
             return payload_err
+        if outcome.leak_failure is not None:
+            payload = format_error_payload(outcome.leak_failure)
+            payload.update(replaced_count=count, attempted=count)
+            return payload
 
         if doomed and count == 0:
             resp = _table_deletion_result([name for _table, name in doomed], tracked_delete)

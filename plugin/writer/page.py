@@ -1263,17 +1263,10 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
     except UndoUnavailable as exc:
         # Writing anyway would add no undo entry, so Ctrl+Z would revert the user's previous edit instead.
         raise undo_unavailable_error("this header or footer replacement") from exc
-    if outcome.rollback_failure is not None:
-        raise outcome.rollback_failure
     mut_exc = outcome.mutate_error
     if mut_exc is not None:
         raise ToolExecutionError(str(mut_exc)) from mut_exc
-    err = outcome.error
-    if err is not None:
-        # The text is already in the header or footer and the undo group is still open,
-        # so the message must not read as "nothing was replaced".
-        message = "the replacement was written, but its undo step could not be closed (%s)" % err["message"]
-        raise ToolExecutionError(message, code=err["code"])
+    outcome.raise_failure()
     after = after_box[0]
     return len(after["fields"]), len(after["images"])
 

@@ -79,7 +79,6 @@ from plugin.framework import config
 from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import (
     DocumentDisposedError,
-    ToolExecutionError,
     document_is_disposed,
     reraise_if_disposed,
     uno_read,
@@ -1225,18 +1224,8 @@ def run_in_undo_group(
     except UndoUnavailable as exc:
         raise undo_unavailable_error(what) from exc
 
-    if outcome.rollback_failure is not None:
-        raise outcome.rollback_failure
-    if outcome.error is not None:
-        if outcome.error.get("code") == "UNDO_CONTEXT_LEAK":
-            raise ToolExecutionError(
-                f"The edit was applied, but its undo step could not be closed ({outcome.error['message']}). "
-                "Do not repeat the call.",
-                code="UNDO_CONTEXT_LEAK",
-            )
-        raise ToolExecutionError(outcome.error["message"], code=outcome.error["code"])
-
     outcome.raise_failure()
+
     return result_holder[0] if result_holder else None
 
 

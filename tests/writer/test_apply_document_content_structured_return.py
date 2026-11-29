@@ -1376,6 +1376,30 @@ def test_replace_all_rollback_failed_code(monkeypatch):
     assert res["partial_failure"] is True
 
 
+def test_all_matches_leak_returns_error_with_count(monkeypatch):
+    from plugin.doc.compound_undo import UndoContextLeakError, UndoOutcome
+    from plugin.framework.errors import format_error_payload
+
+    r1 = MockRange("match1")
+    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_mod.MatchMode(True, False)))
+    leak = UndoContextLeakError(RuntimeError("leave failed"))
+
+    def fake_commit(doc, title, mutate, session=None):
+        mutate()
+        return UndoOutcome(error=format_error_payload(leak), leak_failure=leak)
+
+    monkeypatch.setattr("plugin.writer.apply_document_content.commit_or_rollback", fake_commit)
+    monkeypatch.setattr(ApplyDocumentContent, "_replace_found", lambda self, *a, **kw: [])
+
+    res = ApplyDocumentContent().execute(
+        _ctx(), target="search", old_content="foo", content="bar", all_matches=True
+    )
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_CONTEXT_LEAK"
+    assert res["replaced_count"] == 1
+    assert res["attempted"] == 1
+
+
 def test_replace_all_mutate_error_rollback_status(monkeypatch):
     """When batch mutation raises, outcome.rollback_failure distinguishes ROLLBACK_FAILED from clean abort."""
     from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome

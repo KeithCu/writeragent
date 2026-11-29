@@ -518,8 +518,10 @@ def test_locked_undo_manager_refuses_with_undo_unavailable():
 
 
 def test_leave_context_failure_on_success_does_not_roll_back():
-    # leaveUndoContext() is always attempted, but if it FAILS on the success path the
-    # applied edits must stand -- no undo of valid changes, no crash; the failure is surfaced via log.
+    # leaveUndoContext() is always attempted, and when it fails after a successful body
+    # the applied edits stand (no rollback) while UndoContextLeakError is raised.
+    from plugin.doc.compound_undo import UndoContextLeakError
+
     old = "the quick brown fox jumps over the lazy dog"
     new = "the fast brown fox jumps over the sleepy dog"
 
@@ -529,8 +531,12 @@ def test_leave_context_failure_on_success_does_not_roll_back():
             raise RuntimeError("leave boom")
 
     um = LeaveFailsUndoManager()
-    session, _ = _run(FakeFound(old), old, new, doc=FakeDoc(um))
+    session = FakeSession()
+    with pytest.raises(UndoContextLeakError) as exc_info:
+        _run(FakeFound(old), old, new, doc=FakeDoc(um), session=session)
 
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "leave boom" in str(exc_info.value)
     assert um.leaves == 1            # the leave was attempted (enter/leave pairing honored)
     assert um.undos == 0             # successful edits were NOT rolled back by a failed leave
     assert len(session.calls) == 2   # both sub-edits applied and kept

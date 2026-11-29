@@ -2535,3 +2535,34 @@ def test_mutate_ranges_failed_rollback_reports_rollback_failed():
     assert "No sheet named 'B'." in str(exc_info.value)
     assert "Ctrl+Z" not in str(exc_info.value)
     assert exc_info.value.details["hint"] == "h"
+
+
+def test_mutate_ranges_leaked_undo_context_propagates():
+    from plugin.calc.cells import _mutate_ranges
+    from plugin.doc.compound_undo import UndoContextLeakError
+    from plugin.tests.testing_utils import FakeUndoManager
+
+    class _LeakOnLeaveUndoManager(FakeUndoManager):
+        def leaveUndoContext(self):
+            raise RuntimeError("leave failed")
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value = _LeakOnLeaveUndoManager()
+    applied = []
+
+    def _apply(step):
+        applied.append(step)
+        return {"message": f"wrote {step}"}
+
+    with pytest.raises(UndoContextLeakError) as exc_info:
+        _mutate_ranges(
+            doc,
+            ["A1", "B1"],
+            undo_title="WriterAgent: Write ranges",
+            apply_one=_apply,
+        )
+
+    assert applied == ["A1", "B1"]
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"
+    assert "Failed on range" not in str(exc_info.value)
+    assert "Ctrl+Z" not in str(exc_info.value)
