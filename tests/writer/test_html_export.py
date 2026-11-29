@@ -633,6 +633,24 @@ def test_inject_page_field_attributes_empty_fields_returns_unchanged():
     assert _inject_page_field_attributes(inp, []) == inp
 
 
+def test_inject_page_field_attributes_header_fields():
+    inp = (
+        '<p><span title="file-name"/> | <span title="date">1/2/20</span> | '
+        '<span title="author-name">Other Person</span> | <span title="chapter"/></p>'
+    )
+    fields = [
+        {"title": "file-name", "FileFormat": 2, "IsFixed": False},
+        {"title": "date", "IsFixed": True, "DateTimeValue": "2020-01-02T00:00:00"},
+        {"title": "author-name", "IsFixed": True, "Content": "Other Person"},
+        {"title": "chapter", "ChapterFormat": 2, "Level": 1},
+    ]
+    out = _inject_page_field_attributes(inp, fields)
+    assert '<span title="file-name" data-file-format="NAME"/>' in out
+    assert '<span title="date" data-fixed="true" data-datetime="2020-01-02T00:00:00">' in out
+    assert '<span title="author-name" data-fixed="true" data-content="Other Person">' in out
+    assert '<span title="chapter" data-chapter-format="NAME_NUMBER" data-level="1"/>' in out
+
+
 def test_page_field_converters():
     from types import SimpleNamespace
 

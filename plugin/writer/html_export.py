@@ -966,8 +966,35 @@ PAGE_FIELD_SERVICES: dict[str, str] = {
     "page-count": "com.sun.star.text.textfield.PageCount",
 }
 
+FILE_FORMAT_NAMES: dict[int, str] = {
+    0: "FULL",
+    1: "PATH",
+    2: "NAME",
+    3: "NAME_AND_EXT",
+}
+FILE_FORMAT_VALS: dict[str, int] = {name: val for val, name in FILE_FORMAT_NAMES.items()}
+
+CHAPTER_FORMAT_NAMES: dict[int, str] = {
+    0: "NAME",
+    1: "NUMBER",
+    2: "NAME_NUMBER",
+    3: "NO_PREFIX_SUFFIX",
+    4: "DIGIT",
+}
+CHAPTER_FORMAT_VALS: dict[str, int] = {name: val for val, name in CHAPTER_FORMAT_NAMES.items()}
+
+_EXPORTED_FIELD_TITLES = (
+    *PAGE_FIELD_SERVICES,
+    "file-name",
+    "date",
+    "time",
+    "author-name",
+    "author-initials",
+    "chapter",
+)
+
 _PAGE_FIELD_SPAN_RE = re.compile(
-    r'<span\b(?=[^>]*\btitle=["\'](%s)["\'])[^>]*>' % "|".join(PAGE_FIELD_SERVICES),
+    r'<span\b(?=[^>]*\btitle=["\'](%s)["\'])[^>]*>' % "|".join(_EXPORTED_FIELD_TITLES),
     re.IGNORECASE,
 )
 
@@ -1000,12 +1027,55 @@ def _numbering_type_to_name(num_type: Any) -> str:
     return _enum_token(num_type, PAGE_NUMBER_NUMBERING_TYPE_NAMES, PAGE_NUMBER_NUMBERING_TYPE_VALS, "ARABIC", "field NumberingType")
 
 
+def _format_uno_datetime(dt: Any) -> str | None:
+    """Format a com.sun.star.util.DateTime struct as YYYY-MM-DDTHH:MM:SS."""
+    if dt is None:
+        return None
+    return f"{dt.Year:04d}-{dt.Month:02d}-{dt.Day:02d}T{dt.Hours:02d}:{dt.Minutes:02d}:{dt.Seconds:02d}"
+
+
 def _page_field_props(field: Any) -> dict[str, Any] | None:
-    """Return the span title and properties of a PageNumber or PageCount field, else None."""
+    """Return the span title and properties of a tracked header/footer field, else None."""
     for title, service in PAGE_FIELD_SERVICES.items():
         if field.supportsService(service):
             names = ("SubType", "Offset", "NumberingType") if title == "page-number" else ("NumberingType",)
             return {"title": title, **{name: field.getPropertyValue(name) for name in names}}
+    if field.supportsService("com.sun.star.text.textfield.FileName"):
+        is_fixed = bool(field.getPropertyValue("IsFixed"))
+        props: dict[str, Any] = {
+            "title": "file-name",
+            "FileFormat": field.getPropertyValue("FileFormat"),
+            "IsFixed": is_fixed,
+        }
+        if is_fixed:
+            props["CurrentPresentation"] = field.getPropertyValue("CurrentPresentation")
+        return props
+    if field.supportsService("com.sun.star.text.textfield.DateTime"):
+        is_date = bool(field.getPropertyValue("IsDate"))
+        is_fixed = bool(field.getPropertyValue("IsFixed"))
+        props = {
+            "title": "date" if is_date else "time",
+            "IsFixed": is_fixed,
+        }
+        if is_fixed:
+            props["DateTimeValue"] = _format_uno_datetime(field.getPropertyValue("DateTimeValue"))
+        return props
+    if field.supportsService("com.sun.star.text.textfield.Author"):
+        full_name = bool(field.getPropertyValue("FullName"))
+        is_fixed = bool(field.getPropertyValue("IsFixed"))
+        props = {
+            "title": "author-name" if full_name else "author-initials",
+            "IsFixed": is_fixed,
+        }
+        if is_fixed:
+            props["Content"] = field.getPropertyValue("Content")
+        return props
+    if field.supportsService("com.sun.star.text.textfield.Chapter"):
+        return {
+            "title": "chapter",
+            "ChapterFormat": field.getPropertyValue("ChapterFormat"),
+            "Level": int(field.getPropertyValue("Level")),
+        }
     return None
 
 
@@ -1044,19 +1114,48 @@ def _inject_page_field_attributes(content: str, fields: list[dict[str, Any]]) ->
     last_end = 0
     for match, props in zip(spans, fields):
         attrs = ""
+        title = props["title"]
         # Only inject attributes if different from defaults:
-        # com.sun.star.text.PageNumberType.CURRENT = 1
-        # Offset = 0
-        # ARABIC = 4
-        if props["title"] == "page-number":
-            st_name = _page_number_subtype_to_name(props["SubType"])
-            if st_name != "CURRENT":
-                attrs += f' data-subtype="{st_name}"'
-            if props["Offset"] != 0:
-                attrs += f' data-offset="{props["Offset"]}"'
-        nt_name = _numbering_type_to_name(props["NumberingType"])
-        if nt_name != "ARABIC":
-            attrs += f' data-numbering-type="{nt_name}"'
+        # com.sun.star.text.PageNumberType.CURRENT = 1, Offset = 0, ARABIC = 4,
+        # FileFormat FULL = 0, IsFixed = False, ChapterFormat NAME = 0, Level = 0.
+        if title in PAGE_FIELD_SERVICES:
+            if title == "page-number":
+                st_name = _page_number_subtype_to_name(props["SubType"])
+                if st_name != "CURRENT":
+                    attrs += f' data-subtype="{st_name}"'
+                if props["Offset"] != 0:
+                    attrs += f' data-offset="{props["Offset"]}"'
+            nt_name = _numbering_type_to_name(props["NumberingType"])
+            if nt_name != "ARABIC":
+                attrs += f' data-numbering-type="{nt_name}"'
+        elif title == "file-name":
+            ff_name = _enum_token(props["FileFormat"], FILE_FORMAT_NAMES, FILE_FORMAT_VALS, "FULL", "FileName FileFormat")
+            if ff_name != "FULL":
+                attrs += f' data-file-format="{ff_name}"'
+            if props.get("IsFixed"):
+                attrs += ' data-fixed="true"'
+                pres = props.get("CurrentPresentation")
+                if pres:
+                    attrs += f' data-content="{html_escape(str(pres), quote=True)}"'
+        elif title in ("date", "time"):
+            if props.get("IsFixed"):
+                attrs += ' data-fixed="true"'
+                dt_str = props.get("DateTimeValue")
+                if dt_str:
+                    attrs += f' data-datetime="{html_escape(str(dt_str), quote=True)}"'
+        elif title in ("author-name", "author-initials"):
+            if props.get("IsFixed"):
+                attrs += ' data-fixed="true"'
+                author_val = props.get("Content")
+                if author_val:
+                    attrs += f' data-content="{html_escape(str(author_val), quote=True)}"'
+        elif title == "chapter":
+            cf_name = _enum_token(props["ChapterFormat"], CHAPTER_FORMAT_NAMES, CHAPTER_FORMAT_VALS, "NAME", "Chapter ChapterFormat")
+            if cf_name != "NAME":
+                attrs += f' data-chapter-format="{cf_name}"'
+            level = int(props.get("Level", 0))
+            if level != 0:
+                attrs += f' data-level="{level}"'
         out.append(content[last_end:match.start()])
         out.append(xhtml_post.inject_attr(match.group(0), attrs) if attrs else match.group(0))
         last_end = match.end()

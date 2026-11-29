@@ -85,9 +85,55 @@ def test_insert_restored_field_author_fullname_flag():
     field.setPropertyValue.assert_any_call("FullName", True)
 
     model, text_range, field, text = _mock_field_range()
-    _insert_restored_field(model, text_range, "author-initials")
-    model.createInstance.assert_called_once_with("com.sun.star.text.textfield.Author")
+    assert _insert_restored_field(model, text_range, "author-initials") is None
     field.setPropertyValue.assert_any_call("FullName", False)
+
+
+@pytest.mark.parametrize(
+    "span, expected_token",
+    [
+        (
+            '<span title="file-name" data-file-format="NAME"/>',
+            "[[WA-FIELD:test1234:file-name|file_format=NAME]]",
+        ),
+        (
+            '<span title="date" data-fixed="true" data-datetime="2020-01-02T00:00:00">1/2/20</span>',
+            "[[WA-FIELD:test1234:date|fixed=1|datetime=2020-01-02T00:00:00]]",
+        ),
+        (
+            '<span title="author-name" data-fixed="true" data-content="Other Person">Other Person</span>',
+            "[[WA-FIELD:test1234:author-name|fixed=1|content=Other%20Person]]",
+        ),
+        (
+            '<span title="chapter" data-chapter-format="NAME_NUMBER" data-level="1"/>',
+            "[[WA-FIELD:test1234:chapter|chapter_format=NAME_NUMBER|level=1]]",
+        ),
+    ],
+)
+def test_rewrite_exported_field_spans_preserves_header_field_attributes(span: str, expected_token: str) -> None:
+    assert rewrite_exported_field_spans(f"<p>{span}</p>", nonce="test1234") == f"<p>{expected_token}</p>"
+
+
+def test_restored_field_properties_header_fields() -> None:
+    from types import SimpleNamespace
+    from plugin.writer.field_restore import _restored_field_properties
+
+    assert _restored_field_properties("file-name", {"file_format": "NAME"}) == [("FileFormat", 2)]
+    assert _restored_field_properties("chapter", {"chapter_format": "NAME_NUMBER", "level": "1"}) == [
+        ("ChapterFormat", 2),
+        ("Level", 1),
+    ]
+    assert _restored_field_properties("author-name", {"fixed": "1", "content": "Other%20Person"}) == [
+        ("FullName", True),
+        ("IsFixed", True),
+        ("Content", "Other Person"),
+        ("CurrentPresentation", "Other Person"),
+    ]
+    with patch("plugin.writer.field_restore.uno.createUnoStruct", return_value=SimpleNamespace()):
+        dt_pairs = dict(_restored_field_properties("date", {"fixed": "1", "datetime": "2020-01-02T03:04:05"}))
+    assert dt_pairs["IsDate"] is True
+    assert dt_pairs["IsFixed"] is True
+    assert (dt_pairs["DateTimeValue"].Year, dt_pairs["DateTimeValue"].Month, dt_pairs["DateTimeValue"].Day) == (2020, 1, 2)
 
 
 def test_restore_field_placeholders_creates_mapped_services():
