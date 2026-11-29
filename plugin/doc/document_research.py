@@ -234,8 +234,6 @@ def _collect_open_file_urls(
     try:
         for model in iter_open_models(get_desktop(ctx)):
             try:
-                if not hasattr(model, "getURL"):
-                    continue
                 url = model.getURL()
                 if not url or not url.startswith("file://"):
                     continue

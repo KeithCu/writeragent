@@ -1178,7 +1178,7 @@ class LlmClient:
             tool_calls = message_snapshot.get("tool_calls")
             if tool_calls is not None:
                 tool_calls = coalesce_split_tool_calls(tool_calls) or None
-                if tool_calls is not None:
+                if tool_calls is not None and log.isEnabledFor(logging.DEBUG):
                     log.debug("streaming_loop: accumulated tool_calls model=%r tool_calls=%s", requested_model, json.dumps(redact_sensitive_payload_for_log(tool_calls), ensure_ascii=False))
             usage = cast("dict[str, Any]", message_snapshot.get("usage", {}))
             used_model = str(message_snapshot.get("model") or requested_model)
@@ -1191,6 +1191,8 @@ class LlmClient:
                 self.close_connection()
                 return stopped_result
             def _log_outgoing_on_retry() -> None:
+                if not log.isEnabledFor(logging.DEBUG):
+                    return
                 try:
                     redacted_msgs = redact_sensitive_payload_for_log(messages)
                     log.debug("request_with_tools outgoing messages (redacted): %s", json.dumps(redacted_msgs, indent=2, ensure_ascii=False))
