@@ -165,6 +165,9 @@ class _FakeRange:
         self._lo = _FakePoint(lo, text=text)
         self._hi = _FakePoint(hi, text=text)
 
+    def __getitem__(self, idx):
+        return (self._lo._lo, self._hi._hi)[idx]
+
     def getStart(self):
         return self._lo
 
@@ -194,9 +197,14 @@ class _FakeRL:
 class _FakeRedlines:
     def __init__(self, items):
         self._items = items
+        self.read_indices: list[int] = []
 
     def getCount(self):
         return len(self._items)
+
+    def getByIndex(self, idx):
+        self.read_indices.append(idx)
+        return self._items[idx]
 
     def createEnumeration(self):
         return FakeUnoEnum(self._items)
@@ -407,3 +415,36 @@ def test_redline_kinds_overlapping_checks_bounds_and_fails_closed():
         ("Format", (other_text, _FakePoint(0, 0, text=other_text), _FakePoint(1, 1, text=other_text))),
     ]
     assert redline_kinds_overlapping(spans, target) == {"Insert", "Format"}
+
+
+def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
+    from plugin.writer.record_changes import has_redline_covering, has_redline_overlapping
+
+    text = _FakeText()
+    # Sorted by start, as SwRedlineTable keeps them: only redline #1 touches target [10, 12).
+    items = [
+        _FakeRL("Insert", _FakePoint(0, 0, text=text), _FakePoint(2, 2, text=text)),
+        _FakeRL("Delete", _FakePoint(9, 9, text=text), _FakePoint(13, 13, text=text)),
+        _FakeRL("Insert", _FakePoint(20, 20, text=text), _FakePoint(25, 25, text=text)),
+        _FakeRL("Insert", _FakePoint(30, 30, text=text), _FakePoint(35, 35, text=text)),
+        _FakeRL("Insert", _FakePoint(40, 40, text=text), _FakePoint(45, 45, text=text)),
+    ]
+    doc = _FakeRedlineDoc(items)
+    target = _FakeRange(10, 12, text=text)
+
+    assert has_redline_covering(doc, target) is True
+    assert has_redline_overlapping(doc, target) is True
+
+    # Target past all redlines: none cover or overlap.
+    assert has_redline_covering(doc, _FakeRange(50, 52, text=text)) is False
+    assert has_redline_overlapping(doc, _FakeRange(50, 52, text=text)) is False
+
+    # Empty redline table short-circuits.
+    assert has_redline_covering(_FakeRedlineDoc([]), target) is False
+    assert has_redline_overlapping(_FakeRedlineDoc([]), target) is False
+
+    # Incomparable redline fails closed for overlapping, returns False for covering.
+    bad_text = _FakeText(raise_on_compare=True)
+    bad_doc = _FakeRedlineDoc([_FakeRL("Format", _FakePoint(0, 0, text=bad_text), _FakePoint(1, 1, text=bad_text))])
+    assert has_redline_covering(bad_doc, target) is False
+    assert has_redline_overlapping(bad_doc, target) is True

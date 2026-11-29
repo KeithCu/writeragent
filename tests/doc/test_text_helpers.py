@@ -2285,3 +2285,46 @@ def test_textfield_service_name(names, expected):
     field = MagicMock()
     field.getSupportedServiceNames.return_value = names
     assert textfield_service_name(field) == expected
+
+
+def test_body_blocks_fast_paths_paragraphs_without_overlapping_deletions():
+    from plugin.doc.text_helpers import read_visible_body
+
+    para1 = MagicMock()
+    para1.supportsService.return_value = False
+    para1.getString.return_value = "plain paragraph"
+
+    para2 = MagicMock()
+    para2.supportsService.return_value = False
+    para2.getString.return_value = "struck and live"
+    p2_portion = MagicMock()
+    p2_portion.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else None
+    p2_portion.getString.return_value = "live"
+    p2_enum = MagicMock()
+    p2_enum.hasMoreElements.side_effect = [True, False]
+    p2_enum.nextElement.return_value = p2_portion
+    para2.createEnumeration.return_value = p2_enum
+    para2.createContentEnumeration.return_value.hasMoreElements.return_value = False
+
+    body_enum = MagicMock()
+    body_enum.hasMoreElements.side_effect = [True, True, False]
+    body_enum.nextElement.side_effect = [para1, para2]
+
+    body = MagicMock()
+    body.createEnumeration.return_value = body_enum
+
+    model = MagicMock()
+    model.getText.return_value = body
+
+    deletions = MagicMock()
+    deletions.state_at.return_value = DeletionState(False)
+    deletions.overlaps.side_effect = lambda el: el is para2
+
+    with patch("plugin.doc.text_helpers.TrackedDeletions", return_value=deletions):
+        text, offsets, struck = read_visible_body(model)
+
+    assert text == "plain paragraph\nlive"
+    assert offsets == []
+    assert struck == []
+    para1.createEnumeration.assert_not_called()
+    para2.createEnumeration.assert_called_once_with()

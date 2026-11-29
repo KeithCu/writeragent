@@ -1149,7 +1149,12 @@ def iter_xtext_paragraphs(text_obj: Any, state: DeletionState) -> Iterator[tuple
         yield el, state
 
 
-def table_visible_text(table: Any, opened: bool) -> str:
+def table_visible_text(
+    table: Any,
+    opened: bool,
+    *,
+    deletions: TrackedDeletions | None = None,
+) -> str:
     """Visible text of *table* cells in document order, cells joined like paragraphs."""
     if opened:
         return ""
@@ -1158,11 +1163,18 @@ def table_visible_text(table: Any, opened: bool) -> str:
     for name in names:
         cell = uno_read(lambda: table.getCellByName(name), None, object_type="TextTable")
         if cell is not None:
-            cells.append(get_string_without_tracked_deletions(cell))
+            cells.append(
+                deletions.text_of(cell) if deletions else get_string_without_tracked_deletions(cell)
+            )
     return "\n".join(cells)
 
 
-def _visible_blocks(para_enum: Any, state: DeletionState) -> Iterator[tuple[Any, str, bool, bool]]:
+def _visible_blocks(
+    para_enum: Any,
+    state: DeletionState,
+    *,
+    deletions: TrackedDeletions | None = None,
+) -> Iterator[tuple[Any, str, bool, bool]]:
     """Yield (paragraph, visible text, opened inside a deletion, struck) per element of a text
     enumeration; paragraph is None for a table. One shared ``DeletionState`` covers the walk
     because redline markers may be in an earlier paragraph. A mid-walk error ends the walk
@@ -1172,7 +1184,10 @@ def _visible_blocks(para_enum: Any, state: DeletionState) -> Iterator[tuple[Any,
         for element in iter_elements(para_enum):
             opened = state.in_delete
             if is_text_table(element):
-                yield None, table_visible_text(element, opened), opened, False
+                yield None, table_visible_text(element, opened, deletions=deletions), opened, False
+            elif deletions and not state.in_delete and not deletions.overlaps(element):
+                # No pending Delete redline touches this paragraph, so getString() matches the portion walk.
+                yield element, element.getString(), False, False
             else:
                 text = _paragraph_visible_text(element, state)
                 yield element, text, opened, state.strikes_paragraph(element, opened)
@@ -1420,9 +1435,14 @@ def _body_blocks(model: Any, body: Any) -> Iterator[VisibleBlock]:
     body.createEnumeration(), not a cursor: gotoStart skips a leading table
     (SwXTextCursor::gotoStart) and a cursor enumeration drops an empty last paragraph after a
     table (SwXParagraphEnumerationImpl::IgnoreLastElement)."""
-    state = TrackedDeletions(model).state_at(body)
+    deletions = TrackedDeletions(model)
+    state = deletions.state_at(body)
     start = 0
-    for para, chunk, opened, struck in _visible_blocks(uno_call(body.createEnumeration, "Enumerate body"), state):
+    for para, chunk, opened, struck in _visible_blocks(
+        uno_call(body.createEnumeration, "Enumerate body"),
+        state,
+        deletions=deletions,
+    ):
         block = VisibleBlock(para, normalize_linebreaks(chunk), opened, start, struck)
         yield block
         start = block.end + 1

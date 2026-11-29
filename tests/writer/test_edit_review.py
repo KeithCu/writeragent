@@ -1627,3 +1627,24 @@ def test_record_write_non_writer_runs_apply_without_touching_record_changes():
     assert recording is False
     apply_fn.assert_called_once_with()
     doc.setPropertyValue.assert_not_called()
+
+
+def test_record_write_skips_redline_snapshot_while_user_records():
+    from plugin.writer.edit_review import record_write
+
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+    doc.getPropertyValue.side_effect = lambda name: name == "RecordChanges"
+    apply_fn = MagicMock(return_value="written")
+
+    with (
+        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
+        patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
+        patch("plugin.writer.edit_review._review_scan.snapshot_redline_ids") as snap,
+    ):
+        result, recording = record_write(doc, MagicMock(), apply_fn)
+
+    assert result == "written"
+    assert recording is True
+    apply_fn.assert_called_once_with()
+    snap.assert_not_called()
