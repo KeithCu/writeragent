@@ -21,7 +21,7 @@ import contextlib
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterator, NamedTuple, TypeVar, cast
+from typing import Any, Callable, Iterator, NamedTuple, Sequence, TypeVar, cast
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -504,6 +504,17 @@ class EditLock(NamedTuple):
 
     def error(self) -> dict[str, Any]:
         return make_tool_error(self.message, code=self.code)
+
+
+def append_locked_matches_note(res: dict[str, Any], locks: Sequence[EditLock]) -> None:
+    """Append the skipped-locked-matches note to an ok tool response when *locks* is non-empty."""
+    if res.get("status") != "ok" or not locks:
+        return
+    subjects = ", ".join(repr(n) for n in dict.fromkeys(lock.subject for lock in locks))
+    res["message"] = (
+        res.get("message", "").rstrip()
+        + f" {len(locks)} more match(es) are in protected or linked content ({subjects}) and were not changed."
+    )
 
 
 def section_lock(doc: Any, text_range: Any) -> EditLock | None:

@@ -75,7 +75,9 @@ from plugin.writer.edit_review import (
 )
 from plugin.writer.record_changes import is_recording_changes, record_changes
 from . import search as search_mod
+from .html_import import EditLock, append_locked_matches_note
 from .page import copy_page_style, get_page_style_properties
+from plugin.writer.specialized.tables import edit_lock
 from plugin.writer.specialized_base import INSERT_TARGETS, ToolWriterStyleBase, enum_param
 from .target_resolver import covering_cursors, cursor_spanning_range, resolve_target_cursor
 
@@ -1676,14 +1678,25 @@ _FULLY_STRUCK_MESSAGE = (
 )
 
 
+def _locked_error(lock: EditLock, mode: search_mod.MatchMode | None) -> dict[str, Any]:
+    err = make_tool_error(
+        lock.message,
+        code=lock.code,
+        top_level={"applied": False, "matched": True},
+    )
+    if mode is not None:
+        err.update(mode.result_fields())
+    return err
+
+
 def target_cursors(
     ctx: ToolContext,
     kwargs: dict[str, Any],
     *,
     check_crossing: bool = True,
     leading_tables: bool = False,
-) -> tuple[list[Any], dict[str, Any] | None, search_mod.MatchMode | None, int]:
-    """Resolve target kwargs into (cursors, error_payload, search_mode, skipped_crossing)."""
+) -> tuple[list[Any], dict[str, Any] | None, search_mod.MatchMode | None, int, list[EditLock]]:
+    """Resolve target kwargs into (cursors, error_payload, search_mode, skipped_crossing, locks)."""
     target = kwargs.get("target", "selection")
     if target != "search":
         try:
@@ -1693,6 +1706,9 @@ def target_cursors(
                 kwargs.get("old_content"),
                 case_sensitive=kwargs.get("case_sensitive"),
             )
+            # full_document is exempted because contracts commonly begin or end with a protected TOC.
+            if target != "full_document" and (lock := edit_lock(ctx.doc, cursor)) is not None:
+                return [], _locked_error(lock, None), None, 0, []
             if (
                 target == "selection"
                 and check_crossing
@@ -1700,7 +1716,7 @@ def target_cursors(
                 and edit_is_recorded(ctx.doc)
                 and TrackedDeletions(ctx.doc).overlaps(cursor)
             ):
-                return [], _crosses_deletion_error(None), None, 0
+                return [], _crosses_deletion_error(None), None, 0, []
             cursors = [cursor]
             if target == "full_document":
                 if leading_tables:
@@ -1719,10 +1735,10 @@ def target_cursors(
                                 _FULLY_STRUCK_MESSAGE,
                                 code="MATCH_CROSSES_DELETION",
                                 top_level={"applied": False, "matched": True},
-                            ), None, 0
-            return cursors, None, None, 0
+                            ), None, 0, []
+            return cursors, None, None, 0, []
         except ValueError as ve:
-            return [], make_tool_error(str(ve), code="INVALID_PARAM"), None, 0
+            return [], make_tool_error(str(ve), code="INVALID_PARAM"), None, 0, []
 
     # target='search' resolves its own ranges here so a miss returns the structured
     # build_search_not_found_response payload; resolve_target_cursor serves other targets
@@ -1733,7 +1749,7 @@ def target_cursors(
             "target='search' requires old_content.",
             code="INVALID_PARAM",
             top_level={"applied": False, "matched": False},
-        ), None, 0
+        ), None, 0, []
     cs = search_mod.explicit_case_sensitive(kwargs.get("case_sensitive"))
     occ = kwargs.get("occurrence")
     many = bool(kwargs.get("all_matches")) or occ is not None
@@ -1750,7 +1766,7 @@ def target_cursors(
         # build_search_not_found_response takes no top_level kwarg, so its payload is extended here.
         res.update({"target": "search", "applied": False, "matched": False})
         res.update(mode.result_fields())
-        return [], res, mode, 0
+        return [], res, mode, 0, []
     if occ is not None:
         # Schema type integer (bool fails). validate has no min/max.
         if occ < 0 or occ >= len(ranges):
@@ -1760,7 +1776,7 @@ def target_cursors(
                 code="OCCURRENCE_OUT_OF_RANGE",
             )
             err.update(mode.result_fields())
-            return [], err, mode, 0
+            return [], err, mode, 0, []
         ranges = [ranges[occ]]
     skipped = 0
     if check_crossing and edit_is_recorded(ctx.doc):
@@ -1771,8 +1787,17 @@ def target_cursors(
         ranges = [r for r in ranges if not deletions.overlaps(r)]
         skipped = before - len(ranges)
         if not ranges:
-            return [], _crosses_deletion_error(mode), mode, 0
-    return [cursor_spanning_range(r) for r in ranges], None, mode, skipped
+            return [], _crosses_deletion_error(mode), mode, 0, []
+    editable: list[Any] = []
+    locks: list[EditLock] = []
+    for r in ranges:
+        if (lock := edit_lock(ctx.doc, r)) is not None:
+            locks.append(lock)
+        else:
+            editable.append(r)
+    if not editable:
+        return [], _locked_error(locks[0], mode), mode, 0, []
+    return [cursor_spanning_range(r) for r in editable], None, mode, skipped, locks
 
 
 def _live_cursors(scope: Any, deletions: TrackedDeletions) -> list[Any]:
@@ -2059,7 +2084,7 @@ class ApplyStyle(ToolBase):
 
         # Paragraph/page styles turn recording off during the write and record only a ParagraphFormat redline,
         # so they cannot turn a Delete redline into a Format redline.
-        cursors, err, search_mode, skipped = target_cursors(
+        cursors, err, search_mode, skipped, locks = target_cursors(
             ctx, kwargs, check_crossing=(family == "CharacterStyles")
         )
         if err is not None:
@@ -2090,6 +2115,7 @@ class ApplyStyle(ToolBase):
 
         res = self._success(style_name, family, target, reports, char_tracked=char_tracked)
         search_mod.append_skipped_crossing_note(res, skipped)
+        append_locked_matches_note(res, locks)
         if res.get("tracked"):
             _flag_stacked_format_redlines(res, ctx.doc, cursors)
         if foreign:
@@ -2166,7 +2192,7 @@ class StyleFormatText(ToolWriterStyleBase):
             return self._tool_error(str(exc), code="INVALID_PARAM")
 
         target = kwargs["target"]
-        cursors, err, search_mode, skipped = target_cursors(ctx, kwargs, leading_tables=True)
+        cursors, err, search_mode, skipped, locks = target_cursors(ctx, kwargs, leading_tables=True)
         if err is not None:
             return err
         if target == "selection" and cursors[0].isCollapsed():
@@ -2295,6 +2321,7 @@ class StyleFormatText(ToolWriterStyleBase):
                 scope_desc, ", ".join(not_reset)
             )
         search_mod.append_skipped_crossing_note(res, skipped)
+        append_locked_matches_note(res, locks)
 
         warnings: list[str] = []
         for font_prop in FONT_NAME_PROPERTIES:

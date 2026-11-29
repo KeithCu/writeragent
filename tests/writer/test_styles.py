@@ -42,6 +42,7 @@ def _fill_style_tool_defaults(monkeypatch):
             return _orig(self, ctx, **{**_defaults, **kwargs})
 
         monkeypatch.setattr(cls, "execute", _wrapped)
+    monkeypatch.setattr(styles, "edit_lock", lambda _doc, _range: None)
 
 
 def create_mock_style(name, display_name=None, is_in_use=False, is_user_defined=False, is_physical=True, is_hidden=False, category=None):

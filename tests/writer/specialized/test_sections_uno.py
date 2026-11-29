@@ -549,3 +549,32 @@ def test_section_create_untracked_while_recording_and_span_guard_uno(ctx, doc):
     assert text.getString() == before_text
     assert doc.getRedlines().getCount() == before_redlines
     assert doc.getTextSections().getCount() == before_sections
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_section_create_refuses_protected_content_uno(ctx, doc):
+    _fill_paragraphs(doc, count=4)
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
+    locked_res = SectionCreate().execute(tctx, name="Locked", locator="paragraph:1")
+    assert locked_res["status"] == "ok", locked_res
+    locked = doc.getTextSections().getByName("Locked")
+    locked.setPropertyValue("IsProtected", True)
+    try:
+        inside = SectionCreate().execute(tctx, name="New", locator="paragraph:1")
+        assert inside["status"] == "error", inside
+        assert inside["code"] == "PROTECTED_SECTION", inside
+        assert not doc.getTextSections().hasByName("New")
+
+        enclosing = SectionCreate().execute(
+            tctx, name="New", locator="paragraph:0", end_locator="paragraph:2"
+        )
+        assert enclosing["status"] == "error", enclosing
+        assert enclosing["code"] == "PROTECTED_SECTION", enclosing
+        assert not doc.getTextSections().hasByName("New")
+    finally:
+        locked.setPropertyValue("IsProtected", False)
+
+    ok = SectionCreate().execute(tctx, name="New", locator="paragraph:1")
+    assert ok["status"] == "ok", ok
+    assert doc.getTextSections().hasByName("New")
