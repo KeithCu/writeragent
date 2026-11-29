@@ -135,6 +135,7 @@ def test_clear_writeragent_udprops_skips_set_document_scripts():
     """GHA 33707990007: wipe must not call isReadonly via set_document_scripts."""
     from unittest.mock import MagicMock, patch
 
+    from plugin.calc.python.spill import SPILL_REGISTRY_PROP
     from plugin.scripting.document_scripts import DOCUMENT_SCRIPTS_UDPROP
     from plugin.scripting.session_manager import PYTHON_WORKBOOK_SESSION_PROP
     from plugin.tests import testing_utils as tu
@@ -154,6 +155,55 @@ def test_clear_writeragent_udprops_skips_set_document_scripts():
     assert written[DOCUMENT_SCRIPTS_UDPROP] == ""
     assert written[PYTHON_WORKBOOK_SESSION_PROP] == ""
     assert written["WriterAgentSessionID"] == ""
+    assert written[SPILL_REGISTRY_PROP] == ""
+
+
+def test_reset_calc_doc_detaches_modify_dispatcher_and_clears_state():
+    """_reset_calc_doc detaches SheetModifyDispatcher, cancels debounce passes, and clears WorkbookState."""
+    from unittest.mock import MagicMock, patch
+
+    from plugin.calc.python.sheet_modify import SheetModifyDispatcher
+    from plugin.calc.python.spill import SPILL_REGISTRY_PROP
+    from plugin.calc.python.workbook_state import WorkbookState
+    from plugin.tests import testing_utils as tu
+
+    sheet = MagicMock()
+    sheet.Name = "Sheet1"
+    sheet.getCharts.return_value.getElementNames.return_value = []
+    sheet.getDataPilotTables.return_value.getElementNames.return_value = []
+    sheet.getDrawPage.return_value.getCount.return_value = 0
+
+    sheets = MagicMock()
+    sheets.getCount.return_value = 1
+    sheets.getByIndex.return_value = sheet
+    sheets.hasByName.side_effect = lambda name: name == "Sheet1"
+    sheets.getByName.side_effect = lambda name: sheet
+
+    doc = MagicMock()
+    doc.RuntimeUID = "calc-pool-reset-test"
+    doc.getSheets.return_value = sheets
+
+    WorkbookState.reset_for_tests()
+    try:
+        with patch("plugin.framework.queue_executor.main.is_current", return_value=True):
+            state = WorkbookState.for_doc(doc)
+        assert state is not None
+        listener = SheetModifyDispatcher(MagicMock(), doc, "Sheet1")
+        state.listeners["Sheet1"] = listener
+        state.spills[("Sheet1", 0, 0)] = MagicMock()
+        state.debounce.schedule("sheet:Sheet1", 10.0, lambda: None)
+        assert "sheet:Sheet1" in state.debounce.pending_for_tests()
+
+        with patch("plugin.doc.udprops.set_document_property") as set_prop:
+            tu._reset_calc_doc(doc, MagicMock())
+
+        sheet.removeModifyListener.assert_called_once_with(listener)
+        assert state.debounce.pending_for_tests() == frozenset()
+        assert state.listeners == {}
+        assert state.spills == {}
+        assert any(call.args[1] == SPILL_REGISTRY_PROP and call.args[2] == "" for call in set_prop.call_args_list)
+    finally:
+        WorkbookState.reset_for_tests()
 
 
 def test_reraise_native_open_failure_names_previous_test(capsys, monkeypatch):

@@ -202,6 +202,13 @@ def _dispatch_auto_spill(cell: CellContext, grid_to_spill: list[list[Any]]) -> L
     return None
 
 
+def _clear_old_spill(cell: CellContext) -> None:
+    """Clear any previous spill for *cell* when auto-spill applies."""
+    grid = _auto_spill_grid(cell, None)
+    if grid is not None:
+        _dispatch_auto_spill(cell, grid)
+
+
 def finalize_python_return(
     cell: CellContext,
     result: Any,
@@ -264,6 +271,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
             if size_err:
                 ret = f"Error: {size_err}"
                 _record_py_diagnostic(code, None, status="error", message=ret, workbook_key=cell_ctx.diag_workbook_key)
+                _clear_old_spill(cell_ctx)
                 return ret
             worker_data = pack_calc_multi_data_for_wire(py_data) if is_multi else pack_calc_data_for_wire(py_data)
         else:
@@ -291,6 +299,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
                 err_text = helper_error_log_message(result)
                 addin_val = py_addin_cell_value(result)
                 _record_py_diagnostic(code, res, status="error", message=err_text, workbook_key=cell_ctx.diag_workbook_key)
+                _clear_old_spill(cell_ctx)
                 return addin_val
             _record_py_diagnostic(code, res, status="ok", workbook_key=cell_ctx.diag_workbook_key)
             images = find_image_payloads(result)
@@ -318,7 +327,7 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
                 if first_error is not None:
                     raise first_error
                 if cells is None:
-                    _dispatch_auto_spill(cell_ctx, [])
+                    _clear_old_spill(cell_ctx)
                     return _("Image inserted") if len(images) == 1 else _("Images inserted")
                 return finalize_python_return(cell_ctx, cells)
             return finalize_python_return(cell_ctx, result)
@@ -327,9 +336,14 @@ def _execute_python_addin_impl(ctx: Any, code: str, data: Any = None, *, doc: An
         addin_cell = addin_result_for_worker_status(res)
         message = addin_cell if isinstance(addin_cell, str) else raw_message
         _record_py_diagnostic(code, res, status="error", message=message, workbook_key=cell_ctx.diag_workbook_key)
+        # Setup and stop codes (returned as str: VENV_NOT_FOUND, timeouts, USER_STOPPED) never
+        # produced a result, so keep any prior spilled values intact.
+        if not isinstance(addin_cell, str):
+            _clear_old_spill(cell_ctx)
         return addin_cell
     except Exception as e:
         log.exception("PYTHON unexpected error during execution")
         err_msg = format_addin_error_for_display(e)
         _record_py_diagnostic(code, None, status="error", message=err_msg, traceback=str(e), workbook_key=cell_ctx.diag_workbook_key)
+        _clear_old_spill(cell_ctx)
         return err_msg

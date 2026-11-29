@@ -8,7 +8,7 @@ Spill orphan cleanup is ``cleanup_orphans`` on ``state.spills`` only. Geometric
 repair cannot piggyback on that walk (it does not scan formula cells) and must
 not register a sibling ``CalcGeometricModifyListener``. This module is the
 only ``addModifyListener`` per sheet: it shares the 0.1s timer, UI-thread
-drain, ``undo_lock``, and re-entrancy flag. After the debounce, spill cleanup
+drain, ``UndoLock``, and re-entrancy flag. After the debounce, spill cleanup
 and geometric repair run as separate jobs — geometric then does its own
 ``discover_python_cells_on_sheet``.
 

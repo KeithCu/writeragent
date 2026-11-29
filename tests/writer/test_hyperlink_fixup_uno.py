@@ -17,7 +17,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+from tests.writer.doc_builders import accept_all_changes, list_redline_types, reject_all_changes
 
 
 _OUTLINE = "#1.Old title|outline"
@@ -672,9 +672,7 @@ def test_recorded_title_replace_keeps_link_on_accept_and_reject_uno(ctx, doc):
             assert len(links) == 1 and links[0]["hyperlink_updated"] is False, res
             assert "hyperlink_note" in links[0], res
 
-        redlines = doc.getRedlines()
-        for idx in range(redlines.getCount()):
-            assert str(redlines.getByIndex(idx).getPropertyValue("RedlineType")) != "Format"
+        assert "Format" not in list_redline_types(doc)
 
         accept_all_changes(doc, ctx)
         plain = new.replace("<b>", "").replace("</b>", "")

@@ -21,7 +21,7 @@ import contextlib
 import logging
 import re
 import uuid
-from typing import Any, Iterator, NamedTuple, cast
+from typing import Any, Callable, Iterator, NamedTuple, TypeVar, cast
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -541,7 +541,7 @@ def pending_change_authors(model: Any, region: Any | None = None) -> list[str]:
     authors: list[str] = []
     seen: set[str] = set()
     for rl in iter_elements_limited(redlines.createEnumeration(), redlines.getCount()):
-        if rl.getPropertyValue("RedlineType") not in ("Insert", "Delete"):
+        if rl.getPropertyValue("RedlineType") not in record_changes.INSERT_DELETE_REDLINES:
             continue
         text, _start, _end = redline_bounds(rl)
         if region is not None:
@@ -1315,7 +1315,6 @@ def _restore_paragraph_format(cursor: Any, fmt: dict[str, Any]) -> None:
 
 def _deletion_shape(model: Any, text_obj: Any, rng: Any, *, ends_with_table: bool = False) -> tuple[str, Any]:
     """Choose ``('previous' | 'following' | 'text', doomed_range)`` for a recorded whole-paragraph deletion."""
-    spans = record_changes.redline_spans(model)
     if not ends_with_table:
         prev = text_obj.createTextCursorByRange(rng.getStart())
         if prev.goLeft(1, True) and prev.getString() in _PARAGRAPH_BREAKS:
@@ -1324,14 +1323,14 @@ def _deletion_shape(model: Any, text_obj: Any, rng: Any, *, ends_with_table: boo
                 [s.getName() for s in _sections_at(prev.getStart())]
                 == [s.getName() for s in _sections_at(rng.getStart())]
             )
-            if same_section and not record_changes.redline_kinds_covering(spans, prev):
+            if same_section and not record_changes.has_redline_covering(model, prev):
                 doomed = text_obj.createTextCursorByRange(prev.getStart())
                 doomed.gotoRange(rng.getEnd(), True)
                 return "previous", doomed
     following = text_obj.createTextCursorByRange(rng.getEnd())
     if following.goRight(1, True) and following.getString() in _PARAGRAPH_BREAKS:
         following_para = text_obj.createTextCursorByRange(following.getEnd())
-        if not _starts_new_page(following_para) and not record_changes.redline_kinds_overlapping(spans, rng):
+        if not _starts_new_page(following_para) and not record_changes.has_redline_overlapping(model, rng):
             doomed = text_obj.createTextCursorByRange(rng.getStart())
             doomed.gotoRange(following.getEnd(), True)
             return "following", doomed
@@ -2190,9 +2189,7 @@ def replace_xtext_with_html(
     (needed to create fields, enter the undo context, and find placeholders).
 
     data-lo-style and data-lo-para are stripped before the import and applied
-    afterwards, the same way as a ``full_document`` write. Stripping also matters
-    for the import itself: a tag with a long data-lo-para runs past the tag-length
-    limit in ``escape_prose_angle_brackets`` and would land as literal text.
+    afterwards, the same way as a ``full_document`` write.
     Returns the WriteReport for this import.
 
     The clear and import are protected by a document undo context: any
@@ -2279,12 +2276,7 @@ def replace_xtext_with_html(
     except UndoUnavailable:
         raise ToolExecutionError("Could not enter undo context for header/footer import.", code="UNDO_UNAVAILABLE")
 
-    if (failed := outcome.rollback_failure) is not None:
-        raise ToolExecutionError(
-            f"the header/footer was written and could not be rolled back: {failed.get('message')}",
-            code="ROLLBACK_FAILED",
-        )
-    outcome.raise_mutate_error()
+    outcome.raise_failure()
     return report
 
 
@@ -2658,15 +2650,21 @@ def replace_preserving_format(
     return True
 
 
-def run_writer_mutation_with_optional_review(doc: Any, ctx: Any, apply_fn: Any) -> Any:
-    """Run a Writer document mutation, optionally wrapped in EditReviewSession.
+_T = TypeVar("_T")
 
-    For modules LibrePy also ships (scripting, vision). LibrePy omits ``plugin.writer.edit_review``,
-    so there the mutation applies directly; WriterAgent-only modules call ``edit_review.record_write``.
+
+def run_writer_mutation_with_optional_review(doc: Any, ctx: Any, apply_fn: Callable[[], _T]) -> tuple[_T, bool]:
+    """Run a Writer document mutation and return ``(apply_fn()'s value, recording)``.
+
+    In WriterAgent this delegates to ``edit_review.record_write``, where
+    *recording* is whether Writer recorded the edit. LibrePy omits
+    ``plugin.writer.edit_review``, so there the mutation applies directly and
+    *recording* is the document's own ``RecordChanges`` state after the edit.
     """
     try:
         # Lazy: LibrePy ships without plugin.writer.edit_review.
         from plugin.writer.edit_review import record_write
     except ImportError:
-        return apply_fn()
-    return record_write(doc, ctx, apply_fn)[0]
+        value = apply_fn()
+        return value, record_changes.is_recording_changes(doc)
+    return record_write(doc, ctx, apply_fn)

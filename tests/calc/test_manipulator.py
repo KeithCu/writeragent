@@ -1506,6 +1506,43 @@ def test_delete_structure_confirm_without_undo_does_not_promise_ctrl_z():
     assert "Undo was unavailable" in msg
 
 
+def test_delete_structure_failed_rollback_keeps_refs_details():
+    from plugin.doc.compound_undo import RollbackFailedError
+    from plugin.tests.testing_utils import FakeUndoManager
+
+    doc = MagicMock()
+    fake_undo = FakeUndoManager(undo_error=RuntimeError("undo broke"))
+    doc.getUndoManager.return_value = fake_undo
+    sheet = MagicMock()
+    sheet.getName.return_value = "Sheet1"
+    sheets = doc.getSheets.return_value
+    sheets.getCount.return_value = 1
+    sheets.getByIndex.return_value = sheet
+
+    def _remove_by_index(_idx, _cnt):
+        fake_undo.record()
+
+    sheet.getRows.return_value.removeByIndex.side_effect = _remove_by_index
+
+    empty_ranges = MagicMock()
+    empty_ranges.getRangeAddresses.return_value = []
+    ra = SimpleNamespace(StartColumn=0, StartRow=0, EndColumn=0, EndRow=0)
+    after_ranges = MagicMock()
+    after_ranges.getRangeAddresses.return_value = [ra]
+    sheet.queryContentCells.side_effect = [empty_ranges, after_ranges]
+    sheet.getCellRangeByPosition.return_value.getFormulaArray.return_value = (("=#REF!",),)
+
+    bridge = SimpleNamespace(doc=doc, get_active_sheet=lambda: sheet)
+    manipulator = CellManipulator(bridge)
+    with pytest.raises(RollbackFailedError) as exc_info:
+        manipulator.delete_structure("rows", 5, confirm=False)
+
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert exc_info.value.details["refs_broken"] == 1
+    assert "#REF!" in str(exc_info.value)
+    assert "undo broke" in str(exc_info.value)
+
+
 def test_ref_named_ranges_scans_global_and_visible_sheet_scopes():
     class _FakeNamedRanges:
         def __init__(self, entries: dict[str, str]) -> None:

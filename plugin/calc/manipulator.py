@@ -110,13 +110,17 @@ class MergeOutcome(NamedTuple):
     hidden_cells: list[str]
 
 
-class _DeleteHeldBack(Exception):
+class _DeleteHeldBack(CalcError):
     """Internal sentinel that rolls back a delete that would break formulas.
 
     Using a private sentinel ensures that only this refusal becomes
     ``REFS_WOULD_BREAK``, while UNO and disposal errors from ``removeByIndex``
-    keep propagating unchanged.
+    keep propagating unchanged. Raised inside ``UndoStepOrRollback`` so the guard
+    undoes the deletion, and if rollback fails, ``RollbackFailedError`` keeps this
+    message and ``details``.
     """
+
+    code: str = "REFS_WOULD_BREAK"
 
 
 def _ref_formula_cells(doc: Any) -> set[tuple[str, int, int]]:
@@ -2217,8 +2221,9 @@ class CellManipulator:
         # is far more code than deleting inside an undo group and rolling back.
         group = UndoStepOrRollback(doc, title)
         result: dict[str, Any] = {}
-        broken: list[tuple[str, int, int]] = []
-        broken_names: list[tuple[str, str]] = []
+        details: dict[str, Any] | None = None
+        what = ""
+        held: _DeleteHeldBack | None = None
         try:
             with group:
                 result = self._structure_mutate(structure_type, start, count, insert=False, sheet=target, index=index)
@@ -2229,41 +2234,36 @@ class CellManipulator:
                     key=lambda t: (t[0], t[2], t[1]),
                 )
                 broken_names = sorted(_ref_named_ranges(doc) - names_before)
-                if (broken or broken_names) and not confirm:
-                    raise _DeleteHeldBack()
-        except _DeleteHeldBack:
-            pass
+                if broken or broken_names:
+                    n = len(broken) + len(broken_names)
+                    sample = [qualify_a1(s, format_address(c, r)) for s, c, r in broken[:_MAX_REPORTED_CELLS]]
+                    details = {"sheet": name, "refs_broken": n, "broken_cells": sample}
+                    if broken_names:
+                        details["broken_names"] = [
+                            {"name": nm, "scope": sc} for sc, nm in broken_names[:_MAX_REPORTED_CELLS]
+                        ]
+                    what = _broken_refs_summary(len(broken), sample, broken_names)
+                    if not confirm:
+                        raise _DeleteHeldBack(
+                            f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!.",
+                            details=details,
+                        )
+        except _DeleteHeldBack as exc:
+            held = exc
 
-        if broken or broken_names:
-            n = len(broken) + len(broken_names)
-            sample = [qualify_a1(s, format_address(c, r)) for s, c, r in broken[:_MAX_REPORTED_CELLS]]
-            details: dict[str, Any] = {"sheet": name, "refs_broken": n, "broken_cells": sample}
-            if broken_names:
-                details["broken_names"] = [
-                    {"name": nm, "scope": sc} for sc, nm in broken_names[:_MAX_REPORTED_CELLS]
-                ]
-            what = _broken_refs_summary(len(broken), sample, broken_names)
-            if not confirm:
-                if group.rolled_back:
-                    um = doc.getUndoManager()
-                    # Without clearing this redo entry, Ctrl+Y would perform the deletion that
-                    # was just refused.
-                    if um.getAllRedoActionTitles()[:1] == (title,):
-                        best_effort(um.clearRedo, "clearRedo after held-back delete failed")
-                    raise CalcError(
-                        f"Deleting {count} {structure_type} on sheet {name} would turn {what} into #REF!. "
-                        "Nothing was deleted. Tell the user which formulas or named ranges would break; "
-                        "call delete_structure again with confirm=true only if they still want it.",
-                        code="REFS_WOULD_BREAK",
-                        details=details,
-                    )
-                if group.rollback_error is not None:
-                    raise CalcError(
-                        f"Rollback failed after refusing to delete {count} {structure_type} on sheet {name}; "
-                        f"the deletion may remain in the document ({group.rollback_error}).",
-                        code="ROLLBACK_FAILED",
-                        details=details,
-                    )
+        if details is not None:
+            if held is not None and group.rolled_back:
+                um = doc.getUndoManager()
+                # Without clearing this redo entry, Ctrl+Y would perform the deletion that
+                # was just refused.
+                if um.getAllRedoActionTitles()[:1] == (title,):
+                    best_effort(um.clearRedo, "clearRedo after held-back delete failed")
+                raise CalcError(
+                    f"{held.message} Nothing was deleted. Tell the user which formulas or named ranges would break; "
+                    "call delete_structure again with confirm=true only if they still want it.",
+                    code="REFS_WOULD_BREAK",
+                    details=details,
+                )
             result.update(details)
             undo_note = (
                 "One Ctrl+Z undoes the deletion."

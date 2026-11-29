@@ -2508,3 +2508,34 @@ def test_image_insert_passes_pinned_selection_cursor_to_locator():
 
     assert res["status"] == "ok"
     assert mock_insert.call_args.kwargs["text_cursor"] is pinned_cursor
+
+
+def test_image_set_properties_and_crop_clean_rollback_messages():
+    from plugin.doc.compound_undo import UndoOutcome
+
+    ctx = TestingFactory.create_context(doc_type="writer")
+    obj = MagicMock()
+    obj.getSize.return_value = MagicMock(Width=1000, Height=500)
+    clean_rollback = UndoOutcome(rolled_back=True, mutate_error=RuntimeError("boom"))
+
+    with (
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=obj),
+        patch("plugin.doc.undo.commit_or_rollback", return_value=clean_rollback),
+    ):
+        res_props = ImageSetProperties().execute_safe(ctx, name="Pic", title="New")
+    assert res_props["status"] != "ok"
+    assert "the change was rolled back" in res_props["message"]
+    assert "Could not roll back" not in res_props["message"]
+
+    with (
+        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=obj),
+        patch("plugin.writer.images.images.visual_helpers.graphic_from_object", return_value=MagicMock()),
+        patch("plugin.doc.visual_helpers.pixel_size", return_value=(100, 80)),
+        patch("plugin.writer.images.images.image_mark.bake", return_value=MagicMock()),
+        patch("plugin.doc.undo.commit_or_rollback", return_value=clean_rollback),
+        patch.object(sys.modules["com.sun.star.text"], "GraphicCrop", MagicMock, create=True),
+    ):
+        res_crop = ImageCropAndHighlight().execute_safe(ctx, name="Pic", crop_box=[0, 0, 10, 10], units="px")
+    assert res_crop["status"] != "ok"
+    assert "the change was rolled back" in res_crop["message"]
+    assert "Could not roll back" not in res_crop["message"]

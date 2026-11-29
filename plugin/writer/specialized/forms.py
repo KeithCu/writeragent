@@ -45,6 +45,7 @@ from plugin.draw.tree import CONTROL_TYPE_MAP, coerce_control_state, control_sna
 from plugin.framework.config import get_api_config
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
+from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
 from plugin.framework.tool_schema import page_index_param
 from plugin.framework.uno_context import uno_same
@@ -252,11 +253,11 @@ def _commit_form_batch(
             )
         else:
             outcome = commit_or_rollback(doc, title, mutate)
-        outcome.raise_mutate_error()
         error = outcome.error
         if error is not None:
             error["rolled_back"] = outcome.rolled_back
             return error
+        outcome.raise_failure()
     except UndoUnavailable:
         return make_tool_error(undo_message, code="UNDO_UNAVAILABLE")
     return None
@@ -891,7 +892,7 @@ class FormEditControl(ToolWriterFormBase):
 
         batch_err = commit_or_rollback_mutation(
             ctx.doc,
-            "WriterAgent: Edit form control",
+            _("WriterAgent: Edit form control"),
             mutate,
             "Cannot edit form control atomically (no usable undo context).",
             "Could not edit form control",
@@ -942,7 +943,7 @@ class FormDeleteControl(ToolWriterFormBase):
 
         batch_err = commit_or_rollback_mutation(
             ctx.doc,
-            "WriterAgent: Delete form control",
+            _("WriterAgent: Delete form control"),
             mutate,
             "Cannot delete form control atomically (no usable undo context).",
             "Could not delete form control",

@@ -20,7 +20,7 @@ from plugin.calc.formula_dialect import to_api
 from plugin.framework.errors import is_disposal, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import create_property_value, execute_dispatch
 from plugin.writer.edit_review import flag_tracked
-from plugin.writer.record_changes import insert_recorded_content, is_recording_changes
+from plugin.writer.record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterEmbeddedBase, enum_param, target_params
 from ..target_resolver import insert_at_target
 
@@ -315,18 +315,16 @@ class EmbeddedInsert(ToolWriterEmbeddedBase):
             return self._tool_error(f"Embedded object {req.name!r} already exists.", code="INVALID_PARAM")
 
         container_name = ""
-        recorded = False
 
         def mutate(cursor: Any) -> dict[str, Any] | None:
-            nonlocal container_name, recorded
-            recorded = is_recording_changes(ctx.doc)
+            nonlocal container_name
             res = _insert_spreadsheet(ctx.doc, cursor, clsid, req)
             if isinstance(res, dict):
                 return res
             container_name = res
             return None
 
-        error = insert_at_target(ctx, kwargs, mutate, what="the spreadsheet OLE")
+        error, recorded = insert_at_target(ctx, kwargs, mutate, what="the spreadsheet OLE")
         if error is not None:
             return error
 

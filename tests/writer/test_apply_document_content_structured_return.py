@@ -1221,7 +1221,7 @@ def test_wait_mode_waits_for_review_when_math_import_fails(monkeypatch):
     mock_session.accepted_paragraph_formats.return_value = False
     mock_session.record_mutation.side_effect = lambda fn, **k: fn()
     mock_session.wait_for_review.return_value = {"complete": True, "accepted": 1, "rejected": 0}
-    monkeypatch.setattr(apply_mod, "EditReviewSession", lambda doc, ctx, enabled=True: mock_session)
+    monkeypatch.setattr(apply_mod, "EditReviewSession", lambda doc, ctx, enabled=True, **_kw: mock_session)
 
     res = ApplyDocumentContent().execute(_ctx(), content=r"<p>$$\sqrt{$$</p>", target="full_document")
 
@@ -1338,14 +1338,16 @@ def test_replace_single_table_block_in_cell_returns_coded_error(monkeypatch):
 
 
 def test_replace_all_rollback_failed_code(monkeypatch):
-    from plugin.doc.compound_undo import UndoOutcome
+    from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome
+    from plugin.framework.errors import format_error_payload
 
     r1 = MockRange("match1")
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_mod.MatchMode(True, False)))
+    rb = RollbackFailedError("undo broke", RuntimeError("boom"))
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.commit_or_rollback",
         lambda doc, title, mutate, session=None: UndoOutcome(
-            error={"code": "ROLLBACK_FAILED", "message": "undo broke"}
+            error=format_error_payload(rb), rollback_failure=rb
         ),
     )
 
@@ -1354,20 +1356,24 @@ def test_replace_all_rollback_failed_code(monkeypatch):
     )
     assert res["status"] == "error"
     assert res["code"] == "ROLLBACK_FAILED"
+    assert res["attempted"] == 0
+    assert res["partial_failure"] is True
 
 
 def test_replace_all_mutate_error_rollback_status(monkeypatch):
-    """When batch mutation raises, outcome.nothing_landed distinguishes ROLLBACK_FAILED from clean abort."""
-    from plugin.doc.compound_undo import UndoOutcome
+    """When batch mutation raises, outcome.rollback_failure distinguishes ROLLBACK_FAILED from clean abort."""
+    from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome
+    from plugin.framework.errors import format_error_payload
 
     r1 = MockRange("match1")
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_mod.MatchMode(True, False)))
 
-    # Case 1: nothing_landed is False -> rollback could not be completed, so partial changes may remain.
+    # Case 1: rollback_failure is set -> partial changes may remain.
+    rb = RollbackFailedError("undo broke", RuntimeError("boom"))
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.commit_or_rollback",
         lambda doc, title, mutate, session=None: UndoOutcome(
-            mutate_error=RuntimeError("boom"), nothing_landed=False
+            error=format_error_payload(rb), rollback_failure=rb
         ),
     )
     res_failed = ApplyDocumentContent().execute(
@@ -1378,11 +1384,11 @@ def test_replace_all_mutate_error_rollback_status(monkeypatch):
     assert res_failed["replaced_count"] == 0
     assert res_failed["partial_failure"] is True
 
-    # Case 2: nothing_landed is True -> document rolled back cleanly.
+    # Case 2: mutate_error only -> document rolled back cleanly.
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.commit_or_rollback",
         lambda doc, title, mutate, session=None: UndoOutcome(
-            mutate_error=RuntimeError("boom"), nothing_landed=True
+            mutate_error=RuntimeError("boom")
         ),
     )
     res_clean = ApplyDocumentContent().execute(

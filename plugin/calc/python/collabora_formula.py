@@ -43,7 +43,7 @@ from typing import Any
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.python.formula_edit import match_py_alias
 from plugin.calc.python.formula_locator_cache import iter_range_formula_texts
-from plugin.calc.python.undo import undo_lock
+from plugin.doc.compound_undo import UndoLock
 from plugin.framework.errors import best_effort, reraise_if_disposed
 from plugin.framework.thread_guard import guard_uno
 
@@ -149,8 +149,8 @@ def maybe_rewrite_collabora_py_formulas(doc: Any) -> int:
     # Scan failures propagate; the OnLoadFinished handler in workbook_lifecycle.py logs them.
     doc.lockControllers()
     try:
-        # undo_lock hides the rewrite inside the existing undo action (or locks an empty stack), so opening the file adds no undo step.
-        with undo_lock(doc):
+        # UndoLock(hide=True) hides the rewrite inside the existing undo action (or locks an empty stack), so opening the file adds no undo step.
+        with UndoLock(doc, hide=True):
             sheets = doc.getSheets()
             for i in range(int(sheets.getCount())):
                 changed += _rewrite_sheet_formulas(sheets.getByIndex(i))

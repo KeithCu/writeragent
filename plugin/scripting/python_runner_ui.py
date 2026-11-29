@@ -30,6 +30,7 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_listeners import BaseTopWindowListener, CallbackListener
 from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.dialogs import (
+    confirm_unsaved_script_edit,
     load_writeragent_dialog_detail,
     msgbox,
     set_control_enabled,
@@ -149,6 +150,8 @@ class NativePythonScriptDialog:
     _modeless: bool
     _closed: bool
     _name_config_key: str
+    _active_script_name: str = ""
+    _suppress_select: bool = False
 
     def __init__(
         self,
@@ -168,6 +171,8 @@ class NativePythonScriptDialog:
         self._closed = False
         self._top_listener: Any | None = None
         self._name_config_key = resolve_run_script_name_config_key(initial_doc)
+        self._active_script_name = ""
+        self._suppress_select = False
 
     def close(self, *, toolkit_teardown: bool = False) -> None:
         """Hide/dispose the dialog.
@@ -189,18 +194,24 @@ class NativePythonScriptDialog:
         names, merged, origin_map = build_xdl_script_picker_state(self._doc, get_user_scripts())
         self._current_scripts = merged
         self._script_origin_map = origin_map
-        select_ctrl.removeItems(0, select_ctrl.getItemCount())
-        select_ctrl.addItems(tuple(names), 0)
-
         config_key = self._name_config_key
 
         picked = select_display if select_display and select_display in names else get_config(config_key)
         selected_name = picked if picked and picked in names else (names[0] if names else "")
 
+        # Programmatic item updates can fire itemStateChanged; keep _on_select from treating them as a user switch.
+        self._suppress_select = True
+        try:
+            select_ctrl.removeItems(0, select_ctrl.getItemCount())
+            select_ctrl.addItems(tuple(names), 0)
+            if selected_name:
+                _picker_select_name(select_ctrl, selected_name, names)
+                save({config_key: selected_name})
+        finally:
+            self._suppress_select = False
+
+        self._active_script_name = selected_name
         dlg = self._dlg
-        if selected_name:
-            _picker_select_name(select_ctrl, selected_name, names)
-            save({config_key: selected_name})
         if dlg is not None:
             dlg.getControl("CodeEdit").setText(merged.get(selected_name, "") if selected_name else "")
 
@@ -253,8 +264,7 @@ class NativePythonScriptDialog:
             self.close()
             return exception_traceback(exc)
 
-    def _save_current_script(self, t: str, *, only_if_changed: bool = False) -> _ScriptSaveResult:
-        display_name = _picker_selected_name(self._select_ctrl)
+    def _save_script(self, display_name: str, t: str, *, only_if_changed: bool = False) -> _ScriptSaveResult:
         if not display_name:
             return _ScriptSaveResult(None, None)
         real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
@@ -271,6 +281,48 @@ class NativePythonScriptDialog:
             return _ScriptSaveResult(str(err), "modal")
         self._current_scripts[display_name] = t
         return _ScriptSaveResult(script_saved_message(real_name, origin), None)
+
+    def _save_current_script(self, t: str, *, only_if_changed: bool = False) -> _ScriptSaveResult:
+        return self._save_script(_picker_selected_name(self._select_ctrl), t, only_if_changed=only_if_changed)
+
+    def _has_unsaved_edits(self) -> bool:
+        if self._dlg is None:
+            return False
+        saved_code = self._current_scripts.get(self._active_script_name, "").rstrip()
+        return _editor_code(self._dlg) != saved_code
+
+    def _confirm_unsaved_before_replace(self) -> bool:
+        """Prompt Save / Don't save / Cancel when the editor has unsaved changes.
+
+        Returns True when the caller may proceed (clean, discarded, or saved).
+        """
+        if not self._has_unsaved_edits() or self._dlg is None:
+            return True
+        choice = confirm_unsaved_script_edit(
+            self._ctx,
+            self._active_script_name,
+            log_label="confirm_unsaved_native_script_edit",
+        )
+        if choice == "cancel":
+            return False
+        if choice == "discard":
+            return True
+        lbl = self._dlg.getControl("InstructionLbl")
+        if not self._active_script_name:
+            set_control_text(lbl, _("No script is selected to save. Use Save As or choose Don't save."))
+            return False
+        res = self._save_script(self._active_script_name, _editor_code(self._dlg))
+        if res.channel == "builtin":
+            if res.text:
+                set_control_text(lbl, res.text)
+            return False
+        if res.channel == "modal":
+            if res.text:
+                msgbox(self._ctx, _("Save"), res.text)
+            return False
+        if res.text:
+            set_control_text(lbl, res.text)
+        return True
 
     def _store_script(
         self,
@@ -316,13 +368,30 @@ class NativePythonScriptDialog:
         doc = self._doc
 
         def _on_select() -> None:
+            if self._suppress_select:
+                return
             try:
                 name = _picker_selected_name(select_ctrl)
-                if name:
-                    code_ctrl = dlg.getControl("CodeEdit")
-                    save({self._name_config_key: name})
-                    t = self._current_scripts.get(name, "")
-                    code_ctrl.setText(t)
+                if not name or name == self._active_script_name:
+                    # Same script: nothing to replace, keep the edits.
+                    return
+                if not self._confirm_unsaved_before_replace():
+                    self._suppress_select = True
+                    try:
+                        items = (
+                            list(select_ctrl.getItems())
+                            if hasattr(select_ctrl, "getItems")
+                            else list(self._current_scripts.keys())
+                        )
+                        _picker_select_name(select_ctrl, self._active_script_name, items)
+                    finally:
+                        self._suppress_select = False
+                    return
+                code_ctrl = dlg.getControl("CodeEdit")
+                save({self._name_config_key: name})
+                t = self._current_scripts.get(name, "")
+                code_ctrl.setText(t)
+                self._active_script_name = name
             except Exception:
                 log.exception("Failed to change script selection")
 
@@ -446,6 +515,8 @@ class NativePythonScriptDialog:
 
         def _on_new() -> None:
             try:
+                if not self._confirm_unsaved_before_replace():
+                    return
                 prompted = show_new_script_dialog(ctx, doc=doc)
                 if prompted is None:
                     return

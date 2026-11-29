@@ -27,7 +27,6 @@ from plugin.calc.python.cell_discovery import (
 )
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, reset_sheet_modify_runtime_for_tests
-from plugin.calc.python.undo import undo_lock
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.calc.python.geometric_recalc_core import (
     CONFIG_KEY,
@@ -40,7 +39,8 @@ from plugin.calc.python.geometric_recalc_core import (
     compute_eval_index,
     compute_sheet_repair,
 )
-from plugin.doc.udprops import get_document_property, set_document_property
+from plugin.doc.compound_undo import UndoLock
+from plugin.doc.udprops import read_document_property, set_document_property
 from plugin.framework.config import get_config
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.event_bus import get_event_bus
@@ -70,6 +70,7 @@ class GeometricRuntime:
         self.strip_safe: frozenset[EvalIndexKey]
         self.repairing: bool
         self.last_flag: bool | None
+        self.loaded_workbooks: set[str] = set()
         self.reset()
 
     def reset(self) -> None:
@@ -79,6 +80,7 @@ class GeometricRuntime:
             self.repairing = False
             self.last_flag = None
             self.cap_hit_notified.clear()
+            self.loaded_workbooks.clear()
 
 
 _RUNTIME = GeometricRuntime()
@@ -126,42 +128,63 @@ def replace_records_for_sheet(workbook_key: str, sheet_name: str, records: Mappi
 
 
 def load_geometric_registry_for_doc(doc: Any, workbook_key: str) -> None:
-    """Load UDProp into the in-memory map under *workbook_key* (caller passes ``WorkbookState.key``)."""
+    """Load UDProp into the in-memory map under *workbook_key* until a read succeeds."""
+    if not workbook_key:
+        return
+    with _RUNTIME.lock:
+        if workbook_key in _RUNTIME.loaded_workbooks:
+            return
     try:
-        raw = get_document_property(doc, GEOMETRIC_REGISTRY_PROP, None)
-        if not isinstance(raw, str) or not raw.strip():
-            return
-        payload = json.loads(raw)
-        sheets = payload.get("sheets") if isinstance(payload, dict) else None
-        if not isinstance(sheets, dict):
-            return
+        raw = read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None)
+    except Exception as exc:
+        if is_disposal(exc):
+            raise
+        log.exception("Failed to load geometric registry from document property")
+        return
+    if not isinstance(raw, str) or not raw.strip():
         with _RUNTIME.lock:
+            _RUNTIME.loaded_workbooks.add(workbook_key)
+        return
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError(f"Expected dict in geometric registry, got {type(payload).__name__}")
+    except Exception:
+        log.warning("Geometric registry payload is unparsable; resetting to empty", exc_info=True)
+        with _RUNTIME.lock:
+            _RUNTIME.loaded_workbooks.add(workbook_key)
+        return
+    sheets = payload.get("sheets")
+    with _RUNTIME.lock:
+        if isinstance(sheets, dict):
             for sheet_name, addrs in sheets.items():
                 if not isinstance(addrs, dict):
                     continue
                 for addr, pred in addrs.items():
                     if not isinstance(pred, str) or not pred:
                         continue
-                    _RUNTIME.records[(workbook_key, str(sheet_name), local_a1(str(addr)))] = (
-                        GeometricRecord(predecessor=local_a1(pred))
-                    )
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        log.exception("Failed to load geometric registry from document property")
+                    key = (workbook_key, str(sheet_name), local_a1(str(addr)))
+                    # Keep any in-memory record written this session before load completed.
+                    _RUNTIME.records.setdefault(key, GeometricRecord(predecessor=local_a1(pred)))
+        _RUNTIME.loaded_workbooks.add(workbook_key)
 
 
 def save_geometric_registry_for_doc(doc: Any, workbook_key: str) -> None:
-    """Persist this workbook's attach records. Sibling of save_spill_registry_for_doc."""
+    """Persist this workbook's attach records when loaded. Sibling of save_spill_registry_for_doc."""
+    if not workbook_key:
+        return
     try:
         sheets: dict[str, dict[str, str]] = {}
         with _RUNTIME.lock:
+            # An unloaded map is not the full registry, so saving it would drop stored records.
+            if workbook_key not in _RUNTIME.loaded_workbooks:
+                return
             for (wk, sheet, addr), rec in _RUNTIME.records.items():
                 if wk != workbook_key:
                     continue
                 sheets.setdefault(sheet, {})[addr] = rec.predecessor
         payload = json.dumps({"sheets": sheets})
-        if get_document_property(doc, GEOMETRIC_REGISTRY_PROP, None) == payload:
+        if read_document_property(doc, GEOMETRIC_REGISTRY_PROP, None) == payload:
             return
         set_document_property(doc, GEOMETRIC_REGISTRY_PROP, payload)
     except Exception as exc:
@@ -176,6 +199,7 @@ def clear_in_memory_geometric_state(*, workbook_key: str) -> None:
         for key in [k for k in _RUNTIME.records if k[0] == workbook_key]:
             del _RUNTIME.records[key]
         _RUNTIME.strip_safe = frozenset(k for k in _RUNTIME.strip_safe if k.workbook_key != workbook_key)
+        _RUNTIME.loaded_workbooks.discard(workbook_key)
 
 
 def notify_geometric_cap_hit(ctx: Any, sheet_name: str, *, session_id: str = "") -> bool:
@@ -315,7 +339,7 @@ def _cell_on_sheet(sheet: Any, address: str) -> Any | None:
 
 
 def _apply_patches_to_sheet(sheet: Any, patches: tuple[GeometricPatch, ...]) -> set[str]:
-    """``setFormula`` for each patch. Caller holds ``undo_lock`` + re-entrancy."""
+    """``setFormula`` for each patch. Caller holds ``UndoLock(doc, hide=True)`` + re-entrancy."""
     applied: set[str] = set()
     for patch in patches:
         cell = _cell_on_sheet(sheet, patch.address)
@@ -437,7 +461,7 @@ def reconcile(
     _RUNTIME.repairing = True
     repaired_sheets: dict[str, list[GeometricCell]] = {}
     try:
-        with undo_lock(doc):
+        with UndoLock(doc, hide=True):
             sheet_list = _iter_sheets(doc) if sheet is None else [sheet]
             for one_sheet in sheet_list:
                 ensure_sheet_modify_listener(ctx, doc, one_sheet)

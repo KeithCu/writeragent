@@ -268,7 +268,7 @@ def test_web_research_tool_call_handler_redacts_thinking_arguments():
             tool_call_handler(
                 ToolCall(
                     name="visit_webpage",
-                    arguments={"url": "https://example.com/docs", "api_key": "supersecret123"},
+                    arguments={"url": "https://example.com/docs?token=tok-web-secret", "api_key": "supersecret123"},
                     id="t1",
                 )
             )
@@ -285,6 +285,7 @@ def test_web_research_tool_call_handler_redacts_thinking_arguments():
     joined = "".join(thinking_lines)
     assert "Running tool: visit_webpage with " in joined
     assert "supersecret123" not in joined
+    assert "tok-web-secret" not in joined
     assert "<redacted>" in joined
 
 

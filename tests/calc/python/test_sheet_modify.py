@@ -427,7 +427,7 @@ def test_rename_keeps_geometric_registry_when_memory_is_empty(monkeypatch: pytes
 
     doc = CalcDocStub(props={"RuntimeUID": "uid-rename-geom"})
     stored = {"value": json.dumps({"version": 1, "sheets": {"Sheet1": {"A2": "A1"}}})}
-    monkeypatch.setattr(gr, "get_document_property", lambda _d, _n, default=None: stored["value"])
+    monkeypatch.setattr(gr, "read_document_property", lambda _d, _n, default=None: stored["value"])
     monkeypatch.setattr(gr, "set_document_property", lambda _d, _n, v: stored.__setitem__("value", v))
 
     migrate_sheet_rename(doc, "Sheet1", "New")

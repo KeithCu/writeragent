@@ -446,7 +446,7 @@ Calc evaluates a `{=PY()}` array block once per interpretation (`ScInterpreter::
 
 **Status:** Shipped — varargs IDL + `multi_data` of `calc_range` envelopes.
 
-Multiple ranges use a `multi_data` envelope (`__wa_payload__`: `"multi_data"`, `items`: per-range `calc_range` payloads, built by `payload_codec.pack_multi_data_envelope`). Each `calc_range` wraps an inner list or `split_grid`. In the venv, this becomes `ranges: list[CalcRange]` with `data = ranges[0]`.
+Multiple ranges use a `multi_data` envelope (`__wa_payload__`: `"multi_data"`, `items`: per-range `calc_range` payloads, built by `payload_codec.pack_multi_data_envelope`). Each `calc_range` wraps an inner list or `split_grid`. In the venv, this becomes `ranges: list[CalcRange]`; with one range `data` is `ranges[0]`, with two or more ranges `data` is `ranges` (the same list, so arguments are indexed as `data[0]`, `data[1]`, etc.), and with zero ranges `data` is `None`.
 
 On Collabora Online the JSON `data` field carries one argument directly or several as a JSON array. Because Calc sends a range as a nested grid (`[[…]]`) and a single cell or literal as a bare value, `calc_range._is_json_argument_list` treats any non-empty JSON list containing a bare value or a nested grid as one input per item, while a list of flat rows stays a single range.
 

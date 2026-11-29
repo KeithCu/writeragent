@@ -31,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Protocol, final
 
 from plugin.framework.errors import ToolExecutionError, best_effort, format_error_payload, user_stopped_payload
-from plugin.framework.logging import redact_sensitive_payload_for_log
+from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.framework.send_cancellation import SendCancellation, unpack_approval
 from plugin.framework.i18n import _
 from plugin.framework.tool import ToolBase
@@ -575,7 +575,7 @@ def _run_web_agent(
         if stop_checker and stop_checker():
             return web_search_stopped_payload()
         if params.append_thinking_callback:
-            safe_args = redact_sensitive_payload_for_log(step.arguments)
+            safe_args = format_tool_args_for_thinking(step.arguments)
             params.append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
         if step.name == "web_search":
             def echo(q: str) -> None:

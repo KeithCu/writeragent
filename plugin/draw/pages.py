@@ -438,7 +438,7 @@ class SetActivePage(ToolBase):
 
 class DuplicateSlide(_SlideMutationTool):
     name: str | None = "slide_duplicate"
-    description: str = "Duplicates the slide at the given 0-based index. The copy is inserted immediately after the source slide."
+    description: str = "Duplicates the slide at page. The copy is inserted immediately after the source slide."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"page": DRAW_REQUIRED_PAGE_PROPERTY, "activate": {"type": "boolean", "default": _DEFAULT_ACTIVATE, "description": "Whether to switch the view to the new slide"}}, "required": ["page"]}
     tier: str = "core"
 
@@ -456,7 +456,7 @@ class DuplicateSlide(_SlideMutationTool):
 class MoveSlide(_SlideMutationTool):
     name: str | None = "slide_move"
     description: str = (
-        "Moves the slide at from_page (0-based) so it ends at to_page (the 0-based index the slide ends at). "
+        "Moves the slide at from_page so it ends at to_page. "
         "Returns the final slide order."
     )
     parameters: dict[str, Any] | None = {
@@ -492,7 +492,7 @@ class MoveSlide(_SlideMutationTool):
 
 class RenameSlide(_SlideMutationTool):
     name: str | None = "slide_rename"
-    description: str = "Sets the Name of a slide (0-based page index). The name must not already be used by another slide; LibreOffice refuses names that start with its default slide label (e.g. 'Slide 3')."
+    description: str = "Sets the Name of a slide. The name must not already be used by another slide; LibreOffice refuses names that start with its default slide label (e.g. 'Slide 3')."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"page": DRAW_REQUIRED_PAGE_PROPERTY, "name": {"type": "string", "description": "New slide name"}}, "required": ["page", "name"]}
     tier: str = "core"
 
