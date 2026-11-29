@@ -298,6 +298,8 @@ def test_office_recycle_request_is_consumed_once() -> None:
     office.request_recycle("timeout")
     assert office.consume_recycle_request() == "timeout, draw close skipped"
     assert office.consume_recycle_request() == ""
+    office.request_recycle("")
+    assert office.consume_recycle_request() == "unspecified"
 
 
 def test_recycle_harness_office_forgets_old_office_and_logs_reason(monkeypatch) -> None:

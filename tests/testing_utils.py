@@ -210,9 +210,10 @@ def prepare_windows_writer_factory(ctx) -> int:
     ``rich_html``) stay open when ``close`` is skipped; closing them wedges
     later factory loads. Enumerate Writers the harness did not open (neither
     the keeper nor any document in ``_NATIVE_DOC_POOL``), cache that count, and
-    ``setActiveFrame`` the keeper without closing paste leftovers. Returns how
-    many non-harness Writers are still open. Windows-only caller. Call before
-    every Windows ``private:factory/`` load (Writer or Calc).
+    ``setActiveFrame`` the keeper without closing paste leftovers. The enum is
+    read-only and safe before a load. Returns how many non-harness Writers are
+    still open. Windows-only caller. Call before every Windows
+    ``private:factory/`` load (Writer or Calc).
     """
     if ctx is None:
         return 0
@@ -272,7 +273,7 @@ def _windows_leftover_open() -> int:
 
 
 def _windows_should_reuse_calc(ctx) -> bool:
-    """True when Writers the harness did not open (kept paste Writers) are open on Windows."""
+    """True when Writers the harness did not open (kept paste Writers) are open on Windows, because a new scalc factory hangs with them open (lifecycle doc 34593327841, 34643210006)."""
     if ctx is None or sys.platform != "win32":
         return False
     return _windows_leftover_open() > 0

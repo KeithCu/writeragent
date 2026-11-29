@@ -18,7 +18,9 @@ Windows CI harness cleanup notes (if present under `docs/archive/`).
 | Writer `@with_native_doc` | Yes (wipe-and-reuse pool by default across all platforms; pass `reuse=False` for fresh doc; notebook suites `test_notebook_runner_uno` and `test_writer_importer_uno` use a separate `notebook_host` pool on all platforms because `_reset_writer_doc` does not clear `WriterAgentNotebookJson` or form-run listeners) | Factory on first use / dead pool | Close only if reset fails or `reuse=False` |
 | Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0 (foreign non-keeper, non-pooled Writers open): skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows bare `close(True)` with automatic GC paused). Math OLE Draw still uses `close_doc` so that skip stays |
 
-`prepare_windows_writer_factory` (`tests/testing_utils.py`) counts only foreign Writers the harness did not open (excluding the keeper and every document currently in `_NATIVE_DOC_POOL`), so pooled Writers and the notebook host do not trigger Calc reuse or Draw-family close skips. `_recycle_harness_office` calls `forget_office_documents()` so the cached `leftover_open` count resets to 0 in the new office, and `HarnessOffice.request_recycle(reason)` / `consume_recycle_request()` preserve distinct reasons so `LIFECYCLE recycle office ... reason=...` logs why the office was recycled.
+- **Foreign leftover count:** `prepare_windows_writer_factory` (`tests/testing_utils.py`) counts only Writers the harness did not open (excluding the keeper and every document currently in `_NATIVE_DOC_POOL`), so pooled Writers and `notebook_host` do not trigger Calc reuse or Draw-family close skips.
+- **Recycle reset:** `_recycle_harness_office` calls `forget_office_documents()` so the cached `leftover_open` count resets to `0` in the new office.
+- **Recycle reasons:** `HarnessOffice.request_recycle(reason)` / `consume_recycle_request()` preserve distinct reasons so `LIFECYCLE recycle office ... reason=...` logs why the office was recycled.
 
 The Writer wipe (`_reset_writer_doc` in `tests/testing_utils.py`) runs about once per Writer UNO test, and every UNO call in it is a round trip over the bridge, so it is kept short:
 
@@ -154,7 +156,7 @@ killed soffice).
 
 Windows `_close` therefore drops the proxy on every Writer/Calc
 (`skip close (windows) uid=…`) and asks the runner to recycle soffice
-(`LIFECYCLE recycle office after impress`) after this suite. Impress
+(`LIFECYCLE recycle office start reason=peer close skipped`) after this suite. Impress
 still runs last; teardown keeps the raw Impress `close(True)` +
 `setActiveFrame` path and does not `close_doc` the sibling Writer.
 

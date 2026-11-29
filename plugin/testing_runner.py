@@ -238,7 +238,8 @@ class HarnessOffice:
         return proc.poll()
 
     def request_recycle(self, reason: str) -> None:
-        if reason and reason not in self.recycle_reasons:
+        reason = reason or "unspecified"
+        if reason not in self.recycle_reasons:
             self.recycle_reasons.append(reason)
 
     def consume_recycle_request(self) -> str:
