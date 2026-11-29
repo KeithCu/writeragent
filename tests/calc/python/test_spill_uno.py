@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from com.sun.star.sheet.CellDeleteMode import UP
 from com.sun.star.table.CellContentType import EMPTY
@@ -24,6 +25,19 @@ from plugin.calc.python.workbook_state import WorkbookState
 from plugin.doc.udprops import get_document_property
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+
+
+def _disable_office_autocalc(doc: Any) -> None:
+    """Keep the WriterAgent copy inside soffice from interpreting and spilling this test's =PY() cells.
+
+    These tests call perform_deferred_spill from the test process, whose WorkbookState is separate
+    from the one in soffice. When soffice interprets the formula it spills the same cells itself,
+    and this process then sees them as user data and blocks the spill. With AutoCalc off a plain
+    formula cell is never interpreted by a read (ScFormulaCell::NeedsInterpret,
+    sc/inc/formulacell.hxx), and UNO setFormula passes bInteraction=false to
+    ScDocFunc::SetFormulaCell (sc/source/ui/docshell/docfunc.cxx), so it is not interpreted there either.
+    """
+    doc.enableAutomaticCalculation(False)
 
 
 @native_test
@@ -503,6 +517,7 @@ def test_paste_with_blank_corner_keeps_pasted_table_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_delete_cells_up_keeps_pulled_values_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     sheet.getCellByPosition(9, 30).setValue(1.0)
@@ -560,6 +575,7 @@ def test_delete_cells_up_keeps_pulled_values_uno(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_delete_cells_up_then_respill_keeps_pulled_values_uno(ctx, doc):
+    _disable_office_autocalc(doc)
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = str(sheet.getName() or "Sheet1")
     sheet.getCellByPosition(9, 30).setValue(1.0)
