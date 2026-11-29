@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for TTS HTTP endpoint synthesis and audio format handling."""
 
-from tests.harness.strip_bundle import is_release_build
+from tests.harness.strip_bundle import is_release_build, skip_if_release_build
 import json
 import logging
 import struct
@@ -133,6 +133,7 @@ def test_provider_detection_openrouter_isolation():
 
 
 def test_caplog_redacts_credentials(caplog):
+    skip_if_release_build("log.info stripped in release bundle")
     caplog.set_level(logging.INFO)
     secret = "s3cret"
     url = f"https://user:{secret}@example.test/v1?key={secret}"

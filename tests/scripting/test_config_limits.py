@@ -142,9 +142,14 @@ def test_python_exec_timeout_is_total() -> None:
 
 
 def test_clamp_rejects_unknown_field() -> None:
-    from tests.harness.strip_bundle import expect_pre_or_body
+    import deal
+    from tests.harness.strip_bundle import deal_pre_present
 
-    expect_pre_or_body(lambda: _clamp("\x00", 0), body_exc=RuntimeError)
+    # Only the contract rejects an unknown field; both callers pass a literal name.
+    if not deal_pre_present(_clamp):
+        pytest.skip("@deal.pre stripped in release bundle")
+    with pytest.raises(deal.PreContractError):
+        _clamp("\x00", 0)
 
 
 def test_vision_document_timeout_max_plus_margin_fits_exec_ceiling() -> None:

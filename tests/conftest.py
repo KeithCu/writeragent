@@ -110,7 +110,7 @@ def _reset_main_thread_policy_for_tests():
 
 @pytest.fixture(autouse=True)
 def _writeragent_bootstrap_isolation(request):
-    """Save/restore bootstrap flag and app registries; bind WriterAgent for headless pytest."""
+    """Save/restore bootstrap flag, app registries and event-bus subscriptions; bind WriterAgent for headless pytest."""
     mod_file = getattr(request.module, "__file__", "") or ""
     if mod_file.endswith("_uno.py"):
         yield
@@ -118,6 +118,15 @@ def _writeragent_bootstrap_isolation(request):
 
     import plugin.app as app_module
     import plugin.bootstrap as bootstrap_mod
+    from plugin.framework.event_bus import get_event_bus
+
+    # Bootstrap subscribes module handlers (menu:update, config:changed) on the
+    # process-wide bus. Without the restore, each bootstrapping test adds another
+    # copy, and one later save() fans out into hundreds of queued menu-icon posts
+    # that block main.post().
+    bus = get_event_bus()
+    with bus._lock:
+        prev_subscribers = {event: list(entries) for event, entries in bus._subscribers.items()}
 
     prev_initialized = bootstrap_mod.bootstrap_initialized()
     prev_err = bootstrap_mod.bootstrap_error()
@@ -135,6 +144,9 @@ def _writeragent_bootstrap_isolation(request):
     try:
         yield
     finally:
+        with bus._lock:
+            bus._subscribers.clear()
+            bus._subscribers.update(prev_subscribers)
         if prev_initialized:
             bootstrap_mod.mark_initialized()
         else:
