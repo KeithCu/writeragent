@@ -47,6 +47,7 @@ from plugin.doc.text_helpers import (
     writable_char_names,
 )
 from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
+from plugin.framework.i18n import _
 from plugin.framework.errors import (
     ToolExecutionError,
     is_disposal,
@@ -1824,7 +1825,7 @@ def apply_to_cursors(
                 )
             if outcome.rollback_failure is not None:
                 return [], make_tool_error(
-                    "Applied to %d of %d; failed on one match: %s. Earlier matches stay applied."
+                    "Applied to %d of %d; failed on one match: %s. The change could not be rolled back, so part of it may still be in the document."
                     % (len(reports), len(cursors), err.get("message")),
                     code="ROLLBACK_FAILED",
                 )
@@ -2596,7 +2597,7 @@ class StyleClone(ToolWriterStyleBase):
         if style_family.hasByName(new_name):
             return self._tool_error("Style '%s' already exists in %s." % (new_name, family), code="INVALID_PARAM")
 
-        with WriterCompoundUndo(doc, "WriterAgent: Clone style"):
+        with WriterCompoundUndo(doc, _("WriterAgent: Clone style")):
             if family == "PageStyles":
                 stats = copy_page_style(doc, style_name, new_name)
             else:

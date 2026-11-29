@@ -1811,6 +1811,7 @@ def test_apply_style_undo_unavailable_and_rollback_failed():
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
         assert res["status"] == "error"
         assert res["code"] == "ROLLBACK_FAILED"
+        assert "The change could not be rolled back, so part of it may still be in the document." in res["message"]
 
 
 def test_summarize_char_overrides_is_json_safe_and_first_portion_wins():

@@ -1324,6 +1324,7 @@ def test_commit_toc_mutation_restore_protect_failure_returns_error(_record_write
     assert res is not None
     assert res["status"] == "error"
     assert "Could not restore table-of-contents protection" in res["message"]
+    assert "rolled back" not in res["message"]
 
 
 @patch("plugin.writer.specialized.indexes.record_write", side_effect=_direct_write)

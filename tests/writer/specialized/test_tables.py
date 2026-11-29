@@ -1887,6 +1887,8 @@ def test_record_table_deletions_refuses_protected_cell():
     with pytest.raises(ToolExecutionError) as exc_info:
         record_table_deletions(session, doc, None, [(table, "Fee")])
     assert exc_info.value.code == "CELLS_PROTECTED"
+    assert "table_set_cell" in str(exc_info.value)
+    assert "Cannot delete" not in str(exc_info.value)
     assert body.removed == []
 
 

@@ -152,8 +152,9 @@ no document state that needs releasing when an edit raises or completes.
   changes), so several changes in one paragraph each get a correct outcome and `final_text` preview.
   Cursors follow edits and never enter undo history, so nothing is removed after review (undo after
   a resolve finds nothing missing, and nothing reaches saved files). Text typed directly after a
-  pending change joins the cursor and reports `modified`. Bookkeeping writes use `UndoLock`
-  (`compound_undo.py`), which leaves a document with undo off untouched.
+  pending change joins the cursor and reports `modified`. Undoing an adjacent resolved change can
+  also re-insert text at another pending change's cursor end, so that change reports `modified`.
+  Bookkeeping writes use `UndoLock` (`compound_undo.py`), which leaves a document with undo off untouched.
 * Tracking is forced on for the duration even if the user didn't have it on, and their prior
   `RecordChanges` state is restored afterward. Markup is forced **visible** (`ShowChanges = True`)
   so a reviewable change is never left invisible.

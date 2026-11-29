@@ -23,6 +23,7 @@ from typing import Any, Iterator
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import bounds_cover, iter_elements_limited, redline_bounds
 from plugin.framework.errors import reraise_if_disposed, uno_read
+from plugin.framework.i18n import _
 
 log = logging.getLogger("writeragent.writer")
 
@@ -95,7 +96,7 @@ def insert_recorded_content(model: Any, host: Any, cursor: Any, content: Any) ->
     if not is_recording_changes(model):
         host.insertTextContent(cursor, content, False)
         return False
-    with WriterCompoundUndo(model, "WriterAgent: Insert object"):
+    with WriterCompoundUndo(model, _("WriterAgent: Insert object")):
         span = host.createTextCursorByRange(cursor.getStart())
         host.insertString(span, "xx", True)  # two recorded characters, one on each side
         try:

@@ -528,7 +528,7 @@ def _commit_toc_mutation(
                     # after finally exits, so mutate() exceptions propagate and Python
                     # 3.14+ does not warn on return inside finally.
                     restore_err = make_tool_error(
-                        "Could not restore table-of-contents protection; the edit was rolled back."
+                        "Could not restore table-of-contents protection."
                     )
         if restore_err is not None:
             return restore_err

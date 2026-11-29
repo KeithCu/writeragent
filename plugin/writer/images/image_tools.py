@@ -196,7 +196,7 @@ def _dispatch_insert_image(
     y_mm: int | float | None = None,
 ) -> Any:
     inside = visual_helpers.get_visual_doc_type(model)
-    with WriterCompoundUndo(model, "WriterAgent: Insert image"):
+    with WriterCompoundUndo(model, _("WriterAgent: Insert image")):
         if visual_helpers.is_writer_like(inside):
             if add_frame:
                 _insert_frame(
@@ -360,7 +360,7 @@ def insert_image_into_header_footer(
         raise ValueError("region must be one of: %s" % ", ".join(REGION_PROPS))
 
     # Enable region + auto-height + embed are separate UNO steps; group them.
-    with WriterCompoundUndo(model, "WriterAgent: Insert image in header/footer"):
+    with WriterCompoundUndo(model, _("WriterAgent: Insert image in header/footer")):
         style = resolve_page_style(model, style_name)
         before = header_footer_layout(style, region)
         is_on_prop, text_prop = REGION_PROPS[region]
@@ -715,7 +715,7 @@ def replace_graphic_source(
     Passing None or "" for title leaves the current title unchanged. Same for
     description.
     """
-    with WriterCompoundUndo(model, "WriterAgent: Replace image"):
+    with WriterCompoundUndo(model, _("WriterAgent: Replace image")):
         file_url = _file_url_for_path(img_path)
         if not _assign_graphic_source(graphic, file_url, ctx=ctx):
             return False

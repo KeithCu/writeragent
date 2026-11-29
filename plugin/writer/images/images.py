@@ -1071,10 +1071,10 @@ class ImageSetProperties(ToolWriterImageBase):
 
         mutation_err = commit_or_rollback_mutation(
             ctx.doc,
-            "WriterAgent: Set image properties",
+            _("WriterAgent: Set image properties"),
             _mutate,
             "Undo is locked; the image properties were not changed.",
-            "Could not roll back the image properties",
+            "Failed to set image properties; the change was rolled back",
         )
         if mutation_err is not None:
             return mutation_err
@@ -1205,10 +1205,10 @@ class ImageCropAndHighlight(ToolWriterImageBase):
 
         err = commit_or_rollback_mutation(
             ctx.doc,
-            "WriterAgent: Crop and highlight image",
+            _("WriterAgent: Crop and highlight image"),
             _mutate,
             "Undo is locked; the image was not cropped or marked.",
-            "Could not roll back the image crop",
+            "Failed to crop or highlight image; the change was rolled back",
         )
         if err is not None:
             return err

@@ -76,7 +76,7 @@ def _overlap_bounds_error(index: int, err: Exception) -> str:
     )
 
 
-def _overlap_refusal(target_index: int, objs: list[Any], start: Any, end: Any) -> str | None:
+def _overlap_refusal(index: int, target_index: int, objs: list[Any], start: Any, end: Any) -> str | None:
     # compareRegionStarts requires both ranges in the same XText; redlines in another text
     # (table, footnote, header) are skipped instead of aborting the overlap check.
     try:
@@ -84,7 +84,7 @@ def _overlap_refusal(target_index: int, objs: list[Any], start: Any, end: Any) -
         if target_text is None:
             raise ValueError("Target range has no XText")
     except Exception as rb_err:
-        return _overlap_bounds_error(target_index, rb_err)
+        return _overlap_bounds_error(index, rb_err)
 
     for i, r in enumerate(objs):
         if i == target_index:
@@ -102,7 +102,7 @@ def _overlap_refusal(target_index: int, objs: list[Any], start: Any, end: Any) -
                     "Tracked change at index %d overlaps with another change. "
                     "Resolving it via the agent may clobber adjacent changes. "
                     "Please resolve it manually in LibreOffice."
-                    % target_index
+                    % index
                 )
         except Exception as rb_err:
             return _overlap_bounds_error(i, rb_err)
@@ -184,9 +184,19 @@ def _with_pending_warning(doc: Any, result: dict[str, Any], setting: str) -> dic
 def _set_recording(doc: Any, record: bool) -> dict[str, Any]:
     done = "Started" if record else "Stopped"
     doc.setPropertyValue("RecordChanges", record)
-    return _with_pending_warning(
+    res = _with_pending_warning(
         doc, {"status": "ok", "message": f"{done} recording changes."}, "Track Changes recording"
     )
+    if not record and is_writer(doc):
+        extra = (
+            "In Record or Wait review mode, tracking_stop has no effect on agent edits "
+            "because the review session turns recording back on."
+        )
+        if "warning" in res:
+            res["warning"] = f"{res['warning']} {extra}"
+        elif _agent_review_mode() in ("record", "wait"):
+            res["warning"] = extra
+    return res
 
 
 _REDLINE_FIELD_UNREADABLE = "tracking_list: redline field unreadable"
@@ -584,7 +594,7 @@ class ManageTrackedChanges(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # 
                 log.debug("tracking_manage: RedlineEnd unreadable; selecting the start point", exc_info=True)
 
             refusal = _row_sibling_refusal(index, target_index, objs, start) or _overlap_refusal(
-                target_index, objs, start, end
+                index, target_index, objs, start, end
             )
             if refusal is not None:
                 return self._tool_error(refusal)

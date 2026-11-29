@@ -489,7 +489,7 @@ def find_text_ranges(
     dicts in ``get_content``'s ``document_length`` space.
 
     A failure (closed document or UNO error) propagates; it is not an empty hit list.
-    ``limit is None`` means no cap while ``limit <= 0`` returns no rows.
+    ``limit is None`` means no cap.
     """
     sd = _search_descriptor(model, search, False, case_sensitive)
     body = model.getText()
