@@ -230,154 +230,154 @@ def test_document_save_csv_warns_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("calc", reuse=False)
-def test_document_export_csv_named_sheet_uno(ctx, doc):
-    tmp_dir = tempfile.mkdtemp(prefix="wa_csv_export_")
-    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    try:
-        sheets = doc.getSheets()
-        s1 = sheets.getByIndex(0)
-        cell = s1.getCellByPosition(0, 0)
-        cell.setValue(1234.5)
-        currency_fmt = uno.getConstantByName("com.sun.star.util.NumberFormat.CURRENCY")
-        cell.NumberFormat = doc.getNumberFormats().getStandardFormat(currency_fmt, s1.CharLocale)
-        assert cell.getString() != "1234.5"
-
-        sheets.insertNewByName("Q1 2026 é", 1)
-        s2 = sheets.getByIndex(1)
-        s2.getCellByPosition(0, 0).setString("second-é")
-
-        sheets.insertNewByName("HiddenSheet", 2)
-        s3 = sheets.getByIndex(2)
-        s3.IsVisible = False
-        s3.getCellByPosition(0, 0).setString("hidden-val")
-
-        ods_path = os.path.join(tmp_dir, "book.ods")
-        doc.storeAsURL(path_to_file_url(ods_path), ())
-        doc.getCurrentController().setActiveSheet(s1)
-
-        out2 = os.path.join(tmp_dir, "out2.csv")
-        res2 = DocumentExport().execute(tool_ctx, path=out2, sheet="Q1 2026 é")
-        assert res2["status"] == "ok", res2
-        assert res2["sheet"] == "Q1 2026 é"
-        assert res2["sheet_index"] == 1
-        assert os.path.isfile(out2)
-        with open(out2, encoding="utf-8") as f:
-            assert f.read().replace("\r\n", "\n") == "second-é\n"
-
-        # Omitting sheet on a multi-sheet workbook exports the active sheet and names it.
-        doc.getCurrentController().setActiveSheet(s2)
-        out_active = os.path.join(tmp_dir, "active.csv")
-        res_active = DocumentExport().execute(tool_ctx, path=out_active)
-        assert res_active["status"] == "ok", res_active
-        assert res_active["sheet"] == "Q1 2026 é"
-        assert res_active["sheet_index"] == 1
-        assert res_active["message"] == f"Exported sheet 'Q1 2026 é' to {out_active}."
-        with open(out_active, encoding="utf-8") as f:
-            assert f.read().replace("\r\n", "\n") == "second-é\n"
-        doc.getCurrentController().setActiveSheet(s1)
-
-        out3 = os.path.join(tmp_dir, "out3.csv")
-        res3 = DocumentExport().execute(tool_ctx, path=out3, sheet="HiddenSheet")
-        assert res3["status"] == "ok", res3
-        with open(out3, encoding="utf-8") as f:
-            assert f.read().replace("\r\n", "\n") == "hidden-val\n"
-
-        assert not any("-" in name and name.endswith(".csv") for name in os.listdir(tmp_dir))
-        assert doc.getURL() == path_to_file_url(ods_path)
-        assert doc.getCurrentController().getActiveSheet().getName() == s1.getName()
-
-        # Bytes for sheet 1 must match LibreOffice's no-options default CSV export.
-        out1 = os.path.join(tmp_dir, "out1.csv")
-        res1 = DocumentExport().execute(tool_ctx, path=out1, sheet=s1.getName())
-        assert res1["status"] == "ok", res1
-        ref1 = os.path.join(tmp_dir, "ref1.csv")
-        doc.storeToURL(
-            path_to_file_url(ref1),
-            (create_property_value("FilterName", "Text - txt - csv (StarCalc)"),),
-        )
-        with open(out1, "rb") as f_got, open(ref1, "rb") as f_ref:
-            assert f_got.read() == f_ref.read()
-
-        missing_out = os.path.join(tmp_dir, "missing.csv")
+def test_document_export_csv_named_sheet_uno(ctx):
+    with tempfile.TemporaryDirectory(prefix="wa_csv_export_") as tmp_dir:
+        doc = TestingFactory.create_native_doc(ctx, "calc")
+        tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
         try:
-            DocumentExport().execute(tool_ctx, path=missing_out, sheet="NoSuchSheet")
-        except UnoObjectError:
-            pass
-        else:
-            raise AssertionError("Expected UnoObjectError for unknown sheet name")
-        assert not os.path.exists(missing_out)
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            sheets = doc.getSheets()
+            s1 = sheets.getByIndex(0)
+            cell = s1.getCellByPosition(0, 0)
+            cell.setValue(1234.5)
+            currency_fmt = uno.getConstantByName("com.sun.star.util.NumberFormat.CURRENCY")
+            cell.NumberFormat = doc.getNumberFormats().getStandardFormat(currency_fmt, s1.CharLocale)
+            assert cell.getString() != "1234.5"
+
+            sheets.insertNewByName("Q1 2026 é", 1)
+            s2 = sheets.getByIndex(1)
+            s2.getCellByPosition(0, 0).setString("second-é")
+
+            sheets.insertNewByName("HiddenSheet", 2)
+            s3 = sheets.getByIndex(2)
+            s3.IsVisible = False
+            s3.getCellByPosition(0, 0).setString("hidden-val")
+
+            ods_path = os.path.join(tmp_dir, "book.ods")
+            doc.storeAsURL(path_to_file_url(ods_path), ())
+            doc.getCurrentController().setActiveSheet(s1)
+
+            out2 = os.path.join(tmp_dir, "out2.csv")
+            res2 = DocumentExport().execute(tool_ctx, path=out2, sheet="Q1 2026 é")
+            assert res2["status"] == "ok", res2
+            assert res2["sheet"] == "Q1 2026 é"
+            assert res2["sheet_index"] == 1
+            assert os.path.isfile(out2)
+            with open(out2, encoding="utf-8") as f:
+                assert f.read().replace("\r\n", "\n") == "second-é\n"
+
+            # Omitting sheet on a multi-sheet workbook exports the active sheet and names it.
+            doc.getCurrentController().setActiveSheet(s2)
+            out_active = os.path.join(tmp_dir, "active.csv")
+            res_active = DocumentExport().execute(tool_ctx, path=out_active)
+            assert res_active["status"] == "ok", res_active
+            assert res_active["sheet"] == "Q1 2026 é"
+            assert res_active["sheet_index"] == 1
+            assert res_active["message"] == f"Exported sheet 'Q1 2026 é' to {out_active}."
+            with open(out_active, encoding="utf-8") as f:
+                assert f.read().replace("\r\n", "\n") == "second-é\n"
+            doc.getCurrentController().setActiveSheet(s1)
+
+            out3 = os.path.join(tmp_dir, "out3.csv")
+            res3 = DocumentExport().execute(tool_ctx, path=out3, sheet="HiddenSheet")
+            assert res3["status"] == "ok", res3
+            with open(out3, encoding="utf-8") as f:
+                assert f.read().replace("\r\n", "\n") == "hidden-val\n"
+
+            assert not any("-" in name and name.endswith(".csv") for name in os.listdir(tmp_dir))
+            assert doc.getURL() == path_to_file_url(ods_path)
+            assert doc.getCurrentController().getActiveSheet().getName() == s1.getName()
+
+            # Bytes for sheet 1 must match LibreOffice's no-options default CSV export.
+            out1 = os.path.join(tmp_dir, "out1.csv")
+            res1 = DocumentExport().execute(tool_ctx, path=out1, sheet=s1.getName())
+            assert res1["status"] == "ok", res1
+            ref1 = os.path.join(tmp_dir, "ref1.csv")
+            doc.storeToURL(
+                path_to_file_url(ref1),
+                (create_property_value("FilterName", "Text - txt - csv (StarCalc)"),),
+            )
+            with open(out1, "rb") as f_got, open(ref1, "rb") as f_ref:
+                assert f_got.read() == f_ref.read()
+
+            missing_out = os.path.join(tmp_dir, "missing.csv")
+            try:
+                DocumentExport().execute(tool_ctx, path=missing_out, sheet="NoSuchSheet")
+            except UnoObjectError:
+                pass
+            else:
+                raise AssertionError("Expected UnoObjectError for unknown sheet name")
+            assert not os.path.exists(missing_out)
+        finally:
+            doc.close(True)
 
 
 @native_test
-@with_native_doc("writer", reuse=False)
-def test_document_export_and_save_refuse_open_paths_uno(ctx, doc):
-    tmp_dir = tempfile.mkdtemp(prefix="wa_open_refuse_")
-    target = os.path.join(tmp_dir, "Report (1) é.odt")
-    link = os.path.join(tmp_dir, "link.odt")
-    hard = os.path.join(tmp_dir, "hard.odt")
-    hidden_doc = None
-    try:
-        text = doc.getText()
-        text.insertString(text.createTextCursor(), "original", False)
-        doc.storeAsURL(uno.systemPathToFileUrl(target), ())
-        orig_url = doc.getURL()
-        with open(target, "rb") as f:
-            orig_bytes = f.read()
-        os.symlink(target, link)
-        os.link(target, hard)
-
-        tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-        desktop = get_desktop(ctx)
-        hidden_doc = desktop.loadComponentFromURL(
-            "private:factory/swriter",
-            "_blank",
-            0,
-            (create_property_value("Hidden", True),),
-        )
-        htext = hidden_doc.getText()
-        htext.insertString(htext.createTextCursor(), "intruder", False)
-        hidden_ctx = TestingFactory.create_context(doc=hidden_doc, ctx=ctx, env="native")
-
-        for open_path in (target, link, hard):
-            res_own_export = DocumentExport().execute(tool_ctx, path=open_path)
-            assert res_own_export["status"] == "error", res_own_export
-            assert res_own_export["code"] == "PATH_IS_OPEN"
+def test_document_export_and_save_refuse_open_paths_uno(ctx):
+    with tempfile.TemporaryDirectory(prefix="wa_open_refuse_") as tmp_dir:
+        target = os.path.join(tmp_dir, "Report (1) é.odt")
+        link = os.path.join(tmp_dir, "link.odt")
+        hard = os.path.join(tmp_dir, "hard.odt")
+        doc = TestingFactory.create_native_doc(ctx, "writer")
+        hidden_doc = None
+        try:
+            text = doc.getText()
+            text.insertString(text.createTextCursor(), "original", False)
+            doc.storeAsURL(uno.systemPathToFileUrl(target), ())
+            orig_url = doc.getURL()
             with open(target, "rb") as f:
-                assert f.read() == orig_bytes
+                orig_bytes = f.read()
+            os.symlink(target, link)
+            os.link(target, hard)
 
-            res_other_export = DocumentExport().execute(hidden_ctx, path=open_path)
-            assert res_other_export["status"] == "error", res_other_export
-            assert res_other_export["code"] == "PATH_IS_OPEN"
-            with open(target, "rb") as f:
-                assert f.read() == orig_bytes
+            tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+            desktop = get_desktop(ctx)
+            hidden_doc = desktop.loadComponentFromURL(
+                "private:factory/swriter",
+                "_blank",
+                0,
+                (create_property_value("Hidden", True),),
+            )
+            htext = hidden_doc.getText()
+            htext.insertString(htext.createTextCursor(), "intruder", False)
+            hidden_ctx = TestingFactory.create_context(doc=hidden_doc, ctx=ctx, env="native")
 
-            res_other_save = DocumentSave().execute(hidden_ctx, path=open_path)
-            assert res_other_save["status"] == "error", res_other_save
-            assert res_other_save["code"] == "PATH_IS_OPEN"
-            with open(target, "rb") as f:
-                assert f.read() == orig_bytes
+            for open_path in (target, link, hard):
+                res_own_export = DocumentExport().execute(tool_ctx, path=open_path)
+                assert res_own_export["status"] == "error", res_own_export
+                assert res_own_export["code"] == "PATH_IS_OPEN"
+                with open(target, "rb") as f:
+                    assert f.read() == orig_bytes
 
-        res_open_link = DocumentOpen().execute(tool_ctx, path=link)
-        assert res_open_link["status"] == "ok", res_open_link
-        assert res_open_link["already_open"] is True
-        assert res_open_link["document"]["uid"] == get_runtime_uid(doc)
+                res_other_export = DocumentExport().execute(hidden_ctx, path=open_path)
+                assert res_other_export["status"] == "error", res_other_export
+                assert res_other_export["code"] == "PATH_IS_OPEN"
+                with open(target, "rb") as f:
+                    assert f.read() == orig_bytes
 
-        cursor = text.createTextCursor()
-        cursor.gotoEnd(False)
-        text.insertString(cursor, " edited", False)
-        res_save = DocumentSave().execute(tool_ctx, path=link)
-        assert res_save["status"] == "ok", res_save
-        assert os.path.islink(link)
-        assert doc.getURL() == orig_url
-        with zipfile.ZipFile(target) as zf:
-            assert b"edited" in zf.read("content.xml")
-    finally:
-        if hidden_doc is not None:
-            hidden_doc.close(True)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+                res_other_save = DocumentSave().execute(hidden_ctx, path=open_path)
+                assert res_other_save["status"] == "error", res_other_save
+                assert res_other_save["code"] == "PATH_IS_OPEN"
+                with open(target, "rb") as f:
+                    assert f.read() == orig_bytes
+
+            res_open_link = DocumentOpen().execute(tool_ctx, path=link)
+            assert res_open_link["status"] == "ok", res_open_link
+            assert res_open_link["already_open"] is True
+            assert res_open_link["document"]["uid"] == get_runtime_uid(doc)
+
+            cursor = text.createTextCursor()
+            cursor.gotoEnd(False)
+            text.insertString(cursor, " edited", False)
+            res_save = DocumentSave().execute(tool_ctx, path=link)
+            assert res_save["status"] == "ok", res_save
+            assert os.path.islink(link)
+            assert doc.getURL() == orig_url
+            with zipfile.ZipFile(target) as zf:
+                assert b"edited" in zf.read("content.xml")
+        finally:
+            if hidden_doc is not None:
+                hidden_doc.close(True)
+            doc.close(True)
 
 
 @native_test
