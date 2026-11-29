@@ -1221,7 +1221,7 @@ def test_wait_mode_waits_for_review_when_math_import_fails(monkeypatch):
     mock_session.accepted_paragraph_formats.return_value = False
     mock_session.record_mutation.side_effect = lambda fn, **k: fn()
     mock_session.wait_for_review.return_value = {"complete": True, "accepted": 1, "rejected": 0}
-    monkeypatch.setattr(apply_mod, "EditReviewSession", lambda doc, ctx, enabled=True: mock_session)
+    monkeypatch.setattr(apply_mod, "EditReviewSession", lambda doc, ctx, enabled=True, **_kw: mock_session)
 
     res = ApplyDocumentContent().execute(_ctx(), content=r"<p>$$\sqrt{$$</p>", target="full_document")
 

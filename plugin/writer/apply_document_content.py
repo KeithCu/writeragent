@@ -1177,7 +1177,10 @@ class ApplyDocumentContent(ToolBase):
             if isinstance(parsed, dict):
                 return parsed, None, False
             parsed, diags = self._resolve_heading_links(ctx.doc, parsed)
-            session = EditReviewSession(ctx.doc, ctx.ctx, enabled=parsed.track_reviewable)
+            # Only left_tracked_changes and accepted_paragraph_formats read the inert-session snapshot.
+            session = EditReviewSession(
+                ctx.doc, ctx.ctx, enabled=parsed.track_reviewable, track_inert_snapshot=True
+            )
             result = self._dispatch_edit(ctx, session, parsed)
             result = append_warnings(result, diags)
             if result.get("status") == "ok" and session.accepted_paragraph_formats():

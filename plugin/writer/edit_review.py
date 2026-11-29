@@ -602,11 +602,15 @@ class EditReviewSession:
     session_id: str
     _active: bool
     _was_recording: bool
+    _track_inert_snapshot: bool
 
-    def __init__(self, doc: Any, ctx: Any, enabled: bool) -> None:
+    def __init__(
+        self, doc: Any, ctx: Any, enabled: bool, *, track_inert_snapshot: bool = False
+    ) -> None:
         self.doc = doc
         self.ctx = ctx
         self.enabled = enabled
+        self._track_inert_snapshot = track_inert_snapshot
         self.session_id = uuid.uuid4().hex[:8]
         self.changes: list[ChangeRecord] = []
         self._next_change: int = 0
@@ -673,7 +677,11 @@ class EditReviewSession:
             if not self._active:
                 # The user's own Track Changes recording still makes redlines; note them so
                 # left_tracked_changes can report the edit whatever the review mode.
-                if self._first_snapshot is None and is_recording_changes(self.doc):
+                if (
+                    self._track_inert_snapshot
+                    and self._first_snapshot is None
+                    and is_recording_changes(self.doc)
+                ):
                     self._first_snapshot = self._redline_idents()
                 return apply_fn()
             return self._record_tagged(apply_fn, original_preview, proposed_preview)

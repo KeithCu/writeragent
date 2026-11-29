@@ -1498,7 +1498,7 @@ def test_left_tracked_changes_false_when_inert_and_not_recording():
 
     doc = MagicMock()
     doc.getPropertyValue.side_effect = lambda n: False if n == "RecordChanges" else None
-    session = EditReviewSession(doc, MagicMock(), enabled=False)
+    session = EditReviewSession(doc, MagicMock(), enabled=False, track_inert_snapshot=True)
     session.record_mutation(lambda: None)
     assert session.left_tracked_changes() is False
 
@@ -1508,7 +1508,7 @@ def test_left_tracked_changes_true_for_inert_session_while_user_records():
 
     doc = MagicMock()
     doc.getPropertyValue.side_effect = lambda n: True if n == "RecordChanges" else None
-    session = EditReviewSession(doc, MagicMock(), enabled=False)
+    session = EditReviewSession(doc, MagicMock(), enabled=False, track_inert_snapshot=True)
     before = {("a", "Insert", "Unknown Author", None, "")}
     after = before | {("a", "Delete", "Unknown Author", None, "")}
     with patch.object(session, "_redline_idents", side_effect=[(before, True), (after, True)]) as mock_scan:
@@ -1657,3 +1657,43 @@ def test_record_write_non_writer_runs_apply_without_touching_record_changes():
     assert recording is False
     apply_fn.assert_called_once_with()
     doc.setPropertyValue.assert_not_called()
+
+
+def test_record_write_skips_redline_snapshot_while_user_records():
+    from plugin.writer.edit_review import record_write
+
+    doc = MagicMock()
+    doc.supportsService.return_value = True
+    doc.getPropertyValue.side_effect = lambda name: name == "RecordChanges"
+    apply_fn = MagicMock(return_value="written")
+
+    with (
+        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
+        patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
+        patch("plugin.writer.edit_review._review_scan.snapshot_redline_ids") as snap,
+    ):
+        result, recording = record_write(doc, MagicMock(), apply_fn)
+
+    assert result == "written"
+    assert recording is True
+    apply_fn.assert_called_once_with()
+    snap.assert_not_called()
+
+
+def test_run_in_review_session_skips_redline_snapshot_while_user_records():
+    from plugin.writer.edit_review import run_in_review_session
+
+    doc = MagicMock()
+    doc.getPropertyValue.side_effect = lambda name: name == "RecordChanges"
+    apply_fn = MagicMock(return_value="done")
+
+    with (
+        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
+        patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
+        patch("plugin.writer.edit_review._review_scan.snapshot_redline_ids") as snap,
+    ):
+        result = run_in_review_session(doc, MagicMock(), lambda review: review.record_mutation(apply_fn))
+
+    assert result == "done"
+    apply_fn.assert_called_once_with()
+    snap.assert_not_called()

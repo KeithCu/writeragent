@@ -1317,7 +1317,6 @@ def _restore_paragraph_format(cursor: Any, fmt: dict[str, Any]) -> None:
 
 def _deletion_shape(model: Any, text_obj: Any, rng: Any, *, ends_with_table: bool = False) -> tuple[str, Any]:
     """Choose ``('previous' | 'following' | 'text', doomed_range)`` for a recorded whole-paragraph deletion."""
-    spans = record_changes.redline_spans(model)
     if not ends_with_table:
         prev = text_obj.createTextCursorByRange(rng.getStart())
         if prev.goLeft(1, True) and prev.getString() in _PARAGRAPH_BREAKS:
@@ -1326,14 +1325,14 @@ def _deletion_shape(model: Any, text_obj: Any, rng: Any, *, ends_with_table: boo
                 [s.getName() for s in _sections_at(prev.getStart())]
                 == [s.getName() for s in _sections_at(rng.getStart())]
             )
-            if same_section and not record_changes.redline_kinds_covering(spans, prev):
+            if same_section and not record_changes.has_redline_covering(model, prev):
                 doomed = text_obj.createTextCursorByRange(prev.getStart())
                 doomed.gotoRange(rng.getEnd(), True)
                 return "previous", doomed
     following = text_obj.createTextCursorByRange(rng.getEnd())
     if following.goRight(1, True) and following.getString() in _PARAGRAPH_BREAKS:
         following_para = text_obj.createTextCursorByRange(following.getEnd())
-        if not _starts_new_page(following_para) and not record_changes.redline_kinds_overlapping(spans, rng):
+        if not _starts_new_page(following_para) and not record_changes.has_redline_overlapping(model, rng):
             doomed = text_obj.createTextCursorByRange(rng.getStart())
             doomed.gotoRange(following.getEnd(), True)
             return "following", doomed

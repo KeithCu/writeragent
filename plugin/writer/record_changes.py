@@ -159,6 +159,96 @@ def redline_spans(doc: Any) -> list[RedlineSpan]:
     return spans
 
 
+_HeldRedlines = dict[int, tuple[Any, tuple[Any, Any, Any] | None]]
+
+
+def _held_bounds(redlines: Any, idx: int, held: _HeldRedlines) -> tuple[Any, Any, Any] | None:
+    """Fetch and hold the redline proxy at *idx* for the scan's lifetime (see ``_held_redlines``)."""
+    if idx not in held:
+        rl = redlines.getByIndex(idx)
+        held[idx] = (rl, _readable_bounds(rl))
+    return held[idx][1]
+
+
+def _redline_upper_bound(
+    redlines: Any,
+    count: int,
+    text: Any,
+    target_end: Any,
+    held: _HeldRedlines,
+) -> int:
+    """First index in *redlines* whose start in *text* is strictly after *target_end*.
+
+    ``SwRedlineTable`` (``sw/source/core/doc/docredln.cxx``) is sorted by ``Start()``, so no
+    later entry can start at or before *target_end*. Stops and returns *hi* if an entry's
+    bounds cannot be compared with *text*.
+    """
+    lo, hi = 0, count
+    while lo < hi:
+        mid = (lo + hi) // 2
+        bounds = _held_bounds(redlines, mid, held)
+        if bounds is None:
+            break
+        start = bounds[1]
+        cmp = uno_read(lambda: text.compareRegionStarts(start, target_end), None, object_type="TextRange")
+        if cmp is None:
+            break
+        if cmp == -1:
+            hi = mid
+        else:
+            lo = mid + 1
+    return hi
+
+
+def _bounds_overlap(bounds: tuple[Any, Any, Any], r_start: Any, r_end: Any) -> bool:
+    """True when *bounds* intersects ``[r_start, r_end]``; incomparable spans fail closed."""
+    text, start, end = bounds
+    try:
+        # compareRegionStarts(a, b): 1 when a starts before b.
+        return bool(text.compareRegionStarts(start, r_end) > 0 and text.compareRegionStarts(r_start, end) > 0)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return True
+
+
+def has_redline_covering(doc: Any, text_range: Any) -> bool:
+    """True when any pending tracked change in *doc* covers all of *text_range*."""
+    redlines = doc.getRedlines()
+    count = int(redlines.getCount())
+    if count == 0:
+        return False
+    held: _HeldRedlines = {}
+    r_end = text_range.getEnd()
+    hi = _redline_upper_bound(redlines, count, r_end.getText(), r_end, held)
+    for idx in range(hi - 1, -1, -1):
+        bounds = _held_bounds(redlines, idx, held)
+        if bounds is not None and bounds_cover(bounds, text_range):
+            return True
+    return False
+
+
+def has_redline_overlapping(doc: Any, text_range: Any) -> bool:
+    """True when any pending tracked change in *doc* intersects *text_range*.
+
+    Cross-text or incomparable redlines before the upper bound ``hi`` count as overlapping so
+    callers fail closed; entries at or after ``hi`` (whose ``Start()`` in *text_range*'s text
+    follows ``text_range``) are not read.
+    """
+    redlines = doc.getRedlines()
+    count = int(redlines.getCount())
+    if count == 0:
+        return False
+    held: _HeldRedlines = {}
+    r_start = text_range.getStart()
+    r_end = text_range.getEnd()
+    hi = _redline_upper_bound(redlines, count, r_end.getText(), r_end, held)
+    for idx in range(hi - 1, -1, -1):
+        bounds = _held_bounds(redlines, idx, held)
+        if bounds is not None and _bounds_overlap(bounds, r_start, r_end):
+            return True
+    return False
+
+
 def redline_kinds_covering(spans: list[RedlineSpan], text_range: Any) -> set[str]:
     """``RedlineType`` of every tracked change in *spans* that covers all of *text_range*."""
     return {kind for kind, bounds in spans if bounds_cover(bounds, text_range)}
@@ -221,25 +311,6 @@ def overlapping_redline_authors(doc: Any, ranges: list[Any], kind: str) -> set[s
         ):
             authors.add(str(rl.getPropertyValue("RedlineAuthor")))
     return authors
-
-
-def redline_kinds_overlapping(spans: list[RedlineSpan], text_range: Any) -> set[str]:
-    """``RedlineType`` of every tracked change in *spans* whose bounds intersect *text_range*.
-
-    Cross-text or incomparable spans count as overlapping so callers fail closed.
-    """
-    kinds: set[str] = set()
-    r_start = text_range.getStart()
-    r_end = text_range.getEnd()
-    for kind, (text, start, end) in spans:
-        try:
-            # compareRegionStarts(a, b): 1 when a starts before b.
-            if text.compareRegionStarts(start, r_end) > 0 and text.compareRegionStarts(r_start, end) > 0:
-                kinds.add(kind)
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            kinds.add(kind)
-    return kinds
 
 
 def overlaps_foreign_insertion(doc: Any, ranges: list[Any], author: str) -> bool:
