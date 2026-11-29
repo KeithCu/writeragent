@@ -880,7 +880,8 @@ class TrackedDeletions:
         if redlines is None or not uno_read(lambda: redlines.hasElements(), False):
             return
         # Every redline stays referenced until the scan ends (see held_redlines).
-        for rl in uno_read(lambda: held_redlines(redlines), []):
+        items: list[Any] = uno_read(lambda: held_redlines(redlines), [])
+        for rl in items:
             if uno_read(lambda: str(rl.getPropertyValue("RedlineType")), None) != "Delete":
                 continue
             bounds = uno_read(lambda: redline_bounds(rl), None)
