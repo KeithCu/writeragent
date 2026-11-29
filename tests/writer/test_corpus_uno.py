@@ -175,9 +175,7 @@ def _read_calls(doc: Any) -> list[tuple[str, dict[str, Any]]]:
         "search": [{"pattern": "Agreement"}],
         "section_get_info": [{"name": n} for n in sections],
         "section_read": [{"name": n} for n in sections],
-        # SwXFrame::getPosition (sw/source/core/unocore/unoframe.cxx) always throws, so the tool
-        # fails on any document with a picture or frame.
-        "shape_get_summary": [] if images or frames else [{}],
+        "shape_get_summary": [{}],
         "style_get_info": [{"style": "Standard"}],
         "table_get_cells": [{"name": n} for n in tables],
     }
@@ -235,8 +233,7 @@ def _check_unchanged_writes(ctx: Any, case: CorpusDoc, path: Path) -> None:
         before = _state(ctx, doc)
         _ok(ctx, doc, "apply_content", target="search", old_content=case.old, content=case.old)
         for region in ("header", "footer"):
-            # include_images=False: default header write-back loses the logo image (F3).
-            read = _ok(ctx, doc, "page_get_header_footer_text", region=region, include_images=False)
+            read = _ok(ctx, doc, "page_get_header_footer_text", region=region)
             if read["is_on"]:
                 _ok(ctx, doc, "page_set_header_footer_text", region=region, content=read["content"])
         for name in doc.getTextTables().getElementNames():

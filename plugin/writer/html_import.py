@@ -2192,9 +2192,7 @@ def replace_xtext_with_html(
     (needed to create fields, enter the undo context, and find placeholders).
 
     data-lo-style and data-lo-para are stripped before the import and applied
-    afterwards, the same way as a ``full_document`` write. Stripping also matters
-    for the import itself: a tag with a long data-lo-para runs past the tag-length
-    limit in ``escape_prose_angle_brackets`` and would land as literal text.
+    afterwards, the same way as a ``full_document`` write.
     Returns the WriteReport for this import.
 
     The clear and import are protected by a document undo context: any
