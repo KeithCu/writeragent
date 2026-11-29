@@ -700,3 +700,17 @@ def test_html_atomic_rollback_failed_raises_tool_error():
     with pytest.raises(ToolExecutionError, match="undo failed"):
         record_html_atomically(session, FakeDoc(um), mutate, proposed_preview="x")
     assert session.changes == []
+
+
+def test_run_in_undo_group_surfaces_undo_context_leak():
+    from plugin.writer.edit_review import run_in_undo_group
+
+    class LeakUndoManager(FakeUndoManager):
+        def leaveUndoContext(self):
+            raise RuntimeError("leave boom")
+
+    um = LeakUndoManager()
+    session = FakeSession()
+    with pytest.raises(ToolExecutionError) as exc_info:
+        run_in_undo_group(FakeDoc(um), session, lambda: "ok", enter_session=False)
+    assert exc_info.value.code == "UNDO_CONTEXT_LEAK"

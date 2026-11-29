@@ -1104,6 +1104,48 @@ def next_agent_edit_undo_title() -> str:
     return "%s#%d" % (_AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
 
 
+def run_in_undo_group(
+    doc: Any,
+    session: EditReviewSession,
+    fn: Callable[[], Any],
+    *,
+    enter_session: bool = True,
+    what: str = "this content edit",
+) -> Any:
+    """Run *fn* inside one compound undo group, refusing when undo is unavailable.
+
+    When *enter_session* is True, *session* is entered inside ``mutate`` so the undo
+    step is outermost and any rollback runs after *session* restores ``RecordChanges``
+    and the author. Callers that already hold ``with session:`` pass ``enter_session=False``.
+    """
+    result_holder: list[Any] = []
+
+    def do_mutate() -> None:
+        if enter_session:
+            with session:
+                result_holder.append(fn())
+        else:
+            result_holder.append(fn())
+
+    try:
+        outcome = commit_or_rollback(
+            doc,
+            next_agent_edit_undo_title(),
+            do_mutate,
+            session=session,
+        )
+    except UndoUnavailable as exc:
+        raise undo_unavailable_error(what) from exc
+
+    if (failed := outcome.rollback_failure) is not None:
+        raise ToolExecutionError(failed["message"], code="ROLLBACK_FAILED")
+    if outcome.error is not None:
+        raise ToolExecutionError(outcome.error["message"], code=outcome.error["code"])
+
+    outcome.raise_mutate_error()
+    return result_holder[0] if result_holder else None
+
+
 def record_html_atomically(
     session: EditReviewSession,
     doc: Any,
@@ -1117,31 +1159,12 @@ def record_html_atomically(
     When *clear_first* is provided, it runs in the same undo group before
     ``session.record_mutation`` (outside the recorded change).
     """
-    undo_title = next_agent_edit_undo_title()
-    result_holder: list[Any] = []
-
-    def do_mutate() -> None:
+    def do_mutate() -> Any:
         if clear_first is not None:
             clear_first()
-        res = session.record_mutation(mutate, **record_kwargs)
-        result_holder.append(res)
+        return session.record_mutation(mutate, **record_kwargs)
 
-    try:
-        outcome = commit_or_rollback(
-            doc,
-            undo_title,
-            do_mutate,
-            session=session,
-        )
-    except UndoUnavailable as exc:
-        raise undo_unavailable_error("this content edit") from exc
-
-    if (failed := outcome.rollback_failure) is not None:
-        raise ToolExecutionError(failed["message"], code="ROLLBACK_FAILED")
-
-    outcome.raise_mutate_error()
-
-    return result_holder[0] if result_holder else None
+    return run_in_undo_group(doc, session, do_mutate, enter_session=False)
 
 
 # --- post-edit echo (edited_context) ---------------------------------------
@@ -1225,6 +1248,10 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
 
     Returns False when the formatting of the text around the change is not kept: a recorded
     whole-block replace over several runs gives the new text one run's formatting.
+
+    Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
+    of falling back to an ungrouped whole-block op (callers already hold an outer undo group,
+    so the ``UndoUnavailable`` arms here are defensive).
     """
     split_author = split and review_authors.split_author_colors()
 

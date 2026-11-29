@@ -23,7 +23,7 @@ import functools
 import logging
 import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from plugin.framework.queue_executor import main
 from plugin.framework.tool import ToolBase
@@ -36,6 +36,7 @@ from plugin.writer.edit_review import (
     get_agent_edit_review_mode,
     record_preserve_replace,
     record_html_atomically,
+    run_in_undo_group,
     collapsed_anchor,
     attach_edited_context,
     next_agent_edit_undo_title,
@@ -46,6 +47,7 @@ from plugin.doc.compound_undo import (
     UndoUnavailable,
     commit_or_rollback,
     undo_unavailable_error,
+    undo_unavailable_message,
 )
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, overlapping_redline_authors, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -568,29 +570,6 @@ class EditParams:
     anchor: AnchorSpec | None = None
 
 
-def _run_in_undo_group(doc: Any, session: EditReviewSession, fn: Callable[[], Any]) -> Any:
-    """Run *fn* inside one session and compound undo group, refusing when undo is unavailable."""
-    result_holder: list[Any] = []
-
-    def mutate() -> None:
-        with session:
-            result_holder.append(fn())
-
-    try:
-        outcome = commit_or_rollback(
-            doc,
-            next_agent_edit_undo_title(),
-            mutate,
-            session=session,
-        )
-    except UndoUnavailable as exc:
-        raise undo_unavailable_error("this content edit") from exc
-    if (failed := outcome.rollback_failure) is not None:
-        raise ToolExecutionError(failed["message"], code="ROLLBACK_FAILED")
-    outcome.raise_mutate_error()
-    return result_holder[0] if result_holder else None
-
-
 _ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
     "start": "ANCHOR_START_NOT_FOUND",
     "end": "ANCHOR_END_NOT_FOUND",
@@ -791,11 +770,7 @@ class ApplyDocumentContent(ToolBase):
                 session=session,
             )
         except UndoUnavailable as exc:
-            raise ToolExecutionError(
-                "Cannot update the outline hyperlink atomically (no usable undo context); "
-                "refusing rather than risk a text change that leaves the link stale.",
-                code="UNDO_UNAVAILABLE",
-            ) from exc
+            raise undo_unavailable_error("this outline-link edit") from exc
         if outcome.mutate_error is not None:
             mutate_err = outcome.mutate_error
             reraise_if_disposed(mutate_err)
@@ -862,9 +837,7 @@ class ApplyDocumentContent(ToolBase):
                 # Failed shape replacement rolled back; fall through to delegation response below
             except UndoUnavailable:
                 return self._tool_error(
-                    "Cannot edit text inside the drawing shape '%s' atomically "
-                    "(no usable undo context); refusing rather than leave an edit "
-                    "that is not one Ctrl+Z." % shape_name,
+                    undo_unavailable_message(f"the edit in drawing shape '{shape_name}'"),
                     code="UNDO_UNAVAILABLE",
                 )
 
@@ -890,10 +863,10 @@ class ApplyDocumentContent(ToolBase):
         """Replace one search match and, when it sits in an outline link, fix that URL.
 
         *batch* is the all_matches loop, which already holds the undo context and the
-        session. A single match enters the session here, inside an outer undo step when
-        an outline URL or a renamed heading needs a second write. *has_table* verifies
-        that a table import added a table inside the undo group. Returns the hyperlink
-        reports; failures raise ToolExecutionError with the code the caller publishes.
+        session. A single match enters the session here, always inside one outer undo step
+        (which refuses when undo is unavailable); an outline URL goes through ``_outline_undo``
+        instead. *has_table* verifies that a table import added a table inside the undo group.
+        Returns the hyperlink reports; failures raise ToolExecutionError with the code the caller publishes.
         """
         # Anchor spans skip this because their text never equals one link's title;
         # renamed headings are handled separately below.
@@ -959,8 +932,9 @@ class ApplyDocumentContent(ToolBase):
         # A single match enters the review session here (all_matches enters it around the loop),
         # or record mode would track only replaces that sit in an outline URL. A renamed heading
         # retargets links after the replace's own undo step, and a plain search replace must refuse
-        # when undo is unavailable rather than run ungrouped.
-        return _run_in_undo_group(doc, session, run)
+        # when undo is unavailable rather than run ungrouped (ungrouped, Ctrl+Z would revert the
+        # user's previous edit instead).
+        return run_in_undo_group(doc, session, run)
 
     def _occurrence_oor(self, occurrence: int, count: int, **details: Any) -> dict[str, Any]:
         # LLMs guess 1-based; say the valid 0-based range like apply_style.
@@ -1657,9 +1631,9 @@ class ApplyDocumentContent(ToolBase):
             )
         except UndoUnavailable:
             return self._tool_error(
-                "Cannot apply all_matches atomically (no usable undo context); "
-                "refusing rather than risk a half-applied edit.",
-                code="UNDO_UNAVAILABLE")
+                undo_unavailable_message("all_matches"),
+                code="UNDO_UNAVAILABLE",
+            )
         if outcome.mutate_error is not None:
             e = outcome.mutate_error
             log.error("apply_content all_matches failed mid-batch", exc_info=e)
@@ -1997,7 +1971,7 @@ class ApplyDocumentContent(ToolBase):
         # review session.
         doomed = writer_tables_emptied_by_matches([found], params.content)
         if doomed:
-            tracked_delete = _run_in_undo_group(
+            tracked_delete = run_in_undo_group(
                 doc, session, lambda: record_table_deletions(session, doc, ctx, doomed)
             )
             return _table_deletion_result([name for _table, name in doomed], tracked_delete)

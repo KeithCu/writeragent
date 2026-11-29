@@ -2889,10 +2889,11 @@ def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
         try:
             plain_res = tool.execute(tctx, target="search", old_content="Second", content="Updated")
             html_res = tool.execute(tctx, target="search", old_content="Second", content="<b>Updated</b>")
+            insert_res = tool.execute(tctx, target="end", content="<p>Tail</p>")
         finally:
             um.unlock()
 
-        for res in (plain_res, html_res):
+        for res in (plain_res, html_res, insert_res):
             assert res.get("status") == "error", res
             assert res.get("code") == "UNDO_UNAVAILABLE", res
             assert res.get("message") == expected_msg, res
