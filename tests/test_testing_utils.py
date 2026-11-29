@@ -659,57 +659,10 @@ def test_close_doc_posix_closes_math_ole_draw(monkeypatch):
     doc.close.assert_called_once_with(True)
 
 
-def test_close_doc_skips_windows_notebook_leftover(monkeypatch):
-    """GHA 34646877587: closing a notebook leftover hung the next Hidden notebook load."""
-    from unittest.mock import MagicMock, patch
 
-    from plugin.tests.testing_utils import TestingFactory
-    import plugin.tests.testing_utils as tu
-
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda svc: svc.endswith("TextDocument")
-    doc.RuntimeUID = "41"
-    saved = tu._windows_leftover_open()
-    monkeypatch.setattr(tu.sys, "platform", "win32")
-    monkeypatch.setattr(tu, "reactivate_harness_keeper", lambda desktop=None: True)
-    tu._set_windows_leftover_open(3)
-    try:
-        with patch(
-            "plugin.notebook.cell_registry.has_notebook_registry",
-            return_value=True,
-        ):
-            TestingFactory.close_doc(doc)
-        doc.close.assert_not_called()
-    finally:
-        tu._set_windows_leftover_open(saved)
-
-
-def test_close_doc_skips_windows_writer_when_leftovers_open(monkeypatch):
-    from unittest.mock import MagicMock
-
-    from plugin.tests.testing_utils import TestingFactory
-    import plugin.tests.testing_utils as tu
-
-    doc = MagicMock()
-    doc.supportsService.side_effect = lambda svc: svc.endswith("TextDocument")
-    doc.RuntimeUID = "34"
-    saved = tu._windows_leftover_open()
-    tu._set_windows_leftover_open(2)
-    monkeypatch.setattr(tu.sys, "platform", "win32")
-    monkeypatch.setattr(tu, "reactivate_harness_keeper", lambda desktop=None: True)
-    monkeypatch.setattr(
-        "plugin.notebook.cell_registry.has_notebook_registry",
-        lambda _doc: False,
-    )
-    try:
-        TestingFactory.close_doc(doc)
-        doc.close.assert_not_called()
-    finally:
-        tu._set_windows_leftover_open(saved)
-
-
-def test_native_doc_windows_reuses_writer_when_leftovers_open(monkeypatch):
-    """Second leftover swriter must not factory-load after the first close."""
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_native_doc_reuses_clean_pooled_writer(monkeypatch, platform):
+    """A clean pooled Writer is reused without a second factory load."""
     from unittest.mock import MagicMock
 
     from plugin.tests.testing_utils import TestingFactory
@@ -717,8 +670,7 @@ def test_native_doc_windows_reuses_writer_when_leftovers_open(monkeypatch):
 
     writer = MagicMock(name="pooled_writer")
     created = []
-    monkeypatch.setattr(tu.sys, "platform", "win32")
-    monkeypatch.setattr(tu, "prepare_windows_writer_factory", lambda _ctx: 2)
+    monkeypatch.setattr(tu.sys, "platform", platform)
     monkeypatch.setattr(tu, "reset_native_doc", lambda *a, **k: None)
     monkeypatch.setattr(tu, "_writer_pool_is_clean", lambda _doc: True)
     monkeypatch.setattr(
@@ -1170,7 +1122,7 @@ def test_create_native_doc_wraps_disposed_exception(monkeypatch):
 
 
 def test_close_doc_windows_untyped_mock_still_logs_dispose(capsys, monkeypatch):
-    """GHA 34609539461: leftover=1 + MagicMock Writer skip hid the dispose log."""
+    """GHA 34609539461: an untyped MagicMock must still reach the dispose-failure log on Windows."""
     from unittest.mock import MagicMock
 
     import plugin.testing_runner as tr
@@ -1182,6 +1134,7 @@ def test_close_doc_windows_untyped_mock_still_logs_dispose(capsys, monkeypatch):
     monkeypatch.setattr("gc.collect", lambda: None)
     monkeypatch.setattr("time.sleep", lambda _seconds: None)
     saved = tu._windows_leftover_open()
+    # Guard against a leftover-open Writer skip returning.
     tu._set_windows_leftover_open(1)
     doc = MagicMock()
     doc.close.side_effect = RuntimeError("Binary URP bridge disposed during call")
@@ -1189,7 +1142,6 @@ def test_close_doc_windows_untyped_mock_still_logs_dispose(capsys, monkeypatch):
         TestingFactory.close_doc(doc)
         err = capsys.readouterr().err
         assert "LIFECYCLE close_doc dispose" in err
-        assert "skip writer close" not in err
     finally:
         tu._set_windows_leftover_open(saved)
 
@@ -1202,7 +1154,8 @@ def test_native_doc_svc_magicmock_is_not_writer():
     assert _native_doc_svc(MagicMock()) == ""
 
 
-def test_close_doc_windows_writer_reactivates_keeper(monkeypatch):
+@pytest.mark.parametrize("leftover_open", [0, 2])
+def test_close_doc_windows_writer_reactivates_keeper(monkeypatch, leftover_open):
     from unittest.mock import MagicMock
 
     from plugin.tests import testing_utils as tu
@@ -1218,7 +1171,7 @@ def test_close_doc_windows_writer_reactivates_keeper(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _seconds: None)
     tu.set_harness_keeper_uid("1", keeper)
     saved_leftover = tu._windows_leftover_open()
-    tu._set_windows_leftover_open(0)
+    tu._set_windows_leftover_open(leftover_open)
     doc = MagicMock()
     doc.RuntimeUID = "99"
     doc.supportsService.side_effect = lambda svc: svc.endswith("TextDocument")
@@ -1229,6 +1182,48 @@ def test_close_doc_windows_writer_reactivates_keeper(monkeypatch):
     finally:
         tu._set_windows_leftover_open(saved_leftover)
         tu.set_harness_keeper_uid("")
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize(
+    ("doc_type", "reset_raises"),
+    [("writer", False), ("writer", True), ("calc", True)],
+)
+def test_native_doc_replaces_dirty_or_failed_pool_doc(
+    monkeypatch, platform, doc_type, reset_raises
+):
+    from unittest.mock import MagicMock
+
+    from plugin.tests import testing_utils as tu
+    from plugin.tests.testing_utils import TestingFactory
+
+    old = MagicMock(name="old_doc")
+    new = MagicMock(name="new_doc")
+    closed = []
+    ctx = object()
+    saved_leftover = tu._windows_leftover_open()
+    tu._set_windows_leftover_open(2)
+    monkeypatch.setattr(tu.sys, "platform", platform)
+    monkeypatch.setattr(tu, "_native_doc_alive", lambda _doc: True)
+
+    def _reset(doc, *_a, **_k):
+        if reset_raises and doc is old:
+            raise RuntimeError("reset boom")
+
+    monkeypatch.setattr(tu, "reset_native_doc", _reset)
+    monkeypatch.setattr(tu, "_writer_pool_is_clean", lambda _doc: False)
+    monkeypatch.setattr(tu, "_capture_writer_style_baseline", lambda _doc: None)
+    monkeypatch.setattr(TestingFactory, "close_doc", lambda doc: closed.append(doc))
+    monkeypatch.setattr(TestingFactory, "create_native_doc", lambda *a, **k: new)
+    tu._NATIVE_DOC_POOL.clear()
+    tu._NATIVE_DOC_POOL[(id(ctx), doc_type, True)] = old
+    try:
+        with TestingFactory.native_doc(ctx, doc_type) as d:
+            assert d is new
+        assert closed == [old]
+    finally:
+        tu._NATIVE_DOC_POOL.clear()
+        tu._set_windows_leftover_open(saved_leftover)
 
 
 def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch):
