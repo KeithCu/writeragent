@@ -9,12 +9,13 @@
 # split is internal: the agent issues one edit and simply gets one outcome per sub-change.
 import uno  # noqa: F401
 
+from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import agent_changes, with_native_doc
 from plugin.writer import edit_review
 from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
 from plugin.writer.inline_review import ResolveStatus, resolve_agent_change
-from tests.writer.doc_builders import accept_all_changes, find_first, reset_body
+from tests.writer.doc_builders import accept_all_changes, body_paragraphs, find_first, list_redline_types, reset_body
 
 
 def _para_with(doc, needle):
@@ -102,19 +103,6 @@ def test_split_accept_all_reconstructs_new_text_uno(ctx, doc):
     assert len(agent_changes(doc)) == 2, agent_changes(doc)
     accept_all_changes(doc, ctx)
     assert _para_with(doc, "brown") == new, "accepting all surgical edits must yield the new text, got %r" % _para_with(doc, "brown")
-
-
-@native_test
-@with_native_doc("writer")
-def test_split_off_when_not_recording_single_change_uno(ctx, doc):
-    """With split disabled (review recording off) the edit is one whole replace, as before."""
-    reset_body(doc, ctx, _LONG)
-    found = find_first(doc, _LONG)
-    new = _LONG.replace("quick", "fast").replace("lazy", "sleepy")
-    with EditReviewSession(doc, ctx, enabled=True) as session:
-        record_preserve_replace(session, doc, found, new, False)  # split=False
-    changes = agent_changes(doc)
-    assert len(changes) == 1, "split=False must keep the old single-change behaviour: %r" % changes
 
 
 @native_test
@@ -427,3 +415,92 @@ def test_prior_surgical_batch_survives_later_empty_failed_batch_uno(ctx, doc):
     # tracked deletions, so the live paragraph reads as the post-accept text.
     assert "fast" in (_para_with(doc, "brown") or ""), \
         "batch 1's surgical edit was wrongly reverted by batch 2's rollback: %r" % _para_with(doc, "brown")
+
+
+_CLAUSE = (
+    "The Supplier shall deliver the Goods to the Buyer within thirty days of the Order Date, "
+    "and the Buyer shall pay the Price as set out in Schedule A within sixty days after delivery."
+)
+_SLANT_NONE = uno.Enum("com.sun.star.awt.FontSlant", "NONE")
+_SLANT_ITALIC = uno.Enum("com.sun.star.awt.FontSlant", "ITALIC")
+
+
+def _seed_clause(doc, ctx):
+    reset_body(doc, ctx, _CLAUSE)
+    for word in ("Supplier", "Goods"):
+        find_first(doc, word).setPropertyValue("CharWeight", 150.0)
+    find_first(doc, "Order Date").setPropertyValue("CharPosture", _SLANT_ITALIC)
+    find_first(doc, "Schedule A").setPropertyValue("HyperLinkURL", "https://example.org/sched-a")
+
+
+def _tagged_runs(doc, idx=0):
+    para = body_paragraphs(doc.getText())[idx]
+    out = []
+    enum = para.createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if portion.getPropertyValue("TextPortionType") != "Text":
+            continue
+        text = portion.getString()
+        if not text:
+            continue
+        tags = []
+        if portion.getPropertyValue("CharWeight") > 100:
+            tags.append("B")
+        if portion.getPropertyValue("CharPosture") != _SLANT_NONE:
+            tags.append("I")
+        if portion.getPropertyValue("HyperLinkURL"):
+            tags.append("L")
+        if tags:
+            out.append((text, "".join(tags)))
+    return out
+
+
+@native_test
+@with_native_doc("writer")
+def test_untracked_replace_keeps_formatting_boundaries_uno(ctx, doc):
+    """An untracked whole-paragraph replace splits into per-word sub-edits so formatting stays put, and one undo reverts it."""
+    _seed_clause(doc, ctx)
+    before = _tagged_runs(doc)
+    new = _CLAUSE.replace("thirty", "forty")
+    with EditReviewSession(doc, ctx, enabled=False) as session:
+        assert record_preserve_replace(session, doc, find_first(doc, _CLAUSE), new, review=False) is True
+    assert _para_with(doc, "forty") == new
+    assert _tagged_runs(doc) == before
+    assert doc.getRedlines().getCount() == 0
+    doc.getUndoManager().undo()
+    assert _para_with(doc, "thirty") == _CLAUSE
+    assert _tagged_runs(doc) == before
+
+
+@native_test
+@with_native_doc("writer")
+def test_user_recording_replace_keeps_formatting_after_accept_uno(ctx, doc):
+    """With user Track Changes on and review Off, surgical split produces one Delete+Insert and Accept keeps formatting."""
+    _seed_clause(doc, ctx)
+    before = _tagged_runs(doc)
+    new = _CLAUSE.replace("thirty", "forty")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            assert record_preserve_replace(session, doc, find_first(doc, _CLAUSE), new, review=False) is True
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert list_redline_types(doc) == ["Delete", "Insert"]
+    accept_all_changes(doc, ctx)
+    assert _tagged_runs(doc) == before
+
+
+@native_test
+@with_native_doc("writer")
+def test_one_char_sub_edit_at_link_end_keeps_link_uno(ctx, doc):
+    """A one-character sub-edit at the end of a hyperlink keeps the link URL."""
+    old = "See Schedule A and clause A."
+    new = "See Schedule B and clause B."
+    reset_body(doc, ctx, old)
+    find_first(doc, "Schedule A").setPropertyValue("HyperLinkURL", "https://example.org/a")
+    find_first(doc, "clause A").setPropertyValue("CharWeight", 150.0)
+    with EditReviewSession(doc, ctx, enabled=False) as session:
+        assert record_preserve_replace(session, doc, find_first(doc, old), new, review=False) is True
+    assert _tagged_runs(doc) == [("Schedule ", "L"), ("B", "L"), ("clause B", "B")], _tagged_runs(doc)
+    assert find_first(doc, "Schedule B").getPropertyValue("HyperLinkURL") == "https://example.org/a"

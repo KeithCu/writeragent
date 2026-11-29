@@ -203,14 +203,18 @@ stores header and footnote change authors as `0`, which loses the identity.
 
 ### Surgical word-level edits
 
-Small edits in long paragraphs use **surgical** tracked changes instead of one whole-block redline
+Small edits in long paragraphs use **surgical** per-word sub-edits in every mode (untracked,
+user recording, Record/Wait) instead of one whole-block replace
 ([`plugin/writer/word_diff_split.py`](../../plugin/writer/word_diff_split.py); the split decision is
 made in `record_preserve_replace` in
 [`plugin/writer/edit_review.py`](../../plugin/writer/edit_review.py), called from
-[`plugin/writer/apply_document_content.py`](../../plugin/writer/apply_document_content.py)):
+[`plugin/writer/apply_document_content.py`](../../plugin/writer/apply_document_content.py)).
+With Track Changes off, each sub-edit is an untracked in-place replace, so bold, italic and link
+boundaries outside the changed words do not move:
 
-* A word-level diff splits the replace into several tight Delete+Insert pairs — one reviewable
-  change per sub-edit — when the changed-word fraction is below a threshold (default **0.6**).
+* A word-level diff splits the replace into several tight Delete+Insert pairs (or untracked in-place
+  sub-edits when Track Changes is off) — one reviewable change per sub-edit when recording — when the
+  changed-word fraction is below a threshold (default **0.6**).
   Identical `old` and `new` produce no sub-edits and no redline, including when the selection is longer than the 4000-word cap. That cap applies to the whole word list only when it fits; when it does not, the common word prefix and suffix are removed first, and only a middle that is still over 4000 words becomes one whole-block edit.
 * Pre-flight offset checks and right-to-left apply avoid UNO position drift; grouped undo context
   rolls back on failure.
@@ -263,7 +267,7 @@ Optional internal configuration keys (set in `writeragent.json`, no Settings UI;
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `doc.agent_edit_diff_threshold` | `0.6` | Max changed-word fraction (0–1) before falling back to whole-block replace |
+| `doc.agent_edit_diff_threshold` | `0.6` | Max changed-word fraction (0–1) before a plain replace falls back to one whole-block replace instead of word-level edits |
 | `doc.agent_edit_max_surgical_runs` | `40` | Cap on sub-edits per replace |
 | `doc.agent_edit_split_author_colors` | `true` | Set `false` to disable the separate deletion author on every recorded agent edit (surgical, whole-block, HTML block, `full_document`) |
 
@@ -501,8 +505,8 @@ When the user turns on Track Changes > Record while agent review is Off, operati
   `style_format_text` lists the `HyperLink*` names as not recorded and sets `style_unreviewed: true`.
   Adding a link to plain text is recorded normally.
 * **A recorded whole-block plain replace keeps one run's formatting.** When the surgical split does
-  not run (review Off while the user records, a paragraph that holds a redline, field or footnote, or
-  a change over `doc.agent_edit_diff_threshold`), the new text goes in once after the longest run.
+  not run (a paragraph that holds a redline, field or footnote, or a change over
+  `doc.agent_edit_diff_threshold`), the new text goes in once after the longest run.
   Over several runs the result message says the bold, italic or links on the rest are gone after
   Accept instead of "(formatting preserved)" (`recorded_replace_keeps_formatting`).
 * **Grammar language detection** (`doc.grammar_proofreader_detect_language`) writes `CharLocale`

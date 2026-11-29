@@ -2389,12 +2389,10 @@ def _advance(cur: Any, n: int, expand: bool = False) -> None:
 def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside_run: bool) -> None:
     """Replace *old* with *new* inside one run of equal formatting.
 
-    *inside_run* means *main_cursor* is past that run's first character. New text goes in
-    before the old text is deleted, at a point with run characters on both sides, so it
-    takes all the run's formatting (``SwTextNode::InsertText`` in
-    ``sw/source/core/txtnode/ndtxt.cxx`` extends attributes that end at the insert point
-    unless DontExpand, and attributes that start there only at paragraph start). A lone
-    break is replaced in one step, because the point after it may be the next paragraph.
+    *inside_run* means *main_cursor* is past that run's first character. Text inserted at a
+    link's end takes no link (``SwTextNode::Update``, ``ndtxt.cxx``, the ``*pEnd == nChangePos``
+    branch skips ``DontExpand`` hints), so a one-character run at a link end gets its URL
+    written back as ``_replace_recorded`` does.
     """
     doomed = text.createTextCursorByRange(main_cursor)
     _advance(doomed, len(old), True)  # fails before anything is written
@@ -2402,11 +2400,15 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
         doomed.setString(new)
         main_cursor.gotoRange(doomed.getEnd(), False)
         return
+    url = doomed.getPropertyValue("HyperLinkURL") or ""
+    props = hyperlink_fixup.read_link_props(doomed)
     added = text.createTextCursorByRange(main_cursor)
     kept_first = 0 if inside_run else 1
     if kept_first:
         _advance(added, 1)
     text.insertString(added, new, True)  # absorb: added now spans the new text
+    if (added.getPropertyValue("HyperLinkURL") or "") != url:
+        hyperlink_fixup.write_link(added, url, props)
     tail = text.createTextCursorByRange(added.getEnd())
     if len(old) > kept_first:
         _advance(tail, len(old) - kept_first, True)
@@ -2545,6 +2547,11 @@ def _replace_recorded(
 
 
 def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: str) -> None:
+    """Replace *old_text* with *new_text* in *target_range* without Track Changes.
+
+    Per-run position mapping is correct within one changed span; ``record_preserve_replace``
+    splits a block into such spans, so unchanged words are never remapped.
+    """
     old_len = len(old_text)
     new_len = len(new_text)
 
