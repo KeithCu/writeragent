@@ -16,7 +16,7 @@ from typing import Any, Callable, TypeVar
 
 _T = TypeVar("_T")
 
-from plugin.doc.compound_undo import UndoStepOrRollback, rollback_failed_error
+from plugin.doc.compound_undo import UndoStepOrRollback
 from plugin.doc.text_helpers import (
     FAILED,
     KeepViewSelection,
@@ -948,20 +948,14 @@ def _delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: st
 def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], _T]) -> _T:
     """Run a Writer table mutation with optional review inside an undo rollback guard.
 
-    A failed rollback is reported as ROLLBACK_FAILED because the band, table or cell edit may
-    already be in the document.
+    A failed rollback raises ``RollbackFailedError`` from the guard because the band,
+    table or cell edit may already be in the document.
     """
     # The guard stays outside record_mutation, which keeps its own undo group open while apply
     # runs: XUndoManager.undo refuses inside an open context (impl_doUndoRedo in
     # framework/source/fwe/helper/undomanagerhelper.cxx).
-    group = UndoStepOrRollback(doc, title)
-    try:
-        with group:
-            return record_write(doc, uno_ctx, apply)[0]
-    except Exception as exc:
-        if group.rollback_error is not None:
-            raise rollback_failed_error(group.rollback_error, exc) from exc
-        raise
+    with UndoStepOrRollback(doc, title):
+        return record_write(doc, uno_ctx, apply)[0]
 
 
 def _protected_with_hosts(doc: Any, table: Any, names: list[str], nesting: dict[str, Any]) -> list[str]:

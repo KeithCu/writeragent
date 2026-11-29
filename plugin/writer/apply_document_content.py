@@ -774,16 +774,14 @@ class ApplyDocumentContent(ToolBase):
             if isinstance(mutate_err, ToolExecutionError) and mutate_err.code == "TABLE_INSERT_FAILED":
                 raise mutate_err
             log.error("apply_content: outline hyperlink update failed", exc_info=mutate_err)
-            if outcome.nothing_landed:
-                msg = f"Outline hyperlink update failed; the text change was rolled back ({mutate_err})."
+            if outcome.deferred:
+                msg = f"Outline hyperlink update failed ({mutate_err})."
             else:
-                msg = f"Outline hyperlink update failed; the text change could not be rolled back and may still be in the document ({mutate_err})."
+                msg = f"Outline hyperlink update failed; the text change was rolled back ({mutate_err})."
             raise ToolExecutionError(msg, code="HYPERLINK_UPDATE_FAILED") from mutate_err
 
-        failed = outcome.rollback_failure
-        if failed is not None:
-            msg = f"Outline hyperlink update failed; the text change could not be rolled back and may still be in the document ({failed.get('message')})."
-            raise ToolExecutionError(msg, code="HYPERLINK_UPDATE_FAILED")
+        if outcome.rollback_failure is not None:
+            raise outcome.rollback_failure
 
         return reports_holder[0] if reports_holder else []
 
@@ -820,8 +818,8 @@ class ApplyDocumentContent(ToolBase):
                         f"Failed to update shape text: {exc}",
                         code="TOOL_EXECUTION_ERROR",
                     )
-                if (failed := outcome.rollback_failure) is not None:
-                    return failed
+                if outcome.rollback_failure is not None:
+                    return format_error_payload(outcome.rollback_failure)
                 if err is None or err.get("code") != "SHAPE_REPLACE_FAILED":
                     return {
                         "status": "ok",
@@ -1640,40 +1638,27 @@ class ApplyDocumentContent(ToolBase):
                 "Cannot apply all_matches atomically (no usable undo context); "
                 "refusing rather than risk a half-applied edit.",
                 code="UNDO_UNAVAILABLE")
+        if outcome.rollback_failure is not None:
+            payload = format_error_payload(outcome.rollback_failure)
+            payload.update(replaced_count=count, partial_failure=True, attempted=count)
+            return payload
+
         if outcome.mutate_error is not None:
             e = outcome.mutate_error
             log.error("apply_content all_matches failed mid-batch", exc_info=e)
-            payload: dict[str, Any]
+            payload_err: dict[str, Any]
             if isinstance(e, ToolExecutionError):
-                payload = format_error_payload(e)
+                payload_err = format_error_payload(e)
             else:
-                payload = {"status": "error", "code": "TOOL_EXECUTION_ERROR"}
-            if outcome.nothing_landed:
-                payload["message"] = "all_matches aborted after %d replacement(s); document rolled back (%s)." % (count, e)
+                payload_err = {"status": "error", "code": "TOOL_EXECUTION_ERROR"}
+            if outcome.deferred:
+                payload_err["message"] = "all_matches aborted after %d replacement(s) (%s)." % (count, e)
             else:
-                payload["message"] = "all_matches aborted after %d replacement(s); the document could not be rolled back and may be partially edited (%s)." % (count, e)
-                payload["code"] = "ROLLBACK_FAILED"
-            payload["replaced_count"] = 0
-            payload["partial_failure"] = True
-            payload["attempted"] = count
-            return payload
-
-        failed = outcome.rollback_failure
-        if failed is not None:
-            cause_msg = failed.get("message", "unknown error")
-            msg = (
-                "all_matches aborted after %d replacement(s); the document could not be "
-                "rolled back and may be partially edited (%s)."
-            ) % (count, cause_msg)
-            payload = {
-                "status": "error",
-                "code": "ROLLBACK_FAILED",
-                "message": msg,
-                "replaced_count": count,
-                "partial_failure": True,
-                "attempted": count,
-            }
-            return payload
+                payload_err["message"] = "all_matches aborted after %d replacement(s); document rolled back (%s)." % (count, e)
+            payload_err["replaced_count"] = 0
+            payload_err["partial_failure"] = True
+            payload_err["attempted"] = count
+            return payload_err
 
         if doomed and count == 0:
             resp = _table_deletion_result([name for _table, name in doomed], tracked_delete)

@@ -146,6 +146,36 @@ def test_insert_vision_result_into_writer_uses_prepare_and_insert(mock_prepare, 
     mock_insert.assert_called_once_with(doc, ctx, cursor, "<p>line</p>", apply_styles=False)
 
 
+@patch("plugin.writer.edit_review.review_recording_enabled", return_value=False)
+@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_insert_vision_result_into_writer_failed_rollback_reports_rollback_failed(mock_prepare, mock_insert, _review):
+    from plugin.doc.compound_undo import RollbackFailedError
+    from plugin.tests.testing_utils import FakeUndoManager
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    fake_undo = FakeUndoManager(undo_error=RuntimeError("undo broke"))
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    doc.getUndoManager.return_value = fake_undo
+    ctx = MagicMock()
+    mock_prepare.return_value = MagicMock()
+
+    def _fail_insert(*_args, **_kwargs):
+        fake_undo.record()
+        raise RuntimeError("insert boom")
+
+    mock_insert.side_effect = _fail_insert
+    result = {"status": "ok", "helper": "extract_text", "html": "<p>line</p>"}
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        insert_vision_result_into_writer(ctx, doc, result)
+
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    assert "insert boom" in str(exc_info.value)
+    assert "undo broke" in str(exc_info.value)
+
+
 @patch("plugin.writer.html_import.insert_html_at_cursor")
 @patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
 def test_insert_vision_result_into_writer_without_edit_review(mock_prepare, mock_insert):

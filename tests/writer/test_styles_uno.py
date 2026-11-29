@@ -1460,8 +1460,9 @@ def test_style_format_text_nested_failure_does_not_claim_nothing_changed_uno(ctx
             outer.close()
 
     assert res_nested["status"] == "error", res_nested
+    assert res_nested.get("code") != "ROLLBACK_FAILED"
     assert "Nothing was changed" not in res_nested["message"]
-    assert "may still be in the document" in res_nested["message"]
+    assert "second step" in res_nested["message"]
     cursor = text.createTextCursor()
     cursor.gotoStart(False)
     cursor.gotoEnd(True)
