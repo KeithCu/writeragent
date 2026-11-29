@@ -324,13 +324,10 @@ class FieldsInsert(ToolWriterFieldBase):
                     raise
                 return self._tool_error(f"Failed to set property '{key}' to '{value}': {e}")
 
-        recorded = False
-
         def insert(cursor: Any) -> None:
-            nonlocal recorded
-            recorded = insert_recorded_content(doc, cursor.getText(), cursor, field)
+            insert_recorded_content(doc, cursor.getText(), cursor, field)
 
-        err = insert_at_target(
+        err, recorded = insert_at_target(
             ctx,
             kwargs,
             insert,
