@@ -2679,6 +2679,93 @@ def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx,
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_full_document_refuses_over_foreign_format_change_uno(ctx, doc):
+    """Recorded full_document replace refuses over another author's Format redline; Track Changes off proceeds."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+    with review_mode("off"):
+        plain_res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert plain_res.get("status") == "ok", plain_res
+    assert body_texts(doc.getText()) == ["Replaced all."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_refuses_over_foreign_format_in_leading_table_uno(ctx, doc):
+    """Recorded full_document replace checks leading-table cells for foreign Format redlines."""
+    text = doc.getText()
+    text.setString("")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    text.insertTextContent(text.getStart(), table, False)
+    table.getCellByName("A1").setString("Lead cell plain")
+    table.getCellByName("B1").setString("Other")
+    with recording_as(doc, ctx, "Alice"):
+        cell_cursor = table.getCellByName("A1").createTextCursor()
+        cell_cursor.gotoStart(False)
+        cell_cursor.gotoEnd(True)
+        cell_cursor.setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_selection_replace_refuses_over_foreign_format_change_uno(ctx, doc):
+    """Recorded non-collapsed selection replace refuses over another author's pending Format redline."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    doc.getCurrentController().select(find_first(doc, "two plain text"))
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="selection", content="two simple text"
+        )
+    assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_full_document_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
+    """Recorded full_document replace over the agent's own Format redline warns that Reject All keeps it."""
+    reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
+    with recording_as(doc, ctx, review_authors.INSERT_AUTHOR):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res.get("status") == "ok", res
+    assert res.get("style_unreviewed") is True, res
+    assert res.get("warnings"), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_text_edit_that_accepts_paragraph_style_change_flags_style_unreviewed_uno(ctx, doc):
     """A recorded word edit in a paragraph with a pending style change makes LibreOffice accept
     that change (tdf#119019), so Reject All keeps the new style; the result says so."""

@@ -459,6 +459,11 @@ _RECORDED_CROSSES_DELETION_ADVICE = (
 UNRECORDED_CROSSES_DELETION_MESSAGE = CROSSES_DELETION_MESSAGE + _RECORDED_CROSSES_DELETION_ADVICE
 
 
+def skipped_crossing_note(count: int) -> str:
+    """Suffix appended to all_matches success messages when matches cross a pending deletion."""
+    return f" {count} more match(es) run across a pending tracked deletion and were not changed."
+
+
 def crossing_match_error(
     doc: Any, found: Any, *, recorded: bool, selection: bool = False
 ) -> dict[str, Any] | None:
