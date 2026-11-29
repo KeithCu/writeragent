@@ -2405,13 +2405,14 @@ def _link_run_start(text: Any, added: Any, url: str) -> Any:
     return link_start if link_start is not None else anchor
 
 
-def _keep_link(text: Any, added: Any, url: str, props: dict[str, Any], length: int | None = None) -> None:
-    """Restore *url* on *added* (or its first *length* chars) if insertion dropped it.
+def _keep_link(text: Any, added: Any, url: str, props: dict[str, Any]) -> None:
+    """Restore *url* on *added* if insertion dropped it.
 
     Text inserted at a link's end takes no link (``SwTextNode::Update``,
     ``sw/source/core/txtnode/ndtxt.cxx``, the ``*pEnd == nChangePos`` branch skips
-    ``DontExpand`` hints). Writing from the start of the existing link run keeps one
-    ``RES_TXTATR_INETFMT`` hint instead of splitting it (``thints.cxx:340-344``).
+    ``DontExpand`` hints). Writing from the start of the existing link run replaces the
+    hint instead of splitting it ("may replace existing RES_TXTATR_INETFMT at overlap",
+    ``sw/source/core/txtnode/thints.cxx``).
     """
     if (added.getPropertyValue("HyperLinkURL") or "") == url:
         return
@@ -2419,12 +2420,7 @@ def _keep_link(text: Any, added: Any, url: str, props: dict[str, Any], length: i
         hyperlink_fixup.write_link(added, "", {})
         return
     target = text.createTextCursorByRange(_link_run_start(text, added, url))
-    if length is None:
-        target.gotoRange(added.getEnd(), True)
-    else:
-        end_cur = text.createTextCursorByRange(added.getStart())
-        _advance(end_cur, length)
-        target.gotoRange(end_cur, True)
+    target.gotoRange(added.getEnd(), True)
     hyperlink_fixup.write_link(target, url, props)
 
 
@@ -2454,8 +2450,7 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
     if kept_first:
         _advance(added, 1)
     text.insertString(added, new, True)  # absorb: added now spans the new text
-    prefix_len = len(old) if len(new) > len(old) and new.startswith(old) and not new[len(old)].isalnum() else None
-    _keep_link(text, added, url, props, length=prefix_len)
+    _keep_link(text, added, url, props)
     tail = text.createTextCursorByRange(added.getEnd())
     if len(old) > kept_first:
         _advance(tail, len(old) - kept_first, True)
@@ -2631,7 +2626,8 @@ def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: st
             while s < limit - p and old[plen - 1 - s] == new[len(new) - 1 - s]:
                 s += 1
             if p == plen and not s and not new[plen].isalnum() and runs[i].getPropertyValue("HyperLinkURL"):
-                # Appending at the end of a hyperlink must not extend the link hint.
+                # A letter or digit continues the reference ("12" -> "123" stays linked), while
+                # punctuation or whitespace starts new text (", as amended,") outside the link hint.
                 _advance(main_cursor, plen)
                 text.insertString(main_cursor, new[plen:], False)
                 continue
