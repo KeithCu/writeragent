@@ -102,6 +102,7 @@ jobs:
           echo "C:\\Program Files\\LibreOffice\\program" >> $GITHUB_PATH
           # choco gettext does not add itself to PATH; extract_strings.py needs xgettext/msgmerge.
           echo "C:\\Program Files\\gettext-iconv\\bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
@@ -317,6 +318,7 @@ jobs:
           bash scripts/ci_windows_tools_fallback.sh
           echo "C:\\Program Files\\LibreOffice\\program" >> $GITHUB_PATH
           echo "C:\\Program Files\\gettext-iconv\\bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.3.3
