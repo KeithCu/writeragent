@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import re
-import sys
 import zlib
 from contextlib import nullcontext
 from html import escape as html_escape, unescape as html_unescape
@@ -211,9 +210,10 @@ def _store_flat_odf_showing_changes(model: Any, ctx: Any, file_url: str) -> None
 class _hidden_copy_showing_changes:
     """Context manager yielding a hidden scratch copy of *model* that keeps its pending deletions.
 
-    Implemented as a class rather than ``@contextmanager`` so a UNO exception
-    unwinding through the ``with`` body is not rewritten by generator ``__exit__``
-    (see ``plugin.doc.text_helpers.KeepViewSelection``).
+    Implemented as a class rather than ``@contextmanager`` because generator
+    ``__exit__`` assigns ``__traceback__`` while unwinding, which pyuno routes
+    into the UNO struct (``pyuno/source/module/uno.py:_uno_struct__setattr__``),
+    rewriting UNO exceptions (see ``docs/framework/exception-policy.md``).
     """
 
     def __init__(self, model: Any, ctx: Any) -> None:
@@ -226,19 +226,20 @@ class _hidden_copy_showing_changes:
         temp_buf = with_temp_buffer(ext=FODT_EXTENSION)
         _path, url = temp_buf.__enter__()
         try:
-            try:
-                _store_flat_odf_showing_changes(self._model, self._ctx, url)
-                copy = load_scratch_document(get_desktop(self._ctx), url)
-            except Exception as e:
-                reraise_if_disposed(e)
-                if isinstance(e, ToolExecutionError):
-                    raise
-                raise ToolExecutionError("Could not read the document (%s)." % _reason(e)) from e
-            if copy is None:
-                raise ToolExecutionError("Could not read the document (no scratch document).")
+            _store_flat_odf_showing_changes(self._model, self._ctx, url)
+            copy = load_scratch_document(get_desktop(self._ctx), url)
+        except Exception as e:
+            temp_buf.__exit__(None, None, None)
+            reraise_if_disposed(e)
+            if isinstance(e, ToolExecutionError):
+                raise
+            raise ToolExecutionError("Could not read the document (%s)." % _reason(e)) from e
         except BaseException:
-            temp_buf.__exit__(*sys.exc_info())
+            temp_buf.__exit__(None, None, None)
             raise
+        if copy is None:
+            temp_buf.__exit__(None, None, None)
+            raise ToolExecutionError("Could not read the document (no scratch document).")
         self._temp_buf = temp_buf
         self._copy = copy
         return copy

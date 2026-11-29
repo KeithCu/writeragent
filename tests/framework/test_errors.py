@@ -1419,13 +1419,13 @@ def test_no_partial_uno_exception_calls():
 
 def _is_contextmanager_decorator(dec: ast.expr) -> bool:
     target = dec.func if isinstance(dec, ast.Call) else dec
-    if isinstance(target, ast.Name) and target.id == "contextmanager":
+    if isinstance(target, ast.Name) and target.id in ("contextmanager", "asynccontextmanager"):
         return True
     return (
         isinstance(target, ast.Attribute)
         and isinstance(target.value, ast.Name)
         and target.value.id == "contextlib"
-        and target.attr == "contextmanager"
+        and target.attr in ("contextmanager", "asynccontextmanager")
     )
 
 
@@ -1435,11 +1435,15 @@ def test_no_generator_contextmanager_in_uno_packages():
     offenders: list[str] = []
     for pkg in ("writer", "doc", "notebook"):
         for py_file in sorted((repo_root / "plugin" / pkg).rglob("*.py")):
+            rel = py_file.relative_to(repo_root).as_posix()
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
             for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if isinstance(node, ast.ImportFrom) and node.module == "contextlib":
+                    for alias in node.names:
+                        if alias.name in ("contextmanager", "asynccontextmanager"):
+                            offenders.append(f"{rel}:{node.lineno}:import {alias.name}")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     if any(_is_contextmanager_decorator(dec) for dec in node.decorator_list):
-                        rel = py_file.relative_to(repo_root).as_posix()
                         offenders.append(f"{rel}:{node.lineno}:{node.name}")
 
     assert offenders == [], f"Found @contextmanager in UNO packages: {offenders}"
