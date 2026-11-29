@@ -985,48 +985,125 @@ def test_string_skipping_redline_closed_portion_raises():
 
 
 class _BlockPortion:
-    def __init__(self, portion_type):
+    def __init__(self, portion_type, text="", *, kind="", author="", is_start=True):
         self.TextPortionType = portion_type
+        self._text = text
+        self.RedlineType = kind
+        self.RedlineAuthor = author
+        self.IsStart = is_start
+
+    def getString(self):
+        return self._text
 
 
 class _BlockPara:
-    def __init__(self, portion_types):
-        self._portion_types = list(portion_types)
+    def __init__(self, portions):
+        self._portions = [
+            p if isinstance(p, _BlockPortion) else _BlockPortion(p) for p in portions
+        ]
 
     def supportsService(self, name):
         return name == "com.sun.star.text.Paragraph"
 
     def createEnumeration(self):
-        return FakeUnoEnum([_BlockPortion(t) for t in self._portion_types])
+        return FakeUnoEnum(self._portions)
 
 
 class _Block:
-    def __init__(self, para_portion_types):
-        self._paras = [_BlockPara(t) for t in para_portion_types]
+    def __init__(self, para_portions):
+        self._paras = [_BlockPara(p) for p in para_portions]
 
     def getString(self):
-        raise AssertionError("_block_safe_for_surgical must not walk the block text")
+        raise AssertionError("_block_redline_spans must not walk the block text")
 
     def createEnumeration(self):
         return FakeUnoEnum(self._paras)
 
 
-def test_block_safe_for_surgical_accepts_clean_single_paragraph():
-    from plugin.writer.edit_review import _block_safe_for_surgical
+def test_block_redline_spans_clean_multi_para_and_field():
+    from plugin.writer.edit_review import _block_redline_spans
 
-    assert _block_safe_for_surgical(_Block([["Text", "Text"]])) is True
-
-
-def test_block_safe_for_surgical_rejects_redline_portion():
-    from plugin.writer.edit_review import _block_safe_for_surgical
-
-    assert _block_safe_for_surgical(_Block([["Text", "Redline", "Text"]])) is False
+    assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]])) == []
+    assert _block_redline_spans(_Block([["Text"], ["Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "TextField", "Text"]])) is None
 
 
-def test_block_safe_for_surgical_rejects_multi_paragraph():
-    from plugin.writer.edit_review import _block_safe_for_surgical
+def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():
+    from plugin.writer.edit_review import _BlockChange, _block_redline_spans
 
-    assert _block_safe_for_surgical(_Block([["Text"], ["Text"]])) is False
+    block = _Block([[
+        _BlockPortion("Text", "Alpha "),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
+        _BlockPortion("Text", "BETA"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=True),
+        _BlockPortion("Text", "beta"),
+        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=False),
+        _BlockPortion("Text", " tail"),
+    ]])
+    assert _block_redline_spans(block) == [
+        _BlockChange(6, 10, "Insert", "Alice"),
+        _BlockChange(10, 14, "Delete", "Alice"),
+    ]
+
+    # End marker before any start (change started before range) -> starts at 0;
+    # unclosed start marker (change ends after range) -> runs to end.
+    clipped = _Block([[
+        _BlockPortion("Text", "ETA"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+        _BlockPortion("Redline", kind="Delete", author="Alice", is_start=True),
+        _BlockPortion("Text", "be"),
+    ]])
+    assert _block_redline_spans(clipped) == [
+        _BlockChange(0, 3, "Insert", "Alice"),
+        _BlockChange(3, 5, "Delete", "Alice"),
+    ]
+
+
+def test_visible_sub_edits_maps_offsets_across_deletions():
+    from plugin.writer.edit_review import _BlockChange, _visible_sub_edits
+    from plugin.writer.word_diff_split import SubEdit, split_change
+
+    raw = "Alpha BETAbeta gamma delta epsilon."
+    spans = [_BlockChange(6, 10, "Insert", "Alice"), _BlockChange(10, 14, "Delete", "Alice")]
+
+    res_delta = _visible_sub_edits(raw, "Alpha BETA gamma DELTA epsilon.", spans, 0.6)
+    assert res_delta.sub_edits == [SubEdit(21, 26, "delta", "DELTA")]
+
+    res_gamma = _visible_sub_edits(raw, "Alpha BETA GAMMA delta epsilon.", spans, 0.6)
+    assert res_gamma.sub_edits == [SubEdit(15, 20, "gamma", "GAMMA")]
+
+    res_beta = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", spans, 0.6)
+    assert res_beta.sub_edits == [SubEdit(6, 10, "BETA", "BETAX")]
+
+    no_spans = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", [], 0.6)
+    direct = split_change(raw, "Alpha BETAX gamma delta epsilon.", 0.6)
+    assert (no_spans.mode, no_spans.fraction_changed, no_spans.sub_edits) == (
+        direct.mode,
+        direct.fraction_changed,
+        direct.sub_edits,
+    )
+
+
+def test_touches_pending_change_boundaries_and_authors():
+    from plugin.writer.edit_review import _BlockChange, _touches_pending_change
+    from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
+    from plugin.writer.word_diff_split import SubEdit
+
+    foreign_del = [_BlockChange(10, 14, "Delete", "Alice")]
+    foreign_ins = [_BlockChange(6, 10, "Insert", "Alice")]
+    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), foreign_del) is True
+    assert _touches_pending_change(SubEdit(15, 19, "amma", "AMMA"), foreign_del) is False
+    assert _touches_pending_change(SubEdit(0, 6, "Alpha ", "ALPHA "), foreign_ins) is True
+    assert _touches_pending_change(SubEdit(0, 5, "Alpha", "ALPHA"), foreign_ins) is False
+    assert _touches_pending_change(SubEdit(14, 14, "", "X"), foreign_del) is True
+
+    own_ins = [_BlockChange(6, 10, "Insert", INSERT_AUTHOR)]
+    assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), own_ins) is False
+
+    own_del = [_BlockChange(10, 14, "Delete", DELETE_AUTHOR)]
+    assert _touches_pending_change(SubEdit(8, 16, "x", "y"), own_del) is True
+    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), own_del) is False
 
 
 def test_empty_append_finish_closes_undo():

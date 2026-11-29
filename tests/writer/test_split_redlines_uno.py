@@ -13,8 +13,19 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import agent_changes, with_native_doc
 from plugin.writer import edit_review
 from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
+from plugin.writer.html_import_styles import FORMATTING_FLATTENED, FORMATTING_KEPT
 from plugin.writer.inline_review import ResolveStatus, resolve_agent_change
-from tests.writer.doc_builders import accept_all_changes, find_first, list_redline_types, reset_body, tagged_runs
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    find_first,
+    list_redline_types,
+    list_redlines,
+    recording_as,
+    reject_all_changes,
+    reset_body,
+    review_mode,
+    tagged_runs,
+)
 
 
 def _para_with(doc, needle):
@@ -231,31 +242,37 @@ def test_final_text_not_truncated_for_deep_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
-def test_block_safe_for_surgical_guard_uno(ctx, doc):
-    """The surgical path only runs on a clean SINGLE-paragraph plain-text block; otherwise
-    char offsets diverge from cursor stops, so it must fall back to the whole-block replace."""
-    from plugin.writer.edit_review import _block_safe_for_surgical
+def test_block_redline_spans_uno(ctx, doc):
+    """_block_redline_spans returns [] on a clean block, None on multi-paragraph, and clipped spans on redlined text."""
+    from plugin.writer.edit_review import _BlockChange, _block_redline_spans
+
     reset_body(doc, ctx, "Just some plain words here.")
-    assert _block_safe_for_surgical(find_first(doc, "Just some plain words here.")) is True, "clean block is safe"
-    # a range spanning TWO paragraphs -> unsafe
+    assert _block_redline_spans(find_first(doc, "Just some plain words here.")) == []
+
     reset_body(doc, ctx, "First para here.", "Second para here.")
     cur = doc.getText().createTextCursor()
     cur.gotoStart(False)
     cur.gotoEnd(True)
-    assert _block_safe_for_surgical(cur) is False, "multi-paragraph block must be unsafe"
-    # a block that already holds a tracked change (struck text) -> unsafe
+    assert _block_redline_spans(cur) is None
+
     reset_body(doc, ctx, "Alpha beta gamma delta.")
-    doc.setPropertyValue("RecordChanges", True)
-    f = find_first(doc, "beta")
-    tc = f.getText().createTextCursorByRange(f)
-    tc.setString("")
-    f.getText().insertString(tc, "BETA", False)
-    doc.setPropertyValue("RecordChanges", False)
+    with recording_as(doc, ctx, "Alice"):
+        f = find_first(doc, "beta")
+        tc = f.getText().createTextCursorByRange(f)
+        tc.setString("")
+        f.getText().insertString(tc, "BETA", False)
     para = find_first(doc, "Alpha")
     pc = para.getText().createTextCursorByRange(para.getStart())
     pc.gotoStartOfParagraph(False)
     pc.gotoEndOfParagraph(True)
-    assert _block_safe_for_surgical(pc) is False, "block with a pre-existing tracked change must be unsafe"
+    spans = _block_redline_spans(pc)
+    assert spans == [
+        _BlockChange(6, 10, "Insert", "Alice"),
+        _BlockChange(10, 14, "Delete", "Alice"),
+    ]
+    assert _block_redline_spans(find_first(doc, "delta")) == []
+    assert _block_redline_spans(find_first(doc, " gamma")) == [_BlockChange(0, 0, "Delete", "Alice")]
+    assert _block_redline_spans(find_first(doc, "Alpha ")) == [_BlockChange(6, 6, "Insert", "Alice")]
     accept_all_changes(doc, ctx)
 
 
@@ -439,7 +456,7 @@ def test_untracked_replace_keeps_formatting_boundaries_uno(ctx, doc):
     before = tagged_runs(doc)
     new = _CLAUSE.replace("thirty", "forty")
     with EditReviewSession(doc, ctx, enabled=False) as session:
-        assert record_preserve_replace(session, doc, find_first(doc, _CLAUSE), new, review=False) is True
+        assert record_preserve_replace(session, doc, find_first(doc, _CLAUSE), new, review=False) == FORMATTING_KEPT
     assert _para_with(doc, "forty") == new
     assert tagged_runs(doc) == before
     assert doc.getRedlines().getCount() == 0
@@ -458,7 +475,7 @@ def test_user_recording_replace_keeps_formatting_after_accept_uno(ctx, doc):
     doc.setPropertyValue("RecordChanges", True)
     try:
         with EditReviewSession(doc, ctx, enabled=False) as session:
-            assert record_preserve_replace(session, doc, find_first(doc, _CLAUSE), new, review=False) is True
+            assert record_preserve_replace(session, doc, find_first(doc, _CLAUSE), new, review=False) == FORMATTING_KEPT
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert list_redline_types(doc) == ["Delete", "Insert"]
@@ -476,7 +493,7 @@ def test_one_char_sub_edit_at_link_end_keeps_link_uno(ctx, doc):
     find_first(doc, "Schedule A").setPropertyValue("HyperLinkURL", "https://example.org/a")
     find_first(doc, "clause A").setPropertyValue("CharWeight", 150.0)
     with EditReviewSession(doc, ctx, enabled=False) as session:
-        assert record_preserve_replace(session, doc, find_first(doc, old), new, review=False) is True
+        assert record_preserve_replace(session, doc, find_first(doc, old), new, review=False) == FORMATTING_KEPT
     assert tagged_runs(doc) == [("Schedule B", "L"), ("clause B", "B")], tagged_runs(doc)
     assert find_first(doc, "Schedule B").getPropertyValue("HyperLinkURL") == "https://example.org/a"
 
@@ -491,6 +508,67 @@ def test_append_after_linked_word_does_not_spread_link_uno(ctx, doc):
         reset_body(doc, ctx, old)
         find_first(doc, label).setPropertyValue("HyperLinkURL", "https://example.org/ref")
         with EditReviewSession(doc, ctx, enabled=False) as session:
-            assert record_preserve_replace(session, doc, find_first(doc, old), new, review=False) is True
+            assert record_preserve_replace(session, doc, find_first(doc, old), new, review=False) == FORMATTING_KEPT
         assert _para_with(doc, label) == new
         assert tagged_runs(doc) == [(label, "L")], tagged_runs(doc)
+
+
+def _seed_alice_beta_replace(doc, ctx, body):
+    reset_body(doc, ctx, body)
+    with recording_as(doc, ctx, "Alice"):
+        f = find_first(doc, "beta")
+        tc = f.getText().createTextCursorByRange(f)
+        tc.setString("")
+        f.getText().insertString(tc, "BETA", False)
+    pc = doc.getText().createTextCursor()
+    pc.gotoStartOfParagraph(False)
+    pc.gotoEndOfParagraph(True)
+    return pc
+
+
+@native_test
+@with_native_doc("writer")
+def test_surgical_beside_other_author_change_uno(ctx, doc):
+    """A sub-edit away from Alice's pending change stays surgical; an abutting sub-edit falls back to whole-block."""
+    from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
+
+    with review_mode("record"):
+        pc = _seed_alice_beta_replace(doc, ctx, "Alpha beta gamma delta epsilon.")
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            res = record_preserve_replace(session, doc, pc, "Alpha BETA gamma DELTA epsilon.", review=True)
+            assert res == FORMATTING_KEPT
+        assert len(session.changes) == 1
+        pairs = {(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)}
+        assert ("Insert", "Alice") in pairs and ("Delete", "Alice") in pairs
+        assert ("Delete", DELETE_AUTHOR) in pairs and ("Insert", INSERT_AUTHOR) in pairs
+        assert "deltaDELTA" in doc.getText().getString()
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha BETA gamma DELTA epsilon."
+
+        pc = _seed_alice_beta_replace(doc, ctx, "Alpha beta gamma delta epsilon.")
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc, "Alpha BETA gamma DELTA epsilon.", review=True) == FORMATTING_KEPT
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha beta gamma delta epsilon."
+
+        # Sub-edit on a word boundary abutting Alice's Insert end (10 == 10) -> whole-block fallback.
+        reset_body(doc, ctx, "Alpha gamma delta.")
+        with recording_as(doc, ctx, "Alice"):
+            f = find_first(doc, "gamma")
+            tc = f.getText().createTextCursorByRange(f.getStart())
+            f.getText().insertString(tc, "NEW ", False)
+        pc_abut = doc.getText().createTextCursor()
+        pc_abut.gotoStartOfParagraph(False)
+        pc_abut.gotoEndOfParagraph(True)
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_abut, "Alpha NEW GAMMA delta.", review=True) == FORMATTING_FLATTENED
+        assert len(session.changes) == 1
+        assert doc.getText().getString().endswith("Alpha NEW GAMMA delta.")
+        accept_all_changes(doc, ctx)
+
+        # One char further -> surgical again.
+        pc_clear = _seed_alice_beta_replace(doc, ctx, "Alpha beta gamma delta.")
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_clear, "Alpha BETA GAMMA delta.", review=True) == FORMATTING_KEPT
+        assert doc.getText().getString() == "Alpha BETAbeta gammaGAMMA delta."
+        accept_all_changes(doc, ctx)

@@ -371,8 +371,9 @@ def build_search_replace_response(
 ) -> dict[str, Any]:
     """Standardized search-replace response dictionary.
 
-    A plain replace claims "(formatting preserved)" unless *report* says a recorded replace
-    gave the new text one run's formatting over several runs.
+    A plain replace claims "(formatting preserved)" unless *report* says a whole-range replace
+    over several runs flattened the formatting (recorded; the message says what is gone after
+    Accept) or remapped it by position (untracked; the claim is dropped).
     """
     if message is not None:
         msg = message
@@ -380,12 +381,12 @@ def build_search_replace_response(
         msg = "Replaced 1 occurrence (by old_content)."
     else:
         msg = f"Replaced {replaced_count} occurrence(s)."
-    if use_preserve and report is not None and report.flattened_formatting:
+    if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_FLATTENED:
         msg += (
             " It was recorded as one tracked replacement, so the new text has the formatting of one"
             " part of the old text; bold, italic or links on the rest of it are gone after Accept."
         )
-    elif use_preserve:
+    elif use_preserve and (report is None or report.formatting == html_import_styles.FORMATTING_KEPT):
         msg += " (formatting preserved)"
     return {"status": "ok", "message": msg, "replaced_count": replaced_count}
 
@@ -854,8 +855,9 @@ class ApplyDocumentContent(ToolBase):
                 report.extend(rep)
 
             if use_preserve:
-                if not record_preserve_replace(session, doc, found, content, track_reviewable):
-                    report.flattened_formatting = True
+                report.note_formatting(
+                    record_preserve_replace(session, doc, found, content, track_reviewable)
+                )
             elif batch:
                 # The all_matches loop already entered an undo context. A second
                 # record_html_atomically would nest another and close it early.
