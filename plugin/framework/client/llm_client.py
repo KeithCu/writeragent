@@ -1098,8 +1098,10 @@ class LlmClient:
 
         Returns a dict: {role, content, tool_calls, finish_reason, images, usage}
         """
-        # =PROMPT() builds this client on the recalc thread without a key.
-        # A stopped run must not open the keyring's unlock prompt.
+        # =PROMPT() builds this client on the recalc thread without a key and
+        # still waits on this worker (pump_idle=False); filling here keeps the
+        # keystore read on the worker alongside the HTTP request, and a stopped
+        # run must not open the keyring's unlock prompt.
         if not self._stop_latched(cancel):
             fill_api_key(self.config, cancel)
         requested_model = model or self.config.get("model") or "default"

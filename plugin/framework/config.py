@@ -38,12 +38,17 @@ The default itself is not a change. If nothing changed, it does not write or emi
 Writes go through a temp file, ``fsync``, then ``os.replace``. Other files written with ``atomic_write_text`` (memory,
 external editor, history JSON, harper cache) do not fsync.
 
-Concurrency: ``save`` and ``update_config_mapping`` hold ``_config_write_lock``
-(an ``RLock``) across the read, merge, validate, keystore writes, and file
-write. Values for ``api_keys_by_endpoint`` or ``reasoning_effort`` are slot
-patches merged into the map read under the lock. One ``config:changed`` is
-emitted **after** the lock is released. A batch that changes one key emits
-that key. A batch that changes more than one emits ``key=""``.
+Concurrency: ``save`` holds ``_config_write_lock`` (an ``RLock``) across the
+JSON read, merge, validate, and file write, and never across OS keystore
+calls. Patches containing secret keys take ``_secret_write_lock`` first,
+resolve keystore writes/deletes against a snapshot outside
+``_config_write_lock``, and then commit under ``_config_write_lock``
+(``_secret_write_lock`` -> ``_config_write_lock``). ``update_config_mapping``
+holds ``_config_write_lock`` and forbids secret keys. Values for
+``api_keys_by_endpoint`` or ``reasoning_effort`` are slot patches merged into
+the map read under the lock. One ``config:changed`` is emitted **after** the
+lock is released. A batch that changes one key emits that key. A batch that
+changes more than one emits ``key=""``.
 
 A failed load whose ``(path, st_mtime_ns, st_size)`` is unchanged is not
 parsed or warned again, and ``{}`` is not cached. ``get_config`` before
@@ -103,7 +108,9 @@ LRU_MAX_ITEMS = 10
 
 _resolved_config_path = None
 _config_uninitialized_warned: bool = False
-# RLock: save holds this while loading/committing JSON; never held across OS keystore calls.
+# RLock: save holds this while loading/committing JSON (never across OS keystore
+# calls); GET-path persist helpers take it too. Same-thread get_config during a
+# nested call must not deadlock.
 _config_write_lock = threading.RLock()
 # Serializes secret keystore writes and legacy-slot migrations without blocking non-secret saves.
 _secret_write_lock = threading.RLock()
@@ -629,7 +636,25 @@ def _commit_patch(path: str, resolved: dict[str, Any]) -> list[tuple[str, Any, A
     return effective
 
 
-def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
+def validate_patch(patch: dict[str, Any]) -> None:
+    """Validate *patch* against the schema without writing disk or calling the OS keystore."""
+    if not patch:
+        return
+    path = get_config_file_path()
+    with _config_write_lock:
+        loaded = _load(path, fail_on_unrepairable=True)
+    merged = dict(loaded)
+    for k, v in patch.items():
+        if k == "api_keys_by_endpoint" and isinstance(v, dict):
+            merged[k] = _apply_api_key_slots(merged.get(k, {}), v)
+        elif k == "reasoning_effort" and isinstance(v, dict):
+            merged[k] = _merge_reasoning_effort_slots(merged.get(k, {}), v)
+        else:
+            merged[k] = v
+    _config_schema.validate(merged)
+
+
+def save(patch: dict[str, Any], *, event_key: str | None = None, emit_on_main: bool = False) -> None:
     """Save a config patch. Validate, drop defaults, write, invalidate, emit."""
     if not patch:
         return
@@ -645,7 +670,12 @@ def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
         effective = _commit_patch(path, patch)
 
     if effective:
-        _emit_pending(effective, event_key=event_key)
+        if emit_on_main:
+            from plugin.framework.queue_executor import main
+
+            main.post(lambda eff=effective, ek=event_key: _emit_pending(eff, event_key=ek))
+        else:
+            _emit_pending(effective, event_key=event_key)
 
 
 # --- Per-endpoint API keys ---
@@ -760,7 +790,14 @@ def _merge_reasoning_effort_slots(current: Any, patch: dict[str, Any]) -> dict[s
 
 
 def update_config_mapping(key: str, mutate: Callable[[Any], Any], *, event_key: str | None = None) -> None:
-    """Read-modify-write one dict config value under the write lock."""
+    """Read-modify-write one non-secret dict config value under ``_config_write_lock``.
+
+    Secret keys are forbidden because taking ``_secret_write_lock`` inside
+    ``_config_write_lock`` would invert the lock order and run keystore calls
+    under the config lock.
+    """
+    if is_secret_patch_key(key):
+        raise ConfigError(f"update_config_mapping does not support secret key {key!r}", code="CONFIG_ERROR")
     with _config_write_lock:
         current = get_config(key)
         data = dict(current) if isinstance(current, dict) else {}
@@ -881,7 +918,7 @@ def _normalized_api_key_slot_patch(slots: dict[str, Any]) -> tuple[dict[str, Any
     return patch, orphans
 
 
-def migrate_secrets_to_keystore() -> None:
+def migrate_secrets_to_keystore(*, emit_on_main: bool = False) -> None:
     """Move any plain-text API keys and password config values into the OS keystore."""
     if not keystore.can_store():
         return
@@ -911,7 +948,7 @@ def migrate_secrets_to_keystore() -> None:
             ):
                 patch[key] = entries
         if patch:
-            save(patch)
+            save(patch, emit_on_main=emit_on_main)
         for name in orphans:
             keystore.delete_secret(name)
 

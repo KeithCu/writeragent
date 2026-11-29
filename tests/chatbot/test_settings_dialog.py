@@ -418,7 +418,7 @@ def test_apply_settings_result_one_batch_no_extra_emit():
 
     with patch("plugin.chatbot.settings_dialog.get_settings_field_specs", return_value=specs), \
          patch("plugin.chatbot.settings_dialog.get_config", side_effect=_cfg), \
-         patch("plugin.chatbot.settings_dialog.save", side_effect=lambda values: order.append(dict(values))) as batch, \
+         patch("plugin.chatbot.settings_dialog.save", side_effect=lambda values, **_kw: order.append(dict(values))) as batch, \
          patch("plugin.chatbot.settings_dialog.migrate_secrets_to_keystore"), \
          patch("plugin.framework.model_lru.update_lru_history", side_effect=lambda *args: order.append({"lru": True})) as lru, \
          patch.object(get_event_bus(), "emit") as emit, \
@@ -431,21 +431,21 @@ def test_apply_settings_result_one_batch_no_extra_emit():
             "audio__tts_provider": "Kokoro (Local Neural, ONNX CPU)",
             "audio__tts_voice": "af_bella",
         })
-        if handle is not None:
-            handle.join()
+        assert handle is not None
+        handle.join()
 
-    assert batch.call_count == 2
-    non_secret = order[0]
-    secret = order[1]
-    assert non_secret["endpoint"] == raw_endpoint
-    assert non_secret["text_model"] == "new-model"
-    assert non_secret["temperature"] == "0.2"
-    assert non_secret["audio.tts_provider"] == "kokoro"
-    assert non_secret["audio.tts_voice"] == "af_bella"
-    assert non_secret["audio.tts_voice_kokoro"] == "af_bella"
-    assert non_secret["endpoint_lru"] == [current]
-    assert non_secret[f"model_lru@{current}"] == ["new-model"]
-    assert secret == {"api_keys_by_endpoint": {key_slot: "sk-test"}}
+    batch.assert_called_once()
+    pending = order[0]
+    assert pending["endpoint"] == raw_endpoint
+    assert pending["text_model"] == "new-model"
+    assert pending["temperature"] == "0.2"
+    assert pending["audio.tts_provider"] == "kokoro"
+    assert pending["audio.tts_voice"] == "af_bella"
+    assert pending["audio.tts_voice_kokoro"] == "af_bella"
+    assert pending["api_keys_by_endpoint"][key_slot] == "sk-test"
+    assert pending["endpoint_lru"] == [current]
+    assert pending[f"model_lru@{current}"] == ["new-model"]
+    assert len(order) == 1
     lru.assert_not_called()
     emit.assert_not_called()
     single.assert_not_called()
@@ -499,15 +499,17 @@ def test_ok_does_not_attach_previous_api_key_to_a_new_endpoint():
     assert keys[other_norm] == "sk-keep"
 
     handle = apply_settings_result(MagicMock(), {"endpoint": new, "api_key": "sk-typed"})
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     keys = get_config("api_keys_by_endpoint")
     assert keys[new_norm] == "sk-typed"
     assert keys[old_norm] == "sk-old"
     assert keys[other_norm] == "sk-keep"
 
-    apply_settings_result(MagicMock(), {"endpoint": old, "api_key": "sk-replaced"})
+    handle = apply_settings_result(MagicMock(), {"endpoint": old, "api_key": "sk-replaced"})
+    assert handle is not None
+    handle.join()
     keys = get_config("api_keys_by_endpoint")
     assert normalize_endpoint_url(get_config("endpoint")) == old_norm
     assert keys[old_norm] == "sk-replaced"
@@ -768,8 +770,8 @@ def test_ok_migrates_plaintext_keys_and_typed_key_never_hits_disk():
     keystore.reset_for_tests(FakeKeystoreBackend())
     try:
         handle = apply_settings_result(MagicMock(), {"endpoint": url1, "api_key": "sk-new"}, [])
-        if handle is not None:
-            handle.join()
+        assert handle is not None
+        handle.join()
 
         raw_bytes = open(get_config_file_path(), "rb").read()
         assert b"sk-new" not in raw_bytes
@@ -799,8 +801,8 @@ def test_ok_after_unlock_keeps_key_the_locked_field_could_not_show(fake_keystore
     fake_keystore.locked = False
     monkeypatch.setattr(keystore, "LOCKED_RETRY_S", 0.0)
     handle = apply_settings_result(MagicMock(), {"api_key": ref}, specs)
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     keystore.reset_for_tests(fake_keystore)
     assert get_api_key_for_endpoint(url) == "sk-1"
@@ -827,8 +829,8 @@ def test_ok_after_endpoint_switch_while_locked_keeps_target_key(fake_keystore, m
     fake_keystore.locked = False
     monkeypatch.setattr(keystore, "LOCKED_RETRY_S", 0.0)
     handle = apply_settings_result(MagicMock(), {"api_key": typed_b, "endpoint": url_b}, specs)
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     keystore.reset_for_tests(fake_keystore)
     assert get_api_key_for_endpoint(url_b) == "sk-B"
@@ -852,8 +854,8 @@ def test_untouched_locked_password_field_is_not_saved(fake_keystore, monkeypatch
     fake_keystore.locked = False
     monkeypatch.setattr(keystore, "LOCKED_RETRY_S", 0.0)
     handle = apply_settings_result(MagicMock(), {"tunnel_provider_token": ref}, specs)
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     keystore.reset_for_tests(fake_keystore)
     assert get_secret_config("mcp.tunnel_provider_token") == "tok-secret"
@@ -877,8 +879,8 @@ def test_clearing_missing_secret_in_settings_removes_ref(fake_keystore):
 
     specs = get_settings_field_specs(MagicMock())
     handle = apply_settings_result(MagicMock(), {"api_key": "", "mcp__tunnel_provider_token": ""}, specs)
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     assert api_key_slot_value(url) == ""
     assert get_config("mcp.tunnel_provider_token") == ""
@@ -907,8 +909,8 @@ def test_ok_with_unrelated_change_keeps_missing_ref(fake_keystore):
         {"api_key": api_ref, "mcp__tunnel_provider_token": tunnel_ref, "temperature": "0.5"},
         specs,
     )
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     assert api_key_slot_value(url) == api_ref
     assert get_config("mcp.tunnel_provider_token") == tunnel_ref
@@ -929,8 +931,8 @@ def test_ref_of_previous_endpoint_is_not_saved_under_new_endpoint(fake_keystore)
 
     specs = get_settings_field_specs(MagicMock())
     handle = apply_settings_result(MagicMock(), {"api_key": ref_a, "endpoint": url_b}, specs)
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     assert api_key_slot_value(url_a) == ref_a
     assert api_key_slot_value(url_b) == ""
@@ -949,8 +951,8 @@ def test_ok_migrates_a_server_token(fake_keystore):
 
     keystore.reset_for_tests(fake_keystore)
     handle = apply_settings_result(MagicMock(), {}, [])
-    if handle is not None:
-        handle.join()
+    assert handle is not None
+    handle.join()
 
     assert "tok-plain" not in Path(get_config_file_path()).read_text(encoding="utf-8")
     servers = get_config("mcp_client.servers")
@@ -959,29 +961,39 @@ def test_ok_migrates_a_server_token(fake_keystore):
 
 def test_apply_settings_result_saves_secrets_and_migrates_off_caller_thread(fake_keystore):
     import threading
+    import pytest
 
     from plugin.chatbot.settings_dialog import apply_settings_result
     from plugin.framework import keystore
+    from plugin.framework.errors import ConfigValidationError
 
     caller_tid = threading.get_ident()
-    save_tids: list[int] = []
+    save_calls: list[tuple[int, dict[str, object], bool]] = []
     migrate_tids: list[int] = []
     entered = threading.Event()
     release = threading.Event()
 
-    def _fake_save(values):
-        save_tids.append(threading.get_ident())
-        if "api_keys_by_endpoint" in values:
-            entered.set()
-            release.wait(timeout=5)
+    def _fake_save(values, *, emit_on_main=False, **_kw):
+        save_calls.append((threading.get_ident(), dict(values), emit_on_main))
+        entered.set()
+        release.wait(timeout=5)
 
-    def _fake_migrate():
+    def _fake_migrate(*, emit_on_main=False):
         migrate_tids.append(threading.get_ident())
+        assert emit_on_main is True
 
     keystore.reset_for_tests(fake_keystore)
     with patch("plugin.chatbot.settings_dialog.get_current_endpoint", return_value="https://openrouter.ai/api"), \
          patch("plugin.chatbot.settings_dialog.save", side_effect=_fake_save), \
          patch("plugin.chatbot.settings_dialog.migrate_secrets_to_keystore", side_effect=_fake_migrate):
+        with pytest.raises(ConfigValidationError):
+            apply_settings_result(
+                MagicMock(),
+                {"api_key": "sk-new", "temperature": "not-a-float"},
+                [{"name": "temperature", "type": "float"}],
+            )
+        assert not save_calls
+
         handle = apply_settings_result(
             MagicMock(),
             {"api_key": "sk-new", "temperature": "0.3"},
@@ -992,9 +1004,13 @@ def test_apply_settings_result_saves_secrets_and_migrates_off_caller_thread(fake
         release.set()
         handle.join()
 
-    assert save_tids[0] == caller_tid
-    assert save_tids[1] != caller_tid
-    assert migrate_tids == [save_tids[1]]
+    assert len(save_calls) == 1
+    worker_tid, saved_values, emit_on_main = save_calls[0]
+    assert worker_tid != caller_tid
+    assert emit_on_main is True
+    assert "api_keys_by_endpoint" in saved_values
+    assert saved_values["temperature"] == "0.3"
+    assert migrate_tids == [worker_tid]
 
 
 def test_apply_settings_result_secret_save_error_posts_msgbox(fake_keystore):
