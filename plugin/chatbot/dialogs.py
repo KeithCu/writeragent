@@ -65,6 +65,7 @@ from plugin.framework.uno_context import (
     get_extension_url,
     process_events_to_idle,
     get_extension_path,
+    product_display_name,
     resolve_package_extension_id,
 )
 from plugin.framework.i18n import _
@@ -203,6 +204,21 @@ def ask_save_discard_cancel(ctx: Any, *, title: str, message: str, log_label: st
     except Exception:
         log.exception("%s failed", log_label)
         return "cancel"
+
+
+def confirm_unsaved_script_edit(
+    ctx: Any,
+    label: str,
+    *,
+    log_label: str = "confirm_unsaved_script_edit",
+) -> str:
+    """Ask Save / Don't save / Cancel for an unsaved script or editor buffer."""
+    title = product_display_name(ctx)
+    where = label.strip() or _("this editor")
+    message = _(
+        "Save changes to {0}?\n\nYes saves them before switching. No discards them. Cancel keeps the current editor."
+    ).format(where)
+    return ask_save_discard_cancel(ctx, title=title, message=message, log_label=log_label)
 
 
 def run_dialog_with_listeners(dlg: Any, ok_listener: Any, cancel_listener: Any) -> None:

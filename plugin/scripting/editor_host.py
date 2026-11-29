@@ -38,7 +38,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import IO, Any, Callable, cast
 
-from plugin.chatbot.dialogs import ask_save_discard_cancel, msgbox_with_report
+from plugin.chatbot.dialogs import confirm_unsaved_script_edit, msgbox_with_report
 from plugin.framework.appearance import get_monaco_theme_info
 from plugin.framework.config import configured_venv_path, get_config
 from plugin.framework.event_bus import get_event_bus
@@ -1150,12 +1150,7 @@ class DirtyBufferError(RuntimeError):
 @main_thread_only
 def confirm_unsaved_monaco_edit(ctx: Any, label: str) -> str:
     """Ask Save / Don't save / Cancel. Returns ``save``, ``discard``, or ``cancel``."""
-    title = product_display_name(ctx)
-    where = label.strip() or _("this editor")
-    message = _(
-        "Save changes to {0}?\n\nYes saves them before switching. No discards them. Cancel keeps the current editor."
-    ).format(where)
-    return ask_save_discard_cancel(ctx, title=title, message=message, log_label="confirm_unsaved_monaco_edit")
+    return confirm_unsaved_script_edit(ctx, label, log_label="confirm_unsaved_monaco_edit")
 
 
 def prepare_monaco_buffer_replace(
