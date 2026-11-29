@@ -544,10 +544,8 @@ def _windows_crash_event_lines(max_events: int = 5) -> list[str]:
     except (OSError, subprocess.SubprocessError) as exc:
         return ["unavailable: %s" % exc]
     lines: list[str] = []
-    for idx, block in enumerate(out.split("Event[")):
-        if idx == 0 and not block.strip():
-            continue
-        text = ("Event[" + block) if idx > 0 else block
+    for block in out.split("Event[")[1:]:
+        text = "Event[" + block
         if "soffice" not in text.lower():
             continue
         for line in text.splitlines():
@@ -557,8 +555,10 @@ def _windows_crash_event_lines(max_events: int = 5) -> list[str]:
     return lines
 
 
-def _format_exit_code(code: int) -> str:
+def _format_exit_code(code: int | None, missing: str = "-") -> str:
     """Format an exit code, appending unsigned hex for large Windows status codes."""
+    if code is None:
+        return missing
     if code <= 255:
         return str(code)
     return "%d (0x%08X)" % (code, code & 0xFFFFFFFF)
@@ -571,8 +571,10 @@ def _report_office_exit() -> None:
     ``GetExitCodeProcess`` from ``soffice.bin`` as ``soffice.exe``'s exit code:
     255 when ``sal/osl/w32/signal.cxx:signalHandlerFunction`` selects
     ``osl_Signal_ActKillApp``, raw NTSTATUS (e.g. ``0xC0000005``) when it
-    passes the exception on, or ``0x40000015`` from ``vcl/source/app/salplug.cxx:SalAbort``
-    (``RaiseException`` + ``FatalAppExitW``).
+    passes the exception on, ``0x40000015`` (expected, unconfirmed) from
+    ``vcl/source/app/salplug.cxx:SalAbort`` (``RaiseException`` + ``FatalAppExitW``),
+    or ``0`` (clean exit, or ``SalAbort``'s ``RaiseException(0)`` when sal returns
+    ``EXCEPTION_EXECUTE_HANDLER`` — check the crash-event lines).
     """
     proc = _office.soffice_proc
     if proc is None:
@@ -583,7 +585,7 @@ def _report_office_exit() -> None:
         code = None
     _progress(
         "OFFICE EXIT soffice_exit=%s pids=%s"
-        % ("running" if code is None else _format_exit_code(code), _soffice_pids())
+        % (_format_exit_code(code, "running"), _soffice_pids())
     )
     if sys.platform == "win32":
         for line in _windows_crash_event_lines():
@@ -666,7 +668,7 @@ def collect_post_test_death(ctx: Any = None) -> str | None:
             "Binary URP bridge disposed during call; Unspecified Application Error "
             "on office stderr (VCL SalAbort) soffice_exit=%s pids=%s bridge=%s %s%s"
             % (
-                "-" if exit_code is None else _format_exit_code(exit_code),
+                _format_exit_code(exit_code),
                 pids,
                 bridge,
                 crumb,
@@ -1719,12 +1721,11 @@ def run_module_suite(
                     gap_death = collect_post_test_death(ctx)
                     if gap_death:
                         dead_exc = RuntimeError(gap_death)
-                        exit_code = _office.soffice_exit_code()
                         msg = (
                             "LIFECYCLE office death before TEST call %s soffice_exit=%s %s"
                             % (
                                 qual,
-                                None if exit_code is None else _format_exit_code(exit_code),
+                                _format_exit_code(_office.soffice_exit_code(), "None"),
                                 format_lifecycle_breadcrumb(),
                             )
                         )
@@ -1749,12 +1750,11 @@ def run_module_suite(
                     if death:
                         dead_exc = RuntimeError(death)
                         if _APPLICATION_ERROR_MARKER in death:
-                            exit_code = _office.soffice_exit_code()
                             msg = (
                                 "LIFECYCLE application error after TEST returned %s soffice_exit=%s %s"
                                 % (
                                     qual,
-                                    None if exit_code is None else _format_exit_code(exit_code),
+                                    _format_exit_code(_office.soffice_exit_code(), "None"),
                                     format_lifecycle_breadcrumb(),
                                 )
                             )
@@ -2073,6 +2073,8 @@ def run_all_tests(ctx: Any) -> str:
                         suites.append(entry)
                         total_passed += p
                         total_failed += f
+                        # Windows headless uses the "win" VCL plugin (real HWND/GDI quotas);
+                        # sample before consume_recycle_request so this describes the office that ran the suite.
                         if sys.platform == "win32" and not office.urp_bridge_dead:
                             _progress(
                                 "OFFICE RESOURCES after %s %s"
@@ -2106,6 +2108,16 @@ def run_all_tests(ctx: Any) -> str:
                         )
                         total_failed += 1
 
+            # A death in the last suite's teardown otherwise exits 0; after a skipped recycle
+            # the office may be wedged and is terminated below, so it is not probed.
+            if not skip_keeper_close and not office.urp_bridge_dead:
+                try:
+                    ctx.getServiceManager()
+                except Exception as exc:
+                    _mark_urp_dead(exc, "after last suite")
+
+            # Report once after every watchdog is disarmed and joined; running the 10 s
+            # wait inside _mark_urp_dead could fire an armed watchdog and double-count a timeout.
             if office.urp_bridge_dead:
                 _report_office_exit()
 

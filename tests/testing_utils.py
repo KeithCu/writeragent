@@ -720,6 +720,7 @@ def _clear_writeragent_udprops(doc, ctx=None) -> None:
     if _LOG_NATIVE_DOC_TEARDOWN and ctx is not None:
         _probe_soffice_before_udprops(doc, ctx)
     try:
+        from plugin.calc.python.spill import SPILL_REGISTRY_PROP
         from plugin.scripting.document_scripts import DOCUMENT_SCRIPTS_UDPROP
         from plugin.scripting.session_manager import PYTHON_WORKBOOK_SESSION_PROP
 
@@ -728,6 +729,7 @@ def _clear_writeragent_udprops(doc, ctx=None) -> None:
         _native_teardown_progress("udprops clear: DOCUMENT_SCRIPTS done")
         udprops_mod.set_document_property(doc, PYTHON_WORKBOOK_SESSION_PROP, "")
         udprops_mod.set_document_property(doc, "WriterAgentSessionID", "")
+        udprops_mod.set_document_property(doc, SPILL_REGISTRY_PROP, "")
         _native_teardown_progress("udprops clear: all done")
     except Exception:
         pass
@@ -743,8 +745,29 @@ def _remove_all_calc_pivots(doc) -> None:
             pivots.removeByName(name)
 
 
+def _reset_calc_workbook_state(doc) -> None:
+    """Detach SheetModifyDispatcher listeners, cancel pending debounce passes, and clear WorkbookState."""
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    state = WorkbookState.known(doc)
+    if state is None:
+        return
+    try:
+        sheets = doc.getSheets()
+        for name, listener in list(state.listeners.items()):
+            try:
+                if sheets.hasByName(name):
+                    sheets.getByName(name).removeModifyListener(listener)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    state.clear()
+
+
 def _reset_calc_doc(doc, ctx) -> None:  # ctx unused; same signature as writer reset
     _native_teardown_progress("native_doc: _reset_calc_doc start")
+    _reset_calc_workbook_state(doc)
     _native_teardown_progress("native_doc: _reset_calc_doc remove_charts start")
     _remove_all_calc_charts(doc)
     _native_teardown_progress("native_doc: _reset_calc_doc remove_charts done")

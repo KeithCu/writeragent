@@ -35,7 +35,7 @@ from plugin.framework.errors import (
     format_error_payload,
 )
 from plugin.framework.client.llm_client import LlmClient
-from plugin.framework.logging import redact_sensitive_payload_for_log
+from plugin.framework.logging import format_tool_args_for_thinking
 from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
 from plugin.doc.specialized_catalog import InnerToolCall
 
@@ -347,7 +347,7 @@ class SmolAgentExecutor:
                     else:
                         # Default ToolCall handling
                         if self.ctx.append_thinking_callback:
-                            safe_args = redact_sensitive_payload_for_log(step.arguments)
+                            safe_args = format_tool_args_for_thinking(step.arguments)
                             self.ctx.append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
                         if self.ctx.status_callback:
                             self.ctx.status_callback(f"Tool: {step.name}...")
@@ -546,7 +546,7 @@ def document_open_tool_handler(ctx: ToolContext) -> Callable[[ToolCall], None]:
             path_or_name = field_from_tool_arguments(step.arguments, "path_or_name")
             chat_append_callback(document_open_step_chat_text(path_or_name))
         if append_thinking_callback:
-            safe_args = redact_sensitive_payload_for_log(step.arguments)
+            safe_args = format_tool_args_for_thinking(step.arguments)
             append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
         if status_callback:
             status_callback(f"{step.name}...")

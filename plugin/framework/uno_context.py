@@ -532,7 +532,13 @@ def enum_has_more(enum: Any) -> bool:
     return enum.hasMoreElements() is True
 
 
-def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_open_models") -> Generator[Any, None, None]:
+def iter_open_models(
+    desktop: Any,
+    *,
+    strict: bool = True,
+    propagate_enum_errors: bool = False,
+    label: str = "iter_open_models",
+) -> Generator[Any, None, None]:
     """Iterate open document models from desktop components enumeration.
 
     LibreOffice's desktop enumeration is a finite snapshot
@@ -544,9 +550,13 @@ def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_op
     Registered scratch documents (see ``plugin.framework.scratch_writer``) are
     skipped: the user did not open them, so they must not be a lookup target,
     count as an open file, or make a single match ambiguous.
-    An element that fails to resolve is skipped; an enumeration failure ends
-    the walk. With *strict* a real disposal is re-raised; without it the walk
-    also skips models whose ``getCurrentController`` raises.
+    An element that fails to resolve is skipped. By default an enumeration
+    failure ends the walk; with *strict* a real disposal is re-raised, and
+    without it the walk also skips models whose ``getCurrentController``
+    raises. *propagate_enum_errors* overrides *strict* and re-raises any
+    enumeration failure directly (needed by ``get_open_documents``, whose
+    contract re-raises runtime errors through ``reraise_listener_boundary``
+    instead of returning a partial list).
     """
     if desktop is None:
         return
@@ -555,6 +565,9 @@ def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_op
 
     try:
         comps = desktop.getComponents()
+        # An empty desktop is [] rather than an error (get_open_documents contract).
+        if not comps:
+            return
         enum = comps.createEnumeration()
         while enum_has_more(enum):
             elem = enum.nextElement()
@@ -570,11 +583,18 @@ def iter_open_models(desktop: Any, *, strict: bool = True, label: str = "iter_op
                 if model is not None and not strict:
                     model.getCurrentController()
             except Exception as e:
+                # Leftover hidden HTML-paste Writers can stay on the desktop, and
+                # probing them can raise, including PyUNO "Couldn't convert traceback ... getTypes".
+                # Skip the component so one broken entry does not abort the walk.
+                # Do not log exc_info: formatting a UNO exception can raise the same
+                # traceback-conversion RuntimeException.
                 log.debug("%s element error: %s", label, type(e).__name__)
                 continue
             if model is not None:
                 yield model
     except Exception as e:
+        if propagate_enum_errors:
+            raise
         if strict:
             reraise_if_disposed(e, uno_disposal_message(e), object_type="Desktop")
         return

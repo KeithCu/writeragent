@@ -2250,6 +2250,9 @@ def test_g18_hitl_blocks_record(ctx):
             time.sleep(0.2)
             uno_click(controls["send"])
         if not _wait_send_label("Accept", timeout=20.0) and not approval_active(listener=sl):
+            if approval_active(listener=sl):
+                press_reject(listener=sl)
+            wait_idle(listener=sl, timeout=30.0)
             raise unittest.SkipTest("G18 HITL Accept never appeared")
         press_record(listener=sl)
         st = send_state(listener=sl)

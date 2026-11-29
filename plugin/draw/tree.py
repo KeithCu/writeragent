@@ -165,7 +165,7 @@ def _shape_text(shape: Any) -> str:
     return uno_read(lambda: shape.getString() or "", "")
 
 
-def _shape_geometry(shape: Any) -> dict[str, int] | None:
+def shape_geometry(shape: Any) -> dict[str, int] | None:
     pos: Any = uno_read(lambda: shape.getPosition(), None)
     size: Any = uno_read(lambda: shape.getSize(), None)
     if pos is None or size is None:
@@ -232,12 +232,12 @@ def shape_summary_line(address: int | str, shape: Any, deletions: TrackedDeletio
     name = uno_read(read_name, "")
     if name:
         line += ' "%s"' % name
-    geom = _shape_geometry(shape)
+    geom = shape_geometry(shape)
     if geom:
         line += ": pos(%d, %d) size(%dx%d)" % (geom["x"], geom["y"], geom["width"], geom["height"])
     get_string = getattr(shape, "getString", None)
     if deletions is not None and kind == "TextFrame":
-        text = uno_read(lambda: normalize_linebreaks(deletions.text_of(shape)), "")
+        text = uno_read(lambda: deletions.text_of(shape), "")
     elif callable(get_string):
         text = uno_read(lambda: normalize_linebreaks(str(get_string() or "")), "")
     else:
@@ -526,7 +526,7 @@ def build_shape_tree(xshapes: Any, base_index: str | None = None) -> list[dict[s
             if attr_val:
                 node[key] = attr_val
 
-        geom = _shape_geometry(shape)
+        geom = shape_geometry(shape)
         if geom:
             node["geometry"] = geom
 

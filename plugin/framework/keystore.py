@@ -26,12 +26,14 @@ form ``keystore:<8 hex>`` (``REF_PREFIX``). When no OS store is available or
 a write fails, secrets remain in plain text in ``writeragent.json``.
 
 Concurrency: all ``set_secret`` and ``delete_secret`` calls run while
-``config._config_write_lock`` is held. ``_read_locks``
+``config._secret_write_lock`` is held (never ``config._config_write_lock``,
+so a locked keyring never stalls non-secret config saves). ``_read_locks``
 serializes OS reads per secret name on macOS/Windows (where prompts are per
 item) and under a single shared lock key on Linux Secret Service (where one
 collection lock covers all items), so concurrent readers share one OS call and
-one outcome. Lock order is ``_config_write_lock`` -> read lock ->
-``_cache_lock``; nothing inside a read takes ``_config_write_lock``.
+one outcome. Lock order is ``_secret_write_lock`` -> ``_config_write_lock`` /
+read lock -> ``_cache_lock``; nothing inside a read takes ``_config_write_lock``
+or ``_secret_write_lock``.
 ``_cache_lock`` is a leaf lock that guards ``_cache``, ``_locked``,
 ``_store_locked_at``, and ``_read_locks`` only and is never held across an OS
 call. Setters write the OS first and overwrite ``_cache[name]``; readers call

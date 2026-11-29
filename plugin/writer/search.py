@@ -460,6 +460,15 @@ _RECORDED_CROSSES_DELETION_ADVICE = (
 UNRECORDED_CROSSES_DELETION_MESSAGE = CROSSES_DELETION_MESSAGE + _RECORDED_CROSSES_DELETION_ADVICE
 
 
+def append_skipped_crossing_note(res: dict[str, Any], count: int) -> None:
+    """Append the skipped-crossing-match count to an ``all_matches`` success result."""
+    if count:
+        res["message"] = (
+            res["message"].rstrip()
+            + f" {count} more match(es) run across a pending tracked deletion and were not changed."
+        )
+
+
 def crossing_match_error(
     doc: Any, found: Any, *, recorded: bool, selection: bool = False
 ) -> dict[str, Any] | None:

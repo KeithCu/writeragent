@@ -937,8 +937,8 @@ def test_streamed_rewrite_user_typing_midstream_is_recorded_uno(ctx, doc):
         assert "Outro para. USERTYPED" in text.getString()
         redlines = doc.getRedlines()
         insert_texts = []
-        for idx in range(redlines.getCount()):
-            rl = redlines.getByIndex(idx)
+        held = [redlines.getByIndex(idx) for idx in range(redlines.getCount())]
+        for rl in held:
             if rl.getPropertyValue("RedlineType") == "Insert":
                 rs = rl.getPropertyValue("RedlineStart")
                 re_end = rl.getPropertyValue("RedlineEnd")

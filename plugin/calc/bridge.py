@@ -90,7 +90,7 @@ class CalcBridge:
         Raises:
             UnoObjectError: Document is not a spreadsheet, or no sheet was found.
         """
-        if not hasattr(self.doc, "getSheets"):
+        if not is_calc(self.doc):
             raise UnoObjectError("Active document is not a spreadsheet.")
 
         controller = self.doc.getCurrentController()

@@ -65,7 +65,15 @@ class TestLlamaServerOverflowSentence:
     def test_markers_detected(self):
         assert is_local_model_server_crash(self._CRASH_BODY)
         assert is_local_model_server_crash("truncating input prompt limit=4095")
+        assert is_local_model_server_crash("model runner has unexpectedly stopped, this may be caused by resource limitations")
         assert not (is_local_model_server_crash("HTTP Error 500 from AI Provider: boom"))
+
+    def test_ollama_020_crash_formatted_as_overflow(self):
+        body = '{"error":"model runner has unexpectedly stopped, this may be caused by resource limitations"}'
+        msg = format_http_error_response(500, "Internal Server Error", body, 4096)
+        assert msg == local_model_overflow_message(4096)
+        assert "HTTP Error 500" not in msg
+        assert "model runner has unexpectedly stopped" not in msg
 
     def test_format_context_window_label_overflow(self):
         assert format_context_window_label(float("inf")) is None

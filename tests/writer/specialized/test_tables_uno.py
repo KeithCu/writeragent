@@ -25,6 +25,7 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
     insert_named_table,
+    list_redline_types,
     list_redlines,
     recording_as,
     reject_all_changes,
@@ -556,18 +557,12 @@ def test_tracked_table_and_band_delete_failures_and_nested_uno(ctx, doc):
         )
         assert err_band["status"] == "error" and err_band["code"] == "TABLE_DELETE_NOT_TRACKABLE"
         assert ptbl.getCellByName("A1").getString() == "p1"
-        assert all(
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineType") == "Insert"
-            for i in range(doc.getRedlines().getCount())
-        )
+        assert all(t == "Insert" for t in list_redline_types(doc))
         err_tbl = TableDelete().execute_safe(tool_ctx, name="PendingTbl")
         assert err_tbl["status"] == "error" and err_tbl["code"] == "TABLE_DELETE_NOT_TRACKABLE"
         assert ptbl.getCellByName("A1").getString() == "p1"
         assert ptbl.getCellByName("A2").getString() == "p2"
-        assert all(
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineType") == "Insert"
-            for i in range(doc.getRedlines().getCount())
-        )
+        assert all(t == "Insert" for t in list_redline_types(doc))
         # The refusals dispatched nothing, so the table's own insertion is intact and Reject All removes it.
         reject_all_changes(doc, ctx)
         assert doc.getRedlines().getCount() == 0
@@ -637,28 +632,19 @@ def test_record_mode_table_row_col_delete_tagged_as_one_change_uno(ctx, doc):
     try:
         res_row = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="row", name=t_name, index=1)
         assert res_row["status"] == "ok" and res_row.get("pending_review") is True, res_row
-        tokens_row = {
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        }
+        tokens_row = {r["RedlineComment"] for r in list_redlines(doc)}
         assert len(tokens_row) == 1 and all(is_agent_token(t) for t in tokens_row)
         reject_all_changes(doc, ctx)
 
         res_col = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="column", name=t_name, index=1)
         assert res_col["status"] == "ok" and res_col["pending_review"] is True
-        tokens_col = {
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        }
+        tokens_col = {r["RedlineComment"] for r in list_redlines(doc)}
         assert len(tokens_col) == 1 and all(is_agent_token(t) for t in tokens_col)
         reject_all_changes(doc, ctx)
 
         res_tbl = TableDelete().execute_safe(tool_ctx, name=t_name)
         assert res_tbl["status"] == "ok" and res_tbl["pending_review"] is True
-        tokens_tbl = {
-            doc.getRedlines().getByIndex(i).getPropertyValue("RedlineComment")
-            for i in range(doc.getRedlines().getCount())
-        }
+        tokens_tbl = {r["RedlineComment"] for r in list_redlines(doc)}
         assert len(tokens_tbl) == 1 and all(is_agent_token(t) for t in tokens_tbl)
         accept_all_changes(doc, ctx)
         assert not doc.getTextTables().hasByName(t_name)
@@ -802,6 +788,30 @@ def test_column_delete_refuses_wider_cell_and_split_recovers_uno(ctx, doc):
     tbl4 = doc.getTextTables().getByName(t4)
     row1 = [tbl4.getCellByName(c).getString() for c in ("A1", "B1", "C1", "D1")]
     assert row1 == ["a1", "", "d1", "e1"], row1
+
+
+@native_test
+@with_native_doc("writer")
+def test_column_delete_refuses_beside_vertical_merge_uno(ctx, doc):
+    """Deleting a column beside a covered vertical-merge box must refuse instead of taking B3."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    t_name = TableInsert().execute(
+        tool_ctx,
+        rows=3,
+        columns=3,
+        data=[["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]],
+    )["table_name"]
+    table = doc.getTextTables().getByName(t_name)
+    _set_table_separators(table, (6399, 7199))
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="B1:C1")["status"] == "ok"
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="C2:C3")["status"] == "ok"
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="A2:B2")["status"] == "ok"
+    before = {n: table.getCellByName(n).getString() for n in table.getCellNames()}
+
+    res = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="column", name=t_name, index=1)
+    assert res["status"] == "error", res
+    assert res["code"] == "COLUMN_HAS_SPANNING_CELL", res
+    assert {n: table.getCellByName(n).getString() for n in table.getCellNames()} == before
 
 
 @native_test

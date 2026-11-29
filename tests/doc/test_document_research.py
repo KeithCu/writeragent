@@ -639,7 +639,7 @@ def test_get_open_documents_returns_open_calc_doc():
     mock_ctx = MagicMock()
     mock_desktop = MagicMock()
     mock_comp = MagicMock()
-    mock_comp.getController.return_value.getModel.return_value.getURL.return_value = "file:///tmp/Budget.ods"
+    mock_comp.getURL.return_value = "file:///tmp/Budget.ods"
     enum = mock_desktop.getComponents.return_value.createEnumeration.return_value
     enum.hasMoreElements.side_effect = [True, False]
     enum.nextElement.return_value = mock_comp

@@ -1806,3 +1806,41 @@ def test_writer_inline_shape_align_distribute_uno(ctx, doc):
     res_top = AlignShapes().execute(tctx, indices=[0, 1], alignment="top", page=0)
     assert res_top["status"] == "ok", res_top
     assert inline_shapes[0].getPosition().Y == inline_shapes[1].getPosition().Y
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_shape_summary_lists_frames_without_geometry_uno(ctx, doc):
+    """Writer TextFrames have no draw-page position; shape_get_summary lists them without geometry."""
+    body = doc.getText()
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("Width", 2000)
+    frame.setPropertyValue("Height", 1000)
+    body.insertTextContent(body.getStart(), frame, False)
+    frame.setName("Frame1")
+
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    rect = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        page=0,
+        x=4000,
+        y=2000,
+        width=2000,
+        height=1500,
+    )
+    assert rect["status"] == "ok", rect
+
+    summary = GetDrawSummary().execute(tctx)
+    assert summary["status"] == "ok", summary
+    rows = summary["shapes"]
+    frame_rows = [r for r in rows if r["type"] == "FrameShape"]
+    rect_rows = [r for r in rows if r["type"] != "FrameShape"]
+    assert len(frame_rows) == 1, rows
+    assert frame_rows[0]["name"] == "Frame1"
+    for key in ("x", "y", "width", "height"):
+        assert key not in frame_rows[0]
+    assert len(rect_rows) == 1, rows
+    for key in ("x", "y", "width", "height"):
+        assert key in rect_rows[0]
