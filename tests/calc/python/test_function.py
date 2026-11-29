@@ -17,7 +17,6 @@ import plugin.calc.python.addin_values as _addin_values
 import plugin.calc.python.image_egress as _image_egress
 import plugin.calc.python.function as _function
 import plugin.calc.python.spill as _spill
-import plugin.calc.python.undo as _undo
 from plugin.calc.calc_utils import EMPTY
 from plugin.calc.python.function import build_cell_context, finalize_python_return
 from plugin.calc.python.spill import SpillRecord
@@ -563,7 +562,7 @@ def test_function_module_avoids_document_helpers_import() -> None:
     """First =PY() must not load document_helpers → SheetAnalyzer or the dialog stack."""
     from tests.harness.import_guards import assert_no_toplevel_import
 
-    addin_modules = (_function, _spill, _addin_values, _undo)
+    addin_modules = (_function, _spill, _addin_values)
     forbidden = {
         "plugin.doc.document_helpers",
         "plugin.calc.analyzer",

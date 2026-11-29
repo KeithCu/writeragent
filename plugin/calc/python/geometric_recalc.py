@@ -27,8 +27,8 @@ from plugin.calc.python.cell_discovery import (
 )
 from plugin.calc.python.formula_edit import PyFormula
 from plugin.calc.python.sheet_modify import ensure_sheet_modify_listener, reset_sheet_modify_runtime_for_tests
-from plugin.calc.python.undo import undo_lock
 from plugin.calc.python.workbook_state import WorkbookState
+from plugin.doc.compound_undo import UndoLock
 from plugin.calc.python.geometric_recalc_core import (
     CONFIG_KEY,
     FEATURE_TITLE,
@@ -315,7 +315,7 @@ def _cell_on_sheet(sheet: Any, address: str) -> Any | None:
 
 
 def _apply_patches_to_sheet(sheet: Any, patches: tuple[GeometricPatch, ...]) -> set[str]:
-    """``setFormula`` for each patch. Caller holds ``undo_lock`` + re-entrancy."""
+    """``setFormula`` for each patch. Caller holds ``UndoLock(doc, hide=True)`` + re-entrancy."""
     applied: set[str] = set()
     for patch in patches:
         cell = _cell_on_sheet(sheet, patch.address)
@@ -437,7 +437,7 @@ def reconcile(
     _RUNTIME.repairing = True
     repaired_sheets: dict[str, list[GeometricCell]] = {}
     try:
-        with undo_lock(doc):
+        with UndoLock(doc, hide=True):
             sheet_list = _iter_sheets(doc) if sheet is None else [sheet]
             for one_sheet in sheet_list:
                 ensure_sheet_modify_listener(ctx, doc, one_sheet)

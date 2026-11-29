@@ -1,4 +1,5 @@
 from contextlib import ExitStack, contextmanager
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -98,6 +99,7 @@ class _UndoManager:
         self.open = False
         self.enters: list[str] = []
         self.leaves = 0
+        self.actions: list[Any] = []
 
     def getAllUndoActionTitles(self) -> list[str]:
         return []
@@ -113,8 +115,8 @@ class _UndoManager:
         self.open = False
         self.leaves += 1
 
-    def addUndoAction(self, action: object) -> None:
-        del action
+    def addUndoAction(self, action: Any) -> None:
+        self.actions.append(action)
 
 
 @contextmanager
@@ -197,6 +199,12 @@ def test_draw_edit_one_shape_prompt_undo_and_agent_turns(run_draw_stream):
     assert shape.getString() == "Hi"
     assert um.enters == [_("WriterAgent: Edit Selection (Draw)")]
     assert um.leaves == 1
+    assert len(um.actions) == 1
+    assert um.actions[0].Title == _("WriterAgent: Edit Selection (Draw)")
+    um.actions[0].undo()
+    assert shape.getString() == "Hello"
+    um.actions[0].redo()
+    assert shape.getString() == "Hi"
     before.assert_called_once_with(model)
     after.assert_called_once_with(model)
 
@@ -364,6 +372,10 @@ def test_draw_second_shape_error_restores_and_undo_closes(run_draw_stream):
     assert first.getString() == "ONE"
     assert second.getString() == "two"
     assert um.leaves == 1
+    assert len(um.actions) == 1
+    um.actions[0].undo()
+    assert first.getString() == "one"
+    assert second.getString() == "two"
     msgbox.assert_called_once()
 
 
