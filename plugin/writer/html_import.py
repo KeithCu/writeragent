@@ -511,13 +511,17 @@ class EditLock(NamedTuple):
 def section_lock(doc: Any, text_range: Any) -> EditLock | None:
     """The lock when *text_range* touches a protected or linked section, else None.
 
-    Matches Writer's ``SwPaM::HasReadonlySel`` (``sw/source/core/crsr/pam.cxx``):
-    refuses when start or end lies in a protected section or when a non-collapsed
-    range encloses a protected non-index section (skipping ``ToxHeader``/``ToxContent``).
-    A file- or DDE-linked section at start or end is also refused because it is
-    overwritten from its source on update (``SwIntrnlSectRefLink::DataChanged``,
-    ``sw/source/core/docnode/section.cxx``). An index section such as a TOC is
-    protected by default, so its message points at the heading and TOC-entry tools.
+    UNO writes ignore section protection, so an edit there would change text the user locked,
+    which Writer refuses by hand. Matches Writer's ``SwPaM::HasReadonlySel``
+    (``sw/source/core/crsr/pam.cxx``): refuses when start or end lies in a protected section
+    or when a non-collapsed range encloses a protected non-index section (skipping
+    ``ToxHeader``/``ToxContent``). A file- or DDE-linked section at start or end is also
+    refused because it is overwritten from its source on update
+    (``SwIntrnlSectRefLink::DataChanged``, ``sw/source/core/docnode/section.cxx``). An index
+    section such as a TOC is protected by default, so its message points at the heading and
+    TOC-entry tools. The enclosed check compares only sections in *text_range*'s own text,
+    so a protected section inside a table cell or frame wholly inside a body selection is not
+    caught here.
     """
     for point in (text_range.getStart(), text_range.getEnd()):
         for section in _sections_at(point):
@@ -540,6 +544,8 @@ def section_lock(doc: Any, text_range: Any) -> EditLock | None:
     start = text_range.getStart()
     end = text_range.getEnd()
     if text.compareRegionStarts(start, end) != 0:
+        # Linked and index sections are omitted here: deleting a linked section whole is not an
+        # edit lost on update, and Tox sections are exempt in HasReadonlySel (pam.cxx:837).
         sections = doc.getTextSections()
         for name in sections.getElementNames():
             section = sections.getByName(name)

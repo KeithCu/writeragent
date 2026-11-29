@@ -139,14 +139,7 @@ class FakeTable:
     def getCellByName(self, name):
         if self._explicit_names is not None and name not in self._explicit_names:
             raise RuntimeError("no cell %s" % name)
-        cursor = SimpleNamespace(
-            getPropertyValue=lambda prop: (
-                self
-                if prop == "TextTable"
-                else (SimpleNamespace(getPropertyValue=lambda p: name if p == "CellName" else None) if prop == "Cell" else None)
-            ),
-        )
-        cell = SimpleNamespace(
+        return SimpleNamespace(
             getString=lambda: self._cells.get(name, ""),
             setString=lambda v: self._cells.__setitem__(name, v),
             getPropertyValue=lambda prop: (
@@ -155,10 +148,6 @@ class FakeTable:
                 else (name in self._protected if prop == "IsProtected" else None)
             ),
         )
-        cell.getStart = lambda: cell
-        cell.getEnd = lambda: cell
-        cell.getText = lambda: SimpleNamespace(createTextCursorByRange=lambda _rng: cursor)
-        return cell
 
     def getCellByPosition(self, col, row):
         return self.getCellByName(_cell_name(col, row))
@@ -1151,21 +1140,8 @@ class _TrackingCell:
             return self._name in self._table._protected
         return None
 
-    def getStart(self):
-        return self
-
     def getEnd(self):
         return SimpleNamespace(_table=self._table, _cell_name=self._name)
-
-    def getText(self):
-        cursor = SimpleNamespace(
-            getPropertyValue=lambda prop: (
-                self._table
-                if prop == "TextTable"
-                else (SimpleNamespace(getPropertyValue=lambda p: self._name if p == "CellName" else None) if prop == "Cell" else None)
-            ),
-        )
-        return SimpleNamespace(createTextCursorByRange=lambda _rng: cursor)
 
     def createEnumeration(self):
         text = self.getString()

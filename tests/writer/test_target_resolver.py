@@ -177,9 +177,10 @@ def test_resolve_target_cursor_case_sensitive_forwarding(monkeypatch):
     assert calls[-1] == ("needle", False)
 
 
-@pytest.fixture(autouse=True)
-def _no_edit_lock(monkeypatch):
-    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
+def _plain_cursor():
+    cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    return cursor
 
 
 def _insert_ctx():
@@ -197,7 +198,7 @@ def _insert_ctx():
 
 def test_insert_at_target_search_deletes_then_inserts_inside_the_bracket(monkeypatch):
     ctx, undo_mgr = _insert_ctx()
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     call_order: list[Any] = []
     undo_mgr.enterUndoContext.side_effect = lambda title: call_order.append(("enterUndoContext", title))
     undo_mgr.leaveUndoContext.side_effect = lambda: call_order.append("leaveUndoContext")
@@ -220,7 +221,7 @@ def test_insert_at_target_search_deletes_then_inserts_inside_the_bracket(monkeyp
 
 def test_insert_at_target_replace_match_false_keeps_the_match(monkeypatch):
     ctx, _ = _insert_ctx()
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     inserted_cursors: list[Any] = []
 
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
@@ -243,7 +244,7 @@ def test_insert_at_target_replace_match_false_keeps_the_match(monkeypatch):
 
 def test_insert_at_target_non_search_is_one_undo_step(monkeypatch):
     ctx, undo_mgr = _insert_ctx()
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
     # Default undo_title starts with "WriterAgent edit#"
@@ -272,7 +273,7 @@ def test_insert_at_target_resolver_error_is_the_tool_error(monkeypatch):
 
 def test_insert_at_target_insert_failure_rolls_back_with_code(monkeypatch):
     ctx, undo_mgr = _insert_ctx()
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
     def bad_insert(c: Any) -> None:
@@ -289,7 +290,7 @@ def test_insert_at_target_insert_failure_rolls_back_with_code(monkeypatch):
 def test_insert_at_target_locked_undo_changes_nothing(monkeypatch):
     ctx, undo_mgr = _insert_ctx()
     undo_mgr.isLocked.return_value = True
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
     res = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, lambda c: None, what="the thing")
@@ -302,7 +303,7 @@ def test_insert_at_target_locked_undo_changes_nothing(monkeypatch):
 
 def test_insert_at_target_insert_error_dict_is_returned_after_rollback(monkeypatch):
     ctx, undo_mgr = _insert_ctx()
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
     err_dict = {"status": "error", "code": "INVALID_PARAM", "message": "already exists"}
@@ -348,7 +349,7 @@ def test_insert_at_target_error_dict_rolls_back_and_drops_session_changes(monkey
     from unittest.mock import patch
 
     ctx, undo_mgr = _insert_ctx()
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
 
     err_dict = {"status": "error", "code": "INVALID_PARAM", "message": "already exists"}
@@ -413,7 +414,7 @@ def test_insert_at_target_returns_lock_error_without_inserting(monkeypatch):
     from plugin.writer.html_import import EditLock
 
     ctx, undo_mgr = _insert_ctx()
-    cursor = MagicMock()
+    cursor = _plain_cursor()
     monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
     monkeypatch.setattr(
         "plugin.writer.specialized.tables.edit_lock",

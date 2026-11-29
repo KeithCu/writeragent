@@ -960,15 +960,21 @@ def edit_lock(
 ) -> EditLock | None:
     """The one protection guard. None when editing at *text_range* changes no protected content.
 
-    Sections first (section_lock, skipped when the document has none), then the range's own cell,
-    the extra *cells* of the same table (a row, column, block or whole table) and every host cell.
+    UNO writes and ``mergeRange`` (``SwDoc::MergeTable``, ``sw/source/core/docnode/ndtbl.cxx``,
+    which checks only DDE tables) ignore protection, whereas Writer's UI disables these commands
+    via ``SfxDisableFlags::SwOnProtectedCursor`` (``sw/sdi/_tabsh.sdi``, ``_textsh.sdi``) and
+    ``SwPaM::HasReadonlySel``. Checks sections first (``section_lock``, skipped when the
+    document has none), then the range's own cell, the extra *cells* of the same table (a row,
+    column, block or whole table) and every host cell.
+
+    Table tools pass *table* and include the target cell(s) in *cells*: they already hold both,
+    and ``cell.getText().createTextCursorByRange(cell.getStart())`` returns ``None`` in UNO when
+    a cell starts with a nested table.
     """
-    if doc.getTextSections().hasElements() and (lock := section_lock(doc, text_range)) is not None:
+    if doc.getTextSections().hasElements() is True and (lock := section_lock(doc, text_range)) is not None:
         return lock
     if table is None:
         cursor = text_range.getText().createTextCursorByRange(text_range.getStart())
-        if cursor is None:
-            return None
         table = cursor.getPropertyValue("TextTable")
         if table is None:
             return None
@@ -1460,7 +1466,7 @@ class ManageTableStructure(ToolWriterTableBase):
             table = _require_table(ctx.doc, name)
             band = table.getRows() if axis_arg == "row" else table.getColumns()
             count = band.getCount()
-            band_names: list[str] = []
+            band_names = _band_cell_names(table, axis_arg, idx) if not insert else []
             if not insert and idx < count and count > 1:
                 nested = _hosted_in_band(table, axis_arg, idx)
                 if nested:
@@ -1472,7 +1478,6 @@ class ManageTableStructure(ToolWriterTableBase):
                         % (axis_arg, ", ".join(nested), axis_arg, axis_arg)
                     )
                 # SwDoc::DeleteRow / DeleteCol (ndtbl.cxx) skip protected cells silently.
-                band_names = _band_cell_names(table, axis_arg, idx)
                 if (lock := edit_lock(ctx.doc, table.getCellByName(band_names[0]), cells=band_names, table=table)) is not None:
                     return lock.error()
                 if axis_arg == "row":
@@ -1498,7 +1503,7 @@ class ManageTableStructure(ToolWriterTableBase):
                 # with a U+200D dummy character in its cells.
                 _unused, tracked = record_write(ctx.doc, uno_ctx, lambda: edit_table_band(band, action, idx, axis_arg))
             else:
-                band_cells = [table.getCellByName(n) for n in (band_names or _band_cell_names(table, axis_arg, idx))]
+                band_cells = [table.getCellByName(n) for n in band_names]
                 struck_before = _struck_delete_count(ctx.doc, band_cells)
 
                 def _apply() -> bool:
@@ -1539,7 +1544,10 @@ class ManageTableStructure(ToolWriterTableBase):
 
 
 def _block_cell_names(table: Any, first: str, last: str) -> list[str]:
-    """Cell names inside the rectangle defined by *first* and *last* (corners only if non-A1)."""
+    """Cell names inside the rectangle defined by *first* and *last* (corners only if non-A1).
+
+    LibreOffice grows the block over merged cells it cuts through, and those extra cells are not checked.
+    """
     p1 = writer_cell_position(first)
     p2 = writer_cell_position(last)
     if p1 is None or p2 is None:

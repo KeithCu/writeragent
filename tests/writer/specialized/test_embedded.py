@@ -4,17 +4,11 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 import plugin.writer.specialized.embedded as embedded_mod
 from plugin.app import get_tools
 from plugin.tests.testing_utils import WriterDocStub
 from plugin.writer.specialized.embedded import EmbeddedInsert
-
-
-@pytest.fixture(autouse=True)
-def _no_edit_lock(monkeypatch):
-    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
 
 
 def test_embedded_insert_in_delegate_catalog_not_default():
@@ -142,10 +136,15 @@ def test_spreadsheet_clsid_rejects_wrong_factory():
         assert "not registered" in str(exc)
 
 
-def test_embedded_insert_sequence_and_cell_writes():
+def _plain_cursor():
     cursor = MagicMock()
-    host_text = MagicMock()
-    cursor.getText.return_value = host_text
+    host_text = cursor.getText.return_value
+    host_text.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    return cursor, host_text
+
+
+def test_embedded_insert_sequence_and_cell_writes():
+    cursor, host_text = _plain_cursor()
 
     emb = MagicMock()
     inner = MagicMock()
@@ -209,9 +208,7 @@ def test_embedded_insert_sequence_and_cell_writes():
 
 
 def test_embedded_insert_explicit_size_reported():
-    cursor = MagicMock()
-    host_text = MagicMock()
-    cursor.getText.return_value = host_text
+    cursor, _host_text = _plain_cursor()
 
     emb = MagicMock()
     inner = MagicMock()
@@ -243,8 +240,7 @@ def test_embedded_insert_explicit_size_reported():
 
 
 def test_embedded_insert_name_unchanged_skips_get_embedded_object():
-    cursor = MagicMock()
-    cursor.getText.return_value = MagicMock()
+    cursor, _ = _plain_cursor()
     emb = MagicMock()
     ctx, unused_doc = _make_embed_ctx("abc", element_names=[(), ()], emb=emb)
 
@@ -287,8 +283,7 @@ def test_embedded_insert_duplicate_name_rejected_before_undo_step():
 
 
 def test_embedded_insert_get_embedded_object_failure():
-    cursor = MagicMock()
-    cursor.getText.return_value = MagicMock()
+    cursor, _ = _plain_cursor()
     emb = MagicMock()
     emb.getEmbeddedObject.side_effect = RuntimeError("broken ole")
     ctx, unused_doc = _make_embed_ctx("abc", element_names=[(), ("Obj1",)], emb=emb)
@@ -305,8 +300,7 @@ def test_embedded_insert_get_embedded_object_failure():
 
 
 def test_embedded_insert_translates_formula_via_to_api():
-    cursor = MagicMock()
-    cursor.getText.return_value = MagicMock()
+    cursor, _ = _plain_cursor()
     emb = MagicMock()
     inner = MagicMock()
     inner.supportsService.return_value = True

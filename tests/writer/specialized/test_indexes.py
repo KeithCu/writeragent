@@ -24,11 +24,6 @@ from plugin.writer.specialized.indexes import (
 from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
 
-@pytest.fixture(autouse=True)
-def _no_edit_lock(monkeypatch):
-    monkeypatch.setattr("plugin.writer.specialized.tables.edit_lock", lambda *a, **k: None)
-
-
 def test_canonicalize_bibliography_field_name():
     assert canonicalize_bibliography_field_name("Identifier") == "Identifier"
     assert canonicalize_bibliography_field_name("IDENTIFIER") == "Identifier"
@@ -212,6 +207,7 @@ def test_indexes_create():
     doc.getRedlines.return_value.getCount.return_value = 0
     doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
     cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getText().createTextCursor.return_value = cursor_mock
 
     index_mock = MagicMock()
@@ -242,6 +238,7 @@ def test_indexes_create_search_order_recording_vs_untracked():
         doc.createInstance.return_value = MagicMock()
         calls = []
         cursor = MagicMock()
+        cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
         cursor.setString.side_effect = lambda s: calls.append("delete")
         cursor.getText.return_value.insertTextContent.side_effect = lambda *a: calls.append("insert")
         doc.createInstance.return_value.update.side_effect = lambda: calls.append("update")
@@ -261,6 +258,7 @@ def test_indexes_create_refuses_pending_tracked_change_without_modifying_text():
     doc.getPropertyValue.return_value = True
     doc.createInstance.return_value = MagicMock()
     cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor), \
          patch("plugin.writer.specialized.indexes.tracked_change_before_point", return_value=True):
         res = tool.execute(ctx, kind="toc", target="search", old_content="MATCH", create_from_outline=True)
@@ -287,6 +285,7 @@ def test_indexes_add_mark():
     ctx = MagicMock()
     doc = ctx.doc
     cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getText().createTextCursor.return_value = cursor_mock
 
     mark_mock = MagicMock()
@@ -310,6 +309,7 @@ def test_indexes_add_mark_bibliography_sets_fields_before_insert():
     ctx = MagicMock()
     doc = ctx.doc
     cursor_mock = MagicMock()
+    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getText().createTextCursor.return_value = cursor_mock
     field_mock = MagicMock()
     doc.createInstance.return_value = field_mock
@@ -1185,6 +1185,7 @@ def test_indexes_add_mark_text_failure_does_not_insert():
     tool = IndexesAddMark()
     ctx = MagicMock()
     cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     ctx.doc.getText.return_value.createTextCursor.return_value = cursor
     mark = MagicMock()
     mark.setPropertyValue.side_effect = RuntimeError("no AlternativeText")
@@ -1203,6 +1204,7 @@ def _search_create_undo(locked=False, insert_error=None, undo_error=None):
     doc.getRedlines.return_value.getCount.return_value = 0
     doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
     cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     index = MagicMock()
     doc.createInstance.return_value = index
     mgr = MagicMock()
@@ -1467,6 +1469,7 @@ def test_indexes_add_mark_flags_tracked_only_when_recorded(recording: bool, kind
     tool = IndexesAddMark()
     ctx = MagicMock()
     cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
         patch("plugin.writer.specialized.indexes.is_recording_changes", return_value=recording),
@@ -1502,6 +1505,7 @@ def test_indexes_create_pending_review_only_for_recorded_search_strike(
     doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
     doc.createInstance.return_value = MagicMock()
     cursor = MagicMock()
+    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     cursor.isCollapsed.return_value = collapsed
     kwargs = {"kind": "toc", "target": target, "create_from_outline": True}
     if target == "search":

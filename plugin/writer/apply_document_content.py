@@ -1502,8 +1502,10 @@ class ApplyDocumentContent(ToolBase):
             report = record_html_atomically(
                 session, ctx.doc, mutate, proposed_preview=plain)
         msg = "Inserted content at end." if target == "end" else "Inserted content at beginning."
+        # Re-read the edge after the insert: SwXText::getStart/getEnd return live cursors that shift with edits.
+        after = ctx.doc.getText().getEnd() if target == "end" else ctx.doc.getText().getStart()
         res = attach_edited_context(
-            {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(edge))
+            {"status": "ok", "message": msg}, ctx.doc, collapsed_anchor(after))
         return html_import_styles.attach_write_report(res, report)
 
     def _edit_selection(
@@ -1515,8 +1517,10 @@ class ApplyDocumentContent(ToolBase):
         # Anchor BEFORE the edit: the selection insert clears the selection first, so only a
         # collapsed position (not the selection range itself) survives the replace.
         rng, after_object = request_insert_range(ctx)
-        if rng is not None and uno_read(lambda: rng.getText(), None) is not None and (lock := edit_lock(ctx.doc, rng)) is not None:
-            return lock.error()
+        # Frame or object selections raise in getText(); let them fall through to SELECTION_NOT_TEXT.
+        if rng is not None and uno_read(lambda: rng.getText(), None) is not None:
+            if (lock := edit_lock(ctx.doc, rng)) is not None:
+                return lock.error()
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
         # erases a struck span. A caret is exempt: TrackedDeletions.overlaps is half-open, so a
         # caret strictly inside a struck span counts as overlapping, yet a caret insert erases nothing.

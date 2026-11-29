@@ -2981,6 +2981,11 @@ def test_insert_at_end_and_beginning_refuse_protected_section_uno(ctx, doc):
     finally:
         head_sec.setPropertyValue("IsProtected", False)
 
+    # Without a protected section, both edges accept inserts.
+    reset_body(doc, ctx, "Plain")
+    assert tool.execute(tctx, target="end", content="Appended").get("status") == "ok"
+    assert tool.execute(tctx, target="beginning", content="Prepended").get("status") == "ok"
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
@@ -3029,3 +3034,24 @@ def test_full_document_refuses_protected_table_cell_uno(ctx, doc):
     ok = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
     assert ok.get("status") == "ok", ok
     assert doc.getTextTables().getCount() == 0
+
+    # Leading table (delete_leading_tables path) with a protected cell is also refused in both modes.
+    reset_body(doc, ctx, "")
+    lead_tbl = doc.createInstance("com.sun.star.text.TextTable")
+    lead_tbl.initialize(1, 2)
+    lead_tbl.setName("LeadFees")
+    text.insertTextContent(text.getStart(), lead_tbl, False)
+    lead_tbl.getCellByName("A1").setString("Locked fee")
+    lead_tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
+    try:
+        for recording in (False, True):
+            doc.setPropertyValue("RecordChanges", recording)
+            try:
+                res = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+                assert res.get("code") == "CELLS_PROTECTED", (recording, res)
+                assert doc.getTextTables().hasByName("LeadFees")
+                assert doc.getRedlines().getCount() == 0
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+    finally:
+        lead_tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
