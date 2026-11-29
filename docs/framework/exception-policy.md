@@ -86,6 +86,7 @@ Code constants remain string literals across call sites. Two warning codes in `h
 | `SELECTION_NOT_TEXT` | error | Selection is a floating object, several objects, or a cell block rather than text, or the view has no caret (Print Preview) (`html_import.py`) | None |
 | `HIDDEN_SECTION` | error | `full_document` on a document with a hidden or conditional (`IsVisible=False`) section outside headers and footers (including tables and frames in them) (`html_import.py`) | None |
 | `PROTECTED_SECTION` | error | Protected or index section touched by `apply_content` (`search`, `selection`, `end`, `beginning`, `start_anchor`/`end_anchor`, `full_document` for non-index body sections), `insert_at_target`, or Writer table mutations (`table_set_cell`, `table_manage_structure` delete, `table_delete`, `table_merge_cells`, `table_insert`) (`html_import.py`, `tables.py`) | None |
+| `DOCUMENT_INDEX` | error | `full_document` on a document that has any document index (such as a table of contents), which would be flattened into plain text (`apply_document_content.py`) | None |
 | `LINKED_SECTION` | error | File- or DDE-linked section touched by `apply_content`, `insert_at_target`, or Writer table mutations (`html_import.py`, `tables.py`) | None |
 | `CELLS_PROTECTED` | error | Protected table cell (or host cell) touched by `apply_content` (including `full_document` via `raise_if_protected_cells`), `insert_at_target`, or Writer table mutations (`tables.py`) | None |
 | `PENDING_TRACKED_CHANGES` | error | `full_document` with Track Changes off while the body (outside headers and footers) has pending tracked insertions or deletions by anyone (`html_import.py`), and unrecorded whole-text rewrites of a header/footer (`page.py`) or footnote/endnote (`footnotes.py`) with pending insertions or deletions in that region or note | None |
@@ -103,6 +104,7 @@ Code constants remain string literals across call sites. Two warning codes in `h
 | `MATH_IMPORT_FAILED` | warning | Formula not converted or not placed during HTML/math import (`html_import_styles.attach_write_report`) | None |
 | `LINK_TARGET_NOT_FOUND` | warning | Bare `href="#…"` fragment that matches no heading, element id/name or bookmark, or matches several headings (`html_import_styles.resolve_heading_links`); carries `link_target`; message lists close or colliding heading names | None |
 | `LINK_TARGET_STALE` | warning | Outline hyperlink (`#old\|outline`) still naming an old heading title because it holds a field while recording or the edit removed that heading or changed headings in a way that does not show which one replaces it (`html_import_styles.attach_write_report`); carries `link_target` | None |
+| `NUMBERING_LOST` | warning | `full_document` write where fewer body paragraphs have a `ListLabelString` afterwards than before, because paragraph-level numbering (such as Word clause numbering) is not preserved across a full HTML replace (`apply_document_content.py`) | None |
 
 *Naming invariant:* A code names the underlying condition, not the tool. Once shipped, a code is never renamed.
 

@@ -254,11 +254,11 @@ boundaries outside the changed words do not move:
   undo group, so a failed table insert rolls the edit back. `full_document` refuses any hidden
   or conditional section (`HIDDEN_SECTION`) or protected non-index section (`PROTECTED_SECTION`)
   outside headers and footers and the tables and frames in them (a read-then-write would reveal
-  hidden text or drop section protection), as well as pending tracked insertions or deletions by
+  hidden text or drop section protection), any document index (`DOCUMENT_INDEX`, since `full_document` would flatten it into plain text), any leading table that is another author's pending insertion while recording (`TABLE_DELETE_NOT_TRACKABLE`), as well as pending tracked insertions or deletions by
   anyone while Track Changes is off (`PENDING_TRACKED_CHANGES`; an untracked rewrite erases them
   unreviewed, whereas recorded rewrites keep other authors' deletions and stack on their insertions),
-  and places new content outside a leading section
-  or TOC (while recording, a paragraph is added untracked before a leading section and after a
+  and places new content outside a leading non-index section
+  (while recording, a paragraph is added untracked before a leading section and after a
   trailing one so Accept removes those sections whole; Reject leaves those empty paragraphs). `selection`
   refuses a range starting in a table and ending outside it (`SELECTION_SPANS_TABLE`), a floating object,
   several objects, a cell block, or a view with no caret such as Print Preview (`SELECTION_NOT_TEXT`);

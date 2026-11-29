@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import itertools
 import logging
 import re
 from dataclasses import dataclass, replace
@@ -58,6 +59,7 @@ from plugin.writer.specialized.tables import (
     raise_if_protected_cells,
     record_table_deletions,
     refuse_edit_over_pending_insertion,
+    refuse_foreign_leading_tables,
 )
 from plugin.writer.table_nesting import cell_hosted_table_names
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
@@ -228,6 +230,35 @@ def _table_deletion_result(names: list[str], tracked: bool) -> dict[str, Any]:
     }
 
 
+NUMBERING_LOST = "NUMBERING_LOST"
+
+
+def _recording_author(ctx: ToolContext, track_reviewable: bool) -> str:
+    return review_authors.INSERT_AUTHOR if track_reviewable else review_authors.office_author(ctx.ctx)
+
+
+def _raise_if_document_index(doc: Any) -> None:
+    if search_mod.document_has_indexes(doc) is True:
+        names = ", ".join(repr(n) for n in doc.getDocumentIndexes().getElementNames())
+        raise ToolExecutionError(
+            f"Document has a table of contents or other index ({names}) that "
+            "target='full_document' would turn into plain text; nothing was changed. "
+            "Edit the text around it with target='search' (old_content, or start_anchor "
+            "and end_anchor outside the index), then refresh the index with index_update_all.",
+            code="DOCUMENT_INDEX",
+        )
+
+
+def _numbered_paragraph_count(doc: Any, limit: int | None = None) -> int:
+    paras = (
+        el for el in iter_elements(doc.getText().createEnumeration())
+        if not supports_service(el, "com.sun.star.text.TextTable")
+    )
+    if limit is not None:
+        paras = itertools.islice(paras, limit)
+    return sum(1 for el in paras if uno_read(lambda p=el: p.getPropertyValue("ListLabelString"), ""))
+
+
 def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, ranges: list[Any]) -> None:
     """Refuse recorded replaces of cell matches over another author's pending table or row insertion.
 
@@ -237,7 +268,7 @@ def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, 
     """
     if not edit_is_recorded(ctx.doc, review=params.track_reviewable):
         return
-    author = review_authors.INSERT_AUTHOR if params.track_reviewable else review_authors.office_author(ctx.ctx)
+    author = _recording_author(ctx, params.track_reviewable)
     spans = redline_spans(ctx.doc)
     for found in ranges:
         refuse_edit_over_pending_insertion(ctx.doc, found, author, spans)
@@ -582,7 +613,7 @@ class ApplyDocumentContent(ToolBase):
         "Use target='beginning', 'end', or 'selection' to insert. "
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
         "selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does "
-        "(PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell. "
+        "(PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). "
         "An empty replacement that removes the last text in a table deletes that table."
     )
     parameters: dict[str, Any] | None = {
@@ -1300,6 +1331,8 @@ class ApplyDocumentContent(ToolBase):
         # anchor text remains unwrapped so mid-paragraph edits stay on the inline path without splitting
         # the host paragraph. Entities are left intact here because the HTML parser decodes them during import.
         needs_import = html_import.content_needs_html_import(content)
+        if needs_import:
+            content = html_import_styles.strip_export_heading_numbers(content)
         use_preserve = (not needs_import) and anchor is None
         decoded = ""
 
@@ -1408,8 +1441,11 @@ class ApplyDocumentContent(ToolBase):
     ) -> dict[str, Any]:
         html_import.raise_if_hidden_section(ctx.doc)
         html_import.raise_if_protected_sections(ctx.doc)
+        _raise_if_document_index(ctx.doc)
         raise_if_protected_cells(ctx.doc)
         recorded = edit_is_recorded(ctx.doc)
+        if recorded:
+            refuse_foreign_leading_tables(ctx.doc, _recording_author(ctx, params.track_reviewable))
         _kept, format_refusal, own_format = search_mod.format_change_check(
             ctx.doc, list(covering_cursors(ctx.doc.getText())) if recorded else [], recorded
         )
@@ -1423,6 +1459,7 @@ class ApplyDocumentContent(ToolBase):
         # table disposes its pictures so they can no longer be read.
         captured = image_placeholders.capture_placeholder_images(ctx.doc, content)
         headings = document_headings(ctx.doc)
+        numbered_before = _numbered_paragraph_count(ctx.doc)
         # Outer UndoStepOrRollback joins the link rewrite to the import as one Ctrl+Z.
         with UndoStepOrRollback(ctx.doc, next_agent_edit_undo_title()), session:
             # Inside the session, because the guard reads live RecordChanges, which record/wait
@@ -1455,6 +1492,22 @@ class ApplyDocumentContent(ToolBase):
         }
         if own_format:
             _flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
+        if numbered_before:
+            # A recorded replace imports into a fresh paragraph before the struck old text,
+            # so the first paragraph_count body paragraphs are the new ones.
+            numbered_after = _numbered_paragraph_count(ctx.doc, summary["paragraph_count"])
+            if numbered_after < numbered_before:
+                append_warnings(res, [{
+                    "code": NUMBERING_LOST,
+                    "message": (
+                        f"{numbered_before} paragraphs had list or clause numbers before this write "
+                        f"and {numbered_after} have them now: target='full_document' restores "
+                        "paragraph styles but not numbering set on the paragraphs themselves, as "
+                        "in Word clause numbering (1.1, 1.2). To keep those numbers, make changes "
+                        "with target='search' (old_content, or start_anchor and end_anchor) instead "
+                        "of replacing the whole document."
+                    ),
+                }])
         return html_import_styles.attach_write_report(res, report)
 
     def _edit_insert_at(

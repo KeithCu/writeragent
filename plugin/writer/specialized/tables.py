@@ -745,8 +745,8 @@ def _column_refusal(table: Any, idx: int) -> str | None:
     )
 
 
-def _pending_insertions(doc: Any, names: list[str]) -> set[str]:
-    """Return leading *names* whose own creation is a pending Insert redline.
+def _pending_insertions(doc: Any, names: list[str]) -> dict[str, str]:
+    """Return leading *names* whose own creation is a pending Insert redline, mapped to that Insert redline's author.
 
     ``SwXRedline::getPropertyValue`` (``sw/source/core/unocore/unoredline.cxx``)
     exposes ``RedlineStart`` as the table object (``SwNodeType::Table``) only
@@ -754,9 +754,9 @@ def _pending_insertions(doc: Any, names: list[str]) -> set[str]:
     starts in that cell instead.
     """
     if not names:
-        return set()
+        return {}
     pos = {name: idx for idx, name in enumerate(names)}
-    pending: set[str] = set()
+    pending: dict[str, str] = {}
 
     def _on_item(redline: Any) -> bool:
         if uno_read(lambda: redline.getPropertyValue("RedlineType"), None) != "Insert":
@@ -774,7 +774,9 @@ def _pending_insertions(doc: Any, names: list[str]) -> set[str]:
             end_name = uno_read(end.getName, None)
             if end_name in pos:
                 j = pos[end_name]
-        pending.update(names[i:j])
+        author = str(uno_read(lambda: redline.getPropertyValue("RedlineAuthor"), ""))
+        for n in names[i:j]:
+            pending[n] = author
         return True
 
     scan_redlines(doc, _on_item)
@@ -861,6 +863,29 @@ def refuse_edit_over_pending_insertion(doc: Any, span: Any, author: str, spans: 
         )
 
 
+def _leading_tables(doc: Any) -> list[Any]:
+    return list(
+        itertools.takewhile(
+            lambda el: supports_service(el, "com.sun.star.text.TextTable") and el.getPropertyValue("TextSection") is None,
+            iter_elements(doc.getText().createEnumeration()),
+        )
+    )
+
+
+def refuse_foreign_leading_tables(doc: Any, author: str) -> None:
+    """Refuse a recorded full-document replace when a leading table is another author's pending insertion.
+
+    ``.uno:DeleteTable`` over another author's pending table stacks the deletion and drops
+    that author's insertion, so Reject All keeps an empty table (``SwTableLine::UpdateTextChangesOnly``,
+    ``sw/source/core/table/swtable.cxx``). The caller's own pending table is taken back
+    cleanly by ``_delete_writer_table_tracked``.
+    """
+    names = [t.getName() for t in _leading_tables(doc)]
+    for name, by in _pending_insertions(doc, names).items():
+        if by != author:
+            raise _pending_insertion_error("Table '%s'" % name, "table")
+
+
 def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> None:
     """Delete leading body TextTables before a full-document replace.
 
@@ -869,12 +894,7 @@ def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> None:
     A table inside a section stops the walk, because ``replace_full_document``
     deletes that section whole.
     """
-    tables = list(
-        itertools.takewhile(
-            lambda el: supports_service(el, "com.sun.star.text.TextTable") and el.getPropertyValue("TextSection") is None,
-            iter_elements(doc.getText().createEnumeration()),
-        )
-    )
+    tables = _leading_tables(doc)
     if not tables:
         return
     if not uno_read(lambda: is_recording_changes(doc), False):

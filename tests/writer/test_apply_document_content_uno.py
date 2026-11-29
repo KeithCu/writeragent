@@ -957,14 +957,16 @@ def test_full_document_leading_sections_uno(ctx, doc):
     assert "Keep" in text.getString() and "protected" in text.getString()
     assert doc.getTextSections().getCount() == 2
 
-    # 3. Leading TOC is replaced outside the index.
+    # 3. Leading TOC refuses full_document with DOCUMENT_INDEX and leaves the document unchanged.
     _clear_body(doc)
     toc = doc.createInstance("com.sun.star.text.ContentIndex")
     text.insertTextContent(text.getStart(), toc, False)
+    body_before = text.getString()
     res_toc = tool.execute(tctx, target="full_document", content="<p>No TOC</p>")
-    assert res_toc.get("status") == "ok", res_toc
-    assert text.getString().strip() == "No TOC"
-    assert doc.getTextSections().getCount() == 0
+    assert res_toc.get("status") == "error", res_toc
+    assert res_toc.get("code") == "DOCUMENT_INDEX", res_toc
+    assert doc.getDocumentIndexes().getCount() == 1
+    assert text.getString() == body_before
 
     # 4. Recorded leading section: Reject restores original text; new paragraph sits outside section.
     _make_leading_section("RecLead1", "Original")
@@ -1576,25 +1578,33 @@ def test_full_document_recorded_leading_section_page_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_full_document_recorded_leading_toc_accept_removes_index_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
-
+def test_full_document_refuses_document_index_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
-    _clear_body(doc)
-    toc = doc.createInstance("com.sun.star.text.ContentIndex")
-    text.insertTextContent(text.getStart(), toc, False)
 
-    doc.setPropertyValue("RecordChanges", True)
-    try:
-        res = tool.execute(tctx, target="full_document", content="<p>N1</p><p>N2</p>")
-        assert res.get("status") == "ok", res
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
-        assert doc.getDocumentIndexes().getCount() == 0
-        assert body_texts(doc.getText()) == ["N1", "N2", ""]
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
+    for leading in (True, False):
+        for record in (False, True):
+            _clear_body(doc)
+            if not leading:
+                cur = text.createTextCursor()
+                text.insertString(cur, "Intro paragraph", False)
+                text.insertControlCharacter(cur, 0, False)
+            toc = doc.createInstance("com.sun.star.text.ContentIndex")
+            pos = text.getStart() if leading else text.getEnd()
+            text.insertTextContent(pos, toc, False)
+            body_before = text.getString()
+
+            doc.setPropertyValue("RecordChanges", record)
+            try:
+                res = tool.execute(tctx, target="full_document", content="<p>N1</p><p>N2</p>")
+                assert res.get("status") == "error", res
+                assert res.get("code") == "DOCUMENT_INDEX", res
+                assert doc.getDocumentIndexes().getCount() == 1
+                assert list_redlines(doc) == []
+                assert text.getString() == body_before
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test
@@ -3344,3 +3354,158 @@ def test_apply_content_selection_refuses_other_authors_insertion_unless_recorded
             doc.setPropertyValue("RecordChanges", False)
         reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "Intro text here."
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_write_back_keeps_heading_numbers_and_blank_lines_uno(ctx, doc):
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.uno_context import supports_service
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer.chapter_numbering_fixtures import (
+        enable_chapter_numbering,
+        insert_chapter_heading_fixture,
+    )
+
+    def _seed() -> None:
+        _clear_body(doc)
+        insert_chapter_heading_fixture(doc)
+        enable_chapter_numbering(doc, suffix=".")
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Keep\xa0nbsp here", False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 2)
+        text.insertTextContent(text.getEnd(), tbl, False)
+        tbl.getCellByName("A1").setString("CellA")
+        tbl.getCellByName("B1").setString("")
+
+    def _para_snapshot() -> list[tuple[str, str, str]]:
+        return [
+            (
+                el.getPropertyValue("ParaStyleName"),
+                el.getPropertyValue("ListLabelString"),
+                el.getString(),
+            )
+            for el in iter_elements(doc.getText().createEnumeration())
+            if not supports_service(el, "com.sun.star.text.TextTable")
+        ]
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+
+    for record in (False, True):
+        _seed()
+        snap_before = _para_snapshot()
+        got = get_tool.execute(tctx, scope="full")
+        assert got.get("status") == "ok", got
+
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            res = apply_tool.execute(tctx, target="full_document", content=got["content"])
+            assert res.get("status") == "ok", res
+            warnings = res.get("warnings") or []
+            assert not any(w.get("code") == "NUMBERING_LOST" for w in warnings), warnings
+            heading_texts = [h["text"] for h in (res.get("headings") or [])]
+            assert "Chapter One" in heading_texts, res
+            assert not any(h.startswith("1.") for h in heading_texts), res
+            if record:
+                from plugin.framework.uno_context import execute_dispatch
+                execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert _para_snapshot() == snap_before
+        assert any(s == "" for _, _, s in snap_before)
+        assert any(s == "Keep\xa0nbsp here" for _, _, s in snap_before)
+        tables = doc.getTextTables()
+        assert tables.getCount() == 1
+        tbl = tables.getByIndex(0)
+        assert tbl.getCellByName("A1").getString() == "CellA"
+        assert tbl.getCellByName("B1").getString() == ""
+        assert doc.getBookmarks().getElementNames() == ()
+
+
+@native_test
+def test_full_document_warns_when_clause_numbers_are_lost_uno(ctx):
+    import tempfile
+    from pathlib import Path
+    import uno
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.uno_context import supports_service
+    from plugin.writer.get_document_content import GetDocumentContent
+    from plugin.tests.testing_utils import TestingFactory
+    from tests.writer.corpus_fixture import para, run, write_docx
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "clauses.docx"
+        write_docx(
+            path,
+            para(run("Definitions"), "Heading1")
+            + para(run("First clause."), "Clause")
+            + para(run("Second clause."), "Clause"),
+        )
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as loaded:
+            tctx = native_writer_tool_context(loaded, ctx)
+            got = GetDocumentContent().execute(tctx, scope="full")
+            assert got.get("status") == "ok", got
+            res = ApplyDocumentContent().execute(tctx, target="full_document", content=got["content"])
+            assert res.get("status") == "ok", res
+            warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
+            assert len(warnings) == 1, res
+            msg = warnings[0]["message"]
+            assert "3 paragraphs" in msg and "0 have them" in msg, msg
+            clauses = [
+                el for el in iter_elements(loaded.getText().createEnumeration())
+                if not supports_service(el, "com.sun.star.text.TextTable")
+                and el.getPropertyValue("ParaStyleName") == "Clause"
+            ]
+            assert len(clauses) == 2
+            assert all(c.getPropertyValue("ListLabelString") == "" for c in clauses)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_refuses_other_authors_pending_leading_table_uno(ctx, doc):
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.uno_context import supports_service
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    reset_body(doc, ctx, "Body one")
+    text = doc.getText()
+    cur = text.getEnd()
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Body two", False)
+    with recording_as(doc, ctx, author="Alice"):
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.setName("AliceT")
+        tbl.initialize(1, 1)
+        text.insertTextContent(text.getStart(), tbl, False)
+
+    def _elements():
+        return [
+            f"T:{el.getName()}" if supports_service(el, "com.sun.star.text.TextTable") else f"P:{el.getString()}"
+            for el in iter_elements(text.createEnumeration())
+        ]
+
+    before = _elements()
+    for mode in ("record", "user"):
+        with review_mode("record" if mode == "record" else "off"):
+            doc.setPropertyValue("RecordChanges", mode == "user")
+            try:
+                res = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+        assert res.get("status") == "error", res
+        assert res.get("code") == "TABLE_DELETE_NOT_TRACKABLE", res
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == [("Insert", "Alice")]
+        assert _elements() == before
+
+    reject_all_changes(doc, ctx)
+    assert _elements() == ["P:Body one", "P:Body two"]

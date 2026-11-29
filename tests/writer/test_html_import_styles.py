@@ -1171,3 +1171,55 @@ def test_extract_block_lo_styles_nested_and_void_shapes(html: str, expected: lis
 
     _clean, styles, _paras, _skipped = extract_block_lo_styles(html)
     assert styles == expected
+
+
+def test_strip_export_heading_numbers():
+    from plugin.writer.html_import_styles import strip_export_heading_numbers
+
+    stripped_cases = [
+        ('<h1 data-lo-style="Heading1"><a id="a_1__Definitions"><span class="heading_numbering">1.</span></a>Definitions</h1>',
+         '<h1 data-lo-style="Heading1">Definitions</h1>'),
+        ('<h2><a id="a_1_1__Section_Alpha"><span>1.1.</span></a>Section Alpha</h2>',
+         '<h2>Section Alpha</h2>'),
+        ('<h1><a id="a__Plain_Heading"><span/></a>Plain Heading</h1>',
+         '<h1>Plain Heading</h1>'),
+        ('<h1><a id="a__0123abcd"><span/></a>Long Heading</h1>',
+         '<h1>Long Heading</h1>'),
+        ('<h1><a id="a_Article_I__Title"><span class="heading_numbering">Article I.</span></a>Title</h1>',
+         '<h1>Title</h1>'),
+        ('<h2><a id="a_1_1_Section"><span>1.1</span></a>Section</h2>',
+         '<h2>Section</h2>'),
+    ]
+    for raw, expected in stripped_cases:
+        assert strip_export_heading_numbers(raw) == expected
+
+    kept_cases = [
+        '<h1><a id="a_1__X"><span>2.</span></a>X</h1>',
+        '<h1><a id="intro">Intro</a></h1>',
+        '<p><a id="a_1__X"><span>1.</span></a>text</p>',
+        '<h1>lead <a id="a_1__X"><span>1.</span></a>text</h1>',
+    ]
+    for raw in kept_cases:
+        assert strip_export_heading_numbers(raw) == raw
+
+
+def test_mark_empty_paragraphs():
+    from plugin.writer.html_import_styles import empty_paragraph_token, mark_empty_paragraphs
+
+    tok = empty_paragraph_token("n1")
+    out, marked = mark_empty_paragraphs(
+        '<p data-lo-style="Standard">\xa0</p><table><tr><td><p>\xa0</p></td></tr></table>',
+        "n1",
+    )
+    assert marked is True
+    assert out == f'<p data-lo-style="Standard">{tok}</p><table><tr><td><p>{tok}</p></td></tr></table>'
+
+    for raw in (
+        '<p>Keep\xa0nbsp</p>',
+        '<p>\xa0Lead</p>',
+        '<p>\xa0\xa0</p>',
+        '<pre>\xa0</pre>',
+    ):
+        unchanged, any_marked = mark_empty_paragraphs(raw, "n1")
+        assert any_marked is False
+        assert unchanged == raw

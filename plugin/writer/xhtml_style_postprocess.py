@@ -527,6 +527,21 @@ def _drop_field_breaks(body: str) -> str:
     return _FIELD_BREAK_RE.sub(lambda m: m.group(1) + (" " if m.group(2) else ""), body)
 
 
+# xmloff/source/text/txtparae.cxx exportCharacterData starts rPrevCharIsSpace = true at
+# paragraph start and only text characters reset it, not frame portions, so a space
+# right after a leading as-char frame becomes <text:s/> and common/body.xsl
+# write-breakable-whitespace emits &#160;. The [^\s<&] lookahead keeps an nbsp before
+# a tag, an entity, or a second space; only </span> (inline frame) wrappers match
+# because after a <div> wrapper a plain space would be dropped as paragraph-start
+# whitespace.
+_FRAME_SPACE_RE = re.compile(r'(<img\b[^>]*>(?:</p>)?</span>)\xa0(?=[^\s<&])')
+
+
+def _space_after_inline_frame(body: str) -> str:
+    # crosshair: off
+    return _FRAME_SPACE_RE.sub(r"\1 ", body)
+
+
 def _drop_image_title_text(body: str) -> str:
     """Drop the duplicate title text LibreOffice's XHTML XSLT emits after <img>.
 
@@ -560,7 +575,11 @@ def xhtml_to_semantic_html(full_xhtml: str, autostyle_parents: dict[str, str] | 
     # crosshair: off
     raw_map, norm_map = parse_style_block(full_xhtml)
     m = _BODY_RE.search(full_xhtml or "")
-    body = _drop_field_breaks(_drop_image_title_text(m.group(1).strip() if m else (full_xhtml or "")))
+    body = _drop_field_breaks(
+        _space_after_inline_frame(
+            _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
+        )
+    )
     tr = _SemanticTransformer(raw_map, norm_map, autostyle_parents, autostyle_overrides)
     tr.feed(body)
     tr.close()
