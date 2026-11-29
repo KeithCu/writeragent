@@ -28,89 +28,89 @@ from tests.testing_utils import TestingFactory, with_native_doc
 
 
 @native_test
-@with_native_doc("writer", reuse=False)
-def test_document_save_export_open_roundtrip_uno(ctx, doc):
-    tmp_dir = tempfile.mkdtemp(prefix="wa files é ")
-    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    try:
-        text = doc.getText()
-        cursor = text.createTextCursor()
-        text.insertString(cursor, "Hello template", False)
-
-        # 1. Save-as DOCX
-        docx_path = os.path.join(tmp_dir, "Modèle juridique.docx")
-        res = DocumentSave().execute(tool_ctx, path=docx_path)
-        assert res["status"] == "ok", res
-        with zipfile.ZipFile(docx_path) as zf:
-            assert "word/document.xml" in zf.namelist()
-        assert doc.getURL() == path_to_file_url(docx_path)
-        assert not doc.isModified()
-        assert res["document"]["name"] == "Modèle juridique.docx"
-
-        # 2. Modify and save in place (no path)
-        cursor.gotoEnd(False)
-        text.insertString(cursor, " updated", False)
-        res_inplace = DocumentSave().execute(tool_ctx)
-        assert res_inplace["status"] == "ok", res_inplace
-        assert not doc.isModified()
-        with zipfile.ZipFile(docx_path) as zf:
-            assert b"updated" in zf.read("word/document.xml")
-
-        # 3. Export PDF without changing doc URL
-        pdf_path = os.path.join(tmp_dir, "out é.pdf")
-        res_pdf = DocumentExport().execute(tool_ctx, path=pdf_path)
-        assert res_pdf["status"] == "ok", res_pdf
-        with open(pdf_path, "rb") as f:
-            assert f.read(5) == b"%PDF-"
-        assert doc.getURL() == path_to_file_url(docx_path)
-
-        # 4. Open already-open file -> returns existing doc, same frame count
-        desktop = get_desktop(ctx)
-        frames_before = desktop.getFrames().getCount()
-        res_reopen = DocumentOpen().execute(tool_ctx, path=docx_path)
-        assert res_reopen["status"] == "ok", res_reopen
-        assert res_reopen["already_open"] is True
-        assert res_reopen["document"]["uid"] == get_runtime_uid(doc)
-        assert desktop.getFrames().getCount() == frames_before
-
-        # 5. Open as_template=True -> untitled copy with same text
-        res_tpl = DocumentOpen().execute(tool_ctx, path=docx_path, as_template=True)
-        assert res_tpl["status"] == "ok", res_tpl
-        assert res_tpl["already_open"] is False
-        assert res_tpl["document"]["url"] == ""
-        tpl_model, _ = resolve_document_by_url(ctx, res_tpl["document"]["uid"])
-        assert tpl_model is not None
+def test_document_save_export_open_roundtrip_uno(ctx):
+    with tempfile.TemporaryDirectory(prefix="wa files é ") as tmp_dir:
+        doc = TestingFactory.create_native_doc(ctx, "writer")
+        tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
         try:
-            assert tpl_model.getText().getString() == "Hello template updated"
+            text = doc.getText()
+            cursor = text.createTextCursor()
+            text.insertString(cursor, "Hello template", False)
+
+            # 1. Save-as DOCX
+            docx_path = os.path.join(tmp_dir, "Modèle juridique.docx")
+            res = DocumentSave().execute(tool_ctx, path=docx_path)
+            assert res["status"] == "ok", res
+            with zipfile.ZipFile(docx_path) as zf:
+                assert "word/document.xml" in zf.namelist()
+            assert doc.getURL() == path_to_file_url(docx_path)
+            assert not doc.isModified()
+            assert res["document"]["name"] == "Modèle juridique.docx"
+
+            # 2. Modify and save in place (no path)
+            cursor.gotoEnd(False)
+            text.insertString(cursor, " updated", False)
+            res_inplace = DocumentSave().execute(tool_ctx)
+            assert res_inplace["status"] == "ok", res_inplace
+            assert not doc.isModified()
+            with zipfile.ZipFile(docx_path) as zf:
+                assert b"updated" in zf.read("word/document.xml")
+
+            # 3. Export PDF without changing doc URL
+            pdf_path = os.path.join(tmp_dir, "out é.pdf")
+            res_pdf = DocumentExport().execute(tool_ctx, path=pdf_path)
+            assert res_pdf["status"] == "ok", res_pdf
+            with open(pdf_path, "rb") as f:
+                assert f.read(5) == b"%PDF-"
+            assert doc.getURL() == path_to_file_url(docx_path)
+
+            # 4. Open already-open file -> returns existing doc, same frame count
+            desktop = get_desktop(ctx)
+            frames_before = desktop.getFrames().getCount()
+            res_reopen = DocumentOpen().execute(tool_ctx, path=docx_path)
+            assert res_reopen["status"] == "ok", res_reopen
+            assert res_reopen["already_open"] is True
+            assert res_reopen["document"]["uid"] == get_runtime_uid(doc)
+            assert desktop.getFrames().getCount() == frames_before
+
+            # 5. Open as_template=True -> untitled copy with same text
+            res_tpl = DocumentOpen().execute(tool_ctx, path=docx_path, as_template=True)
+            assert res_tpl["status"] == "ok", res_tpl
+            assert res_tpl["already_open"] is False
+            assert res_tpl["document"]["url"] == ""
+            tpl_model, _ = resolve_document_by_url(ctx, res_tpl["document"]["uid"])
+            assert tpl_model is not None
+            try:
+                assert tpl_model.getText().getString() == "Hello template updated"
+            finally:
+                tpl_model.close(True)
+
+            # 6. Export ODT copy and open it fresh
+            copy_odt = os.path.join(tmp_dir, "copy.odt")
+            res_odt = DocumentExport().execute(tool_ctx, path=copy_odt)
+            assert res_odt["status"] == "ok", res_odt
+            res_open_odt = DocumentOpen().execute(tool_ctx, path=copy_odt)
+            assert res_open_odt["status"] == "ok", res_open_odt
+            assert res_open_odt["already_open"] is False
+            assert res_open_odt["document"]["url"] == path_to_file_url(copy_odt)
+            assert res_open_odt["document"]["uid"] != get_runtime_uid(doc)
+            odt_model, _ = resolve_document_by_url(ctx, res_open_odt["document"]["uid"])
+            assert odt_model is not None
+            try:
+                assert odt_model.getText().getString() == "Hello template updated"
+            finally:
+                odt_model.close(True)
+
+            # 7. Negative cases
+            res_pdf_save = DocumentSave().execute(tool_ctx, path=os.path.join(tmp_dir, "x.pdf"))
+            assert res_pdf_save["status"] == "error"
+            assert res_pdf_save["code"] == "EXPORT_ONLY_FORMAT"
+
+            res_missing = DocumentOpen().execute(tool_ctx, path=os.path.join(tmp_dir, "missing.odt"))
+            assert res_missing["status"] == "error"
+            assert res_missing["code"] == "FILE_NOT_FOUND"
         finally:
-            tpl_model.close(True)
-
-        # 6. Export ODT copy and open it fresh
-        copy_odt = os.path.join(tmp_dir, "copy.odt")
-        res_odt = DocumentExport().execute(tool_ctx, path=copy_odt)
-        assert res_odt["status"] == "ok", res_odt
-        res_open_odt = DocumentOpen().execute(tool_ctx, path=copy_odt)
-        assert res_open_odt["status"] == "ok", res_open_odt
-        assert res_open_odt["already_open"] is False
-        assert res_open_odt["document"]["url"] == path_to_file_url(copy_odt)
-        assert res_open_odt["document"]["uid"] != get_runtime_uid(doc)
-        odt_model, _ = resolve_document_by_url(ctx, res_open_odt["document"]["uid"])
-        assert odt_model is not None
-        try:
-            assert odt_model.getText().getString() == "Hello template updated"
-        finally:
-            odt_model.close(True)
-
-        # 7. Negative cases
-        res_pdf_save = DocumentSave().execute(tool_ctx, path=os.path.join(tmp_dir, "x.pdf"))
-        assert res_pdf_save["status"] == "error"
-        assert res_pdf_save["code"] == "EXPORT_ONLY_FORMAT"
-
-        res_missing = DocumentOpen().execute(tool_ctx, path=os.path.join(tmp_dir, "missing.odt"))
-        assert res_missing["status"] == "error"
-        assert res_missing["code"] == "FILE_NOT_FOUND"
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            doc.close(True)
 
 
 @native_test
@@ -184,54 +184,56 @@ def test_document_open_refuses_master_document_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("calc", reuse=False)
-def test_document_save_csv_warns_uno(ctx, doc):
-    tmp_dir = tempfile.mkdtemp(prefix="wa_csv_")
-    csv_path = os.path.join(tmp_dir, "sheet.csv")
-    ods_path = os.path.join(tmp_dir, "sheet.ods")
-    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-    try:
-        sheets = doc.getSheets()
-        sheets.getByIndex(0).getCellByPosition(0, 0).setString("first")
+def test_document_save_csv_warns_uno(ctx):
+    with tempfile.TemporaryDirectory(prefix="wa_csv_") as tmp_dir:
+        csv_path = os.path.join(tmp_dir, "sheet.csv")
+        ods_path = os.path.join(tmp_dir, "sheet.ods")
+        # Direct create_native_doc avoids the pooled-Calc fallback that keeps temp files locked on Windows, trading off the leftover-Writer scalc-factory guard.
+        doc = TestingFactory.create_native_doc(ctx, "calc")
+        tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+        try:
+            sheets = doc.getSheets()
+            sheets.getByIndex(0).getCellByPosition(0, 0).setString("first")
 
-        res_csv = DocumentSave().execute(tool_ctx, path=csv_path)
-        assert res_csv["status"] == "ok", res_csv
-        assert "warning" in res_csv
-        with open(csv_path, encoding="utf-8") as f:
-            assert "first" in f.read()
+            res_csv = DocumentSave().execute(tool_ctx, path=csv_path)
+            assert res_csv["status"] == "ok", res_csv
+            assert "warning" in res_csv
+            with open(csv_path, encoding="utf-8") as f:
+                assert "first" in f.read()
 
-        sheets.getByIndex(0).getCellByPosition(0, 0).setString("updated")
-        res_inplace = DocumentSave().execute(tool_ctx)
-        assert res_inplace["status"] == "ok", res_inplace
-        assert "warning" in res_inplace
-        with open(csv_path, "rb") as f:
-            saved_bytes = f.read()
-        assert b"updated" in saved_bytes
+            sheets.getByIndex(0).getCellByPosition(0, 0).setString("updated")
+            res_inplace = DocumentSave().execute(tool_ctx)
+            assert res_inplace["status"] == "ok", res_inplace
+            assert "warning" in res_inplace
+            with open(csv_path, "rb") as f:
+                saved_bytes = f.read()
+            assert b"updated" in saved_bytes
 
-        sheets.insertNewByName("Second", 1)
-        sheets.getByIndex(1).getCellByPosition(0, 0).setString("second")
+            sheets.insertNewByName("Second", 1)
+            sheets.getByIndex(1).getCellByPosition(0, 0).setString("second")
 
-        res_multi_path = DocumentSave().execute(tool_ctx, path=csv_path)
-        assert res_multi_path["status"] == "error", res_multi_path
-        assert res_multi_path["code"] == "SHEET_REQUIRED"
+            res_multi_path = DocumentSave().execute(tool_ctx, path=csv_path)
+            assert res_multi_path["status"] == "error", res_multi_path
+            assert res_multi_path["code"] == "SHEET_REQUIRED"
 
-        res_multi_inplace = DocumentSave().execute(tool_ctx)
-        assert res_multi_inplace["status"] == "error", res_multi_inplace
-        assert res_multi_inplace["code"] == "SHEET_REQUIRED"
+            res_multi_inplace = DocumentSave().execute(tool_ctx)
+            assert res_multi_inplace["status"] == "error", res_multi_inplace
+            assert res_multi_inplace["code"] == "SHEET_REQUIRED"
 
-        with open(csv_path, "rb") as f:
-            assert f.read() == saved_bytes
+            with open(csv_path, "rb") as f:
+                assert f.read() == saved_bytes
 
-        res_ods = DocumentSave().execute(tool_ctx, path=ods_path)
-        assert res_ods["status"] == "ok", res_ods
-        assert "warning" not in res_ods
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            res_ods = DocumentSave().execute(tool_ctx, path=ods_path)
+            assert res_ods["status"] == "ok", res_ods
+            assert "warning" not in res_ods
+        finally:
+            doc.close(True)
 
 
 @native_test
 def test_document_export_csv_named_sheet_uno(ctx):
     with tempfile.TemporaryDirectory(prefix="wa_csv_export_") as tmp_dir:
+        # Direct create_native_doc avoids the pooled-Calc fallback that keeps temp files locked on Windows, trading off the leftover-Writer scalc-factory guard.
         doc = TestingFactory.create_native_doc(ctx, "calc")
         tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
         try:
@@ -564,25 +566,25 @@ def test_document_export_and_save_refuse_locked_target_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("writer", reuse=False)
-def test_document_save_own_path_keeps_password_uno(ctx, doc):
-    tmp_dir = tempfile.mkdtemp(prefix="wa_pwd_")
-    target = os.path.join(tmp_dir, "secret.odt")
-    try:
-        text = doc.getText()
-        text.insertString(text.createTextCursor(), "top secret", False)
-        doc.storeAsURL(
-            path_to_file_url(target),
-            (create_property_value("Password", "pass123"),),
-        )
-        cursor = text.createTextCursor()
-        cursor.gotoEnd(False)
-        text.insertString(cursor, " edited", False)
+def test_document_save_own_path_keeps_password_uno(ctx):
+    with tempfile.TemporaryDirectory(prefix="wa_pwd_") as tmp_dir:
+        target = os.path.join(tmp_dir, "secret.odt")
+        doc = TestingFactory.create_native_doc(ctx, "writer")
+        try:
+            text = doc.getText()
+            text.insertString(text.createTextCursor(), "top secret", False)
+            doc.storeAsURL(
+                path_to_file_url(target),
+                (create_property_value("Password", "pass123"),),
+            )
+            cursor = text.createTextCursor()
+            cursor.gotoEnd(False)
+            text.insertString(cursor, " edited", False)
 
-        tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
-        res = DocumentSave().execute(tool_ctx, path=target)
-        assert res["status"] == "ok", res
-        with zipfile.ZipFile(target) as zf:
-            assert b"encryption-data" in zf.read("META-INF/manifest.xml")
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+            res = DocumentSave().execute(tool_ctx, path=target)
+            assert res["status"] == "ok", res
+            with zipfile.ZipFile(target) as zf:
+                assert b"encryption-data" in zf.read("META-INF/manifest.xml")
+        finally:
+            doc.close(True)

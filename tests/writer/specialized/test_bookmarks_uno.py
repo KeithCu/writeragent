@@ -5,7 +5,12 @@ import zipfile
 import uno
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    native_writer_tool_context,
+    pinned_writer_tool_context,
+    with_native_doc,
+)
 from types import SimpleNamespace
 
 from plugin.writer.specialized.bookmarks import BookmarkDelete, BookmarkService
@@ -320,7 +325,6 @@ def test_heading_read_keeps_undo_off_when_it_was_off_uno(ctx):
 @native_test
 @with_native_doc("writer")
 def test_bookmark_reads_hide_tracked_deletion_uno(ctx, doc):
-    from plugin.tests.testing_utils import native_writer_tool_context
     from plugin.writer.specialized.bookmarks import BookmarkGet, BookmarkList, BookmarkResolve
 
     text = doc.getText()
