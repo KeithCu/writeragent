@@ -22,9 +22,9 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from plugin.calc.python.workbook_lifecycle import is_calc_document
 from plugin.doc.text_helpers import get_document_path
-from plugin.framework.errors import best_effort
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
+from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import product_display_name
 
@@ -39,7 +39,8 @@ _busy_paths: set[str] = set()
 
 
 def _calc_xlsx_path(doc: Any) -> Path | None:
-    if not is_calc_document(doc):
+    # Runs inline on LibreOffice's event thread; avoid @main_thread_only is_calc.
+    if not doc or not uno_read(lambda: doc.supportsService(CALC_DOCUMENT_SERVICE), False):
         return None
     path_str = get_document_path(doc)
     if not path_str:

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.calc.formula_dialect import to_api
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import is_disposal, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import create_property_value, execute_dispatch
 from plugin.writer.edit_review import flag_tracked
@@ -35,7 +36,6 @@ _EMBED_STATE_INPLACE_ACTIVE = 3
 _EMBED_STATE_UI_ACTIVE = 4
 
 _EMBED_FACTORY = "com.sun.star.embed.OOoEmbeddedObjectFactory"
-_SPREADSHEET_DOC_SERVICE = "com.sun.star.sheet.SpreadsheetDocument"
 _TEXT_EMBEDDED_OBJECT = "com.sun.star.text.TextEmbeddedObject"
 
 
@@ -72,7 +72,7 @@ def _spreadsheet_clsid(uno_ctx: Any) -> str:
     entry = objects_access.getByName(match_name)
     factory = entry.ObjectFactory or ""
     doc_service = entry.ObjectDocumentServiceName or ""
-    if factory != _EMBED_FACTORY or doc_service != _SPREADSHEET_DOC_SERVICE:
+    if factory != _EMBED_FACTORY or doc_service != CALC_DOCUMENT_SERVICE:
         raise ValueError(_NOT_REGISTERED)
     return class_id
 
@@ -240,7 +240,7 @@ def _insert_spreadsheet(doc: Any, cursor: Any, clsid: str, req: _EmbedRequest) -
             raise
         return make_tool_error(f"Could not open embedded spreadsheet ({exc}).")
 
-    if inner is None or not inner.supportsService(_SPREADSHEET_DOC_SERVICE):
+    if inner is None or not inner.supportsService(CALC_DOCUMENT_SERVICE):
         return make_tool_error("Embedded object is not a Calc spreadsheet.")
 
     sheet = inner.getSheets().getByIndex(0)

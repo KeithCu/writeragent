@@ -189,7 +189,7 @@ def test_load_and_save_spill_registry(monkeypatch: pytest.MonkeyPatch) -> None:
         if name == "WriterAgentSpillRegistry":
             saved_payload = value
 
-    monkeypatch.setattr("plugin.calc.python.spill.read_document_property", mock_get_prop)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", mock_get_prop)
     monkeypatch.setattr("plugin.calc.python.spill.set_document_property", mock_set_prop)
 
     doc = CalcDocStub(url="file:///fake_doc.ods")
@@ -246,7 +246,7 @@ def test_untitled_docs_do_not_share_spill_registry(monkeypatch: pytest.MonkeyPat
         if name == "WriterAgentSpillRegistry":
             stored[id(model)] = value
 
-    monkeypatch.setattr("plugin.calc.python.spill.read_document_property", mock_get_prop)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", mock_get_prop)
     monkeypatch.setattr("plugin.calc.python.spill.set_document_property", mock_set_prop)
 
     doc1 = CalcDocStub(url="", props={"RuntimeUID": "uid-spill-1"}, selection="B2")
@@ -790,7 +790,7 @@ def test_load_spill_registry_skips_malformed_entry(monkeypatch: pytest.MonkeyPat
         "Sheet1:4,4": {"code": "later", "cells": [{"r": 5, "c": 4, "t": "n", "v": 1.0}]},
     })
     monkeypatch.setattr(
-        "plugin.calc.python.spill.read_document_property",
+        "plugin.doc.udprops.read_document_property",
         lambda model, name, default=None: payload if name == "WriterAgentSpillRegistry" else default,
     )
     doc = CalcDocStub(url="file:///fake_malformed.ods")
@@ -1378,7 +1378,7 @@ def test_arm_spill_registry_loads_and_arms_sheets(monkeypatch: pytest.MonkeyPatc
         "MissingSheet:0,0": {"code": "c", "rows": 2, "cols": 1},
     })
     monkeypatch.setattr(
-        "plugin.calc.python.spill.read_document_property",
+        "plugin.doc.udprops.read_document_property",
         lambda _model, name, default=None: payload if name == "WriterAgentSpillRegistry" else default,
     )
 
@@ -1625,7 +1625,7 @@ def test_moved_formula_respills_before_modify_pass(
         if name == "WriterAgentSpillRegistry":
             saved.append(value)
 
-    monkeypatch.setattr("plugin.calc.python.spill.read_document_property", mock_get_prop)
+    monkeypatch.setattr("plugin.doc.udprops.read_document_property", mock_get_prop)
     monkeypatch.setattr("plugin.calc.python.spill.set_document_property", mock_set_prop)
 
     sheet = CalcSheetStub("Sheet1")
