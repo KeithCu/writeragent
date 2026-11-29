@@ -46,7 +46,8 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.uno_context import get_ctx, get_service_manager, supports_service, uno_same
 from plugin.framework.worker_pool import run_in_background
-from plugin.writer import html_import
+from plugin.writer import html_import, review_authors
+from plugin.writer.record_changes import overlaps_foreign_insertion
 from plugin.writer.review_scan import document_has_tracked_deletions
 
 if TYPE_CHECKING:
@@ -477,6 +478,46 @@ def crossing_match_error(
         else UNRECORDED_CROSSES_DELETION_MESSAGE
     )
     return make_tool_error(msg, code="MATCH_CROSSES_DELETION")
+
+
+UNRECORDED_IN_INSERTION_MESSAGE = (
+    "The matched text is part of another author's pending tracked insertion and Track Changes is off, "
+    "so replacing it would change that insertion without a trace (rejecting it would no longer remove "
+    "the new text); nothing was changed. Do not accept or reject that insertion; use text outside it, "
+    "or ask the user to turn Track Changes on so the edit is recorded beside it."
+)
+UNRECORDED_REFUSAL_MESSAGES: dict[str, str] = {
+    "MATCH_CROSSES_DELETION": UNRECORDED_CROSSES_DELETION_MESSAGE,
+    "MATCH_IN_PENDING_INSERTION": UNRECORDED_IN_INSERTION_MESSAGE,
+}
+
+
+def unrecorded_replace_refusals(doc: Any, deletions: TrackedDeletions, ranges: list[Any]) -> list[str | None]:
+    """Per range, the error code that refuses replacing it with Track Changes off, or None.
+
+    Deletion overlap is checked first. Otherwise a range overlapping a pending Insert not authored
+    by WriterAgent is refused: with Track Changes off, ``DocumentContentOperationsManager::InsertString``
+    (``sw/source/core/doc/DocumentContentOperationsManager.cxx``, ``SplitRedline(aPam)``) splits new
+    text out of an existing redline and the replace deletes the inserted text outright, so Reject All
+    would keep the new text. WriterAgent's own pending insertions stay editable.
+    """
+    if not ranges:
+        return []
+    codes: list[str | None] = [
+        "MATCH_CROSSES_DELETION" if deletions.overlaps(r) else None for r in ranges
+    ]
+    remaining = [idx for idx, code in enumerate(codes) if code is None]
+    if not remaining or not overlaps_foreign_insertion(
+        doc, [ranges[idx] for idx in remaining], review_authors.INSERT_AUTHOR
+    ):
+        return codes
+    if len(remaining) == 1:
+        codes[remaining[0]] = "MATCH_IN_PENDING_INSERTION"
+        return codes
+    for idx in remaining:
+        if overlaps_foreign_insertion(doc, [ranges[idx]], review_authors.INSERT_AUTHOR):
+            codes[idx] = "MATCH_IN_PENDING_INSERTION"
+    return codes
 
 
 def find_text_ranges(

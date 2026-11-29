@@ -224,9 +224,7 @@ def build_specialized_sub_agent_instructions(
         "If this domain cannot do the task, say so in the answer instead of claiming it was done. "
         f"{DELEGATE_ANCHOR_RULE}"
     )
-    if extra:
-        return f"{base}{extra}"
-    return base
+    return f"{base}{extra}{sub_agent_review_rules(agent_label)}"
 
 
 def images_specialized_sub_agent_hint() -> str:
@@ -389,12 +387,27 @@ TOOL_USAGE_PATTERNS = f"""TOOL USAGE PATTERNS:
 - {PARAGRAPH_INDEX_DIRECTIVE}"""
 
 
+# Single source of Writer review-mode rules, read by the Writer chat template, the
+# review-modes manual topic (MCP and agent backend), and every Writer sub-agent prompt
+# (sub_agent_review_rules and get_sub_agent_instructions). Sub-agents need it because
+# tracking_manage only refuses agent-authored redlines (agent_self_resolution_block_reason /
+# redline_is_agent_change in tracking.py); in off while the user records, the agent's edits
+# are user-authored, so this rule is the only guard, and delegate-mode MCP reaches
+# tracking_manage only through the tracking sub-agent.
 WRITER_REVIEW_MODES_RULES = """TRACKED CHANGES / REVIEW MODES:
 - The user picks ONE of three review modes; you never pick or switch it. off: edits apply directly, or become the user's own tracked changes when the user has Track Changes recording on. record: edits are tracked changes pending accept/reject; you will NOT be told the later outcome. wait: edits are tracked changes; the tool blocks until the user finishes reviewing (or a timeout) and the result reports what was accepted or rejected.
 - An edit's RESULT says whether that call left a tracked change: pending_review and tracked: true whenever LibreOffice recorded it, including in off while the user records; record and wait add review_mode, and wait reports outcomes in a review field once the user has reviewed. Trust the latest result, since the user can switch modes mid-session. For apply_content, no pending_review means the call left no new tracked change (nothing changed, or the text joined a change that is already pending), except in wait, where a result that waited carries review instead.
-- In record and wait, NEVER accept or reject changes yourself, including through the tracking sub-agent — resolving redlines is the user's decision.
+- In record and wait, and in off while the user records, NEVER accept or reject changes yourself, including through the tracking sub-agent — resolving redlines is the user's decision.
 - get_content lists pending changes under tracked_changes — they are pending review, not errors to fix.
 - [tracked deletion] in the document text marks a paragraph a pending deletion already covers. get_content leaves such paragraphs out; offsets and document_length still count one break for each. It is not an empty paragraph: do not tidy, fill or delete it, and leave it out of content you write. The marker text is not in the document."""
+
+
+def sub_agent_review_rules(agent_label: str) -> str:
+    """Return the review-mode rules as a trailing prompt block for a Writer sub-agent.
+
+    Returns ``""`` for Calc and Draw, which have no review modes.
+    """
+    return f"\n\n{WRITER_REVIEW_MODES_RULES}" if agent_label == "Writer" else ""
 
 
 # apply_content rules its parameter schema cannot carry: quote/dash folding (the one home for every
