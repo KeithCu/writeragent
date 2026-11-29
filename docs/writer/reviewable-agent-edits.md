@@ -326,9 +326,9 @@ document during a wait ends the wait the same way.
 
 Outside a blocking wait, `flag_tracked` / `flag_untracked` in
 [`plugin/writer/edit_review.py`](../../plugin/writer/edit_review.py) are the single reporting owner for
-`tracked`, `pending_review`, and `review_mode`: `tracked` and `pending_review` follow what was
-recorded in any mode (including Off while the user records), while `review_mode` and the
-do-not-resolve note appear only while the mode is Record/Wait. `apply_content` decides via
+`tracked`, `pending_review`, and `review_mode`: `tracked`, `pending_review`, and the do-not-resolve
+note follow what was recorded in any mode (including Off while the user records), while `review_mode`
+appears only while the mode is Record/Wait. `apply_content` decides via
 `EditReviewSession.left_tracked_changes` in every mode.
 A change counts even when it is untagged — for example, a deletion stacked on the user's pending
 insertion. A replacement equal to the match gets no review fields. Text that LibreOffice merges
@@ -338,7 +338,7 @@ registered no change returns at once and carries the same fields only if it left
 
 ## MCP vs sidebar
 
-The review rules reach the sidebar prompt, the `review-modes` manual topic (MCP and the agent backend) and Writer sub-agents from one constant (`WRITER_REVIEW_MODES_RULES`); in delegate mode, MCP reaches `tracking_manage` only through that sub-agent.
+The review rules reach the sidebar prompt, the `review-modes` manual topic (MCP and the agent backend) and Writer sub-agents from one constant (`WRITER_REVIEW_MODES_RULES`); in delegate mode, MCP reaches `tracking_manage` only through that sub-agent. Writer `ok` results from `tracking_list` and `tracking_manage` also carry `REVIEW_RULE_NOTE`, so direct-mode MCP clients that never pull the manual still see the rule.
 
 Both shells run the same `EditReviewSession.wait_for_review()`:
 

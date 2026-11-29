@@ -286,6 +286,7 @@ def test_indexes_add_mark():
     tool = IndexesAddMark()
     ctx = MagicMock()
     doc = ctx.doc
+    doc.getPropertyValue.return_value = False
     cursor_mock = MagicMock()
     cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getText().createTextCursor.return_value = cursor_mock
@@ -310,6 +311,7 @@ def test_indexes_add_mark_bibliography_sets_fields_before_insert():
     tool = IndexesAddMark()
     ctx = MagicMock()
     doc = ctx.doc
+    doc.getPropertyValue.return_value = False
     cursor_mock = MagicMock()
     cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
     doc.getText().createTextCursor.return_value = cursor_mock

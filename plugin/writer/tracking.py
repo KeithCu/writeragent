@@ -298,6 +298,20 @@ def _agent_review_mode() -> Any | None:
         return None
 
 
+REVIEW_RULE_NOTE = (
+    "Resolving tracked changes is the user's decision: accept or reject one only when the user "
+    "asks you to, never on your own initiative."
+)
+
+
+def _with_review_rule(doc: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Append REVIEW_RULE_NOTE to an ok Writer result's message so MCP clients that never read the manual see the rule."""
+    if result.get("status") == "ok" and is_writer(doc):
+        msg = result.get("message")
+        result["message"] = f"{msg} {REVIEW_RULE_NOTE}" if msg else REVIEW_RULE_NOTE
+    return result
+
+
 class TrackChangesList(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # type: ignore[misc]
     """List all tracked changes (redlines) in the document."""
 
@@ -376,7 +390,7 @@ class TrackChangesList(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # type
             result["next_index"] = end
         if agent_mode is not None:
             result["agent_review_mode"] = agent_mode
-        return result
+        return _with_review_rule(doc, result)
 
 
 class TrackChangesShow(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # type: ignore[misc]
@@ -429,7 +443,7 @@ class ManageTrackedChanges(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # 
     """Accept or reject tracked changes: one by index, or all.
 
     One tool for the four verbs: they share the redline-select and dispatch path
-    and differ only by verb and index.
+    and differ only by verb and index. On Writer, ok results append REVIEW_RULE_NOTE.
     """
 
     uno_services: list[str] | None = _TRACK_CHANGES_UNO_SERVICES  # type: ignore[assignment]
@@ -457,11 +471,11 @@ class ManageTrackedChanges(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         action = kwargs["action"]
         if action in ("accept_all", "reject_all"):
-            return self._execute_all(ctx, is_accept=(action == "accept_all"))
+            return _with_review_rule(ctx.doc, self._execute_all(ctx, is_accept=(action == "accept_all")))
         index = kwargs.get("index")
         if index is None or index < 0:
             return self._tool_error("Valid integer index is required for action='%s'." % action)
-        return self._execute_single(ctx, index, is_accept=(action == "accept"))
+        return _with_review_rule(ctx.doc, self._execute_single(ctx, index, is_accept=(action == "accept")))
 
     def _undo_error(self, ctx: ToolContext, problem: str,
                     log_message: str = "tracking_manage: undo of a bad resolve failed",

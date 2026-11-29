@@ -748,10 +748,11 @@ def test_blank_memory_adds_no_profile_block(services: tuple[str, ...], stored_me
 
 
 def test_never_resolve_bullet_covers_off_while_user_records() -> None:
-    """In off-while-recording, tracking.py (agent_self_resolution_block_reason / redline_is_agent_change) only guards agent-authored redlines, so the prompt rule must cover it (followups 2753)."""
-    bullets = [line for line in WRITER_REVIEW_MODES_RULES.splitlines() if "NEVER accept or reject" in line]
+    """In off-while-recording, tracking.py (agent_self_resolution_block_reason / redline_is_agent_change) only guards agent-authored redlines, so the prompt rule must cover every mode (followups 2753)."""
+    bullets = [line for line in WRITER_REVIEW_MODES_RULES.splitlines() if "never on your own initiative" in line]
     assert len(bullets) == 1
-    assert "off while the user records" in bullets[0]
+    assert "In every mode" in bullets[0]
+    assert "when the user explicitly asks" in bullets[0]
 
 
 def test_writer_specialized_sub_agent_gets_review_rules() -> None:

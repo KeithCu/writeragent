@@ -249,21 +249,21 @@ def flag_tracked(result: dict[str, Any]) -> None:
     Callers decide from what was recorded (``record_write``'s recording state for inserts, a verified
     redline or primitive result, or ``EditReviewSession.left_tracked_changes``), never from the review
     mode, which can change between the edit and the result. Call once per result after the message is
-    final (the note is appended). In Record/Wait the result also carries review_mode and the
-    do-not-resolve note; the mode is read here on every result because the user can switch it
-    mid-session, and in Off the note is left out.
+    final (the note is appended). In Record/Wait the result also carries review_mode, read here on
+    every result because the user can switch it mid-session; the do-not-resolve note is appended in
+    every mode, since every caller reports a recorded edit (including Off while the user records).
     """
     result["tracked"] = True
     result["pending_review"] = True
     mode = get_agent_edit_review_mode()
     if mode != "off":
         result["review_mode"] = mode
-        note = (
-            "Applied as a tracked change pending the user's review — do not accept or reject it"
-            " yourself, and you will not be notified whether it is later accepted or rejected."
-        )
-        msg = result.get("message") or ""
-        result["message"] = f"{msg} {note}" if msg else note
+    note = (
+        "Applied as a tracked change pending the user's review — do not accept or reject it"
+        " yourself, and you will not be notified whether it is later accepted or rejected."
+    )
+    msg = result.get("message") or ""
+    result["message"] = f"{msg} {note}" if msg else note
 
 
 def flag_tracked_delete(result: dict[str, Any], what: str) -> None:
