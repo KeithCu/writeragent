@@ -24,7 +24,7 @@ from plugin.ppt_master.adapter.uno_pptx_import import (
     load_pptx_as_impress_doc,
 )
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import close_draw_family_doc, with_native_doc
 
 
 def _add_text_slide(doc, index: int) -> None:
@@ -55,7 +55,7 @@ def _build_deck(ctx, path: Path, slides: int) -> None:
             (create_property_value("FilterName", "Impress MS PowerPoint 2007 XML"),),
         )
     finally:
-        doc.close(True)
+        close_draw_family_doc(doc)
 
 
 @native_test
@@ -121,7 +121,7 @@ def test_pptx_source_load_keeps_user_lock_and_is_not_adopted_uno(ctx):
         finally:
             if copy is not None:
                 close_scratch_document(copy)
-            user_doc.close(True)
+            close_draw_family_doc(user_doc)
 
         copy2 = load_pptx_as_impress_doc(ctx, pptx_path)
         assert copy2 is not None
@@ -177,7 +177,7 @@ def test_import_replaces_placeholders_and_keeps_imported_title_uno(ctx, doc):
                 (create_property_value("FilterName", "Impress MS PowerPoint 2007 XML"),),
             )
         finally:
-            src.close(True)
+            close_draw_family_doc(src)
 
         target_page = doc.getDrawPages().getByIndex(0)
         target_page.getByIndex(0).setString("OLD")
@@ -200,7 +200,7 @@ def test_import_replaces_placeholders_and_keeps_imported_title_uno(ctx, doc):
             assert non_empty == ["TITLE TEXT", "BODY", "RECT"], texts
             assert "OLD" not in texts
         finally:
-            reopened.close(True)
+            close_draw_family_doc(reopened)
 
 
 @native_test
@@ -234,7 +234,7 @@ def test_failed_copy_keeps_target_shapes_uno(ctx, doc):
                 (create_property_value("FilterName", "Impress MS PowerPoint 2007 XML"),),
             )
         finally:
-            src.close(True)
+            close_draw_family_doc(src)
 
         target_page = doc.getDrawPages().getByIndex(0)
         target_page.getByIndex(0).setString("USER TITLE")
@@ -311,7 +311,7 @@ def test_import_pptx_slide_to_odp_leaves_no_document_open_uno(ctx):
                 texts = [str(getattr(rpage.getByIndex(i), "String", "") or "") for i in range(rpage.getCount())]
                 assert "Slide 0" in texts, texts
             finally:
-                reopened.close(True)
+                close_draw_family_doc(reopened)
         finally:
             close_scratch_document(target_doc)
 
