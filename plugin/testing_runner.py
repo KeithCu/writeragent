@@ -181,7 +181,7 @@ class HarnessOffice:
         self.stderr_lock: threading.Lock = threading.Lock()
         self.stderr_application_error: bool = False
         self.stderr_tail: list[str] = []
-        self.recycle_after_suite: bool = False
+        self.recycle_reasons: list[str] = []
         self.lc: SimpleNamespace = SimpleNamespace(**_LC_INITIAL)
         self.urp_bridge_dead: bool = False
         self.throwaway_profile_dirs: list[Path] = []
@@ -237,13 +237,15 @@ class HarnessOffice:
             return None
         return proc.poll()
 
-    def request_recycle(self) -> None:
-        self.recycle_after_suite = True
+    def request_recycle(self, reason: str) -> None:
+        reason = reason or "unspecified"
+        if reason not in self.recycle_reasons:
+            self.recycle_reasons.append(reason)
 
-    def consume_recycle_request(self) -> bool:
-        wanted = self.recycle_after_suite
-        self.recycle_after_suite = False
-        return wanted
+    def consume_recycle_request(self) -> str:
+        reasons = ", ".join(self.recycle_reasons)
+        self.recycle_reasons.clear()
+        return reasons
 
 
 # The single HarnessOffice holds the process-wide office lifecycle and options.
@@ -1434,20 +1436,20 @@ def _open_keeper(ctx: Any) -> Any:
     return doc
 
 
-def _recycle_harness_office(old_ctx: Any) -> tuple[Any, Any]:
+def _recycle_harness_office(old_ctx: Any, reason: str) -> tuple[Any, Any]:
     """Kill the current soffice and bootstrap a fresh one.
 
     Do **not** ``close`` leftover docs first — that is the hung path.
     Do **not** mark URP dead unless the new bootstrap fails.
     """
-    _progress_verbose("LIFECYCLE recycle office start")
+    _progress_verbose("LIFECYCLE recycle office start reason=%s" % reason)
     _terminate_bootstrap_soffice()
     time.sleep(0.5)
     _office.reset_death_signals(clear_proc=True)
     _office.lc.last_end_pids = ""
-    from tests.testing_utils import _NATIVE_DOC_POOL
+    from tests.testing_utils import forget_office_documents
 
-    _NATIVE_DOC_POOL.clear()
+    forget_office_documents()
     try:
         new_ctx = _bootstrap_office()
         _rebootstrap_ctx(new_ctx)
@@ -1455,16 +1457,16 @@ def _recycle_harness_office(old_ctx: Any) -> tuple[Any, Any]:
         if not _office.options.use_user_profile:
             new_keeper = _open_keeper(new_ctx)
         _progress_verbose(
-            "LIFECYCLE recycle office after impress done pids=%s"
-            % _soffice_pids()
+            "LIFECYCLE recycle office done reason=%s pids=%s"
+            % (reason, _soffice_pids())
         )
         return new_ctx, new_keeper
     except Exception as exc:
         _progress(
-            "LIFECYCLE recycle office after impress failed err=%s:%s"
-            % (type(exc).__name__, exc)
+            "LIFECYCLE recycle office failed reason=%s err=%s:%s"
+            % (reason, type(exc).__name__, exc)
         )
-        _mark_urp_dead(exc, "recycle office after impress")
+        _mark_urp_dead(exc, "recycle office (%s)" % reason)
         return old_ctx, None
 
 
@@ -1791,7 +1793,7 @@ def run_module_suite(
                 _progress(f"TEST end {qual} FAIL {e}")
                 record_test_end(qual, "FAIL")
                 if e.killed:
-                    _office.request_recycle()
+                    _office.request_recycle("timeout")
                 break
             except unittest.SkipTest as e:
                 total_passed += 1
@@ -2080,15 +2082,17 @@ def run_all_tests(ctx: Any) -> str:
                                 "OFFICE RESOURCES after %s %s"
                                 % (suite_name, _soffice_resources_note())
                             )
-                        if office.consume_recycle_request():
+                        reason = office.consume_recycle_request()
+                        if reason:
                             more = i + 1 < len(ordered_candidates)
                             if more:
-                                ctx, keeper_doc = _recycle_harness_office(ctx)
+                                ctx, keeper_doc = _recycle_harness_office(ctx, reason)
                             else:
                                 # GHA 34551644954: rebootstrap then hung the next
                                 # scalc load. No remaining suites — just kill.
                                 _progress_verbose(
-                                    "LIFECYCLE recycle office skipped; no remaining suites"
+                                    "LIFECYCLE recycle office skipped reason=%s; no remaining suites"
+                                    % reason
                                 )
                                 skip_keeper_close = True
                     except Exception as e:

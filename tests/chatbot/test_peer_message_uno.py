@@ -129,7 +129,7 @@ def _close(doc):
         # Leftover hidden docs poison later suites' close_doc (34544965319).
         from plugin.testing_runner import current_office
 
-        current_office().request_recycle()
+        current_office().request_recycle("peer close skipped")
         return None
     _progress("peer_message_uno: close_doc start uid=%s" % uid)
     TestingFactory.close_doc(doc)
@@ -184,7 +184,7 @@ def _teardown_peer_pair(writer, impress, ctx=None):
         if _windows_skip_impress_close():
             # A second raw close can exit soffice; skip and recycle instead.
             _progress("peer_message_uno: skip second impress close (windows)")
-            current_office().request_recycle()
+            current_office().request_recycle("peer second impress close skipped")
             return None, None
         _progress("peer_message_uno: close impress start")
         close_draw_family_doc(impress)
@@ -197,7 +197,7 @@ def _teardown_peer_pair(writer, impress, ctx=None):
         # Request recycle so later suites do not inherit a wedged office.
         global _windows_impress_raw_closed
         _windows_impress_raw_closed = True
-        current_office().request_recycle()
+        current_office().request_recycle("peer impress raw close")
         _progress("peer_message_uno: skip writer close after impress")
         return None, None
     _progress("peer_message_uno: close writer start")

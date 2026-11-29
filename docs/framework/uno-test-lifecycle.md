@@ -16,7 +16,11 @@ Windows CI harness cleanup notes (if present under `docs/archive/`).
 |------|--------|------|-------|
 | Calc `@with_native_doc` | Yes (wipe-and-reuse pool) | Factory only on first use / dead pool | Close and replace on every platform if reset fails (even on Windows with leftovers > 0, so watch for `scalc` factory hangs on the next Windows dispatch); `_reset_calc_doc` also drops pivot tables (`DataPilotTables`) because a pivot left on Sheet1 is written out again over later tests' cells when reloaded, causing `#SPILL!` (`Err:541`) in LibreOffice 26.8 (`ScDPObject::Output`) |
 | Writer `@with_native_doc` | Yes (wipe-and-reuse pool by default across all platforms; pass `reuse=False` for fresh doc; notebook suites `test_notebook_runner_uno` and `test_writer_importer_uno` use a separate `notebook_host` pool on all platforms because `_reset_writer_doc` does not clear `WriterAgentNotebookJson` or form-run listeners) | Factory on first use / dead pool | Close only if reset fails or `reuse=False` |
-| Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0: skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows bare `close(True)` with automatic GC paused). Math OLE Draw still uses `close_doc` so that skip stays |
+| Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0 (foreign non-keeper, non-pooled Writers open): skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows bare `close(True)` with automatic GC paused). Math OLE Draw still uses `close_doc` so that skip stays |
+
+- **Foreign leftover count:** `prepare_windows_writer_factory` (`tests/testing_utils.py`) counts only Writers the harness did not open (excluding the keeper and every document currently in `_NATIVE_DOC_POOL`), so pooled Writers and `notebook_host` do not trigger Calc reuse or Draw-family close skips.
+- **Recycle reset:** `_recycle_harness_office` calls `forget_office_documents()` so the cached `leftover_open` count resets to `0` in the new office.
+- **Recycle reasons:** `HarnessOffice.request_recycle(reason)` / `consume_recycle_request()` preserve distinct reasons so `LIFECYCLE recycle office ... reason=...` logs why the office was recycled.
 
 The Writer wipe (`_reset_writer_doc` in `tests/testing_utils.py`) runs about once per Writer UNO test, and every UNO call in it is a round trip over the bridge, so it is kept short:
 
@@ -152,7 +156,7 @@ killed soffice).
 
 Windows `_close` therefore drops the proxy on every Writer/Calc
 (`skip close (windows) uid=…`) and asks the runner to recycle soffice
-(`LIFECYCLE recycle office after impress`) after this suite. Impress
+(`LIFECYCLE recycle office start reason=peer close skipped`) after this suite. Impress
 still runs last; teardown keeps the raw Impress `close(True)` +
 `setActiveFrame` path and does not `close_doc` the sibling Writer.
 
@@ -779,7 +783,7 @@ when leftover Writer is already open — not
 `close_draw_family: raw close(True)` / `LIFECYCLE office dead after
 close doc_type=impress`), then the peer file last (six peer
 `TEST end … OK`), then
-`LIFECYCLE recycle office skipped; no remaining suites`.
+`LIFECYCLE recycle office skipped reason=...; no remaining suites`.
 
 GHA 35466498641 (`fd0ce933`, leftover_open=0 so the Hidden skips
 above did **not** fire): seven Writer UNO tests failed on Windows
@@ -1072,7 +1076,7 @@ A `*_uno.py` module that raises on import or exec (such as `ImportError`, `Synta
 
 ## Per-test timeout
 
-Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(timeout=...)`, or `WRITERAGENT_UNO_TEST_TIMEOUT`). At the deadline, the watchdog prints `TIMEOUT <qual> after <N>s: stopping soffice`, dumps all thread tracebacks to `sys.__stderr__`, and kills the `soffice` process tree (`kill_process_tree`). Killing the office unblocks a hung URP call with a disposal, which `run_module_suite` turns into `_NativeTestTimeout`: the test FAILs, remaining tests in that module are logged as `NOT RUN after timeout: ...` (not counted as failures), and `_office.request_recycle()` restarts a fresh office before the next suite. A hard `faulthandler.dump_traceback_later(..., exit=True)` fires at `timeout + 30 s` (`_NATIVE_TEST_KILL_GRACE_SEC`) for hangs that killing `soffice` cannot unblock (such as a pure-Python wait).
+Each native test arms `_NativeTestWatchdog` (30 s default, or `@native_test(timeout=...)`, or `WRITERAGENT_UNO_TEST_TIMEOUT`). At the deadline, the watchdog prints `TIMEOUT <qual> after <N>s: stopping soffice`, dumps all thread tracebacks to `sys.__stderr__`, and kills the `soffice` process tree (`kill_process_tree`). Killing the office unblocks a hung URP call with a disposal, which `run_module_suite` turns into `_NativeTestTimeout`: the test FAILs, remaining tests in that module are logged as `NOT RUN after timeout: ...` (not counted as failures), and `_office.request_recycle("timeout")` restarts a fresh office before the next suite. A hard `faulthandler.dump_traceback_later(..., exit=True)` fires at `timeout + 30 s` (`_NATIVE_TEST_KILL_GRACE_SEC`) for hangs that killing `soffice` cannot unblock (such as a pure-Python wait).
 
 ## CI shards
 

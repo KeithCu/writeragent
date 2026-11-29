@@ -204,14 +204,16 @@ def reactivate_harness_keeper(desktop=None) -> bool:
 
 
 def prepare_windows_writer_factory(ctx) -> int:
-    """Harness-only: log leftover paste Writers and reactivate the keeper.
+    """Harness-only: log foreign leftover Writers and reactivate the keeper.
 
-    After HTML paste on Windows, leftover paste Writers (uids 26/27) stay open when
-    ``close`` is skipped; closing them wedges later factory loads. Harness Writers are
-    closed normally. Enum leftovers (read-only; safe before load) and ``setActiveFrame``
-    the keeper—do not close paste leftovers. Returns how many non-keeper Writers are still
-    open. Windows-only caller. Call before every Windows ``private:factory/`` load (Writer
-    or Calc).
+    After HTML paste on Windows, kept paste Writers (for example from
+    ``rich_html``) stay open when ``close`` is skipped; closing them wedges
+    later factory loads. Enumerate Writers the harness did not open (neither
+    the keeper nor any document in ``_NATIVE_DOC_POOL``), cache that count, and
+    ``setActiveFrame`` the keeper without closing paste leftovers. The enum is
+    read-only and safe before a load. Returns how many non-harness Writers are
+    still open. Windows-only caller. Call before every Windows
+    ``private:factory/`` load (Writer or Calc).
     """
     if ctx is None:
         return 0
@@ -220,18 +222,26 @@ def prepare_windows_writer_factory(ctx) -> int:
 
     desktop = get_desktop(ctx)
     keeper = _STATE.keeper_uid
+    pooled_uids = sorted(
+        uid
+        for uid in (_writer_doc_uid(d) for d in _NATIVE_DOC_POOL.values())
+        if uid
+    )
+    harness_uids = set(pooled_uids)
+    if keeper:
+        harness_uids.add(keeper)
     leftover_uids = []
     leftover_frames = []
     for uid, doc in _iter_open_writer_docs(desktop):
-        if not uid or uid == keeper:
+        if not uid or uid in harness_uids:
             continue
         leftover_uids.append(uid)
         leftover_frames.append(_writer_frame_name(doc) or "-")
     leftover_open = len(leftover_uids)
     _set_windows_leftover_open(leftover_open)
     _progress(
-        "html_paste_writer: leftovers open=%s uids=%s frames=%s keeper=%s"
-        % (leftover_open, leftover_uids, leftover_frames, keeper or "-")
+        "html_paste_writer: leftovers open=%s uids=%s frames=%s keeper=%s pooled=%s"
+        % (leftover_open, leftover_uids, leftover_frames, keeper or "-", pooled_uids)
     )
     reactivate_harness_keeper(desktop)
     return leftover_open
@@ -240,6 +250,7 @@ def prepare_windows_writer_factory(ctx) -> int:
 # Last leftover count from prepare lives on _STATE.leftover_open;
 # native_doc's Calc-reuse and Draw-family-close checks and skip_windows_cross_app_factory
 # read the cached count, because walking desktop.getComponents() there can hang after a paste.
+# Only Writers the harness did not open (not keeper, not pooled) count here.
 
 
 def _set_windows_leftover_open(n: int) -> None:
@@ -247,12 +258,22 @@ def _set_windows_leftover_open(n: int) -> None:
     _STATE.leftover_open = int(n or 0)
 
 
+def forget_office_documents() -> None:
+    """Clear pooled documents and cached leftover count after office recycle.
+
+    The runner calls this when it replaces soffice, because the new office
+    holds none of the old documents.
+    """
+    _NATIVE_DOC_POOL.clear()
+    _set_windows_leftover_open(0)
+
+
 def _windows_leftover_open() -> int:
     return int(_STATE.leftover_open or 0)
 
 
 def _windows_should_reuse_calc(ctx) -> bool:
-    """True when leftover Writers are open on Windows, because a new scalc factory hangs."""
+    """True when Writers the harness did not open (kept paste Writers) are open on Windows, because a new scalc factory hangs with them open (lifecycle doc 34593327841, 34643210006)."""
     if ctx is None or sys.platform != "win32":
         return False
     return _windows_leftover_open() > 0
@@ -549,12 +570,12 @@ def _windows_should_skip_math_ole_close(uid: str = "") -> bool:
 def _windows_should_skip_draw_family_close() -> bool:
     """True when native_doc must not close Impress/Draw on Windows.
 
-    With a leftover paste Writer open, ``close_draw_family_doc`` on win32 can
-    kill soffice during raw ``close(True)`` and abort the runner. Skip
-    ``close_draw_family_doc`` on win32 only when ``_windows_leftover_open() > 0``.
-    The caller drops the proxy and requests a suite-end recycle. Peer
-    skip-close uses the same rule. Math OLE Draw still uses ``close_doc``
-    with its own skip. Harness-only; not a product fix.
+    When Writers the harness did not open (kept paste Writers) are open,
+    ``close_draw_family_doc`` on win32 can kill soffice during raw ``close(True)``
+    and abort the runner. Skip ``close_draw_family_doc`` on win32 only when
+    ``_windows_leftover_open() > 0``. The caller drops the proxy and requests a
+    suite-end recycle. Peer skip-close uses the same rule. Math OLE Draw still
+    uses ``close_doc`` with its own skip. Harness-only; not a product fix.
     """
     if sys.platform != "win32":
         return False
@@ -1529,7 +1550,7 @@ class TestingFactory:
                                 % leftover_open
                             )
                             doc = None
-                            current_office().request_recycle()
+                            current_office().request_recycle("%s close skipped" % doc_type)
                             _log_office_health_after_close(ctx, doc_type)
                         else:
                             _progress(
