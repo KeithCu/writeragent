@@ -99,6 +99,7 @@ from plugin.writer.hyperlink_fixup import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from plugin.framework.tool import ToolContext
 
 
@@ -249,20 +250,25 @@ def _raise_if_document_index(doc: Any) -> None:
         )
 
 
+def _has_list_label(para: Any) -> bool:
+    return bool(uno_read(lambda: para.getPropertyValue("ListLabelString"), ""))
+
+
 def _numbered_paragraph_count(doc: Any, limit: int | None = None) -> int:
-    """Count top-level non-table paragraphs with a ``ListLabelString`` (``FN_UNO_PARA_NUM_STRING``, ``sw/source/core/unocore/unocrsrhelper.cxx``).
+    """Count top-level non-table paragraphs with a ``ListLabelString``
+    (``FN_UNO_PARA_NUM_STRING``, ``sw/source/core/unocore/unocrsrhelper.cxx``).
 
     ``summarize_written_blocks`` counts only top-level slots (``_BlockLoStyleExtractor`` in
     ``html_import_styles.py`` skips table content), so skipping ``TextTable`` elements here
     keeps the ``limit`` window aligned with ``paragraph_count``.
     """
-    paras = (
+    paras: Iterator[Any] = (
         el for el in iter_elements(doc.getText().createEnumeration())
         if not supports_service(el, "com.sun.star.text.TextTable")
     )
     if limit is not None:
         paras = itertools.islice(paras, limit)
-    return sum(1 for el in paras if uno_read(lambda p=el: p.getPropertyValue("ListLabelString"), ""))
+    return sum(1 for el in paras if _has_list_label(el))
 
 
 def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, ranges: list[Any]) -> None:
