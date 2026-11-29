@@ -32,7 +32,7 @@ The 50 test cases live in [`ideas.md`](ideas.md) (20 Writer, 20 Calc, 5 Draw, 5 
 
 ## Hybrid Evaluation Strategy for Draw, Flowcharts & Images (New)
 
-`DrawWorld` in `eval_worlds.py` shipped the tree/`shape_connect` path (no separate `--backend drawjson`). Remaining gaps: `image_generate`, vision/multimodal, and LO geometry/z-order. **Screenshots are not needed**.
+`DrawWorld` in `eval_worlds.py` shipped the tree/`shape_connect` path (no separate `--backend drawjson`) and is now frozen. Remaining gaps (`image_generate`, vision/multimodal, and LO geometry/z-order) belong to the `--backend lo` lane (`tools_lo.py` / `test_*_uno.py`), not `DrawWorld` simulator work. **Screenshots are not needed**.
 
 **Recommended path (non-LO first)**:
 - **DrawWorld** (shipped): Keeps in-memory shapes and renders them with the live `build_shape_tree` (`plugin/draw/tree.py`). Supports `shape_get_tree`, `shape_upsert` (flowchart-*, connectors), `shape_connect`, `shape_group`, `shape_get_summary`. `dispatch_string_tool` extended for Draw tools. Final state for judging = serialized tree JSON (structural diff on nodes, connections, text, geometry with tolerances) or LLM-as-Judge on tree.
@@ -60,7 +60,7 @@ See previous analysis for architecture diagram (StringBackend → DrawJSONBacken
 ### A. Expand Test Suite (Completed hardening)
 - Hardened key tests in [`scripts/prompt_optimization/dataset.py`](scripts/prompt_optimization/dataset.py) (BULK_CLEANUP, REFORMAT_RESUME, LOGICAL_REWRITING, TABLE_ENGINEERING, BULLET_CONSISTENCY, TAX_COLUMN, STYLE_CONSISTENCY, COMMENT_MANAGEMENT) with stricter instructions, edge cases, precise rubrics referencing judge weights/gold, expanded contains/rejects, tool hints (per plan). TABLE_FROM_MESS and structural Draw/Calc kept as baseline. No new full tests added ("don't go crazy").
 - Ported/updated from [`ideas.md`](ideas.md).
-- Categorize by LO requirement (see above). Update `AGENTS.md` after changes.
+- Categorize by LO requirement (see above).
 
 ### B. Multimodal & Image Evaluation
 - Mock `image_generate` + tree/image node in state.
@@ -79,7 +79,6 @@ See previous analysis for architecture diagram (StringBackend → DrawJSONBacken
 ### E. LO Transition Strategy
 - Keep `--backend string` (WriterWorld / DrawWorld / CalcWorld) as primary for speed/CI.
 - LO for validation of specialized tools (`ToolWriterSpecialBase`, `ToolDrawSpecialBase`, `shape_get_tree`).
-- Update `AGENTS.md` prompt optimization section with hybrid guidance.
 
 ### F. Calc `=PY()` placement (shipped in the 17-task pack)
 
