@@ -17,7 +17,7 @@ from plugin.doc.document_file_tools import (
 from plugin.doc.document_research import resolve_file_target
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, DocumentType
 from plugin.framework.tool import ToolRegistry
-from plugin.scripting.sandbox import path_from_file_url
+from plugin.framework.url_utils import path_from_file_url
 
 
 def _make_model(url: str = "file:///tmp/test.odt", uid: str = "uid-1", *, modified: bool = False, read_only: bool = False):

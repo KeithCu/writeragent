@@ -63,6 +63,7 @@ COMPUTE_PLUGIN_FILES = (
     "plugin/framework/module_graph.py",
     "plugin/framework/thread_guard.py",
     "plugin/framework/uno_bootstrap.py",
+    "plugin/framework/url_utils.py",
     "plugin/framework/worker_pool.py",
     "plugin/scripting/__init__.py",
     "plugin/scripting/calc_range.py",

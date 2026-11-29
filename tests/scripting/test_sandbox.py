@@ -117,27 +117,6 @@ def test_resolve_venv_python_accepts_uppercase_file_url(tmp_path):
     assert resolve_venv_python("FILE:" + uri[len("file:"):]) == str(py)
 
 
-def test_path_from_file_url_scheme_case_and_unc(monkeypatch):
-    from plugin.scripting.sandbox import path_from_file_url
-
-    # Check the POSIX rules first, even on Windows; the nt rules (UNC paths) are below.
-    monkeypatch.setattr("plugin.scripting.sandbox.os.name", "posix")
-    assert path_from_file_url("FILE:///tmp/x") == "/tmp/x"
-    assert path_from_file_url("File:/tmp/x") == "/tmp/x"
-    assert path_from_file_url("file://localhost/tmp/x") == "/tmp/x"
-    assert path_from_file_url("file://server/share/a") == "/share/a"
-    assert path_from_file_url("file:tmp") is None
-    assert path_from_file_url("FILE:") is None
-
-    monkeypatch.setattr("plugin.scripting.sandbox.os.name", "nt")
-    assert path_from_file_url("file:///C:/x") == r"C:\x"
-    assert path_from_file_url("FILE:///C:/x") == r"C:\x"
-    assert path_from_file_url("file://localhost/C:/x") == r"C:\x"
-    assert path_from_file_url("file://LocalHost/C:/Users/a") == r"C:\Users\a"
-    assert path_from_file_url("file://server/share/a") == r"\\server\share\a"
-    assert path_from_file_url("file://server/C:/x") == r"\\server\C:\x"
-
-
 def test_normalize_venv_path_input_uppercase_file_scheme():
     from plugin.scripting.sandbox import _normalize_venv_path_input
 

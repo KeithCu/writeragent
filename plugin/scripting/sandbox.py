@@ -15,7 +15,6 @@ import os
 import sys
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlparse
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -28,6 +27,7 @@ from plugin.framework.deal_shim import (
     ascii_bounded, str_bounded,
 )
 from plugin.framework.uno_bootstrap import set_alias_authorizer
+from plugin.framework.url_utils import path_from_file_url
 
 # CrossHair patches this module attribute to shrink basename preconditions.
 _DEAL_BASENAME_LEN = DEAL_MAX_PATH
@@ -484,38 +484,6 @@ def wrap_command_for_sandbox(
 
 
 # --- Interpreter resolution ---
-
-
-def path_from_file_url(raw: str) -> str | None:
-    """Convert a ``file://`` / ``file:/`` URL to a filesystem path (stdlib only)."""
-    # crosshair: off
-    # file: URLs are normalized case-insensitively with RFC 8089 localhost handling and correct UNC
-    # formatting so paths like FILE:///tmp/x and file://localhost/C:/x resolve safely.
-    text = raw.strip()
-    if len(text) < 5 or text[:5].lower() != "file:":
-        return None
-    text = "file:" + text[5:]
-    if text.startswith("file:/") and not text.startswith("file://"):
-        text = "file://" + text[len("file:") :]
-    if not text.startswith("file://"):
-        return None
-    parsed = urlparse(text)
-    unquoted = unquote(parsed.path)
-    host = parsed.netloc
-    if host.lower() == "localhost":
-        host = ""
-    if os.name == "nt":
-        if host:
-            tail = unquoted[1:] if unquoted.startswith("/") else unquoted
-            tail = tail.replace("/", "\\")
-            path = "\\\\" + host + ("\\" + tail if tail else "")
-        elif len(unquoted) >= 3 and unquoted[0] == "/" and unquoted[2] == ":":
-            path = unquoted[1:].replace("/", "\\")
-        else:
-            path = unquoted
-    else:
-        path = unquoted
-    return path or None
 
 
 def _normalize_venv_path_input(venv_dir: str) -> str:
