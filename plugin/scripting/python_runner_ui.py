@@ -496,6 +496,8 @@ class NativePythonScriptDialog:
                 if not script_origin_is_writable(origin):
                     set_control_text(lbl, read_only_helper_message())
                     return
+                if not self._confirm_unsaved_before_replace():
+                    return
                 if show_approval_dialog(
                     ctx,
                     _("Are you sure you want to delete script '%s'?") % real_name,
@@ -537,6 +539,8 @@ class NativePythonScriptDialog:
 
         def _on_cancel() -> None:
             log.debug("native script dialog: BtnCancel")
+            if not self._confirm_unsaved_before_replace():
+                return
             if self._modeless:
                 self.close()
             else:

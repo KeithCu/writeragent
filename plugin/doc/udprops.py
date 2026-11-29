@@ -10,8 +10,9 @@ do not load the chat-context module.
 
 from __future__ import annotations
 
+import json
 import logging
-from typing import Any
+from typing import Any, Callable
 
 import uno
 
@@ -60,6 +61,38 @@ def read_document_property(model: Any, name: str, default: Any = None) -> Any:
     if uno_call(lambda: bool(props.getPropertySetInfo().hasPropertyByName(name)), "Check property existence"):
         return uno_call(lambda: props.getPropertyValue(name), "Get property value")
     return default
+
+
+def read_json_dict_property(
+    model: Any,
+    name: str,
+    *,
+    label: str = "",
+    reader: Callable[[Any, str, Any], Any] = read_document_property,
+) -> dict[str, Any] | None:
+    """Read and parse a JSON-object document property.
+
+    Returns ``None`` when reading the property fails (so callers do not mark
+    an unloaded registry as loaded), ``{}`` when the property is absent, empty,
+    or unparsable, and the decoded ``dict`` otherwise. Re-raises disposal.
+    """
+    desc = label or name
+    try:
+        raw = reader(model, name, None)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.exception("Failed to load %s from document property", desc)
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        return {}
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError(f"Expected dict in {desc}, got {type(payload).__name__}")
+    except Exception:
+        log.warning("%s payload is unparsable; resetting to empty", desc, exc_info=True)
+        return {}
+    return payload
 
 
 def get_document_property(model: Any, name: str, default: Any = None) -> Any:

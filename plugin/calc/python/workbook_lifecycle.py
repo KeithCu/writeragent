@@ -37,6 +37,7 @@ from plugin.calc.python.geometric_recalc import (
 )
 from plugin.calc.python.spill import arm_spill_registry
 from plugin.calc.python.workbook_state import WorkbookState
+from plugin.framework.doc_type import is_calc
 from plugin.framework.errors import best_effort
 from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import is_scratch_uid
@@ -53,7 +54,6 @@ __all__ = [
     "ensure_calc_workbook_unload_resets_python",
     "ensure_python_session_cleared_on_unload",
     "install_global_document_event_listener",
-    "is_calc_document",
     "rekey_listener",
     "reset_listeners_for_tests",
 ]
@@ -308,19 +308,11 @@ _SAVE_DONE_EVENTS = frozenset({"OnSaveDone", "OnSaveAsDone", "OnSaveToDone"})
 _OPEN_EVENTS = frozenset({"OnLoadFinished", "OnNew", "OnLoad", "OnCreate"})
 
 
-def is_calc_document(doc: Any) -> bool:
-    """True when *doc* is a Calc SpreadsheetDocument, swallowing disposed/UNO errors."""
-    try:
-        return bool(doc and doc.supportsService("com.sun.star.sheet.SpreadsheetDocument"))
-    except Exception:
-        return False
-
-
 def _geometric_open_job(ctx: Any, doc: Any) -> None:
     maybe_geometric_on_document_open(ctx, doc)
     # Wire OnUnload here so closing the workbook resets its kernel and
     # geometric state; client-side clear cannot reach soffice.
-    if is_calc_document(doc):
+    if is_calc(doc):
         state = best_effort(lambda: WorkbookState.for_doc(doc), "python_workbook_lifecycle: unload listener install")
         if state is not None:
             best_effort(lambda: arm_spill_registry(ctx, doc, state), "python_workbook_lifecycle: spill registry arm")
@@ -330,7 +322,7 @@ def _doc_from_event(event: Any) -> Any | None:
     # UNO getattr on a disposed ViewController raises RuntimeException (not AttributeError),
     # so getattr(..., None) is not enough — common on unload / Draw teardown during tests.
     # Factory ``OnNew`` / ``OnCreate`` for a hidden ``scalc`` often has Source=doc
-    # but getCurrentController() throws — do not skip ``is_calc_document(source)``.
+    # but getCurrentController() throws — do not skip ``is_calc(source)``.
     try:
         controller = event.ViewController
         if controller is not None:
@@ -341,7 +333,7 @@ def _doc_from_event(event: Any) -> Any | None:
         source = event.Source
     except Exception:
         source = None
-    if source is not None and is_calc_document(source):
+    if source is not None and is_calc(source):
         return source
     try:
         if source is not None:
@@ -382,8 +374,7 @@ class _GlobalDocumentEventListener(BaseDocumentEventListener):
             except Exception:
                 log.warning("geometric recalc on open failed", exc_info=True)
         if name == "OnLoadFinished" or name in _SAVE_DONE_EVENTS:
-            # Lazy: auto_open imports is_calc_document from this module, and Run Python Script
-            # imports this module in Writer.
+            # Lazy: Run Python Script imports this module in Writer.
             from plugin.calc.excel_py_convert.auto_open import (
                 maybe_convert_excel_py_document,
                 maybe_export_excel_py_on_save,

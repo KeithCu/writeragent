@@ -29,6 +29,7 @@ from typing import Any
 
 from plugin.calc.python.cell_discovery import sheet_name_of
 from plugin.calc.python.workbook_state import SETTLE_DELAY_SEC, WorkbookState
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import uno_read
 from plugin.framework.queue_executor import main
 from plugin.framework.thread_guard import main_thread_only
@@ -77,7 +78,7 @@ def owning_calc_doc(sheet: Any) -> Any | None:
     for _hop in range(4):
         if current is None:
             return None
-        if supports_service(current, "com.sun.star.sheet.SpreadsheetDocument"):
+        if supports_service(current, CALC_DOCUMENT_SERVICE):
             return current
         parent = getattr(current, "getParent", None)
         if not callable(parent):

@@ -202,3 +202,41 @@ def test_read_document_property_raises_on_uno_failure_and_returns_default_when_a
 
     with pytest.raises(UnoObjectError):
         read_document_property(_DocWithUserDefinedProperties(_FailingValue()), "Present")
+
+
+def test_read_json_dict_property_outcomes():
+    from plugin.doc.udprops import read_json_dict_property
+    from plugin.framework.errors import DocumentDisposedError
+
+    props = _UserDefinedProperties()
+    doc = _DocWithUserDefinedProperties(props)
+
+    assert read_json_dict_property(doc, "Missing") == {}
+
+    props.values["Blank"] = "   "
+    assert read_json_dict_property(doc, "Blank") == {}
+
+    props.values["BadJson"] = "{not json"
+    assert read_json_dict_property(doc, "BadJson") == {}
+
+    props.values["NotDict"] = "[1, 2, 3]"
+    assert read_json_dict_property(doc, "NotDict") == {}
+
+    props.values["Good"] = '{"sheets": {"Sheet1": {"A2": "A1"}}}'
+    assert read_json_dict_property(doc, "Good") == {"sheets": {"Sheet1": {"A2": "A1"}}}
+
+    assert (
+        read_json_dict_property(
+            doc,
+            "Err",
+            reader=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        is None
+    )
+
+    with pytest.raises(DocumentDisposedError):
+        read_json_dict_property(
+            doc,
+            "Disposed",
+            reader=lambda *_a, **_k: (_ for _ in ()).throw(DocumentDisposedError("gone")),
+        )

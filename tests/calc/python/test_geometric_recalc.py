@@ -1904,3 +1904,29 @@ def test_failed_geometric_registry_read_is_not_overwritten(monkeypatch: pytest.M
     fail_read = False
     load_geometric_registry_for_doc(doc, wk)
     assert records_for_sheet(wk, "Sheet1")["A2"].predecessor == "A1"
+
+
+def test_reconcile_returns_early_when_registry_load_fails(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from plugin.calc.python import geometric_recalc as gr
+    from plugin.calc.python.workbook_state import WorkbookState
+
+    doc = MagicMock()
+    doc.RuntimeUID = "uid-reconcile-fail"
+    state = WorkbookState.for_doc(doc)
+    assert state is not None
+
+    monkeypatch.setattr(gr, "read_document_property", MagicMock(side_effect=RuntimeError("UDProp read failed")))
+    repair_mock = MagicMock()
+    monkeypatch.setattr(gr, "_repair_one_sheet", repair_mock)
+    save_mock = MagicMock()
+    monkeypatch.setattr(gr, "save_geometric_registry_for_doc", save_mock)
+    rebuild_mock = MagicMock()
+    monkeypatch.setattr(gr, "_rebuild_strip_safe_from_doc", rebuild_mock)
+
+    gr.reconcile(MagicMock(), doc)
+
+    repair_mock.assert_not_called()
+    save_mock.assert_not_called()
+    rebuild_mock.assert_not_called()

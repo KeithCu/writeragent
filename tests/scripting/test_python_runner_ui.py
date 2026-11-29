@@ -908,6 +908,8 @@ def test_save_button_always_saves_unchanged_text():
 
 def test_delete_user_script_failure_does_not_claim_success():
     inst, controls, trigger = _setup_dialog_and_listeners()
+    inst._current_scripts = {"Mine": "result = 1"}
+    inst._active_script_name = "Mine"
     lbl = controls["InstructionLbl"]
     del_err = DocumentScriptError(
         "Script 'Mine' does not exist in My Scripts.",
@@ -931,6 +933,8 @@ def test_delete_user_script_failure_does_not_claim_success():
 
 def test_delete_user_script_success_refreshes():
     inst, controls, trigger = _setup_dialog_and_listeners()
+    inst._current_scripts = {"Mine": "result = 1"}
+    inst._active_script_name = "Mine"
     lbl = controls["InstructionLbl"]
 
     with (
@@ -1161,3 +1165,93 @@ def test_native_dialog_clean_switch_and_new_do_not_prompt():
         mock_new_dlg.assert_called_once()
 
     mock_ask.assert_not_called()
+
+
+@pytest.mark.parametrize("choice", ["cancel", "discard", "save"])
+def test_native_dialog_delete_prompts_when_dirty(choice: str):
+    inst, _controls, trigger, _item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n"},
+        active_name="Alpha",
+        edited_code="a = 99",
+    )
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
+        patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
+        patch.object(ui, "show_approval_dialog", return_value=True) as mock_approve,
+        patch.object(ui, "delete_script_from_origin", return_value=None) as mock_delete,
+        patch.object(inst, "_refresh_script_dropdown") as mock_refresh,
+    ):
+        trigger("BtnDelete")
+
+    mock_ask.assert_called_once()
+    if choice == "cancel":
+        mock_save_origin.assert_not_called()
+        mock_approve.assert_not_called()
+        mock_delete.assert_not_called()
+        mock_refresh.assert_not_called()
+    elif choice == "discard":
+        mock_save_origin.assert_not_called()
+        mock_approve.assert_called_once()
+        mock_delete.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER)
+        mock_refresh.assert_called_once()
+    else:
+        mock_save_origin.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER, "a = 99")
+        mock_approve.assert_called_once()
+        mock_delete.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER)
+        mock_refresh.assert_called_once()
+
+
+@pytest.mark.parametrize("modeless", [False, True])
+@pytest.mark.parametrize("choice", ["cancel", "discard", "save"])
+def test_native_dialog_cancel_prompts_when_dirty(choice: str, modeless: bool):
+    inst, _controls, trigger, _item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n"},
+        active_name="Alpha",
+        edited_code="a = 99",
+    )
+    inst._modeless = modeless
+    dlg = inst._dlg
+    assert dlg is not None
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit", return_value=choice) as mock_ask,
+        patch.object(ui, "save_script_to_origin", return_value=None) as mock_save_origin,
+        patch.object(inst, "close") as mock_close,
+    ):
+        trigger("BtnCancel")
+
+    mock_ask.assert_called_once()
+    if choice == "cancel":
+        mock_save_origin.assert_not_called()
+        mock_close.assert_not_called()
+        dlg.endDialog.assert_not_called()
+    else:
+        if choice == "save":
+            mock_save_origin.assert_called_once_with(None, "Alpha", ui.SCRIPT_ORIGIN_USER, "a = 99")
+        else:
+            mock_save_origin.assert_not_called()
+        if modeless:
+            mock_close.assert_called_once_with()
+        else:
+            dlg.endDialog.assert_called_once_with(0)
+
+
+def test_native_dialog_clean_delete_and_cancel_do_not_prompt():
+    inst, _controls, trigger, _item_listener = _setup_dirty_dialog(
+        {"Alpha": "a = 1\n"},
+        active_name="Alpha",
+        edited_code="a = 1",
+    )
+    dlg = inst._dlg
+    assert dlg is not None
+
+    with (
+        patch.object(ui, "confirm_unsaved_script_edit") as mock_ask,
+        patch.object(ui, "show_approval_dialog", return_value=False),
+    ):
+        trigger("BtnDelete")
+        trigger("BtnCancel")
+
+    mock_ask.assert_not_called()
+    dlg.endDialog.assert_called_once_with(0)
