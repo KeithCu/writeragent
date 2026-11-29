@@ -103,6 +103,54 @@ class TestRichControlHelpers:
         assert "CharColor" not in model.props
         assert "TextColor" not in model.props
 
+    def test_create_rich_control_peer_pushes_hidden_selection_mode(self):
+        """MAC-G21-SELECTALL: push HideInactiveSelection False->True so a never-focused peer enters Hidden mode and avoids Std-mode Invert aborts."""
+        from plugin.chatbot.rich_text_control import _create_rich_control_peer
+
+        peer = MagicMock()
+        control = MagicMock()
+        control.getPeer.return_value = peer
+        smgr = MagicMock()
+        smgr.createInstanceWithContext.return_value = control
+        parent_window = MagicMock()
+        parent_window.getPeer.return_value = MagicMock()
+
+        result = _create_rich_control_peer(smgr, MagicMock(), MagicMock(), MagicMock(), parent_window)
+
+        assert result is control
+        hide_calls = [
+            call.args[1]
+            for call in peer.setProperty.call_args_list
+            if len(call.args) >= 2 and call.args[0] == "HideInactiveSelection"
+        ]
+        assert hide_calls == [False, True]
+
+    def test_dialog_embedded_rich_control_pushes_hidden_selection_mode(self):
+        """MAC-G21-SELECTALL: dialog-embedded peer also pushes HideInactiveSelection False->True to avoid Std-mode Invert aborts."""
+        from plugin.chatbot.rich_text_control import _try_dialog_embedded_rich_control
+
+        peer = MagicMock()
+        control = MagicMock()
+        control.getPeer.return_value = peer
+        dlg_model = MagicMock()
+        dlg_model.hasByName.return_value = False
+        dlg_model.createInstance.return_value = MagicMock()
+        root_window = MagicMock()
+        root_window.getModel.return_value = dlg_model
+        root_window.getControl.return_value = control
+
+        with patch("plugin.chatbot.rich_text_control._content_bounds_for_rich_control", return_value=(0, 0, 10, 10)), \
+             patch("plugin.chatbot.rich_text.get_theme_colors", return_value=(0xD8D9DA, 0x2A6099, 0x1E293B)):
+            result = _try_dialog_embedded_rich_control(root_window, MagicMock())
+
+        assert result is control
+        hide_calls = [
+            call.args[1]
+            for call in peer.setProperty.call_args_list
+            if len(call.args) >= 2 and call.args[0] == "HideInactiveSelection"
+        ]
+        assert hide_calls == [False, True]
+
 
 @contextmanager
 def _immediate_focus(_ctx, _restore=None, **_kwargs):

@@ -627,8 +627,8 @@ def _apply_rich_control_style_defaults_on_model(
         ("HScroll", False),
         ("AutoHScroll", False),
         ("HardLineBreaks", False),
-        # If a 1-char tail selection is left (collapse missed), hide it when
-        # Ask/instruct has focus. Harmless if selection is collapsed.
+        # Hides an inactive selection after the first LoseFocus;
+        # _hide_rich_selection_until_focus applies it to a peer that never had focus.
         ("HideInactiveSelection", True),
     ):
         set_prop(model, name, val)
@@ -697,6 +697,32 @@ def _disable_rich_hscroll(control: Any) -> None:
         best_effort(lambda: peer.setProperty("HScroll", False), "_disable_rich_hscroll peer.setProperty(HScroll)")
 
 
+def _hide_rich_selection_until_focus(control: Any) -> None:
+    """Put the transcript EditView in EESelectionMode::Hidden while it lacks focus.
+
+    ImpEditView starts in Std (editeng/source/editeng/impedit.cxx, ImpEditView ctor),
+    and RichTextViewPort applies HideInactiveSelection only on LoseFocus or when the
+    value changes (forms/source/richtext/richtextviewport.cxx, LoseFocus /
+    SetHideInactiveSelection). The model's True equals the viewport default, so
+    createPeer changes nothing and a transcript that never had focus stays in Std:
+    every stick-to-bottom SelectAll then XOR-paints the whole transcript through
+    OutputDevice::Invert, which aborts soffice on macOS. Window::ImplGrabFocus
+    (vcl/source/window/mouse.cxx) skips GetFocus on an unfocused frame, so the
+    create-time reveal_caret does not fix it. Pushing False then True to the peer
+    applies Hidden. Call it on the new, empty control so the Std-to-Hidden switch
+    has no selection to repaint (DrawSelectionXOR returns on an empty selection).
+    """
+    peer = best_effort(lambda: control.getPeer(), "_hide_rich_selection_until_focus getPeer")
+    if peer is None:
+        return
+
+    def _flip() -> None:
+        peer.setProperty("HideInactiveSelection", False)
+        peer.setProperty("HideInactiveSelection", True)
+
+    best_effort(_flip, "_hide_rich_selection_until_focus")
+
+
 def _create_rich_control_peer(smgr: Any, ctx: Any, toolkit: Any, field_model: Any, parent_window: Any) -> Any | None:
     """Create a VCL peer for a form RichText TextField model."""
     parent_peer = parent_window.getPeer()
@@ -722,6 +748,7 @@ def _create_rich_control_peer(smgr: Any, ctx: Any, toolkit: Any, field_model: An
                         log.debug("create_sidebar_rich_text_control: addControl failed: %s", add_err)
                     log.info("create_sidebar_rich_text_control: peer via %s (%s)", service, label)
                     _disable_rich_hscroll(control)
+                    _hide_rich_selection_until_focus(control)
                     return control
                 except Exception as e:
                     log.debug("create_sidebar_rich_text_control: %s %s failed: %s", service, label, e)
@@ -761,6 +788,7 @@ def _try_dialog_embedded_rich_control(root_window: Any, placeholder_ctrl: Any, p
         if control is not None:
             log.info("create_sidebar_rich_text_control: dialog-embedded control via getControl")
             _disable_rich_hscroll(control)
+            _hide_rich_selection_until_focus(control)
             return control
         log.debug("create_sidebar_rich_text_control: insertByName ok but getControl returned None")
     except Exception as e:
@@ -1122,9 +1150,11 @@ def scroll_rich_to_tail(control: Any, restore_focus: Callable[[], None] | None =
 
     OSelectAllDispatcher: EditView.SetSelection(All()) then ShowCursor, which
     scrolls to the end. DrawSelectionXOR is a no-op while Hidden (impedit.cxx).
-    Restore query first so the viewport is Hidden, then SelectAll, then restore
-    again. Do not setFocus or reveal_caret around this (GetFocus + Std + All()
-    is the flash).
+    The viewport is Hidden whenever it lacks focus: from creation via
+    ``_hide_rich_selection_until_focus``, and after every
+    ``RichTextViewPort::LoseFocus``. Restoring the query before and after keeps
+    focus off the transcript so it stays Hidden. Do not setFocus or
+    reveal_caret around this.
 
     The All() selection must not outlive this call. A press inside a selection
     is a drag-and-drop start in the SelectionEngine, so the user's first click
