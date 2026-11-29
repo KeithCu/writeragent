@@ -850,7 +850,7 @@ Writer's `getString()` joins paragraphs with CRLF on Windows (`SwUnoCursorHelper
 
 ### Close reloaded documents inside `TemporaryDirectory`
 
-On Windows an open file handle cannot be unlinked, so `with tempfile.TemporaryDirectory()` fails with `WinError 32` if the `finally: reloaded.close(True)` runs outside the `with` block. Place `reloaded = None` and `try: ... finally: if reloaded is not None: reloaded.close(True)` inside the `with tempfile.TemporaryDirectory()` block.
+On Windows an open document holds its file (`SfxMedium::LockOrigFileOnDemand`, `sfx2/source/doc/docfile.cxx`), so `with tempfile.TemporaryDirectory()` fails with `WinError 32` while any document saved or loaded there is still open. Place `reloaded = None` and `try: ... finally: if reloaded is not None: reloaded.close(True)` inside the `with` block. Do not `storeAsURL` the pooled `@with_native_doc` Writer or Calc into a temporary directory: the pool wipes that document but does not close it, so it keeps the lock and its URL into later tests. Open an owned document with `TestingFactory.create_native_doc` inside the `with` block and close it there.
 
 ### Give each open of a saved file its own copy
 
