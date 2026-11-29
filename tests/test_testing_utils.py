@@ -1233,13 +1233,13 @@ def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch)
 
     order = []
 
-    def _fail_gc():
-        raise AssertionError("Windows raw close must not gc.collect before close")
+    def _check_gc():
+        assert "close" in order, "Windows raw close must not gc.collect before close"
 
     def _fail_sleep(_seconds):
         raise AssertionError("Windows raw close must not sleep before close")
 
-    monkeypatch.setattr("gc.collect", _fail_gc)
+    monkeypatch.setattr("gc.collect", _check_gc)
     monkeypatch.setattr("time.sleep", _fail_sleep)
     monkeypatch.setattr(
         "plugin.tests.testing_utils._draw_family_raw_close",
@@ -1255,6 +1255,52 @@ def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch)
     doc.setModified.assert_not_called()
     doc.close.assert_called_once_with(True)
     doc.dispose.assert_not_called()
+
+
+@pytest.mark.parametrize("raw_close", [True, False], ids=["windows_raw", "posix"])
+def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw_close):
+    """Pausing automatic GC avoids mid-close URP release aborts (run 46250357427) without mangling UNO exceptions."""
+    import gc
+    from unittest.mock import MagicMock
+
+    import plugin.tests.testing_utils as tu
+
+    class _FakeUnoDisposed(Exception):
+        def __setattr__(self, name, value):
+            if name == "__traceback__":
+                raise RuntimeError("Couldn't convert <traceback object> to a UNO type")
+            super().__setattr__(name, value)
+
+    was_enabled = gc.isenabled()
+    gc.enable()
+    gc_states = []
+    logged = []
+    try:
+        monkeypatch.setattr("gc.collect", lambda: None)
+        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        monkeypatch.setattr(tu, "_draw_family_raw_close", lambda: raw_close)
+        monkeypatch.setattr(tu, "_log_close_doc_failure", logged.append)
+
+        def _close(_save):
+            gc_states.append(gc.isenabled())
+            raise _FakeUnoDisposed("Binary URP bridge disposed during call")
+
+        doc = MagicMock()
+        doc.supportsService.side_effect = lambda svc: svc.endswith("DrawingDocument")
+        doc.RuntimeUID = "draw-uid"
+        doc.close.side_effect = _close
+
+        tu.close_draw_family_doc(doc)
+
+        assert gc_states == [False]
+        assert gc.isenabled() is True
+        assert len(logged) == 1
+        assert isinstance(logged[0], _FakeUnoDisposed)
+    finally:
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()
 
 
 def test_close_draw_family_doc_none_skips_settle(monkeypatch):
