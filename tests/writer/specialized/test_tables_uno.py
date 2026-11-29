@@ -806,6 +806,30 @@ def test_column_delete_refuses_wider_cell_and_split_recovers_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_column_delete_refuses_beside_vertical_merge_uno(ctx, doc):
+    """Deleting a column beside a covered vertical-merge box must refuse instead of taking B3."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    t_name = TableInsert().execute(
+        tool_ctx,
+        rows=3,
+        columns=3,
+        data=[["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]],
+    )["table_name"]
+    table = doc.getTextTables().getByName(t_name)
+    _set_table_separators(table, (6399, 7199))
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="B1:C1")["status"] == "ok"
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="C2:C3")["status"] == "ok"
+    assert TableMergeCells().execute_safe(tool_ctx, name=t_name, cell_range="A2:B2")["status"] == "ok"
+    before = {n: table.getCellByName(n).getString() for n in table.getCellNames()}
+
+    res = ManageTableStructure().execute_safe(tool_ctx, action="delete", axis="column", name=t_name, index=1)
+    assert res["status"] == "error", res
+    assert res["code"] == "COLUMN_HAS_SPANNING_CELL", res
+    assert {n: table.getCellByName(n).getString() for n in table.getCellNames()} == before
+
+
+@native_test
+@with_native_doc("writer")
 def test_tall_first_cell_row_delete_refused_and_covered_row_deletes_own_cells_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     tall_name = TableInsert().execute(tool_ctx, rows=3, columns=3, data=[["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]])["table_name"]

@@ -658,28 +658,27 @@ def _column_span(grid: list[list[_Box]], left: int, right: int) -> int:
 def _wide_box(grid: list[list[_Box]], idx: int) -> tuple[int, int, int, int] | None:
     """Widest merged box in column *idx*: ``(row, col, span, doomed_columns)``, or None.
 
-    Only named cells count; a box covered by a vertical merge is reported through
-    the cell that starts above it.
+    Covered boxes (``name is None`` from a vertical merge) are included when checking
+    whether a row has multiple boxes in the band or contributes to the doomed span,
+    because ``SwDoc::DeleteCol`` expands across them too; the reported cell is the
+    widest named cell in the band.
 
     ``SwXTableColumns::removeByIndex`` (``sw/source/core/unocore/unotbl.cxx``) calls
     ``SwDoc::DeleteCol`` (``sw/source/core/docnode/ndtbl.cxx``), which expands the
     selection across any wider cell; a full-width row makes LibreOffice delete the whole table.
     """
-    coords = [
-        (row, col)
-        for row, col in _column_band(grid, idx)
-        if grid[row][col][0] is not None
-    ]
-    rows = [row for row, _col in coords]
+    band = _column_band(grid, idx)
+    rows = [row for row, _col in band]
     if len(set(rows)) == len(rows):
         return None
+    named = [(row, col) for row, col in band if grid[row][col][0] is not None]
     spans = [
         (_column_span(grid, grid[row][col][1], grid[row][col][2]), row, col)
-        for row, col in coords
+        for row, col in named
     ]
     span, row, col = max(spans, key=lambda item: item[0])
-    left_min = min(grid[r][c][1] for r, c in coords)
-    right_max = max(grid[r][c][2] for r, c in coords)
+    left_min = min(grid[r][c][1] for r, c in band)
+    right_max = max(grid[r][c][2] for r, c in band)
     doomed = _column_span(grid, left_min, right_max)
     return row, col, span, doomed
 
