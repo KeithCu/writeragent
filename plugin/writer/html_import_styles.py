@@ -974,6 +974,52 @@ def _compile_heading_id_pattern(heading: str) -> re.Pattern[str]:
     )
 
 
+# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# template create-heading-anchor2) emits <a id="a_…"><span…>N.</span></a> as the
+# first child of <hN>. The read keeps showing the number, the outline style
+# restores it on import, and importing the anchor would write the number as text
+# and add an a_… bookmark.
+_EXPORT_HEADING_ANCHOR_RE = re.compile(
+    r'(<h[1-6]\b[^>]*>)\s*<a id="(a_[^"]*)">\s*<span\b[^>]*?(?:/>|>([^<]*)</span>)\s*</a>'
+)
+
+
+def strip_export_heading_numbers(html: str) -> str:
+    """Remove LibreOffice XHTML export heading-number anchors from *html*."""
+    if 'id="a_' not in html:
+        return html
+
+    def _replace(m: re.Match[str]) -> str:
+        label = " ".join(html_mod.unescape(m.group(3) or "").split())
+        if re.match("a_" + _heading_id_pattern(label) + "_", m.group(2)):
+            return m.group(1)
+        return m.group(0)
+
+    return _EXPORT_HEADING_ANCHOR_RE.sub(_replace, html)
+
+
+# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# template write-paragraph) writes a single &#160; into an empty paragraph in its
+# <xsl:otherwise> branch. StarWriter makes no paragraph for an empty block, so a
+# token holds its place during import and html_import clears it afterwards
+# (headings and bare <li> fillers are not marked).
+_EMPTY_PARA_FILLER_RE = re.compile(r"(<p\b[^>]*>)\xa0(</p>)")
+
+
+def empty_paragraph_token(nonce: str) -> str:
+    """Return the per-import placeholder token for an empty paragraph."""
+    return f"[[WA-EMPTY:{nonce}]]"
+
+
+def mark_empty_paragraphs(html: str, nonce: str) -> tuple[str, bool]:
+    """Replace lone U+00A0 empty-paragraph fillers with a token; return (html, any_marked)."""
+    if "\xa0" not in html:
+        return html, False
+    token = empty_paragraph_token(nonce)
+    marked, count = _EMPTY_PARA_FILLER_RE.subn(lambda m: m.group(1) + token + m.group(2), html)
+    return marked, count > 0
+
+
 _LINK_TARGET_ADVICE = (
     'Use the exact heading text, href="#Heading text|outline", or give the target element '
     "an id and link to that."

@@ -1854,8 +1854,8 @@ def test_pending_insertions_detects_inserted_table_spans():
         def getName(self):
             return self._name
 
-    def _redline(rtype, start, end):
-        props = {"RedlineType": rtype, "RedlineStart": start, "RedlineEnd": end}
+    def _redline(rtype, start, end, author="Alice"):
+        props = {"RedlineType": rtype, "RedlineStart": start, "RedlineEnd": end, "RedlineAuthor": author}
         return SimpleNamespace(getPropertyValue=lambda k: props[k])
 
     def _doc_with(redlines):
@@ -1879,10 +1879,10 @@ def test_pending_insertions_detects_inserted_table_spans():
     body = _Node("body", False)
     cell = _Node("A1", False)
 
-    assert _pending_insertions(_doc_with([_redline("Insert", t2, body)]), names) == {"T2", "T3"}
-    assert _pending_insertions(_doc_with([_redline("Insert", t2, t3)]), names) == {"T2"}
-    assert _pending_insertions(_doc_with([_redline("Insert", cell, body)]), names) == set()
-    assert _pending_insertions(_doc_with([_redline("Delete", t2, body)]), names) == set()
+    assert _pending_insertions(_doc_with([_redline("Insert", t2, body, "Alice")]), names) == {"T2": "Alice", "T3": "Alice"}
+    assert _pending_insertions(_doc_with([_redline("Insert", t2, t3, "Bob")]), names) == {"T2": "Bob"}
+    assert _pending_insertions(_doc_with([_redline("Insert", cell, body)]), names) == {}
+    assert _pending_insertions(_doc_with([_redline("Delete", t2, body)]), names) == {}
 
 
 @pytest.mark.parametrize("tracked", [False, True])

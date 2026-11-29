@@ -227,7 +227,7 @@ def _check_reads(ctx: Any, path: Path) -> None:
 
 
 def _check_unchanged_writes(ctx: Any, case: CorpusDoc, path: Path) -> None:
-    """Writing back what a read returned, with Track Changes off, changes nothing."""
+    """Writing back what a read returned, with Track Changes off, changes nothing; full_document refuses DOCUMENT_INDEX or PENDING_TRACKED_CHANGES."""
     with _opened(ctx, path) as doc:
         before = _state(ctx, doc)
         _ok(ctx, doc, "apply_content", target="search", old_content=case.old, content=case.old)
@@ -240,7 +240,8 @@ def _check_unchanged_writes(ctx: Any, case: CorpusDoc, path: Path) -> None:
                 _ok(ctx, doc, "table_set_cell", name=name, cell=cell, text=text)
         if case.redlines:
             refused = _tool(ctx, doc, "apply_content", target="full_document", content="<p>Replaced.</p>")
-            assert refused.get("status") == "error" and refused.get("code") == "PENDING_TRACKED_CHANGES", refused
+            expected_code = "DOCUMENT_INDEX" if case.indexes else "PENDING_TRACKED_CHANGES"
+            assert refused.get("status") == "error" and refused.get("code") == expected_code, refused
         _assert_same("unchanged writes", before, _state(ctx, doc))
 
 

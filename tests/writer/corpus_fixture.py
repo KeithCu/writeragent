@@ -213,8 +213,7 @@ def write_contract(path: Path, *, struck_before_heading: bool = False) -> None:
         )
         + para(run("End of Agreement."))
     )
-    # No space between logo and text: a space comes back as a no-break space (F7).
-    write_docx(path, body, header=para(logo() + run("Acme LLP"), "Header"), footer=_PAGE_FOOTER)
+    write_docx(path, body, header=para(logo() + run(" Acme LLP"), "Header"), footer=_PAGE_FOOTER)
 
 
 def _write_row_changes(path: Path) -> None:

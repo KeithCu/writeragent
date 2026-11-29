@@ -365,6 +365,13 @@ def _place_ruby(text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str
         log.warning("_place_ruby: found %d of %d ruby tokens", len(hits), len(spans))
 
 
+def _clear_empty_paragraph_marks(text_obj: Any, nonce: str) -> None:
+    """Clear ``[[WA-EMPTY:<nonce>]]`` tokens inserted to preserve empty paragraphs."""
+    token = html_import_styles.empty_paragraph_token(nonce)
+    for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token))):
+        cursor.setString("")
+
+
 def _apply_ruby_and_restore_fields(
     model: Any, text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str
 ) -> None:
@@ -476,10 +483,10 @@ def raise_if_hidden_section(model: Any) -> None:
 def raise_if_protected_sections(model: Any) -> None:
     """Refuse full_document when it would delete a protected body section.
 
-    Index sections (such as TOCs) are protected by default; refusing them would
-    block ``full_document`` on every document with a TOC. A read-then-write
-    brings the section back unprotected, and Writer refuses the same edit by
-    hand (``SwPaM::HasReadonlySel``, ``sw/source/core/crsr/pam.cxx``).
+    Index sections are left to the DOCUMENT_INDEX refusal in apply_content. A
+    read-then-write brings a protected section back unprotected, and Writer
+    refuses the same edit by hand (``SwPaM::HasReadonlySel``,
+    ``sw/source/core/crsr/pam.cxx``).
     """
     names = [
         name for name, section in _iter_body_sections(model)
@@ -651,6 +658,7 @@ def _insert_mixed_or_plain_html(
     nonce = uuid.uuid4().hex[:8]
     unescaped_content = field_restore.rewrite_exported_field_spans(unescaped_content, nonce=nonce)
     unescaped_content, formulas = math_placeholders(unescaped_content, nonce)
+    unescaped_content, marked_empty = html_import_styles.mark_empty_paragraphs(unescaped_content, nonce)
     # Strip data-lo-style and data-lo-para so the StarWriter import sees clean markup (it drops unknown
     # attributes anyway); we re-apply formatting via UNO afterwards only when apply_styles is True.
     clean, block_styles, block_paras, skipped_paras = html_import_styles.extract_block_lo_styles(unescaped_content)
@@ -709,6 +717,8 @@ def _insert_mixed_or_plain_html(
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     failures.extend(html_import_styles.declared_para_names(skipped_paras))
     _apply_ruby_and_restore_fields(model, text_obj, ruby_spans, nonce)
+    if marked_empty:
+        _clear_empty_paragraph_marks(text_obj, nonce)
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
     math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
     return html_import_styles.WriteReport(
@@ -1937,14 +1947,13 @@ def replace_full_document(
         recording = record_changes.is_recording_changes(model)
         cursor.gotoStart(False)
         # Read before the delete: without recording, setString("") leaves one paragraph with the
-        # last old paragraph's character formatting. An index's own text is usually in the
-        # document default language, so the first paragraph outside any index decides; a body
-        # that is only an index has none, and its start is used.
+        # last old paragraph's character formatting. The first paragraph that is not a leading
+        # table decides.
         language = language_at_start(
             next(
                 (
                     el for el in iter_elements(text.createEnumeration())
-                    if not supports_service(el, "com.sun.star.text.TextTable") and enclosing_index(el) is None
+                    if not supports_service(el, "com.sun.star.text.TextTable")
                 ),
                 cursor,
             )
@@ -2239,6 +2248,7 @@ def replace_xtext_with_html(
     html = html_import_styles.expand_prose_escapes(html)
     html, ruby_spans = html_ruby.ruby_placeholders(html, nonce)
     rewritten = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
+    rewritten, marked_empty = html_import_styles.mark_empty_paragraphs(rewritten, nonce)
     clean, block_styles, block_paras, skipped_paras = html_import_styles.extract_block_lo_styles(rewritten)
     prepared = ensure_html_linebreaks(clean)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
@@ -2275,6 +2285,8 @@ def replace_xtext_with_html(
                 model, text_obj, text_obj.getStart(), block_styles, paras=block_paras,
             ))
         _apply_ruby_and_restore_fields(model, text_obj, ruby_spans, nonce)
+        if marked_empty:
+            _clear_empty_paragraph_marks(text_obj, nonce)
         if leftover is not None:
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.

@@ -2162,6 +2162,37 @@ def test_header_logo_past_tag_limit_round_trips_uno(ctx, doc):
     assert "<img" not in _region_text(doc, "header").getString()
 
 
+@native_test
+def test_header_logo_space_and_blank_line_round_trip_uno(ctx):
+    import tempfile
+    from pathlib import Path
+    import uno
+    from plugin.tests.testing_utils import TestingFactory
+    from tests.writer.corpus_fixture import logo, para, run, write_docx
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "header_logo.docx"
+        write_docx(
+            path,
+            para(run("Body")),
+            header=para(logo() + run(" Acme LLP"), "Header")
+            + para(run("Acme\xa0Street"), "Header")
+            + para("", "Header")
+            + para(run("Suite 100"), "Header"),
+        )
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as loaded:
+            before = _region_text(loaded, "header").getString()
+            got = _get(loaded, ctx, "header", include_images=True)
+            assert got.get("status") == "ok", got
+            applied = _set(loaded, ctx, "header", got["content"])
+            assert applied.get("status") == "ok", applied
+            after = _region_text(loaded, "header").getString()
+            assert after == before, (repr(after), repr(before))
+            assert after.startswith(" Acme LLP"), repr(after)
+            assert "\n\n" in after.replace("\r\n", "\n"), repr(after)
+            assert "Acme\xa0Street" in after, repr(after)
+
+
 def _collect_header_fields(header):
     """Return all TextField objects in *header* in paragraph/portion order."""
     fields = []

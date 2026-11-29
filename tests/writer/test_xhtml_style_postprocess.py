@@ -811,3 +811,25 @@ def test_drop_tracked_changes_keeps_body_markers_and_insertions():
     assert '<text:change text:change-id="ct0"/>' in out
     assert '<text:change text:change-id="ct1"/>' in out
     assert '<text:change-start text:change-id="ct2"/>added text<text:change-end text:change-id="ct2"/>' in out
+
+
+def test_space_after_inline_frame_is_plain_space():
+    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+
+    out = xhtml_to_semantic_html(
+        '<html><body><p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0Acme</p></body></html>'
+    )
+    assert "</span> Acme</p>" in out
+
+    mid = xhtml_to_semantic_html(
+        '<html><body><p>text <span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0x</p></body></html>'
+    )
+    assert "</span> x</p>" in mid
+
+    for body in (
+        '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0&amp; Co</p>',
+        '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0 two</p>',
+        '<div id="Logo"><img src="data:image/png;base64,AA=="/></div>\xa0X',
+    ):
+        kept = xhtml_to_semantic_html(f"<html><body>{body}</body></html>")
+        assert "\xa0" in kept, kept
