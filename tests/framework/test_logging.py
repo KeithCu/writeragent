@@ -19,6 +19,7 @@ from plugin.framework.logging import (
     LOG_REDACT_SIGNATURE_PLACEHOLDER,
     OptionalFlushFileHandler,
     agent_log,
+    format_tool_args_for_thinking,
     format_tool_call_for_display,
     format_tool_result_for_display,
     get_debug_log_path,
@@ -1944,3 +1945,40 @@ class TestLoggerLevelIsolation:
     def test_writeragent_level_does_not_leak(self, _writeragent_level_after_test):
         # A WARNING level left on the writeragent logger hides INFO records from later caplog tests.
         log.setLevel(logging.WARNING)
+
+
+def test_format_tool_args_for_thinking_masks_url_query_credentials_and_secrets() -> None:
+    payload = {
+        "api_key": "sk-secret-key",
+        "url": "https://api.example.com/v1/items?token=tok-secret-1&page=2",
+        "nested": [{"endpoint": "https://api.example.com/v1/search?key=key-secret-2"}],
+        "relative": "/api/v1/fetch?token=rel-tok-3&key=rel-key-4&q=ok",
+        "arguments": json.dumps({"url": "https://api.example.com/hook?token=arg-tok-5"}),
+    }
+    formatted = format_tool_args_for_thinking(payload)
+
+    assert "sk-secret-key" not in formatted
+    assert "tok-secret-1" not in formatted
+    assert "key-secret-2" not in formatted
+    assert "rel-tok-3" not in formatted
+    assert "rel-key-4" not in formatted
+    assert "arg-tok-5" not in formatted
+    assert "https://api.example.com/v1/items" in formatted
+    assert "https://api.example.com/v1/search" in formatted
+    assert "/api/v1/fetch?token=<redacted>&key=<redacted>&q=ok" in formatted
+    assert "https://api.example.com/hook" in formatted
+
+    assert "str-tok-6" not in format_tool_args_for_thinking("https://api.example.com/x?token=str-tok-6")
+    assert "str-key-7" not in format_tool_args_for_thinking("/path?key=str-key-7")
+
+
+def test_redact_sensitive_payload_leaves_non_secret_url_strings_unchanged() -> None:
+    payload = {
+        "url": "https://host/api/items?id=42&action=delete",
+        "nested": ["https://api.example.com/v1/search?q=libreoffice&page=2"],
+    }
+    out = redact_sensitive_payload_for_log(payload)
+    assert out == payload
+    assert redact_sensitive_payload_for_log("https://host/api/items?id=42&action=delete") == (
+        "https://host/api/items?id=42&action=delete"
+    )
