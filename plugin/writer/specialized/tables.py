@@ -41,12 +41,13 @@ from plugin.writer import review_authors
 from plugin.writer.record_changes import (
     RedlineSpan,
     is_recording_changes,
+    overlapping_redline_authors,
     overlaps_foreign_insertion,
     redline_kinds_covering,
     redline_spans,
 )
 from plugin.writer.review_scan import scan_redlines
-from plugin.writer.search import unrecorded_replace_refusals
+from plugin.writer.search import format_change_check, unrecorded_replace_refusals
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
@@ -83,16 +84,37 @@ _CELL_INSERTION_REFUSAL = (
     "on the rewrite is recorded as a tracked change unless the insertion is of the table or row itself, "
     "which the user must accept or reject first. Do not accept or reject the insertion yourself."
 )
+_ROW_INSERTION_REFUSAL = (
+    "Cell %s of table '%s' is in a row that another author inserted as a pending tracked change. With Track "
+    "Changes off, writing into it would keep the row when the user rejects that insertion, so the cell was not "
+    "changed. Tell the user; with Track Changes on the write is recorded and rejecting the insertion still "
+    "removes the row. Do not accept or reject the insertion yourself."
+)
 
 
 def _refuse_unrecorded_cell_write(
-    doc: Any, deletions: TrackedDeletions, ranges: list[Any], cell_name: str, name: str
+    doc: Any, uno_ctx: Any, deletions: TrackedDeletions, ranges: list[Any], cell_name: str, name: str
 ) -> None:
     """Raise ToolExecutionError when an unrecorded cell write would alter a pending tracked change."""
     for code in unrecorded_replace_refusals(doc, deletions, ranges):
         if code is not None:
             msg = _CELL_DELETION_REFUSAL if code == "MATCH_CROSSES_DELETION" else _CELL_INSERTION_REFUSAL
             raise ToolExecutionError(msg % (cell_name, name), code=code)
+    # An untracked write into any cell of a pending row keeps that row on Reject All (observed by
+    # probe; no single SwTableLine::UpdateTextChangesOnly branch pins it). Rows by the agent or
+    # office user are left editable by decision, whereas text insertions above are a separate case.
+    row = tracked_row_of(ranges[0]) if ranges else None
+    if (
+        row is not None
+        and _row_pending_insertion(doc, row[0], row[1], redline_spans(doc))
+        and (
+            overlapping_redline_authors(doc, _row_cells(row[0], row[1]), "Insert")
+            - {review_authors.INSERT_AUTHOR, review_authors.office_author(uno_ctx)}
+        )
+    ):
+        raise ToolExecutionError(_ROW_INSERTION_REFUSAL % (cell_name, name), code="MATCH_IN_PENDING_INSERTION")
+
+
 _STRUCK_ROW_REFUSAL = (
     "Cell %s of table '%s' is in a row that is pending deletion as a tracked change (table_get_cells "
     "lists it in deleted_rows). Writing into it would keep the row when the user accepts the deletion, "
@@ -1307,10 +1329,12 @@ class TableSetCell(ToolWriterTableBase):
         "table by its own name. Refuses a protected cell or a cell in a protected section "
         "(CELLS_PROTECTED, PROTECTED_SECTION), a cell in a row pending "
         "deletion (MATCH_CROSSES_DELETION), while changes are recorded a cell holding another author's "
-        "pending insertion of its table or row (CELL_IN_PENDING_INSERTION) and, while Track Changes is off, "
-        "a cell holding a pending tracked deletion (MATCH_CROSSES_DELETION) or another author's pending "
-        "insertion (MATCH_IN_PENDING_INSERTION); for a cell that hosts nested tables only its host "
-        "paragraphs are checked."
+        "pending insertion of its table or row (CELL_IN_PENDING_INSERTION) or another author's pending "
+        "formatting change (MATCH_CROSSES_FORMAT_CHANGE), and, while Track Changes is off, a cell "
+        "holding a pending tracked deletion (MATCH_CROSSES_DELETION), another author's pending insertion "
+        "(MATCH_IN_PENDING_INSERTION), or a cell in a row another author inserted as a pending change "
+        "(MATCH_IN_PENDING_INSERTION); for a cell that hosts nested tables only its host paragraphs are "
+        "checked."
     )
     is_mutation: bool | None = True
     parameters: dict[str, Any] | None = {
@@ -1368,6 +1392,13 @@ class TableSetCell(ToolWriterTableBase):
             pos = writer_cell_position(cell_name)
             if pos is not None and _row_pending_deletion(ctx.doc, table, pos[1]):
                 return self._tool_error(_STRUCK_ROW_REFUSAL % (cell_name, name), code="MATCH_CROSSES_DELETION")
+            _kept, format_refusal, _own = format_change_check(
+                ctx.doc,
+                list(host_paragraphs(cell)) if nested else [cell],
+                edit_is_recorded(ctx.doc),
+            )
+            if format_refusal is not None:
+                return format_refusal
             uno_ctx = resolve_uno_context(ctx)
             # Decide from Writer's recording state at write time, not from the review mode or
             # left_tracked_changes() (False when the user records with review Off): the review
@@ -1383,7 +1414,7 @@ class TableSetCell(ToolWriterTableBase):
                     # written and those paragraphs are what is checked.
                     if not recording:
                         _refuse_unrecorded_cell_write(
-                            ctx.doc, deletions, list(host_paragraphs(cell)), cell_name, name
+                            ctx.doc, uno_ctx, deletions, list(host_paragraphs(cell)), cell_name, name
                         )
                     set_host_paragraphs(cell, new)
                     recorded = recording
@@ -1401,7 +1432,7 @@ class TableSetCell(ToolWriterTableBase):
                 # An untracked replace writes into the struck run or splits new text out of
                 # another author's insertion, and setString removes a deletion.
                 else:
-                    _refuse_unrecorded_cell_write(ctx.doc, deletions, [span], cell_name, name)
+                    _refuse_unrecorded_cell_write(ctx.doc, uno_ctx, deletions, [span], cell_name, name)
                 # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An
                 # in-place replace would keep them, and Writer would recompute the cell text over
                 # the edit.

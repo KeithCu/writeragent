@@ -1692,8 +1692,29 @@ def test_run_in_review_session_skips_redline_snapshot_while_user_records():
         patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
         patch("plugin.writer.edit_review._review_scan.snapshot_redline_ids") as snap,
     ):
-        result = run_in_review_session(doc, MagicMock(), lambda review: review.record_mutation(apply_fn))
+        result, recording = run_in_review_session(
+            doc, MagicMock(), lambda review: review.record_mutation(apply_fn)
+        )
 
     assert result == "done"
+    assert recording is True
     apply_fn.assert_called_once_with()
     snap.assert_not_called()
+
+
+def test_edit_is_recorded_uses_review_snapshot():
+    from plugin.writer.edit_review import edit_is_recorded
+
+    doc = MagicMock()
+    with (
+        patch("plugin.writer.edit_review.review_recording_enabled", return_value=False),
+        patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
+    ):
+        assert edit_is_recorded(doc, review=True) is True
+        assert edit_is_recorded(doc, review=None) is False
+
+    with (
+        patch("plugin.writer.edit_review.review_recording_enabled", return_value=True),
+        patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
+    ):
+        assert edit_is_recorded(doc, review=False) is False

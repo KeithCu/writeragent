@@ -278,32 +278,40 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
     return bool(ranges) and all(any(covers(b, r) for b in insertions) for r in ranges)
 
 
-def overlapping_redline_authors(doc: Any, ranges: list[Any], kind: str) -> set[str]:
-    """Authors of the pending *kind* redlines that share at least one character with one of *ranges*.
+def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:
+    """Per range, the authors of pending *kind* redlines sharing at least one character with it; redlines read once.
 
     Range and redline ends are ``SwXTextRange`` objects, which compare document positions
     across text objects (``SwXTextRange::compareRegionStarts``, ``sw/source/core/unocore/unoobj2.cxx``),
     so a frame or footnote range never overlaps a body redline. A comparison that fails counts as
     no overlap for that range only; the other ranges are still compared.
     """
+    per_range: list[set[str]] = [set() for _unused in ranges]
+    if not ranges:
+        return per_range
     bounds = [(r.getStart(), r.getEnd()) for r in ranges]
-    authors: set[str] = set()
     for rl in held_redlines(doc.getRedlines()):
         bounds_read = _readable_bounds(rl) if rl.getPropertyValue("RedlineType") == kind else None
         if bounds_read is None:
             continue
         text, start, end = bounds_read
-        # compareRegionStarts(a, b): 1 when a starts before b.
-        if any(
-            uno_read(
+        author: str | None = None
+        for idx, (r_start, r_end) in enumerate(bounds):
+            # compareRegionStarts(a, b): 1 when a starts before b.
+            if uno_read(
                 lambda: text.compareRegionStarts(start, r_end) > 0 and text.compareRegionStarts(r_start, end) > 0,
                 False,
                 object_type="TextRange",
-            )
-            for r_start, r_end in bounds
-        ):
-            authors.add(str(rl.getPropertyValue("RedlineAuthor")))
-    return authors
+            ):
+                if author is None:
+                    author = str(rl.getPropertyValue("RedlineAuthor"))
+                per_range[idx].add(author)
+    return per_range
+
+
+def overlapping_redline_authors(doc: Any, ranges: list[Any], kind: str) -> set[str]:
+    """Authors of the pending *kind* redlines that share at least one character with one of *ranges*."""
+    return set().union(*redline_authors_per_range(doc, ranges, kind))
 
 
 def overlaps_foreign_insertion(doc: Any, ranges: list[Any], author: str) -> bool:

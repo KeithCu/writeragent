@@ -72,9 +72,9 @@ from ..search import (
     CROSSES_DELETION_MESSAGE,
     LADDER_CASE_SENSITIVE_DESCRIPTION,
     LocationLabeler,
-    crossing_match_error,
     find_literal_ranges,
     parse_non_negative_int,
+    replace_refusal,
 )
 from ..target_resolver import insert_at_target
 
@@ -899,9 +899,9 @@ class IndexesRefreshTocEntry(ToolWriterIndexBase):
         )
         if err is not None:
             return err
-        crossing_err = crossing_match_error(doc, found, recorded=edit_is_recorded(doc))
-        if crossing_err is not None:
-            return crossing_err
+        refused, _own = replace_refusal(doc, found, recorded=edit_is_recorded(doc))
+        if refused is not None:
+            return refused
         preview = self._preview(found, content, override)
         if preview.get("status") == "error":
             return preview

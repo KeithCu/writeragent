@@ -47,7 +47,7 @@ from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.uno_context import get_ctx, get_service_manager, supports_service, uno_same
 from plugin.framework.worker_pool import run_in_background
 from plugin.writer import html_import, review_authors
-from plugin.writer.record_changes import overlaps_foreign_insertion
+from plugin.writer.record_changes import redline_authors_per_range
 from plugin.writer.review_scan import document_has_tracked_deletions
 
 if TYPE_CHECKING:
@@ -458,6 +458,9 @@ _RECORDED_CROSSES_DELETION_ADVICE = (
     "Track Changes on if the whole passage must change."
 )
 UNRECORDED_CROSSES_DELETION_MESSAGE = CROSSES_DELETION_MESSAGE + _RECORDED_CROSSES_DELETION_ADVICE
+_SELECTION_UNRECORDED_CROSSES_DELETION_MESSAGE = (
+    SELECTION_CROSSES_DELETION_MESSAGE + _RECORDED_CROSSES_DELETION_ADVICE
+)
 
 
 def append_skipped_crossing_note(res: dict[str, Any], count: int) -> None:
@@ -467,26 +470,6 @@ def append_skipped_crossing_note(res: dict[str, Any], count: int) -> None:
             res["message"].rstrip()
             + f" {count} more match(es) run across a pending tracked deletion and were not changed."
         )
-
-
-def crossing_match_error(
-    doc: Any, found: Any, *, recorded: bool, selection: bool = False
-) -> dict[str, Any] | None:
-    """MATCH_CROSSES_DELETION when an unrecorded edit of *found* would overlap a pending deletion.
-
-    Made with Track Changes off, a replace removes struck text outright, so the deletion
-    (often another author's) is gone without a trace. Recorded, LibreOffice keeps that
-    deletion as its own redline beside the new Delete and Insert, so the edit goes ahead.
-    The range may span paragraphs (chained matches and start/end anchors).
-    """
-    if recorded or not TrackedDeletions(doc).overlaps(found):
-        return None
-    msg = (
-        SELECTION_CROSSES_DELETION_MESSAGE + _RECORDED_CROSSES_DELETION_ADVICE
-        if selection
-        else UNRECORDED_CROSSES_DELETION_MESSAGE
-    )
-    return make_tool_error(msg, code="MATCH_CROSSES_DELETION")
 
 
 UNRECORDED_IN_INSERTION_MESSAGE = (
@@ -499,6 +482,16 @@ UNRECORDED_REFUSAL_MESSAGES: dict[str, str] = {
     "MATCH_CROSSES_DELETION": UNRECORDED_CROSSES_DELETION_MESSAGE,
     "MATCH_IN_PENDING_INSERTION": UNRECORDED_IN_INSERTION_MESSAGE,
 }
+FOREIGN_FORMAT_CHANGE_MESSAGE = (
+    "The text to be replaced carries another author's pending tracked formatting change, so nothing "
+    "was changed: replacing it while Track Changes records would remove that tracked change, and its "
+    "formatting could no longer be rejected. Do not accept or reject that change; edit text outside "
+    "it, or ask the user to review it first."
+)
+OWN_FORMAT_CHANGE_WARNING = (
+    "The replaced text carried the agent's own pending tracked formatting change, which LibreOffice "
+    "drops when that text is replaced, so rejecting the changes keeps that formatting. Tell the user."
+)
 
 
 def unrecorded_replace_refusals(doc: Any, deletions: TrackedDeletions, ranges: list[Any]) -> list[str | None]:
@@ -516,17 +509,66 @@ def unrecorded_replace_refusals(doc: Any, deletions: TrackedDeletions, ranges: l
         "MATCH_CROSSES_DELETION" if deletions.overlaps(r) else None for r in ranges
     ]
     remaining = [idx for idx, code in enumerate(codes) if code is None]
-    if not remaining or not overlaps_foreign_insertion(
-        doc, [ranges[idx] for idx in remaining], review_authors.INSERT_AUTHOR
-    ):
-        return codes
-    if len(remaining) == 1:
-        codes[remaining[0]] = "MATCH_IN_PENDING_INSERTION"
-        return codes
-    for idx in remaining:
-        if overlaps_foreign_insertion(doc, [ranges[idx]], review_authors.INSERT_AUTHOR):
-            codes[idx] = "MATCH_IN_PENDING_INSERTION"
+    if remaining:
+        per_range = redline_authors_per_range(doc, [ranges[idx] for idx in remaining], "Insert")
+        for idx, authors in zip(remaining, per_range):
+            if authors - {review_authors.INSERT_AUTHOR}:
+                codes[idx] = "MATCH_IN_PENDING_INSERTION"
     return codes
+
+
+def format_change_check(
+    doc: Any, ranges: list[Any], recorded: bool, *, skip_crossing: bool = False
+) -> tuple[list[Any], dict[str, Any] | None, bool]:
+    """``(ranges to edit, MATCH_CROSSES_FORMAT_CHANGE error or None, own)`` for a replace of *ranges*.
+
+    Called for a search match, anchor range, non-collapsed selection, table cell, TOC refresh,
+    targeted insert replace, and the whole body for ``full_document``. A tracked deletion that covers
+    or overlaps a pending Format redline deletes or trims it
+    (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``), and the recorded replace inserts its new text
+    inside the match first, which splits that redline at the match. Reject All then keeps the
+    formatting. A range that overlaps another author's Format redline is left out when
+    *skip_crossing* (all_matches) and refuses the edit otherwise; *own* is True when a kept range
+    overlaps only the agent's own Format redlines. Unrecorded edits are not checked.
+    """
+    if not recorded or not ranges:
+        return ranges, None, False
+    per_range = redline_authors_per_range(doc, ranges, "Format")
+    authors = set().union(*per_range)
+    if not authors - review_authors.AGENT_AUTHORS:
+        return ranges, None, bool(authors)
+    kept: list[tuple[Any, set[str]]] = []
+    if skip_crossing:
+        kept = [(r, found) for r, found in zip(ranges, per_range) if not found - review_authors.AGENT_AUTHORS]
+    if not kept:
+        refusal = make_tool_error(
+            FOREIGN_FORMAT_CHANGE_MESSAGE, code="MATCH_CROSSES_FORMAT_CHANGE", top_level={"replaced_count": 0}
+        )
+        return [], refusal, False
+    return [r for r, _found in kept], None, any(found for _r, found in kept)
+
+
+def replace_refusal(
+    doc: Any, found: Any, *, recorded: bool, selection: bool = False
+) -> tuple[dict[str, Any] | None, bool]:
+    """``(refusal or None, own_format)`` for replacing one range.
+
+    Unrecorded edits run ``unrecorded_replace_refusals``; recorded edits run
+    ``format_change_check``. The two never both apply.
+    """
+    if recorded:
+        _kept, refusal, own = format_change_check(doc, [found], True)
+        return refusal, own
+    code = unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
+    if code is None:
+        return None, False
+    msg = (
+        _SELECTION_UNRECORDED_CROSSES_DELETION_MESSAGE
+        if selection and code == "MATCH_CROSSES_DELETION"
+        else UNRECORDED_REFUSAL_MESSAGES[code]
+    )
+    return make_tool_error(msg, code=code), False
 
 
 def find_text_ranges(

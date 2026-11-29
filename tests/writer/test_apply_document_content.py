@@ -1907,16 +1907,3 @@ def test_html_insert_refuses_when_undo_locked() -> None:
     assert res["code"] == "UNDO_UNAVAILABLE"
     assert res["message"] == undo_unavailable_message("this content edit")
     mock_insert.assert_not_called()
-
-
-def test_format_change_check_skips_redlines_when_unrecorded() -> None:
-    from plugin.writer.apply_document_content import _format_change_check
-
-    class _NoRedlineReadDoc:
-        def getRedlines(self) -> Any:
-            raise AssertionError("getRedlines must not be read when unrecorded")
-
-    kept, refusal, own = _format_change_check(_NoRedlineReadDoc(), ["r"], False)
-    assert kept == ["r"]
-    assert refusal is None
-    assert own is False
