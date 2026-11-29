@@ -146,8 +146,29 @@ def test_run_turn_returns_user_stopped_when_host_stops(monkeypatch: pytest.Monke
         patch("plugin.ppt_master.venv.runner.emit_worker_event"),
     ):
         result = run_turn({"query": "hi", "max_steps": 12, "max_tokens": 16384})
-    assert result["status"] == "error"
-    assert result["code"] == "USER_STOPPED"
+    assert result == {"status": "error", "code": "USER_STOPPED", "message": "PPT-Master stopped by user."}
+
+
+def test_run_turn_returns_user_stopped_when_stream_raises(monkeypatch: pytest.MonkeyPatch):
+    from plugin.ppt_master.venv.ipc import UserStopped
+    from plugin.ppt_master.venv.runner import run_turn
+
+    def _raising_stream():
+        raise UserStopped("Stopped by user.")
+        yield
+
+    agent = MagicMock()
+    agent.run.return_value = _raising_stream()
+    monkeypatch.setenv("PPT_MASTER_DATA_ROOT", "/tmp/ppt-master-stop")
+    with (
+        patch("plugin.ppt_master.venv.runner.load_skill_context", return_value={"ok": True, "block": "skill"}),
+        patch("plugin.ppt_master.venv.runner._build_tools", return_value=[]),
+        patch("plugin.ppt_master.venv.runner.ToolCallingAgent", return_value=agent),
+        patch("plugin.ppt_master.venv.runner.HostRpcModel"),
+        patch("plugin.ppt_master.venv.runner.emit_worker_event"),
+    ):
+        result = run_turn({"query": "hi", "max_steps": 12, "max_tokens": 16384})
+    assert result == {"status": "error", "code": "USER_STOPPED", "message": "PPT-Master stopped by user."}
 
 
 def test_run_turn_missing_skill_returns_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
