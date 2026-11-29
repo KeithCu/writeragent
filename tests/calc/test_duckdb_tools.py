@@ -155,6 +155,7 @@ def _fake_database_range(addr, *, sheet_idx: int = 0):
 def _fake_model(sheets=None, named_ranges=None, database_ranges=None):
     sheets = sheets or _fake_sheets()
     return SimpleNamespace(
+        supportsService=lambda s: s == "com.sun.star.sheet.SpreadsheetDocument",
         getSheets=lambda: sheets,
         getCurrentController=lambda: None,
         NamedRanges=named_ranges if named_ranges is not None else _named_container(),
