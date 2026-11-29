@@ -64,6 +64,7 @@ from plugin.doc.compound_undo import (
     WriterCompoundUndo,
     commit_or_rollback,
     rollback_failed_error,
+    undo_unavailable_error,
 )
 from plugin.doc.text_helpers import (
     FAILED,
@@ -1132,10 +1133,8 @@ def record_html_atomically(
             do_mutate,
             session=session,
         )
-    except UndoUnavailable:
-        raise ToolExecutionError(
-            "Cannot apply this content edit atomically (no usable undo context); "
-            "refusing rather than risk a half-applied edit.")
+    except UndoUnavailable as exc:
+        raise undo_unavailable_error("this content edit") from exc
 
     if (failed := outcome.rollback_failure) is not None:
         raise ToolExecutionError(failed["message"], code="ROLLBACK_FAILED")
@@ -1253,15 +1252,8 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                     do_mutate,
                     session=session,
                 )
-            except UndoUnavailable:
-                log.debug("edit_review: no usable/unlocked undo manager; split-author whole-block edit falls back "
-                          "to the single atomic op (one color)")
-                session.record_mutation(
-                    lambda: replace_preserving_format(
-                        doc, found, new_text,
-                        in_undo_context=False, split_author=split_author),
-                    original_preview=_preview(original), proposed_preview=_preview(new_text))
-                return keeps
+            except UndoUnavailable as exc:
+                raise undo_unavailable_error("this content edit") from exc
 
             _raise_batch_failure(outcome, whole_exc)
         else:
@@ -1336,10 +1328,8 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
             do_surgical,
             session=session,
         )
-    except UndoUnavailable:
-        log.debug("edit_review: no usable/unlocked undo manager; surgical edit falls back to whole-block "
-                  "for atomicity")
-        return _whole()
+    except UndoUnavailable as exc:
+        raise undo_unavailable_error("this content edit") from exc
 
     _raise_batch_failure(outcome, surgical_exc)
     return True

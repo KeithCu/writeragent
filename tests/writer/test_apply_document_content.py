@@ -1359,10 +1359,9 @@ def test_emptied_table_delete_reraises_disposed():
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[(MagicMock(), "T1")]), \
          patch("plugin.writer.apply_document_content.record_table_deletions",
                       side_effect=DisposedException("gone")):
-        with pytest.raises(Exception) as exc_info:
+        with pytest.raises(DocumentDisposedError):
             ApplyDocumentContent().execute(
                 ctx, target="search", old_content="x", content="")
-    assert "DisposedException" in type(exc_info.value).__name__
 
 
 @pytest.mark.timeout(5)
@@ -1872,3 +1871,42 @@ def test_dry_run_refuses_what_the_edit_refuses() -> None:
     assert res["code"] == "INVALID_PARAM"
     assert res["code"] == expected["code"]
     assert res["message"] == expected["message"]
+
+
+@pytest.mark.parametrize("content", ["bar", "<b>bar</b>"])
+def test_single_search_replace_refuses_when_undo_locked(content: str) -> None:
+    from plugin.doc.compound_undo import undo_unavailable_message
+
+    ctx = _edit_ctx()
+    ctx.doc.getUndoManager.return_value.isLocked.return_value = True
+    found = MagicMock()
+    found.getString.return_value = "foo"
+    found.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
+    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(False, False))), \
+         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.apply_document_content.record_preserve_replace") as mock_preserve, \
+         patch("plugin.writer.html_import.replace_single_range_with_content") as mock_html:
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="foo", content=content,
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("this content edit")
+    mock_preserve.assert_not_called()
+    mock_html.assert_not_called()
+
+
+def test_html_insert_refuses_when_undo_locked() -> None:
+    from plugin.doc.compound_undo import undo_unavailable_message
+
+    ctx = _edit_ctx()
+    ctx.doc.getUndoManager.return_value.isLocked.return_value = True
+    with patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
+         patch("plugin.writer.html_import.insert_content_at_position") as mock_insert:
+        res = ApplyDocumentContent().execute(
+            ctx, target="end", content="<p>Added</p>",
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_UNAVAILABLE"
+    assert res["message"] == undo_unavailable_message("this content edit")
+    mock_insert.assert_not_called()

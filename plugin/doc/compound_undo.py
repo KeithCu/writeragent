@@ -282,6 +282,21 @@ def rollback_failed_error(rollback_error: BaseException, cause: object) -> ToolE
     )
 
 
+def undo_unavailable_message(what: str = "this content edit") -> str:
+    """The UNDO_UNAVAILABLE message when LibreOffice is not recording undo for the document."""
+    return (
+        f"Cannot apply {what}: LibreOffice is not recording undo for this document, "
+        "so the change could not be undone. Nothing was changed. Do not repeat the call. "
+        "Tell the user to save, close and reopen the document; if it still fails, "
+        "Undo/Steps in LibreOffice's Expert Configuration must be at least 1."
+    )
+
+
+def undo_unavailable_error(what: str = "this content edit") -> ToolExecutionError:
+    """The UNDO_UNAVAILABLE error when LibreOffice is not recording undo for the document."""
+    return ToolExecutionError(undo_unavailable_message(what), code="UNDO_UNAVAILABLE")
+
+
 @dataclass(frozen=True)
 class UndoOutcome:
     """Result of :func:`commit_or_rollback`.

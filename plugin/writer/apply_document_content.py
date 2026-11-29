@@ -23,7 +23,7 @@ import functools
 import logging
 import re
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.framework.queue_executor import main
 from plugin.framework.tool import ToolBase
@@ -41,7 +41,12 @@ from plugin.writer.edit_review import (
     next_agent_edit_undo_title,
 )
 from plugin.writer.target_resolver import request_insert_range
-from plugin.doc.compound_undo import UndoStepOrRollback, UndoUnavailable, commit_or_rollback
+from plugin.doc.compound_undo import (
+    UndoStepOrRollback,
+    UndoUnavailable,
+    commit_or_rollback,
+    undo_unavailable_error,
+)
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, overlapping_redline_authors, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.search import replace_text_in_shape
@@ -563,6 +568,29 @@ class EditParams:
     anchor: AnchorSpec | None = None
 
 
+def _run_in_undo_group(doc: Any, session: EditReviewSession, fn: Callable[[], Any]) -> Any:
+    """Run *fn* inside one session and compound undo group, refusing when undo is unavailable."""
+    result_holder: list[Any] = []
+
+    def mutate() -> None:
+        with session:
+            result_holder.append(fn())
+
+    try:
+        outcome = commit_or_rollback(
+            doc,
+            next_agent_edit_undo_title(),
+            mutate,
+            session=session,
+        )
+    except UndoUnavailable as exc:
+        raise undo_unavailable_error("this content edit") from exc
+    if (failed := outcome.rollback_failure) is not None:
+        raise ToolExecutionError(failed["message"], code="ROLLBACK_FAILED")
+    outcome.raise_mutate_error()
+    return result_holder[0] if result_holder else None
+
+
 _ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
     "start": "ANCHOR_START_NOT_FOUND",
     "end": "ANCHOR_END_NOT_FOUND",
@@ -930,9 +958,9 @@ class ApplyDocumentContent(ToolBase):
             return self._outline_undo(doc, session, once)
         # A single match enters the review session here (all_matches enters it around the loop),
         # or record mode would track only replaces that sit in an outline URL. A renamed heading
-        # retargets links after the replace's own undo step, so one outer step joins the two.
-        with (UndoStepOrRollback(doc, next_agent_edit_undo_title()) if headings is not None else contextlib.nullcontext()), session:
-            return run()
+        # retargets links after the replace's own undo step, and a plain search replace must refuse
+        # when undo is unavailable rather than run ungrouped.
+        return _run_in_undo_group(doc, session, run)
 
     def _occurrence_oor(self, occurrence: int, count: int, **details: Any) -> dict[str, Any]:
         # LLMs guess 1-based; say the valid 0-based range like apply_style.
@@ -1969,9 +1997,9 @@ class ApplyDocumentContent(ToolBase):
         # review session.
         doomed = writer_tables_emptied_by_matches([found], params.content)
         if doomed:
-            # The undo step is outermost, so a rollback runs after the session restores RecordChanges and the author.
-            with UndoStepOrRollback(doc, next_agent_edit_undo_title()), session:
-                tracked_delete = record_table_deletions(session, doc, ctx, doomed)
+            tracked_delete = _run_in_undo_group(
+                doc, session, lambda: record_table_deletions(session, doc, ctx, doomed)
+            )
             return _table_deletion_result([name for _table, name in doomed], tracked_delete)
         _refuse_edits_over_pending_insertions(ctx, params, [found])
         report = html_import_styles.WriteReport()

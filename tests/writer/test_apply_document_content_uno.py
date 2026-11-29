@@ -2861,3 +2861,49 @@ def test_apply_content_selection_refuses_crossing_deletion_unless_recorded_uno(c
         doc.setPropertyValue("RecordChanges", False)
         review_authors.end(ctx, prev_author)
         save({"doc.agent_edit_review_mode": prev_mode})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
+    from plugin.doc.compound_undo import undo_unavailable_message
+    from plugin.framework.config import get_config, save
+
+    prev_mode = get_config("doc.agent_edit_review_mode")
+    save({"doc.agent_edit_review_mode": "off"})
+    try:
+        text = doc.getText()
+        text.setString("First clause.")
+        um = doc.getUndoManager()
+        um.enterUndoContext("User edit")
+        text.insertString(text.getEnd(), " Second clause.", False)
+        um.leaveUndoContext()
+
+        snap_text = text.getString()
+        snap_titles = tuple(um.getAllUndoActionTitles() or ())
+        tctx = native_writer_tool_context(doc, ctx)
+        tool = ApplyDocumentContent()
+        expected_msg = undo_unavailable_message("this content edit")
+
+        um.lock()
+        try:
+            plain_res = tool.execute(tctx, target="search", old_content="Second", content="Updated")
+            html_res = tool.execute(tctx, target="search", old_content="Second", content="<b>Updated</b>")
+        finally:
+            um.unlock()
+
+        for res in (plain_res, html_res):
+            assert res.get("status") == "error", res
+            assert res.get("code") == "UNDO_UNAVAILABLE", res
+            assert res.get("message") == expected_msg, res
+        assert text.getString() == snap_text
+        assert tuple(um.getAllUndoActionTitles() or ()) == snap_titles
+
+        # Unlocked: plain search replace succeeds and is undoable in one step.
+        ok_res = tool.execute(tctx, target="search", old_content="Second", content="Updated")
+        assert ok_res.get("status") == "ok", ok_res
+        assert text.getString() == "First clause. Updated clause."
+        um.undo()
+        assert text.getString() == snap_text
+    finally:
+        save({"doc.agent_edit_review_mode": prev_mode})
