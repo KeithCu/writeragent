@@ -772,9 +772,11 @@ def test_search_crossing_adjacent_deletions_and_open_para_uno(ctx, doc):
     text.setString("Alpha ONE TWO Beta")
     strike_substring(doc, text, "ONE ", ctx=ctx, author="Alice")
     strike_substring(doc, text, "TWO ", ctx=ctx, author="Bob")
-    redlines = doc.getRedlines()
-    assert redlines.getCount() == 2
-    assert len({redlines.getByIndex(i).RedlineAuthor for i in range(2)}) == 2
+    from tests.writer.doc_builders import list_redlines
+
+    authors = [r["RedlineAuthor"] for r in list_redlines(doc)]
+    assert len(authors) == 2
+    assert len(set(authors)) == 2
 
     mock_ctx = MockContext(doc, ctx)
     r1 = _run_search(mock_ctx, pattern="Alpha Beta")

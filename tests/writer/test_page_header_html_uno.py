@@ -695,11 +695,9 @@ def test_header_read_skips_tracked_deletions_uno(ctx, doc):
     with record_changes(doc, True):
         c_cur.setString("")
 
-    redlines = doc.getRedlines()
-    assert any(
-        str(redlines.getByIndex(idx).getPropertyValue("RedlineType")) == "Delete"
-        for idx in range(redlines.getCount())
-    )
+    from tests.writer.doc_builders import list_redline_types
+
+    assert "Delete" in list_redline_types(doc)
 
     html = xtext_to_content(header, doc, ctx)
     assert "Keep tail" in html, html
@@ -725,11 +723,9 @@ def test_header_read_graphic_position_uno(ctx, doc):
     cur.goRight(len("DEL "), True)
     with record_changes(doc, True):
         cur.setString("")
-    redlines = doc.getRedlines()
-    assert any(
-        str(redlines.getByIndex(idx).getPropertyValue("RedlineType")) == "Delete"
-        for idx in range(redlines.getCount())
-    )
+    from tests.writer.doc_builders import list_redline_types
+
+    assert "Delete" in list_redline_types(doc)
     tbl = doc.createInstance("com.sun.star.text.TextTable")
     tbl.initialize(1, 1)
     header.insertTextContent(header.getEnd(), tbl, False)

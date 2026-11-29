@@ -179,7 +179,7 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(png_bytes)
         gfx = doc.createInstance("com.sun.star.text.TextGraphicObject")
-        gfx.setPropertyValue("GraphicURL", "file://" + img_path)
+        gfx.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
         gfx.setPropertyValue("AnchorType", AS_CHARACTER)
         logo_cell.insertTextContent(logo_cell.createTextCursor(), gfx, False)
     finally:

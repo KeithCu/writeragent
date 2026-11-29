@@ -968,11 +968,9 @@ def test_range_read_table_cells_uno(ctx: Any, doc: Any) -> None:
     del_cur.goLeft(len("GONE"), True)
     with record_changes(doc, True):
         del_cur.setString("")
-    redlines = doc.getRedlines()
-    assert any(
-        str(redlines.getByIndex(idx).getPropertyValue("RedlineType")) == "Delete"
-        for idx in range(redlines.getCount())
-    )
+    from tests.writer.doc_builders import list_redline_types
+
+    assert "Delete" in list_redline_types(doc)
 
     # Row 2: merged then split cell.
     row_cur = tbl.createCursorByCellName("A2")

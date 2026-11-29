@@ -1916,6 +1916,12 @@ def run_all_tests(ctx: Any) -> str:
                         )
                         total_failed += 1
 
+            if not skip_keeper_close and not office.urp_bridge_dead:
+                try:
+                    ctx.getServiceManager()
+                except Exception as exc:
+                    _mark_urp_dead(exc, "after last suite")
+
             if skip_keeper_close:
                 # Leftover peer docs / Impress: do not close(True). Kill soffice.
                 _progress_verbose("LIFECYCLE terminate office start")

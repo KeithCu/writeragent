@@ -395,6 +395,9 @@ class _FakePopen:
     def poll(self) -> None:
         return None
 
+    def kill(self) -> None:
+        pass
+
 
 def _managed_with_popen() -> ManagedSubprocess:
     return ManagedSubprocess.wrap_existing(_FakePopen(), label="spawn-helper-test")

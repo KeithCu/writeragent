@@ -1164,10 +1164,9 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
     assert para_ok["status"] == "ok", para_ok
     assert visible_range_text(doc, text) == "Word here"
-    assert any(
-        doc.getRedlines().getByIndex(i).RedlineType == "Delete"
-        for i in range(doc.getRedlines().getCount())
-    )
+    from tests.writer.doc_builders import list_redline_types
+
+    assert "Delete" in list_redline_types(doc)
 
     applied = ApplyStyle().execute(
         tool_ctx, style="Emphasis", family="CharacterStyles", target="search", old_content="Word here",
@@ -1176,7 +1175,7 @@ def test_apply_char_style_crossing_deletion_recording_vs_off_uno(ctx, doc):
     )
     assert applied["status"] == "ok", applied
     assert visible_range_text(doc, text) == "Word here"
-    types = [doc.getRedlines().getByIndex(i).RedlineType for i in range(doc.getRedlines().getCount())]
+    types = list_redline_types(doc)
     assert types.count("Delete") == 1, types
 
     # Multi-paragraph needle across a deletion is also refused while recording.

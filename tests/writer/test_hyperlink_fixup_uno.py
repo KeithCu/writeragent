@@ -672,9 +672,9 @@ def test_recorded_title_replace_keeps_link_on_accept_and_reject_uno(ctx, doc):
             assert len(links) == 1 and links[0]["hyperlink_updated"] is False, res
             assert "hyperlink_note" in links[0], res
 
-        redlines = doc.getRedlines()
-        for idx in range(redlines.getCount()):
-            assert str(redlines.getByIndex(idx).getPropertyValue("RedlineType")) != "Format"
+        from tests.writer.doc_builders import list_redline_types
+
+        assert "Format" not in list_redline_types(doc)
 
         accept_all_changes(doc, ctx)
         plain = new.replace("<b>", "").replace("</b>", "")

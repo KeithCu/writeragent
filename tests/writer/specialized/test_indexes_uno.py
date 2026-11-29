@@ -1339,8 +1339,9 @@ def test_index_create_search_on_own_pending_insertion_omits_pending_review_uno(c
         assert res["status"] == "ok", res
         assert "pending_review" not in res, res
         assert res["tracked"] is False, res
-        redlines = doc.getRedlines()
-        types = [redlines.getByIndex(i).RedlineType for i in range(redlines.getCount())]
+        from tests.writer.doc_builders import list_redline_types
+
+        types = list_redline_types(doc)
         assert "Delete" not in types, types
     finally:
         save({flag: prev})

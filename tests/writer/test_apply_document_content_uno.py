@@ -1914,14 +1914,11 @@ def test_record_mode_pending_review_matches_redlines_uno(ctx, doc):
         res_stack = tool.execute(tctx, target="search", old_content=" USERINS", content="")
         assert res_stack["status"] == "ok", res_stack
         assert res_stack["pending_review"] is True
-        redlines = doc.getRedlines()
-        deletes = [
-            redlines.getByIndex(i)
-            for i in range(redlines.getCount())
-            if redlines.getByIndex(i).RedlineType == "Delete"
-        ]
+        from tests.writer.doc_builders import list_redlines
+
+        deletes = [r for r in list_redlines(doc) if r["type"] == "Delete"]
         assert deletes
-        assert all(not str(rl.RedlineComment or "").startswith("wa-review:") for rl in deletes)
+        assert all(not rl["RedlineComment"].startswith("wa-review:") for rl in deletes)
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
