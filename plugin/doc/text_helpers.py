@@ -879,9 +879,8 @@ class TrackedDeletions:
     def __bool__(self) -> bool:
         return bool(self._runs)
 
-    def _first_ending_after(self, point: Any, *, include_edges: bool = False) -> Iterator[tuple[Any, Any]]:
-        """Yield ``(text, start)`` of the first deletion in each run that ends after *point*
-        (or at *point* when *include_edges* is True).
+    def _first_ending_after(self, point: Any) -> Iterator[tuple[Any, Any]]:
+        """Yield ``(text, start)`` of the first deletion in each run that ends after *point*.
 
         Starts and ends are both non-decreasing within a run, so if any deletion of the
         run contains *point* or overlaps a range starting there, this one does.
@@ -893,8 +892,7 @@ class TrackedDeletions:
                 # Hand-written search: bisect's key= needs Python 3.10, newer than some bundled runtimes.
                 while lo < hi:
                     mid = (lo + hi) // 2
-                    cmp = text.compareRegionStarts(point, run[mid][2])
-                    if cmp >= 0 if include_edges else cmp == 1:
+                    if text.compareRegionStarts(point, run[mid][2]) == 1:
                         hi = mid
                     else:
                         lo = mid + 1
@@ -972,8 +970,8 @@ class TrackedDeletions:
             return get_string_without_tracked_deletions(wide, self.state_at(wide))[skip:]
         return get_string_without_tracked_deletions(span, self.state_at(span))
 
-    def overlaps(self, text_range: Any, *, include_edges: bool = False) -> bool:
-        """True when a pending Delete redline strikes part of *text_range* (or touches its edges when *include_edges* is True)."""
+    def overlaps(self, text_range: Any) -> bool:
+        """True when a pending Delete redline strikes part of *text_range*."""
         if not self._runs:
             return False
         edges = uno_read(
@@ -985,16 +983,8 @@ class TrackedDeletions:
             return False
         first, last = edges
         return any(
-            uno_read(
-                lambda: (
-                    text.compareRegionStarts(start, last) >= 0
-                    if include_edges
-                    else text.compareRegionStarts(start, last) == 1
-                ),
-                False,
-                object_type="TextRange",
-            )
-            for text, start in self._first_ending_after(first, include_edges=include_edges)
+            uno_read(lambda: text.compareRegionStarts(start, last) == 1, False, object_type="TextRange")
+            for text, start in self._first_ending_after(first)
         )
 
     def text_of(self, text_range: Any) -> str:
@@ -1195,12 +1185,6 @@ def _visible_blocks(
             opened = state.in_delete
             if is_text_table(element):
                 yield None, table_visible_text(element, opened, deletions=deletions), opened, False
-            elif deletions and not state.in_delete and not deletions.overlaps(element, include_edges=True):
-                # Same raw-getString() rule as TrackedDeletions.text_of, gated on edge-inclusive
-                # overlap so a Delete starting or ending at the paragraph boundary still enters
-                # visible_portions (lcl_FillRedlineArray, sw/source/core/unocore/unoportenum.cxx:1130).
-                # Plain documents (not deletions) still walk portions until a full equivalence test covers fields/controls.
-                yield element, element.getString(), False, False
             else:
                 text = _paragraph_visible_text(element, state)
                 yield element, text, opened, state.strikes_paragraph(element, opened)

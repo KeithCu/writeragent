@@ -212,10 +212,10 @@ class _FakeRedlines:
 
 class _FakeRedlineDoc:
     def __init__(self, items):
-        self._items = items
+        self._redlines = _FakeRedlines(items)
 
     def getRedlines(self):
-        return _FakeRedlines(self._items)
+        return self._redlines
 
 
 def test_redline_kinds_covering():
@@ -420,10 +420,12 @@ def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
     target = _FakeRange(10, 12, text=text)
 
     assert has_redline_covering(doc, target) is True
+    assert redlines.read_indices
     assert 3 not in redlines.read_indices and 4 not in redlines.read_indices
 
     redlines.read_indices.clear()
     assert has_redline_overlapping(doc, target) is True
+    assert redlines.read_indices
     assert 3 not in redlines.read_indices and 4 not in redlines.read_indices
 
     # Boundary-touching redline [0, 10) does not overlap [10, 12).

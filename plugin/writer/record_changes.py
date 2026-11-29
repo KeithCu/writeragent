@@ -156,7 +156,10 @@ def redline_spans(doc: Any) -> list[RedlineSpan]:
     return spans
 
 
-def _held_bounds(redlines: Any, idx: int, held: dict[int, tuple[Any, tuple[Any, Any, Any] | None]]) -> tuple[Any, Any, Any] | None:
+_HeldRedlines = dict[int, tuple[Any, tuple[Any, Any, Any] | None]]
+
+
+def _held_bounds(redlines: Any, idx: int, held: _HeldRedlines) -> tuple[Any, Any, Any] | None:
     """Fetch and hold the redline proxy at *idx* for the scan's lifetime (see ``_held_redlines``)."""
     if idx not in held:
         rl = redlines.getByIndex(idx)
@@ -169,7 +172,7 @@ def _redline_upper_bound(
     count: int,
     text: Any,
     target_end: Any,
-    held: dict[int, tuple[Any, tuple[Any, Any, Any] | None]],
+    held: _HeldRedlines,
 ) -> int:
     """First index in *redlines* whose start in *text* is strictly after *target_end*.
 
@@ -211,7 +214,7 @@ def has_redline_covering(doc: Any, text_range: Any) -> bool:
     count = int(redlines.getCount())
     if count == 0:
         return False
-    held: dict[int, tuple[Any, tuple[Any, Any, Any] | None]] = {}
+    held: _HeldRedlines = {}
     r_end = text_range.getEnd()
     hi = _redline_upper_bound(redlines, count, r_end.getText(), r_end, held)
     for idx in range(hi - 1, -1, -1):
@@ -232,7 +235,7 @@ def has_redline_overlapping(doc: Any, text_range: Any) -> bool:
     count = int(redlines.getCount())
     if count == 0:
         return False
-    held: dict[int, tuple[Any, tuple[Any, Any, Any] | None]] = {}
+    held: _HeldRedlines = {}
     r_start = text_range.getStart()
     r_end = text_range.getEnd()
     hi = _redline_upper_bound(redlines, count, r_end.getText(), r_end, held)
