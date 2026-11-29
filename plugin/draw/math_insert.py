@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import TYPE_CHECKING, Any
+from com.sun.star.awt import Point, Size
 
 from plugin.draw.base import DRAW_REQUIRED_PAGE_PROPERTY, ToolDrawMathBase
 from plugin.draw.tree import ensure_shape_name
@@ -136,7 +137,6 @@ class InsertMathDraw(ToolDrawMathBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         from plugin.draw.bridge import DrawBridge
-        from com.sun.star.awt import Size, Point
 
         formula_type = kwargs["formula_type"]
         formula: str = kwargs["formula"].strip()

@@ -588,6 +588,17 @@ setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_PAGE", MockB
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_PARAGRAPH", MockBase)
 setattr(sys.modules["com.sun.star.text.TextContentAnchorType"], "AT_CHARACTER", MockBase)
 setattr(_create_mock_module("com.sun.star.text.ControlCharacter"), "PARAGRAPH_BREAK", 0)
+
+
+class MockGraphicCrop:
+    def __init__(self, Top: int = 0, Bottom: int = 0, Left: int = 0, Right: int = 0) -> None:
+        self.Top = Top
+        self.Bottom = Bottom
+        self.Left = Left
+        self.Right = Right
+
+
+setattr(text, "GraphicCrop", MockGraphicCrop)
 setattr(text, "XFlatParagraph", MockXFlatParagraph)
 
 linguistic = _create_mock_module("com.sun.star.linguistic2")
@@ -823,6 +834,48 @@ class MockXCallback:
     pass
 
 
+class MockXContextMenuInterceptor:
+    pass
+
+
+class MockActionTriggerSeparatorType:
+    LINE = 0
+    SPACE = 1
+    LINEBREAK = 2
+
+
+class MockSystemShellExecuteFlags:
+    DEFAULTS = 0
+    NO_SYSTEM_ERROR_MESSAGE = 1
+    URIS_ONLY = 2
+
+
+class MockDataFlavor:
+    def __init__(self, MimeType: str = "", HumanPresentableName: str = "", DataType: Any = None) -> None:
+        self.MimeType = MimeType
+        self.HumanPresentableName = HumanPresentableName
+        self.DataType = DataType
+
+
+class MockEnhancedCustomShapeAdjustmentValue:
+    Value: Any = 0
+    State: Any = None
+
+
+setattr(ui_mod, "XContextMenuInterceptor", MockXContextMenuInterceptor)
+setattr(ui_mod, "ActionTriggerSeparatorType", MockActionTriggerSeparatorType)
+_ctx_menu_action = _create_mock_module("com.sun.star.ui.ContextMenuInterceptorAction")
+setattr(_ctx_menu_action, "IGNORED", 0)
+setattr(_ctx_menu_action, "CANCELLED", 1)
+setattr(_ctx_menu_action, "EXECUTE_MODIFIED", 2)
+setattr(_ctx_menu_action, "CONTINUE_MODIFIED", 3)
+_system_mod = _create_mock_module("com.sun.star.system")
+setattr(_system_mod, "SystemShellExecuteFlags", MockSystemShellExecuteFlags)
+setattr(datatransfer, "DataFlavor", MockDataFlavor)
+_drawing_mod = _create_mock_module("com.sun.star.drawing")
+setattr(_drawing_mod, "EnhancedCustomShapeAdjustmentValue", MockEnhancedCustomShapeAdjustmentValue)
+setattr(_create_mock_module("com.sun.star.drawing.FillStyle"), "NONE", 0)
+setattr(_create_mock_module("com.sun.star.drawing.LineStyle"), "NONE", 0)
 setattr(util, "Date", MockDate)
 setattr(clipboard, "XClipboardListener", MockXClipboardListener)
 setattr(awt, "XCallback", MockXCallback)

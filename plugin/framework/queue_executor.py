@@ -441,6 +441,7 @@ class MainThread:
 
     def _make_callback_instance(self) -> Any:
         """Create a UNO XCallback that processes work items one at a time."""
+        # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice), so XCallback is resolved here, once per callback object.
         import unohelper
         from com.sun.star.awt import XCallback
 

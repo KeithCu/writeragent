@@ -23,6 +23,7 @@ import sys
 from typing import Any
 
 import uno
+from com.sun.star.ui import ImageType
 
 from plugin.framework.constants import get_plugin_dir
 from plugin.framework.uno_context import (
@@ -315,8 +316,6 @@ def resolve_menu_icon_pixel_size(ctx: Any = None) -> int:
 
 def image_type_for_pixel_size(px: int) -> int:
     """Map pixel size to ``com.sun.star.ui.ImageType`` flags."""
-    from com.sun.star.ui import ImageType
-
     if px >= 32:
         return int(ImageType.SIZE_32)
     if px >= 24:

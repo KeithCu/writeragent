@@ -320,10 +320,12 @@ for name in (
     "com.sun.star.datatransfer.clipboard",
     "com.sun.star.document", "com.sun.star.drawing", "com.sun.star.frame",
     "com.sun.star.lang", "com.sun.star.sheet", "com.sun.star.sheet.FormulaResult", "com.sun.star.style",
+    "com.sun.star.system",
     "com.sun.star.table", "com.sun.star.table.CellContentType", "com.sun.star.table.CellHoriJustify",
     "com.sun.star.task", "com.sun.star.text",
     "com.sun.star.text.ControlCharacter", "com.sun.star.text.TextContentAnchorType",
-    "com.sun.star.ui", "com.sun.star.uno", "com.sun.star.util", "com.sun.star.view"
+    "com.sun.star.ui", "com.sun.star.ui.ContextMenuInterceptorAction",
+    "com.sun.star.uno", "com.sun.star.util", "com.sun.star.view", "com.sun.star.xml",
 ):
     mod = types.ModuleType(name)
     mod.__path__ = []
@@ -358,6 +360,9 @@ for mod_name in list(sys.modules):
             "CENTER", "LEFT", "RIGHT", "BLOCK", "STANDARD",
             "EmptyUndoStackException", "MalformedNumberFormatException", "NotNumericException",
             "BorderLineStyle", "CellRangeAddress", "TableSortField",
+            "ActionTriggerSeparatorType", "XContextMenuInterceptor", "IGNORED", "CONTINUE_MODIFIED",
+            "AttributeData", "SystemShellExecuteFlags", "XTransferable", "DataFlavor",
+            "XUndoAction", "ImageType", "Rectangle",
         ):
             _iface(mod_name, attr)
 

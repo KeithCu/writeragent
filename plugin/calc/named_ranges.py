@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Callable
+from com.sun.star.sheet.Border import BOTTOM, LEFT, RIGHT, TOP
 
 from plugin.calc.address_utils import (
     format_address,
@@ -464,8 +465,6 @@ class NamedRangeCreateFromTitles(ToolCalcRangeBase):
         range_str = range_args(kwargs.get("range"), exactly_one=True)[0]
         border = kwargs["border"]
         scope = kwargs["scope"]
-
-        from com.sun.star.sheet.Border import BOTTOM, LEFT, RIGHT, TOP
 
         # prepare_tool_call checks the schema enum, which admits only these four lower-case values.
         border_map: dict[str, Any] = {"top": TOP, "bottom": BOTTOM, "left": LEFT, "right": RIGHT}

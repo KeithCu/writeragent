@@ -18,6 +18,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
+import unohelper
+from com.sun.star.document import XUndoAction
 
 from plugin.framework.errors import (
     ToolExecutionError,
@@ -108,10 +110,6 @@ class UndoLock:
 
 
 def _undo_action(title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> Any:
-    # UNO is absent in unit tests; import unohelper/XUndoAction only when building an action.
-    import unohelper
-    from com.sun.star.document import XUndoAction
-
     class _UndoAction(unohelper.Base, XUndoAction):
         # XUndoAction.Title (readonly). Python UNO requires a property; getTitle() alone fails addUndoAction.
         @property  # type: ignore[misc]

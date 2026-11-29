@@ -66,7 +66,6 @@ def test_finalize_python_return_scalar_nan_becomes_error() -> None:
 @pytest.fixture
 def _image_egress_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub tempfile, uno, and com.sun.star.awt for image-egress unit tests."""
-    import sys
     import plugin.scripting.payload_codec as payload_codec
 
     class _TmpFile:
@@ -83,11 +82,8 @@ def _image_egress_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(payload_codec.tempfile, "NamedTemporaryFile", lambda **kwargs: _TmpFile())
     monkeypatch.setattr("uno.systemPathToFileUrl", lambda path: f"file://{path}")
-    awt_mod = SimpleNamespace(
-        Size=lambda w, h: SimpleNamespace(Width=w, Height=h),
-        Point=lambda x, y: SimpleNamespace(X=x, Y=y),
-    )
-    monkeypatch.setitem(sys.modules, "com.sun.star.awt", awt_mod)
+    monkeypatch.setattr(_image_egress, "Size", lambda w, h: SimpleNamespace(Width=w, Height=h))
+    monkeypatch.setattr(_image_egress, "Point", lambda x, y: SimpleNamespace(X=x, Y=y))
 
 
 def test_insert_image_result_uses_merged_safe_geometry(

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any, cast
+from com.sun.star.awt import Rectangle, WindowDescriptor
 
 from plugin.chatbot.dialogs import get_control_text, set_control_text, set_control_visible
 from plugin.chatbot.slash_commands import (
@@ -244,16 +245,12 @@ def _toolkit_for_peer(peer: Any) -> Any:
     return uno_read(peer.getToolkit, None)
 
 
-def _awt_window_constants() -> tuple[Any, Any, int, int, int] | None:
-    """WindowClass / WindowAttribute as IDL integers (enum modules are untyped)."""
-    try:
-        from com.sun.star.awt import Rectangle, WindowDescriptor
-    except ImportError:
-        return None
-    # com.sun.star.awt.WindowClass: TOP=0, SIMPLE=3
-    # com.sun.star.awt.WindowAttribute: SHOW=1, BORDER=16
-    # SHOW at create maps the host before addItems; idle addItems then deadlocks.
-    return Rectangle, WindowDescriptor, 0, 3, 16
+# com.sun.star.awt.WindowClass: TOP=0, SIMPLE=3
+# com.sun.star.awt.WindowAttribute: SHOW=1, BORDER=16
+# SHOW at create maps the host before addItems; idle addItems then deadlocks.
+_WINDOW_CLASS_TOP = 0
+_WINDOW_CLASS_SIMPLE = 3
+_LISTBOX_WINDOW_ATTRS = 16
 
 
 def _create_ask_peer_listbox(
@@ -280,24 +277,20 @@ def _create_ask_peer_listbox(
     if toolkit is None:
         log.debug("slash popup: no toolkit on overlay parent")
         return None
-    consts = _awt_window_constants()
-    if consts is None:
-        return None
-    rectangle_cls, descriptor_cls, top, simple, child_attrs = consts
     qr = query_control.getPosSize()
     _x, _y, w, h = _above_ready_rect(qr, _POPUP_MAX_ROWS, status_top=_status_top(send_listener))
 
     def _make_desc(service: str, win_type: int, p: Any, attrs: int) -> Any:
-        desc = descriptor_cls()
+        desc = WindowDescriptor()
         desc.Type = win_type
         desc.WindowServiceName = service
         desc.Parent = p
         desc.ParentIndex = -1
-        desc.Bounds = rectangle_cls(0, 0, w, h)
+        desc.Bounds = Rectangle(0, 0, w, h)
         desc.WindowAttributes = attrs
         return desc
 
-    host_desc = _make_desc("floatingwindow", top, parent, 0)
+    host_desc = _make_desc("floatingwindow", _WINDOW_CLASS_TOP, parent, 0)
     try:
         host = toolkit.createWindow(host_desc)
     except Exception:
@@ -306,7 +299,7 @@ def _create_ask_peer_listbox(
     if host is None:
         log.warning("slash popup: overlay window could not be created")
         return None
-    desc = _make_desc("listbox", simple, host, child_attrs)
+    desc = _make_desc("listbox", _WINDOW_CLASS_SIMPLE, host, _LISTBOX_WINDOW_ATTRS)
     try:
         win = toolkit.createWindow(desc)
     except Exception:

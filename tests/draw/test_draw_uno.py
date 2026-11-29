@@ -15,6 +15,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import json
+import time
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
@@ -334,6 +335,8 @@ def test_align_and_insert_table(ctx, doc):
     })
     data = json.loads(result)
     assert data.get("status") == "ok", result
+    # Let async URP shape releases from shape_align (~SvxShape) finish before re-fetching.
+    time.sleep(0.05)
     a = page.getByIndex(n - 2).getPosition()
     b = page.getByIndex(n - 1).getPosition()
     assert a.Y == b.Y == 2000

@@ -1230,6 +1230,7 @@ def _connect_uno_accept(
     delays: tuple[float, ...] = (0.5, 1, 1, 2, 2, 3, 5, 8, 8),
 ) -> Any:
     """Resolve ``uno:<accept>StarOffice.ComponentContext`` while soffice stays up."""
+    # This URP client imports uno lazily; NoConnectException resolves only after that.
     from com.sun.star.connection import NoConnectException
 
     resolver = _uno_resolver_for_local_ctx()

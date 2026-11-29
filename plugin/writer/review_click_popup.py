@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import TYPE_CHECKING, Any
+from com.sun.star.awt import Rectangle
 
 from plugin.framework.i18n import _
 from plugin.framework.queue_executor import main
@@ -73,9 +74,6 @@ def _show_popup_and_resolve(model: Any, source_window: Any, x: int, y: int) -> N
         token = cursor_in_agent_change(model, view=view)
         if token is None:
             return
-
-        # com.sun.star names resolve through PyUNO's import hook (pyuno/source/module/uno.py _uno_import); importing here keeps a missing type inside this try.
-        from com.sun.star.awt import Rectangle
 
         smgr = ctx.getServiceManager()
         popup = smgr.createInstanceWithContext("com.sun.star.awt.PopupMenu", ctx)

@@ -30,6 +30,8 @@ import logging
 from typing import Any
 
 import unohelper
+from com.sun.star.ui import ActionTriggerSeparatorType, XContextMenuInterceptor
+from com.sun.star.ui.ContextMenuInterceptorAction import CONTINUE_MODIFIED, IGNORED
 
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 
@@ -43,8 +45,6 @@ _interceptor_cls: Any = None
 
 def _build_menu(model: Any, event: Any, ignored: Any, continue_modified: Any) -> Any:
     try:
-        from com.sun.star.ui import ActionTriggerSeparatorType
-
         from plugin.framework.i18n import _
         from plugin.writer.review_scan import agent_change_presence
 
@@ -80,9 +80,6 @@ def _build_menu(model: Any, event: Any, ignored: Any, continue_modified: Any) ->
 def make_interceptor(model: Any) -> Any:
     global _interceptor_cls
     if _interceptor_cls is None:
-        from com.sun.star.ui import XContextMenuInterceptor
-        from com.sun.star.ui.ContextMenuInterceptorAction import CONTINUE_MODIFIED, IGNORED
-
         class _ChangeContextMenuInterceptor(unohelper.Base, XContextMenuInterceptor):  # type: ignore[misc, valid-type]
             model: Any
 

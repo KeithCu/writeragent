@@ -775,10 +775,8 @@ class _Ctl:
 
 
 def _overlay_parts(monkeypatch, host_xy, ask_xy=(1010, 951)):
-    monkeypatch.setattr(
-        "plugin.chatbot.slash_popup._awt_window_constants",
-        lambda: (_R, SimpleNamespace, 0, 3, 16),
-    )
+    monkeypatch.setattr("plugin.chatbot.slash_popup.Rectangle", _R)
+    monkeypatch.setattr("plugin.chatbot.slash_popup.WindowDescriptor", SimpleNamespace)
     tk = _Toolkit(host_xy)
     dialog_peer = _Win((1000, 100))
     dialog_peer.toolkit = tk

@@ -188,14 +188,12 @@ def test_get_lo_product_info_skips_unknown_properties_without_get_property_value
 def test_open_url_in_browser_uses_system_shell_execute_first():
     flags = MagicMock()
     flags.URIS_ONLY = 99
-    sys_mod = MagicMock()
-    sys_mod.SystemShellExecuteFlags = flags
 
     ctx = MagicMock()
     shell = MagicMock()
     ctx.getServiceManager.return_value.createInstanceWithContext.return_value = shell
 
-    with patch.dict("sys.modules", {"com.sun.star.system": sys_mod}):
+    with patch("plugin.chatbot.bug_report.SystemShellExecuteFlags", flags):
         assert br.open_url_in_browser(ctx, "https://example.com/issue") is True
     shell.execute.assert_called_once_with("https://example.com/issue", "", 99)
 

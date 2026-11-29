@@ -51,11 +51,13 @@ from __future__ import annotations
 import logging
 import os
 from typing import TYPE_CHECKING, Any, Callable, Sequence
+import uno
+import unohelper
+from com.sun.star.datatransfer import DataFlavor, XTransferable
 from plugin.framework.uno_listeners import BaseActionListener
 
 if TYPE_CHECKING:
     from com.sun.star.awt import ActionEvent
-    from com.sun.star.datatransfer import DataFlavor
 from plugin.framework.errors import best_effort, is_disposal, suppress_disposed
 from plugin.framework.log_redaction import redact_urls_in_text
 from plugin.framework.logging import set_waiting_for_user
@@ -314,10 +316,6 @@ def copy_to_clipboard(ctx: Any, text: str) -> bool:
     if not ctx:
         return False
     try:
-        import uno
-        import unohelper
-        from com.sun.star.datatransfer import XTransferable, DataFlavor
-
         smgr = ctx.ServiceManager
         clip = smgr.createInstanceWithContext("com.sun.star.datatransfer.clipboard.SystemClipboard", ctx)
 
@@ -467,8 +465,6 @@ def _xcc(ctrl: Any) -> Any:
     ... to a UNO type", so the type comes from ``uno.getTypeByName``. A missing
     interface returns None and does not raise.
     """
-    import uno
-
     return ctrl.queryInterface(uno.getTypeByName("com.sun.star.awt.XControlContainer"))
 
 
@@ -616,8 +612,6 @@ def _collect_xdl_load_diagnostics(ctx: Any, dialog_url: str, dialog_name: str) -
 
     if dialog_url.startswith("file://"):
         try:
-            import uno
-
             sys_path = uno.fileUrlToSystemPath(dialog_url)
             lines.append(f"xdl_system_path: {sys_path}")
             if os.path.isfile(sys_path):

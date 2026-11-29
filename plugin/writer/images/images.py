@@ -19,9 +19,6 @@
 The seven image tools stay separate; an action-union schema is not the plan.
 """
 
-# UNO structs and constants (uno, com.sun.star.*) are imported inside the functions that use them.
-# The pytest stub module com.sun.star.text has no GraphicCrop and Size takes arguments there;
-# tests add or replace them per test through sys.modules, which only a call-time import sees.
 import base64
 from dataclasses import dataclass
 import hashlib
@@ -31,6 +28,8 @@ import tempfile
 import time
 from typing import Any, cast
 import urllib.parse
+from com.sun.star.awt import Size
+from com.sun.star.text import GraphicCrop
 
 from plugin.framework.errors import (
     NetworkError,
@@ -1004,8 +1003,6 @@ class ImageSetProperties(ToolWriterImageBase):
 
         new_size = None
         if width_mm is not None or height_mm is not None:
-            from com.sun.star.awt import Size
-
             current = graphic.getSize()
             curr_w, curr_h = current.Width, current.Height
 
@@ -1048,8 +1045,6 @@ class ImageSetProperties(ToolWriterImageBase):
 
                 # Crop: trim mm off each edge via the GraphicCrop struct. Preserve edges the caller didn't pass.
                 if has_crop:
-                    from com.sun.star.text import GraphicCrop
-
                     try:
                         cc = graphic.getPropertyValue("GraphicCrop")
                         cur = (cc.Top, cc.Bottom, cc.Left, cc.Right)
@@ -1171,9 +1166,6 @@ class ImageCropAndHighlight(ToolWriterImageBase):
             marks = image_mark.parse_marks(highlights, units, width_px, height_px, region)
         except ValueError as e:
             return _invalid_param_error(str(e))
-
-        from com.sun.star.awt import Size
-        from com.sun.star.text import GraphicCrop
 
         size = obj.getSize()
         width_mm = kwargs.get("width_mm")

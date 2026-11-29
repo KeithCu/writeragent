@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 
 import uno
 from com.sun.star.beans import PropertyValue
@@ -21,6 +22,13 @@ from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.testing_utils import logo_32_path, with_native_doc
+
+
+def _settled_shape(page, index: int):
+    # Releasing the tool's shape proxy over URP is asynchronous (Bridge::makeReleaseCall);
+    # let ~SvxShape finish before fetching a fresh wrapper, or it can detach the new one.
+    time.sleep(0.05)
+    return page.getByIndex(index)
 
 
 def _group_two_rectangles(ctx, doc, doc_type):
@@ -526,7 +534,7 @@ def test_shape_upsert_fill_and_line_style_enums(ctx, doc):
     )
     assert rect_res.get("status") == "ok", rect_res
     assert "warnings" not in rect_res, rect_res
-    rect = page.getByIndex(rect_res["index"])
+    rect = _settled_shape(page, rect_res["index"])
     assert rect.getPropertyValue("FillStyle") == uno.Enum("com.sun.star.drawing.FillStyle", "SOLID")
     assert rect.getPropertyValue("LineStyle") == uno.Enum("com.sun.star.drawing.LineStyle", "SOLID")
     assert rect.getPropertyValue("TextFitToSize") == uno.Enum("com.sun.star.drawing.TextFitToSizeType", "AUTOFIT")
@@ -550,7 +558,7 @@ def test_shape_upsert_fill_and_line_style_enums(ctx, doc):
     )
     assert line_res.get("status") == "ok", line_res
     assert "warnings" not in line_res, line_res
-    line = page.getByIndex(line_res["index"])
+    line = _settled_shape(page, line_res["index"])
     assert line.getPropertyValue("LineStyle") == uno.Enum("com.sun.star.drawing.LineStyle", "SOLID")
 
 
@@ -573,7 +581,7 @@ def test_shape_upsert_negative_size_and_line_direction(ctx, doc):
         height=0,
     )
     assert rtl_res.get("status") == "ok", rtl_res
-    rtl_line = page.getByIndex(rtl_res["index"])
+    rtl_line = _settled_shape(page, rtl_res["index"])
     assert (rtl_line.getPosition().X, rtl_line.getPosition().Y) == (2110, 3000)
     assert (rtl_line.getSize().Width, rtl_line.getSize().Height) == (2890, 0)
     rtl_poly = [[(p.X, p.Y) for p in seq] for seq in rtl_line.getPropertyValue("PolyPolygon")]
@@ -590,7 +598,7 @@ def test_shape_upsert_negative_size_and_line_direction(ctx, doc):
         height=-1000,
     )
     assert diag_res.get("status") == "ok", diag_res
-    diag_line = page.getByIndex(diag_res["index"])
+    diag_line = _settled_shape(page, diag_res["index"])
     assert (diag_line.getPosition().X, diag_line.getPosition().Y) == (3000, 2000)
     assert (diag_line.getSize().Width, diag_line.getSize().Height) == (2000, 1000)
     diag_poly = [[(p.X, p.Y) for p in seq] for seq in diag_line.getPropertyValue("PolyPolygon")]
@@ -607,7 +615,7 @@ def test_shape_upsert_negative_size_and_line_direction(ctx, doc):
         height=-1000,
     )
     assert rect_res.get("status") == "ok", rect_res
-    rect = page.getByIndex(rect_res["index"])
+    rect = _settled_shape(page, rect_res["index"])
     assert (rect.getPosition().X, rect.getPosition().Y) == (3000, 2000)
     assert (rect.getSize().Width, rect.getSize().Height) == (2000, 1000)
 
@@ -769,7 +777,7 @@ def test_shape_upsert_text_style_and_alignment(ctx, doc):
     assert res.get("status") == "ok", res
     assert not res.get("warnings"), res
 
-    shape = page.getByIndex(res["index"])
+    shape = _settled_shape(page, res["index"])
     italic_enum = uno.Enum("com.sun.star.awt.FontSlant", "ITALIC")
     items = list(_iter_paragraphs_and_portions(shape))
     assert items
@@ -889,7 +897,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
     )
     assert res1.get("status") == "ok", res1
     assert not res1.get("warnings"), res1
-    shape1 = page.getByIndex(res1["index"])
+    shape1 = _settled_shape(page, res1["index"])
     pos1 = _svg_text_positions(ctx, shape1)
     assert len(pos1) == 1, pos1
     assert 3000 < pos1[0][0] < 4500, pos1
@@ -910,7 +918,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         font_size=18,
     )
     assert res2.get("status") == "ok", res2
-    shape2 = page.getByIndex(res2["index"])
+    shape2 = _settled_shape(page, res2["index"])
     pos2 = _svg_text_positions(ctx, shape2)
     assert len({y for _x, y in pos2}) >= 2, pos2
 
@@ -931,7 +939,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         wrap_text=False,
     )
     assert res3.get("status") == "ok", res3
-    shape3 = page.getByIndex(res3["index"])
+    shape3 = _settled_shape(page, res3["index"])
     pos3 = _svg_text_positions(ctx, shape3)
     assert len({y for _x, y in pos3}) == 1, pos3
     assert pos3[0][0] < 1000, pos3
@@ -949,7 +957,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         height=4000,
     )
     assert res4.get("status") == "ok", res4
-    shape4 = page.getByIndex(res4["index"])
+    shape4 = _settled_shape(page, res4["index"])
     sz4 = shape4.getSize()
     assert abs(sz4.Width - 8000) <= 2 and abs(sz4.Height - 4000) <= 2, (sz4.Width, sz4.Height)
     del shape4
@@ -964,7 +972,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         font_size=18,
     )
     assert res4_edit.get("status") == "ok", res4_edit
-    shape4 = page.getByIndex(res4["index"])
+    shape4 = _settled_shape(page, res4["index"])
     pos4 = _svg_text_positions(ctx, shape4)
     assert len(pos4) == 1, pos4
     assert 3000 < pos4[0][0] < 4500, pos4
@@ -985,7 +993,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
             font_size=18,
         )
         assert res5.get("status") == "ok", res5
-        pos5 = _svg_text_positions(ctx, page.getByIndex(res5["index"]))
+        pos5 = _svg_text_positions(ctx, _settled_shape(page, res5["index"]))
         assert len({y for _x, y in pos5}) >= 2, (shape_type, pos5)
         assert all(x >= 0 for x, _y in pos5), (shape_type, pos5)
 
@@ -1001,7 +1009,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         height=4000,
     )
     assert res6.get("status") == "ok", res6
-    shape6 = page.getByIndex(res6["index"])
+    shape6 = _settled_shape(page, res6["index"])
     shape6.setString("Hi")
     sz6 = shape6.getSize()
     assert abs(sz6.Width - 8000) <= 2 and abs(sz6.Height - 4000) <= 2, (sz6.Width, sz6.Height)
@@ -1027,7 +1035,7 @@ def test_fill_draw_fields_keeps_custom_shape_center(ctx, doc):
     assert created.get("status") == "ok", created
     filled = FillDrawFields().execute(tctx, page=0, fields=[{"name": created["name"], "value": "Hi"}])
     assert filled.get("status") == "ok", filled
-    pos = _svg_text_positions(ctx, page.getByIndex(created["index"]))
+    pos = _svg_text_positions(ctx, _settled_shape(page, created["index"]))
     assert len(pos) == 1, pos
     assert 3000 < pos[0][0] < 4500, pos
     assert 1500 < pos[0][1] < 3000, pos
@@ -1160,7 +1168,7 @@ def test_shape_upsert_wrap_text_off_draw_custom_shape(ctx, doc):
         wrap_text=False,
     )
     assert res.get("status") == "ok", res
-    shape = page.getByIndex(res["index"])
+    shape = _settled_shape(page, res["index"])
     assert shape.getPropertyValue("TextWordWrap") is False
 
 
@@ -1248,7 +1256,7 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
     res_conn = connect.execute(tctx, **prep.kwargs)
     assert res_conn.get("status") == "ok", res_conn
 
-    conn_shape = page.getByIndex(res_conn["index"])
+    conn_shape = _settled_shape(page, res_conn["index"])
     assert conn_shape.getPropertyValue("LineEndName") == "Arrow"
     assert len(conn_shape.getPropertyValue("LineEnd").Coordinates) > 0
     assert conn_shape.getPropertyValue("LineStartName") == ""
@@ -1291,14 +1299,14 @@ def test_shape_create_diagram_arrowheads_uno(ctx, doc):
     out = tool.execute(tctx, **prep.kwargs)
     assert out.get("status") == "ok", out
 
-    arrow_conn = page.getByIndex(out["connections"][0]["index"])
+    arrow_conn = _settled_shape(page, out["connections"][0]["index"])
     assert arrow_conn.getPropertyValue("LineEndName") == "Arrow"
     assert len(arrow_conn.getPropertyValue("LineEnd").Coordinates) > 0
     assert arrow_conn.getPropertyValue("LineStartName") == ""
     node_a = out["nodes"][0]
     assert arrow_conn.EndPosition.X > node_a["x"] + node_a["width"]
 
-    plain_conn = page.getByIndex(out["connections"][1]["index"])
+    plain_conn = _settled_shape(page, out["connections"][1]["index"])
     assert plain_conn.getPropertyValue("LineEndName") == ""
     assert len(plain_conn.getPropertyValue("LineEnd").Coordinates) == 0
 
@@ -1358,7 +1366,7 @@ def test_shape_integer_colors_and_nested_arrowhead_uno(ctx, doc):
     assert prep_shape.error is None, prep_shape.error
     res_shape = upsert.execute(tctx, **prep_shape.kwargs)
     assert res_shape.get("status") == "ok", res_shape
-    shape = page.getByIndex(res_shape["index"])
+    shape = _settled_shape(page, res_shape["index"])
     assert int(shape.getPropertyValue("LineColor")) == 0x0000FF
     assert int(shape.getPropertyValue("FillColor")) == 0
 
@@ -1376,7 +1384,7 @@ def test_shape_integer_colors_and_nested_arrowhead_uno(ctx, doc):
     assert prep_diag.error is None, prep_diag.error
     res_diag = diagram.execute(tctx, **prep_diag.kwargs)
     assert res_diag.get("status") == "ok", res_diag
-    conn = page.getByIndex(res_diag["connections"][0]["index"])
+    conn = _settled_shape(page, res_diag["connections"][0]["index"])
     assert conn.getPropertyValue("LineEndName") == "Arrow"
     assert int(conn.getPropertyValue("LineColor")) == 0x0000FF
 
@@ -1402,7 +1410,7 @@ def _check_group_index_and_duplicates(ctx, doc, doc_type):
     result = GroupShapes().execute(tctx, indices=["C", 0], page=0)
     assert result["status"] == "ok", result
     assert result["index"] == 1, result
-    group = page.getByIndex(result["index"])
+    group = _settled_shape(page, result["index"])
     assert "GroupShape" in group.getShapeType()
     assert group.Name == result["name"], (
         f"group.Name={group.Name!r} != result={result!r}; "
