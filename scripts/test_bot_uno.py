@@ -37,12 +37,12 @@ from scripts.test_incremental import (  # noqa: E402
 DEFAULT_PROBE = Path.home() / "Desktop/Python/wa-pipeline-scripts/uno-probe.sh"
 MAIN_CHECKOUT = Path.home() / "Desktop/Python/writeragent"
 # All-or-nothing cap so foundation modules (e.g. errors.py, uno_context.py) fall
-# back to their direct UNO tests rather than holding a probe slot for 80+ files;
+# back to their direct UNO tests rather than running 80+ files in one local probe;
 # CI runs the remaining importers.
 UNO_MAX_EXPANDED_FILES = 40
-# Minimum 300s matches uno-probe.sh's default; 25s/file prevents false 124
-# timeouts on multi-file runs without letting a hung soffice stall a slot for 40m.
-_PROBE_BASE_TIMEOUT = 300
+# Minimum 600s matches uno-probe.sh's default; 25s/file prevents false 124
+# timeouts on multi-file runs without letting a hung soffice run for 40m.
+_PROBE_BASE_TIMEOUT = 600
 _PROBE_SECONDS_PER_FILE = 25
 
 
@@ -145,12 +145,6 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         if proc.returncode == 124:
             print(
                 f"test-bot: UNO probe timed out after {timeout_sec_msg} (exit 124)",
-                file=sys.stderr,
-                flush=True,
-            )
-        elif proc.returncode == 75:
-            print(
-                "test-bot: UNO probe slot unavailable — all slots busy (exit 75)",
                 file=sys.stderr,
                 flush=True,
             )

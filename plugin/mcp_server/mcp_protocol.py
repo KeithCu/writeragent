@@ -168,8 +168,8 @@ class _PreparedMcpCall:
 _MCP_GUIDANCE_POINTER = (
     " HOW TO USE THESE TOOLS: call manual_read(topic) for the manual — topics follow the open "
     f"document's type (for Writer: {topic_list_text('writer', include_mcp=True)}); call manual_read() for the current list. "
-    "Confirm edits by the tool result's structured fields, and in Writer note tracked changes are "
-    "the user's to accept/reject, not yours."
+    "Confirm edits by the tool result's structured fields, and in Writer accept or reject tracked "
+    "changes only when the user asks, never on your own initiative."
 )
 
 
