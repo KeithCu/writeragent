@@ -13,7 +13,12 @@ import logging
 from typing import Any, ClassVar
 
 from plugin.chatbot.smol_agent import SmolToolAdapter, run_inner_tool_agent
-from plugin.doc.document_research import close_document_research_document, open_document_for_read, resolve_path_or_name
+from plugin.doc.document_research import (
+    DOC_READ_STOPPED_MSG,
+    close_document_research_document,
+    open_document_for_read,
+    resolve_path_or_name,
+)
 from plugin.doc.specialized_catalog import FINISH_TOOL_NAME, normalize_inner_result
 from plugin.framework.errors import make_tool_error, user_stopped_payload
 from plugin.framework.queue_executor import main
@@ -66,7 +71,7 @@ def run_inner_read_agent(parent_ctx: ToolContext, opened_model: Any, doc_type: s
     try:
         tools = main.run(_fetch_inner_tools)
     except SendCancelled:
-        return user_stopped_payload("Document read stopped by user.")
+        return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
     by_name = {t.name: t for t in tools}
     ordered = [
@@ -104,7 +109,7 @@ def run_inner_read_agent(parent_ctx: ToolContext, opened_model: Any, doc_type: s
         examples_key=f"document_research:{doc_type}",
         final_answer_tool_name=FINISH_TOOL_NAME,
         task=task,
-        stop_message="Document read stopped by user.",
+        stop_message=DOC_READ_STOPPED_MSG,
         error_prefix="Document research read agent failed",
         tool_call_handler=tool_call_handler,
     )
@@ -149,12 +154,12 @@ class DelegateReadDocument(ToolBase):
                 open_document_for_read, ctx.ctx, url_or_err
             )
         except SendCancelled:
-            return user_stopped_payload("Document read stopped by user.")
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
         if model is None or doc_type is None:
             return self._tool_error(err or "Open failed", path=path)
         try:
             if is_cancelled(ctx.send_cancellation):
-                return user_stopped_payload("Document read stopped by user.")
+                return user_stopped_payload(DOC_READ_STOPPED_MSG)
             result = run_inner_read_agent(ctx, model, doc_type, str(task))
         finally:
             def _do_close() -> None:

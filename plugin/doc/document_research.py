@@ -42,6 +42,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+DOC_READ_STOPPED_MSG = "Document read stopped by user."
+
 DOC_RESEARCH_DISCOVERY_TOOL_NAMES = frozenset(
     {
         "research_list_nearby_files",
@@ -436,7 +438,7 @@ def list_nearby_files(
     try:
         return scan_nearby_files(ctx, active_model, name_filter=name_filter, file_kind=file_kind, cancel=cancel)
     except SendCancelled:
-        return user_stopped_payload("Document read stopped by user.")
+        return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
 
 def scan_nearby_files(

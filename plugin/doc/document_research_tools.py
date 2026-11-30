@@ -19,7 +19,7 @@ from plugin.chatbot.agent_manual import (
     topic_list_text,
 )
 from plugin.framework.doc_type import doc_type_str_from_doc
-from plugin.doc.document_research import get_open_documents, list_nearby_files
+from plugin.doc.document_research import DOC_READ_STOPPED_MSG, get_open_documents, list_nearby_files
 from plugin.framework.errors import user_stopped_payload
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancelled
@@ -108,7 +108,7 @@ class ListOpenDocuments(ToolBase):
         try:
             return main.run(_run)
         except SendCancelled:
-            return user_stopped_payload("Document read stopped by user.")
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
 
 _MANUAL_READ_LEAD = (
