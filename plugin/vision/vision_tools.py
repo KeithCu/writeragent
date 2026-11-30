@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from plugin.calc.base import ToolCalcVisionBase
 from plugin.draw.base import DRAW_AND_IMPRESS
 from plugin.framework.config_schema import as_bool
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.framework.i18n import _
 from plugin.vision.vision_runner import run_and_insert_vision_for_selection
@@ -21,8 +22,8 @@ if TYPE_CHECKING:
 
 _VISION_DOC_TYPES = frozenset({"writer", "calc", "draw", "impress"})
 _VISION_DOCS = [
-    "com.sun.star.text.TextDocument",
-    "com.sun.star.sheet.SpreadsheetDocument",
+    TEXT_DOCUMENT_SERVICE,
+    CALC_DOCUMENT_SERVICE,
     *DRAW_AND_IMPRESS,
 ]
 

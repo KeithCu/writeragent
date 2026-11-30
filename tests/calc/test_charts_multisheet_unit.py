@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.app import get_tools
+from plugin.framework.doc_type import DocumentType
 from plugin.framework.errors import name_miss_details
 
 from plugin.calc.charts import (
@@ -174,7 +175,7 @@ def test_chart_upsert_edit_nonexistent_chart_returns_error():
     ctx = MagicMock()
     ctx.doc = MagicMock()
     with (
-        patch("plugin.calc.charts.supports_service", return_value=True),
+        patch("plugin.calc.charts.get_document_type", return_value=DocumentType.CALC),
         patch.object(SheetCharts, "find", return_value=None),
     ):
         res_edit_nf = _tool("chart_upsert").execute_safe(ctx, name="NonExistentChart")
