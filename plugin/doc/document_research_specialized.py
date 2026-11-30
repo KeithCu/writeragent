@@ -66,7 +66,7 @@ def run_inner_read_agent(parent_ctx: ToolContext, opened_model: Any, doc_type: s
     try:
         tools = main.run(_fetch_inner_tools)
     except SendCancelled:
-        return user_stopped_payload()
+        return user_stopped_payload("Document read stopped by user.")
 
     by_name = {t.name: t for t in tools}
     ordered = [
@@ -149,12 +149,12 @@ class DelegateReadDocument(ToolBase):
                 open_document_for_read, ctx.ctx, url_or_err
             )
         except SendCancelled:
-            return user_stopped_payload()
+            return user_stopped_payload("Document read stopped by user.")
         if model is None or doc_type is None:
             return self._tool_error(err or "Open failed", path=path)
         try:
             if is_cancelled(ctx.send_cancellation):
-                return user_stopped_payload()
+                return user_stopped_payload("Document read stopped by user.")
             result = run_inner_read_agent(ctx, model, doc_type, str(task))
         finally:
             def _do_close() -> None:

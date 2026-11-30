@@ -108,7 +108,7 @@ class ListOpenDocuments(ToolBase):
         try:
             return main.run(_run)
         except SendCancelled:
-            return user_stopped_payload()
+            return user_stopped_payload("Document read stopped by user.")
 
 
 _MANUAL_READ_LEAD = (

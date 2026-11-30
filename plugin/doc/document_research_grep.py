@@ -378,7 +378,7 @@ def grep_nearby_files(
             cancel=cancel,
         )
     except SendCancelled:
-        return user_stopped_payload()
+        return user_stopped_payload("Document read stopped by user.")
 
     if list_err:
         return make_tool_error(list_err)
@@ -391,7 +391,7 @@ def grep_nearby_files(
 
     for idx, entry in enumerate(candidates):
         if is_cancelled(cancel):
-            return user_stopped_payload()
+            return user_stopped_payload("Document read stopped by user.")
 
         path = entry["path"]
         name = entry["name"]
@@ -419,14 +419,14 @@ def grep_nearby_files(
                 cancel=cancel,
             )
         except SendCancelled:
-            return user_stopped_payload()
+            return user_stopped_payload("Document read stopped by user.")
         except (TimeoutError, RuntimeError) as exc:
             # A file that cannot be marshalled must not abort the whole scan.
             errors.append({"path": path, "message": str(exc)})
             continue
 
         if is_cancelled(cancel):
-            return user_stopped_payload()
+            return user_stopped_payload("Document read stopped by user.")
 
         if file_err or doc_type is None:
             errors.append({"path": path, "message": file_err or "Open failed"})

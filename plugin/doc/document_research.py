@@ -436,7 +436,7 @@ def list_nearby_files(
     try:
         return scan_nearby_files(ctx, active_model, name_filter=name_filter, file_kind=file_kind, cancel=cancel)
     except SendCancelled:
-        return user_stopped_payload()
+        return user_stopped_payload("Document read stopped by user.")
 
 
 def scan_nearby_files(
