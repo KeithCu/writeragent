@@ -1951,3 +1951,139 @@ def test_style_tools_refuse_protected_content_uno(ctx, doc):
     finally:
         sec.setPropertyValue("IsProtected", False)
         tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_tools_record_mode_change_is_one_tagged_change_uno(ctx, doc):
+    from plugin.writer import inline_review
+    from plugin.writer.review_scan import is_agent_token
+
+    reset_body(doc, ctx, "First alpha beta.", "Second paragraph here.", "Third formatted line.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    orig_para_style = body_paragraphs(doc.getText())[1].getPropertyValue("ParaStyleName")
+    orig_weight = find_first(doc, "Third formatted line.").getPropertyValue("CharWeight")
+
+    with review_mode("record"):
+        res_char = ApplyStyle().execute(
+            tool_ctx, style="Emphasis", family="CharacterStyles", target="search", old_content="alpha"
+        )
+        tokens_1 = {
+            r["RedlineComment"] for r in list_redlines(doc) if is_agent_token(r["RedlineComment"])
+        }
+        assert res_char["tracked"] is True and res_char["pending_review"] is True, res_char
+        assert res_char["review_mode"] == "record", res_char
+        assert len(tokens_1) == 1, list_redlines(doc)
+
+        res_para = ApplyStyle().execute(
+            tool_ctx, style="Heading 2", family="ParagraphStyles", target="search", old_content="Second paragraph here."
+        )
+        tokens_2 = {
+            r["RedlineComment"] for r in list_redlines(doc) if is_agent_token(r["RedlineComment"])
+        } - tokens_1
+        assert res_para["tracked"] is True and res_para["pending_review"] is True, res_para
+        assert res_para["review_mode"] == "record", res_para
+        assert len(tokens_2) == 1, list_redlines(doc)
+
+        res_fmt = StyleFormatText().execute(
+            tool_ctx,
+            properties={"CharWeight": 150.0, "ParaAdjust": "center"},
+            target="search",
+            old_content="Third formatted line.",
+        )
+        tokens_3 = {
+            r["RedlineComment"] for r in list_redlines(doc) if is_agent_token(r["RedlineComment"])
+        } - tokens_1 - tokens_2
+        assert res_fmt["tracked"] is True and res_fmt["pending_review"] is True, res_fmt
+        assert res_fmt["review_mode"] == "record", res_fmt
+        assert len(tokens_3) == 1, list_redlines(doc)
+
+    assert doc.getPropertyValue("RecordChanges") is False
+    tok_char = next(iter(tokens_1))
+    tok_para = next(iter(tokens_2))
+    tok_fmt = next(iter(tokens_3))
+    assert len({tok_char, tok_para, tok_fmt}) == 3
+
+    for tok in (tok_char, tok_para, tok_fmt):
+        outcome, _view = inline_review.resolve_agent_change(doc, ctx, tok, accept=False)
+        assert outcome.status == inline_review.ResolveStatus.RESOLVED, (tok, outcome)
+
+    assert find_first(doc, "alpha").getPropertyValue("CharStyleName") == ""
+    assert body_paragraphs(doc.getText())[1].getPropertyValue("ParaStyleName") == orig_para_style
+    assert find_first(doc, "Third formatted line.").getPropertyValue("CharWeight") == orig_weight
+    assert list_redlines(doc) == []
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_char_style_over_own_pending_insertion_folds_in_record_mode_uno(ctx, doc):
+    reset_body(doc, ctx, "Prefix ")
+    office_author = review_authors.office_author(ctx)
+    with recording_as(doc, ctx, office_author):
+        text = doc.getText()
+        end_cur = text.createTextCursor()
+        end_cur.gotoEnd(False)
+        text.insertString(end_cur, "INS ", False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with review_mode("record"):
+        res = ApplyStyle().execute(
+            tool_ctx,
+            style="Emphasis",
+            family="CharacterStyles",
+            target="search",
+            old_content="INS",
+            all_matches=False,
+        )
+        assert res["status"] == "ok", res
+
+    assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == [("Insert", office_author)]
+    assert find_first(doc, "INS").getPropertyValue("CharStyleName") == "Emphasis"
+    reject_all_changes(doc, ctx)
+    assert doc.getText().getString() == "Prefix "
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_tools_mid_batch_failure_rolls_back_in_off_and_record_uno(ctx, doc):
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    office_author = review_authors.office_author(ctx)
+    orig_apply_one = ApplyStyle._apply_one
+
+    for mode in ("off", "record"):
+        reset_body(doc, ctx, "Target one and Target two.")
+        doc.getUndoManager().clear()
+        calls = 0
+
+        def failing_apply_one(self, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise ValueError("boom")
+            return orig_apply_one(self, *args, **kwargs)
+
+        with review_mode(mode), patch.object(ApplyStyle, "_apply_one", failing_apply_one):
+            res = ApplyStyle().execute(
+                tool_ctx,
+                style="Emphasis",
+                family="CharacterStyles",
+                target="search",
+                old_content="Target",
+                all_matches=True,
+            )
+
+        assert res["status"] == "error", (mode, res)
+        assert res["code"] == "INVALID_PARAM", (mode, res)
+        assert res["message"].startswith("Nothing was changed"), (mode, res)
+        assert list_redlines(doc) == [], mode
+        assert tuple(doc.getUndoManager().getAllUndoActionTitles() or ()) == (), mode
+        assert doc.getPropertyValue("RecordChanges") is False, mode
+        if mode == "record":
+            assert review_authors.office_author(ctx) == office_author
+
+        sd = doc.createSearchDescriptor()
+        sd.SearchString = "Target"
+        matches = doc.findAll(sd)
+        assert matches.getCount() == 2
+        for idx in range(2):
+            assert matches.getByIndex(idx).getPropertyValue("CharStyleName") == "", (mode, idx)

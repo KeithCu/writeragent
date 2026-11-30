@@ -1270,7 +1270,9 @@ def test_apply_style_all_matches_rolls_back():
     mgr = MagicMock()
     mgr.isLocked.return_value = False
     doc.getUndoManager.return_value = mgr
-    mgr.getAllUndoActionTitles.side_effect = [[], ["Agent Edit"]]
+    import itertools
+
+    mgr.getAllUndoActionTitles.side_effect = itertools.chain([[]], itertools.repeat(["Agent Edit"]))
     ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
 
     call_count = 0
@@ -1395,7 +1397,7 @@ def test_apply_style_all_matches_leave_failure_is_not_ok():
     doc.getPropertyValue.return_value = False
     mgr = MagicMock()
     mgr.isLocked.return_value = False
-    mgr.leaveUndoContext.side_effect = RuntimeError("leave failed")
+    mgr.leaveUndoContext.side_effect = [None, RuntimeError("leave failed")]
     doc.getUndoManager.return_value = mgr
     ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
     tool._apply_one = MagicMock(return_value=None)
@@ -2267,7 +2269,7 @@ def test_style_format_text_reset_uses_default_and_one_undo_bracket():
     cursor = _noncollapsed_cursor()
     cursor.getPropertyValue.side_effect = lambda n: {"CharFontName": "DejaVu Sans", "ParaAdjust": 0}.get(n)
 
-    def run_bracket(doc, title, mutate):
+    def run_bracket(doc, title, mutate, **_kw):
         mutate()
         return UndoOutcome()
 
@@ -2452,7 +2454,7 @@ def test_style_format_text_reset_fallback_partial_clear():
     cursor.setPropertiesToDefault.side_effect = Exception("no XMultiPropertyStates")
     cursor.setPropertyToDefault.side_effect = [None, Exception("cannot reset")]
 
-    def run_bracket(doc, title, mutate):
+    def run_bracket(doc, title, mutate, **_kw):
         mutate()
         return UndoOutcome()
 
@@ -2474,7 +2476,7 @@ def test_style_format_text_reset_skips_direct_value_leftovers():
     direct_state.value = "DIRECT_VALUE"
     cursor.getPropertyState.return_value = direct_state
 
-    def run_bracket(doc, title, mutate):
+    def run_bracket(doc, title, mutate, **_kw):
         mutate()
         return UndoOutcome()
 
@@ -2616,7 +2618,7 @@ def test_apply_style_merge_reports_tracked_unreviewed_and_distinct_warnings():
     assert merged["warning"] == "First warning. Second warning."
 
 
-def test_apply_style_recording_passes_author_and_toggles_record_changes():
+def test_apply_style_recording_passes_paragraph_author():
     ctx = _style_ctx()
     rec = [True]
     ctx.doc.getPropertyValue.side_effect = lambda name: rec[0] if name == "RecordChanges" else None
@@ -2624,10 +2626,8 @@ def test_apply_style_recording_passes_author_and_toggles_record_changes():
         lambda name, val: rec.__setitem__(0, val) if name == "RecordChanges" else None
     )
     cursor = MagicMock()
-    seen_recording: list[bool] = []
 
     def fake_apply(_doc, _cur, _style, _clear_direct, *, author=None):
-        seen_recording.append(rec[0])
         assert author == "Alice Smith"
         return {"direct_formatting": "preserved", "clear_direct": "none", "tracked": True}
 
@@ -2638,7 +2638,6 @@ def test_apply_style_recording_passes_author_and_toggles_record_changes():
 
     assert res["status"] == "ok"
     assert res["tracked"] is True
-    assert seen_recording == [False]
     assert rec[0] is True
 
 
@@ -2741,8 +2740,6 @@ def test_apply_style_review_mode_passes_author_on_non_recording_doc():
     assert res["status"] == "ok"
     assert res["tracked"] is True
     assert seen_authors == ["WriterAgent"]
-    for call in ctx.doc.setPropertyValue.call_args_list:
-        assert call.args[0] != "RecordChanges"
 
 
 def _fake_portion(kind: str, *, text: str = "", is_start: bool = True, ident: str = "1") -> MagicMock:
@@ -2859,7 +2856,7 @@ def test_apply_to_cursors_rollback_failure_returns_owner_dict():
     rb = RollbackFailedError("undo failed", ValueError("x"))
     rb_outcome = UndoOutcome(error=format_error_payload(rb), rollback_failure=rb)
     with patch("plugin.writer.styles.commit_or_rollback", return_value=rb_outcome):
-        reports, err = apply_to_cursors(ctx, [MagicMock()], lambda _c: None, "style 'Heading 1'")
+        reports, err = apply_to_cursors(ctx, MagicMock(), [MagicMock()], lambda _c: None, "style 'Heading 1'")
 
     assert reports == []
     assert err is not None
@@ -2875,7 +2872,7 @@ def test_apply_to_cursors_deferred_outcome_does_not_claim_nothing_changed():
     ctx = _style_ctx()
     deferred_outcome = UndoOutcome(mutate_error=ValueError("x"), deferred=True)
     with patch("plugin.writer.styles.commit_or_rollback", return_value=deferred_outcome):
-        reports, err = apply_to_cursors(ctx, [MagicMock()], lambda _c: None, "style 'Heading 1'")
+        reports, err = apply_to_cursors(ctx, MagicMock(), [MagicMock()], lambda _c: None, "style 'Heading 1'")
 
     assert reports == []
     assert err is not None
@@ -3134,3 +3131,28 @@ def test_target_cursors_splits_locked_ranges_and_refuses_when_all_locked(monkeyp
         "matched_case_sensitive": True,
         "matched_folded": False,
     }
+
+
+def test_apply_paragraph_style_writes_with_recording_off():
+    from plugin.writer.styles import apply_paragraph_style_preserving_direct_char
+
+    doc, _para_styles, _style = _make_style_doc()
+    rec = [True]
+    doc.getPropertyValue.side_effect = lambda name: rec[0] if name == "RecordChanges" else None
+    doc.setPropertyValue.side_effect = (
+        lambda name, val: rec.__setitem__(0, val) if name == "RecordChanges" else None
+    )
+    cursor = MagicMock()
+    seen_recording: list[bool] = []
+    cursor.setPropertyValue.side_effect = (
+        lambda name, _val: seen_recording.append(rec[0]) if name == "ParaStyleName" else None
+    )
+
+    with (
+        patch("plugin.writer.styles._expand_to_full_paragraphs", return_value=cursor),
+        patch("plugin.writer.styles._capture_direct_char_overrides", return_value=([], 0, [])),
+    ):
+        apply_paragraph_style_preserving_direct_char(doc, cursor, "Heading 1")
+
+    assert seen_recording == [False]
+    assert rec[0] is True

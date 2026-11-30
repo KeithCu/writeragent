@@ -22,7 +22,6 @@ Property updates use UNO property names; struct-valued properties take a dict of
 from __future__ import annotations
 
 from collections import deque
-from contextlib import nullcontext
 import copy
 import logging
 import os
@@ -65,14 +64,14 @@ from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVI
 from plugin.framework.tool import ToolBase
 from plugin.framework.uno_context import create_property_value, get_toolkit, uno_any
 from plugin.writer.edit_review import (
-    agent_format_author,
+    EditReviewSession,
     edit_is_recorded,
     flag_style_unreviewed,
     flag_tracked,
     format_overlaps_foreign_insertion,
     next_agent_edit_undo_title,
     paragraph_redline_author,
-    review_recording_enabled,
+    run_in_review_session,
 )
 from plugin.writer.record_changes import is_recording_changes, record_changes
 from . import search as search_mod
@@ -646,7 +645,7 @@ def apply_paragraph_style_preserving_direct_char(
     overrides on hyperlinks, see ``read_link_look`` in ``hyperlink_fixup``), so overrides
     are detected by VALUE (Char* differs from the paragraph's current style default).
 
-    With *author* set, recording is off and each changed paragraph gets a
+    Recording is off during the write. With *author* set, each changed paragraph gets a
     ``ParagraphFormat`` redline via ``SwUnoCursorHelper::makeRedline`` whose Reject restores
     its style, direct paragraph formatting and numbering style.
 
@@ -676,68 +675,71 @@ def apply_paragraph_style_preserving_direct_char(
     overrides, capture_failures, walk_notes = _capture_direct_char_overrides(doc, capture_cursor, style_cache)
     found = _summarize_char_overrides(overrides)
     states, revert_incomplete = _paragraph_revert_states(capture_cursor, style_name) if author is not None else ([], False)
-    try:
-        cursor.setPropertyValue("ParaStyleName", style_name)
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        raise
-
-    skip = STYLE_GOVERNED_CHAR_PROPERTIES if clear_direct == "style_props" else ()
-    if clear_direct != "all":
-        for pc, props in overrides:
-            for name, val in props.items():
-                if name in skip:
-                    continue
-                try:
-                    pc.setPropertyValue(name, val)
-                except Exception as exc:
-                    reraise_if_disposed(exc)
-                    restore_failures += 1
-
     report: ParagraphStyleApplyReport = {
         "direct_formatting": "preserved" if clear_direct == "none" else "cleared",
         "clear_direct": clear_direct,
     }
-    if clear_direct == "none":
-        if found:
-            report["preserved_char_overrides"] = found
-    else:
-        removed = {k: v for k, v in found.items() if clear_direct == "all" or k in skip}
-        if removed:
-            report["removed_char_overrides"] = removed
-        char_targets = (
-            STYLE_GOVERNED_CHAR_PROPERTIES if clear_direct == "style_props"
-            else sorted({n for _pc, props in overrides for n in props})
-        )
-        report["cleared_char_properties"] = reset_properties_to_default(capture_cursor, char_targets)
-        report["cleared_paragraph_properties"] = reset_properties_to_default(capture_cursor, CLEARABLE_PARA_PROPERTIES)
+    # Recording is off for the write: LibreOffice would record the Char* restore as Format
+    # redlines whose Reject keeps the new style.
+    with record_changes(doc, False):
+        try:
+            cursor.setPropertyValue("ParaStyleName", style_name)
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            raise
 
-    if author is not None:
-        recorded, failed, unrestorable = _record_paragraph_formats(states, author)
-        report["tracked"] = recorded > 0
-        unreviewed_notes: list[str] = []
-        if report.get("removed_char_overrides") or (clear_direct == "all" and bool(overrides)):
-            unreviewed_notes.append(
-                "The cleared direct font or character formatting is not a tracked change and cannot be rejected."
+        skip = STYLE_GOVERNED_CHAR_PROPERTIES if clear_direct == "style_props" else ()
+        if clear_direct != "all":
+            for pc, props in overrides:
+                for name, val in props.items():
+                    if name in skip:
+                        continue
+                    try:
+                        pc.setPropertyValue(name, val)
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
+                        restore_failures += 1
+
+        if clear_direct == "none":
+            if found:
+                report["preserved_char_overrides"] = found
+        else:
+            removed = {k: v for k, v in found.items() if clear_direct == "all" or k in skip}
+            if removed:
+                report["removed_char_overrides"] = removed
+            char_targets = (
+                STYLE_GOVERNED_CHAR_PROPERTIES if clear_direct == "style_props"
+                else sorted({n for _pc, props in overrides for n in props})
             )
-        # Rejecting a ParagraphFormat redline resets the list attributes and runs DelNumRules
-        # (lcl_RejectRedline, DocumentRedlineManager.cxx), so a list item comes back at the top
-        # level. The redline is still recorded: LibreOffice records nothing for a style change
-        # (SwDoc::SetTextFormatColl, docfmt.cxx, only under AutoFormat), so it is the user's only
-        # way to reject the new style. style_format_text skips such paragraphs instead.
-        if any(state.numbered for state in states):
-            unreviewed_notes.append("Rejecting the style change may not restore list levels or numbers.")
-        if unrestorable:
-            unreviewed_notes.append(_unrestorable_note(unrestorable))
-        # Empty paragraphs are not flagged when at least one paragraph was recorded,
-        # because LibreOffice records nothing for them either.
-        if failed or revert_incomplete or (states and recorded == 0):
-            unreviewed_notes.append(
-                "Some paragraphs (for example empty ones) were restyled without a tracked change."
-            )
-        if unreviewed_notes:
-            report["style_unreviewed"] = True
-            walk_notes.extend(unreviewed_notes)
+            report["cleared_char_properties"] = reset_properties_to_default(capture_cursor, char_targets)
+            report["cleared_paragraph_properties"] = reset_properties_to_default(capture_cursor, CLEARABLE_PARA_PROPERTIES)
+
+        if author is not None:
+            recorded, failed, unrestorable = _record_paragraph_formats(states, author)
+            report["tracked"] = recorded > 0
+            unreviewed_notes: list[str] = []
+            if report.get("removed_char_overrides") or (clear_direct == "all" and bool(overrides)):
+                unreviewed_notes.append(
+                    "The cleared direct font or character formatting is not a tracked change and cannot be rejected."
+                )
+            # Rejecting a ParagraphFormat redline resets the list attributes and runs DelNumRules
+            # (lcl_RejectRedline, DocumentRedlineManager.cxx), so a list item comes back at the top
+            # level. The redline is still recorded: LibreOffice records nothing for a style change
+            # (SwDoc::SetTextFormatColl, docfmt.cxx, only under AutoFormat), so it is the user's only
+            # way to reject the new style. style_format_text skips such paragraphs instead.
+            if any(state.numbered for state in states):
+                unreviewed_notes.append("Rejecting the style change may not restore list levels or numbers.")
+            if unrestorable:
+                unreviewed_notes.append(_unrestorable_note(unrestorable))
+            # Empty paragraphs are not flagged when at least one paragraph was recorded,
+            # because LibreOffice records nothing for them either.
+            if failed or revert_incomplete or (states and recorded == 0):
+                unreviewed_notes.append(
+                    "Some paragraphs (for example empty ones) were restyled without a tracked change."
+                )
+            if unreviewed_notes:
+                report["style_unreviewed"] = True
+                walk_notes.extend(unreviewed_notes)
 
     if capture_failures > 0:
         walk_notes.append("Some direct formatting overrides could not be read; the capture may be incomplete.")
@@ -1854,41 +1856,45 @@ def _live_cursors(scope: Any, deletions: TrackedDeletions) -> list[Any]:
 
 def apply_to_cursors(
     ctx: ToolContext,
+    session: EditReviewSession,
     cursors: list[Any],
     apply_one: Callable[[Any], Any],
     label: str,
 ) -> tuple[list[Any], dict[str, Any] | None]:
-    # One compound undo step per tool call: one range can take many UNO calls.
-    with agent_format_author(ctx.doc, ctx.ctx, cursors):
-        title = next_agent_edit_undo_title()
-        reports: list[Any] = []
+    """Apply *apply_one* across *cursors* as one undo step and one reviewable change of *session*.
 
-        def mutate() -> None:
-            for c in cursors:
-                reports.append(apply_one(c))
+    The undo group is outermost, so a failure on any cursor rolls back every write and drops the
+    change record; ``record_mutation``'s group nests and leaves the rollback to it.
+    """
+    title = next_agent_edit_undo_title()
+    reports: list[Any] = []
 
-        try:
-            outcome = commit_or_rollback(ctx.doc, title, mutate)
-        # Writing here anyway would add no undo entry, so Ctrl+Z would revert the user's
-        # previous edit and leave the style in place
-        # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx).
-        except UndoUnavailable:
-            return [], format_error_payload(undo_unavailable_error(label))
-        if outcome.mutate_error is not None:
-            error = outcome.mutate_error
-            msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
-            return [], make_tool_error(
-                msg,
-                # set_cursor_properties raises ValueError for a value Writer rejects.
-                code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
-            )
+    def mutate() -> None:
+        for c in cursors:
+            reports.append(apply_one(c))
 
-        err = outcome.error
-        if err is not None:
-            if outcome.leak_failure is not None:
-                err = {**err, "applied_count": len(reports)}
-            return [], err
-        return reports, None
+    try:
+        outcome = commit_or_rollback(ctx.doc, title, lambda: session.record_mutation(mutate), session=session)
+    # Writing here anyway would add no undo entry, so Ctrl+Z would revert the user's
+    # previous edit and leave the style in place
+    # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx).
+    except UndoUnavailable:
+        return [], format_error_payload(undo_unavailable_error(label))
+    if outcome.mutate_error is not None:
+        error = outcome.mutate_error
+        msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
+        return [], make_tool_error(
+            msg,
+            # set_cursor_properties raises ValueError for a value Writer rejects.
+            code="INVALID_PARAM" if isinstance(error, ValueError) else "TOOL_EXECUTION_ERROR",
+        )
+
+    err = outcome.error
+    if err is not None:
+        if outcome.leak_failure is not None:
+            err = {**err, "applied_count": len(reports)}
+        return [], err
+    return reports, None
 
 
 def _with_normalized_old_content(kwargs: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
@@ -2087,26 +2093,28 @@ class ApplyStyle(ToolBase):
         if err is not None:
             return err
 
-        author = None
-        recording_cm: Any = nullcontext()
-        if family == "CharacterStyles":
-            if review_recording_enabled():
-                recording_cm = record_changes(ctx.doc, True)
-        elif edit_is_recorded(ctx.doc):
-            author = paragraph_redline_author(ctx.ctx)
-            # Recording is off during the write because LibreOffice would record the Char* restore
-            # as Format redlines whose Reject keeps the new style; makeRedline records the paragraph
-            # change itself, whether or not the document was recording.
-            recording_cm = record_changes(ctx.doc, False)
-        with recording_cm:
+        def write(session: EditReviewSession) -> tuple[list[Any], dict[str, Any] | None, bool, bool]:
+            # makeRedline records the paragraph change itself, so the redline author is passed
+            # whenever the edit is recorded.
+            author = (
+                paragraph_redline_author(ctx.ctx)
+                if family == "ParagraphStyles" and edit_is_recorded(ctx.doc, review=session.enabled)
+                else None
+            )
             char_tracked = family == "CharacterStyles" and _records_char_format(ctx.doc, cursors)
             foreign = char_tracked and format_overlaps_foreign_insertion(ctx.doc, ctx.ctx, cursors)
             reports, err = apply_to_cursors(
                 ctx,
+                session,
                 cursors,
                 lambda c: self._apply_one(ctx, family, uno_value, c, clear_direct, author=author),
                 "style '%s'" % style_name,
             )
+            return reports, err, char_tracked, foreign
+
+        (reports, err, char_tracked, foreign), _recording = run_in_review_session(
+            ctx.doc, ctx.ctx, write, format_ranges=cursors
+        )
         if err is not None:
             return err
 
@@ -2251,7 +2259,8 @@ class StyleFormatText(ToolWriterStyleBase):
             complete = not failed and not incomplete and len(recordable) == len(states)
             return _DirectFormatReport(actually_cleared, recorded > 0, complete, frozenset(unrestorable))
 
-        with (record_changes(ctx.doc, True) if review_recording_enabled() else nullcontext()):
+        def write(session: EditReviewSession) -> tuple[list[Any], dict[str, Any] | None, bool, bool, bool]:
+            nonlocal char_tracked, para_author
             recording = is_recording_changes(ctx.doc)
             char_tracked = _records_char_format(ctx.doc, cursors) and bool(
                 reset_values or any(_is_text_property(n) for n in updates)
@@ -2264,7 +2273,12 @@ class StyleFormatText(ToolWriterStyleBase):
                 and any(_has_hyperlink(c) for c in cursors)
             )
             foreign = char_tracked and format_overlaps_foreign_insertion(ctx.doc, ctx.ctx, cursors)
-            reports, err = apply_to_cursors(ctx, cursors, apply_one, "direct formatting")
+            reports, err = apply_to_cursors(ctx, session, cursors, apply_one, "direct formatting")
+            return reports, err, recording, relinked, foreign
+
+        (reports, err, recording, relinked, foreign), _recording = run_in_review_session(
+            ctx.doc, ctx.ctx, write, format_ranges=cursors
+        )
         if err is not None:
             return err
 
