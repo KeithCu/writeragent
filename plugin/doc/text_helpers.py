@@ -43,7 +43,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.framework.thread_guard import main_thread_only
-from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
+from plugin.framework.uno_context import enum_has_more, lo_version_below, supports_service, uno_same
 from plugin.framework import url_utils as _url_utils
 
 log = logging.getLogger(__name__)
@@ -74,10 +74,43 @@ def textfield_service_name(field: Any) -> str:
     return ""
 
 
-def redline_bounds(redline: Any) -> tuple[Any, Any, Any]:
-    """Return ``(text, start, end)`` of a tracked change; a start at a table is the table's anchor."""
+_TEXT_SECTION_SERVICE = "com.sun.star.text.TextSection"
+
+
+def _redline_comparable(endpoint: Any) -> Any:
+    """Return an XTextRange for *endpoint*, resolving tables/sections via ``getAnchor()``.
+
+    SwXTextTable/SwXTextSection are not XTextRanges, and before 26.2 either end can be one
+    (unoredline.cxx, Section/Table cases).
+    """
+    if is_text_table(endpoint) or supports_service(endpoint, _TEXT_SECTION_SERVICE):
+        return endpoint.getAnchor()
+    return endpoint
+
+
+def redline_endpoints(redline: Any) -> tuple[Any, Any]:
+    """Return ``(start, end)`` of *redline* in document order.
+
+    LibreOffice before 26.2 returned ``SwRangeRedline::GetPoint()/GetMark()`` for
+    ``RedlineStart``/``RedlineEnd`` (fixed by core ``0dba73f89935``), so the pair
+    can be reversed. Swap when ``start`` sorts after ``end`` on LO < 26.2.
+    """
     start = redline.getPropertyValue("RedlineStart")
     end = redline.getPropertyValue("RedlineEnd")
+    if start is not None and end is not None and lo_version_below(26, 2):
+        def _is_reversed() -> bool:
+            a = _redline_comparable(start)
+            b = _redline_comparable(end)
+            return a.getText().compareRegionStarts(a, b) == -1
+
+        if uno_read(_is_reversed, False):
+            return end, start
+    return start, end
+
+
+def redline_bounds(redline: Any) -> tuple[Any, Any, Any]:
+    """Return ``(text, start, end)`` of a tracked change; a start at a table is the table's anchor."""
+    start, end = redline_endpoints(redline)
     # SwXRedline::getPropertyValue (sw/source/core/unocore/unoredline.cxx, SwNodeType::Table case)
     # returns SwXTextTable for RedlineStart when a deletion starts at a table, which has no getText().
     if is_text_table(start):

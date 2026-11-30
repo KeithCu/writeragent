@@ -2350,3 +2350,27 @@ def test_replace_refusal_routes_by_recorded():
     assert own is False
     td_cls.assert_not_called()
     fmt_check.assert_called_once_with(doc, [found], True)
+
+
+def test_in_body_and_starts_before_order_body_before_header_when_compare_does_not_throw():
+    from plugin.writer.search import _in_body, _starts_before
+
+    body_start = object()
+    body_end = object()
+    body_rng = MagicMock()
+    header_rng = MagicMock()
+
+    # Simulate LO 25.2.0-25.2.6 (tdf#168008): compareRegionStarts does not throw on header_rng
+    # and orders header_rng before body_start in node order.
+    order_pos = {body_start: 1, body_rng: 2, body_end: 3, header_rng: 0}
+    body = MagicMock()
+    body.getStart.return_value = body_start
+    body.getEnd.return_value = body_end
+    body.compareRegionStarts.side_effect = lambda a, b: (
+        1 if order_pos[a] < order_pos[b] else (-1 if order_pos[a] > order_pos[b] else 0)
+    )
+
+    assert _in_body(body, body_rng) is True
+    assert _in_body(body, header_rng) is False
+    assert _starts_before(body, body_rng, header_rng) is True
+    assert _starts_before(body, header_rng, body_rng) is False

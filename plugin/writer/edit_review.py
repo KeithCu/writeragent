@@ -71,6 +71,7 @@ from plugin.doc.text_helpers import (
     is_text_table,
     iter_elements,
     iter_portions,
+    redline_endpoints,
     starts_at_or_after,
 )
 # Module-qualified on purpose: plugin/testing_runner.py replaces config.get_config while native
@@ -697,7 +698,7 @@ class EditReviewSession:
         at_table = False
         for rl in new_redlines:
             try:
-                ends = (rl.getPropertyValue("RedlineStart"), rl.getPropertyValue("RedlineEnd"))
+                ends = redline_endpoints(rl)
             except Exception:
                 log.debug("EditReviewSession: redline span unreadable", exc_info=True)
                 continue
@@ -883,7 +884,7 @@ class EditReviewSession:
                   # agent Format or ParagraphFormat redline (one stacked on another author's change, or
                   # one Redo brought back) does not.
                   and rl.getPropertyValue("RedlineType") in INSERT_DELETE_REDLINES):
-                untagged_spans.append((rl.getPropertyValue("RedlineStart"), rl.getPropertyValue("RedlineEnd")))
+                untagged_spans.append(redline_endpoints(rl))
             return True
 
         reliable = _review_scan.scan_redlines(self.doc, on_item)[0]
