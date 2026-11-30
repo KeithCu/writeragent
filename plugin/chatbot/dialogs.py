@@ -311,6 +311,30 @@ def show_text_input_dialog(ctx: Any, message: str, title: str = "", default: str
 # ── Clipboard ────────────────────────────────────────────────────────
 
 
+class _TextTransferable(unohelper.Base, XTransferable):
+    """UNO ``XTransferable`` carrying a plain UTF-16 string on the instance."""
+
+    _text: str
+
+    def __init__(self, txt: str) -> None:
+        super().__init__()
+        self._text = txt
+
+    def getTransferData(self, aFlavor: DataFlavor) -> Any:
+        del aFlavor
+        return self._text
+
+    def getTransferDataFlavors(self) -> tuple[Any, ...]:
+        f = DataFlavor()
+        f.MimeType = "text/plain;charset=utf-16"
+        f.HumanPresentableName = "Unicode Text"
+        f.DataType = uno.getTypeByName("string")
+        return (f,)
+
+    def isDataFlavorSupported(self, aFlavor: DataFlavor) -> bool:
+        return "text/plain" in aFlavor.MimeType
+
+
 def copy_to_clipboard(ctx: Any, text: str) -> bool:
     """Copy text to system clipboard via LO API. Returns True on success."""
     if not ctx:
@@ -318,26 +342,6 @@ def copy_to_clipboard(ctx: Any, text: str) -> bool:
     try:
         smgr = ctx.ServiceManager
         clip = smgr.createInstanceWithContext("com.sun.star.datatransfer.clipboard.SystemClipboard", ctx)
-
-        class _TextTransferable(unohelper.Base, XTransferable):
-            _text: str
-
-            def __init__(self, txt: str) -> None:
-                self._text = txt
-
-            def getTransferData(self, aFlavor: DataFlavor) -> Any:
-                return self._text
-
-            def getTransferDataFlavors(self) -> tuple[Any, ...]:
-                f = DataFlavor()
-                f.MimeType = "text/plain;charset=utf-16"
-                f.HumanPresentableName = "Unicode Text"
-                f.DataType = uno.getTypeByName("string")
-                return (f,)
-
-            def isDataFlavorSupported(self, aFlavor: DataFlavor) -> bool:
-                return "text/plain" in aFlavor.MimeType
-
         clip.setContents(_TextTransferable(text), None)
         log.info("Copied to clipboard (%d chars)", len(text))
         return True

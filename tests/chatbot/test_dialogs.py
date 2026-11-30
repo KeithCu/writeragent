@@ -549,6 +549,21 @@ def test_copy_to_clipboard_log_does_not_include_payload(caplog, monkeypatch):
     assert "SECRET_PAYLOAD" not in caplog.text
 
 
+def test_copy_to_clipboard_reuses_transferable_class(monkeypatch):
+    from plugin.chatbot.dialogs import copy_to_clipboard
+
+    monkeypatch.setattr("plugin.chatbot.dialogs.DataFlavor", MagicMock)
+    ctx = MagicMock()
+    clip = ctx.ServiceManager.createInstanceWithContext.return_value
+    assert copy_to_clipboard(ctx, "one") is True
+    assert copy_to_clipboard(ctx, "two") is True
+    t1 = clip.setContents.call_args_list[0].args[0]
+    t2 = clip.setContents.call_args_list[1].args[0]
+    assert type(t1) is type(t2)
+    assert t1.getTransferData(None) == "one"
+    assert t2.getTransferData(None) == "two"
+
+
 @pytest.mark.parametrize("case", ["no_ctx", "no_frame", "exception", "report_no_ctx"])
 def test_msgbox_fallback_logs_redact_urls(caplog, case):
     import logging

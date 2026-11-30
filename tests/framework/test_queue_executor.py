@@ -289,8 +289,9 @@ def test_get_async_callback_unavailable(monkeypatch: pytest.MonkeyPatch, mode: s
     assert main._async_callback_service is None
     mock_warn.assert_called_once()
 
-def test_make_callback_instance():
+def test_make_callback_instance(monkeypatch):
     import sys
+    monkeypatch.setattr(mt, "_xcallback_cls", None)
     mock_unohelper = MagicMock()
 
     class MockBase():
@@ -306,8 +307,40 @@ def test_make_callback_instance():
         assert instance is not None
         assert hasattr(instance, 'notify')
 
+
+def test_make_xcallback_reuses_class_across_instances(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(mt, "_xcallback_cls", None)
+    mock_unohelper = MagicMock()
+
+    class MockBase:
+        pass
+
+    mock_unohelper.Base = MockBase
+    monkeypatch_modules = {
+        "unohelper": mock_unohelper,
+        "com": MagicMock(),
+        "com.sun": MagicMock(),
+        "com.sun.star": MagicMock(),
+        "com.sun.star.awt": MagicMock(),
+    }
+    with patch.dict(sys.modules, monkeypatch_modules):
+        class MockXCallback:
+            pass
+
+        sys.modules["com.sun.star.awt"].XCallback = MockXCallback
+        calls: list[str] = []
+        cb1 = mt.make_xcallback(lambda: calls.append("first"))
+        cb2 = mt.make_xcallback(lambda: calls.append("second"))
+        assert type(cb1) is type(cb2)
+        cb1.notify(None)
+        cb2.notify(None)
+        assert calls == ["first", "second"]
+
 def test_make_callback_instance_notify(monkeypatch):
     import sys
+    monkeypatch.setattr(mt, "_xcallback_cls", None)
     mock_unohelper = MagicMock()
 
     class MockBase():

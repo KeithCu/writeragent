@@ -58,6 +58,34 @@ from plugin.framework.send_cancellation import (
 
 log = logging.getLogger("writeragent.framework.queue_executor")
 
+_xcallback_cls: Any = None
+
+
+def make_xcallback(fn: Callable[[], None]) -> Any:
+    """Create a UNO ``XCallback`` whose ``notify`` invokes *fn* on the main thread."""
+    # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice),
+    # so XCallback is resolved lazily once and the class is cached at module level.
+    global _xcallback_cls
+    if _xcallback_cls is None:
+        import unohelper
+        from com.sun.star.awt import XCallback
+
+        class _FnCallback(unohelper.Base, XCallback):
+            """XCallback delegating ``notify`` to an instance callable."""
+
+            _fn: Callable[[], None]
+
+            def __init__(self, fn: Callable[[], None]) -> None:
+                super().__init__()
+                self._fn = fn
+
+            def notify(self, aData: Any) -> None:
+                del aData
+                self._fn()
+
+        _xcallback_cls = _FnCallback
+    return _xcallback_cls(fn)
+
 
 class Policy(enum.Enum):
     production = "production"
@@ -441,24 +469,7 @@ class MainThread:
 
     def _make_callback_instance(self) -> Any:
         """Create a UNO XCallback that processes work items one at a time."""
-        # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice), so XCallback is resolved here, once per callback object.
-        import unohelper
-        from com.sun.star.awt import XCallback
-
-        # We must keep a reference to `self` accessible inside the inner class
-        executor = self
-
-        class _MainThreadCallback(unohelper.Base, XCallback):
-            """XCallback that processes ONE item per call.
-
-            Processing one item at a time lets the VCL event loop handle
-            other events (redraws, user input) between tool executions.
-            """
-
-            def notify(self, aData: Any) -> None:
-                executor.process_queue()
-
-        return _MainThreadCallback()
+        return make_xcallback(self.process_queue)
 
     def _abandon_unstarted(self, item: _WorkItem) -> None:
         """Mark an item that has not entered ``fn`` and wake a blocking waiter."""

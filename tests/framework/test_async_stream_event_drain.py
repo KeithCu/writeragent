@@ -160,7 +160,7 @@ def test_async_callback_rearm_breaks_reference_cycles(monkeypatch: pytest.Monkey
         def notify(self):
             self.fn()
 
-    monkeypatch.setattr(async_stream, "_new_xcallback", FakeSliceCallback)
+    monkeypatch.setattr(async_stream, "make_xcallback", FakeSliceCallback)
 
     class FakeService:
         def __init__(self):
@@ -238,7 +238,7 @@ def test_async_callback_rearm_runs_both_queued_slices(monkeypatch: pytest.Monkey
         def notify(self, _aData=None):
             self.fn()
 
-    monkeypatch.setattr(async_stream, "_new_xcallback", FakeSliceCallback)
+    monkeypatch.setattr(async_stream, "make_xcallback", FakeSliceCallback)
 
     class FakeService:
         def __init__(self) -> None:
