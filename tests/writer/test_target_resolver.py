@@ -368,7 +368,7 @@ def test_insert_at_target_error_dict_rolls_back_and_drops_session_changes(monkey
     session = MagicMock()
     session.changes = []
     session.record_mutation.side_effect = lambda fn: fn()
-    with patch("plugin.writer.target_resolver.run_in_review_session", side_effect=lambda _d, _c, fn: (fn(session), True)) as run_rev:
+    with patch("plugin.writer.edit_review.run_in_review_session", side_effect=lambda _d, _c, fn: (fn(session), True)) as run_rev:
         res_on, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: err_dict, what="the thing")
     assert res_on == err_dict
     assert recorded is False

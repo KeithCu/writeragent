@@ -1147,12 +1147,11 @@ def record_table_deletions(session: Any, doc: Any, ctx: Any, doomed: list[tuple[
     planned = [(table, name, _nesting_for(doc, table, name)) for table, name in doomed]
     for table, name, nesting in planned:
 
-        def _apply(table: Any = table, name: str = name, nesting: dict[str, Any] = nesting) -> None:
-            nonlocal tracked
-            if delete_writer_table(doc, uno_ctx, table, name, nesting, from_clear=True):
-                tracked = True
+        def _apply(table: Any = table, name: str = name, nesting: dict[str, Any] = nesting) -> bool:
+            return delete_writer_table(doc, uno_ctx, table, name, nesting, from_clear=True)
 
-        session.record_mutation(_apply)
+        if session.record_mutation(_apply):
+            tracked = True
     return tracked
 
 

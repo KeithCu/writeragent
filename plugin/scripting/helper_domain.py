@@ -25,6 +25,7 @@ import time
 from typing import TYPE_CHECKING, Any, Literal
 
 from plugin.framework.deal_shim import deal
+from plugin.doc.compound_undo import undo_unavailable_user_message
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.i18n import _
 from plugin.scripting.helper_registry import names
@@ -447,10 +448,15 @@ def rps_insert_failed_outcome(error: BaseException, *, t0: float) -> dict[str, A
         exc_info=error,
     )
 
+    detail = (
+        undo_unavailable_user_message()
+        if isinstance(error, ToolExecutionError) and error.code == "UNDO_UNAVAILABLE"
+        else _exception_detail(error)
+    )
     return {
         "ok": False,
         "message": _("Failed to insert result: {error} (took {time})").format(
-            error=_exception_detail(error),
+            error=detail,
             time=format_elapsed_time(elapsed_since(t0)),
         ),
     }

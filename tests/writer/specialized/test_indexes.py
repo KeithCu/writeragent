@@ -1271,7 +1271,7 @@ def _direct_session(_doc, _ctx, run):
     return run(session), False
 
 
-@patch("plugin.writer.specialized.indexes.run_in_review_session", side_effect=_direct_session)
+@patch("plugin.writer.edit_review.run_in_review_session", side_effect=_direct_session)
 def test_commit_toc_mutation_mutate_exception_propagates_even_if_restore_protect_fails(_run_session):
     doc = MagicMock()
     mgr = MagicMock()
@@ -1306,7 +1306,7 @@ def test_commit_toc_mutation_mutate_exception_propagates_even_if_restore_protect
     assert "mutation crash" in res["message"]
 
 
-@patch("plugin.writer.specialized.indexes.run_in_review_session", side_effect=_direct_session)
+@patch("plugin.writer.edit_review.run_in_review_session", side_effect=_direct_session)
 def test_commit_toc_mutation_restore_protect_failure_returns_error(_run_session):
     doc = MagicMock()
     mgr = MagicMock()
@@ -1339,7 +1339,7 @@ def test_commit_toc_mutation_restore_protect_failure_returns_error(_run_session)
     assert res["message"] == "Edit failed: %s (Could not restore table-of-contents protection.)."
 
 
-@patch("plugin.writer.specialized.indexes.run_in_review_session", side_effect=_direct_session)
+@patch("plugin.writer.edit_review.run_in_review_session", side_effect=_direct_session)
 def test_commit_toc_mutation_success(_run_session):
     doc = MagicMock()
     mgr = MagicMock()

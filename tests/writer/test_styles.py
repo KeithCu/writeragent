@@ -1790,7 +1790,7 @@ def test_apply_style_parameter_validations():
 
 
 def test_apply_style_undo_unavailable_and_rollback_failed():
-    from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome, UndoUnavailable
+    from plugin.doc.compound_undo import RollbackFailedError, UndoOutcome, undo_unavailable_error
     from plugin.framework.errors import format_error_payload
 
     r1, r2 = MagicMock(), MagicMock()
@@ -1803,7 +1803,7 @@ def test_apply_style_undo_unavailable_and_rollback_failed():
     ctx.doc.getPropertyValue.return_value = False
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.styles.commit_or_rollback", side_effect=UndoUnavailable("no undo")):
+         patch("plugin.writer.styles.commit_or_rollback", side_effect=undo_unavailable_error("style 'Heading 1'")):
         res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
         assert res["status"] == "error"
         assert res["code"] == "UNDO_UNAVAILABLE"
@@ -2536,15 +2536,13 @@ def test_apply_style_character_records_in_review_mode_and_skips_collapsed():
 
 
 def test_apply_style_undo_unavailable_names_the_style():
-    from plugin.doc.compound_undo import UndoUnavailable
-
     ctx = _style_ctx()
     ctx.doc.getPropertyValue.return_value = False
     ranges = [MagicMock(), MagicMock()]
     with patch("plugin.writer.search.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
          patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
-         patch("plugin.writer.styles.commit_or_rollback", side_effect=UndoUnavailable("no undo")):
+         patch("plugin.doc.compound_undo.WriterCompoundUndo.try_enter", return_value=None):
         res = ApplyStyle().execute(ctx, style="Heading 1", target="search",
                                    old_content="Title", all_matches=True)
     assert res["status"] == "error"

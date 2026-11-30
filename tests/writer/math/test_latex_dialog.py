@@ -113,3 +113,23 @@ def test_apply_latex_replace_failure_reports_exception_type() -> None:
 
     assert ok is False
     assert message == "_EmptyMessageError"
+
+
+def test_apply_latex_insert_undo_unavailable_returns_user_message() -> None:
+    from plugin.doc.compound_undo import undo_unavailable_error
+    from plugin.writer.math.latex_dialog import _apply_latex_to_writer
+    from plugin.writer.math.math_mml_convert import MathConversionResult
+
+    with patch(
+        "plugin.writer.math.latex_dialog.convert_latex_to_starmath",
+        return_value=MathConversionResult(True, "x", None),
+    ), patch(
+        "plugin.writer.math.latex_dialog.run_writer_mutation_with_optional_review",
+        side_effect=undo_unavailable_error("this edit"),
+    ):
+        ok, message = _apply_latex_to_writer(object(), MagicMock(), "x", False, None)
+
+    assert ok is False
+    assert "not recording undo" in message
+    assert "Tell the user" not in message
+    assert "Do not repeat the call" not in message

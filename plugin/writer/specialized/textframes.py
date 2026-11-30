@@ -396,7 +396,7 @@ class FrameInsert(ToolWriterTextFramesBase):
                 _(
                     "This text frame was inserted directly and is not tracked, but the text it replaced is "
                     "a tracked deletion pending the user's review, so that text is still in the document "
-                    "(Ctrl+Z undoes both). Do not accept or reject it yourself. Tell the user."
+                    "(Ctrl+Z undoes both). Tell the user."
                 ),
                 replaced_pending=True,
             )

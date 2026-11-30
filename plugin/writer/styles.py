@@ -33,7 +33,7 @@ from com.sun.star.uno import RuntimeException
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoUnavailable, WriterCompoundUndo, commit_or_rollback, undo_unavailable_error
+from plugin.doc.compound_undo import WriterCompoundUndo, commit_or_rollback
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
@@ -1874,12 +1874,14 @@ def apply_to_cursors(
             reports.append(apply_one(c))
 
     try:
-        outcome = commit_or_rollback(ctx.doc, title, lambda: session.record_mutation(mutate), session=session)
+        outcome = commit_or_rollback(ctx.doc, title, lambda: session.record_mutation(mutate), what=label, session=session)
     # Writing here anyway would add no undo entry, so Ctrl+Z would revert the user's
     # previous edit and leave the style in place
     # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx).
-    except UndoUnavailable:
-        return [], format_error_payload(undo_unavailable_error(label))
+    except ToolExecutionError as exc:
+        if exc.code != "UNDO_UNAVAILABLE":
+            raise
+        return [], format_error_payload(exc)
     if outcome.mutate_error is not None:
         error = outcome.mutate_error
         msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
