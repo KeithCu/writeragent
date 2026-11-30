@@ -45,7 +45,8 @@ UNO_MAX_EXPANDED_FILES = 40
 _PROBE_BASE_TIMEOUT = 600
 _PROBE_SECONDS_PER_FILE = 25
 # Per-test watchdog floor for local test-bot runs (uno-probe.sh defaults to 60s
-# when unset); gives matrix tests headroom on a loaded machine.
+# when unset); gives slow multi-case UNO tests headroom on a loaded machine.
+# Deliberately looser than CI's 30s default, so slow tests still need @native_test(timeout=...).
 _TEST_BOT_UNO_TEST_TIMEOUT_SEC = 120
 
 

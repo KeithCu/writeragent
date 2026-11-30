@@ -138,11 +138,12 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     seen_envs: list[dict[str, str]] = []
 
     def _run(rc: int):
-        return lambda cmd, env=None, **_: (
-            seen_cmds.append(cmd),
-            seen_envs.append(dict(env or {})),
-            subprocess.CompletedProcess(cmd, rc),
-        )[2]
+        def fake(cmd, env=None, **_):
+            seen_cmds.append(cmd)
+            seen_envs.append(dict(env or {}))
+            return subprocess.CompletedProcess(cmd, rc)
+
+        return fake
 
     monkeypatch.setattr(tbu.subprocess, "run", _run(124))
     assert tbu.main([], repo_root=tmp_path) == 124

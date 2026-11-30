@@ -1263,6 +1263,8 @@ def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) 
         doc.setPropertyValue("RecordChanges", False)
 
 
+# 15 placement cases x 3 modes (off, record + accept-all, record + reject-all) = 45 HTML imports;
+# exceeded the 60 s uno-probe floor on a loaded machine (whole file runs ~91 s median on Linux CI).
 @native_test(timeout=180)
 @with_native_doc("writer")
 def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
@@ -1332,6 +1334,8 @@ def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
         doc.setPropertyValue("RecordChanges", False)
 
 
+# 10 sequential table/non-table import checks with document re-seeding and bookmark/graphic setup;
+# needs headroom above the 30 s CI default on slower runners (whole file ~91 s median on Linux CI).
 @native_test(timeout=120)
 @with_native_doc("writer")
 def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any) -> None:
@@ -3996,6 +4000,8 @@ def test_recorded_full_document_table_only_uno(ctx: Any, doc: Any) -> None:
         doc.setPropertyValue("RecordChanges", False)
 
 
+# 13 shape cases x untracked, record + accept-all, and record + reject-all (plus 2 ODF save/reload
+# round trips) on a fresh (reuse=False) document; needs headroom above the 30 s CI default.
 @native_test(timeout=180)
 @with_native_doc("writer", reuse=False)
 def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -> None:
