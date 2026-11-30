@@ -1063,7 +1063,6 @@ def test_redline_endpoints_preserves_ordered_and_swaps_reversed_uno(ctx, doc):
         saw_distinct_span = False
         for rl in rls:
             raw_start = rl.getPropertyValue("RedlineStart")
-            raw_end = rl.getPropertyValue("RedlineEnd")
             start, end = redline_endpoints(rl)
             assert is_text_table(start) == is_text_table(raw_start)
             if is_text_table(start):
@@ -1075,9 +1074,9 @@ def test_redline_endpoints_preserves_ordered_and_swaps_reversed_uno(ctx, doc):
                 # Reversed fake redline (distinct endpoints) must be swapped back.
                 if b_text.compareRegionStarts(b_start, b_end) == 1:
                     saw_distinct_span = True
-                    swapped_s, swapped_e = redline_endpoints(_SwappedFakeRedline(raw_start, raw_end))
-                    assert swapped_s is raw_start
-                    assert swapped_e is raw_end
+                    swapped_s, swapped_e = redline_endpoints(_SwappedFakeRedline(start, end))
+                    assert swapped_s is start
+                    assert swapped_e is end
 
         assert saw_table_start is True
         assert saw_distinct_span is True
