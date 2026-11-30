@@ -1285,6 +1285,40 @@ def test_rename_migrates_agy_model_to_agent_backend_model(tmp_path):
         assert written2.get("agent_backend.model") == "grok-4.6"
 
 
+def test_rename_migrates_vision_quality_keys(tmp_path):
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.rapidocr_model_size": "medium"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "accurate"
+        written = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "vision.rapidocr_model_size" not in written
+        assert written.get("vision.quality") == "accurate"
+
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.ocr_backend": "ocrmac", "vision.ocrmac_recognition": "fast"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "fast"
+        written2 = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "vision.ocrmac_recognition" not in written2
+        assert written2.get("vision.quality") == "fast"
+
+        # A stale ocrmac key does not change quality when using RapidOCR.
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.ocr_backend": "rapidocr", "vision.ocrmac_recognition": "fast"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "balanced"
+        written3 = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "vision.ocrmac_recognition" not in written3
+
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.rapidocr_model_size": "tiny", "vision.quality": "accurate"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "accurate"
+
+
 def test_bad_save_rolls_back_cache_and_keeps_disk(tmp_path):
     reset_config_for_tests()
     cfg_file = tmp_path / "writeragent.json"
