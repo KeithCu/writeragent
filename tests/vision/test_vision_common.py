@@ -193,3 +193,38 @@ def test_docling_too_old(version: str, expected: bool):
     from plugin.vision.vision_common import docling_too_old
 
     assert docling_too_old(version) is expected
+
+
+def test_ocr_backend_options_annotates_platforms():
+    from plugin.vision.vision_common import OCR_BACKENDS, ocr_backend_options
+
+    assert OCR_BACKENDS["ocrmac"].sys_platform == "darwin"
+    assert OCR_BACKENDS["nemotron"].sys_platform == "linux"
+    by_val = {o["value"]: o for o in ocr_backend_options()}
+    assert by_val["ocrmac"]["platforms"] == ["darwin"]
+    assert by_val["nemotron"]["platforms"] == ["linux"]
+
+
+@pytest.mark.parametrize(
+    ("platform", "saved", "expected_absent", "expected_present"),
+    [
+        ("linux", "rapidocr", {"ocrmac"}, {"nemotron"}),
+        ("darwin", "rapidocr", {"nemotron"}, {"ocrmac"}),
+        ("win32", "rapidocr", {"ocrmac", "nemotron"}, set()),
+        ("linux", "ocrmac", set(), {"ocrmac", "nemotron"}),
+    ],
+)
+def test_ocr_backend_options_filters_by_platform(platform: str, saved: str, expected_absent: set[str], expected_present: set[str]):
+    import sys
+
+    from plugin.chatbot.settings_fields import build_module_field_specs
+
+    with (
+        patch.object(sys, "platform", platform),
+        patch("plugin.chatbot.settings_fields.get_config", side_effect=lambda k: saved if k == "vision.ocr_backend" else ""),
+    ):
+        specs = build_module_field_specs("vision", ctx=object(), control_ids="flat")
+    backend_spec = next(s for s in specs if s["name"] == "ocr_backend")
+    values = {o["value"] for o in backend_spec["options"]}
+    assert not (values & expected_absent)
+    assert expected_present <= values

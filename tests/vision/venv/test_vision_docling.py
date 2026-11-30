@@ -766,7 +766,7 @@ def test_resolve_ocr_options_real_docling_builds_each_backend(
         }
     )
     with (
-        patch.object(sys, "platform", "darwin"),
+        patch.object(sys, "platform", "linux" if backend_id == "nemotron" else "darwin"),
         patch.object(docling_mod, "_import_engine_module"),
         patch("shutil.which", return_value="/usr/bin/tesseract"),
     ):

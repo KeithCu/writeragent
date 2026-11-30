@@ -233,7 +233,9 @@ class OcrBackend:
     # empty when the engine has no recognition-confidence filter.
     threshold_field: str = ""
     # sys.platform value the engine runs on ("" = any). Docling's OcrMacModel.__init__
-    # (models/stages/ocr/ocr_mac_model.py) refuses anything but "darwin".
+    # (models/stages/ocr/ocr_mac_model.py) refuses anything but "darwin", and
+    # NemotronOcrModel.validate_runtime (models/stages/ocr/nemotron_ocr_model.py:223)
+    # refuses anything but "linux".
     sys_platform: str = ""
     # Start of the ImportError/RuntimeError message Docling's model __init__ raises when the
     # engine passed pre-flight but cannot start (broken dependency, program that does not run).
@@ -277,6 +279,8 @@ OCR_BACKENDS: dict[str, OcrBackend] = {
         "NemotronOcrOptions",
         # Namespace package, so its real import failure arrives through startup_errors.
         ("nemotron_ocr",),
+        # startup_errors below still catches non-x86_64 Linux ("only supported on x86_64 machines").
+        sys_platform="linux",
         install_hint=(
             "Nemotron OCR runs in a Python venv set up for it: Linux x86_64 with an NVIDIA GPU, a CUDA build "
             "of PyTorch, and pip install nemotron-ocr (Docling 2.151 also checks for Python 3.12 and CUDA 13). "
@@ -296,6 +300,29 @@ OCR_BACKENDS: dict[str, OcrBackend] = {
         startup_errors=("Apple Vision did not report any recognition language",),
     ),
 }
+
+
+def ocr_backend_options(_services: Any = None) -> list[dict[str, Any]]:
+    """Return ocr_backend options annotated with ``OcrBackend.sys_platform``.
+
+    Reads labels from module.yaml so ``OcrBackend.sys_platform`` stays the single
+    owner of OS compatibility and the dialog filter cannot drift from pre-flight.
+    """
+    # Host-only boundary: vision_common is also imported in the user venv where chatbot is absent.
+    from plugin.chatbot.settings_fields import find_module_manifest
+
+    vision = find_module_manifest("vision")
+    raw_opts = ((vision or {}).get("config") or {}).get("ocr_backend", {}).get("options") or []
+    out: list[dict[str, Any]] = []
+    for opt in raw_opts:
+        if not isinstance(opt, dict):
+            continue
+        entry: dict[str, Any] = dict(opt)
+        backend = OCR_BACKENDS.get(str(entry.get("value", "")).strip().lower())
+        if backend and backend.sys_platform:
+            entry["platforms"] = [backend.sys_platform]
+        out.append(entry)
+    return out
 
 
 def ocr_module_package(entry: str) -> str:

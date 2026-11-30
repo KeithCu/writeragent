@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
@@ -75,6 +76,23 @@ def _display_label_for_stored_value(opts: Any, val: Any) -> Any:
         if isinstance(opt, dict) and str(opt.get("value", "")).strip().lower() == stored:
             return _(str(opt.get("label", val)))
     return val
+
+
+def _filter_options_for_platform(opts: Any, saved_value: Any) -> Any:
+    """Drop option dicts whose ``platforms`` list excludes ``sys.platform``, keeping *saved_value*."""
+    if not isinstance(opts, list):
+        return opts
+    saved = str(saved_value).strip().lower()
+    filtered: list[Any] = []
+    for opt in opts:
+        if isinstance(opt, dict):
+            platforms = opt.get("platforms")
+            if platforms:
+                val = str(opt.get("value", "")).strip().lower()
+                if sys.platform not in platforms and val != saved:
+                    continue
+        filtered.append(opt)
+    return filtered
 
 
 def _resolve_field_options(schema: dict[str, Any], config_key: str, ctx: Any | None) -> Any:
@@ -168,7 +186,7 @@ def build_module_field_specs(
         is_password = schema.get("widget") == "password"
         val = secret_config_field_text(config_key) if is_password else get_config(config_key)
         # Provider options (when present) drive the dropdown; yaml options are the fallback.
-        resolved_opts = _resolve_field_options(schema, config_key, ctx)
+        resolved_opts = _filter_options_for_platform(_resolve_field_options(schema, config_key, ctx), val)
         val = _display_label_for_stored_value(resolved_opts, val)
 
         field: dict[str, Any] = {"name": ctrl_id, "config_key": config_key, "value": str(val)}
