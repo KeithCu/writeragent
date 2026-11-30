@@ -475,7 +475,8 @@ def _normalize_imported_nbsp(
                         continue
                     if after_bound is not None and text_obj.compareRegionStarts(anchor_start, after_bound) >= 0:
                         continue
-                for name in uno_read(lambda: el.getCellNames(), ()) or ():
+                cell_names: tuple[str, ...] | list[str] = uno_read(lambda: el.getCellNames(), ()) or ()
+                for name in cell_names:
                     cell = uno_read(lambda: el.getCellByName(name), None)
                     if cell is not None:
                         _normalize_imported_nbsp(model, cell, deletions=deletions, depth=depth + 1)
