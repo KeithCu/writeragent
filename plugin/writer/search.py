@@ -42,6 +42,7 @@ from plugin.doc.text_helpers import (
     with_view_cursor_left_body_locked,
 )
 from plugin.draw.tree import is_group, iter_shape_addresses
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.uno_context import get_ctx, get_service_manager, supports_service, uno_same
@@ -1888,7 +1889,7 @@ class SearchInDocument(ToolBase):
         },
         "required": ["pattern"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     tier: str = "core"
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -2032,7 +2033,7 @@ class AdvancedSearch(ToolBaseDummy):
         },
         "required": ["query"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         query = kwargs.get("query")
@@ -2115,7 +2116,7 @@ class GetIndexStats(ToolBaseDummy):
     name: str | None = "get_index_stats"
     description: str = "Get search index statistics: paragraph count, unique stems, language, build time, and top 20 most frequent stems."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {}, "required": []}
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         idx_svc = ctx.services.writer_index

@@ -77,6 +77,8 @@ from plugin.framework.errors import ConfigError, ConfigValidationError, UnoObjec
 from plugin.framework.log_redaction import register_known_secret
 from plugin.framework.event_bus import get_event_bus
 from plugin.framework.json_utils import repair_json
+from plugin.framework.queue_executor import main
+from plugin.framework.uno_context import get_ctx
 from plugin.framework.url_utils import normalize_endpoint_url
 
 from plugin.framework import config_schema as _config_schema
@@ -136,18 +138,12 @@ def init_config(ctx: Any | None = None) -> str:
     """Resolve and cache writeragent.json path. Idempotent; call once at bootstrap."""
     global _resolved_config_path
     if ctx is not None:
-        from plugin.framework.queue_executor import main
-
         main.set_context(ctx)
     if _resolved_config_path is not None:
         return _resolved_config_path
     if ctx is None:
-        from plugin.framework.queue_executor import main
-
         if not main.is_current():
             raise ConfigError("UNO context is required to resolve config path on background thread")
-        from plugin.framework.uno_context import get_ctx
-
         ctx = get_ctx()
     if ctx is None:
         raise ConfigError("UNO context is required to resolve config path")
@@ -560,9 +556,6 @@ def _emit_pending(
     its designated thread) ``post()`` runs it inline on the caller, so ``ctx``
     is taken only when ``main.is_current()``.
     """
-    from plugin.framework.queue_executor import main
-    from plugin.framework.uno_context import get_ctx
-
     ctx = get_ctx() if main.is_current() else None
     keys = tuple(k for k, _new, _old in effective)
     if len(effective) == 1:
@@ -691,8 +684,6 @@ def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
         effective = _commit_patch(path, patch)
 
     if effective:
-        from plugin.framework.queue_executor import main
-
         # Subscribers (sidebar, grammar status, MCP routes, Calc geometric recalc, script
         # editor) touch UNO and UI state, so config:changed is delivered only on the UI
         # thread and this is the one place it is marshalled. On the UI thread subscribers run

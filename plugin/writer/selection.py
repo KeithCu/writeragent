@@ -14,6 +14,7 @@ from typing import Any
 import logging
 
 from plugin.doc.text_helpers import TrackedDeletions, visible_body_range
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.writer.html_import import plain_text_if_markup
@@ -43,7 +44,7 @@ class SetSelection(ToolBase):
     name: str | None = "set_selection"
     tier: str = "core"
     is_mutation: bool | None = False
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     description: str = (
         "Select a passage in the document (highlights it for the user and lets a following "
         "apply_content/apply_style with target='selection' act on it). Select by "

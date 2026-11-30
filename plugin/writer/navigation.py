@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
 
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, make_tool_error
 
 from .specialized_base import ToolWriterStructuralBase, enum_param
@@ -57,7 +58,7 @@ class NavHeading(ToolWriterStructuralBase):
         },
         "required": ["locator", "direction"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         prox_svc = ctx.services.writer_proximity
@@ -79,7 +80,7 @@ class NavSurroundings(ToolWriterStructuralBase):
         },
         "required": ["locator"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         prox_svc = ctx.services.writer_proximity
@@ -103,7 +104,7 @@ class NavHeadingChildren(ToolWriterStructuralBase):
         },
         "required": [],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         tree_svc = ctx.services.writer_tree

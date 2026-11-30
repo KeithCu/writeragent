@@ -1491,7 +1491,7 @@ def test_get_config_before_init_returns_default_when_uno_user_config_raises():
     ctx = MagicMock()
     ctx.getServiceManager.return_value.createInstanceWithContext.return_value = _FailingPathSettings()
     try:
-        with patch("plugin.framework.uno_context.get_ctx", return_value=ctx):
+        with patch("plugin.framework.config.get_ctx", return_value=ctx):
             assert get_config("chatbot.rich_text_control_sidebar") is True
     finally:
         reset_config_for_tests()
@@ -2085,11 +2085,11 @@ def test_background_save_delivers_config_changed_on_ui_thread_after_stop(tmp_pat
         assert records == []
         assert get_config("text_model") == "bg"
 
-        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+        with patch("plugin.framework.config.get_ctx", return_value=ui_ctx):
             main.process_queue()
         assert records == [(main_tid, "text_model", ("text_model",), ui_ctx)]
 
-        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+        with patch("plugin.framework.config.get_ctx", return_value=ui_ctx):
             save({"text_model": "fg"})
         assert records == [
             (main_tid, "text_model", ("text_model",), ui_ctx),

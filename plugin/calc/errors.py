@@ -30,6 +30,7 @@ from plugin.calc.base import CALC_SHEET_PREFIX_NOTE, ToolCalcErrorBase
 from plugin.calc.bridge import CalcBridge
 from plugin.calc.inspector import CellInspector
 from plugin.calc.error_detector import MAX_EXPLAINED_ERRORS, ErrorDetector, truncation_hint
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import make_tool_ok
 
 if TYPE_CHECKING:
@@ -45,7 +46,7 @@ class DetectErrors(ToolCalcErrorBase):
         f"Explanations are capped at {MAX_EXPLAINED_ERRORS} per range; truncated and total_error_count report any remainder."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"range": {"type": "array", "items": {"type": "string"}, "description": f"Range(s) to check; omit for the whole sheet. One entry per area: A1 or A1:D10. {CALC_SHEET_PREFIX_NOTE}"}}, "required": []}
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     is_mutation: bool | None = False
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:

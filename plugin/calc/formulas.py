@@ -28,6 +28,7 @@ scratch sheet would evaluate ``=A1+B1`` to 0.
 from __future__ import annotations
 
 from plugin.framework.constants import now_aware
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -111,7 +112,7 @@ class ListCalcFunctions(ToolBase):
     name: str | None = "list_functions"
     description: str = "Lists available Calc spreadsheet functions. Use the 'filter' parameter to perform a case-insensitive search for a partial substring anywhere in function names or descriptions to avoid context window bloat."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"filter": {"type": "string", "description": "Optional substring to filter functions by (case-insensitive search anywhere in the name or description)."}}, "required": []}
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     tier: str = "core"
     is_mutation: bool | None = False
 
@@ -172,7 +173,7 @@ class EvaluateFormula(ToolCalcErrorBase):
         "properties": {"formula": {"type": "string", "description": "The formula to evaluate, e.g. '=SUM(A1:B2)' or '=A1*1.1'."}, "cell": {"type": "string", "default": _EVAL_CONTEXT_CELL, "description": "Optional bare cell on the copied active sheet whose coordinate is the formula context, e.g. 'C5'. A sheet prefix is ignored. A defined name is rejected."}},
         "required": ["formula"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     tier: str = "specialized"
     is_mutation: bool | None = False
 
