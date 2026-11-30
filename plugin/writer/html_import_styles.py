@@ -782,9 +782,10 @@ class WriteReport:
     is internal (not reported): tables the import added, or None when not measured.
     ``formatting`` says how a plain replace treated character formatting: ``kept``,
     ``flattened`` (a recorded whole-range replace over several runs gave the new text one
-    run's look) or ``remapped`` (an untracked whole-range replace over several runs kept
-    run boundaries at their old offsets); the result message claims "(formatting preserved)"
-    only for ``kept``. all_matches merges one report per match with ``extend``.
+    run's look), ``remapped`` (an untracked whole-range replace over several runs kept
+    run boundaries at their old offsets), or ``unchanged`` (visible text already matched and
+    nothing was written); the result message claims "(formatting preserved)" only for
+    ``kept``. all_matches merges one report per match with ``extend``.
     """
 
     unapplied_para: list[str] = field(default_factory=list)
@@ -797,15 +798,11 @@ class WriteReport:
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
     tables_added: int | None = None
     formatting: FormattingOutcome = FORMATTING_KEPT
-    _wrote_formatting: bool = field(default=False, init=False, repr=False)
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
-        """Keep the first real formatting loss; treat FORMATTING_UNCHANGED as no-op unless no write occurred."""
+        """Record the strongest formatting outcome: loss (flattened/remapped) > kept > unchanged."""
         if outcome == FORMATTING_UNCHANGED:
-            if not self._wrote_formatting and self.formatting == FORMATTING_KEPT:
-                self.formatting = FORMATTING_UNCHANGED
             return
-        self._wrote_formatting = True
         if self.formatting == FORMATTING_UNCHANGED or (
             self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED)
         ):

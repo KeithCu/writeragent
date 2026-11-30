@@ -405,3 +405,22 @@ def test_begin_clears_and_end_restores_fathersname(
     review_authors.end(ctx, prior)
     assert store == {"givenname": "Ivan", "sn": "Sidorov", "fathersname": "Petrovich"}
     assert review_authors.office_author(ctx) == "Ivan Petrovich Sidorov"
+
+
+def test_restore_after_crash_recovers_legacy_profile_with_fathersname(
+    clean_state: None,
+    fake_profile: tuple[dict[str, str], list[dict[str, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, _commits = fake_profile
+    ctx = object()
+
+    review_authors.begin(ctx)
+    # Simulate an older build that left fathersname uncleared alongside INSERT_AUTHOR.
+    store["givenname"] = review_authors.INSERT_AUTHOR
+    store["sn"] = ""
+    store["fathersname"] = "Petrovich"
+    monkeypatch.setattr(review_authors, "_state", threading.local())
+
+    review_authors.restore_author_after_crash(ctx)
+    assert store == {"givenname": "OriginalGiven", "sn": "OriginalSn", "fathersname": ""}

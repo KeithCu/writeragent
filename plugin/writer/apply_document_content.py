@@ -915,6 +915,7 @@ class ApplyDocumentContent(ToolBase):
             )
             report.links_retargeted, report.stale_links = retarget_renamed_links(session, doc, headings)
             if use_preserve and (any(r.get("hyperlink_updated") for r in reports) or report.links_retargeted):
+                # The text matched but a link was rewritten: that is a change, so do not report no-change.
                 report.note_formatting(html_import_styles.FORMATTING_KEPT)
             return reports
 
@@ -1655,7 +1656,13 @@ class ApplyDocumentContent(ToolBase):
             ctx, params, [item for item in ranges if _table_and_name(item)[1] not in doomed_names]
         )
         count = 0
-        report = html_import_styles.WriteReport()
+        report = html_import_styles.WriteReport(
+            formatting=(
+                html_import_styles.FORMATTING_UNCHANGED
+                if params.use_preserve
+                else html_import_styles.FORMATTING_KEPT
+            )
+        )
         link_reports: list[dict[str, Any]] = []
         tracked_delete = False
         headings = headings_if_touched(doc, ranges)
@@ -1723,7 +1730,7 @@ class ApplyDocumentContent(ToolBase):
             resp = build_search_replace_response(count, use_preserve=params.use_preserve, report=report)
             if max_limit_hit:
                 resp["message"] += f" Note: Replacement stopped at the safety limit of {search_mod.MAX_SEARCH_REPLACEMENTS} to avoid excessive document changes. The document is not fully updated."
-            if count > 1:
+            if count > 1 and resp["replaced_count"] > 0:
                 resp["message"] += " edited_context shows the first occurrence's neighborhood."
             if doomed:
                 deletion = _table_deletion_result([name for _table, name in doomed], tracked_delete)
@@ -2026,7 +2033,13 @@ class ApplyDocumentContent(ToolBase):
             )
             return _table_deletion_result([name for _table, name in doomed], tracked_delete)
         _refuse_edits_over_pending_insertions(ctx, params, [found])
-        report = html_import_styles.WriteReport()
+        report = html_import_styles.WriteReport(
+            formatting=(
+                html_import_styles.FORMATTING_UNCHANGED
+                if params.use_preserve
+                else html_import_styles.FORMATTING_KEPT
+            )
+        )
         # A refused import (a table into a cell) is rolled back by Undo, which leaves the view
         # cursor at the match; put the user's selection back, as the insert paths do.
         with KeepViewSelection(uno_read(lambda: doc.getCurrentController(), None)):

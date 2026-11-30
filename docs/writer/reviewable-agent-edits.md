@@ -217,7 +217,7 @@ boundaries outside the changed words do not move:
 * A word-level diff splits the replace into several tight Delete+Insert pairs (or untracked in-place
   sub-edits when Track Changes is off) — one reviewable change per sub-edit when recording — when the
   changed-word fraction is below a threshold (default **0.6**).
-  Identical `old` and `new` produce no sub-edits and no redline, including when the selection is longer than the 4000-word cap. That cap applies to the whole word list only when it fits; when it does not, the common word prefix and suffix are removed first, and only a middle that is still over 4000 words becomes one whole-block edit.
+  Identical `old` and `new` produce no sub-edits and no redline, including when the selection is longer than the 4000-word cap; when no hyperlink was updated either, the tool replies with `"No change needed (visible text is already identical)."` and `replaced_count: 0`. That cap applies to the whole word list only when it fits; when it does not, the common word prefix and suffix are removed first, and only a middle that is still over 4000 words becomes one whole-block edit.
 * The diff runs on the block as the model saw it (pending deletions omitted) and maps sub-edit offsets
   back to the live paragraph; a block that holds another author's pending change stays surgical as
   long as no sub-edit shares a character with that change and no

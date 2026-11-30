@@ -1098,8 +1098,9 @@ def _visible_sub_edits(
 ) -> SplitResult:
     """Diff *new_text* against the visible text (pending Delete spans removed) and map offsets to *raw*.
 
-    A visible offset that sits exactly at a struck run maps before it, so a sub-edit starting
-    there takes the struck text into its raw range and ``_touches_pending_change`` refuses it.
+    For a non-empty sub-edit, ``old_start`` maps after a struck run at the same visible offset
+    and ``old_end`` maps before one, so a sub-edit abutting a pending deletion selects only its
+    live text while a sub-edit spanning across a deletion still includes it and is refused.
     """
     deletes = sorted((s.start, s.end) for s in spans if s.kind == "Delete" and s.end > s.start)
     if not deletes:
@@ -1115,29 +1116,38 @@ def _visible_sub_edits(
     visible = "".join(parts)
     result = split_change(visible, new_text, threshold)
 
-    def to_raw(v: int) -> int:
+    def to_raw(v: int, *, after: bool) -> int:
         r = v
         for s, e in deletes:
-            if s < r:
+            if s <= r if after else s < r:
                 r += e - s
             else:
                 break
         return r
 
-    return SplitResult(
-        result.mode,
-        result.fraction_changed,
-        [SubEdit(to_raw(se.old_start), to_raw(se.old_end), se.old_text, se.new_text) for se in result.sub_edits],
-    )
+    mapped: list[SubEdit] = []
+    for se in result.sub_edits:
+        if se.old_end > se.old_start:
+            raw_start = to_raw(se.old_start, after=True)
+            raw_end = to_raw(se.old_end, after=False)
+        else:
+            raw_start = raw_end = to_raw(se.old_start, after=False)
+        mapped.append(SubEdit(raw_start, raw_end, se.old_text, se.new_text))
+
+    return SplitResult(result.mode, result.fraction_changed, mapped)
 
 
 def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
     """True when *se* shares a char with a foreign change or contains any struck text.
 
     Abutting a foreign change is allowed because LibreOffice keeps a different author's adjacent
-    redline separate (``IsOwnRedline && CanCombine``). Struck text inside a sub-edit is refused
-    because the visible diff never saw it, so the raw slice would not equal ``old_text`` and
-    Reject could fragment the deletion.
+    redline separate when recording (``IsOwnRedline && CanCombine``). With Track Changes off,
+    LibreOffice keeps an untracked adjacent edit out of the redline (``SwTextNode::Update``,
+    ``sw/source/core/txtnode/ndtxt.cxx`` ~1478, and ``SplitRedline``,
+    ``sw/source/core/doc/DocumentContentOperationsManager.cxx``:1577), so the foreign change
+    survives instead of being dissolved by a whole-block rewrite. Struck text inside a sub-edit
+    is refused because the visible diff never saw it, so the raw slice would not equal
+    ``old_text`` and Reject could fragment the deletion.
     """
     for span in spans:
         if span.start < se.old_end and se.old_start < span.end:

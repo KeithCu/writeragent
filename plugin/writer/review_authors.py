@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 INSERT_AUTHOR = "WriterAgent"
 DELETE_AUTHOR = "WriterAgent (deletions)"
 AGENT_AUTHORS: frozenset[str] = frozenset({INSERT_AUTHOR, DELETE_AUTHOR})
-_AGENT_PROFILES: frozenset[tuple[str, str, str]] = frozenset((author, "", "") for author in AGENT_AUTHORS)
+_AGENT_PROFILES: frozenset[tuple[str, str]] = frozenset((author, "") for author in AGENT_AUTHORS)
 _SAVED_AUTHOR_FILE = "writeragent_office_author.json"
 
 _state = threading.local()
@@ -115,7 +115,7 @@ def _author_access(ctx: Any) -> Any:
         "com.sun.star.configuration.ConfigurationUpdateAccess", (node,))
 
 
-def _commit_author(access: Any, given: str, sn: str, fathers: str = "") -> None:
+def _commit_author(access: Any, given: str, sn: str, fathers: str) -> None:
     access.setPropertyValue("givenname", given)
     access.setPropertyValue("sn", sn)
     access.setPropertyValue("fathersname", fathers)
@@ -171,7 +171,7 @@ def begin(ctx: Any) -> tuple[str, str, str] | None:
     try:
         access = _author_access(ctx)
         prior = _profile_name(access)
-        if prior not in _AGENT_PROFILES and prior != _saved_prior():
+        if prior[:2] not in _AGENT_PROFILES and prior != _saved_prior():
             _save_prior(prior)
         # We commit the swap because LibreOffice stamps redlines with the committed UserProfile name.
         # configmgr writes it to registrymodifications.xcu about 1 s later (configmgr/source/components.cxx
@@ -193,7 +193,7 @@ def restore_author_after_crash(ctx: Any) -> None:
     try:
         access = _author_access(ctx)
         current = _profile_name(access)
-        if current not in _AGENT_PROFILES:
+        if current[:2] not in _AGENT_PROFILES:
             return
         saved = _saved_prior()
         if saved is None:
