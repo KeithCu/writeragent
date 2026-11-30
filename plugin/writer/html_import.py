@@ -30,6 +30,7 @@ from plugin.doc.compound_undo import UndoStepOrRollback, UndoUnavailable, Writer
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
+    TrackedDeletions,
     clear_direct_numbering,
     go_right,
     held_redlines,
@@ -374,11 +375,141 @@ def _clear_empty_paragraph_marks(text_obj: Any, nonce: str) -> None:
         cursor.setString("")
 
 
-def _apply_ruby_and_restore_fields(
-    model: Any, text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str
+_SPACE_RUN_RE = re.compile(r"[ \xa0]+")
+
+
+def nbsp_space_offsets(text: str) -> list[int]:
+    """Return offsets of U+00A0 in *text* that represent ordinary spaces after StarWriter import.
+
+    ``XMLTextParagraphExport::exportCharacterData`` (``xmloff/source/text/txtparae.cxx:3757``)
+    writes the first space of a mid-paragraph run literally as ``' '`` and only the
+    2nd+ spaces as ``<text:s/>``, which ``common/body.xsl:40-65`` (``write-breakable-whitespace``)
+    emits as ``&#160;`` followed by alternating ``' '`` / ``&#160;``. Only at paragraph
+    start (``bPrevCharIsSpace=true``) does an artifact run begin with ``\\xa0``.
+    Requiring offset 0 or ``run[0] == ' '`` preserves real NBSPs followed by a space
+    (e.g. ``Section 4.\\xa0 The``) and ``text:tab`` runs (``body.xsl:69``). Real leading
+    NBSP and ``a \\xa0b`` cannot be distinguished from ``text:s`` in XHTML and are an
+    accepted cost.
+    """
+    if "\xa0" not in text:
+        return []
+    offsets: list[int] = []
+    for m in _SPACE_RUN_RE.finditer(text):
+        run = m.group(0)
+        if "\xa0" not in run:
+            continue
+        if m.start() == 0 or run[0] == " ":
+            run_start = m.start()
+            for idx, ch in enumerate(run):
+                if ch == "\xa0":
+                    offsets.append(run_start + idx)
+    return offsets
+
+
+def _normalize_para_nbsp(
+    xtext: Any,
+    para: Any,
+    *,
+    after_bound: Any = None,
+    end_bound: Any = None,
+    in_delete: bool = False,
 ) -> None:
-    _place_ruby(text_obj, spans, nonce)
+    """Replace ordinary-space U+00A0 artifacts in *para* with ASCII spaces."""
+    para_text = uno_read(lambda: para.getString(), None)
+    if para_text is not None and "\xa0" not in para_text:
+        return
+    joined, offsets, para_portions = field_restore.paragraph_portion_map(
+        para, skip_deleted=True, in_delete=in_delete,
+    )
+    hit_offsets = nbsp_space_offsets(joined)
+    if not hit_offsets:
+        return
+    for hit in reversed(hit_offsets):
+        cur = field_restore.paragraph_match_cursor(
+            xtext, offsets, para_portions, hit, 1, expected="\xa0",
+        )
+        if cur is None:
+            continue
+        if after_bound is not None and xtext.compareRegionStarts(cur.getStart(), after_bound) >= 0:
+            continue
+        if end_bound is not None and xtext.compareRegionStarts(cur.getEnd(), end_bound) < 0:
+            continue
+        cur.setString(" ")
+
+
+def _normalize_imported_nbsp(
+    model: Any,
+    text_obj: Any,
+    *,
+    end: Any = None,
+    after_anchor: Any = None,
+    deletions: TrackedDeletions | None = None,
+    depth: int = 0,
+) -> None:
+    """Restore ordinary spaces from U+00A0 artifacts in the imported range."""
+    if depth >= field_restore.MAX_NESTED_TEXT_DEPTH:
+        return
+    if deletions is None:
+        deletions = TrackedDeletions(model)
+    try:
+        after_bound = after_anchor.getStart() if after_anchor is not None else None
+        end_bound = end.getStart() if end is not None else None
+        if after_bound is not None and end_bound is not None:
+            range_cur = text_obj.createTextCursorByRange(after_bound)
+            range_cur.gotoRange(end_bound, True)
+            if range_cur.isCollapsed():
+                return
+            enum = range_cur.createEnumeration()
+        else:
+            enum = text_obj.createEnumeration()
+        if enum is None:
+            return
+        for el in iter_elements(enum):
+            if el is None:
+                break
+            if supports_service(el, "com.sun.star.text.TextTable"):
+                anchor = uno_read(lambda: el.getAnchor(), None)
+                anchor_start = uno_read(lambda: anchor.getStart(), None) if anchor is not None else None
+                if anchor_start is not None:
+                    if end_bound is not None and text_obj.compareRegionStarts(anchor_start, end_bound) != 1:
+                        continue
+                    if after_bound is not None and text_obj.compareRegionStarts(anchor_start, after_bound) >= 0:
+                        continue
+                cell_names: tuple[str, ...] | list[str] = uno_read(lambda: el.getCellNames(), ()) or ()
+                for name in cell_names:
+                    cell = uno_read(lambda: el.getCellByName(name), None)
+                    if cell is not None:
+                        _normalize_imported_nbsp(model, cell, deletions=deletions, depth=depth + 1)
+                continue
+            if end_bound is not None and text_obj.compareRegionStarts(el.getStart(), end_bound) != 1:
+                continue
+            in_delete = deletions.state_at(el).in_delete if deletions else False
+            _normalize_para_nbsp(
+                text_obj, el, after_bound=after_bound, end_bound=end_bound, in_delete=in_delete,
+            )
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("_normalize_imported_nbsp enumeration failed: %s", exc)
+
+
+def _finish_html_import(
+    model: Any,
+    text_obj: Any,
+    ruby_spans: list[html_ruby.ImportRubySpan],
+    nonce: str,
+    *,
+    end: Any = None,
+    after_anchor: Any = None,
+    marked_empty: bool = False,
+    normalize_nbsp: bool = True,
+) -> None:
+    """Run post-import ruby placement, field restoration, empty-mark cleanup, and space restoration."""
+    _place_ruby(text_obj, ruby_spans, nonce)
     field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
+    if marked_empty:
+        _clear_empty_paragraph_marks(text_obj, nonce)
+    if normalize_nbsp:
+        _normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
 
 
 def _table_count(model: Any) -> int | None:
@@ -718,9 +849,17 @@ def _insert_mixed_or_plain_html(
         failures = html_import_styles.declared_para_names(block_paras)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     failures.extend(html_import_styles.declared_para_names(skipped_paras))
-    _apply_ruby_and_restore_fields(model, text_obj, ruby_spans, nonce)
-    if marked_empty:
-        _clear_empty_paragraph_marks(text_obj, nonce)
+    # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
+    _finish_html_import(
+        model,
+        text_obj,
+        ruby_spans,
+        nonce,
+        end=imported_end if imported_end is not None else cursor,
+        after_anchor=start_anchor,
+        marked_empty=marked_empty,
+        normalize_nbsp=bool(added_content and "\xa0" in clean),
+    )
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
     math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
     return html_import_styles.WriteReport(
@@ -1075,8 +1214,18 @@ def insert_inline_at_cursor(model: Any, ctx: Any, cursor: Any, content: str) -> 
             return []
         inline_html, ruby_spans, formulas, nonce = _prep_inline_html(swapped)
         text = cursor.getText()
+        start_anchor = _insert_start_anchor(text, cursor)
         _insert_raw_inline_html(model, text, cursor, inline_html)
-        _apply_ruby_and_restore_fields(model, text, ruby_spans, nonce)
+        # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
+        _finish_html_import(
+            model,
+            text,
+            ruby_spans,
+            nonce,
+            end=cursor,
+            after_anchor=start_anchor,
+            normalize_nbsp="\xa0" in inline_html,
+        )
         return _place_formulas(model, ctx, text, formulas, nonce)
 
 
@@ -2088,8 +2237,18 @@ def replace_single_range_with_content(
             # the host paragraph, and apply_paragraph_style_preserving_direct_char expands
             # to whole paragraphs.
             inline_html, ruby_spans, formulas, nonce = _prep_inline_html(prepared)
+            start_anchor = _insert_start_anchor(text_obj, cursor)
             _insert_raw_inline_html(model, text_obj, cursor, inline_html)
-            _apply_ruby_and_restore_fields(model, text_obj, ruby_spans, nonce)
+            # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
+            _finish_html_import(
+                model,
+                text_obj,
+                ruby_spans,
+                nonce,
+                end=cursor,
+                after_anchor=start_anchor,
+                normalize_nbsp="\xa0" in inline_html,
+            )
             # Re-apply the saved paragraph style (the HTML import can demote Heading -> body).
             # Skip it while Track Changes is recording: setString("") above leaves the old text in
             # place as a tracked DELETE, and re-applying a paragraph style across [anchor, cursor]
@@ -2287,9 +2446,16 @@ def replace_xtext_with_html(
             report.unapplied_para.extend(html_import_styles.apply_block_lo_styles(
                 model, text_obj, text_obj.getStart(), block_styles, paras=block_paras,
             ))
-        _apply_ruby_and_restore_fields(model, text_obj, ruby_spans, nonce)
-        if marked_empty:
-            _clear_empty_paragraph_marks(text_obj, nonce)
+        # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
+        _finish_html_import(
+            model,
+            text_obj,
+            ruby_spans,
+            nonce,
+            end=leftover,
+            marked_empty=marked_empty,
+            normalize_nbsp="\xa0" in prepared,
+        )
         if leftover is not None:
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.

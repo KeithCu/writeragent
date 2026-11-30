@@ -1294,17 +1294,31 @@ def test_mark_empty_paragraphs():
 
     tok = empty_paragraph_token("n1")
     out, marked = mark_empty_paragraphs(
-        '<p data-lo-style="Standard">\xa0</p><table><tr><td><p>\xa0</p></td></tr></table>',
+        '<p data-lo-style="Standard">\xa0</p>'
+        '<h1 data-lo-style="Heading1">\xa0</h1>'
+        '<h3>\xa0</h3>'
+        '<ul><li>\xa0</li><li class="x">\xa0</li></ul>'
+        '<table><tr><td><p>\xa0</p></td></tr></table>',
         "n1",
     )
     assert marked is True
-    assert out == f'<p data-lo-style="Standard">{tok}</p><table><tr><td><p>{tok}</p></td></tr></table>'
+    assert out == (
+        f'<p data-lo-style="Standard">{tok}</p>'
+        f'<h1 data-lo-style="Heading1">{tok}</h1>'
+        f'<h3>{tok}</h3>'
+        f'<ul><li>{tok}</li><li class="x">{tok}</li></ul>'
+        f'<table><tr><td><p>{tok}</p></td></tr></table>'
+    )
 
     for raw in (
         '<p>Keep\xa0nbsp</p>',
         '<p>\xa0Lead</p>',
+        '<h1>\xa0Lead</h1>',
+        '<li>\xa0Lead</li>',
         '<p>\xa0\xa0</p>',
+        '<li>\xa0\xa0</li>',
         '<pre>\xa0</pre>',
+        '<p>\xa0</h1>',
     ):
         unchanged, any_marked = mark_empty_paragraphs(raw, "n1")
         assert any_marked is False

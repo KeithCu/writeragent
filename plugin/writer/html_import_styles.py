@@ -1028,11 +1028,13 @@ def strip_export_list_labels(html: str) -> str:
 
 
 # LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
-# template write-paragraph) writes a single &#160; into an empty paragraph in its
-# <xsl:otherwise> branch. StarWriter makes no paragraph for an empty block, so a
-# token holds its place during import and html_import clears it afterwards
-# (headings and bare <li> fillers are not marked).
-_EMPTY_PARA_FILLER_RE = re.compile(r"(<p\b[^>]*>)\xa0(</p>)")
+# template write-paragraph) writes a single &#160; into an empty paragraph,
+# heading, or bare list item. StarWriter makes no paragraph for an empty block,
+# so a token holds its place during import and html_import clears it afterwards.
+_EMPTY_PARA_FILLER_RE = re.compile(
+    r"(<(p|h[1-6]|li)\b[^>]*>)\xa0(</\2>)",
+    re.IGNORECASE,
+)
 
 
 def empty_paragraph_token(nonce: str) -> str:
@@ -1041,11 +1043,11 @@ def empty_paragraph_token(nonce: str) -> str:
 
 
 def mark_empty_paragraphs(html: str, nonce: str) -> tuple[str, bool]:
-    """Replace lone U+00A0 empty-paragraph fillers with a token; return (html, any_marked)."""
+    """Replace lone U+00A0 empty-block fillers with a token; return (html, any_marked)."""
     if "\xa0" not in html:
         return html, False
     token = empty_paragraph_token(nonce)
-    marked, count = _EMPTY_PARA_FILLER_RE.subn(lambda m: m.group(1) + token + m.group(2), html)
+    marked, count = _EMPTY_PARA_FILLER_RE.subn(lambda m: m.group(1) + token + m.group(3), html)
     return marked, count > 0
 
 

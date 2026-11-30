@@ -4356,6 +4356,181 @@ def test_bare_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
 
 
 @native_test
+@with_native_doc("writer")
+def test_space_round_trip_restores_ordinary_spaces_and_keeps_nbsp_uno(ctx: Any, doc: Any) -> None:
+    """Leading spaces and double spaces round-trip as ordinary spaces while standalone nbsp stays."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    expected_paras = [
+        "Text  two spaces.",
+        "Text   three spaces.",
+        " Leading one.",
+        "  Leading two.",
+        "Keep\xa0nbsp here",
+        "Trailing  ",
+    ]
+
+    def _seed() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        for idx, line in enumerate(expected_paras):
+            if idx > 0:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+
+    for record in (False, True):
+        _seed()
+        got = get_tool.execute(tctx, scope="full")
+        assert got.get("status") == "ok", got
+
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            res = apply_tool.execute(tctx, target="full_document", content=got["content"])
+            assert res.get("status") == "ok", res
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        actual = body_texts(doc.getText())
+        # Tracked full_document replace leaves a known trailing empty leftover paragraph after Accept All.
+        expected = [*expected_paras, ""] if record else expected_paras
+        assert actual == expected, (record, actual)
+
+    # Empty heading and bare <li> fillers must also survive import without leaving nbsp.
+    res = apply_tool.execute(
+        tctx,
+        target="full_document",
+        content="<h1>\xa0</h1><ul><li>\xa0</li></ul><p>After.</p>",
+    )
+    assert res.get("status") == "ok", res
+    actual_empty = body_texts(doc.getText())
+    assert actual_empty == ["", "", "After."], actual_empty
+
+
+@native_test
+@with_native_doc("writer")
+def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any, doc: Any) -> None:
+    """Pin inline search/insert, header write, leading table at end, range bounds, and Delete-redline guard."""
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.html_import import replace_xtext_with_html
+
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+
+    def _seed_paras(*lines: str) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        for idx, line in enumerate(lines):
+            if idx > 0:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+
+    # 1. Inline search replace (replace_single_range_with_content inline branch) + in-paragraph bounds:
+    # prefix "Keep \xa0this." and suffix "end \xa0here" in the same host paragraph must stay untouched.
+    _seed_paras("Keep \xa0this. Term ends.  The Buyer end \xa0here")
+    res = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Term ends.  The",
+        content="<b>Term</b> ends. \xa0The",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Keep \xa0this. Term ends.  The Buyer end \xa0here"], body_texts(doc.getText())
+
+    # 2. Inline insert at caret/after-match (insert_inline_at_cursor) also respects in-paragraph bounds:
+    res = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Buyer",
+        position="after",
+        content=" <i>shall</i> \xa0pay",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Keep \xa0this. Term ends.  The Buyer shall  pay end \xa0here"]
+
+    # 3. Leading table at end (_insert_mixed_or_plain_html with start_anchor before table drop):
+    res = apply_tool.execute(
+        tctx,
+        target="end",
+        content="<table><tr><td><p>Cell \xa0two.</p></td></tr></table><p>Tail \xa0two.</p>",
+    )
+    assert res.get("status") == "ok", res
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    assert tables.getByIndex(0).getCellByName("A1").getString() == "Cell  two."
+    assert body_texts(doc.getText()) == ["Keep \xa0this. Term ends.  The Buyer shall  pay end \xa0here", "Tail  two."]
+
+    # 3b. Leading table under full_document (start_anchor is None; Finding 1):
+    res = apply_tool.execute(
+        tctx,
+        target="full_document",
+        content="<table><tr><td><p>Party \xa0A</p></td></tr></table><p>Body \xa0two.</p>",
+    )
+    assert res.get("status") == "ok", res
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    assert tables.getByIndex(0).getCellByName("A1").getString() == "Party  A"
+    assert body_texts(doc.getText()) == ["Body  two."]
+
+    # 4. Header write via replace_xtext_with_html, plus tracked rewrite over an old header table (Finding 3):
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    std_style = page_styles.getByName("Standard")
+    std_style.setPropertyValue("HeaderIsOn", True)
+    header = std_style.getPropertyValue("HeaderText")
+    replace_xtext_with_html(
+        header,
+        "<table><tr><td><p>Old \xa0cell</p></td></tr></table><p>Tail</p>",
+        model=doc,
+    )
+    header_tbl = next(el for el in iter_elements(header.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable"))
+    header_tbl.getCellByName("A1").setString("Old \xa0cell")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        replace_xtext_with_html(
+            header,
+            "<p>\xa0Lead \xa0header.</p><p>Keep\xa0nbsp</p>",
+            model=doc,
+        )
+        assert body_texts(header)[:2] == [" Lead  header.", "Keep\xa0nbsp"]
+        reject_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    restored_tbl = next(el for el in iter_elements(header.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable"))
+    assert restored_tbl.getCellByName("A1").getString() == "Old \xa0cell"
+
+    # 5. Recording-on two-paragraph partial block replace over struck "ends. \xa0The" / "Buyer \xa0here" (Finding 2):
+    _seed_paras("Prefix ends. \xa0The", "Buyer \xa0here")
+    sel_cur = doc.getText().createTextCursor()
+    sel_cur.gotoStart(False)
+    sel_cur.goRight(len("Prefix "), False)
+    sel_cur.gotoEnd(True)
+    doc.getCurrentController().select(sel_cur)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>New \xa0block.</p>",
+        )
+        assert res.get("status") == "ok", res
+        reject_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert body_texts(doc.getText()) == ["Prefix ends. \xa0The", "Buyer \xa0here"]
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_insert_content_at_position_refuses_when_undo_locked_uno(ctx: Any, doc: Any) -> None:
     import unittest

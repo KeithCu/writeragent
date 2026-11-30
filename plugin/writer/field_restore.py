@@ -70,7 +70,7 @@ _FIELD_TITLE_TO_SERVICE = {
     title: spec.service for title, spec in HEADER_FIELD_SPECS.items()
 }
 
-_MAX_NESTED_TEXT_DEPTH = 4
+MAX_NESTED_TEXT_DEPTH = 4
 
 
 def _matching_span_end(html: str, start_pos: int) -> int | None:
@@ -349,7 +349,7 @@ def _parse_field_token_props(props_str: str | None) -> dict[str, str]:
 def _iter_field_texts(xtext: Any, depth: int = 0):
     """Yield xtext and recurse into text tables, frames, and sections up to depth limit."""
     yield xtext
-    if depth >= _MAX_NESTED_TEXT_DEPTH:
+    if depth >= MAX_NESTED_TEXT_DEPTH:
         return
     enum = uno_read(lambda: xtext.createEnumeration(), None)
     if enum is None:
@@ -390,6 +390,72 @@ def _first_remaining_field_token(text_obj: Any, nonce: str) -> Any:
     return None
 
 
+def paragraph_portion_map(
+    para: Any,
+    *,
+    skip_deleted: bool = False,
+    in_delete: bool = False,
+) -> tuple[str, list[int], list[Any]]:
+    """Build ``(joined_text, portion_offsets, portions)`` for *para*.
+
+    LibreOffice exports a soft page break as its own portion
+    (``unoportenum.cxx:lcl_ExportSoftPageBreak``), so a token or space run
+    can span several portions. Mapping offsets back through the owning portion
+    keeps cursor steps local to that portion across fields and breaks.
+    When *skip_deleted* is True, deleted text is masked as ``\\x00`` so a
+    match never lands in a tracked deletion; *in_delete* seeds the Delete
+    redline state at paragraph start for multi-paragraph deletions.
+    """
+    portions = uno_read(lambda: para.createEnumeration(), None)
+    if portions is None:
+        return "", [], []
+    chunks: list[str] = []
+    offsets: list[int] = []
+    para_portions: list[Any] = []
+    pos = 0
+    for portion, kind in iter_portions(portions):
+        if kind is None:
+            break
+        if kind == "Redline":
+            if skip_deleted and uno_read(lambda: str(portion.getPropertyValue("RedlineType")), "") == "Delete":
+                if not uno_read(lambda: bool(portion.getPropertyValue("IsCollapsed")), False):
+                    in_delete = uno_read(lambda: bool(portion.getPropertyValue("IsStart")), False)
+            continue
+        if kind == "TextField":
+            chunk = "\x00"
+        else:
+            raw = uno_read(lambda: portion.getString(), "")
+            chunk = "\x00" * len(raw) if (skip_deleted and in_delete and raw) else raw
+        if chunk:
+            chunks.append(chunk)
+            offsets.append(pos)
+            para_portions.append(portion)
+            pos += len(chunk)
+    return "".join(chunks), offsets, para_portions
+
+
+def paragraph_match_cursor(
+    xtext: Any,
+    offsets: list[int],
+    para_portions: list[Any],
+    start: int,
+    length: int,
+    expected: str | None = None,
+) -> Any | None:
+    """Return a cursor over ``[start, start + length)`` in *para_portions*, or ``None``."""
+    idx = bisect_right(offsets, start) - 1
+    if idx < 0:
+        return None
+    cur = xtext.createTextCursorByRange(para_portions[idx].getStart())
+    if not go_right(cur, start - offsets[idx], False):
+        return None
+    if cur.goRight(length, True) is False:
+        return None
+    if expected is not None and cur.getString() != expected:
+        return None
+    return cur
+
+
 def find_tokens(
     text_obj: Any, prefix: str, token_re: re.Pattern[str]
 ) -> list[tuple[Any, re.Match[str]]]:
@@ -409,42 +475,16 @@ def find_tokens(
                 para_text = uno_read(lambda: para.getString(), None)
                 if para_text is not None and prefix not in para_text:
                     continue
-                portions = uno_read(lambda: para.createEnumeration(), None)
-                chunks: list[str] = []
-                offsets: list[int] = []
-                para_portions: list[Any] = []
-                pos = 0
-                for portion, kind in iter_portions(portions):
-                    if kind is None:
-                        break
-                    if kind == "TextField":
-                        chunk = "\x00"
-                    else:
-                        chunk = uno_read(lambda: portion.getString(), "")
-                    if chunk:
-                        chunks.append(chunk)
-                        offsets.append(pos)
-                        para_portions.append(portion)
-                        pos += len(chunk)
-                # LibreOffice exports a soft page break as its own portion
-                # (unoportenum.cxx:lcl_ExportSoftPageBreak), so a token laid out across two
-                # pages is several portions. Match over the joined paragraph and start the
-                # cursor from the portion holding the token's first character so offsets stay
-                # local to that portion.
-                joined = "".join(chunks)
+                joined, offsets, para_portions = paragraph_portion_map(para)
                 for m in token_re.finditer(joined):
                     tok = m.group(0)
                     if not tok.startswith(prefix):
                         continue
-                    idx = bisect_right(offsets, m.start()) - 1
-                    cur = xtext.createTextCursorByRange(para_portions[idx].getStart())
-                    if not go_right(cur, m.start() - offsets[idx], False):
-                        continue
-                    if cur.goRight(len(tok), True) is False:
-                        continue
-                    if cur.getString() != tok:
-                        continue
-                    hits.append((cur, m))
+                    cur = paragraph_match_cursor(
+                        xtext, offsets, para_portions, m.start(), len(tok), expected=tok,
+                    )
+                    if cur is not None:
+                        hits.append((cur, m))
         except Exception as exc:
             reraise_if_disposed(exc)
             log.debug("find_tokens enumeration failed: %s", exc)
