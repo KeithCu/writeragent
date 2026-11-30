@@ -14,8 +14,6 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from tests.harness.strip_bundle import skip_if_release_build
-
 from plugin.calc.python.formula_edit import (
     PyFormula,
     _parse_quoted_string,
@@ -35,7 +33,7 @@ from plugin.calc.python.formula_edit import (
 from plugin.calc.spreadsheet_import.preprocess import normalize_lo_formula_for_parse
 from plugin.framework.deal_shim import DEAL_MAX_CELL_REF, DEAL_MAX_SHAPE_DIM, DEAL_MAX_SOURCE
 from tests.harness.crosshair import CROSSHAIR_ERROR_RE, find_crosshair
-from tests.harness.strip_bundle import deal_pre_present, expect_pre_or_body
+from tests.harness.strip_bundle import deal_pre_present, expect_pre_or_body, skip_if_release_build
 from tests.harness.vhs_budget import vhs_max_examples
 
 

@@ -7,8 +7,8 @@ from typing import Any
 
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
 from plugin.mcp_server.server import read_json_body
-from tests.mcp_server.conftest import MockHandler
 from tests.harness.strip_bundle import skip_if_release_build
+from tests.mcp_server.conftest import MockHandler
 
 def test_handle_mcp_post_unsupported_protocol_sets_content_length():
     """400 protocol-version rejection must frame the JSON body (Darwin urllib RST)."""

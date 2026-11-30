@@ -13,8 +13,6 @@ from plugin.chatbot.send_state import (
     UpdateUIEffect,
     next_state,
 )
-
-
 from tests.harness.strip_bundle import requires_asserts
 
 

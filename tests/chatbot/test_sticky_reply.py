@@ -18,7 +18,6 @@ from plugin.chatbot.chat_sidebar_mode import (
     SidebarMode,
     require_sidebar_mode,
 )
-from tests.harness.strip_bundle import requires_asserts
 from plugin.chatbot.sticky_reply import (
     STATUS_INCOMPLETE,
     STATUS_OK,
@@ -28,6 +27,7 @@ from plugin.chatbot.sticky_reply import (
 from plugin.chatbot.smol_agent import SmolToolAdapter
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.default_tools import FinalAnswerTool
+from tests.harness.strip_bundle import requires_asserts
 
 
 @pytest.mark.parametrize(

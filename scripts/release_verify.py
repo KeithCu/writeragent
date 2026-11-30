@@ -43,6 +43,8 @@ IGNORED_TESTS = (
     "tests/chatbot/test_sidebar_test_hooks.py",
 )
 
+# Only tests that cannot detect the stripped tree themselves (thread_guard stub, dev-only flags).
+# Stripped log/assert/path tests skip in-test via tests/harness/strip_bundle.py; -k is a substring match, so prefer that.
 DESELECTED_K = (
     "test_sync_tool_marshaled_from_background",
     "test_call_timeout",
