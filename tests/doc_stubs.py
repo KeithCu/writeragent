@@ -64,6 +64,7 @@ class WriterDocStub:
         self.CharacterCount = 0
 
     def getUndoManager(self):
+        # record_mutation refuses when no undo group can be entered, so the stub needs an undo manager.
         if self._undo_manager is None:
             from plugin.tests.testing_utils import FakeUndoManager
             self._undo_manager = FakeUndoManager()

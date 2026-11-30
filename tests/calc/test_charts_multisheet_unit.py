@@ -1372,3 +1372,33 @@ def test_apply_chart_styling_bg_color_zero_black():
     warnings = _apply_chart_styling(chart_doc, bg_color=0)
     assert warnings == []
     bg.setPropertyValue.assert_any_call("FillColor", 0)
+
+
+def test_writer_chart_create_refuses_when_undo_locked():
+    from plugin.tests.testing_utils import FakeUndoManager, TestingFactory
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextDocument"
+    fake_undo = FakeUndoManager(locked=True)
+    doc.getUndoManager.return_value = fake_undo
+    doc.getPropertyValue.return_value = False
+    text = MagicMock()
+    text.getString.return_value = "Body"
+    doc.getText.return_value = text
+    doc.getEmbeddedObjects.return_value.getElementNames.return_value = ()
+    doc.getDrawPage.return_value.getCount.return_value = 0
+    doc.createInstance.return_value = MagicMock()
+
+    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
+    with (
+        patch("plugin.calc.charts.uno.createUnoStruct", side_effect=_empty_uno_struct),
+        patch("plugin.calc.charts.uno.getConstantByName", return_value=0),
+    ):
+        res = _tool("chart_upsert").execute_safe(
+            ctx, chart_type="bar", headers=["Cat", "A"], rows=[["x", 1]]
+        )
+
+    assert res["status"] == "error"
+    assert res["code"] == "UNDO_UNAVAILABLE"
+    text.insertTextContent.assert_not_called()
+    assert fake_undo.entered == []
