@@ -180,8 +180,8 @@ class WriterCompoundUndo:
     _titles_before: tuple[str, ...] | None
 
     def __init__(self, doc: Any, title: str, *, warn: bool = True) -> None:
-        # warn=False keeps a locked undo manager out of the log, for callers that
-        # run on every edit and treat a body without a group as normal.
+        # warn=False keeps a locked undo manager out of the log for callers that report it
+        # themselves (try_enter and a refusing UndoStepOrRollback).
         self._title = title
         self._undo_manager = None
         self._open = False
@@ -339,9 +339,11 @@ class UndoStepOrRollback(WriterCompoundUndo):
     closed (``leave_error`` is set), ``__exit__`` raises ``UndoContextLeakError``
     (code ``UNDO_CONTEXT_LEAK``) chained from ``leave_error``; the edit stays in the
     document. A disposed document is not rolled back and propagates
-    ``DocumentDisposedError``. With a locked undo manager the body runs without
-    a group (``entered`` is False) and nothing can be rolled back; callers that must refuse
-    in that state should use ``commit_or_rollback``.
+    ``DocumentDisposedError``. When the group could not be entered (undo locked, or
+    ``enterUndoContext`` raised), ``entered`` is False. Without *what* the body then runs
+    with no group and nothing can be rolled back. With *what*, ``__enter__`` raises
+    ``undo_unavailable_error(what)`` (``UNDO_UNAVAILABLE``) before the body runs, so
+    nothing is written.
 
     Implemented as a class rather than ``@contextmanager``, as every context manager that
     wraps UNO calls should be. When an exception leaves the block, the generator wrapper
@@ -353,12 +355,17 @@ class UndoStepOrRollback(WriterCompoundUndo):
     """
 
     rolled_back: bool
+    _what: str | None
 
-    def __init__(self, doc: Any, title: str, *, warn: bool = True) -> None:
-        super().__init__(doc, title, warn=warn)
+    def __init__(self, doc: Any, title: str, *, what: str | None = None) -> None:
+        # A refusing guard reports the locked manager itself, so it does not also log it.
+        super().__init__(doc, title, warn=what is None)
         self.rolled_back = False
+        self._what = what
 
     def __enter__(self) -> UndoStepOrRollback:
+        if self._what is not None and not self.entered:
+            raise undo_unavailable_error(self._what)
         return self
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
