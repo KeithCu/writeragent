@@ -250,6 +250,73 @@ def test_resolve_libreoffice_python_empty_uses_bundled(tmp_path, monkeypatch):
     assert resolve_libreoffice_python() == str(py)
 
 
+def test_resolve_libreoffice_python_prefers_wrapper_over_python_bin(tmp_path, monkeypatch):
+    """TDF Linux: sys.executable is program/python.bin; prefer sibling program/python wrapper."""
+    program = tmp_path / "program"
+    program.mkdir()
+    pybin = program / "python.bin"
+    wrapper = program / "python"
+    for p in (pybin, wrapper):
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(sys, "executable", str(pybin))
+    assert resolve_libreoffice_python() == str(wrapper)
+
+
+def test_resolve_libreoffice_python_keeps_python_bin_without_usable_wrapper(tmp_path, monkeypatch):
+    """Fall back to python.bin when no executable sibling program/python exists."""
+    program = tmp_path / "program"
+    program.mkdir()
+    pybin = program / "python.bin"
+    pybin.write_text("#!/bin/sh\n", encoding="utf-8")
+    pybin.chmod(pybin.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(sys, "executable", str(pybin))
+    assert resolve_libreoffice_python() == str(pybin)
+
+    if sys.platform != "win32":
+        wrapper = program / "python"
+        wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
+        wrapper.chmod(0o644)
+        assert resolve_libreoffice_python() == str(pybin)
+
+
+def test_resolve_libreoffice_python_soffice_neighbor_prefers_wrapper(tmp_path, monkeypatch):
+    """Next to soffice.bin, prefer program/python wrapper ahead of raw program/python.bin."""
+    program = tmp_path / "program"
+    program.mkdir()
+    soffice = program / "soffice.bin"
+    soffice.write_text("", encoding="utf-8")
+    pybin = program / "python.bin"
+    wrapper = program / "python"
+    for p in (pybin, wrapper):
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(sys, "executable", str(soffice))
+    monkeypatch.setattr(sandbox, "_bundled_lo_python_candidates", lambda: [])
+    assert resolve_libreoffice_python() == str(wrapper)
+
+
+def test_resolve_libreoffice_python_preserves_system_python3(tmp_path, monkeypatch):
+    """Distro system /usr/bin/python3 stays python3 even when sibling python exists."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    py3 = bindir / "python3"
+    py = bindir / "python"
+    for p in (py3, py):
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(sys, "executable", str(py3))
+    assert resolve_libreoffice_python() == str(py3)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix bundled LibreOffice candidates")
+def test_bundled_lo_python_candidates_prefers_wrapper_before_python_bin():
+    candidates = sandbox._bundled_lo_python_candidates()
+    assert candidates.index("/usr/lib/libreoffice/program/python") < candidates.index(
+        "/usr/lib/libreoffice/program/python.bin"
+    )
+
+
 # --- Subprocess spawn helper tests (relocated from test_subprocess_helpers.py) ---
 
 def test_detect_flatpak_via_file():
