@@ -55,3 +55,30 @@ def test_thread_guard_release_stub_context_managers_preserve_pyuno_exception() -
         with background_if_dummy_thread("proofreading"):  # type: ignore[operator]
             raise err_bg
     assert caught_bg.value is err_bg
+
+
+def test_thread_guard_release_stub_background_if_dummy_thread_tags_dummy_only() -> None:
+    import threading
+
+    stub_ns: dict[str, object] = {}
+    exec(THREAD_GUARD_RELEASE_STUB, stub_ns)
+
+    background_if_dummy_thread = stub_ns["background_if_dummy_thread"]
+    get_background_task_name = stub_ns["get_background_task_name"]
+
+    assert get_background_task_name() is None  # type: ignore[operator]
+    with background_if_dummy_thread("proofreading"):  # type: ignore[operator]
+        assert get_background_task_name() is None  # type: ignore[operator]
+
+    class _FakeDummy(threading._DummyThread):  # type: ignore[name-defined]
+        pass
+
+    dummy = _FakeDummy()
+    orig_current = threading.current_thread
+    threading.current_thread = lambda: dummy  # type: ignore[assignment]
+    try:
+        with background_if_dummy_thread("proofreading"):  # type: ignore[operator]
+            assert get_background_task_name() == "proofreading"  # type: ignore[operator]
+        assert get_background_task_name() is None  # type: ignore[operator]
+    finally:
+        threading.current_thread = orig_current

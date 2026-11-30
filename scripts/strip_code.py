@@ -480,14 +480,24 @@ def background(fn: Any) -> Any:
     return fn
 
 class background_if_dummy_thread:
+    _name: str
+    _prev: str | None
+    _active: bool
+
     def __init__(self, name: str) -> None:
-        pass
+        self._name = name
+        self._prev = None
+        self._active = False
 
     def __enter__(self) -> None:
-        pass
+        if isinstance(threading.current_thread(), threading._DummyThread):
+            self._prev = get_background_task_name()
+            set_background_task(self._name)
+            self._active = True
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        pass
+        if self._active:
+            set_background_task(self._prev)
 
 def set_background_task(name: str | None) -> None:
     try:

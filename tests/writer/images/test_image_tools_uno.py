@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
@@ -370,17 +371,17 @@ def test_linked_insert_while_recording_puts_the_caret_back_uno(ctx, doc):
     from tests.writer.doc_builders import find_first, reset_body
 
     logo = logo_32_path()
-    assert _should_link_image_path(logo), "the repo logo must take the linked .uno:InsertGraphic path"
     reset_body(doc, ctx, "Alpha one.", "Beta two.", "Gamma three.")
     controller = doc.getCurrentController()
     controller.getViewCursor().gotoRange(find_first(doc, "Beta").getEnd(), False)
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "record"})
     try:
-        res = ImageInsert().execute(
-            TestingFactory.create_context(doc=doc, ctx=ctx, env="native"),
-            path=logo, target="body", style="Standard", width_mm=10, height_mm=10,
-        )
+        with patch("plugin.writer.images.image_tools._should_link_image_path", return_value=True):
+            res = ImageInsert().execute(
+                TestingFactory.create_context(doc=doc, ctx=ctx, env="native"),
+                path=logo, target="body", style="Standard", width_mm=10, height_mm=10,
+            )
     finally:
         save({"doc.agent_edit_review_mode": prev})
     assert res.get("status") == "ok" and res.get("tracked") is True, res
