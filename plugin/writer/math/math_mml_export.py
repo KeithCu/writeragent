@@ -25,7 +25,6 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     iter_elements,
     iter_xtext_paragraphs,
-    same_text,
     visible_portions,
 )
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
@@ -411,11 +410,12 @@ def _math_embeds_in_text_range(range_obj: Any, embed_objects: list[Any]) -> list
 
     found: list[Any] = []
     for obj in embed_objects:
-        # Check XText identity first: SwXTextRange arguments compare by node order across
-        # texts instead of throwing, so an anchor in another text must be rejected explicitly.
+        # SwXTextRange arguments compare by node order (SwXText::compareRegionStarts,
+        # sw/source/core/unocore/unotext.cxx); header, footer, frame and footnote anchors
+        # sort before the body, so they fall outside a body selection.
         def _inside() -> bool:
             a = obj.getAnchor().getStart()
-            return same_text(text, a) and text.compareRegionStarts(sel_start, a) >= 0 and text.compareRegionStarts(a, sel_end) >= 0
+            return text.compareRegionStarts(sel_start, a) >= 0 and text.compareRegionStarts(a, sel_end) >= 0
 
         if uno_read(_inside, False):
             found.append(obj)

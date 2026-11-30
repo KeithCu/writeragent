@@ -530,24 +530,21 @@ def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
     assert has_redline_covering(_FakeRedlineDoc([]), target) is False
     assert has_redline_overlapping(_FakeRedlineDoc([]), target) is False
 
-    # Incomparable redline fails closed for overlapping, returns False for covering.
+    # Failed compare fails closed for overlapping, returns False for covering.
     bad_text = _FakeText(raise_on_compare=True)
+    bad_target = _FakeRange(10, 12, text=bad_text)
     bad_doc = _FakeRedlineDoc([_FakeRL("Format", _FakePoint(0, 0, text=bad_text), _FakePoint(1, 1, text=bad_text))])
-    assert has_redline_covering(bad_doc, target) is False
-    assert has_redline_overlapping(bad_doc, target) is True
+    assert has_redline_covering(bad_doc, bad_target) is False
+    assert has_redline_overlapping(bad_doc, bad_target) is True
 
-    # Foreign-text redline whose compareRegionStarts does not raise (LO 25.2.0-25.2.6 node order):
-    # overlapping fails closed (True) even when node order looks disjoint; covering returns False
-    # even when node order looks enclosing.
-    other_text = _FakeText()
-    foreign_disjoint = _FakeRedlineDoc([
-        _FakeRL("Delete", _FakePoint(0, 0, text=other_text), _FakePoint(2, 2, text=other_text)),
+    # Header redline in a foreign XText is skipped for both overlapping and covering,
+    # even when compareRegionStarts would not raise.
+    header_text = _FakeText()
+    header_doc = _FakeRedlineDoc([
+        _FakeRL("Delete", _FakePoint(0, 0, text=header_text), _FakePoint(50, 50, text=header_text)),
     ])
-    foreign_wrapping = _FakeRedlineDoc([
-        _FakeRL("Delete", _FakePoint(0, 0, text=other_text), _FakePoint(50, 50, text=other_text)),
-    ])
-    assert has_redline_overlapping(foreign_disjoint, target) is True
-    assert has_redline_covering(foreign_wrapping, target) is False
+    assert has_redline_overlapping(header_doc, target) is False
+    assert has_redline_covering(header_doc, target) is False
 
 
 def test_tracked_change_scans_skip_foreign_text_without_throwing():

@@ -1746,12 +1746,13 @@ def test_same_text():
         def compareRegionEnds(self, a, b):
             return self.compareRegionStarts(a, b)
 
-    class _TableAnchor:
-        def __init__(self, pos):
+    class _AnchorInText:
+        def __init__(self, pos, text=None):
             self.pos = pos
+            self._text = text
 
         def getText(self):
-            return None
+            return self._text
 
     class _LeadingTable:
         def __init__(self, anchor):
@@ -1764,14 +1765,19 @@ def test_same_text():
             return self._anchor
 
     bounded = _BoundedText(10, 50)
-    assert same_text(bounded, _TableAnchor(25)) is True
-    assert same_text(bounded, _TableAnchor(2)) is False
-    assert same_text(bounded, _TableAnchor(60)) is False
+    cell_text = _ProxyText("cell")
+    assert same_text(bounded, _AnchorInText(25, None)) is True
+    assert same_text(bounded, _AnchorInText(2, None)) is False
+    assert same_text(bounded, _AnchorInText(60, None)) is False
+    # Cell-like range: distinct XText that sits within bounded's [lo, hi] counts as same text.
+    assert same_text(bounded, _AnchorInText(25, cell_text)) is True
+    assert same_text(bounded, _AnchorInText(2, header)) is False
+    assert same_text(bounded, _AnchorInText(60, header)) is False
 
-    lead_anchor = _TableAnchor(8)
+    lead_anchor = _AnchorInText(8, None)
     leading = _BoundedText(10, 50, first_table=_LeadingTable(lead_anchor))
     assert same_text(leading, lead_anchor) is True
-    assert same_text(leading, _TableAnchor(2)) is False
+    assert same_text(leading, _AnchorInText(2, None)) is False
 
 
 def test_bounds_cover():
@@ -1813,38 +1819,33 @@ def test_bounds_cover():
         bounds_cover(bounds, _Range(text, tag="disposed"))
 
 
-def test_deletion_removes_anchor_ignores_foreign_text():
-    from plugin.doc.text_helpers import _deletion_removes_anchor
+def test_tracked_deletions_removes_anchored_ignores_foreign_text():
+    from types import SimpleNamespace
 
-    class _Text:
+    class _NodeOrderText:
         def compareRegionStarts(self, a, b):
-            return 1 if a.pos < b.pos else (0 if a.pos == b.pos else -1)
+            return 1 if a.idx < b.idx else (0 if a.idx == b.idx else -1)
 
         def compareRegionEnds(self, a, b):
-            return 1 if a.pos < b.pos else (0 if a.pos == b.pos else -1)
+            return 1 if a.idx < b.idx else (0 if a.idx == b.idx else -1)
 
-    class _Pt:
-        def __init__(self, text, pos):
-            self._text = text
-            self.pos = pos
+    def _shape(anchor, kind):
+        s = MagicMock()
+        s.getAnchor.return_value = anchor
+        s.getPropertyValue.return_value = SimpleNamespace(value=kind)
+        return s
 
-        def getText(self):
-            return self._text
+    body = _NodeOrderText()
+    header = _NodeOrderText()
+    td = _build_tracked_deletions([(body, 0, 20)])
+    same_anchor = _FakePos(body, 5)
+    foreign_anchor = _FakePos(header, 5)
 
-        def getStart(self):
-            return self
-
-    body = _Text()
-    header = _Text()
-    bounds = (body, _Pt(body, 0), _Pt(body, 20))
-    same_anchor = _Pt(body, 5)
-    foreign_anchor = _Pt(header, 5)
-
-    assert _deletion_removes_anchor(bounds, "AS_CHARACTER", same_anchor) is True
-    assert _deletion_removes_anchor(bounds, "AT_CHARACTER", same_anchor) is True
-    assert _deletion_removes_anchor(bounds, "AS_CHARACTER", foreign_anchor) is False
-    assert _deletion_removes_anchor(bounds, "AT_CHARACTER", foreign_anchor) is False
-    assert _deletion_removes_anchor(bounds, "AT_PARAGRAPH", foreign_anchor) is False
+    assert td.removes_anchored(_shape(same_anchor, "AS_CHARACTER")) is True
+    assert td.removes_anchored(_shape(same_anchor, "AT_CHARACTER")) is True
+    assert td.removes_anchored(_shape(foreign_anchor, "AS_CHARACTER")) is False
+    assert td.removes_anchored(_shape(foreign_anchor, "AT_CHARACTER")) is False
+    assert td.removes_anchored(_shape(foreign_anchor, "AT_PARAGRAPH")) is False
 
 
 def test_visible_portions_resets_state_when_enumeration_fails():

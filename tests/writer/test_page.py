@@ -2335,7 +2335,6 @@ def test_scan_region_content_excludes_struck_logo_but_keeps_has_struck():
     text_obj = MagicMock()
     text_obj.getString.return_value = ""
     text_obj.createEnumeration.side_effect = lambda: _enum_of([])
-    text_obj.createTextCursorByRange.return_value.getText.return_value = text_obj
 
     shape = MagicMock()
     shape.getName.return_value = "StruckLogo"

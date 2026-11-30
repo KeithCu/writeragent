@@ -13,7 +13,7 @@ import logging
 import re as re_mod
 from typing import Any
 
-from plugin.doc.text_helpers import PARAGRAPH_SERVICE, iter_elements, same_text
+from plugin.doc.text_helpers import PARAGRAPH_SERVICE, iter_elements
 from plugin.framework.errors import reraise_if_disposed, uno_read
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.uno_context import supports_service
@@ -96,8 +96,6 @@ def _anchor_contains_point(text_obj: Any, match_start: Any, element: Any) -> boo
     """
     def _check() -> bool:
         anchor = element.getAnchor()
-        if not same_text(text_obj, match_start, anchor):
-            return False
         # compareRegionStarts: 1 if the first starts before the second, 0 if equal, -1 if after.
         cmp_start = text_obj.compareRegionStarts(match_start, anchor.getStart())
         if cmp_start > 0:
@@ -157,24 +155,9 @@ def find_paragraph_for_range(
     try:
         if text_obj is None:
             text_obj = match_range.getText()
-        elif not same_text(text_obj, match_range):
-            return None
-        if not para_ranges:
-            return None
+        match_start = match_range.getStart()
         if entries is None:
             entries = paragraph_entries(para_ranges)
-        if text_obj is None:
-            if not entries:
-                return None
-            text_obj = entries[0][1].getText()
-            if text_obj is None or not same_text(text_obj, match_range):
-                return None
-        match_start = match_range.getStart()
-        # All para_ranges come from one XText enumeration; check one element against text_obj
-        # so omitting text_obj cannot compare a foreign range against another text's paragraphs.
-        sample = entries[0][1] if entries else para_ranges[0].getAnchor()
-        if not same_text(text_obj, sample):
-            return None
         low = 0
         high = len(entries) - 1
 
@@ -248,15 +231,13 @@ def _anchor_is_at_index(text_obj: Any, anchor: Any, para_ranges: list[Any]) -> b
     element = para_ranges[0]
 
     def _test() -> bool:
+        match_start = anchor.getStart()
         if supports_service(element, PARAGRAPH_SERVICE):
-            if not same_text(text_obj, anchor, element):
-                return False
-            match_start = anchor.getStart()
             cmp_start = text_obj.compareRegionStarts(match_start, element.getStart())
             cmp_end = text_obj.compareRegionStarts(match_start, element.getEnd())
             if cmp_start > 0:
                 return False
             return cmp_end >= 0
-        return _anchor_contains_point(text_obj, anchor.getStart(), element)
+        return _anchor_contains_point(text_obj, match_start, element)
 
     return uno_read(_test, False)

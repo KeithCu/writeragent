@@ -176,7 +176,6 @@ def test_deleted_by_the_edit():
     original = MagicMock()
     original.getPropertyValue.return_value = SimpleNamespace(value="AS_CHARACTER")
     text = MagicMock()
-    original.getAnchor.return_value.getText.return_value = text
     delete = MagicMock()
     delete.getPropertyValue.side_effect = lambda name: (
         "Delete" if name == "RedlineType" else SimpleNamespace(getText=lambda: text))

@@ -119,13 +119,16 @@ def redline_bounds(redline: Any) -> tuple[Any, Any, Any]:
 
 
 def _range_within_text_bounds(text: Any, rng: Any) -> bool:
-    """True when a range whose ``getText()`` is None (``SwXTextTable.getAnchor()``) lies in *text*.
+    """True when *rng* lies within *text*'s own bounds (cells, sections, or table anchors).
 
-    ``SwXTextRange::getText()`` returns None for ``RANGE_IS_TABLE`` anchors, so check that
-    *rng* sits between *text*'s first element (a leading table's anchor, because
-    ``text.getStart()`` skips leading tables via ``SwNodes::GoStartOfSection``) and
-    ``text.getEnd()``. ``compareRegionEnds`` enforces ``SwXText::CheckForOwnMember`` on
-    LO 25.2.7+, and the two-sided bound rejects foreign sections by node order on 25.2.0-25.2.6.
+    Handles ranges whose ``getText()`` differs from *text* (such as a table cell inside the
+    body, which ``SwXText::CheckForOwnMember`` in ``sw/source/core/unocore/unotext.cxx``
+    treats as part of the body) or returns None at runtime on tested LibreOffice versions
+    (observed for ``SwXTextTable.getAnchor()``). Checks that *rng* sits between *text*'s
+    first element (a leading table's anchor, because ``text.getStart()`` skips leading
+    tables via ``SwNodes::GoStartOfSection``) and ``text.getEnd()``. ``compareRegionEnds``
+    enforces ``CheckForOwnMember`` on LO 25.2.7+, and the two-sided node bound rejects
+    headers, footers, frames, and footnotes on 25.2.0-25.2.6.
     """
     def _check() -> bool:
         first = next(iter_elements(text.createEnumeration()), None)
@@ -139,15 +142,15 @@ def _range_within_text_bounds(text: Any, rng: Any) -> bool:
 
 
 def same_text(text: Any, first: Any, *rest: Any) -> bool:
-    """True when *first* (and any *rest* ranges) belong to the same ``XText`` as *text*.
+    """True when *first* (and any *rest* ranges) belong to *text* (including its cells/sections).
 
     ``SwXText::compareRegionStarts`` and ``compareRegionEnds`` compare ``SwXTextRange``
     pairs by node order across texts on all LibreOffice versions, and also do so for
     cursors on 25.2.0-25.2.6 (tdf#168008) rather than throwing ``IllegalArgumentException``.
-    Check ``XText`` identity first whenever ranges in another text (header, footer, frame,
-    footnote, or cell) must count as incomparable. Table anchors (``SwXTextTable.getAnchor()``)
-    return None from ``getText()`` and are checked against *text*'s own bounds. Disposal
-    raises ``DocumentDisposedError``.
+    Check ``XText`` identity first, falling back to ``_range_within_text_bounds`` on a
+    mismatch or None so table cells, sections, and table anchors inside *text* match
+    ``SwXText::CheckForOwnMember`` while headers, footers, frames, and footnotes count as
+    incomparable. Disposal raises ``DocumentDisposedError``.
     """
     if text is None:
         return False
@@ -159,10 +162,9 @@ def same_text(text: Any, first: Any, *rest: Any) -> bool:
         except Exception as exc:
             reraise_if_disposed(exc, object_type="TextRange")
             return False
-        if other is None:
-            if not _range_within_text_bounds(text, rng):
-                return False
-        elif not uno_same(text, other):
+        if other is not None and uno_same(text, other):
+            continue
+        if not _range_within_text_bounds(text, rng):
             return False
     return True
 

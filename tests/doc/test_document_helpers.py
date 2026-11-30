@@ -229,10 +229,6 @@ class _PosPara:
         self.text = text
         self.start = start
         self.end = end
-        self._owner_text = None
-
-    def getText(self):
-        return self._owner_text
 
     def getString(self):
         return self.text
@@ -250,8 +246,6 @@ class _PosPara:
 class _PosText:
     def __init__(self, paras):
         self.paras = paras
-        for para in paras:
-            para._owner_text = self
 
     def createEnumeration(self):
         return FakeUnoEnum(self.paras)
@@ -265,12 +259,8 @@ class _PosText:
 
 
 class _PosAnchor:
-    def __init__(self, pos, owner_text=None):
+    def __init__(self, pos):
         self.pos = pos
-        self._owner_text = owner_text
-
-    def getText(self):
-        return self._owner_text
 
     def getStart(self):
         return self.pos
@@ -287,7 +277,7 @@ class _PosDoc:
         self._paras = paras
         self._text = _PosText(paras)
         self._name = name
-        self._anchor = _PosAnchor(pos, self._text)
+        self._anchor = _PosAnchor(pos)
 
     def getText(self):
         return self._text

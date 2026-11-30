@@ -32,7 +32,7 @@ from plugin.framework.doc_type import (
     get_document_type,
     is_writer,
 )
-from plugin.doc.text_helpers import FAILED, KeepViewSelection, same_text
+from plugin.doc.text_helpers import FAILED, KeepViewSelection
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch
@@ -417,7 +417,7 @@ def _sort_graphics_by_anchor(text: Any, pairs: list[tuple[str, Any]]) -> list[tu
     def _cmp(a: tuple[str, Any], b: tuple[str, Any]) -> int:
         a_start = _anchor_start(a[1])
         b_start = _anchor_start(b[1])
-        if not same_text(text, a_start, b_start):
+        if a_start is None or b_start is None:
             return 0
         # compareRegionStarts(A,B): 1 if A before B → A should sort first → negative cmp.
         return uno_read(lambda: -int(text.compareRegionStarts(a_start, b_start)), 0)
@@ -439,7 +439,7 @@ def _graphics_in_text_range(doc: Any, range_obj: Any) -> list[tuple[str, Any]]:
         if not name:
             continue
         anchor_start = _anchor_start(graphic)
-        if not same_text(text, anchor_start):
+        if anchor_start is None:
             continue
         try:
             # sel_start <= anchor_start <= sel_end
@@ -449,7 +449,6 @@ def _graphics_in_text_range(doc: Any, range_obj: Any) -> list[tuple[str, Any]]:
                 continue
             found.append((name, graphic))
         except Exception as exc:
-            reraise_if_disposed(exc)
             log.debug("graphic %s anchor compare failed (%s)", name, type(exc).__name__)
     return _sort_graphics_by_anchor(text, found)
 

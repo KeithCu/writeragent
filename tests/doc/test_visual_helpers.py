@@ -285,27 +285,16 @@ def test_graphic_objects_in_selection_multi_graphics():
 
 def test_graphic_objects_in_selection_text_range_contains_images():
     text = FakeText()
-    header_text = FakeText()
     g1 = FakeAnchoredGraphic("Image1", text, 10)
     g2 = FakeAnchoredGraphic("Image2", text, 40)
     outside = FakeAnchoredGraphic("Outside", text, 100)
-    in_header = FakeAnchoredGraphic("HeaderImg", header_text, 20)
     sel = FakeTextRange(text, 0, 50)
     controller = FakeController(selection=sel)
-    doc = FakeWriterDoc({"Image1": g1, "Image2": g2, "Outside": outside, "HeaderImg": in_header})
+    doc = FakeWriterDoc({"Image1": g1, "Image2": g2, "Outside": outside})
     doc.controller = controller
 
     pairs = visual_helpers.graphic_objects_in_selection(doc)
     assert [n for n, _ in pairs] == ["Image1", "Image2"]
-
-
-def test_sort_graphics_by_anchor_preserves_order_for_foreign_text():
-    body = FakeText()
-    header = FakeText()
-    g_body = FakeAnchoredGraphic("BodyImg", body, 50)
-    g_header = FakeAnchoredGraphic("HeaderImg", header, 1)
-    pairs = [("BodyImg", g_body), ("HeaderImg", g_header)]
-    assert [n for n, _ in visual_helpers._sort_graphics_by_anchor(body, pairs)] == ["BodyImg", "HeaderImg"]
 
 
 def test_graphic_objects_in_selection_single_graphic():

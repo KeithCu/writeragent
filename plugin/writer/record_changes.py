@@ -194,10 +194,10 @@ def _redline_upper_bound(
 
 
 def _bounds_overlap(bounds: tuple[Any, Any, Any], r_start: Any, r_end: Any) -> bool:
-    """True when *bounds* intersects ``[r_start, r_end]``; incomparable spans fail closed."""
+    """True when *bounds* intersects ``[r_start, r_end]``; failed compares fail closed."""
     text, start, end = bounds
     if not same_text(text, r_start, r_end):
-        return True
+        return False
     try:
         # compareRegionStarts(a, b): 1 when a starts before b.
         return bool(text.compareRegionStarts(start, r_end) > 0 and text.compareRegionStarts(r_start, end) > 0)
@@ -225,9 +225,11 @@ def has_redline_covering(doc: Any, text_range: Any) -> bool:
 def has_redline_overlapping(doc: Any, text_range: Any) -> bool:
     """True when any pending tracked change in *doc* intersects *text_range*.
 
-    Cross-text or incomparable redlines before the upper bound ``hi`` count as overlapping so
-    callers fail closed; entries at or after ``hi`` (whose ``Start()`` in *text_range*'s text
-    follows ``text_range``) are not read.
+    Redlines in another text are skipped because Writer splits redlines per section
+    (``SwRedlineTable::InsertWithValidRanges``, ``sw/source/core/doc/docredln.cxx``), so a
+    header, footer, frame, or footnote redline cannot overlap a body range. Redlines whose
+    comparison fails count as overlapping so callers fail closed; entries at or after ``hi``
+    (whose ``Start()`` in *text_range*'s text follows ``text_range``) are not read.
     """
     redlines = doc.getRedlines()
     count = int(redlines.getCount())
