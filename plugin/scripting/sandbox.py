@@ -551,8 +551,10 @@ def _prefer_office_python_wrapper(exe: str) -> str:
     placeholder prefix (``external/python3/ExternalPackage_python3.mk``) alongside
     the ``program/python`` wrapper (``pyuno/zipcore/python.sh`` + ``nonmac.sh``),
     which exports ``PYTHONHOME`` and ``PYTHONPATH`` before ``exec``ing
-    ``python.bin``. Launching ``python.bin`` directly under a scrubbed environment
-    fails during startup with ``ModuleNotFoundError: No module named 'encodings'``.
+    ``python.bin`` (it also sets ``UNO_PATH`` and ``URE_BOOTSTRAP`` when unset;
+    the worker does not bootstrap UNO, so those are inert). Launching
+    ``python.bin`` directly under a scrubbed environment fails during startup
+    with ``ModuleNotFoundError: No module named 'encodings'``.
     """
     if os.path.basename(exe).lower() == "python.bin":
         wrapper = os.path.join(os.path.dirname(os.path.abspath(exe)), "python")
@@ -573,8 +575,7 @@ def _python_beside_soffice(soffice_path: str) -> str | None:
     program = os.path.dirname(os.path.abspath(soffice_path))
     if not program:
         return None
-    # Prefer the program/python wrapper over raw python.bin on bundled Unix builds.
-    names = ("python.exe", "python", "python3", "python.bin")
+    names = ("python.exe", "python.bin", "python", "python3")
     for name in names:
         candidate = os.path.join(program, name)
         if _is_usable_python_file(candidate):
@@ -601,8 +602,8 @@ def _bundled_lo_python_candidates() -> list[str]:
     out.extend(
         (
             "/Applications/LibreOffice.app/Contents/Resources/python",
-            "/usr/lib/libreoffice/program/python",
             "/usr/lib/libreoffice/program/python.bin",
+            "/usr/lib/libreoffice/program/python",
         )
     )
     for cask_root in (
@@ -630,7 +631,7 @@ def _bundled_lo_python_candidates() -> list[str]:
 
 
 def resolve_libreoffice_python() -> str | None:
-    """Return a usable office Python: ``sys.executable`` (wrapper over ``python.bin``), else bundled neighbor.
+    """Return a usable office Python: ``sys.executable``, else bundled neighbor.
 
     Under PyUNO this is normally the office-bundled Python. On bundled Unix builds
     ``sys.executable`` is ``program/python.bin``, so prefer the sibling
@@ -641,13 +642,15 @@ def resolve_libreoffice_python() -> str | None:
     """
     # crosshair: off
     exe = (sys.executable or "").strip()
+    found: str | None = None
     if exe and os.path.isfile(exe):
         if _is_usable_python_file(exe):
-            return _prefer_office_python_wrapper(exe)
-        neighbor = _python_beside_soffice(exe)
-        if neighbor:
-            return neighbor
-    return _first_executable_python(_bundled_lo_python_candidates())
+            found = exe
+        else:
+            found = _python_beside_soffice(exe)
+    if not found:
+        found = _first_executable_python(_bundled_lo_python_candidates())
+    return _prefer_office_python_wrapper(found) if found else None
 
 
 def _python_candidates_at_env_root(env_dir: str) -> list[str]:

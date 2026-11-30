@@ -2684,7 +2684,8 @@ def test_default_pool_falls_back_to_lo_python_when_venv_empty():
     mock_lo.assert_called_once()
 
 
-def test_get_worker_manager_bundled_python_bin_uses_wrapper_and_scrubbed_env(tmp_path, monkeypatch):
+@pytest.fixture
+def bundled_lo_program_env(tmp_path, monkeypatch) -> Generator[str, None, None]:
     program = tmp_path / "program"
     program.mkdir()
     pybin = program / "python.bin"
@@ -2700,26 +2701,25 @@ def test_get_worker_manager_bundled_python_bin_uses_wrapper_and_scrubbed_env(tmp
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
     shutdown_venv_workers_for_tests()
     try:
-        with patch("plugin.scripting.venv_worker.configured_venv_path", return_value=""):
-            mgr, err = get_worker_manager(pool=WORKER_POOL_DEFAULT)
-        assert err is None
-        assert mgr is not None
-        assert mgr.exe == str(wrapper)
-        for dropped in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "OPENAI_API_KEY"):
-            assert dropped not in mgr.env
+        yield str(wrapper)
     finally:
         shutdown_venv_workers_for_tests()
 
 
-def test_get_worker_manager_user_venv_drops_lo_python_overrides(tmp_path, monkeypatch):
-    program = tmp_path / "program"
-    program.mkdir()
-    pybin = program / "python.bin"
-    wrapper = program / "python"
-    for p in (pybin, wrapper):
-        p.write_text("#!/bin/sh\n", encoding="utf-8")
-        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+def test_get_worker_manager_bundled_python_bin_uses_wrapper_and_scrubbed_env(bundled_lo_program_env):
+    with patch("plugin.scripting.venv_worker.configured_venv_path", return_value=""):
+        mgr, err = get_worker_manager(pool=WORKER_POOL_DEFAULT)
+    assert err is None
+    assert mgr is not None
+    assert mgr.exe == bundled_lo_program_env
+    for dropped in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "OPENAI_API_KEY"):
+        assert dropped not in mgr.env
 
+
+def test_get_worker_manager_user_venv_ignores_lo_wrapper_and_drops_overrides(
+    tmp_path, bundled_lo_program_env
+):
+    del bundled_lo_program_env
     venv = tmp_path / "uservenv"
     bindir = venv / ("Scripts" if os.name == "nt" else "bin")
     bindir.mkdir(parents=True)
@@ -2727,22 +2727,13 @@ def test_get_worker_manager_user_venv_drops_lo_python_overrides(tmp_path, monkey
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
     venv_py.chmod(venv_py.stat().st_mode | stat.S_IXUSR)
 
-    monkeypatch.setattr(sys, "executable", str(pybin))
-    monkeypatch.setenv("PYTHONHOME", "/lo/python-core")
-    monkeypatch.setenv("PYTHONPATH", "/lo/program:/lo/python-core/lib")
-    monkeypatch.setenv("LD_LIBRARY_PATH", "/lo/program")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
-    shutdown_venv_workers_for_tests()
-    try:
-        with patch("plugin.scripting.venv_worker.configured_venv_path", return_value=str(venv)):
-            mgr, err = get_worker_manager(pool=WORKER_POOL_DEFAULT)
-        assert err is None
-        assert mgr is not None
-        assert mgr.exe == str(venv_py)
-        for dropped in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "OPENAI_API_KEY"):
-            assert dropped not in mgr.env
-    finally:
-        shutdown_venv_workers_for_tests()
+    with patch("plugin.scripting.venv_worker.configured_venv_path", return_value=str(venv)):
+        mgr, err = get_worker_manager(pool=WORKER_POOL_DEFAULT)
+    assert err is None
+    assert mgr is not None
+    assert mgr.exe == str(venv_py)
+    for dropped in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "OPENAI_API_KEY"):
+        assert dropped not in mgr.env
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell wrapper launch")
