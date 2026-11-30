@@ -41,10 +41,7 @@ log = logging.getLogger(__name__)
 
 def is_undo_locked(um: Any) -> bool:
     """Return True when *um* reports that undo recording is currently locked."""
-    fn = getattr(um, "isLocked", None)
-    if fn is None:
-        return False
-    return fn() is True
+    return um.isLocked() is True
 
 
 class UndoLock:

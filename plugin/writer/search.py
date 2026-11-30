@@ -478,9 +478,19 @@ UNRECORDED_IN_INSERTION_MESSAGE = (
     "the new text); nothing was changed. Do not accept or reject that insertion; use text outside it, "
     "or ask the user to turn Track Changes on so the edit is recorded beside it."
 )
+_SELECTION_UNRECORDED_IN_INSERTION_MESSAGE = (
+    "The selected text is part of another author's pending tracked insertion and Track Changes is off, "
+    "so replacing it would change that insertion without a trace (rejecting it would no longer remove "
+    "the new text); nothing was changed. Do not accept or reject that insertion; to change the selection, "
+    "use target='search' on text outside it, or ask the user to turn Track Changes on so the edit is recorded beside it."
+)
 UNRECORDED_REFUSAL_MESSAGES: dict[str, str] = {
     "MATCH_CROSSES_DELETION": UNRECORDED_CROSSES_DELETION_MESSAGE,
     "MATCH_IN_PENDING_INSERTION": UNRECORDED_IN_INSERTION_MESSAGE,
+}
+_SELECTION_UNRECORDED_REFUSAL_MESSAGES: dict[str, str] = {
+    "MATCH_CROSSES_DELETION": _SELECTION_UNRECORDED_CROSSES_DELETION_MESSAGE,
+    "MATCH_IN_PENDING_INSERTION": _SELECTION_UNRECORDED_IN_INSERTION_MESSAGE,
 }
 FOREIGN_FORMAT_CHANGE_MESSAGE = (
     "The text to be replaced carries another author's pending tracked formatting change, so nothing "
@@ -564,8 +574,8 @@ def replace_refusal(
     if code is None:
         return None, False
     msg = (
-        _SELECTION_UNRECORDED_CROSSES_DELETION_MESSAGE
-        if selection and code == "MATCH_CROSSES_DELETION"
+        _SELECTION_UNRECORDED_REFUSAL_MESSAGES[code]
+        if selection
         else UNRECORDED_REFUSAL_MESSAGES[code]
     )
     return make_tool_error(msg, code=code), False

@@ -146,10 +146,6 @@ def insert_slash_formula_on_main(
             log.exception("slash /formula insert failed")
             host.append_output("\n" + format_error_message(exc) + "\n")
             return
-        err = outcome.error
-        if err is not None:
-            host.append_output("\n" + str(err.get("message", _("Could not insert the formula."))) + "\n")
-            return
     finally:
         record_agent_turn_after(model)
     lines = [_("Formula for {0}: {1}").format(target_addr, formula)]

@@ -169,13 +169,9 @@ def test_is_undo_locked_only_is_true_counts_as_locked():
         def isLocked(self):
             return 1
 
-    class _NoIsLocked:
-        pass
-
     assert is_undo_locked(_Locked()) is True
     assert is_undo_locked(_UnlockedBool()) is False
     assert is_undo_locked(_UnlockedInt()) is False
-    assert is_undo_locked(_NoIsLocked()) is False
 
 
 def test_writer_compound_undo_enters_when_islocked_returns_one():
@@ -530,34 +526,6 @@ def test_commit_or_rollback_locked_raises_undo_unavailable():
     with pytest.raises(UndoUnavailable):
         commit_or_rollback(doc, "Title", lambda: None)
     mgr.enterUndoContext.assert_not_called()
-
-
-def test_commit_or_rollback_missing_islocked_enters():
-    from plugin.doc.compound_undo import UndoOutcome, commit_or_rollback
-
-    class _MinimalUndoManager:
-        def __init__(self):
-            self.entered = False
-
-        def enterUndoContext(self, title: str) -> None:
-            self.entered = True
-            self.title = title
-
-        def leaveUndoContext(self) -> None:
-            pass
-
-        def getAllUndoActionTitles(self):
-            return ()
-
-    mgr = _MinimalUndoManager()
-    doc = MagicMock()
-    doc.getUndoManager.return_value = mgr
-
-    called = []
-    outcome = commit_or_rollback(doc, "Title", lambda: called.append(1))
-    assert outcome == UndoOutcome()
-    assert called == [1]
-    assert mgr.entered is True
 
 
 def test_commit_or_rollback_magicmock_islocked_enters_and_mutates():
