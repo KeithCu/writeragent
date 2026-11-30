@@ -549,10 +549,9 @@ def test_copy_to_clipboard_log_does_not_include_payload(caplog, monkeypatch):
     assert "SECRET_PAYLOAD" not in caplog.text
 
 
-def test_copy_to_clipboard_reuses_transferable_class(monkeypatch):
+def test_copy_to_clipboard_reuses_transferable_class():
     from plugin.chatbot.dialogs import copy_to_clipboard
 
-    monkeypatch.setattr("plugin.chatbot.dialogs.DataFlavor", MagicMock)
     ctx = MagicMock()
     clip = ctx.ServiceManager.createInstanceWithContext.return_value
     assert copy_to_clipboard(ctx, "one") is True

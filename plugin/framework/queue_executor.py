@@ -63,8 +63,10 @@ _xcallback_cls: Any = None
 
 def make_xcallback(fn: Callable[[], None]) -> Any:
     """Create a UNO ``XCallback`` whose ``notify`` invokes *fn* on the main thread."""
+    # crosshair: off
     # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice),
     # so XCallback is resolved lazily once and the class is cached at module level.
+    # Unsynchronized check-then-set is benign: at worst two valid _FnCallback classes are built.
     global _xcallback_cls
     if _xcallback_cls is None:
         import unohelper
@@ -479,7 +481,11 @@ class MainThread:
             item.event.set()
 
     def process_queue(self) -> None:
-        """Process one item from queue (called from main thread via AsyncCallback)."""
+        """Process one item from queue (called from main thread via AsyncCallback).
+
+        Processing one item at a time lets the VCL event loop handle
+        other events (redraws, user input) between tool executions.
+        """
         # Dequeue and the cancel check share ``_claim_lock``. ``scope.cancel()``
         # sets the flag before Stop's drain; checking ``is_cancelled()`` here
         # covers an item the drain never marked. ``get_nowait`` first lets
