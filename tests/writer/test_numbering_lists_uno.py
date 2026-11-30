@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 
 import uno  # noqa: F401
+from com.sun.star.beans import PropertyValue
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
@@ -401,8 +402,6 @@ def test_read_then_write_native_numbered_list_keeps_label_out_of_text_uno(ctx, d
 
 
 def _create_custom_numbering_style(doc, name, numbering_type, list_format, char_style=""):
-    from com.sun.star.beans import PropertyValue
-
     families = doc.getStyleFamilies()
     num_styles = families.getByName("NumberingStyles")
     if not num_styles.hasByName(name):
