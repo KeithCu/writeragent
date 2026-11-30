@@ -1079,3 +1079,63 @@ def test_redline_endpoints_preserves_ordered_and_swaps_reversed_uno(ctx, doc):
 
         assert saw_table_start is True
         assert saw_distinct_span is True
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_redline_skipped_for_body_and_cell_counts_as_body_uno(ctx, doc):
+    """A header redline never overlaps or splits body spans, while a cell range counts as part of the body."""
+    from plugin.doc.text_helpers import same_text
+    from plugin.writer.record_changes import (
+        has_redline_covering,
+        has_redline_overlapping,
+        tracked_change_before_point,
+        tracked_change_spans_past,
+    )
+
+    body = doc.getText()
+    cur = body.createTextCursor()
+    body.insertString(cur, "First body paragraph", False)
+    body.insertControlCharacter(cur, 0, False)
+
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    body.insertTextContent(cur, table, False)
+    cell = table.getCellByName("A1")
+    cell.setString("Cell text")
+
+    cur.gotoEnd(False)
+    body.insertString(cur, "Second body paragraph", False)
+
+    styles = doc.getStyleFamilies().getByName("PageStyles")
+    style_name = "Standard" if styles.hasByName("Standard") else styles.getElementNames()[0]
+    style = styles.getByName(style_name)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    h_cur = header.createTextCursor()
+    header.insertString(h_cur, "Header base ", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        header.insertString(h_cur, "tracked header text", False)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert doc.getRedlines().getCount() >= 1
+
+    body_span = body.createTextCursor()
+    body_span.gotoStart(False)
+    body_span.gotoEnd(True)
+    body_point = body.createTextCursor()
+    body_point.gotoStart(False)
+    body_point.goRight(5, False)
+
+    cell_cur = cell.createTextCursor()
+    cell_cur.gotoStart(False)
+
+    assert same_text(body, h_cur) is False
+    assert same_text(body, cell_cur) is True
+    assert same_text(body, table.getAnchor()) is True
+    assert has_redline_overlapping(doc, body_span) is False
+    assert has_redline_covering(doc, body_span) is False
+    assert tracked_change_spans_past(doc, body_span) is False
+    assert tracked_change_before_point(doc, body_point.getStart()) is False

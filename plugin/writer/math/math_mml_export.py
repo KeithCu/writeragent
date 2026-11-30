@@ -410,9 +410,9 @@ def _math_embeds_in_text_range(range_obj: Any, embed_objects: list[Any]) -> list
 
     found: list[Any] = []
     for obj in embed_objects:
-        # compareRegionStarts throws IllegalArgumentException when a range lies
-        # in another XText (sw/source/core/unocore/unotext.cxx SwXText::compareRegionStarts),
-        # so an anchor belonging to a different text container is safely treated as not inside.
+        # SwXTextRange arguments compare by node order (SwXText::compareRegionStarts,
+        # sw/source/core/unocore/unotext.cxx); header, footer, frame and footnote anchors
+        # sort before the body, so they fall outside a body selection.
         def _inside() -> bool:
             a = obj.getAnchor().getStart()
             return text.compareRegionStarts(sel_start, a) >= 0 and text.compareRegionStarts(a, sel_end) >= 0

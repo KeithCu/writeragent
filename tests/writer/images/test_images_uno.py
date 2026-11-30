@@ -518,3 +518,45 @@ def test_image_insert_header_keeps_undo_history_unless_it_turns_the_header_on_un
             assert um.getAllUndoActionTitles() == ()
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer")
+def test_image_in_table_cell_found_in_body_selection_and_listed_at_table_index_uno(ctx, doc):
+    """An image anchored inside a table cell belongs to the enclosing body selection and gets the table's slot index."""
+    from plugin.doc.visual_helpers import graphic_objects_in_selection
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Before table", False)
+    text.insertControlCharacter(cur, 0, False)
+
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    text.insertTextContent(cur, table, False)
+
+    cur.gotoEnd(False)
+    text.insertString(cur, "After table", False)
+
+    cell = table.getCellByName("A1")
+    vc = doc.getCurrentController().getViewCursor()
+    vc.gotoRange(cell.getStart(), False)
+
+    inserted = insert_image_at_locator(ctx, doc, logo_32_path(), width_mm=10, height_mm=10)
+    assert inserted is not None
+    img_name = inserted.getName()
+
+    span = text.createTextCursor()
+    span.gotoStart(False)
+    span.gotoEnd(True)
+    doc.getCurrentController().select(span)
+    selected = graphic_objects_in_selection(doc)
+    assert [name for name, _gfx in selected] == [img_name], selected
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    listed = ImageList().execute(tctx)
+    assert listed["status"] == "ok", listed
+    matches = [entry for entry in listed["images"] if entry["name"] == img_name]
+    assert len(matches) == 1, listed
+    assert matches[0]["paragraph_index"] == 1, matches[0]
