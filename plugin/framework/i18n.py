@@ -39,16 +39,6 @@ from plugin.framework.deal_shim import DEAL_MAX_MSGID, deal, str_bounded
 
 log = logging.getLogger("writeragent.i18n")
 
-# Host boundary: child processes and tests import i18n without LibreOffice.
-_uno_mod: Any
-try:
-    import uno as _uno_impl
-
-    _uno_mod = _uno_impl
-except ImportError:
-    _uno_mod = None
-uno: Any = _uno_mod
-
 _DOMAIN = "writeragent"
 # When UNO cannot supply ooLocale (tests, early init), use English catalogs.
 _DEFAULT_LOCALE = "en_US"
@@ -84,9 +74,10 @@ def get_lo_locale(ctx: Any | None = None) -> str:
     value, returns ``en_US`` so gettext still loads a predictable catalog.
     """
     # crosshair: off
-    if uno is None:
-        return _DEFAULT_LOCALE
     try:
+        # Host boundary: child processes and compute bundles import i18n for _() without loading uno.
+        import uno
+
         from plugin.framework.queue_executor import main
 
         # Off-main, even with a passed ctx: do not touch configuration UNO.

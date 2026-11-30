@@ -36,6 +36,8 @@ ALLOWED_UNO_MODULE: set[str] = {
     "plugin/testing_runner.py::_open_keeper",
     # Host boundary: embeddings venv child imports this module without PyUNO.
     "plugin/writer/locale/grammar_proofread_locale.py::uno_locales_for_tags",
+    # Host boundary: child processes and compute bundles import i18n for _() without loading uno.
+    "plugin/framework/i18n.py::get_lo_locale",
 }
 
 
