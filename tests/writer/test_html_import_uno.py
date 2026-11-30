@@ -4400,6 +4400,7 @@ def test_space_round_trip_restores_ordinary_spaces_and_keeps_nbsp_uno(ctx: Any, 
             doc.setPropertyValue("RecordChanges", False)
 
         actual = body_texts(doc.getText())
+        # Tracked full_document replace leaves a known trailing empty leftover paragraph after Accept All.
         expected = [*expected_paras, ""] if record else expected_paras
         assert actual == expected, (record, actual)
 
@@ -4412,3 +4413,87 @@ def test_space_round_trip_restores_ordinary_spaces_and_keeps_nbsp_uno(ctx: Any, 
     assert res.get("status") == "ok", res
     actual_empty = body_texts(doc.getText())
     assert actual_empty == ["", "", "After."], actual_empty
+
+
+@native_test
+@with_native_doc("writer")
+def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any, doc: Any) -> None:
+    """Pin inline search/insert, header write, leading table at end, range bounds, and Delete-redline guard."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.html_import import replace_xtext_with_html
+
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+
+    def _seed_paras(*lines: str) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        for idx, line in enumerate(lines):
+            if idx > 0:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+
+    # 1. Inline search replace (replace_single_range_with_content inline branch) + bounded range guard:
+    # pre-existing "Keep \xa0this" outside the replaced range must stay untouched.
+    _seed_paras("Keep \xa0this", "Term ends.  The Buyer")
+    res = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Term ends.  The",
+        content="<b>Term</b> ends. \xa0The",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Keep \xa0this", "Term ends.  The Buyer"], body_texts(doc.getText())
+
+    # 2. Inline insert at caret/after-match (insert_inline_at_cursor):
+    res = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Buyer",
+        position="after",
+        content=" <i>shall</i> \xa0pay.",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Keep \xa0this", "Term ends.  The Buyer shall  pay."]
+
+    # 3. Leading table at end (_insert_mixed_or_plain_html with start_anchor before table drop):
+    res = apply_tool.execute(
+        tctx,
+        target="end",
+        content="<table><tr><td><p>Cell \xa0two.</p></td></tr></table><p>Tail \xa0two.</p>",
+    )
+    assert res.get("status") == "ok", res
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    assert tables.getByIndex(0).getCellByName("A1").getString() == "Cell  two."
+    assert body_texts(doc.getText()) == ["Keep \xa0this", "Term ends.  The Buyer shall  pay.", "Tail  two."]
+
+    # 4. Header write via replace_xtext_with_html:
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    std_style = page_styles.getByName("Standard")
+    std_style.setPropertyValue("HeaderIsOn", True)
+    header = std_style.getPropertyValue("HeaderText")
+    replace_xtext_with_html(
+        header,
+        "<p>\xa0Lead \xa0header.</p><p>Keep\xa0nbsp</p>",
+        model=doc,
+    )
+    assert body_texts(header) == [" Lead  header.", "Keep\xa0nbsp"]
+
+    # 5. Recording-on partial block replace over struck "Old. \xa0Text" must not mutate the Delete redline:
+    _seed_paras("Prefix", "Old. \xa0Text here")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = apply_tool.execute(
+            tctx,
+            target="search",
+            old_content="Old. \xa0Text",
+            content="<p>New \xa0block.</p>",
+        )
+        assert res.get("status") == "ok", res
+        reject_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert body_texts(doc.getText()) == ["Prefix", "Old. \xa0Text here"]

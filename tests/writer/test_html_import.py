@@ -913,7 +913,7 @@ def test_styled_insert_epilogue_cursor_move():
 
     with patch.object(html_import, "insert_html_fragment_at_cursor"), \
          patch("plugin.writer.html_import_styles.apply_block_lo_styles"), \
-         patch.object(html_import, "_apply_ruby_and_restore_fields"):
+         patch.object(html_import, "_finish_html_import"):
         html_import._insert_mixed_or_plain_html(
             model, MagicMock(), cursor,
             '<p data-lo-style="Heading1">Heading</p>',
@@ -2264,7 +2264,7 @@ def test_insert_mixed_or_plain_html_reports_tables_added(counts, expected_added)
     with (
         patch.object(html_import, "insert_html_fragment_at_cursor"),
         patch.object(html_import, "_drop_empty_paragraph_before_table"),
-        patch.object(html_import, "_apply_ruby_and_restore_fields"),
+        patch.object(html_import, "_finish_html_import"),
     ):
         rep = html_import._insert_mixed_or_plain_html(
             model, MagicMock(), cursor, "<table><tr><td>x</td></tr></table>", apply_styles=False
@@ -2609,6 +2609,8 @@ def test_append_locked_matches_note():
         ("\xa0 Leading two.", [0]),
         ("\xa0 \xa0Leading three.", [0, 2]),
         ("Trailing \xa0", [9]),
+        ("Section 4.\xa0 The", []),
+        ("Item\xa0 \xa0 \xa0 \xa0 next", []),
         ("Keep\xa0nbsp here", []),
         ("100\xa0km and\xa0more", []),
         ("Normal text.", []),
