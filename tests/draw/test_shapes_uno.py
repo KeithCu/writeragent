@@ -1184,6 +1184,9 @@ def test_shape_upsert_arrowheads_line_and_connector(ctx, doc):
     page = DrawBridge(doc).get_pages().getByIndex(0)
     upsert = UpsertShape()
 
+    # Keep the settled wrappers alive across build_shape_tree and the follow-up edit so
+    # SdrObject::getUnoShape reuses them instead of racing with an async URP ~SvxShape release.
+    shapes = []
     for shape_type, y in (("line", 1000), ("connector", 3000)):
         created = upsert.execute(
             tctx,
@@ -1197,18 +1200,27 @@ def test_shape_upsert_arrowheads_line_and_connector(ctx, doc):
             line_end="arrow",
             line_start="none",
         )
-        assert created.get("status") == "ok", created
-        shape = page.getByIndex(created["index"])
-        assert shape.getPropertyValue("LineEndName") == "Arrow"
-        assert len(shape.getPropertyValue("LineEnd").Coordinates) > 0
-        assert shape.getPropertyValue("LineEndWidth") >= 300
-        assert shape.getPropertyValue("LineStartName") == ""
-        assert len(shape.getPropertyValue("LineStart").Coordinates) == 0
+        assert created.get("status") == "ok", f"create {shape_type}: {created!r}"
+        shape = _settled_shape(page, created["index"])
+        shapes.append(shape)
+
+        line_end_name = shape.getPropertyValue("LineEndName")
+        assert line_end_name == "Arrow", f"create {shape_type}: LineEndName={line_end_name!r}"
+        line_end_coords = shape.getPropertyValue("LineEnd").Coordinates
+        assert len(line_end_coords) > 0, f"create {shape_type}: LineEnd.Coordinates={line_end_coords!r}"
+        line_end_width = shape.getPropertyValue("LineEndWidth")
+        assert line_end_width >= 300, f"create {shape_type}: LineEndWidth={line_end_width!r}"
+        line_start_name = shape.getPropertyValue("LineStartName")
+        assert line_start_name == "", f"create {shape_type}: LineStartName={line_start_name!r}"
+        line_start_coords = shape.getPropertyValue("LineStart").Coordinates
+        assert len(line_start_coords) == 0, f"create {shape_type}: LineStart.Coordinates={line_start_coords!r}"
 
     tree = build_shape_tree(page)
-    for node in tree:
-        assert node["style"]["LineEndName"] == "Arrow"
-        assert "LineStartName" not in node["style"]
+    assert len(tree) == 2, f"tree after create: {tree!r}"
+    for idx, node in enumerate(tree):
+        style = node["style"]
+        assert style.get("LineEndName") == "Arrow", f"tree after create index={idx}: style={style!r}"
+        assert "LineStartName" not in style, f"tree after create index={idx}: style={style!r}"
 
     edited = upsert.execute(
         tctx,
@@ -1218,15 +1230,20 @@ def test_shape_upsert_arrowheads_line_and_connector(ctx, doc):
         line_end="none",
         line_start="arrow",
     )
-    assert edited.get("status") == "ok", edited
-    line_shape = page.getByIndex(0)
-    assert line_shape.getPropertyValue("LineEndName") == ""
-    assert len(line_shape.getPropertyValue("LineEnd").Coordinates) == 0
-    assert line_shape.getPropertyValue("LineStartName") == "Arrow"
-    assert len(line_shape.getPropertyValue("LineStart").Coordinates) > 0
+    assert edited.get("status") == "ok", f"edit line: {edited!r}"
+    line_shape = shapes[0]
+    edit_end_name = line_shape.getPropertyValue("LineEndName")
+    assert edit_end_name == "", f"edit line: LineEndName={edit_end_name!r}"
+    edit_end_coords = line_shape.getPropertyValue("LineEnd").Coordinates
+    assert len(edit_end_coords) == 0, f"edit line: LineEnd.Coordinates={edit_end_coords!r}"
+    edit_start_name = line_shape.getPropertyValue("LineStartName")
+    assert edit_start_name == "Arrow", f"edit line: LineStartName={edit_start_name!r}"
+    edit_start_coords = line_shape.getPropertyValue("LineStart").Coordinates
+    assert len(edit_start_coords) > 0, f"edit line: LineStart.Coordinates={edit_start_coords!r}"
     tree_after = build_shape_tree(page)
-    assert tree_after[0]["style"]["LineStartName"] == "Arrow"
-    assert "LineEndName" not in tree_after[0]["style"]
+    style_after = tree_after[0]["style"]
+    assert style_after.get("LineStartName") == "Arrow", f"tree after edit line: style={style_after!r}"
+    assert "LineEndName" not in style_after, f"tree after edit line: style={style_after!r}"
 
 
 @native_test
