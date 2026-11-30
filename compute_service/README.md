@@ -274,7 +274,7 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
     "html": "<p>Extracted text content...</p>",
     "full_text": "Extracted text content...",
     "regions": [
-      { "box": [10, 20, 200, 30], "text": "Extracted text content...", "confidence": null }
+      { "box": [10, 20, 200, 30], "text": "Extracted text content...", "confidence": 0.0 }
     ],
     "tables": [],
     "metrics": {

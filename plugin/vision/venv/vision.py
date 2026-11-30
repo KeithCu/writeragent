@@ -145,6 +145,7 @@ def run_vision(
         return error_result("INVALID_PARAM", "spec.params must be a dict", helper=helper)
     params: dict[str, Any] = raw_params or {}
 
+    # Size limits belong to each transport: vision_runner (LibreOffice IPC frame) and compute_service (request body).
     try:
         if helper == LOAD_MODELS_HELPER:
             return _load_models(params)
