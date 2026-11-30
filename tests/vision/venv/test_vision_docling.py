@@ -873,6 +873,14 @@ def test_from_params_quality_mapping_and_overrides():
         ja_fast = docling_mod.DoclingPipelineParams.from_params({"quality": "fast", "lang": ja_lang})
         assert (ja_fast.rapidocr_model_size, ja_fast.ocrmac_recognition) == ("small", "fast")
 
+    # Explicit rapidocr_model_size="tiny" with Japanese still passes through so Docling reports INVALID_PARAM.
+    assert (
+        docling_mod.DoclingPipelineParams.from_params(
+            {"quality": "balanced", "rapidocr_model_size": "tiny", "lang": "ja"}
+        ).rapidocr_model_size
+        == "tiny"
+    )
+
     res = extract_text(b"png", {"quality": "bogus"})
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"

@@ -464,6 +464,17 @@ def _load(config_file_path: str | None = None, *, fail_on_unrepairable: bool = F
             if not str(data.get("agent_backend.model") or "").strip():
                 data["agent_backend.model"] = agy_model
 
+        # Migrate retired per-engine Vision quality keys to unified vision.quality.
+        old_rapid = str(data.pop("vision.rapidocr_model_size", "") or "").strip().lower()
+        old_mac = str(data.pop("vision.ocrmac_recognition", "") or "").strip().lower()
+        if not str(data.get("vision.quality") or "").strip():
+            if old_rapid == "tiny":
+                data["vision.quality"] = "fast"
+            elif old_rapid == "medium":
+                data["vision.quality"] = "accurate"
+            elif old_mac == "fast":
+                data["vision.quality"] = "fast"
+
         for flat_key, full_key in _config_schema.FLAT_TO_MODULE_KEY.items():
             if flat_key in ("stt_model", "model"):
                 continue

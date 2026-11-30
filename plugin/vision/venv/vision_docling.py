@@ -152,7 +152,12 @@ _QUALITY_MAP: dict[str, tuple[str, str]] = {
 
 
 def _is_japanese_ocr_lang(lang: tuple[str, ...]) -> bool:
-    """True when the primary OCR language is Japanese (RapidOCR has no PP-OCRv6 tiny Japanese model)."""
+    """True when the primary OCR language is Japanese (RapidOCR has no PP-OCRv6 tiny Japanese model).
+
+    Mirrors Docling's ``rapid_ocr_model._validate_rapidocr_model_size``, which raises
+    ``RapidOcrModelSizeNotSupportedError`` (mapped to ``INVALID_PARAM`` in ``_classify_convert_error``);
+    re-check on a Docling / RapidOCR version bump.
+    """
     if not lang:
         return False
     first = lang[0].strip().lower().removeprefix("iso:")
@@ -212,8 +217,6 @@ class DoclingPipelineParams:
         if recognition not in _OCRMAC_RECOGNITION:
             raise ValueError(f"ocrmac_recognition must be 'accurate' or 'fast', not {recognition!r}")
 
-        raw_timeout = params.get("document_timeout")
-        document_timeout = 240.0 if (raw_timeout is None or raw_timeout == "") else float(raw_timeout)
         return cls(
             backend=resolve_ocr_backend(params),
             lang=lang,
@@ -229,7 +232,7 @@ class DoclingPipelineParams:
             do_code_enrichment=vision_bool(params.get("do_code_enrichment", False)),
             text_score=text_score,
             full_page_ocr=full_page_ocr,
-            document_timeout=document_timeout,
+            document_timeout=float(params.get("document_timeout") or 0),
             artifacts_path=str(params.get("artifacts_path") or "").strip(),
             rapidocr_model_size=rapidocr_model_size,
             rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation", True)),
