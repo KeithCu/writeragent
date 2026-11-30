@@ -2554,6 +2554,28 @@ def test_split_nested_links_handles_inner_links_and_leaves_malformed_or_bookmark
     )
 
 
+def test_strip_exported_list_labels_removes_odf_label_spans_and_keeps_user_spans():
+    from plugin.writer.html_import import _strip_exported_list_labels
+
+    numbered = (
+        '<ol><li><p><span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">1.</span>'
+        'Item one<span class="odfLiEnd"/>\xa0</p></li></ol>'
+    )
+    assert _strip_exported_list_labels(numbered) == "<ol><li><p>Item one\xa0</p></li></ol>"
+
+    bulleted = (
+        '<ul><li><p><span class="Bullet_20_Symbols" style="display:block;float:left;">•</span>'
+        'Bullet one<span class="odfLiEnd"></span></p></li></ul>'
+    )
+    assert _strip_exported_list_labels(bulleted) == "<ul><li><p>Bullet one</p></li></ul>"
+
+    custom_float_label = '<ol><li><p><span style="display:block;float:left;min-width:0cm;">a)</span>Alpha</p></li></ol>'
+    assert _strip_exported_list_labels(custom_float_label) == "<ol><li><p>Alpha</p></li></ol>"
+
+    user_span = '<ol><li><p><span style="font-weight:bold;">Important</span> point</p></li></ol>'
+    assert _strip_exported_list_labels(user_span) == user_span
+
+
 def test_deletion_shape_skips_redline_scan_when_no_break_eligible():
     from plugin.writer import html_import, record_changes
 

@@ -143,6 +143,33 @@ def _parked_cursor(cursor: Any) -> Any:
 _LINK_TAG_RE = re.compile(r"<(/?)a(?=[\s/>])([^>]*)>", re.IGNORECASE)
 _LINK_ATTR_RE = re.compile(r'\s+([\w:-]+)(\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
 
+# odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl) emits list labels
+# as <span class="Numbering_20_Symbols" style="display:block;float:...">1.</span>
+# (or Bullet_20_Symbols / no class) plus <span class="odfLiEnd"/>. StarWriter
+# imports those spans as literal paragraph text on top of the native <ol>/<ul>
+# numbering, so strip them before StarWriter import.
+_LIST_LABEL_SPAN_RE = re.compile(
+    r"<span\b(?:"
+    r'(?=[^>]*\bclass\s*=\s*(?:"[^"]*\b(?:Numbering_20_Symbols|Bullet_20_Symbols|odfLiEnd)\b[^"]*"'
+    r"|'[^']*\b(?:Numbering_20_Symbols|Bullet_20_Symbols|odfLiEnd)\b[^']*'))"
+    r'|(?=[^>]*\bstyle\s*=\s*(?:"[^"]*display\s*:\s*block\s*;\s*float\s*:'
+    r"|'[^']*display\s*:\s*block\s*;\s*float\s*:))"
+    r")[^>]*(?:/>|>(?:[^<]|<!--.*?-->)*</span>)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _strip_exported_list_labels(html: str) -> str:
+    """Strip odf2xhtml list-label and list-end spans before StarWriter import."""
+    if (
+        "Numbering_20_Symbols" not in html
+        and "Bullet_20_Symbols" not in html
+        and "odfLiEnd" not in html
+        and "display:block;float:" not in html
+    ):
+        return html
+    return _LIST_LABEL_SPAN_RE.sub("", html)
+
 
 def _strip_link_anchor_attrs(open_tag: str) -> str:
     return _LINK_ATTR_RE.sub(
@@ -201,7 +228,9 @@ def insert_html_fragment_at_cursor(
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
     """
-    html_fragment = _split_nested_links(escape_prose_angle_brackets(html_fragment))
+    html_fragment = _strip_exported_list_labels(
+        _split_nested_links(escape_prose_angle_brackets(html_fragment))
+    )
     prepared = _wrap_html_fragment(html_fragment, extra_css=extra_css) if wrap else html_fragment
     tail = _parked_cursor(cursor) if advance else None
     with with_temp_buffer(prepared) as (_path, file_url):
