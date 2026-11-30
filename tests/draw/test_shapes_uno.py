@@ -1147,10 +1147,33 @@ def test_draw_custom_shape_empty_save_reload_keeps_center(ctx, doc):
 def test_impress_empty_placeholder_h_align_stays_empty(ctx, doc):
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
     page = DrawBridge(doc).get_pages().getByIndex(0)
-    assert page.getByIndex(0).getPropertyValue("IsEmptyPresentationObject") is True
-    res = UpsertShape().execute(tctx, action="edit", index=0, page=0, h_align="center")
-    assert res.get("status") == "ok", res
-    assert page.getByIndex(0).getPropertyValue("IsEmptyPresentationObject") is True
+    # Look each shape up once and keep the proxies alive across the edit so SdrObject::getUnoShape
+    # (svx/source/svdraw/svdobj.cxx) reuses the same wrapper. Dropping a proxy over URP triggers an
+    # async release (binaryurp/source/bridge.cxx: Bridge::makeReleaseCall) whose SvxShape::~SvxShape
+    # (svx/source/unodraw/unoshape.cxx) can detach a newer wrapper, making SdXShape::getPropertyValue
+    # (sd/source/ui/unoidl/unoobj.cxx) return None for IsEmptyPresentationObject.
+    shapes = [page.getByIndex(i) for i in range(page.getCount())]
+    title_idx = next(
+        (i for i, shape in enumerate(shapes) if "TitleTextShape" in shape.getShapeType()),
+        None,
+    )
+    assert title_idx is not None, (
+        f"locate title placeholder on slide 0: no TitleTextShape in "
+        f"{[(i, shape.getShapeType()) for i, shape in enumerate(shapes)]!r}"
+    )
+    title = shapes[title_idx]
+    shape_type = title.getShapeType()
+
+    before = title.getPropertyValue("IsEmptyPresentationObject")
+    assert before is True, (
+        f"pre-edit shape index={title_idx} type={shape_type!r}: IsEmptyPresentationObject={before!r}"
+    )
+    res = UpsertShape().execute(tctx, action="edit", index=title_idx, page=0, h_align="center")
+    assert res.get("status") == "ok", f"edit h_align on shape index={title_idx} type={shape_type!r}: {res!r}"
+    after = title.getPropertyValue("IsEmptyPresentationObject")
+    assert after is True, (
+        f"post-edit shape index={title_idx} type={shape_type!r}: IsEmptyPresentationObject={after!r}"
+    )
 
 
 @native_test
