@@ -593,6 +593,8 @@ def test_identical_replace_sets_outline_url_uno(ctx, doc):
         doc, ctx, old_content="New title", content="New title",
         hyperlink_url=_OUTLINE_NEW)
     assert res.get("status") == "ok", res
+    assert res.get("replaced_count") == 1, res
+    assert "No change needed" not in res.get("message", ""), res
     assert res["hyperlinks"][0]["hyperlink_url_after"] == _OUTLINE_NEW, res
     rows = _portion_urls(doc)
     body = "".join(chunk for chunk, _url in rows)

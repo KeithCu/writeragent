@@ -814,6 +814,7 @@ def test_format_tool_result_chat_text_success_and_delegate():
 
 def test_is_replaced_zero_result():
     assert is_replaced_zero_result({"replaced_count": 0}) is True
+    assert is_replaced_zero_result({"status": "ok", "replaced_count": 0}) is False
     assert is_replaced_zero_result({"message": "Replaced 0 occurrences"}) is False
     assert is_replaced_zero_result({"replaced_count": 2}) is False
     assert is_replaced_zero_result({}) is False

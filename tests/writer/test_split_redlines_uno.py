@@ -529,7 +529,7 @@ def _seed_alice_beta_replace(doc, ctx, body):
 @native_test
 @with_native_doc("writer")
 def test_surgical_beside_other_author_change_uno(ctx, doc):
-    """A sub-edit away from Alice's pending change stays surgical; an abutting sub-edit falls back to whole-block."""
+    """Sub-edits abutting a foreign change stay surgical; sub-edits sharing a character fall back to whole-block."""
     from plugin.writer.review_authors import DELETE_AUTHOR, INSERT_AUTHOR
 
     with review_mode("record"):
@@ -551,19 +551,65 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
         reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha beta gamma delta epsilon."
 
-        # Sub-edit on a word boundary abutting Alice's Insert end (10 == 10) -> whole-block fallback.
-        reset_body(doc, ctx, "Alpha gamma delta.")
-        with recording_as(doc, ctx, "Alice"):
-            f = find_first(doc, "gamma")
-            tc = f.getText().createTextCursorByRange(f.getStart())
-            f.getText().insertString(tc, "NEW ", False)
-        pc_abut = doc.getText().createTextCursor()
-        pc_abut.gotoStartOfParagraph(False)
-        pc_abut.gotoEndOfParagraph(True)
+        # Sub-edit on a word boundary abutting Alice's Insert end (10 == 10) -> stays surgical.
+        def _seed_alice_insert():
+            reset_body(doc, ctx, "Alpha gamma delta.")
+            with recording_as(doc, ctx, "Alice"):
+                f = find_first(doc, "gamma")
+                tc = f.getText().createTextCursorByRange(f.getStart())
+                f.getText().insertString(tc, "NEW ", False)
+            pc = doc.getText().createTextCursor()
+            pc.gotoStartOfParagraph(False)
+            pc.gotoEndOfParagraph(True)
+            return pc
+
+        pc_abut = _seed_alice_insert()
         with EditReviewSession(doc, ctx, enabled=True) as session:
-            assert record_preserve_replace(session, doc, pc_abut, "Alpha NEW GAMMA delta.", review=True) == FORMATTING_FLATTENED
+            assert record_preserve_replace(session, doc, pc_abut, "Alpha NEW GAMMA delta.", review=True) == FORMATTING_KEPT
         assert len(session.changes) == 1
-        assert doc.getText().getString().endswith("Alpha NEW GAMMA delta.")
+        pairs_abut = {(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)}
+        assert ("Insert", "Alice") in pairs_abut
+        assert ("Delete", DELETE_AUTHOR) in pairs_abut and ("Insert", INSERT_AUTHOR) in pairs_abut
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha NEW GAMMA delta."
+
+        pc_abut_reject = _seed_alice_insert()
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_abut_reject, "Alpha NEW GAMMA delta.", review=True) == FORMATTING_KEPT
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha gamma delta."
+
+        # Sub-edit on a word boundary abutting Alice's Delete end -> stays surgical.
+        def _seed_alice_delete():
+            reset_body(doc, ctx, "Alpha old gamma delta.")
+            with recording_as(doc, ctx, "Alice"):
+                find_first(doc, "old ").setString("")
+            pc = doc.getText().createTextCursor()
+            pc.gotoStartOfParagraph(False)
+            pc.gotoEndOfParagraph(True)
+            return pc
+
+        pc_del_abut = _seed_alice_delete()
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_del_abut, "Alpha GAMMA delta.", review=True) == FORMATTING_KEPT
+        pairs_del = {(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)}
+        assert ("Delete", "Alice") in pairs_del
+        assert ("Delete", DELETE_AUTHOR) in pairs_del and ("Insert", INSERT_AUTHOR) in pairs_del
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha GAMMA delta."
+
+        pc_del_reject = _seed_alice_delete()
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_del_reject, "Alpha GAMMA delta.", review=True) == FORMATTING_KEPT
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha old gamma delta."
+
+        # Sub-edit sharing a character with Alice's Insert -> whole-block fallback.
+        pc_overlap = _seed_alice_insert()
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_overlap, "Alpha OLD gamma delta.", review=True) == FORMATTING_FLATTENED
+        assert len(session.changes) == 1
+        assert doc.getText().getString().endswith("Alpha OLD gamma delta.")
         accept_all_changes(doc, ctx)
 
         # One char further -> surgical again.
@@ -572,3 +618,73 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
             assert record_preserve_replace(session, doc, pc_clear, "Alpha BETA GAMMA delta.", review=True) == FORMATTING_KEPT
         assert doc.getText().getString() == "Alpha BETAbeta gammaGAMMA delta."
         accept_all_changes(doc, ctx)
+
+    # Track Changes off: abutting Alice's Insert stays surgical and preserves Alice's redline.
+    with review_mode("off"):
+        pc_off = _seed_alice_insert()
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            assert record_preserve_replace(session, doc, pc_off, "Alpha NEW GAMMA delta.", review=False) == FORMATTING_KEPT
+        assert {(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)} == {("Insert", "Alice")}
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha NEW GAMMA delta."
+
+        pc_off_reject = _seed_alice_insert()
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            assert record_preserve_replace(session, doc, pc_off_reject, "Alpha NEW GAMMA delta.", review=False) == FORMATTING_KEPT
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha GAMMA delta."
+
+        # Track Changes off: abutting Alice's Delete stays surgical and preserves Alice's redline.
+        pc_del_off = _seed_alice_delete()
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            assert record_preserve_replace(session, doc, pc_del_off, "Alpha GAMMA delta.", review=False) == FORMATTING_KEPT
+        assert {(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)} == {("Delete", "Alice")}
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha GAMMA delta."
+
+        pc_del_off_reject = _seed_alice_delete()
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            assert record_preserve_replace(session, doc, pc_del_off_reject, "Alpha GAMMA delta.", review=False) == FORMATTING_KEPT
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha old GAMMA delta."
+
+
+@native_test
+@with_native_doc("writer")
+def test_identical_visible_text_over_pending_deletion_returns_no_change_uno(ctx, doc):
+    """Identical visible text over a pending deletion writes nothing and returns a no-change message."""
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    reset_body(doc, ctx, "Alpha old beta.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "old ").setString("")
+
+    before_redlines = len(list_redlines(doc))
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Alpha beta.",
+            content="Alpha beta.",
+        )
+    assert res["status"] == "ok", res
+    assert res["replaced_count"] == 0, res
+    assert res["message"] == "No change needed (visible text is already identical).", res
+    assert len(list_redlines(doc)) == before_redlines
+
+    # all_matches with every match identical must not append the multi-occurrence edited_context note.
+    reset_body(doc, ctx, "Alpha old beta.", "Alpha beta.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "old ").setString("")
+    with review_mode("record"):
+        res_all = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Alpha beta.",
+            content="Alpha beta.",
+            all_matches=True,
+        )
+    assert res_all["status"] == "ok", res_all
+    assert res_all["replaced_count"] == 0, res_all
+    assert res_all["message"] == "No change needed (visible text is already identical).", res_all

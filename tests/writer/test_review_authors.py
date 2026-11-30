@@ -60,9 +60,10 @@ def test_begin_and_end_normal_cycle(clean_state: None, fake_profile: tuple[dict[
     ctx = object()
 
     prior = review_authors.begin(ctx)
-    assert prior == ("OriginalGiven", "OriginalSn")
+    assert prior == ("OriginalGiven", "OriginalSn", "")
     assert store["givenname"] == "WriterAgent"
     assert store["sn"] == ""
+    assert store["fathersname"] == ""
     assert getattr(review_authors._state, "last", None) == "WriterAgent"
 
     review_authors.end(ctx, prior)
@@ -194,7 +195,7 @@ def test_end_does_not_overwrite_external_author_change(
     ctx = object()
 
     prior = review_authors.begin(ctx)
-    assert prior == ("OriginalGiven", "OriginalSn")
+    assert prior == ("OriginalGiven", "OriginalSn", "")
     assert store["givenname"] == "WriterAgent"
 
     # External change during edit
@@ -216,7 +217,7 @@ def test_end_restores_after_debug_hook_set_office_author(
     ctx = object()
 
     prior = review_authors.begin(ctx)
-    assert prior == ("OriginalGiven", "OriginalSn")
+    assert prior == ("OriginalGiven", "OriginalSn", "")
 
     # Debug hook writes "Test User"
     assert review_authors.set_office_author(ctx, "Test User") is True
@@ -282,7 +283,7 @@ def test_restore_after_crash_puts_back_saved_name(
     monkeypatch.setattr(review_authors, "_state", threading.local())
 
     review_authors.restore_author_after_crash(ctx)
-    assert store == {"givenname": "OriginalGiven", "sn": "OriginalSn"}
+    assert store == {"givenname": "OriginalGiven", "sn": "OriginalSn", "fathersname": ""}
 
 
 def test_restore_after_crash_keeps_real_user_name(
@@ -301,7 +302,7 @@ def test_restore_after_crash_keeps_real_user_name(
 
     review_authors.restore_author_after_crash(ctx)
     assert len(commits) == commits_before
-    assert store == {"givenname": "Alice", "sn": "Smith"}
+    assert store == {"givenname": "Alice", "sn": "Smith", "fathersname": ""}
 
 
 @pytest.mark.parametrize("raw_content", [None, "{", '["x"]'])
@@ -340,7 +341,7 @@ def test_nested_begin_keeps_saved_user_name(
     monkeypatch.setattr(review_authors, "_state", threading.local())
 
     review_authors.restore_author_after_crash(ctx)
-    assert store == {"givenname": "OriginalGiven", "sn": "OriginalSn"}
+    assert store == {"givenname": "OriginalGiven", "sn": "OriginalSn", "fathersname": ""}
 
 
 def test_begin_swaps_when_saved_name_cannot_be_written(
@@ -357,7 +358,7 @@ def test_begin_swaps_when_saved_name_cannot_be_written(
     monkeypatch.setattr(review_authors, "atomic_write_text", _failing_write)
 
     prior = review_authors.begin(ctx)
-    assert prior == ("OriginalGiven", "OriginalSn")
+    assert prior == ("OriginalGiven", "OriginalSn", "")
     assert store["givenname"] == review_authors.INSERT_AUTHOR
 
 
@@ -371,7 +372,7 @@ def test_begin_respects_split_author_colors_flag(
 
     monkeypatch.setattr(review_authors.config, "get_config", lambda _key: False)
     prior = review_authors.begin(ctx)
-    assert prior == ("OriginalGiven", "OriginalSn")
+    assert prior == ("OriginalGiven", "OriginalSn", "")
     assert store["givenname"] == review_authors.INSERT_AUTHOR
     with review_authors.deletion_author(object(), object(), strict=False):
         assert store["givenname"] == review_authors.INSERT_AUTHOR
@@ -382,3 +383,44 @@ def test_begin_respects_split_author_colors_flag(
     with review_authors.deletion_author(object(), object(), strict=False):
         assert store["givenname"] == review_authors.DELETE_AUTHOR
     review_authors.end(ctx, prior)
+
+
+def test_begin_clears_and_end_restores_fathersname(
+    clean_state: None,
+    fake_profile: tuple[dict[str, str], list[dict[str, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, _commits = fake_profile
+    store["givenname"] = "Ivan"
+    store["sn"] = "Sidorov"
+    store["fathersname"] = "Petrovich"
+    monkeypatch.setattr(review_authors, "get_lo_locale", lambda _ctx: "ru-RU")
+    ctx = object()
+
+    prior = review_authors.begin(ctx)
+    assert prior == ("Ivan", "Sidorov", "Petrovich")
+    assert store["fathersname"] == ""
+    assert review_authors.office_author(ctx) == review_authors.INSERT_AUTHOR
+
+    review_authors.end(ctx, prior)
+    assert store == {"givenname": "Ivan", "sn": "Sidorov", "fathersname": "Petrovich"}
+    assert review_authors.office_author(ctx) == "Ivan Petrovich Sidorov"
+
+
+def test_restore_after_crash_recovers_legacy_profile_with_fathersname(
+    clean_state: None,
+    fake_profile: tuple[dict[str, str], list[dict[str, str]]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, _commits = fake_profile
+    ctx = object()
+
+    review_authors.begin(ctx)
+    # Simulate an older build that left fathersname uncleared alongside INSERT_AUTHOR.
+    store["givenname"] = review_authors.INSERT_AUTHOR
+    store["sn"] = ""
+    store["fathersname"] = "Petrovich"
+    monkeypatch.setattr(review_authors, "_state", threading.local())
+
+    review_authors.restore_author_after_crash(ctx)
+    assert store == {"givenname": "OriginalGiven", "sn": "OriginalSn", "fathersname": ""}

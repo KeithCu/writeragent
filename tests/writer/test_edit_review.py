@@ -1076,6 +1076,12 @@ def test_visible_sub_edits_maps_offsets_across_deletions():
     res_beta = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", spans, 0.6)
     assert res_beta.sub_edits == [SubEdit(6, 10, "BETA", "BETAX")]
 
+    # Start-side seam: non-empty sub-edit right after a Delete maps after the struck run.
+    res_seam = _visible_sub_edits(
+        "Alpha old gamma delta.", "Alpha GAMMA delta.", [_BlockChange(6, 10, "Delete", "Alice")], 0.6
+    )
+    assert res_seam.sub_edits == [SubEdit(10, 15, "gamma", "GAMMA")]
+
     no_spans = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", [], 0.6)
     direct = split_change(raw, "Alpha BETAX gamma delta epsilon.", 0.6)
     assert (no_spans.mode, no_spans.fraction_changed, no_spans.sub_edits) == (
@@ -1092,11 +1098,13 @@ def test_touches_pending_change_boundaries_and_authors():
 
     foreign_del = [_BlockChange(10, 14, "Delete", "Alice")]
     foreign_ins = [_BlockChange(6, 10, "Insert", "Alice")]
-    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), foreign_del) is True
-    assert _touches_pending_change(SubEdit(15, 19, "amma", "AMMA"), foreign_del) is False
-    assert _touches_pending_change(SubEdit(0, 6, "Alpha ", "ALPHA "), foreign_ins) is True
-    assert _touches_pending_change(SubEdit(0, 5, "Alpha", "ALPHA"), foreign_ins) is False
-    assert _touches_pending_change(SubEdit(14, 14, "", "X"), foreign_del) is True
+    # Abutting a foreign change stays surgical; sharing a character falls back.
+    assert _touches_pending_change(SubEdit(14, 19, "gamma", "GAMMA"), foreign_del) is False
+    assert _touches_pending_change(SubEdit(13, 19, "dgamma", "DGAMMA"), foreign_del) is True
+    assert _touches_pending_change(SubEdit(0, 6, "Alpha ", "ALPHA "), foreign_ins) is False
+    assert _touches_pending_change(SubEdit(0, 7, "Alpha B", "ALPHA B"), foreign_ins) is True
+    assert _touches_pending_change(SubEdit(14, 14, "", "X"), foreign_del) is False
+    assert _touches_pending_change(SubEdit(8, 8, "", "X"), foreign_ins) is True
 
     own_ins = [_BlockChange(6, 10, "Insert", INSERT_AUTHOR)]
     assert _touches_pending_change(SubEdit(6, 10, "BETA", "GAMMA"), own_ins) is False
