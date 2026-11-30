@@ -19,9 +19,8 @@ ALLOWED: set[str] = {
     "plugin/calc/analysis.py::SolverTool.execute",
     # Parked draw transform engine (transform_document_structure).
     "plugin/draw/transform_engine.py::SlideCommandEngine._uno_props_from_dict",
-    # CrossHair imports these modules without PyUNO (crosshair-deep.yml has no LibreOffice).
-    "plugin/framework/async_stream.py::_new_xcallback",
-    "plugin/framework/queue_executor.py::MainThread._make_callback_instance",
+    # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice).
+    "plugin/framework/queue_executor.py::make_xcallback",
     # URP test-runner client imports uno lazily.
     "plugin/testing_runner.py::_connect_uno_accept",
 }

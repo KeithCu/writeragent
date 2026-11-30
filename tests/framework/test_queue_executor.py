@@ -289,63 +289,77 @@ def test_get_async_callback_unavailable(monkeypatch: pytest.MonkeyPatch, mode: s
     assert main._async_callback_service is None
     mock_warn.assert_called_once()
 
-def test_make_callback_instance():
+@pytest.fixture
+def _mock_xcallback_modules(monkeypatch):
     import sys
+
+    monkeypatch.setattr(mt, "_xcallback_cls", None)
     mock_unohelper = MagicMock()
 
-    class MockBase():
+    class MockBase:
         pass
-    mock_unohelper.Base = MockBase
-    monkeypatch_modules = {'unohelper': mock_unohelper, 'com': MagicMock(), 'com.sun': MagicMock(), 'com.sun.star': MagicMock(), 'com.sun.star.awt': MagicMock()}
-    with patch.dict(sys.modules, monkeypatch_modules):
 
-        class MockXCallback():
-            pass
-        sys.modules['com.sun.star.awt'].XCallback = MockXCallback
-        instance = main._make_callback_instance()
-        assert instance is not None
-        assert hasattr(instance, 'notify')
-
-def test_make_callback_instance_notify(monkeypatch):
-    import sys
-    mock_unohelper = MagicMock()
-
-    class MockBase():
+    class MockXCallback:
         pass
-    mock_unohelper.Base = MockBase
-    monkeypatch_modules = {'unohelper': mock_unohelper, 'com': MagicMock(), 'com.sun': MagicMock(), 'com.sun.star': MagicMock(), 'com.sun.star.awt': MagicMock()}
-    with patch.dict(sys.modules, monkeypatch_modules):
 
-        class MockXCallback():
-            pass
-        sys.modules['com.sun.star.awt'].XCallback = MockXCallback
-        instance = main._make_callback_instance()
+    mock_unohelper.Base = MockBase
+    awt_mod = MagicMock()
+    awt_mod.XCallback = MockXCallback
+    monkeypatch_modules = {
+        "unohelper": mock_unohelper,
+        "com": MagicMock(),
+        "com.sun": MagicMock(),
+        "com.sun.star": MagicMock(),
+        "com.sun.star.awt": awt_mod,
+    }
+    with patch.dict(sys.modules, monkeypatch_modules):
+        yield
+
+
+def test_make_callback_instance(_mock_xcallback_modules):
+    instance = main._make_callback_instance()
+    assert instance is not None
+    assert hasattr(instance, "notify")
+
+
+def test_make_xcallback_reuses_class_across_instances(_mock_xcallback_modules):
+    calls: list[str] = []
+    cb1 = mt.make_xcallback(lambda: calls.append("first"))
+    cb2 = mt.make_xcallback(lambda: calls.append("second"))
+    assert type(cb1) is type(cb2)
+    cb1.notify(None)
+    cb2.notify(None)
+    assert calls == ["first", "second"]
+
+
+def test_make_callback_instance_notify(_mock_xcallback_modules):
+    instance = main._make_callback_instance()
+    instance.notify(None)
+
+    def dummy_fn(x):
+        return (x * 2)
+    item = _WorkItem(dummy_fn, (10,), {})
+    main._work_queue.put(item)
+    with patch.object(main, '_poke_main_thread') as mock_poke:
         instance.notify(None)
+        assert item.result == 20
+        assert item.exception is None
+        assert item.event.is_set()
+        mock_poke.assert_not_called()
 
-        def dummy_fn(x):
-            return (x * 2)
-        item = _WorkItem(dummy_fn, (10,), {})
-        main._work_queue.put(item)
-        with patch.object(main, '_poke_main_thread') as mock_poke:
-            instance.notify(None)
-            assert item.result == 20
-            assert item.exception is None
-            assert item.event.is_set()
-            mock_poke.assert_not_called()
-
-        def dummy_fn_exc():
-            raise ValueError('test error')
-        item2 = _WorkItem(dummy_fn_exc, (), {})
-        main._work_queue.put(item2)
-        item3 = _WorkItem((lambda : 1), (), {})
-        main._work_queue.put(item3)
-        with patch.object(main, '_poke_main_thread') as mock_poke:
-            instance.notify(None)
-            assert item2.result is None
-            assert isinstance(item2.exception, ValueError)
-            assert item2.event.is_set()
-            mock_poke.assert_called_once()
-        main._work_queue.get_nowait()
+    def dummy_fn_exc():
+        raise ValueError('test error')
+    item2 = _WorkItem(dummy_fn_exc, (), {})
+    main._work_queue.put(item2)
+    item3 = _WorkItem((lambda : 1), (), {})
+    main._work_queue.put(item3)
+    with patch.object(main, '_poke_main_thread') as mock_poke:
+        instance.notify(None)
+        assert item2.result is None
+        assert isinstance(item2.exception, ValueError)
+        assert item2.event.is_set()
+        mock_poke.assert_called_once()
+    main._work_queue.get_nowait()
 
 def test_poke_vcl():
     main._async_callback_service = MagicMock()
