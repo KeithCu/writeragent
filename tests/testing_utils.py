@@ -259,13 +259,21 @@ def _set_windows_leftover_open(n: int) -> None:
 
 
 def forget_office_documents() -> None:
-    """Clear pooled documents and cached leftover count after office recycle.
+    """Clear pooled documents, cached leftover count, and dead-office registries after office recycle.
 
-    The runner calls this when it replaces soffice, because the new office
-    holds none of the old documents.
+    The runner calls this when it replaces soffice, because the new office holds none of the
+    old documents, restarts RuntimeUID numbering, and needs fresh GlobalEventBroadcaster listeners.
     """
     _NATIVE_DOC_POOL.clear()
     _set_windows_leftover_open(0)
+    # Lazy imports: testing_utils is loaded by lightweight unit tests that never import Calc.
+    from plugin.calc.python.workbook_lifecycle import reset_listeners_for_tests
+    from plugin.calc.python.workbook_state import WorkbookState
+    from plugin.framework import scratch_writer
+
+    reset_listeners_for_tests()
+    WorkbookState.reset_for_tests()
+    scratch_writer.reset_for_tests()
 
 
 def _windows_leftover_open() -> int:
@@ -1419,14 +1427,17 @@ class TestingFactory:
             # Release PyUNO sequences before Calc tears down the document.
             # Large getDataArray results held across close can abort soffice (glibc double-free).
             gc.collect()
-            # Draw close can race URP shape release with SfxItemPool teardown if Python still
-            # holds page/shape proxies. GC plus a short settle lets wrappers finish before
-            # close (Writer ControlShape / charts share the same pool).
+            # Draw/Calc close can race async URP shape releases (binaryurp/source/bridge.cxx
+            # Bridge::makeReleaseCall on TID "releasehack") with SfxItemPool teardown if Python
+            # still holds page/shape proxies. GC plus a short settle lets wrappers finish before
+            # close, and pausing automatic GC around close(True) stops background runner threads
+            # from dispatching fresh releases while PyUNO drops the GIL.
             time.sleep(_CLOSE_DOC_URP_SETTLE_S)
-            if hasattr(doc, "close"):
-                doc.close(True)
-            elif hasattr(doc, "dispose"):
-                doc.dispose()
+            with automatic_gc_suspended():
+                if hasattr(doc, "close"):
+                    doc.close(True)
+                elif hasattr(doc, "dispose"):
+                    doc.dispose()
             if sys.platform == "win32" and is_writer:
                 from plugin.testing_runner import _progress_verbose as _progress
 

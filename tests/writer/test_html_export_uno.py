@@ -6,8 +6,15 @@
 
 from typing import Any
 
-import uno  # noqa: F401
+import uno
+from com.sun.star.awt import Point, Size
+from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.beans import PropertyValue
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
 
+from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.testing_utils import TestingFactory, with_native_doc
@@ -93,7 +100,7 @@ def test_copy_xtext_keeps_nested_text_table_uno(ctx: Any, doc: Any) -> None:
     finally:
         if temp_doc is not None:
             try:
-                temp_doc.close(True)
+                close_scratch_document(temp_doc)
             except Exception:
                 pass
 
@@ -132,7 +139,7 @@ def test_copy_table_keeps_merged_banner_d2_uno(ctx: Any, doc: Any) -> None:
     finally:
         if temp_doc is not None:
             try:
-                temp_doc.close(True)
+                close_scratch_document(temp_doc)
             except Exception:
                 pass
 
@@ -606,8 +613,8 @@ def test_range_export_parent_chain_names_the_child_uno(ctx: Any, doc: Any) -> No
         dest_parent = dest_family.getByName("LetterParent")
         assert dest_parent.getPropertyValue("ParaLineSpacing").Height == 150
     finally:
+        close_scratch_document(temp_doc)
         release_scratch_style_holds(temp_doc)
-        temp_doc.close(True)
 
     text = doc.getText()
     text.setString("Child paragraph")
@@ -706,8 +713,6 @@ def test_full_read_keeps_outline_link_targets_uno(ctx: Any, doc: Any) -> None:
 def test_range_and_selection_reads_report_paragraph_font_like_full_read_uno(ctx: Any, doc: Any) -> None:
     """Id 306: range and selection reads report paragraph font/colour in data-lo-para like full."""
     import re
-    from com.sun.star.awt.FontSlant import ITALIC
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
     from plugin.writer import html_export
 
@@ -1004,7 +1009,6 @@ def test_range_read_table_cells_uno(ctx: Any, doc: Any) -> None:
 @with_native_doc("writer")
 def test_para_adjust_start_round_trip_ltr_and_rtl_uno(ctx: Any, doc: Any) -> None:
     import unittest
-    from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
     from plugin.writer.html_export import document_to_content
     from plugin.writer.html_import import replace_full_document
 
@@ -1185,7 +1189,6 @@ def test_range_and_selection_export_keep_pictures_and_names_uno(ctx: Any, doc: A
     import os
     import re
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
     from plugin.doc.text_helpers import normalize_linebreaks
     from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import native_writer_tool_context
@@ -2094,7 +2097,6 @@ def test_delete_row_and_struck_cell_para_omission_agrees_in_full_and_range_uno(c
 @with_native_doc("writer", reuse=False)
 def test_struck_as_character_image_only_table_omitted_uno(ctx: Any, doc: Any) -> None:
     import os
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
     from plugin.doc.text_helpers import DeletionState, get_document_length
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.html_export import document_to_content
@@ -2133,7 +2135,6 @@ def test_struck_as_character_image_only_table_omitted_uno(ctx: Any, doc: Any) ->
 @with_native_doc("writer", reuse=False)
 def test_deletion_ending_on_inline_image_omitted_in_full_and_range_uno(ctx: Any, doc: Any) -> None:
     import os
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
     from plugin.doc.text_helpers import get_document_length
     from plugin.writer.html_export import document_to_content
 
@@ -2173,7 +2174,6 @@ def test_deletion_ending_on_inline_image_omitted_in_full_and_range_uno(ctx: Any,
 @with_native_doc("writer", reuse=False)
 def test_deletion_spanning_at_paragraph_image_omits_image_in_range_and_accept_uno(ctx: Any, doc: Any) -> None:
     import os
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
     from plugin.doc.text_helpers import get_document_length
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.html_export import document_to_content
@@ -2300,7 +2300,6 @@ def test_range_export_keeps_ruby_after_content_control_uno(ctx, doc):
 @with_native_doc("writer")
 def test_full_export_rewrites_bare_shapes_and_drops_empty_or_controls_uno(ctx, doc):
     import re
-    from com.sun.star.awt import Point, Size
     from plugin.writer.html_export import document_to_content
 
     text = doc.getText()
@@ -2369,7 +2368,6 @@ def test_full_export_drops_ole_metadata_and_keeps_preview_and_math_uno(ctx, doc)
 @with_native_doc("writer")
 def test_range_export_keeps_picture_and_surrounding_text_links_uno(ctx, doc):
     import os
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
     from plugin.writer.html_export import document_to_content
 
     text = doc.getText()
@@ -2427,7 +2425,6 @@ def test_range_export_keeps_picture_and_surrounding_text_links_uno(ctx, doc):
 @with_native_doc("writer")
 def test_outline_picture_link_and_text_outline_link_restore_uno(ctx, doc):
     import os
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
     from plugin.writer.html_export import document_to_content
 
     text = doc.getText()
@@ -2459,8 +2456,6 @@ def test_shared_list_full_read_hides_tracked_deletions_uno(ctx):
     import os
     import tempfile
 
-    from com.sun.star.beans import PropertyValue
-
     from plugin.app import get_services
     from plugin.framework.tool import ToolContext
     from plugin.writer.get_document_content import GetDocumentContent
@@ -2484,6 +2479,7 @@ def test_shared_list_full_read_hides_tracked_deletions_uno(ctx):
         hidden.Name, hidden.Value = "Hidden", True
         doc = desktop.loadComponentFromURL(url, "_blank", 0, (hidden,))
         assert doc is not None
+        tool_ctx = None
         try:
             tool_ctx = ToolContext(doc, ctx, "writer", get_services(), "test")
             get_content = GetDocumentContent()
@@ -2504,7 +2500,9 @@ def test_shared_list_full_read_hides_tracked_deletions_uno(ctx):
             assert not range_res.get("warning"), range_res
             assert "data-lo-style" in (range_res.get("content") or "")
         finally:
-            doc.close(True)
+            tool_ctx = None
+            TestingFactory.close_doc(doc)
+            doc = None
 
 
 @native_test

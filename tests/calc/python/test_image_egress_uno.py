@@ -6,9 +6,13 @@
 
 from __future__ import annotations
 
+import uno
+from com.sun.star.awt import Point
+from com.sun.star.beans import PropertyValue
+
 from plugin.calc.python.image_egress import _cell_address_key, _shape_anchor_matches_cell
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import TestingFactory, with_native_doc
 
 
 @native_test
@@ -148,7 +152,6 @@ def test_plot_follows_formula_after_row_and_column_insert_uno(ctx, doc):
 def test_dragged_plot_is_refreshed_in_place_uno(ctx, doc):
     """A plot dragged to another cell is refreshed in place at its new position."""
     import hashlib
-    from com.sun.star.awt import Point
     from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl, _read_plot_tag
 
     sheet = doc.getSheets().getByIndex(0)
@@ -232,7 +235,6 @@ def test_pasted_plot_copy_survives_recalc_uno(ctx, doc):
 @with_native_doc("calc")
 def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
     """=PY() plot placement adds no undo entry and is removed when its formula is undone."""
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
     from plugin.framework.queue_executor import pump_main_thread_work_queue
 
@@ -331,7 +333,6 @@ def test_py_plot_joins_formula_undo_step_uno(ctx, doc):
 @with_native_doc("calc")
 def test_undone_formula_on_deleted_sheet_preserves_neighbour_plot_uno(ctx, doc):
     """Undoing both a =PY formula and its sheet keeps Sheet1's plot; single undo still cleans up."""
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
     from plugin.framework.queue_executor import pump_main_thread_work_queue
 
@@ -475,7 +476,6 @@ def test_tool_plot_insert_is_one_undo_step_uno(ctx, doc):
 @with_native_doc("calc")
 def test_image_note_joins_formula_undo_step_uno(ctx, doc):
     """WriterAgent image notes add no undo entry, preserve redo, and go away with the formula's undo."""
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.image_egress import _clear_image_cell_annotation, _set_image_cell_annotation
     from plugin.framework.queue_executor import pump_main_thread_work_queue
 
@@ -587,8 +587,6 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
     """A beside-cell plot follows Cut/Paste of its formula and survives LTR XLSX reload."""
     import os
     import tempfile
-    import uno
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.image_egress import _anchored_plot_slots, _insert_image_result_on_sheet_impl
 
     sheet = doc.getSheets().getByIndex(0)
@@ -632,12 +630,17 @@ def test_beside_plot_follows_cut_paste_and_xlsx_uno(ctx, doc):
             hidden_prop.Name = "Hidden"
             hidden_prop.Value = True
             reloaded = desktop.loadComponentFromURL(xlsx_url, "_blank", 0, (hidden_prop,))
+            reloaded_sheet = None
+            reloaded_f9 = None
             try:
                 reloaded_sheet = reloaded.getSheets().getByIndex(0)
                 reloaded_f9 = reloaded_sheet.getCellByPosition(5, 8)
                 assert len(_anchored_plot_slots(reloaded_sheet, reloaded_f9)) == 1
             finally:
-                reloaded.close(True)
+                reloaded_f9 = None
+                reloaded_sheet = None
+                TestingFactory.close_doc(reloaded)
+                reloaded = None
     finally:
         for cell in (b3, f9):
             cell.setFormula("")
@@ -652,8 +655,6 @@ def test_spill_plot_stands_past_spill_row_and_xlsx_uno(ctx, doc):
     """Multi-column spill places slot 0 past the last spilled column (LTR/RTL) and survives XLSX reload."""
     import os
     import tempfile
-    import uno
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.image_egress import _PLOT_EDGE_INSET, _anchored_plot_slots, _insert_image_result_on_sheet_impl
 
     sheet = doc.getSheets().getByIndex(0)
@@ -695,12 +696,17 @@ def test_spill_plot_stands_past_spill_row_and_xlsx_uno(ctx, doc):
                 hidden_prop.Name = "Hidden"
                 hidden_prop.Value = True
                 reloaded = desktop.loadComponentFromURL(xlsx_url, "_blank", 0, (hidden_prop,))
+                reloaded_sheet = None
+                reloaded_b3 = None
                 try:
                     reloaded_sheet = reloaded.getSheets().getByIndex(0)
                     reloaded_b3 = reloaded_sheet.getCellByPosition(1, 2)
                     assert len(_anchored_plot_slots(reloaded_sheet, reloaded_b3)) == 1
                 finally:
-                    reloaded.close(True)
+                    reloaded_b3 = None
+                    reloaded_sheet = None
+                    TestingFactory.close_doc(reloaded)
+                    reloaded = None
     finally:
         sheet.setPropertyValue("TableLayout", 0)
         b3.setFormula("")
@@ -715,8 +721,6 @@ def test_plot_slots_survive_xlsx_reload_uno(ctx, doc):
     """Three plot slots (LTR and RTL) reuse existing shapes across XLSX reloads without duplicating."""
     import os
     import tempfile
-    import uno
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl
 
     sheet = doc.getSheets().getByIndex(0)
@@ -764,9 +768,11 @@ def test_plot_slots_survive_xlsx_reload_uno(ctx, doc):
                             _insert_three(reloaded_2)
                             assert reloaded_2.getSheets().getByIndex(0).getDrawPage().getCount() == 3
                         finally:
-                            reloaded_2.close(True)
+                            TestingFactory.close_doc(reloaded_2)
+                            reloaded_2 = None
                 finally:
-                    reloaded_1.close(True)
+                    TestingFactory.close_doc(reloaded_1)
+                    reloaded_1 = None
     finally:
         sheet.setPropertyValue("TableLayout", 0)
         b3.setFormula("")
@@ -781,8 +787,6 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
     """Side-by-side =PY() cells on an RTL sheet keep their own plots after XLSX reload and recalc."""
     import os
     import tempfile
-    import uno
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.image_egress import _insert_image_result_on_sheet_impl, _read_plot_tag
 
     sheet = doc.getSheets().getByIndex(0)
@@ -820,6 +824,9 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
             xlsx_path = uno.systemPathToFileUrl(os.path.join(tmpdir, "rtl.xlsx"))
             doc.storeToURL(xlsx_path, (save_prop,))
             reloaded = desktop.loadComponentFromURL(xlsx_path, "_blank", 0, (hidden_prop,))
+            reloaded_page = None
+            before_shapes = None
+            after_shapes = None
             try:
                 reloaded_page = reloaded.getSheets().getByIndex(0).getDrawPage()
                 assert reloaded_page.getCount() == 4
@@ -835,11 +842,14 @@ def test_rtl_side_by_side_plots_survive_xlsx_reload_uno(ctx, doc):
                 after_shapes = [reloaded_page.getByIndex(i) for i in range(4)]
                 after_xs = [s.getPosition().X for s in after_shapes]
                 after_owners = [_read_plot_tag(s).owner for s in after_shapes]
-                del after_shapes
                 assert after_xs == before_xs
                 assert after_owners == before_owners
             finally:
-                reloaded.close(True)
+                after_shapes = None
+                before_shapes = None
+                reloaded_page = None
+                TestingFactory.close_doc(reloaded)
+                reloaded = None
     finally:
         sheet.setPropertyValue("TableLayout", 0)
         b3.setFormula("")
