@@ -66,6 +66,7 @@ config:
 
   rapidocr_detect_orientation:
     type: boolean
+    # On by default so sideways scans work out of the box; Docling only re-reads regions with 3+ lines where < half score 0.8+, so clean scans cost nothing.
     default: true
     widget: checkbox
     page: general

@@ -1298,12 +1298,20 @@ def test_rename_migrates_vision_quality_keys(tmp_path):
         assert written.get("vision.quality") == "accurate"
 
         with open(cfg_file, "w", encoding="utf-8") as f:
-            json.dump({"vision.ocrmac_recognition": "fast"}, f)
+            json.dump({"vision.ocr_backend": "ocrmac", "vision.ocrmac_recognition": "fast"}, f)
         reset_config_for_tests()
         assert get_config("vision.quality") == "fast"
         written2 = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
         assert "vision.ocrmac_recognition" not in written2
         assert written2.get("vision.quality") == "fast"
+
+        # A stale ocrmac key does not change quality when using RapidOCR.
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.ocr_backend": "rapidocr", "vision.ocrmac_recognition": "fast"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "balanced"
+        written3 = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "vision.ocrmac_recognition" not in written3
 
         with open(cfg_file, "w", encoding="utf-8") as f:
             json.dump({"vision.rapidocr_model_size": "tiny", "vision.quality": "accurate"}, f)
