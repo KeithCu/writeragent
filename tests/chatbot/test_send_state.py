@@ -15,6 +15,10 @@ from plugin.chatbot.send_state import (
 )
 
 
+from tests.harness.strip_bundle import requires_asserts
+
+
+@requires_asserts
 def test_send_event_post_init_assertions():
     with pytest.raises(AssertionError):
         SendEvent(SendEventKind.TEXT_UPDATED)

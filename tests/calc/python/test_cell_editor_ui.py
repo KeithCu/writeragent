@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import plugin.calc.python.cell_editor_ui as ui
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 class _FakeModel:
@@ -492,6 +493,7 @@ def test_native_save_exception_shows_reason_and_stays_dirty():
 
 
 def test_xdl_controls_match_controller():
+    skip_if_release_build("extension/Dialogs/*.xdl not in stripped release tree")
     import re
     import xml.etree.ElementTree as ET
     from pathlib import Path

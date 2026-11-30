@@ -8,6 +8,7 @@ from plugin.chatbot.dialog_views import (
     setup_module_tabs,
 )
 from plugin.tests.testing_utils import DisposedException
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 class TestInputBoxExtraTokens:
@@ -2093,6 +2094,7 @@ def test_setup_module_tabs_wiring_error_propagates():
 
 
 def test_stt_provider_item_listener_sync_ui(caplog):
+    skip_if_release_build("log.debug stripped in release bundle")
     from plugin.chatbot.dialog_views import sync_stt_ui
 
     # None dialog does nothing
@@ -2116,6 +2118,7 @@ def test_stt_provider_item_listener_sync_ui(caplog):
 
 
 def test_tts_test_progress_box_show_or_update(caplog):
+    skip_if_release_build("log.debug stripped in release bundle")
     from plugin.chatbot.dialog_views import _TtsTestProgressBox
 
     ctx = MagicMock()

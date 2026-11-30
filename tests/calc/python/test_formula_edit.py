@@ -14,6 +14,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from tests.harness.strip_bundle import skip_if_release_build
+
 from plugin.calc.python.formula_edit import (
     PyFormula,
     _parse_quoted_string,
@@ -730,6 +732,7 @@ def test_hypothesis_format_data_binding_display_invariants(suffix: str) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("target", _CROSSHAIR_TARGETS)
 def test_crosshair_formula_edit_fqn_if_available(target: str) -> None:
+    skip_if_release_build("scripts/ not in stripped release tree")
     crosshair_path = find_crosshair()
     if not crosshair_path:
         pytest.skip("CrossHair concolic execution engine is not installed.")

@@ -17,6 +17,7 @@ from plugin.framework.errors import (
 from plugin.framework.tool import ToolBase
 from plugin.framework.json_utils import safe_python_literal_eval
 from plugin.tests.testing_utils import DisposedException
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 def _suppress_disposed_debug_logs_present() -> bool:
@@ -305,6 +306,7 @@ class TestErrorHandling:
 
 
 def test_best_effort_logs_and_swallows_everything(caplog):
+    skip_if_release_build("log.debug stripped in release bundle")
     import logging
 
     from plugin.framework.errors import DocumentDisposedError, best_effort

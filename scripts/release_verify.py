@@ -49,46 +49,8 @@ DESELECTED_K = (
     "test_execute_python_addin_from_background_thread",
     # OnLoadFinished inlines Collabora rewrite on untagged Dummy only in dev (UNTAGGED_DUMMY_IS_CURRENT).
     "test_onload_collabora_rewrite_inlines_on_untagged_dummy",
-    # --strip drops log.debug calls, so this caplog check sees nothing.
-    "test_best_effort_logs_and_swallows_everything",
-    # Same: its DEBUG half expects a stripped log.debug payload.
-    "test_styling_logging_counts_not_payloads",
-    # --strip drops log.debug on streaming tool_calls whose arg calls redact (sync retry redacts outside log.debug, so it stays).
-    "test_streaming_tool_calls_skip_redaction_when_debug_disabled",
-    "test_slash_compact_lane_status_callback_logs",
-    # The bundle has no source extension/Addons.xcu (build_oxt strips Debug from its copy).
-    "test_hamburger_menu_commands_parity_with_addons_xcu",
-    # --strip drops log.info calls, so the TLS-error caplog check sees nothing.
-    "test_handle_error_connection_error_does_not_call_super",
-    # The stripped tree has no extension/Dialogs/*.xdl to parse.
-    "test_xdl_controls_match_controller",
-    "test_xdl_all_ids_classified",
-    # --strip drops asserts, so these pytest.raises(AssertionError) checks never fire.
-    "test_send_event_post_init_assertions",
-    "test_text_updated_without_has_text_raises",
-    "test_start_unknown_handler_type_raises",
-    "test_spec_validation_asserts",
-    "test_aggregate_stubs_and_bools",
-    "test_materialize_calc_range_shape_assertion",
-    # --strip drops log.debug/log.info and grammar_obs calls these checks look for.
-    "test_image_download_logs_hide_signed_query",
-    "test_resize_logging_behavior",
-    "test_peer_not_chat_mode_logs_probe_failure",
-    "test_header_case_insensitivity_and_none",
-    "test_log_mcp_transport_entry_casing_and_defaults",
-    "test_dispatch_client_disconnect_is_not_a_500",
-    "test_dispatch_body_read_reset_does_not_write_a_500",
-    "test_fail_open_logs_capability_error",
-    "test_split_debug_summary_is_one_gated_line",
-    "test_open_system_url",
-    "test_stt_provider_item_listener_sync_ui",
-    "test_tts_test_progress_box_show_or_update",
-    "test_copy_to_clipboard_log_does_not_include_payload",
-    "test_shutdown_handshake_is_not_a_spawn_error",
     # --strip replaces thread_guard.py with a no-op stub (no _notify_thread_violation or active proxy).
     "test_grep_nearby_files_runs_uno_only_when_current",
-    # The stripped tree has no scripts/, so scripts.crosshair_stream will not import.
-    "test_crosshair_formula_edit_fqn_if_available",
 )
 
 

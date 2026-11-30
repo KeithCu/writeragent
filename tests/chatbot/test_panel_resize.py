@@ -18,6 +18,7 @@ from plugin.chatbot.panel_resize import (
     compute_chat_panel_layout,
     fit_snapshot_min_heights,
 )
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 def _mock_control(x, y, width, height):
@@ -562,6 +563,7 @@ def test_backend_indicator_layout():
 
 
 def test_xdl_all_ids_classified():
+    skip_if_release_build("extension/Dialogs/*.xdl not in stripped release tree")
     import xml.etree.ElementTree as ET
     from pathlib import Path
     from plugin.chatbot.panel_resize import (

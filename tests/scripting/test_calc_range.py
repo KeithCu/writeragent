@@ -21,6 +21,7 @@ from plugin.scripting.calc_range import (
 )
 from plugin.scripting.payload_codec import PAYLOAD_DATAFRAME, is_calc_range_payload
 from plugin.scripting.venv.coerce import grid_to_dataframe
+from tests.harness.strip_bundle import requires_asserts
 
 
 def test_calc_range_preserves_row_and_column_orientation():
@@ -563,6 +564,7 @@ def test_calc_range_accepts_pandas_frame_and_series_only():
     assert cr_not_pd.values[0][0] is np_instance
 
 
+@requires_asserts
 def test_materialize_calc_range_shape_assertion():
     """materialize_calc_range validates envelope shape against actual grid dimensions."""
     from plugin.scripting.calc_range import materialize_calc_range, pack_calc_range_envelope

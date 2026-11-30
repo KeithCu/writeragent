@@ -18,6 +18,7 @@ from plugin.chatbot.chat_sidebar_mode import (
     SidebarMode,
     require_sidebar_mode,
 )
+from tests.harness.strip_bundle import requires_asserts
 from plugin.chatbot.sticky_reply import (
     STATUS_INCOMPLETE,
     STATUS_OK,
@@ -68,6 +69,7 @@ def test_stay_is_ok_dict():
     }
 
 
+@requires_asserts
 def test_spec_validation_asserts():
     # Empty leave_flag
     with pytest.raises(AssertionError):

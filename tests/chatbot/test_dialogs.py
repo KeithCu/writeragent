@@ -539,6 +539,7 @@ def test_show_text_input_dialog_disposes_when_prepare_raises():
 
 
 def test_copy_to_clipboard_log_does_not_include_payload(caplog, monkeypatch):
+    skip_if_release_build("log.info stripped in release bundle")
     import logging
     from plugin.chatbot.dialogs import copy_to_clipboard
 

@@ -19,6 +19,7 @@ from plugin.framework.managed_subprocess import ManagedSubprocess, _instances
 from plugin.framework.process_worker import BaseProcessWorker
 from plugin.framework.warm_child import Child
 from plugin.framework.worker_pool import StderrTail
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 class _Pipe:
@@ -1135,6 +1136,7 @@ def test_shutdown_handshake_is_not_a_spawn_error(monkeypatch: pytest.MonkeyPatch
     kill() during the handshake makes the read return empty; shutting down
     must log at INFO and emit no ERROR record.
     """
+    skip_if_release_build("log.info stripped in release bundle")
     class _Proc:
         def __init__(self) -> None:
             self.pid = 7

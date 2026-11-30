@@ -13,6 +13,7 @@ import pytest
 from plugin.chatbot.hamburger_menu import show_hamburger_menu
 from plugin.framework.menu_icon_dpi import STOCK_ICON_MATH, STOCK_ICON_SETTINGS
 from plugin.notebook.cell_registry import NotebookDocState, new_code_cell_entry
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 @contextlib.contextmanager
@@ -191,6 +192,7 @@ class TestHamburgerMenu:
         assert "org.extension.writeragent:chatbot.edit_selection" in commands
 
     def test_hamburger_menu_commands_parity_with_addons_xcu(self):
+        skip_if_release_build("extension/Addons.xcu not in stripped release tree")
         import xml.etree.ElementTree as ET
         from pathlib import Path
 
