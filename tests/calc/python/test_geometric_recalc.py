@@ -1931,3 +1931,49 @@ def test_reconcile_returns_early_when_registry_load_fails(monkeypatch):
     repair_mock.assert_not_called()
     save_mock.assert_not_called()
     rebuild_mock.assert_not_called()
+
+
+def test_flag_on_saved_from_worker_reconciles_on_ui_thread(tmp_path, monkeypatch):
+    import threading
+
+    from plugin.calc.python.geometric_recalc import install_geometric_recalc
+    from plugin.calc.python.geometric_recalc_core import CONFIG_KEY
+    from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.queue_executor import MainThread, Policy, main
+
+    _reset_geo()
+    cfg_path = tmp_path / "writeragent.json"
+    cfg_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("plugin.framework.config.get_config_file_path", lambda: str(cfg_path))
+    reset_config_for_tests()
+
+    old_policy = main.policy
+    ui_ctx = object()
+    doc = _wb_doc("file:///geo-worker.ods")
+    reconcile_calls: list[tuple[object, object]] = []
+
+    try:
+        MainThread.install(Policy.test_marshal)
+        monkeypatch.setattr(MainThread, "_get_async_callback", lambda _self: object())
+        monkeypatch.setattr(MainThread, "_poke_main_thread", lambda _self: None)
+
+        install_geometric_recalc()
+
+        worker = threading.Thread(target=lambda: save({CONFIG_KEY: True}))
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+
+        monkeypatch.setattr("plugin.calc.python.geometric_recalc.focused_calc_document", lambda _ctx: doc)
+        monkeypatch.setattr(
+            "plugin.calc.python.geometric_recalc.reconcile",
+            lambda ctx, d: reconcile_calls.append((ctx, d)),
+        )
+        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+            main.process_queue()
+
+        assert reconcile_calls == [(ui_ctx, doc)]
+    finally:
+        _reset_geo()
+        MainThread.install(old_policy)
+        reset_config_for_tests()

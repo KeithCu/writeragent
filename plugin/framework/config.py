@@ -47,8 +47,9 @@ resolve keystore writes/deletes against a snapshot outside
 holds ``_config_write_lock`` and forbids secret keys. Values for
 ``api_keys_by_endpoint`` or ``reasoning_effort`` are slot patches merged into
 the map read under the lock. One ``config:changed`` is emitted **after** the
-lock is released. A batch that changes one key emits that key. A batch that
-changes more than one emits ``key=""``.
+lock is released. UI-thread saves emit inline; saves from other threads post
+the emit to the UI thread with ``bound_scope=None``. A batch that changes one
+key emits that key. A batch that changes more than one emits ``key=""``.
 
 A failed load whose ``(path, st_mtime_ns, st_size)`` is unchanged is not
 parsed or warned again, and ``{}`` is not cached. ``get_config`` before
@@ -538,7 +539,7 @@ def _emit_pending(
     *,
     event_key: str | None = None,
 ) -> None:
-    """Emit one config:changed. Caller has already released the write lock."""
+    """Build and emit one config:changed. save() runs this on the UI thread after the write lock is released."""
     from plugin.framework.queue_executor import main
     from plugin.framework.uno_context import get_ctx
 
@@ -654,7 +655,7 @@ def validate_patch(patch: dict[str, Any]) -> None:
     _config_schema.validate(merged)
 
 
-def save(patch: dict[str, Any], *, event_key: str | None = None, emit_on_main: bool = False) -> None:
+def save(patch: dict[str, Any], *, event_key: str | None = None) -> None:
     """Save a config patch. Validate, drop defaults, write, invalidate, emit."""
     if not patch:
         return
@@ -670,12 +671,20 @@ def save(patch: dict[str, Any], *, event_key: str | None = None, emit_on_main: b
         effective = _commit_patch(path, patch)
 
     if effective:
-        if emit_on_main:
-            from plugin.framework.queue_executor import main
+        from plugin.framework.queue_executor import main
 
-            main.post(lambda eff=effective, ek=event_key: _emit_pending(eff, event_key=ek))
-        else:
-            _emit_pending(effective, event_key=event_key)
+        # Subscribers (sidebar, grammar status, MCP routes, Calc geometric recalc, script
+        # editor) touch UNO and UI state, so config:changed is delivered only on the UI
+        # thread and this is the one place it is marshalled. On the UI thread subscribers run
+        # before save() returns; any other thread posts the emit and returns at once.
+        # bound_scope=None: a config change is not part of a Send, so stopping the Send that
+        # saved it must not drop it.
+        try:
+            main.post_or_run(_emit_pending, effective, event_key=event_key, bound_scope=None)
+        except TimeoutError:
+            # post() raises only when AsyncCallback is unavailable and its pending list is
+            # full (eval harness). The file is already written; the caller cannot redo the emit.
+            log.exception("config:changed not delivered: UI-thread queue unavailable")
 
 
 # --- Per-endpoint API keys ---
@@ -918,7 +927,7 @@ def _normalized_api_key_slot_patch(slots: dict[str, Any]) -> tuple[dict[str, Any
     return patch, orphans
 
 
-def migrate_secrets_to_keystore(*, emit_on_main: bool = False) -> None:
+def migrate_secrets_to_keystore() -> None:
     """Move any plain-text API keys and password config values into the OS keystore."""
     if not keystore.can_store():
         return
@@ -948,7 +957,7 @@ def migrate_secrets_to_keystore(*, emit_on_main: bool = False) -> None:
             ):
                 patch[key] = entries
         if patch:
-            save(patch, emit_on_main=emit_on_main)
+            save(patch)
         for name in orphans:
             keystore.delete_secret(name)
 

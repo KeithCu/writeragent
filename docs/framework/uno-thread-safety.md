@@ -483,7 +483,7 @@ This subsection is the record of the test/build follow-up to the hang in 12.1. I
 
 Implementation notes that differ from the first sketch in git history:
 
-- Dispatch state is **`threading.local()`**, not an instance `set` plus `RLock`. A process-wide/instance set would drop a legitimate second `config:changed` that is in flight on another thread (MCP, worker posting a real config write). The hang is same-thread recursion, so thread-local is the property we want.
+- Dispatch state is **`threading.local()`**, not an instance `set` plus `RLock`. A process-wide/instance set would drop a legitimate same-name emit in flight on another thread. The hang is same-thread recursion, so thread-local is the property we want.
 - Re-entrant `emit` **returns**; it does **not** raise. `emit` already swallows subscriber `Exception`s, so an inner raise would not fail pytest and would only show up as a log line. Tests assert call counts instead. `WRITERAGENT_TESTING` is not a reliable pytest signal (many unit tests never set it).
 
 Tests: [`tests/framework/test_event_bus.py`](../../tests/framework/test_event_bus.py) (`test_emit_drops_reentrant_same_event`, nested different event, sequential same event).

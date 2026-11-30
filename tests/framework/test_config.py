@@ -2012,3 +2012,57 @@ def test_secret_save_and_migrate_do_not_hold_config_write_lock_during_keystore(f
         release.set()
         t2.join(timeout=5)
         assert not t2.is_alive()
+
+
+def test_background_save_delivers_config_changed_on_ui_thread_after_stop(tmp_path, monkeypatch):
+    from plugin.framework.queue_executor import MainThread, Policy, main
+    from plugin.framework.send_cancellation import agent_session
+
+    cfg_path = tmp_path / "writeragent.json"
+    cfg_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("plugin.framework.config.get_config_file_path", lambda: str(cfg_path))
+    reset_config_for_tests()
+
+    old_policy = main.policy
+    main_tid = threading.get_ident()
+    ui_ctx = object()
+    records: list[tuple[int, str, tuple[str, ...], object]] = []
+
+    def _on_changed(**data):
+        records.append((threading.get_ident(), data.get("key"), data.get("keys"), data.get("ctx")))
+
+    bus = get_event_bus()
+    bus.subscribe("config:changed", _on_changed)
+    try:
+        MainThread.install(Policy.test_marshal)
+        monkeypatch.setattr(MainThread, "_get_async_callback", lambda _self: object())
+        monkeypatch.setattr(MainThread, "_poke_main_thread", lambda _self: None)
+
+        def _worker():
+            with agent_session() as scope:
+                save({"text_model": "bg"})
+                scope.cancel()
+
+        worker = threading.Thread(target=_worker)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+
+        assert records == []
+        assert get_config("text_model") == "bg"
+
+        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+            main.process_queue()
+        assert records == [(main_tid, "text_model", ("text_model",), ui_ctx)]
+
+        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+            save({"text_model": "fg"})
+        assert records == [
+            (main_tid, "text_model", ("text_model",), ui_ctx),
+            (main_tid, "text_model", ("text_model",), ui_ctx),
+        ]
+        assert main.pending_work_count() == 0
+    finally:
+        bus.unsubscribe("config:changed", _on_changed)
+        MainThread.install(old_policy)
+        reset_config_for_tests()

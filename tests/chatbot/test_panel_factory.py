@@ -1264,11 +1264,8 @@ def test_queued_config_refresh_after_disposing_noops() -> None:
     # Calling refresh directly (as if dequeued from main thread) must return early without touching controls
     el._refresh_controls_from_config()
 
-    # Calling _on_config_changed while released must not post to main thread
-    with patch("plugin.framework.queue_executor.main.post") as post_mock:
-        with patch("plugin.framework.queue_executor.main.is_current", return_value=False):
-            el._on_config_changed()
-            post_mock.assert_not_called()
+    # Calling _on_config_changed while released must return early without touching controls
+    el._on_config_changed()
 
 
 def test_wire_buttons_doc_type_probe_failure_stores_unknown() -> None:
