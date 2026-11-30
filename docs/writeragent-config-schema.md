@@ -196,12 +196,12 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | `quality` | `string` | `"balanced"` |  | Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger model (some languages have one model size); Apple Vision uses its fast or accurate mode. Other engines ignore it. Options: fast (Fast), balanced (Balanced), accurate (Accurate) |
 | `rapidocr_detect_orientation` | `boolean` | `true` |  | Reads a sideways or upside-down region again the right way up. RapidOCR only; Tesseract always does this, and the other engines cannot. Can be slower on images that read badly. |
 | `delete_image_after_insert` | `boolean` | `false` |  | Remove the source image from the document after OCR inserts its content. |
+| `text_score` | `float` | `0.5` | `0.0`–`1.0` | Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text. |
 | `table_mode` | `string` | `"accurate"` |  | Table extraction mode Options: accurate (Accurate (default)), fast (Fast) |
 | `do_cell_matching` | `boolean` | `true` |  | Snap detected table cells to the text found by OCR. Turn off if cell text lands in the wrong column. |
 | `insert_mode` | `string` | `"html"` |  | Standard HTML imports Docling's HTML. Structured places text by position in Writer and fills real cells in Calc. Options: html (Standard HTML), structured (Structured (layout / cell grid)) |
 | `document_timeout` | `float` | `240` | `0`–`540` | Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off. |
 | `device` | `string` | `"auto"` |  | Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU. Options: auto (Auto), cpu (CPU), cuda (CUDA), mps (MPS) |
-| `text_score` | `float` | `0.5` | `0.0`–`1.0` | Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text. |
 | `layout_model` | `string` | `"heron"` |  | Layout model Options: heron (Heron (default)), egret_large (Egret large (slower, complex docs)) |
 | `create_orphan_clusters` | `boolean` | `true` |  | Keep text the layout model did not assign to any block. Turn off to drop stray marks and page furniture. |
 | `do_formula_enrichment` | `boolean` | `false` |  | Opt-in. Downloads extra VLM models on first use; slower. |

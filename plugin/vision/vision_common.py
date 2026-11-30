@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import re
-from typing import Any
+from typing import Any, cast
 
 from plugin.framework.constants import TESSERACT_PROGRAMS
 
@@ -277,6 +277,7 @@ OCR_BACKENDS: dict[str, OcrBackend] = {
         "NemotronOcrOptions",
         # Namespace package, so its real import failure arrives through startup_errors.
         ("nemotron_ocr",),
+        sys_platform="linux",
         install_hint=(
             "Nemotron OCR runs in a Python venv set up for it: Linux x86_64 with an NVIDIA GPU, a CUDA build "
             "of PyTorch, and pip install nemotron-ocr (Docling 2.151 also checks for Python 3.12 and CUDA 13). "
@@ -296,6 +297,27 @@ OCR_BACKENDS: dict[str, OcrBackend] = {
         startup_errors=("Apple Vision did not report any recognition language",),
     ),
 }
+
+
+def ocr_backend_options(_services: Any = None) -> list[dict[str, Any]]:
+    """Return ocr_backend select options annotated with ``OcrBackend.sys_platform``."""
+    from plugin._manifest import MODULES
+
+    modules = cast("list[dict[str, Any]]", MODULES)
+    vision = next((m for m in modules if m.get("name") == "vision"), None)
+    cfg = cast("dict[str, Any]", (vision or {}).get("config") or {})
+    ocr_cfg = cast("dict[str, Any]", cfg.get("ocr_backend") or {})
+    raw_opts = cast("list[Any]", ocr_cfg.get("options") or [])
+    out: list[dict[str, Any]] = []
+    for opt in raw_opts:
+        if not isinstance(opt, dict):
+            continue
+        entry: dict[str, Any] = dict(opt)
+        backend = OCR_BACKENDS.get(str(entry.get("value", "")).strip().lower())
+        if backend and backend.sys_platform:
+            entry["platforms"] = [backend.sys_platform]
+        out.append(entry)
+    return out
 
 
 def ocr_module_package(entry: str) -> str:

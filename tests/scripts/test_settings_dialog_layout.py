@@ -629,3 +629,17 @@ def test_standalone_preview_adds_height_and_page0_controls() -> None:
     plain_ids = {ctrl_id for el in ET.fromstring(generate_standalone_config_dialog(no_preview)).iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
     for cid in ("btn_run", "btn_preview", "sb_preview", "preview_area", "lbl_preview_status"):
         assert cid not in plain_ids
+
+
+def test_vision_text_score_on_general_and_device_on_advanced() -> None:
+    """text_score lives on General (page 1) and device stays on Advanced (page 3)."""
+    from manifest_xdl import generate_standalone_config_dialog
+    from plugin._manifest import MODULES
+
+    vision = next(module for module in MODULES if module["name"] == "vision")
+    root = ET.fromstring(generate_standalone_config_dialog(vision))
+    by_id = {ctrl_id: el for el in root.iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
+    assert by_id["text_score"].get(f"{{{_DLG_NS}}}page") == "1"
+    assert by_id["label_text_score"].get(f"{{{_DLG_NS}}}page") == "1"
+    assert by_id["device"].get(f"{{{_DLG_NS}}}page") == "3"
+    assert by_id["label_device"].get(f"{{{_DLG_NS}}}page") == "3"

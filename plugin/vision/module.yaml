@@ -27,6 +27,7 @@ config:
     page: general
     label: OCR engine
     helper: OCR engine Docling uses. Every engine except RapidOCR must be installed in the Python venv; Settings → Python → Test lists the installed ones.
+    options_provider: plugin.vision.vision_common:ocr_backend_options
     options:
       - {value: rapidocr, label: "RapidOCR (default)"}
       - {value: rapidocr_openvino, label: "RapidOCR on OpenVINO"}
@@ -86,6 +87,17 @@ config:
     width: 150
     helper: Remove the source image from the document after OCR inserts its content.
 
+  text_score:
+    type: float
+    default: 0.5
+    min: 0.0
+    max: 1.0
+    widget: number
+    page: general
+    label: OCR confidence threshold
+    width: 52
+    helper: Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text.
+
   table_mode:
     type: string
     default: accurate
@@ -135,28 +147,12 @@ config:
     page: advanced
     label: Device
     width: 52
-    # Shares row 2 with text_score.
-    inline: true
     helper: Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU.
     options:
       - {value: auto, label: Auto}
       - {value: cpu, label: CPU}
       - {value: cuda, label: CUDA}
       - {value: mps, label: MPS}
-
-  text_score:
-    type: float
-    default: 0.5
-    min: 0.0
-    max: 1.0
-    widget: number
-    page: advanced
-    label: OCR confidence threshold
-    label_x: 188
-    label_width: 100
-    x: 290
-    width: 52
-    helper: Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text.
 
   layout_model:
     type: string
