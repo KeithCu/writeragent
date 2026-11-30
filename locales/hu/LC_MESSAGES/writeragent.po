@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Hungarian <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Az utolsó ügynökmódosítás visszavonva ({0} lépés)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "A kép törlése nem sikerült: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"A LibreOffice nem tudja követett módosításként rögzíteni e kép törlését, "
+"ezért megmaradt. Kérje meg a felhasználót, hogy törölje."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "A kép nem található."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "A kép törlése nem sikerült: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Jelöljön ki egy beágyazott képet (vagy egy képeket tartalmazó tartományt), "
+"majd futtassa újra."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Jelöljön ki egy beágyazott képet, majd futtassa újra."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"A(z) '{name}' kép nem található. Használja az image_list-et, vagy hagyja "
+"üresen az image_name mezőt, és válassza ki a grafikát."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -56,37 +84,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Helyi OCR futtatása a kijelölt képen/képeken..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Speciális feladat ({domain}) befejeződött."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Ügynökmódosítások feloldása"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Hiba"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"A token a kulcstartóban van, de nem olvasható; a megtekintéséhez oldja fel a"
-" kulcstartót."
+"Oldja fel a kulcstartót vagy ürítse a Token mezőt a kiszolgáló átnevezése "
+"előtt."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"A token a kulcstartóban van, de nem olvasható. Oldja fel a kulcstartót a "
+"megtekintéséhez, vagy ürítse a Token mezőt az eltávolításához."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Már létezik {name} nevű kiszolgáló."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "A kiszolgáló átnevezése előtt oldja fel a kulcstartót."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -189,6 +219,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "A modell nem adott vissza szöveget. Próbálja újra."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Táblázat beszúrása"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Oldalmegjegyzés"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Ez az alakzat közvetlenül lett beszúrva, és nincs követve (a Ctrl+Z "
+"visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Ez az alakzat közvetlenül lett módosítva, és nincs követve (a Ctrl+Z "
+"visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Ez az alakzat közvetlenül lett törölve, és nincs követve (a Ctrl+Z "
+"visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"A LibreOffice nem rögzít visszavonási lépést a csoporton belüli alakzatok "
+"törléséhez, így ez a törlés nem vonható vissza, és a Ctrl+Z az előtte lévő "
+"szerkesztést állítja vissza. Tájékoztassa a felhasználót."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Ez szintén nem követett módosítás."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Alakzat törlése"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -463,9 +543,13 @@ msgstr ""
 "kicsi kontextusablakot."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "AI-szolgáltató"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "HTTP-hiba {0} az MI-szolgáltatótól: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "HTTP-hiba {0} innen: {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -897,6 +981,10 @@ msgstr ""
 "%(cap)vagy több Python-cella található (felderítési korlát). A munkalap "
 "láncolatlan maradt, így a részleges lista nem lesz teljesnek tekintve."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Diagram beszúrása"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -942,7 +1030,19 @@ msgstr "A vizualizációs segéd nem adott vissza képi adatot."
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML beszúrása"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Diagram beszúrása"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Ez a diagram közvetlenül lett beszúrva, és nincs nyomon követve (a Ctrl+Z "
+"visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Eredmény beszúrása"
 
@@ -950,19 +1050,25 @@ msgstr "WriterAgent: Eredmény beszúrása"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Kimutatástábla létrehozása"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"A(z) '{name}' kép nem található. Használja az image_list-et, vagy hagyja "
-"üresen az image_name mezőt, és válassza ki a grafikát."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Tartomány másolása"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Jelöljön ki egy beágyazott képet, majd futtassa újra."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Képletek írása"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Stílus beállítása"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Cellák egyesítése"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Tartomány rendezése"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -983,12 +1089,12 @@ msgstr "Konverzió befejeződött, eltérésekkel"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} cella ellenőrzése sikertelen.\n"
+"{0} cella ellenőrzése sikertelen (az eredeti képlet megmaradt).\n"
 "Első: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1142,6 +1248,217 @@ msgstr "Hibabejelentés..."
 msgid "More actions..."
 msgstr "További műveletek..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"A dokumentum függőben lévő követett módosításokat tartalmaz, a LibreOffice "
+"pedig úgy építi fel a tárgymutatót, mintha azokat elfogadták volna: az "
+"áthúzott szöveg kimarad (egy teljesen áthúzott címsor üres sort hagy), a "
+"függő beszúrások pedig bekerülnek. Futtassa újra az index_update_all "
+"parancsot, miután a felhasználó elfogadta vagy elutasította a módosításokat."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Tárgymutatók frissítése"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"A tárgymutató újraépítése nem minősül követett módosításnak (Ctrl+Z "
+"visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"Maga a tárgymutató nem követett módosítás: a módosítások elutasítása nem "
+"távolítja el. Az általa lecserélt szöveg egy felhasználói felülvizsgálatra "
+"váró követett törlés, így az a szöveg mindaddig a dokumentumban marad, amíg "
+"a felhasználó el nem fogadja azt. Ne fogadja el vagy utasítsa el saját maga."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"Maga a tárgymutató nem követett módosítás: a módosítások elutasítása nem "
+"távolítja el."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Táblázatcella beállítása"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Sor törlése"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Oszlop törlése"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"A LibreOffice nem tudja követett módosításként rögzíteni a táblázatcellák "
+"egyesítését, ezért a cellák közvetlenül lettek egyesítve, és a módosítások "
+"elvetése nem választja szét őket újra (a Ctrl+Z visszavonja). Tájékoztassa a"
+" felhasználót."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"A LibreOffice rögzíti a táblázatcella sorokra bontását, de oszlopokra "
+"bontását nem, ezért ez a felosztás közvetlenül történt, és a módosítások "
+"elvetése nem vonja vissza (a Ctrl+Z igen). Tájékoztassa a felhasználót."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Táblázat törlése"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Ez a megjegyzésmódosítás nem követett módosítás, ezért a módosítások "
+"elvetése nem vonja vissza (a Ctrl+Z igen). Tájékoztassa a felhasználót."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"A válasz követett módosítás, de a megoldott jelölés nem: a módosítások "
+"elvetése után is megmarad (a Ctrl+Z visszavonja). Tájékoztassa a "
+"felhasználót."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"A megjegyzéssel ellátott szöveg egy függőben lévő követett beszúrás. Ha ezt "
+"a beszúrást a megjegyzés megtartása mellett vetik el, a megjegyzés megmarad "
+"a dokumentumban egy üres pontra vonatkozó megjegyzésként."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"A Változások követése rögzítette a törlést. Ha a felhasználó elveti, a "
+"megjegyzés visszakerül a hozzá tartozó szövegtartomány nélkül (egy pontra "
+"vonatkozó megjegyzésként)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Űrlap létrehozása"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Űrlap generálása"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Űrlapvezérlő szerkesztése"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Űrlapvezérlő törlése"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Szövegkeret tulajdonságainak beállítása"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Szövegkeret beszúrása"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Ez a szövegkeret közvetlenül lett beszúrva, és nincs nyomon követve, de az "
+"általa lecserélt szöveg egy nyomon követett törlés, amely a felhasználó "
+"jóváhagyására vár, így az a szöveg továbbra is a dokumentumban van (a Ctrl+Z"
+" mindkettőt visszavonja). Ne fogadja el vagy utasítsa el saját maga. "
+"Tájékoztassa a felhasználót."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Ez a szövegkeret közvetlenül lett beszúrva, és nincs nyomon követve (a "
+"Ctrl+Z visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Szövegkeret törlése"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Szakasz létrehozása"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Szakasz törlése"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Szakaszhasábok beállítása"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Szakaszvédelem beállítása"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Szakasz láthatóságának beállítása"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Szakasz jelszavának beállítása"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Szakasz átnevezése"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Szakasz margóinak beállítása"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"A LibreOffice nem tudja követett módosításként rögzíteni a jegyzet egyéni "
+"jelölésének megváltoztatását, ezért a jelölés közvetlenül módosult, és a "
+"módosítások elvetése nem állítja vissza (a Ctrl+Z visszavonja). Tájékoztassa"
+" a felhasználót."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Teljes módosítás elfogadása (ügynök)"
@@ -1149,6 +1466,14 @@ msgstr "Teljes módosítás elfogadása (ügynök)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Teljes módosítás elutasítása (ügynök)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Objektum beszúrása"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Szöveg cseréje"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1210,22 +1535,22 @@ msgstr "Nincs felülvizsgálandó ügynökmódosítás ebben a dokumentumban."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"Itt egyik sem oldható fel – mindegyik átfedésben van az Ön saját követett "
-"módosításaival. Ezeket a Szerkesztés > Módosítások követése > Kezelés "
-"menüpontban oldhatja fel."
+"Egyik sem oldható fel itt – mindegyik átfedésben van egy másik követett "
+"módosítással. Oldja fel őket a Szerkesztés > Módosítások követése > Kezelés "
+"menüpontban."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"%(resolved)d / %(total)d feloldva. A többi átfedésben van az Ön saját "
-"követett módosításaival – azokat a Szerkesztés > Módosítások követése > "
-"Kezelés menüpontban oldhatja fel."
+"%(resolved)d/%(total)d feloldva. A többi átfedésben van egy másik követett "
+"módosítással – oldja fel azokat a Szerkesztés > Módosítások követése > "
+"Kezelés menüpontban."
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1235,10 +1560,6 @@ msgstr "Először helyezze a kurzort egy kiemelt ügynök-módosításra."
 msgid "Review agent changes"
 msgstr "Ügynök-módosítások áttekintése"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Ügynökmódosítások feloldása"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Módosítás elfogadása"
@@ -1247,22 +1568,118 @@ msgstr "Módosítás elfogadása"
 msgid "Reject this change"
 msgstr "Módosítás elutasítása"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"A klónozott blokk közvetlenül lett beszúrva, és nincs követve (a Ctrl+Z "
+"visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"A forrásblokk függőben lévő, {authors} által végzett beszúrásokat tartalmaz."
+" A klónozás nem került rögzítésre, így a másolat ezt a szöveget közönséges "
+"szövegként kezeli, amely akkor is megmarad, ha ezeket a beszúrásokat "
+"elutasítják; az áthúzott szöveg kimaradt. Tájékoztassa a felhasználót. "
+"Ahhoz, hogy a felülvizsgálatot követő másolatot kapjon, kérje meg a "
+"felhasználót, hogy először fogadja el vagy utasítsa el a függőben lévő "
+"módosításokat, vagy kapcsolja be a Módosítások követése funkciót, hogy a "
+"klón rögzítésre kerüljön."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Az előnézeti kép dekódolása nem sikerült."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Kép beszúrása"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Kép beszúrása élőfejbe/élőlábba"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Kép cseréje"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"A LibreOffice nem tudja a kép helyben történő cseréjét követett "
+"módosításként rögzíteni, ezért a csere közvetlenül történt, és nem "
+"utasítható el (a Ctrl+Z visszavonja). Tájékoztassa a felhasználót."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Képtulajdonságok beállítása"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Kép vágása és kiemelése"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"A LibreOffice nem tudja a(z) %s törlését követett módosításként rögzíteni, "
+"ezért a törlés közvetlenül történt, és nem utasítható el (a Ctrl+Z "
+"visszavonja). Tájékoztassa a felhasználót."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"A kijelölés követett beszúrásokat vagy törléseket tartalmaz. Előbb fogadja "
-"el vagy utasítsa el ezeket a módosításokat. A kijelölés nem módosult."
+"A kijelölés követett módosításokat tartalmaz. Először fogadja el vagy "
+"utasítsa el azokat. A kijelölés nem módosult."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"A kijelölés táblázatot tartalmaz. A Kijelölés szerkesztése és a Kijelölés "
+"kiterjesztése csak szövegen működik: jelöljön ki szöveget a táblázaton kívül"
+" vagy egy cellán belül. A kijelölés nem módosult."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Ez a dokumentum táblázatot tartalmaz. A teljes dokumentum átírása csak "
+"táblázat nélküli szöveges dokumentumokon működik."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Nem sikerült a streamelt szöveget a dokumentumba írni: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Az átnevezett vagy törölt címsorokra mutató hivatkozások nem mindegyike "
+"frissíthető: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Kijelölés szerkesztése"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1281,6 +1698,10 @@ msgstr ""
 "Nem sikerült a streamelt szerkesztést egyetlen követett módosításba "
 "összevonni. A generált szöveg megmaradt, de továbbra is több követett "
 "módosításként jelenhet meg."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Kijelölés kiterjesztése"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1315,6 +1736,17 @@ msgstr "A dokumentum üres."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Kijelölés szerkesztése"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Az élőfej vagy élőláb, illetve annak automatikus magasságának bekapcsolása "
+"törölte a dokumentum visszavonási előzményeit (a LibreOffice ezt minden "
+"oldalsílus-módosításnál megteszi), így a Ctrl+Z nem tudja visszavonni ezt a "
+"módosítást vagy a korábbi szerkesztéseket. Tájékoztassa a felhasználót."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Nincs elérhető automatikus csere."
@@ -1335,6 +1767,10 @@ msgstr "Válasszon egy cserét az alábbiak közül."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI nyelvhelyesség"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Stílus klónozása"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1423,6 +1859,10 @@ msgstr "LaTeX-konverziós hiba"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Váratlan hiba történt a LaTeX beszúrása közben."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Képlet beszúrása"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1722,6 +2162,21 @@ msgid "Tool: %s"
 msgstr "Eszköz: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "ez a szerkesztő"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Mentse a módosításokat a következőben: {0}?\n"
+"\n"
+"Az Igen menti őket a váltás előtt. A Nem elveti őket. A Mégse megtartja az aktuális szerkesztőt."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Másolva!"
 
@@ -1833,10 +2288,6 @@ msgid ""
 msgstr ""
 "Csak a képlettel válaszoljon. =-jellel kell kezdődnie. Használjon angol "
 "függvényneveket. Ne használjon prózát vagy markdown formázást."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "A képletet nem sikerült beszúrni."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2343,6 +2794,11 @@ msgstr "Fekvő (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Álló (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "A beállítások mentése sikertelen: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2381,6 +2837,10 @@ msgstr "Kutatási gyorsítótár mentve (kulcs: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "„%s” megnyitása csak olvasható módban."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "az összes lekért oldal"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Webes kutatás befejeződött."
@@ -2388,32 +2848,22 @@ msgstr "Webes kutatás befejeződött."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Az Ollama nem jelentett num_ctx értéket, ezért a WriterAgent {0} tokennel "
-"számolt, ami túl kevés az internetes kutatáshoz (a kutatási prompt és az "
-"eszközök önmagukban kb. 2000 tokent igényelnek, plusz a kimeneti tokenek). "
-"Növelje a num_ctx értékét legalább {1}-re (a PARAMETER num_ctx {2} vagy "
-"magasabb értékkel egy Modelfile-ban az ollama create használatával), majd "
-"használja a Kapcsolat tesztelése gombot a Beállításokban (vagy indítsa újra "
-"a LibreOffice-t), és próbálja újra."
+"Figyelmeztetés: a modell kontextusablaka ({0} token) kicsi az internetes "
+"kutatáshoz, így a válasz hiányos lehet. A jobb eredmények érdekében "
+"használjon legalább {1} token kapacitású modellt vagy beállítást.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"A környezeti ablak ({0} token) túl kicsi az internetes kutatáshoz (a "
-"kutatási prompt és az eszközök önmagukban kb. 2000 tokent igényelnek, plusz "
-"a kimeneti tokenek). Növelje a num_ctx értékét legalább {1}-re (vagy váltson"
-" nagyobb környezeti ablakkal rendelkező modellre), és próbálja újra."
+"Figyelmeztetés: A Firefox webes kutatás nem érhető el ({0}; futtassa a `make"
+" vendor` parancsot, ha forrásból telepít). Visszatérés statikus HTTP-re.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2780,13 +3230,6 @@ msgstr "Saját szkriptek"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"A beépített segédek csak olvashatók. Használja a Mentés másként parancsot a "
-"Saját parancsfájlok közé másoláshoz."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2833,6 +3276,12 @@ msgstr "Biztosan törölni szeretné a(z) „{0}” parancsfájlt?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "ez a szkript"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Nincs kijelölt mentendő parancsfájl. Használja a Mentés másként lehetőséget,"
+" vagy válassza a Mentés mellőzése parancsot."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2891,17 +3340,19 @@ msgstr ""
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "A(z) „{0}” nevű szkript már létezik ebben a dokumentumban."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "A(z) „{0}” parancsfájl nem létezik ebben a dokumentumban."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Ez a dokumentum"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"A beépített segédek csak olvashatók. Használja a Mentés másként parancsot a "
+"Saját parancsfájlok közé másoláshoz."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2948,10 +3399,6 @@ msgid "Running..."
 msgstr "Futtatás..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Végrehajtási hiba"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "A(z) „%s” szkript mentve a Saját szkriptek közé."
@@ -2978,6 +3425,10 @@ msgstr "A(z) „%s” szkript létrehozva ebben a dokumentumban."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "A(z) „%s” szkript létrehozva a Saját szkriptek között."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Végrehajtási hiba"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3061,21 +3512,6 @@ msgstr "az inicializáló parancsfájl"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "a LaTeX-képlet"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "ez a szerkesztő"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Mentse a módosításokat a következőben: {0}?\n"
-"\n"
-"Az Igen menti őket a váltás előtt. A Nem elveti őket. A Mégse megtartja az aktuális szerkesztőt."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3163,6 +3599,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "DuckDB vizsgálat sikertelen (lásd: writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "OCR-motor:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Ez az OCR-motor ismeretlen a WriterAgent számára."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "nincs"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "nyelvek:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "A(z) {0} telepítve van, de nem működik: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "A Nemotron OCR nem indítható ebben a virtuális környezetben (venv):"
 
@@ -3181,6 +3638,11 @@ msgstr "Helyi Whisper (opcionális):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "A hátralévő csomagok telepítéséhez:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "a(z) {0} verzió régebbi, mint a szükséges {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3381,6 +3843,13 @@ msgstr "Nem támogatott dokumentumtípus diagram beszúrásához."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "A vizualizációs segéd sikertelen."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr ""
+"A(z) „{helper}” látásalapú elemzés befejeződött. Nem található szöveg. "
+"(időtartam: {time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3609,6 +4078,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"A(z) „{helper}” látásalapú elemzés befejeződött {count} kép esetében. Nem "
+"található szöveg. (időtartam: {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3770,6 +4248,14 @@ msgstr "Alagút tesztelése"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "MCP-alagút tesztje"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"A tunnel-token nem olvasható (a kulcstartó zárolva van?). Oldja fel a "
+"zárolást, majd állítsa le és indítsa újra az MCP-kiszolgálót."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3961,12 +4447,6 @@ msgid "Inserted: {count} characters."
 msgstr "Beszúrva: {count} karakter."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr ""
-"A kép megmaradt, mert az ügynök szerkesztési felülvizsgálata rögzíti a "
-"módosításokat."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Az előnézeti dokumentum létrehozása sikertelen."
 
@@ -3974,22 +4454,15 @@ msgstr "Az előnézeti dokumentum létrehozása sikertelen."
 msgid "Could not render the preview page."
 msgstr "Nem sikerült megjeleníteni az előnézeti oldalt."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Jelöljön ki egy beágyazott képet (vagy egy képeket tartalmazó tartományt), "
-"majd futtassa újra."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "A(z) „{name}” kép exportálása nem sikerült: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Nem sikerült exportálni a kijelölt képet: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "A(z) „{name}” kép exportálása nem sikerült: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -4031,6 +4504,10 @@ msgid "OCR complete."
 msgstr "Az OCR kész."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR kész. Nem található szöveg."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "Az OCR kész (csak szöveg visszaadva; nincs beillesztve)."
 
@@ -4047,6 +4524,19 @@ msgid ""
 msgstr ""
 "A Draw és az Impress csak látásszöveget ad vissza; hagyja ki az "
 "insert_into_document paramétert, vagy állítsa false értékre."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Forrásképek törölve: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"A kép megmaradt, mert a LibreOffice nem tudja követett módosításként "
+"rögzíteni a törlését."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4076,6 +4566,14 @@ msgstr "A kép el lett távolítva az OCR-beszúrás során."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: OCR beillesztése"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Ez a WriterAgent-verzió az opcionális `plugin.tests` tesztmodulok nélkül "
+"készült."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4738,14 +5236,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Ki (statikus HTTP)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Gyorsítótár maximuma (MB)"
@@ -5327,13 +5828,14 @@ msgid "Document timeout (s)"
 msgstr "Dokumentum időtúllépése (mp)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"A Docling feldolgozását állítja le egy dokumentumnál ennyi másodperc után, "
-"és megtartja az addig elkészült oldalakat. A modell letöltése és betöltése "
-"nem számít bele. A 0 érték kikapcsolja a korlátozást."
+"Ennyi másodperc után leállítja egy dokumentum Docling-feldolgozását. PDF "
+"esetén a már elkészült oldalak megmaradnak; kép esetén nem lesz szöveg. A "
+"modell letöltése és betöltése nem számít bele. A 0 érték kikapcsolja a "
+"korlátozást."
 
 msgid "OCR engine"
 msgstr "OCR-motor"

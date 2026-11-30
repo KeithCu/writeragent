@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Latvian <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Pēdējais aģenta labojums atsaukts ({0} soļi)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "Neizdevās izdzēst attēlu: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice nevar ierakstīt šī attēla dzēšanu kā izsekojamu izmaiņu, tāpēc "
+"tas tika saglabāts. Lūdziet lietotājam to izdzēst."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "Attēls nav atrasts."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "Neizdevās izdzēst attēlu: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Atlasiet iegultu attēlu (vai diapazonu, kas satur attēlus), pēc tam "
+"palaidiet vēlreiz."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Atlasiet iegultu attēlu un palaidiet vēlreiz."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"Attēls '{name}' nav atrasts. Izmantojiet image_list vai atstājiet image_name"
+" tukšu un atlasiet grafisko elementu."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,37 +83,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Notiek vietējā OCR apstrāde atlasītajam(-iem) attēlam(-iem)..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Specializēts uzdevums ({domain}) pabeigts."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Aģenta izmaiņu atrisināšana"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Kļūda"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Marķieris ir atslēgu saišķī, bet to nevarēja nolasīt; atbloķējiet atslēgu "
-"saišķi, lai to redzētu."
+"Atbloķējiet atslēgu saišķi vai notīriet lauku Token pirms šī servera "
+"pārdēvēšanas."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"Marķieris ir atslēgu saišķī, bet to nevarēja nolasīt. Atbloķējiet atslēgu "
+"saišķi, lai to redzētu, vai notīriet lauku Token, lai to noņemtu."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Serveris ar nosaukumu {name} jau eksistē."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Atbloķējiet atslēgu saišķi pirms šī servera pārdēvēšanas."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -188,6 +218,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "Modelis neatgrieza tekstu. Mēģiniet vēlreiz."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Ievietot tabulu"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Lapas komentārs"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Šī forma tika ievietota tieši un netiek izsekota (Ctrl+Z to atsauc). "
+"Informējiet lietotāju."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Šī forma tika mainīta tieši un netiek izsekota (Ctrl+Z to atsauc). "
+"Informējiet lietotāju."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Šī forma tika dzēsta tieši un netiek izsekota (Ctrl+Z to atsauc). "
+"Informējiet lietotāju."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice neieraksta atsaukšanas darbību formas dzēšanai grupā, tāpēc šo "
+"dzēšanu nevar atsaukt un Ctrl+Z atgriež rediģējumu pirms tās. Informējiet "
+"lietotāju."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Tā arī nav izsekojama izmaiņa."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Dzēst formu"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -458,9 +538,13 @@ msgstr ""
 " konteksta logu."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "AI nodrošinātājs"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "HTTP kļūda {0} no AI pakalpojumu sniedzēja: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "HTTP kļūda {0} no {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -887,6 +971,10 @@ msgstr ""
 "vairāk Python šūnu (atklāšanas limits). Lapa tika atstāta nesaistīta, lai "
 "nepilnīgs saraksts netiktu uzskatīts par pilnīgu."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Ievietot grafiku"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -932,7 +1020,19 @@ msgstr "Vizualizācijas palīgs neatgrieza attēla datus."
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Ievietot HTML"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Ievietot diagrammu"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Šī diagramma tika ievietota tieši un netiek izsekota (Ctrl+Z to atsauc). "
+"Paziņot lietotājam."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Ievietot rezultātu"
 
@@ -940,19 +1040,25 @@ msgstr "WriterAgent: Ievietot rezultātu"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Izveidot pārskata tabulu"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"Attēls '{name}' nav atrasts. Izmantojiet image_list vai atstājiet image_name"
-" tukšu un atlasiet grafisko elementu."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Kopēt apgabalu"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Atlasiet iegultu attēlu un palaidiet vēlreiz."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Rakstīt formulas"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Iestatīt stilu"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Apvienot šūnas"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Kārtot apgabalu"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -973,12 +1079,12 @@ msgstr "Konvertēšana pabeigta ar neatbilstībām"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} šūna(s) netika verificētas.\n"
+"{0} šūna(-s) netika verificēta(-s) (sākotnējā formula saglabāta).\n"
 "Pirmā: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1132,6 +1238,211 @@ msgstr "Ziņot par kļūdu..."
 msgid "More actions..."
 msgstr "Vairāk darbību..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"Dokumentā ir neapstiprinātas izmaiņas, un LibreOffice veido rādītāju tā, it "
+"kā tās būtu pieņemtas: svītrotais teksts tiek izlaists (pilnībā svītrots "
+"virsraksts atstāj tukšu rindu) un neapstiprinātie ievietojumi tiek iekļauti."
+" Palaidiet index_update_all vēlreiz pēc tam, kad lietotājs tās ir pieņēmis "
+"vai noraidījis."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Atjaunināt rādītājus"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"Rādītāja pārbūve netiek reģistrēta kā izmaiņa (Ctrl+Z to atsauc). "
+"Informējiet lietotāju."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"Pats rādītājs nav izmaiņa: izmaiņu noraidīšana to nedzēš. Teksts, ko tas "
+"aizstāja, ir svītrojums, kas gaida lietotāja pārskatīšanu, tāpēc šis teksts "
+"joprojām atrodas dokumentā, līdz lietotājs to pieņem. Nepieņemiet un "
+"nenoraidiet to pats."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr "Pats rādītājs nav izmaiņa: izmaiņu noraidīšana to nedzēš."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Iestatīt tabulas šūnu"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Dzēst rindu"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Dzēst kolonnu"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nevar ierakstīt tabulas šūnu apvienošanu kā izsekojamas "
+"izmaiņas, tāpēc šūnas tika apvienotas tieši, un izmaiņu noraidīšana tās "
+"nesadala atpakaļ (Ctrl+Z to atsauc). Informējiet lietotāju."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice ieraksta tabulas šūnas sadalīšanu rindās, bet ne kolonnās, tāpēc"
+" šī sadalīšana tika veikta tieši, un izmaiņu noraidīšana to neatceļ (Ctrl+Z "
+"to atceļ). Informējiet lietotāju."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Dzēst tabulu"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Šī komentāra izmaiņa nav izsekojama izmaiņa, tāpēc izmaiņu noraidīšana to "
+"neatceļ (Ctrl+Z to atceļ). Informējiet lietotāju."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"Atbilde ir izsekojama izmaiņa, bet atrisinājuma atzīme nav: tā paliek pēc "
+"izmaiņu noraidīšanas (Ctrl+Z to atsauc). Informējiet lietotāju."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"Komentētais teksts ir neapstiprināts izsekojamais ievietojums. Ja šis "
+"ievietojums tiek noraidīts, kamēr komentārs tiek saglabāts, komentārs paliek"
+" dokumentā kā komentārs tukšā punktā."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Izmaiņu izsekošana ierakstīja dzēšanu. Ja lietotājs to noraida, komentārs "
+"atgriežas bez teksta apgabala, kuram tas bija pievienots (kā komentārs vienā"
+" punktā)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Izveidot veidlapu"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Ģenerēt veidlapu"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Rediģēt veidlapas vadīklu"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Dzēst formas vadīklu"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Iestatīt teksta rāmja rekvizītus"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Ievietot teksta rāmi"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Šis teksta rāmis tika ievietots tieši un netiek izsekots, taču teksts, ko "
+"tas aizstāja, ir izsekojams dzēsums, kas gaida lietotāja pārskatīšanu, tāpēc"
+" šis teksts joprojām atrodas dokumentā (Ctrl+Z atceļ abus). Nepieņemiet un "
+"noraidiet to pats. Informējiet lietotāju."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Šis teksta rāmis tika ievietots tieši un netiek izsekots (Ctrl+Z to atceļ). "
+"Informējiet lietotāju."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Dzēst teksta rāmi"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Izveidot sadaļu"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Dzēst sadaļu"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Iestatīt sadaļas kolonnas"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Iestatīt sadaļas aizsardzību"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Iestatīt sadaļas redzamību"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Iestatīt sadaļas paroli"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Pārdēvēt sadaļu"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Iestatīt sadaļas malas"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nevar ierakstīt piezīmes pielāgotās atzīmes maiņu kā izsekojamas"
+" izmaiņas, tāpēc atzīme tika mainīta tieši, un izmaiņu noraidīšana to "
+"neatjauno (Ctrl+Z to atsauc). Informēt lietotāju."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Pieņemt visu izmaiņu (aģents)"
@@ -1139,6 +1450,14 @@ msgstr "Pieņemt visu izmaiņu (aģents)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Noraidīt visu izmaiņu (aģents)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Ievietot objektu"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Aizstāt tekstu"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1200,22 +1519,20 @@ msgstr "Šajā dokumentā nav aģenta izmaiņu, ko pārskatīt."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"Nevienu nevarēja atrisināt šeit — katra no tām pārklājas ar kādu no jūsu "
-"pašu izsekojamām izmaiņām. Atrisiniet tās izvēlnē Rediģēt > Izmaiņu "
-"izsekošana > Pārvaldīt."
+"Šeit neko nevarēja atrisināt — katra izmaiņa pārklājas ar citu izsekoto "
+"izmaiņu. Risiniet tās, izmantojot Rediģēt > Izmaiņu izsekošana > Pārvaldīt."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"Atrisinātas %(resolved)d no %(total)d. Pārējās pārklājas ar jūsu pašu "
-"izsekojamām izmaiņām — atrisiniet tās izvēlnē Rediģēt > Izmaiņu izsekošana >"
-" Pārvaldīt."
+"Atrisinātas %(resolved)d no %(total)d. Pārējās pārklājas ar citu izsekoto "
+"izmaiņu — risiniet tās, izmantojot Rediģēt > Izmaiņu izsekošana > Pārvaldīt."
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1225,10 +1542,6 @@ msgstr "Vispirms novietojiet kursoru uz izceltas aģenta izmaiņas."
 msgid "Review agent changes"
 msgstr "Pārskatīt aģenta izmaiņas"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Aģenta izmaiņu atrisināšana"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Pieņemt šo izmaiņu"
@@ -1237,22 +1550,116 @@ msgstr "Pieņemt šo izmaiņu"
 msgid "Reject this change"
 msgstr "Noraidīt šo izmaiņu"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"Klonētais bloks tika ievietots tieši un netiek izsekots (Ctrl+Z to atsauc). "
+"Informēt lietotāju."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"Avota bloks satur neapstiprinātus izsekojamus ievietojumus no {authors}. "
+"Klonēšana netika reģistrēta, tāpēc kopija satur šo tekstu kā parastu tekstu,"
+" kas paliek pat tad, ja šie ievietojumi tiek noraidīti; svītrotais teksts "
+"tika izlaists. Informējiet lietotāju. Lai iegūtu kopiju, kas seko "
+"pārskatīšanai, lūdziet lietotājam vispirms apstiprināt vai noraidīt "
+"neapstiprinātās izmaiņas vai ieslēgt izmaiņu izsekošanu (Track Changes), lai"
+" klons tiktu reģistrēts."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Neizdevās atšifrēt priekšskatījuma attēlu."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Ievietot attēlu"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Ievietot attēlu galvenē/kājenē"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Aizstāt attēlu"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice nevar reģistrēt attēla aizstāšanu kā izsekojamu izmaiņu, tāpēc "
+"tas tika aizstāts tieši un to nevar noraidīt (Ctrl+Z atceļ darbību). "
+"Informējiet lietotāju."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Iestatīt attēla rekvizītus"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Apgriezt un izcelt attēlu"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nevar reģistrēt %s dzēšanu kā izsekojamu izmaiņu, tāpēc tas tika"
+" izdzēsts tieši un to nevar noraidīt (Ctrl+Z atceļ darbību). Informējiet "
+"lietotāju."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Šī atlase satur izsekotus ievietojumus vai dzēsumus. Vispirms pieņemiet vai "
-"noraidiet šīs izmaiņas. Atlase netika modificēta."
+"Šī atlase satur izsekojamas izmaiņas. Vispirms apstipriniet vai noraidiet "
+"tās. Atlase netika modificēta."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Šī atlase ietver tabulu. Rediģēt atlasi (Edit Selection) un Paplašināt "
+"atlasi (Extend Selection) darbojas tikai ar tekstu: atlasiet tekstu ārpus "
+"tabulas vai vienas šūnas iekšpusē. Atlase netika modificēta."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Šis dokuments satur tabulu. Visa dokumenta pārrakstīšana darbojas teksta "
+"dokumentos bez tabulām."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Neizdevās ierakstīt straumēto tekstu dokumentā: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Neizdevās atjaunināt visas saites uz pārdēvētu vai dzēstu virsrakstu: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Rediģēt atlasi"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1269,6 +1676,10 @@ msgstr ""
 "Neizdevās apvienot straumēto labojumu vienā izsekotā izmaiņā. Ģenerētais "
 "teksts tika saglabāts, taču tas joprojām var parādīties kā vairākas "
 "izsekotas izmaiņas."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Paplašināt atlasi"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1301,6 +1712,17 @@ msgstr "Dokuments ir tukšs."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Rediģēt atlasi"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Galvenes vai kājenes, vai to automātiskā augstuma ieslēgšana izdzēsa "
+"dokumenta atsaukšanas vēsturi (LibreOffice to dara pie katras lapas stila "
+"maiņas), tāpēc Ctrl+Z nevar atsaukt šīs vai iepriekšējās izmaiņas. Informēt "
+"lietotāju."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Automātiska aizstāšana nav pieejama."
@@ -1323,6 +1745,10 @@ msgstr "Izvēlieties aizstāšanu zemāk."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI gramatika"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Klonēt stilu"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1410,6 +1836,10 @@ msgstr "LaTeX konvertēšanas kļūda"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "LaTeX ievietošanas laikā radās neparedzēta kļūda."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Ievietot formulu"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1709,6 +2139,21 @@ msgid "Tool: %s"
 msgstr "Rīks: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "šis redaktors"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Saglabāt izmaiņas dokumentā {0}?\n"
+"\n"
+"Jā saglabā tās pirms pārslēgšanās. Nē atmet tās. Atcelt patur pašreizējo redaktoru."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Nokopēts!"
 
@@ -1821,10 +2266,6 @@ msgid ""
 msgstr ""
 "Atbildiet tikai ar formulu. Tai jāsākas ar =. Izmantojiet angļu valodas "
 "funkciju nosaukumus. Bez teksta vai markdown formatējuma."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "Neizdevās ievietot formulu."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2329,6 +2770,11 @@ msgstr "Ainava (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Portrets (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "Neizdevās saglabāt iestatījumus: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2367,6 +2813,10 @@ msgstr "Pētījumu kešatmiņa saglabāta (atslēga: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "Atver '%s' lasīšanai tikai režīmā."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "visas ielādētās lapas"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Tīmekļa izpēte pabeigta."
@@ -2374,31 +2824,22 @@ msgstr "Tīmekļa izpēte pabeigta."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama neziņoja par num_ctx, tāpēc WriterAgent pieņēma {0} marķierus, kas ir"
-" pārāk maz tīmekļa izpētei (tikai izpētes uzvedne un rīki izmanto aptuveni "
-"2000 marķierus, plus izvades marķieri). Palieliniet num_ctx vismaz līdz {1} "
-"(izmantojot PARAMETER num_ctx {2} vai augstāku Modelfile failā ar ollama "
-"create), pēc tam izmantojiet Test Connection iestatījumos (vai restartējiet "
-"LibreOffice) un mēģiniet vēlreiz."
+"Brīdinājums: modeļa konteksta logs ({0} žetoni) ir pārāk mazs tīmekļa "
+"izpētei, tāpēc atbilde var būt nepilnīga. Lai iegūtu labākus rezultātus, "
+"izmantojiet modeli vai iestatījumu ar vismaz {1} žetoniem.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"Konteksta logs ({0} marķieri) ir pārāk mazs tīmekļa izpētei (tikai izpētes "
-"uzvedne un rīki izmanto aptuveni 2000 marķierus, plus izvades marķieri). "
-"Palieliniet num_ctx vismaz līdz {1} (vai pārslēdzieties uz modeli ar lielāku"
-" konteksta logu) un mēģiniet vēlreiz."
+"Brīdinājums: Firefox tīmekļa izpēte nav pieejama ({0}; palaidiet `make "
+"vendor`, ja izvietojat no pirmkoda). Pārslēdzos uz statisko HTTP.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2763,13 +3204,6 @@ msgstr "Mani skripti"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Iebūvētie palīgi ir tikai lasāmi. Izmantojiet \"Saglabāt kā\", lai kopētu "
-"vienu no tiem uz \"Mani skripti\"."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2813,6 +3247,12 @@ msgstr "Vai tiešām vēlaties dzēst skriptu '{0}'?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "šis skripts"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Nav atlasīts skripts, ko saglabāt. Izmantojiet Saglabāt kā vai izvēlieties "
+"Nesaglabāt."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2867,17 +3307,19 @@ msgstr "'{0}' ir rezervēts darbgrāmatas inicializācijas skriptam."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Skripts ar nosaukumu '{0}' šajā dokumentā jau pastāv."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "Skripts '{0}' šajā dokumentā neeksistē."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Šis dokuments"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Iebūvētie palīgi ir tikai lasāmi. Izmantojiet \"Saglabāt kā\", lai kopētu "
+"vienu no tiem uz \"Mani skripti\"."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2924,10 +3366,6 @@ msgid "Running..."
 msgstr "Notiek izpilde..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Izpildes kļūda"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "Skripts '%s' saglabāts mapē \"My Scripts\"."
@@ -2954,6 +3392,10 @@ msgstr "Skripts '%s' izveidots šajā dokumentā."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "Skripts '%s' izveidots mapē \"My Scripts\"."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Izpildes kļūda"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3037,21 +3479,6 @@ msgstr "inicializācijas skripts"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "LaTeX formula"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "šis redaktors"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Saglabāt izmaiņas dokumentā {0}?\n"
-"\n"
-"Jā saglabā tās pirms pārslēgšanās. Nē atmet tās. Atcelt patur pašreizējo redaktoru."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3139,6 +3566,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "DuckDB pārbaude neizdevās (skatīt writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "OCR dzinis:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Šis OCR dzinis nav zināms WriterAgent."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "nav"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "valodas:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} ir instalēts, bet nedarbojas: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "Nemotron OCR nevar startēt šajā venv:"
 
@@ -3157,6 +3605,11 @@ msgstr "Vietējais Whisper (neobligāti):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "Lai instalētu atlikušās pakotnes:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "versija {0} ir vecāka par nepieciešamo {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3357,6 +3810,11 @@ msgstr "Neatbalstīts dokumenta tips diagrammas ievietošanai."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Vizualizācijas palīgs neizdevās."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr "Vision '{helper}' pabeigts. Teksts nav atrasts. (aizņēma {time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3578,6 +4036,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"Vision '{helper}' pabeigts {count} attēliem. Teksts nav atrasts. (aizņēma "
+"{time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3739,6 +4206,14 @@ msgstr "Testēt tuneli"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "MCP tuneļa tests"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"neizdevās nolasīt tuneļa pilnvaru (atslēgu saišķis bloķēts?). Atbloķējiet "
+"to, pēc tam apturiet un palaidiet MCP serveri."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3930,10 +4405,6 @@ msgid "Inserted: {count} characters."
 msgstr "Ievietots: {count} rakstzīmes."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr "Attēls saglabāts, jo aģenta rediģēšanas pārskats reģistrē izmaiņas."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Neizdevās izveidot priekšskatījuma dokumentu."
 
@@ -3941,22 +4412,15 @@ msgstr "Neizdevās izveidot priekšskatījuma dokumentu."
 msgid "Could not render the preview page."
 msgstr "Neizdevās renderēt priekšskatījuma lapu."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Atlasiet iegultu attēlu (vai diapazonu, kas satur attēlus), pēc tam "
-"palaidiet vēlreiz."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "Attēlu '{name}' neizdevās eksportēt: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Neizdevās eksportēt atlasīto attēlu: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "Attēlu '{name}' neizdevās eksportēt: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -3998,6 +4462,10 @@ msgid "OCR complete."
 msgstr "OCR pabeigts."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR pabeigts. Teksts nav atrasts."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR pabeigts (atgriezts tikai teksts; nav ievietots)."
 
@@ -4012,6 +4480,19 @@ msgid ""
 msgstr ""
 "Draw un Impress atgriež tikai vīzijas tekstu; izlaidiet insert_into_document"
 " vai iestatiet to uz false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Avota attēli izdzēsti: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"Attēls saglabāts, jo LibreOffice nevar reģistrēt tā dzēšanu kā izmaiņu "
+"uzskaiti."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4041,6 +4522,14 @@ msgstr "Attēls tika noņemts OCR ievietošanas laikā."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: Ievietot OCR"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Šī WriterAgent versija ir sapakota bez izvēles `plugin.tests` testa "
+"moduļiem."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4703,14 +5192,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Izslēgts (statiskais HTTP)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Kešatmiņas maksimums (MB)"
@@ -5284,13 +5776,13 @@ msgid "Document timeout (s)"
 msgstr "Dokumenta noildze (s)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Pārtrauc Docling dokumenta apstrādi pēc šī sekunžu skaita un saglabā līdz "
-"šim pabeigtās lapas. Modeļa lejupielāde un ielāde netiek skaitīta. 0 atslēdz"
-" ierobežojumu."
+"Aptur Docling dokumenta apstrādi pēc šī sekunžu skaita. PDF saglabā līdz šim"
+" pabeigtās lapas; attēls nedod nekādu tekstu. Modeļa lejupielāde un ielāde "
+"netiek skaitīta. 0 izslēdz ierobežojumu."
 
 msgid "OCR engine"
 msgstr "OCR dzinējs"

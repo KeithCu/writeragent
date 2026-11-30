@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Norwegian Nynorsk <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Angra førre agent-endring ({0} steg)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "Kunne ikkje sletta biletet: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice kan ikkje registrere sletting av dette biletet som ei spora "
+"endring, så det vart behalde. Be brukaren om å slette det."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "Biletet vart ikkje funne."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "Kunne ikkje sletta biletet: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Vel eit innebygd bilete (eller eit område som inneheld bilete), og køyr på "
+"nytt."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Vel eit innebygd bilete, og køyr på nytt."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"Biletet '{name}' vart ikkje funne. Bruk image_list eller lat image_name vere"
+" tomt og vel grafikken."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,37 +83,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Køyrer lokal OCR på valt bilete/bilete..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Spesialisert oppgåve ({domain}) fullført."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Løys agentendringar"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Feil"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Tokenet ligg i nøkkelringen, men kunne ikkje lesast; lås opp nøkkelringen "
-"for å sjå det."
+"Lås opp nøkkelringen eller tøm feltet for token før du endrar namn på denne "
+"tenaren."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"Tokenet ligg i nøkkelringen, men kunne ikkje lesast. Lås opp nøkkelringen "
+"for å sjå det, eller tøm feltet for token for å fjerne det."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Ein tenar med namnet {name} finst allereie."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Lås opp nøkkelringen før du endrar namn på denne tenaren."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -188,6 +218,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "Modellen returnerte ingen tekst. Prøv på nytt."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Set inn tabell"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Sidekommentar"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Denne forma vart sett inn direkte og vert ikkje spora (Ctrl+Z angrar "
+"handlinga). Sei frå til brukaren."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Denne forma vart endra direkte og vert ikkje spora (Ctrl+Z angrar "
+"handlinga). Sei frå til brukaren."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Denne forma vart sletta direkte og vert ikkje spora (Ctrl+Z angrar "
+"handlinga). Sei frå til brukaren."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice registrerer ikkje noko angresteg for sletting av ei form inne i "
+"ei gruppe, så denne slettinga kan ikkje angrast, og Ctrl+Z går tilbake til "
+"redigeringa før dette. Sei frå til brukaren."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Det er heller ikkje ei spora endring."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Slett figur"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -458,9 +538,13 @@ msgstr ""
 "eit for lite kontekstvindauge."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "AI-tilbydar"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "HTTP-feil {0} frå AI-leverandør: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "HTTP-feil {0} frå {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -881,6 +965,10 @@ msgstr ""
 "fleire Python-celler (oppdagingsgrense). Arket vart ikkje endra, slik at ei "
 "delvis liste ikkje vert behandla som fullstendig."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Set inn plott"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -926,7 +1014,19 @@ msgstr "Visualiseringshjelparen returnerte ikkje noko bildeinnhald."
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Set inn HTML"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Set inn diagram"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Dette diagrammet vart sett inn direkte og vert ikkje spora (Ctrl+Z angrar "
+"handlinga). Sei frå til brukaren."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Set inn resultat"
 
@@ -934,19 +1034,25 @@ msgstr "WriterAgent: Set inn resultat"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Opprett pivottabell"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"Biletet '{name}' vart ikkje funne. Bruk image_list eller lat image_name vere"
-" tomt og vel grafikken."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Kopier område"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Vel eit innebygd bilete, og køyr på nytt."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Skriv formlar"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Set stil"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Slå saman celler"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Sorter område"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -967,12 +1073,12 @@ msgstr "Konvertering ferdig med avvik"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} celle(r) vart ikkje verifisert.\n"
+"{0} celle(r) vart ikkje stadfesta (opphavleg formel er behalde).\n"
 "Første: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1126,6 +1232,214 @@ msgstr "Rapporter feil..."
 msgid "More actions..."
 msgstr "Fleire handlingar..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"Dokumentet inneheld ubehandla sporingsendringar, og LibreOffice byggjer "
+"indeksen som om dei var godtekne: overstreka tekst vert utelaten (ei heil "
+"overstreka overskrift etterlèt ei tom rad) og ubehandla innsetjingar vert "
+"tekne med. Køyr index_update_all på nytt etter at brukaren har godteke eller"
+" avvist dei."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Oppdater indeksar"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"Indeksgjenoppbygginga vert ikkje registrert som ei sporingsendring (Ctrl+Z "
+"angrar ho). Gje beskjed til brukaren."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"Sjølve indeksen er ikkje ei sporingsendring: å avvisa endringar fjernar han "
+"ikkje. Teksten han erstatta er ei spora sletting som ventar på brukaren si "
+"vurdering, så den teksten er framleis i dokumentet heilt til brukaren godtek"
+" han. Ikkje godta eller avvis han sjølv."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"Sjølve indeksen er ikkje ei sporingsendring: å avvisa endringar fjernar han "
+"ikkje."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Set tabellcelle"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Slett rad"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Slett kolonne"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice kan ikkje registrere samanslåing av tabellceller som ei spora "
+"endring, så cellene vart slått saman direkte, og avvising av endringar vil "
+"ikkje dele dei opp att (Ctrl+Z angrar dette). Sei frå til brukaren."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice registrerer deling av ei tabellcelle i rader, men ikkje i "
+"kolonnar, så denne delinga vart gjort direkte, og avvising av endringar vil "
+"ikkje angre ho (Ctrl+Z gjer det). Sei frå til brukaren."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Slett tabell"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Denne kommentarendringa er ikkje ei spora endring, så avvising av endringar "
+"vil ikkje angre ho (Ctrl+Z gjer det). Sei frå til brukaren."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"Svaret er ei spora endring, men merket for løyst kommentar er det ikkje: det"
+" blir verande etter at endringar er avviste (Ctrl+Z angrar dette). Sei frå "
+"til brukaren."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"Den kommenterte teksten er ei venta spora innsetjing. Viss innsetjinga blir "
+"avvist medan kommentaren blir behalden, blir kommentaren verande i "
+"dokumentet som ein kommentar på eit tomt punkt."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Spor endringar registrerte slettinga. Viss brukaren avviser ho, kjem "
+"kommentaren tilbake utan tekstområdet han var knytt til (som ein kommentar "
+"på eitt punkt)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Opprett skjema"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Generer skjema"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Rediger skjemakontroll"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Slett skjemakontroll"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Set eigenskapar for tekstramme"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Set inn tekstramme"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Denne tekstramma vart sett inn direkte og vert ikkje spora, men teksten ho "
+"erstatta er ei spora sletting som ventar på brukaren si godkjenning, så "
+"teksten er framleis i dokumentet (Ctrl+Z angrar begge). Ikkje godta eller "
+"avvis ho sjølv. Sei frå til brukaren."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Denne tekstramma vart sett inn direkte og vert ikkje spora (Ctrl+Z angrar "
+"ho). Sei frå til brukaren."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Slett tekstramme"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Opprett seksjon"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Slett seksjon"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Set seksjonskolonnar"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Set seksjonsvern"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Set synlegheit for seksjon"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Set passord for seksjon"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Gje nytt namn til seksjon"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Set margar for seksjon"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice kan ikkje registrera endring av det tilpassa merket til ein note"
+" som ei spora endring, så merket vart endra direkte, og avvising av "
+"endringar vil ikkje gjenoppretta det (Ctrl+Z angrar). Informer brukaren."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Godta heile endringa (agent)"
@@ -1133,6 +1447,14 @@ msgstr "Godta heile endringa (agent)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Avvis heile endringa (agent)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Set inn objekt"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Erstatt tekst"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1194,20 +1516,20 @@ msgstr "Ingen agentendringar å sjå over i dette dokumentet."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"Ingen kunne løysast her – kvar av dei overlappar med ei av dine eigne "
-"sporingsendringar. Løys dei frå Rediger > Spor endringar > Behandle."
+"Ingen kunne løysast her – kvar av dei overlappar med ei anna spora endring. "
+"Løys dei frå Rediger > Spor endringar > Behandle."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"Løyste %(resolved)d av %(total)d. Resten overlappar med dine eigne "
-"sporingsendringar – løys desse frå Rediger > Spor endringar > Behandle."
+"Løyste %(resolved)d av %(total)d. Resten overlappar med ei anna spora "
+"endring – løys desse frå Rediger > Spor endringar > Behandle."
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1217,10 +1539,6 @@ msgstr "Plasser markøren på ei utheva agentendring først."
 msgid "Review agent changes"
 msgstr "Gå gjennom agentendringar"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Løys agentendringar"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Godta denne endringa"
@@ -1229,22 +1547,115 @@ msgstr "Godta denne endringa"
 msgid "Reject this change"
 msgstr "Avvis denne endringa"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"Den klona blokka vart sett inn direkte og vert ikkje spora (Ctrl+Z angrar). "
+"Informer brukaren."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"Kjeldeblokka inneheld ventande spora innsetjingar av {authors}. Ingenting "
+"registrerte kloninga, så kopien beheld teksten som vanleg tekst som vert "
+"verande sjølv om innsetjingane vert avviste; overstreka tekst vart utelaten."
+" Informer brukaren. For å få ein kopi som følgjer gjennomgangen, be brukaren"
+" om å godta eller avvisa dei ventande endringane først, eller å slå på «Spor"
+" endringar» slik at kloninga vert registrert."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Kunne ikkje dekoda førehandsvisingsbiletet."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Set inn bilete"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Set inn bilete i topptekst/botntekst"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Erstatt bilete"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice kan ikkje registrera utskifting av eit bilete på staden som ei "
+"spora endring, så det vart erstatta direkte og kan ikkje avvisast (Ctrl+Z "
+"angrar handlinga). Informer brukaren."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Set biletigenskapar"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Beskjer og uthev bilete"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice kan ikkje registrera sletting av ein %s som ei spora endring, så"
+" objektet vart sletta direkte og kan ikkje avvisast (Ctrl+Z angrar "
+"handlinga). Informer brukaren."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Dette utvalet inneheld spora innsetjingar eller slettingar. Godta eller "
-"avvis desse endringane først. Utvalet vart ikkje endra."
+"Dette utvalet inneheld spora endringar. Godta eller avvis dei først. Utvalet"
+" vart ikkje endra."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Dette utvalet inneheld ein tabell. «Rediger utval» og «Utvid utval» fungerer"
+" berre på tekst: vel tekst utanfor tabellen eller inne i éi celle. Utvalet "
+"vart ikkje endra."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Dette dokumentet inneheld ein tabell. Omskriving av heile dokumentet "
+"fungerer berre på tekstdokument utan tabellar."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Klarte ikkje skrive strøymd tekst til dokumentet: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Lenkjer til ei endra eller sletta overskrift kunne ikkje oppdaterast: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Rediger utval"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1263,6 +1674,10 @@ msgstr ""
 "Klarte ikkje å slå saman den strøymde endringa til éi enkelt spora endring. "
 "Den genererte teksten vart teken vare på, men han kan framleis sjå ut som "
 "fleire spora endringar."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Utvid utval"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1297,6 +1712,17 @@ msgstr "Dokumentet er tomt."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Rediger utval"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Aktivering av topptekst eller botntekst, eller automatisk høgd for desse, "
+"tømde angrehistorikken til dokumentet (LibreOffice gjer dette ved kvar "
+"endring av sidestil), så Ctrl+Z kan ikkje angra denne endringa eller "
+"tidlegare redigeringar. Informer brukaren."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Ingen automatisk erstatning er tilgjengeleg."
@@ -1321,6 +1747,10 @@ msgstr "Vel ei erstatning under."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI-grammatikk"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Klon stil"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1408,6 +1838,10 @@ msgstr "LaTeX-konverteringsfeil"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Ein uventa feil oppstod under LaTeX-innsetjing."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Set inn formel"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1705,6 +2139,21 @@ msgid "Tool: %s"
 msgstr "Verktøy: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "denne editoren"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Lagre endringar i {0}?\n"
+"\n"
+"Ja lagrar dei før byte. Nei forkastar dei. Avbryt beheld gjeldande redigeringsprogram."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Kopiert!"
 
@@ -1817,10 +2266,6 @@ msgid ""
 msgstr ""
 "Svar berre med formelen. Han må starte med =. Bruk engelske funksjonsnamn. "
 "Ingen prosa eller markdown."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "Kunne ikkje setje inn formelen."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2325,6 +2770,11 @@ msgstr "Liggande (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Ståande (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "Klarte ikkje lagra innstillingar: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2363,6 +2813,10 @@ msgstr "Forskingsmellomlager lagra (nøkkel: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "Opnar «%s» for skrivebeskytta tilgang."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "alle henta sider"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Nettforsking fullført."
@@ -2370,31 +2824,22 @@ msgstr "Nettforsking fullført."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama rapporterte ikkje num_ctx, så WriterAgent føreset {0} teikn, noko som"
-" er for lite for nettsøk (sjølve søkeførespurnaden og verktøya åleine brukar"
-" om lag 2 000 teikn, pluss utdatatilgang). Auk num_ctx til minst {1} (via "
-"PARAMETER num_ctx {2} eller høgare i ei Modelfile med ollama create), bruk "
-"deretter Test tilkopling i Innstillingar (eller start LibreOffice på nytt) "
-"og prøv igjen."
+"Åtvaring: kontekstvindauget til modellen ({0} teikn) er lite for nettsøk, så"
+" svaret kan vera ufullstendig. Bruk ein modell eller innstilling med minst "
+"{1} teikn for betre resultat.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"Kontekstvindauget ({0} teikn) er for lite for nettsøk (sjølve "
-"søkeførespurnaden og verktøya åleine brukar om lag 2 000 teikn, pluss "
-"utdatatilgang). Auk num_ctx til minst {1} (eller byt til ein modell med eit "
-"større kontekstvindauge) og prøv igjen."
+"Åtvaring: Firefox-nettsøk er ikkje tilgjengeleg ({0}; køyr `make vendor` "
+"viss du distribuerer frå kjeldekode). Går tilbake til statisk HTTP.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2753,13 +3198,6 @@ msgstr "Mine skript"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Innebygde hjelparar er skrivebeskytta. Bruk Lagre som for å kopiere ein til "
-"Mine skript."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2807,6 +3245,11 @@ msgstr "Er du sikker på at du vil slette skriptet «{0}»?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "dette skriptet"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Ingen skript er valde for lagring. Bruk Lagre som eller vel Ikkje lagre."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2858,17 +3301,19 @@ msgstr "«{0}» er reservert for initialiseringsskriptet til arbeidsboka."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Eit skript med namnet «{0}» finst allereie i dette dokumentet."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "Skriptet «{0}» finst ikkje i dette dokumentet."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Dette dokumentet"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Innebygde hjelparar er skrivebeskytta. Bruk Lagre som for å kopiere ein til "
+"Mine skript."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2915,10 +3360,6 @@ msgid "Running..."
 msgstr "Køyrer..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Køyringsfeil"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "Skriptet «%s» er lagra i Mine skript."
@@ -2945,6 +3386,10 @@ msgstr "Skriptet «%s» er oppretta i dette dokumentet."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "Skriptet «%s» er oppretta i Mine skript."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Køyringsfeil"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3028,21 +3473,6 @@ msgstr "initialiseringsskriptet"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "LaTeX-formelen"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "denne editoren"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Lagre endringar i {0}?\n"
-"\n"
-"Ja lagrar dei før byte. Nei forkastar dei. Avbryt beheld gjeldande redigeringsprogram."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3130,6 +3560,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "DuckDB-sjekk feila (sjå writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "OCR-motor:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Denne OCR-motoren er ikkje kjend for WriterAgent."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "ingen"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "språk:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} er installert, men fungerer ikkje: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "Nemotron OCR kan ikkje starta i dette venv-miljøet:"
 
@@ -3148,6 +3599,11 @@ msgstr "Lokal Whisper (valfritt):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "For å installere attverande pakkar:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "versjon {0} er eldre enn kravet på {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3345,6 +3801,11 @@ msgstr "Dokumenttypen støttar ikkje innsetjing av plott."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Visualiseringshjelparen feila."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr "Syn '{helper}' fullført. Ingen tekst funnen. (tok {time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3563,6 +4024,14 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"Syn '{helper}' fullført for {count} bilete. Ingen tekst funnen. (tok {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3721,6 +4190,14 @@ msgstr "Test tunnel"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "MCP-tunneltest"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"tunnel-tokenet kunne ikkje lesast (er nøkkelringen låst?). Lås opp, og stopp"
+" og start deretter MCP-tenaren."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3912,11 +4389,6 @@ msgid "Inserted: {count} characters."
 msgstr "Sette inn: {count} teikn."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr ""
-"Biletet vart behalde fordi Agent-redigeringskontroll tek opp endringar."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Klarte ikkje å opprette førehandsvisingsdokumentet."
 
@@ -3924,22 +4396,15 @@ msgstr "Klarte ikkje å opprette førehandsvisingsdokumentet."
 msgid "Could not render the preview page."
 msgstr "Klarte ikkje å gjere førehandsvisingssida."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Vel eit innebygd bilete (eller eit område som inneheld bilete), og køyr på "
-"nytt."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "Biletet '{name}' kunne ikkje eksporterast: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Kunne ikkje eksportere det valde biletet: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "Biletet '{name}' kunne ikkje eksporterast: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -3981,6 +4446,10 @@ msgid "OCR complete."
 msgstr "OCR fullført."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR fullført. Ingen tekst funnen."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR fullført (berre tekst returnert; ikkje sett inn)."
 
@@ -3995,6 +4464,19 @@ msgid ""
 msgstr ""
 "Draw og Impress returnerer berre synstekst; utelat insert_into_document "
 "eller set han til false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Kjeldebilete sletta: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"Bilete behalde fordi LibreOffice ikkje kan registrere slettinga som ei spora"
+" endring."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4024,6 +4506,14 @@ msgstr "Biletet vart fjerna under OCR-innsetjing."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: Set inn OCR"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Denne WriterAgent-versjonen vart pakka utan dei valfrie "
+"`plugin.tests`-testmodulane."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4683,14 +5173,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Av (statisk HTTP)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Maks cache (MB)"
@@ -5257,13 +5750,13 @@ msgid "Document timeout (s)"
 msgstr "Tidsavbrot for dokument (s)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Stoppar Docling-behandling av eit dokument etter så mange sekund og beheld "
-"sidene som er ferdige så langt. Nedlasting og lasting av modell tel ikkje. 0"
-" slår av grensa."
+"Stoppar Docling-prosessering av eitt dokument etter så mange sekund. Ein PDF"
+" beheld sidene som er ferdige så langt; eit bilete gir ingen tekst. "
+"Nedlasting og lasting av modell tel ikkje med. 0 slår av grensa."
 
 msgid "OCR engine"
 msgstr "OCR-motor"

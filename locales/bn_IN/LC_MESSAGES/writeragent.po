@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Bengali <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "সর্বশেষ এজেন্ট সম্পাদনাটি পূর্বাবস্থায় ফেরানো হয়েছে ({0} ধাপ)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "ছবিটি মুছে ফেলা যায়নি: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice এই ছবি মুছে ফেলাকে ট্র্যাক করা পরিবর্তন হিসেবে রেকর্ড করতে পারে "
+"না, তাই এটি রাখা হয়েছে। ব্যবহারকারীকে এটি মুছে ফেলতে বলুন।"
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "ছবিটি পাওয়া যায়নি।"
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "ছবিটি মুছে ফেলা যায়নি: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"একটি এমবেড করা ছবি (অথবা ছবিসহ একটি পরিসর) নির্বাচন করুন, তারপর পুনরায় "
+"চালান।"
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "একটি এমবেডেড ছবি নির্বাচন করুন, তারপর আবার চালান।"
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"'{name}' ছবিটি পাওয়া যায়নি। image_list ব্যবহার করুন অথবা image_name খালি "
+"রেখে গ্রাফিকটি নির্বাচন করুন।"
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,35 +83,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "নির্বাচিত ছবি(গুলি)-তে স্থানীয় OCR চালানো হচ্ছে..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "বিশেষায়িত কাজ ({domain}) সম্পন্ন হয়েছে।"
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "এজেন্ট পরিবর্তনগুলি সমাধান করুন"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "ত্রুটি"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
-msgstr "টোকেনটি কি-রিং-এ আছে কিন্তু পড়া যায়নি; এটি দেখতে কি-রিং আনলক করুন।"
+"Unlock the keyring or clear the Token field before renaming this server."
+msgstr ""
+"এই সার্ভারের নাম পরিবর্তন করার আগে কি-রিং আনলক করুন অথবা টোকেন ক্ষেত্রটি "
+"খালি করুন।"
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"টোকেনটি কি-রিংয়ে আছে কিন্তু পড়া যায়নি। এটি দেখতে কি-রিং আনলক করুন, অথবা এটি "
+"সরাতে টোকেন ক্ষেত্রটি খালি করুন।"
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "{name} নামের একটি সার্ভার ইতিমধ্যেই বিদ্যমান।"
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "এই সার্ভারের নাম পরিবর্তন করার আগে কি-রিং আনলক করুন।"
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -186,6 +218,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "মডেলটি কোনো টেক্সট প্রদান করেনি। আবার চেষ্টা করুন।"
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: টেবিল সন্নিবেশ করুন"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: পৃষ্ঠার মন্তব্য"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"এই আকৃতিটি সরাসরি সন্নিবেশ করা হয়েছে এবং ট্র্যাক করা হয়নি (Ctrl+Z এটি "
+"পূর্বাবস্থায় ফিরিয়ে আনে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"এই আকৃতিটি সরাসরি পরিবর্তন করা হয়েছে এবং ট্র্যাক করা হয়নি (Ctrl+Z এটি "
+"পূর্বাবস্থায় ফিরিয়ে আনে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"এই আকৃতিটি সরাসরি মুছে ফেলা হয়েছে এবং ট্র্যাক করা হয়নি (Ctrl+Z এটি "
+"পূর্বাবস্থায় ফিরিয়ে আনে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice একটি গ্রুপের ভেতরের আকৃতি মুছে ফেলার জন্য কোনো আনডু ধাপ রেকর্ড "
+"করে না, তাই এই মুছে ফেলাটি পূর্বাবস্থায় ফিরিয়ে আনা সম্ভব নয় এবং Ctrl+Z এর "
+"আগের সম্পাদনাটি ফিরিয়ে আনে। ব্যবহারকারীকে জানান।"
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "এটি কোনো ট্র্যাক করা পরিবর্তনও নয়।"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: আকৃতি মুছুন"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -457,9 +539,13 @@ msgstr ""
 "কনটেক্সট উইন্ডোর সীমা অতিক্রম করেছে।"
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "AI প্রদানকারী"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "AI প্রোভাইডার থেকে HTTP ত্রুটি {0}: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "{1} থেকে HTTP ত্রুটি {0}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -885,6 +971,10 @@ msgstr ""
 "পাইথন সেল পাওয়া গেছে (ডিসকভারি ক্যাপ)। শিটটি অপরিবর্তিত রাখা হয়েছে যাতে "
 "আংশিক তালিকাকে সম্পূর্ণ হিসেবে গণ্য না করা হয়।"
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: প্লট সন্নিবেশ করুন"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -930,7 +1020,19 @@ msgstr "Viz সহায়তাকারী কোনো চিত্র প�
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML সন্নিবেশ করুন"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: চার্ট সন্নিবেশ করুন"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"এই চার্টটি সরাসরি সন্নিবেশ করা হয়েছে এবং ট্র্যাক করা হয়নি (Ctrl+Z এটি "
+"পূর্বাবস্থায় ফিরিয়ে আনে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: ফলাফল সন্নিবেশ করুন"
 
@@ -938,19 +1040,25 @@ msgstr "WriterAgent: ফলাফল সন্নিবেশ করুন"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: পিভট টেবিল তৈরি করুন"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"'{name}' ছবিটি পাওয়া যায়নি। image_list ব্যবহার করুন অথবা image_name খালি "
-"রেখে গ্রাফিকটি নির্বাচন করুন।"
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: পরিসীমা অনুলিপি করুন"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "একটি এমবেডেড ছবি নির্বাচন করুন, তারপর আবার চালান।"
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: সূত্র লিখুন"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: শৈলী নির্ধারণ করুন"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: সেল মার্জ করুন"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: পরিসীমা সাজান"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -972,12 +1080,12 @@ msgstr "অমিল সহ রূপান্তর সম্পন্ন হ�
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} টি সেল যাচাই করা যায়নি।\n"
+"{0} টি সেল যাচাই করা হয়নি (মূল সূত্র রাখা হয়েছে)।\n"
 "প্রথমটি: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1131,6 +1239,217 @@ msgstr "বাগ রিপোর্ট করুন..."
 msgid "More actions..."
 msgstr "আরও কাজ..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"নথিতে অনিষ্পন্ন ট্র্যাক করা পরিবর্তন রয়েছে এবং LibreOffice সূচকটি এমনভাবে "
+"তৈরি করে যেন সেগুলি গৃহীত হয়েছে: কাটা পাঠ্য বাদ দেওয়া হয়েছে (একটি সম্পূর্ণ "
+"কাটা শিরোনাম একটি ফাঁকা সারি রেখে যায়) এবং অনিষ্পন্ন সন্নিবেশগুলি "
+"অন্তর্ভুক্ত করা হয়েছে। ব্যবহারকারী সেগুলি গ্রহণ বা প্রত্যাখ্যান করার পরে "
+"index_update_all আবার চালান।"
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: সূচক আপডেট করুন"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"সূচক পুনর্নির্মাণ একটি ট্র্যাক করা পরিবর্তন হিসেবে রেকর্ড করা হয় না (Ctrl+Z "
+"এটি পূর্বাবস্থায় ফিরিয়ে আনে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"সূচকটি নিজে একটি ট্র্যাক করা পরিবর্তন নয়: পরিবর্তন প্রত্যাখ্যান করলে এটি "
+"মুছে যায় না। এটি যে পাঠ্যটি প্রতিস্থাপন করেছে তা ব্যবহারকারীর পর্যালোচনার "
+"অপেক্ষায় থাকা একটি ট্র্যাক করা মুছে ফেলা, তাই ব্যবহারকারী এটি গ্রহণ না করা "
+"পর্যন্ত সেই পাঠ্যটি নথিতেই থাকে। নিজে এটি গ্রহণ বা প্রত্যাখ্যান করবেন না।"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"সূচকটি নিজে একটি ট্র্যাক করা পরিবর্তন নয়: পরিবর্তন প্রত্যাখ্যান করলে এটি "
+"মুছে যায় না।"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: টেবিল সেল সেট করুন"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: সারি মুছুন"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: কলাম মুছুন"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice টেবিল সেল মার্জ করাকে ট্র্যাক করা পরিবর্তন হিসেবে রেকর্ড করতে "
+"পারে না, তাই সেলগুলো সরাসরি মার্জ করা হয়েছে এবং পরিবর্তন প্রত্যাখ্যান করলে "
+"সেগুলো আবার আলাদা হবে না (Ctrl+Z করলে পূর্বাবস্থায় ফিরে যাবে)। ব্যবহারকারীকে"
+" জানান।"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice একটি টেবিল সেলকে সারিতে বিভক্ত করা রেকর্ড করে কিন্তু কলামে নয়, "
+"তাই এই বিভাজন সরাসরি করা হয়েছে এবং পরিবর্তন প্রত্যাখ্যান করলে তা "
+"পূর্বাবস্থায় ফিরে যাবে না (Ctrl+Z করলে যাবে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: টেবিল মুছুন"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"এই মন্তব্যের পরিবর্তনটি ট্র্যাক করা পরিবর্তন নয়, তাই পরিবর্তন প্রত্যাখ্যান "
+"করলে তা পূর্বাবস্থায় ফিরে যাবে না (Ctrl+Z করলে যাবে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"উত্তরটি একটি ট্র্যাক করা পরিবর্তন, কিন্তু সমাধানকৃত চিহ্নটি তা নয়: পরিবর্তন "
+"প্রত্যাখ্যান করার পরেও এটি থেকে যায় (Ctrl+Z করলে পূর্বাবস্থায় ফিরে যাবে)। "
+"ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"মন্তব্য করা পাঠ্যটি একটি পেন্ডিং ট্র্যাক করা সন্নিবেশ। যদি মন্তব্যটি রাখা "
+"অবস্থায় সেই সন্নিবেশটি প্রত্যাখ্যান করা হয়, তবে মন্তব্যটি নথিতে একটি খালি "
+"পয়েন্টে মন্তব্য হিসেবে থেকে যায়।"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Track Changes মুছে ফেলাটি রেকর্ড করেছে। যদি ব্যবহারকারী এটি প্রত্যাখ্যান "
+"করেন, তবে মন্তব্যটি সেই টেক্সট রেঞ্জ ছাড়াই ফিরে আসে যার সাথে এটি সংযুক্ত ছিল"
+" (একটি পয়েন্টে মন্তব্য হিসেবে)।"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: ফর্ম তৈরি করুন"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: ফর্ম জেনারেট করুন"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: ফর্ম কন্ট্রোল সম্পাদনা করুন"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: ফর্ম কন্ট্রোল মুছুন"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: টেক্সট ফ্রেমের বৈশিষ্ট্য নির্ধারণ করুন"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: টেক্সট ফ্রেম সন্নিবেশ করুন"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"এই টেক্সট ফ্রেমটি সরাসরি সন্নিবেশ করা হয়েছে এবং এটি ট্র্যাক করা হয়নি, তবে "
+"এটি যে টেক্সটটিকে প্রতিস্থাপন করেছে তা ব্যবহারকারীর পর্যালোচনার অপেক্ষায় "
+"থাকা একটি ট্র্যাক করা মুছে ফেলা অংশ, তাই সেই টেক্সটটি এখনও নথিতে রয়েছে "
+"(Ctrl+Z উভয়ই পূর্বাবস্থায় ফিরিয়ে আনে)। আপনি নিজে এটি গ্রহণ বা প্রত্যাখ্যান "
+"করবেন না। ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"এই টেক্সট ফ্রেমটি সরাসরি সন্নিবেশ করা হয়েছে এবং এটি ট্র্যাক করা হয়নি "
+"(Ctrl+Z এটি পূর্বাবস্থায় ফিরিয়ে আনে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: টেক্সট ফ্রেম মুছুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: সেকশন তৈরি করুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: সেকশন মুছুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: সেকশন কলাম নির্ধারণ করুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: সেকশন সুরক্ষা নির্ধারণ করুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: সেকশন দৃশ্যমানতা সেট করুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: সেকশন পাসওয়ার্ড সেট করুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: সেকশনের নাম পরিবর্তন করুন"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: সেকশন মার্জিন সেট করুন"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice কোনো নোটের কাস্টম চিহ্ন পরিবর্তনকে ট্র্যাক করা পরিবর্তন হিসেবে "
+"রেকর্ড করতে পারে না, তাই চিহ্নটি সরাসরি পরিবর্তন করা হয়েছে এবং পরিবর্তন "
+"প্রত্যাখ্যান করলে তা পুনরুদ্ধার হবে না (Ctrl+Z দিয়ে পূর্বাবস্থায় ফেরানো "
+"যাবে)। ব্যবহারকারীকে জানান।"
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "সম্পূর্ণ পরিবর্তন গ্রহণ করুন (এজেন্ট)"
@@ -1138,6 +1457,14 @@ msgstr "সম্পূর্ণ পরিবর্তন গ্রহণ কর
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "সম্পূর্ণ পরিবর্তন প্রত্যাখ্যান করুন (এজেন্ট)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: অবজেক্ট সন্নিবেশ করুন"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: টেক্সট প্রতিস্থাপন করুন"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1199,22 +1526,21 @@ msgstr "এই নথিতে পর্যালোচনা করার ম�
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"এখানে কোনোটিই সমাধান করা যায়নি -- প্রতিটি আপনার নিজের ট্র্যাক করা পরিবর্তনের"
-" সাথে ওভারল্যাপ করছে। সম্পাদনা > পরিবর্তন ট্র্যাক করুন > পরিচালনা থেকে "
-"সেগুলো সমাধান করুন।"
+"এখানে কোনোটিই সমাধান করা যায়নি -- প্রতিটি অন্য একটি ট্র্যাক করা পরিবর্তনের "
+"সাথে ওভারল্যাপ করছে। Edit > Track Changes > Manage থেকে সেগুলোর সমাধান করুন।"
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"%(total)d-এর মধ্যে %(resolved)dটি সমাধান করা হয়েছে। বাকিগুলো আপনার নিজের "
-"ট্র্যাক করা পরিবর্তনের সাথে ওভারল্যাপ করছে -- সম্পাদনা > পরিবর্তন ট্র্যাক "
-"করুন > পরিচালনা থেকে সেগুলো সমাধান করুন।"
+"%(total)d টির মধ্যে %(resolved)d টি সমাধান করা হয়েছে। বাকিগুলো অন্য একটি "
+"ট্র্যাক করা পরিবর্তনের সাথে ওভারল্যাপ করছে -- Edit > Track Changes > Manage "
+"থেকে সেগুলোর সমাধান করুন।"
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1224,10 +1550,6 @@ msgstr "প্রথমে কার্সারটি একটি হাইল
 msgid "Review agent changes"
 msgstr "এজেন্ট পরিবর্তনগুলো পর্যালোচনা করুন"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "এজেন্ট পরিবর্তনগুলি সমাধান করুন"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "এই পরিবর্তন গ্রহণ করুন"
@@ -1236,22 +1558,116 @@ msgstr "এই পরিবর্তন গ্রহণ করুন"
 msgid "Reject this change"
 msgstr "এই পরিবর্তন প্রত্যাখ্যান করুন"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"ক্লোন করা ব্লকটি সরাসরি সন্নিবেশ করা হয়েছে এবং এটি ট্র্যাক করা হয়নি (Ctrl+Z "
+"দিয়ে পূর্বাবস্থায় ফেরানো যাবে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"উৎস ব্লকে {authors}-এর দ্বারা অপেক্ষমাণ ট্র্যাক করা সন্নিবেশগুলি রয়েছে। "
+"ক্লোনটি রেকর্ড করা হয়নি, তাই অনুলিপিটি সেই পাঠ্যটিকে সাধারণ পাঠ্য হিসেবে ধরে"
+" রাখে যা সেই সন্নিবেশগুলি প্রত্যাখ্যান করা হলেও থেকে যায়; কাটা পাঠ্যটি বাদ "
+"দেওয়া হয়েছিল। ব্যবহারকারীকে জানান। পর্যালোচনার অনুসরণ করে এমন একটি অনুলিপি "
+"পেতে, ব্যবহারকারীকে প্রথমে অপেক্ষমাণ পরিবর্তনগুলি গ্রহণ বা প্রত্যাখ্যান করতে"
+" বলুন, অথবা ট্র্যাক পরিবর্তন চালু করতে বলুন যাতে ক্লোনটি রেকর্ড করা হয়।"
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "প্রিভিউ ছবিটি ডিকোড করা যায়নি।"
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: ছবি সন্নিবেশ করুন"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: হেডার/ফুটারে ছবি সন্নিবেশ করুন"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: ছবি প্রতিস্থাপন করুন"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice কোনো ছবিকে সরাসরি প্রতিস্থাপন করাকে ট্র্যাক করা পরিবর্তন হিসেবে "
+"রেকর্ড করতে পারে না, তাই এটি সরাসরি প্রতিস্থাপিত হয়েছে এবং প্রত্যাখ্যান করা "
+"যাবে না (Ctrl+Z দিয়ে পূর্বাবস্থায় ফেরানো যাবে)। ব্যবহারকারীকে জানান।"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: ছবির বৈশিষ্ট্য নির্ধারণ করুন"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: ছবি ক্রপ এবং হাইলাইট করুন"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice কোনো %s মুছে ফেলাকে ট্র্যাক করা পরিবর্তন হিসেবে রেকর্ড করতে পারে"
+" না, তাই এটি সরাসরি মুছে ফেলা হয়েছে এবং প্রত্যাখ্যান করা যাবে না (Ctrl+Z "
+"দিয়ে পূর্বাবস্থায় ফেরানো যাবে)। ব্যবহারকারীকে জানান।"
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"এই নির্বাচনে ট্র্যাক করা সন্নিবেশ বা মুছে ফেলা অংশ রয়েছে। প্রথমে সেই "
-"পরিবর্তনগুলি গ্রহণ বা প্রত্যাখ্যান করুন। নির্বাচনটি পরিবর্তন করা হয়নি।"
+"এই নির্বাচনে ট্র্যাক করা পরিবর্তন রয়েছে। প্রথমে সেগুলি গ্রহণ বা প্রত্যাখ্যান"
+" করুন। নির্বাচনটি পরিবর্তন করা হয়নি।"
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"এই নির্বাচনে একটি টেবিল রয়েছে। নির্বাচন সম্পাদনা এবং নির্বাচন প্রসারিত করা "
+"শুধুমাত্র পাঠ্যের ওপর কাজ করে: টেবিলের বাইরে বা একটি সেলের ভেতরে পাঠ্য "
+"নির্বাচন করুন। নির্বাচনটি পরিবর্তন করা হয়নি।"
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"এই নথিতে একটি সারণী রয়েছে। সম্পূর্ণ-নথি পুনর্লিখন শুধুমাত্র সারণীবিহীন "
+"টেক্সট নথিতে কাজ করে।"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "ডকুমেন্টে স্ট্রিম করা টেক্সট লিখতে ব্যর্থ হয়েছে: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"নাম পরিবর্তন করা বা মুছে ফেলা শিরোনামের লিঙ্কগুলি সম্পূর্ণ আপডেট করা যায়নি: "
+"{0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: নির্বাচন সম্পাদনা করুন"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1270,6 +1686,10 @@ msgstr ""
 "স্ট্রিম করা সম্পাদনাকে একটি একক ট্র্যাক করা পরিবর্তনে সংকুচিত করতে ব্যর্থ। "
 "তৈরি করা পাঠ্যটি রাখা হয়েছে, তবে এটি এখনও একাধিক ট্র্যাক করা পরিবর্তন হিসেবে"
 " প্রদর্শিত হতে পারে।"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: নির্বাচন প্রসারিত করুন"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1304,6 +1724,17 @@ msgstr "নথিটি খালি।"
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: নির্বাচন সম্পাদনা করুন"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"হেডার বা ফুটার অথবা এর স্বয়ংক্রিয় উচ্চতা চালু করার ফলে নথির পূর্বাবস্থায় "
+"ফেরার (undo) ইতিহাস মুছে গেছে (LibreOffice প্রতিটি পৃষ্ঠা শৈলী পরিবর্তনের "
+"সময় এটি করে), তাই Ctrl+Z ব্যবহার করে এই পরিবর্তন বা পূর্ববর্তী কোনো সম্পাদনা"
+" পূর্বাবস্থায় ফেরানো যাবে না। ব্যবহারকারীকে জানান।"
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "কোনো স্বয়ংক্রিয় প্রতিস্থাপন উপলব্ধ নেই।"
@@ -1327,6 +1758,10 @@ msgstr "নিচে থেকে একটি প্রতিস্থাপন
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI ব্যাকরণ"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: শৈলী ক্লোন করুন"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1414,6 +1849,10 @@ msgstr "LaTeX রূপান্তর ত্রুটি"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "LaTeX সন্নিবেশের সময় একটি অপ্রত্যাশিত ত্রুটি ঘটেছে।"
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: সূত্র সন্নিবেশ করুন"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1713,6 +2152,21 @@ msgid "Tool: %s"
 msgstr "টুল: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "এই এডিটর"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"{0}-এ পরিবর্তনগুলি সংরক্ষণ করবেন?\n"
+"\n"
+"হ্যাঁ নির্বাচন করলে পরিবর্তনগুলি সংরক্ষণ করে সুইচ করা হবে। না নির্বাচন করলে সেগুলি বাতিল করা হবে। বাতিল নির্বাচন করলে বর্তমান এডিটরটিই রাখা হবে।"
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "কপি করা হয়েছে!"
 
@@ -1824,10 +2278,6 @@ msgid ""
 msgstr ""
 "শুধুমাত্র সূত্র দিয়ে উত্তর দিন। এটি অবশ্যই = দিয়ে শুরু হতে হবে। ইংরেজি "
 "ফাংশনের নাম ব্যবহার করুন। কোনো গদ্য বা মার্কডাউন ব্যবহার করবেন না।"
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "সূত্রটি সন্নিবেশ করা যায়নি।"
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2334,6 +2784,11 @@ msgstr "ল্যান্ডস্কেপ (৩:২)"
 msgid "Portrait (2:3)"
 msgstr "পোর্ট্রেট (২:৩)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "সেটিংস সংরক্ষণ করতে ব্যর্থ: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2372,6 +2827,10 @@ msgstr "গবেষণা ক্যাশে সংরক্ষিত (কী: 
 msgid "Opening '%s' for read-only access."
 msgstr "'%s' ফাইলটি শুধুমাত্র পড়ার (read-only) জন্য খোলা হচ্ছে।"
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "সমস্ত সংগৃহীত পৃষ্ঠা"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "ওয়েব গবেষণা সম্পন্ন হয়েছে।"
@@ -2379,31 +2838,22 @@ msgstr "ওয়েব গবেষণা সম্পন্ন হয়েছ
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama num_ctx রিপোর্ট করেনি, তাই WriterAgent {0} টোকেন ধরে নিয়েছে, যা ওয়েব "
-"গবেষণার জন্য খুব কম (শুধুমাত্র গবেষণার প্রম্পট এবং টুলগুলোতেই প্রায় ২,০০০ "
-"টোকেন ব্যবহার হয়, সাথে আউটপুট টোকেন)। num_ctx অন্তত {1}-এ উন্নীত করুন (একটি "
-"Modelfile-এ PARAMETER num_ctx {2} বা তার বেশি ব্যবহার করে), তারপর সেটিংস-এ "
-"টেস্ট কানেকশন ব্যবহার করুন (অথবা LibreOffice রিস্টার্ট করুন) এবং পুনরায় "
-"চেষ্টা করুন।"
+"সতর্কতা: মডেলের কনটেক্সট উইন্ডো ({0} টোকেন) ওয়েব গবেষণার জন্য ছোট, তাই "
+"উত্তরটি অসম্পূর্ণ হতে পারে। আরও ভালো ফলাফলের জন্য অন্তত {1} টোকেন বিশিষ্ট "
+"একটি মডেল বা সেটিং ব্যবহার করুন।\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"কনটেক্সট উইন্ডো ({0} টোকেন) ওয়েব গবেষণার জন্য খুব ছোট (শুধুমাত্র গবেষণার "
-"প্রম্পট এবং টুলগুলোতেই প্রায় ২,০০০ টোকেন ব্যবহার হয়, সাথে আউটপুট টোকেন)। "
-"num_ctx অন্তত {1}-এ উন্নীত করুন (অথবা বড় কনটেক্সট উইন্ডোযুক্ত মডেলে স্যুইচ "
-"করুন) এবং পুনরায় চেষ্টা করুন।"
+"সতর্কতা: ফায়ারফক্স ওয়েব গবেষণা উপলব্ধ নেই ({0}; সোর্স থেকে ডেপ্লয় করলে "
+"`make vendor` চালান)। স্ট্যাটিক HTTP-তে ফিরে যাওয়া হচ্ছে।\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2763,13 +3213,6 @@ msgstr "আমার স্ক্রিপ্টসমূহ"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"বিল্ট-ইন হেল্পারগুলি শুধুমাত্র-পঠনযোগ্য। সেভ অ্যাজ ব্যবহার করে সেগুলিকে মাই "
-"স্ক্রিপ্টস-এ কপি করুন।"
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2815,6 +3258,12 @@ msgstr "আপনি কি নিশ্চিত যে আপনি '{0}' স�
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "এই স্ক্রিপ্ট"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"সংরক্ষণ করার জন্য কোনো স্ক্রিপ্ট নির্বাচন করা হয়নি। 'Save As' ব্যবহার করুন "
+"অথবা 'Don't save' নির্বাচন করুন।"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2869,17 +3318,19 @@ msgstr "'{0}' ওয়ার্কবুক ইনিট স্ক্রিপ্�
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "এই ডকুমেন্টে '{0}' নামের একটি স্ক্রিপ্ট ইতিমধ্যেই বিদ্যমান।"
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "এই ডকুমেন্টে '{0}' স্ক্রিপ্টটি নেই।"
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "এই ডকুমেন্ট"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"বিল্ট-ইন হেল্পারগুলি শুধুমাত্র-পঠনযোগ্য। সেভ অ্যাজ ব্যবহার করে সেগুলিকে মাই "
+"স্ক্রিপ্টস-এ কপি করুন।"
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2925,10 +3376,6 @@ msgid "Running..."
 msgstr "চলছে..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "এক্সিকিউশন ত্রুটি"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "স্ক্রিপ্ট '%s' আমার স্ক্রিপ্টগুলিতে সংরক্ষিত হয়েছে।"
@@ -2955,6 +3402,10 @@ msgstr "স্ক্রিপ্ট '%s' এই নথিতে তৈরি ক
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "স্ক্রিপ্ট '%s' আমার স্ক্রিপ্টগুলিতে তৈরি করা হয়েছে।"
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "এক্সিকিউশন ত্রুটি"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3037,21 +3488,6 @@ msgstr "ইনিশিয়ালাইজেশন স্ক্রিপ্ট"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "LaTeX সূত্র"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "এই এডিটর"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"{0}-এ পরিবর্তনগুলি সংরক্ষণ করবেন?\n"
-"\n"
-"হ্যাঁ নির্বাচন করলে পরিবর্তনগুলি সংরক্ষণ করে সুইচ করা হবে। না নির্বাচন করলে সেগুলি বাতিল করা হবে। বাতিল নির্বাচন করলে বর্তমান এডিটরটিই রাখা হবে।"
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3139,6 +3575,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "DuckDB প্রোব ব্যর্থ হয়েছে (writeragent_debug.log দেখুন)।"
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "OCR ইঞ্জিন:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "এই OCR ইঞ্জিনটি WriterAgent-এর কাছে পরিচিত নয়।"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "কোনটিই নয়"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "ভাষা:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} ইনস্টল করা আছে কিন্তু কাজ করছে না: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "এই venv-এ Nemotron OCR শুরু করা যাচ্ছে না:"
 
@@ -3157,6 +3614,11 @@ msgstr "স্থানীয় হুইস্পার (ঐচ্ছিক):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "অবশিষ্ট প্যাকেজগুলি ইনস্টল করতে:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "সংস্করণ {0} প্রয়োজনীয় {1}-এর চেয়ে পুরোনো"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3355,6 +3817,13 @@ msgstr "প্লট সন্নিবেশের জন্য অসমর্
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Viz সহায়তাকারী ব্যর্থ হয়েছে।"
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr ""
+"ভিশন '{helper}' সম্পন্ন হয়েছে। কোনো টেক্সট শনাক্ত করা যায়নি। ({time} সময় "
+"লেগেছে)"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3578,6 +4047,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"ভিশন '{helper}' {count}টি ছবির জন্য সম্পন্ন হয়েছে। কোনো টেক্সট শনাক্ত করা "
+"যায়নি। ({time} সময় লেগেছে)"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3735,6 +4213,14 @@ msgstr "টানেল পরীক্ষা করুন"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "MCP টানেল পরীক্ষা"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"টানেল টোকেন পড়া যায়নি (কী-রিং লক করা আছে?)। এটি আনলক করুন, তারপর MCP সার্ভার"
+" বন্ধ করে পুনরায় চালু করুন।"
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3925,10 +4411,6 @@ msgid "Inserted: {count} characters."
 msgstr "ইনসার্ট করা হয়েছে: {count} টি অক্ষর।"
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr "এজেন্ট এডিট রিভিউ পরিবর্তনগুলো রেকর্ড করছে বলে ছবিটি রাখা হয়েছে।"
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "প্রিভিউ ডকুমেন্ট তৈরি করা সম্ভব হয়নি।"
 
@@ -3936,22 +4418,15 @@ msgstr "প্রিভিউ ডকুমেন্ট তৈরি করা �
 msgid "Could not render the preview page."
 msgstr "প্রিভিউ পৃষ্ঠা রেন্ডার করা যায়নি।"
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"একটি এমবেড করা ছবি (অথবা ছবিসহ একটি পরিসর) নির্বাচন করুন, তারপর পুনরায় "
-"চালান।"
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "'{name}' চিত্রটি এক্সপোর্ট করা যায়নি: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "নির্বাচিত ছবিটি এক্সপোর্ট করা যায়নি: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "'{name}' চিত্রটি এক্সপোর্ট করা যায়নি: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -3992,6 +4467,10 @@ msgid "OCR complete."
 msgstr "OCR সম্পন্ন হয়েছে।"
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR সম্পন্ন হয়েছে। কোনো টেক্সট শনাক্ত করা যায়নি।"
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR সম্পন্ন হয়েছে (শুধুমাত্র টেক্সট পাওয়া গেছে; ইনসার্ট করা হয়নি)।"
 
@@ -4006,6 +4485,19 @@ msgid ""
 msgstr ""
 "Draw এবং Impress শুধুমাত্র ভিশন পাঠ্য ফেরত দেয়; insert_into_document বাদ দিন"
 " অথবা এটি false-এ সেট করুন।"
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "উৎস ছবি মুছে ফেলা হয়েছে: {count}।"
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"ছবিটি রাখা হয়েছে কারণ LibreOffice এটিকে ট্র্যাকড পরিবর্তন হিসেবে মুছে ফেলার "
+"বিষয়টি রেকর্ড করতে পারে না।"
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4035,6 +4527,14 @@ msgstr "OCR সন্নিবেশের সময় ছবিটি সরি�
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: OCR সন্নিবেশ করুন"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"এই WriterAgent বিল্ডটি ঐচ্ছিক `plugin.tests` টেস্ট মডিউল ছাড়াই প্যাকেজ করা "
+"হয়েছে।"
 
 #: plugin/main.py
 #, python-brace-format
@@ -4693,14 +5193,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Off (স্ট্যাটিক HTTP)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "সর্বোচ্চ ক্যাশে (MB)"
@@ -5267,13 +5770,14 @@ msgid "Document timeout (s)"
 msgstr "ডকুমেন্ট টাইমআউট (সেকেন্ড)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"এই সংখ্যক সেকেন্ডের পরে একটি ডকুমেন্টের Docling প্রসেসিং বন্ধ করে এবং এখন "
-"পর্যন্ত সম্পন্ন পৃষ্ঠাগুলো রেখে দেয়। মডেল ডাউনলোড এবং লোড করা এর অন্তর্ভুক্ত"
-" নয়। ০ দিলে সীমা বন্ধ হয়ে যায়।"
+"এই সংখ্যক সেকেন্ডের পর একটি নথির Docling প্রসেসিং বন্ধ করে। একটি PDF-এর "
+"ক্ষেত্রে এখন পর্যন্ত সম্পন্ন হওয়া পৃষ্ঠাগুলো থেকে যায়; একটি ছবির ক্ষেত্রে "
+"কোনো টেক্সট পাওয়া যায় না। মডেল ডাউনলোড এবং লোড করার সময় এর অন্তর্ভুক্ত নয়। 0"
+" দিলে সময়সীমা বন্ধ হয়ে যায়।"
 
 msgid "OCR engine"
 msgstr "OCR ইঞ্জিন"

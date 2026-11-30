@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Romanian <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Ultima modificare a agentului a fost anulată ({0} pași)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "Nu s-a putut șterge imaginea: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice nu poate înregistra ștergerea acestei imagini ca modificare "
+"urmărită, așa că a fost păstrată. Cereți utilizatorului să o șteargă."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "Imaginea nu a fost găsită."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "Nu s-a putut șterge imaginea: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Selectați o imagine încorporată (sau o zonă care conține imagini), apoi "
+"rulați din nou."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Selectați o imagine încorporată, apoi rulați din nou."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"Imaginea '{name}' nu a fost găsită. Folosiți image_list sau lăsați "
+"image_name gol și selectați elementul grafic."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,37 +83,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Se rulează OCR local pe imaginea/imaginile selectată/e..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Sarcină specializată ({domain}) finalizată."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Rezolvă modificările agentului"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Eroare"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Tokenul se află în portchei, dar nu a putut fi citit; deblocați portcheiul "
-"pentru a-l vedea."
+"Deblocați inelul de chei sau goliți câmpul Token înainte de a redenumi acest"
+" server."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"Token-ul se află în inelul de chei, dar nu a putut fi citit. Deblocați "
+"inelul de chei pentru a-l vedea sau goliți câmpul Token pentru a-l elimina."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Un server numit {name} există deja."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Deblocați portcheiul înainte de a redenumi acest server."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -188,6 +218,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "Modelul nu a returnat niciun text. Încercați din nou."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Inserare tabel"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Comentariu pagină"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Această formă a fost inserată direct și nu este urmărită (Ctrl+Z o "
+"anulează). Informați utilizatorul."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Această formă a fost modificată direct și nu este urmărită (Ctrl+Z o "
+"anulează). Informați utilizatorul."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Această formă a fost ștearsă direct și nu este urmărită (Ctrl+Z o anulează)."
+" Informați utilizatorul."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice nu înregistrează niciun pas de anulare pentru ștergerea unei "
+"forme dintr-un grup, deci această ștergere nu poate fi anulată, iar Ctrl+Z "
+"revine la editarea anterioară. Informați utilizatorul."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "De asemenea, nu este o modificare urmărită."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Ștergere formă"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -459,9 +539,13 @@ msgstr ""
 "fereastră de context prea mică."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "Furnizor AI"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "Eroare HTTP {0} de la furnizorul AI: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "Eroare HTTP {0} de la {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -891,6 +975,10 @@ msgstr ""
 "lăsată neînlănțuită, astfel încât o listă parțială să nu fie tratată ca "
 "fiind completă."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Inserare grafic"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -936,7 +1024,19 @@ msgstr "Asistentul de vizualizare nu a returnat nicio imagine."
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Inserează HTML"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Inserare diagramă"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Această diagramă a fost inserată direct și nu este urmărită (Ctrl+Z o "
+"anulează). Informați utilizatorul."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Inserare rezultat"
 
@@ -944,19 +1044,25 @@ msgstr "WriterAgent: Inserare rezultat"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Creare tabel pivot"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"Imaginea '{name}' nu a fost găsită. Folosiți image_list sau lăsați "
-"image_name gol și selectați elementul grafic."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Copiere zonă"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Selectați o imagine încorporată, apoi rulați din nou."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Scrierea formulelor"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Setare stil"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Îmbinare celule"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Sortare zonă"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -977,12 +1083,12 @@ msgstr "Conversie finalizată cu neconcordanțe"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} celulă(e) nu a(u) fost verificată(e).\n"
+"{0} celulă(e) nu a(u) fost verificată(e) (formula originală a fost păstrată).\n"
 "Prima: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1136,6 +1242,218 @@ msgstr "Raportează o eroare..."
 msgid "More actions..."
 msgstr "Mai multe acțiuni..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"Documentul conține modificări urmărite în așteptare, iar LibreOffice "
+"construiește indexul ca și cum acestea ar fi fost acceptate: textul tăiat "
+"este omis (un titlu complet tăiat lasă un rând gol), iar inserările în "
+"așteptare sunt incluse. Rulați index_update_all din nou după ce utilizatorul"
+" le acceptă sau le respinge."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Actualizare indexuri"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"Reconstruirea indexului nu este înregistrată ca o modificare urmărită "
+"(Ctrl+Z o anulează). Informați utilizatorul."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"Indexul în sine nu este o modificare urmărită: respingerea modificărilor nu "
+"îl elimină. Textul pe care l-a înlocuit este o ștergere urmărită în "
+"așteptarea revizuirii utilizatorului, deci acel text este încă în document "
+"până când utilizatorul îl acceptă. Nu acceptați sau respingeți singur acest "
+"lucru."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"Indexul în sine nu este o modificare urmărită: respingerea modificărilor nu "
+"îl elimină."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Setare celulă tabel"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Ștergere rând"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Ștergere coloană"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nu poate înregistra îmbinarea celulelor de tabel ca o modificare"
+" urmărită, așa că celulele au fost îmbinate direct, iar respingerea "
+"modificărilor nu le va mai separa (Ctrl+Z anulează acțiunea). Informați "
+"utilizatorul."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice înregistrează divizarea unei celule de tabel în rânduri, dar nu "
+"și în coloane, așa că această divizare a fost făcută direct, iar respingerea"
+" modificărilor nu o va anula (Ctrl+Z o face). Informați utilizatorul."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Ștergere tabel"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Această modificare a comentariului nu este o modificare urmărită, așa că "
+"respingerea modificărilor nu o anulează (Ctrl+Z o face). Informați "
+"utilizatorul."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"Răspunsul este o modificare urmărită, dar marcajul de rezolvare nu este: "
+"acesta rămâne după respingerea modificărilor (Ctrl+Z îl anulează). Informați"
+" utilizatorul."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"Textul comentat este o inserare urmărită în așteptare. Dacă acea inserare "
+"este respinsă în timp ce comentariul este păstrat, comentariul rămâne în "
+"document ca un comentariu într-un punct gol."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Urmărirea modificărilor a înregistrat ștergerea. Dacă utilizatorul o "
+"respinge, comentariul revine fără intervalul de text de care era atașat (ca "
+"un comentariu într-un singur punct)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Creare formular"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Generare formular"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Editare control formular"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Ștergere control formular"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Stabilire proprietăți cadru text"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Inserare cadru text"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Acest cadru text a fost inserat direct și nu este urmărit, dar textul pe "
+"care l-a înlocuit este o ștergere urmărită în așteptarea revizuirii "
+"utilizatorului, deci acel text este încă în document (Ctrl+Z anulează "
+"ambele). Nu acceptați sau respingeți singur. Informați utilizatorul."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Acest cadru text a fost inserat direct și nu este urmărit (Ctrl+Z îl "
+"anulează). Informați utilizatorul."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Ștergere cadru text"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Creare secțiune"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Ștergere secțiune"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Stabilire coloane secțiune"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Stabilire protecție secțiune"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Setează vizibilitatea secțiunii"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Setează parola secțiunii"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Redenumește secțiunea"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Setează marginile secțiunii"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nu poate înregistra modificarea marcajului personalizat al unei "
+"note ca modificare urmărită, așa că marcajul a fost modificat direct, iar "
+"respingerea modificărilor nu îl va restaura (Ctrl+Z îl anulează). Informează"
+" utilizatorul."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Acceptă întreaga modificare (agent)"
@@ -1143,6 +1461,14 @@ msgstr "Acceptă întreaga modificare (agent)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Respinge întreaga modificare (agent)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Inserează obiect"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Înlocuiește textul"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1204,21 +1530,21 @@ msgstr "Nu există modificări ale agentului de revizuit în acest document."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"Niciuna nu a putut fi rezolvată aici – fiecare se suprapune cu una dintre "
-"propriile modificări urmărite. Rezolvați-le din Editare > Urmărire "
-"modificări > Gestionare."
+"Niciuna nu a putut fi rezolvată aici -- fiecare se suprapune cu o altă "
+"modificare urmărită. Rezolvă-le din Editare > Urmărire modificări > "
+"Gestionare."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"S-au rezolvat %(resolved)d din %(total)d. Restul se suprapun cu propriile "
-"modificări urmărite – rezolvați-le din Editare > Urmărire modificări > "
+"S-au rezolvat %(resolved)d din %(total)d. Restul se suprapun cu o altă "
+"modificare urmărită -- rezolvă-le din Editare > Urmărire modificări > "
 "Gestionare."
 
 #: plugin/writer/inline_review.py
@@ -1229,10 +1555,6 @@ msgstr "Plasați cursorul mai întâi pe o modificare evidențiată a agentului.
 msgid "Review agent changes"
 msgstr "Revizuire modificări agent"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Rezolvă modificările agentului"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Acceptă această modificare"
@@ -1241,22 +1563,117 @@ msgstr "Acceptă această modificare"
 msgid "Reject this change"
 msgstr "Respinge această modificare"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"Blocul clonat a fost inserat direct și nu este urmărit (Ctrl+Z îl anulează)."
+" Informează utilizatorul."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"Blocul sursă conține inserări urmărite în așteptare de către {authors}. "
+"Nimic nu a înregistrat clonarea, așa că copia păstrează acel text ca text "
+"obișnuit care rămâne chiar dacă acele inserări sunt respinse; textul barat a"
+" fost omis. Informați utilizatorul. Pentru a obține o copie care respectă "
+"revizuirea, cereți utilizatorului să accepte sau să respingă mai întâi "
+"modificările în așteptare, sau să activeze Urmărire modificări pentru ca "
+"clonarea să fie înregistrată."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Nu s-a putut decoda imaginea de previzualizare."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Inserare imagine"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Inserare imagine în antet/subsol"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Înlocuire imagine"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice nu poate înregistra înlocuirea unei imagini pe loc ca o "
+"modificare urmărită, așa că a fost înlocuită direct și nu poate fi respinsă "
+"(Ctrl+Z o anulează). Informați utilizatorul."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Setare proprietăți imagine"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Decupare și evidențiere imagine"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nu poate înregistra ștergerea unui %s ca o modificare urmărită, "
+"așa că a fost șters direct și nu poate fi respins (Ctrl+Z o anulează). "
+"Informați utilizatorul."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Această selecție conține inserări sau ștergeri urmărite. Acceptați sau "
-"respingeți mai întâi acele modificări. Selecția nu a fost modificată."
+"Această selecție conține modificări urmărite. Acceptați sau respingeți-le "
+"mai întâi. Selecția nu a fost modificată."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Această selecție include un tabel. Editare selecție și Extindere selecție "
+"funcționează doar pe text: selectați text în afara tabelului sau în "
+"interiorul unei singure celule. Selecția nu a fost modificată."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Acest document conține un tabel. Rescrierea întregului document funcționează"
+" doar pe documente text fără tabele."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Nu s-a putut scrie textul transmis în document: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Legăturile către un titlu redenumit sau șters nu au putut fi actualizate "
+"complet: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Editare selecție"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1274,6 +1691,10 @@ msgstr ""
 "Eșec la comprimarea editării transmise într-o singură modificare urmărită. "
 "Textul generat a fost păstrat, dar poate apărea în continuare ca modificări "
 "urmărite multiple."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Extindere selecție"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1308,6 +1729,17 @@ msgstr "Documentul este gol."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Editare selecție"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Activarea antetului sau subsolului ori a înălțimii automate a acestora a "
+"șters istoricul de anulare al documentului (LibreOffice face acest lucru la "
+"fiecare modificare a stilului paginii), deci Ctrl+Z nu poate anula această "
+"modificare sau editările anterioare. Informați utilizatorul."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Nu este disponibilă nicio înlocuire automată."
@@ -1331,6 +1763,10 @@ msgstr "Alegeți o înlocuire de mai jos."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "Gramatică AI"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Clonare stil"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1419,6 +1855,10 @@ msgstr "Eroare de conversie LaTeX"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "A apărut o eroare neașteptată în timpul inserării LaTeX."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Inserare formulă"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1719,6 +2159,21 @@ msgid "Tool: %s"
 msgstr "Instrument: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "acest editor"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Salvați modificările în {0}?\n"
+"\n"
+"Da le salvează înainte de comutare. Nu le elimină. Anulare păstrează editorul curent."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Copiat!"
 
@@ -1831,10 +2286,6 @@ msgid ""
 msgstr ""
 "Răspundeți doar cu formula. Trebuie să înceapă cu =. Folosiți nume de "
 "funcții în engleză. Fără proză sau markdown."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "Nu s-a putut insera formula."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2343,6 +2794,11 @@ msgstr "Vedere (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Portret (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "Salvarea setărilor a eșuat: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2382,6 +2838,10 @@ msgstr "Cache cercetare salvat (cheie: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "Se deschide „%s” pentru acces doar în citire."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "toate paginile preluate"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Cercetarea web a fost finalizată."
@@ -2389,32 +2849,23 @@ msgstr "Cercetarea web a fost finalizată."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama nu a raportat num_ctx, așa că WriterAgent a presupus {0} tokenuri, "
-"ceea ce este prea puțin pentru cercetarea web (promptul de cercetare și "
-"instrumentele ocupă singure aproximativ 2.000 de tokenuri, plus tokenurile "
-"de ieșire). Creșteți num_ctx la cel puțin {1} (prin PARAMETER num_ctx {2} "
-"sau mai mare într-un fișier Modelfile cu ollama create), apoi utilizați Test"
-" Connection în Settings (sau reporniți LibreOffice) și încercați din nou."
+"Avertisment: fereastra de context a modelului ({0} tokenuri) este mică "
+"pentru cercetarea pe web, astfel încât răspunsul poate fi incomplet. "
+"Utilizați un model sau o setare cu cel puțin {1} tokenuri pentru rezultate "
+"mai bune.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"Fereastra de context ({0} tokenuri) este prea mică pentru cercetarea web "
-"(promptul de cercetare și instrumentele ocupă singure aproximativ 2.000 de "
-"tokenuri, plus tokenurile de ieșire). Creșteți num_ctx la cel puțin {1} (sau"
-" treceți la un model cu o fereastră de context mai mare) și încercați din "
-"nou."
+"Avertisment: Cercetarea web Firefox nu este disponibilă ({0}; rulați `make "
+"vendor` dacă implementați din sursă). Se revine la HTTP static.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2779,13 +3230,6 @@ msgstr "Scripturile mele"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Asistenții integrați sunt doar în citire. Utilizați „Salvare ca” pentru a "
-"copia unul în „Scripturile mele”."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2830,6 +3274,12 @@ msgstr "Sigur doriți să ștergeți scriptul „{0}”?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "acest script"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Niciun script nu este selectat pentru salvare. Utilizați Salvare ca sau "
+"alegeți Nu salvați."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2887,17 +3337,19 @@ msgstr ""
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Un script numit „{0}” există deja în acest document."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "Scriptul „{0}” nu există în acest document."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Acest document"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Asistenții integrați sunt doar în citire. Utilizați „Salvare ca” pentru a "
+"copia unul în „Scripturile mele”."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2944,10 +3396,6 @@ msgid "Running..."
 msgstr "Se execută..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Eroare de execuție"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "Scriptul „%s” a fost salvat în Scripturile mele."
@@ -2974,6 +3422,10 @@ msgstr "Scriptul „%s” a fost creat în acest document."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "Scriptul „%s” a fost creat în Scripturile mele."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Eroare de execuție"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3057,21 +3509,6 @@ msgstr "scriptul de inițializare"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "formula LaTeX"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "acest editor"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Salvați modificările în {0}?\n"
-"\n"
-"Da le salvează înainte de comutare. Nu le elimină. Anulare păstrează editorul curent."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3158,6 +3595,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "Sonda DuckDB a eșuat (consultați writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "Motor OCR:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Acest motor OCR nu este cunoscut de WriterAgent."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "niciunul"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "limbi:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} este instalat, dar nu funcționează: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "Nemotron OCR nu poate porni în acest venv:"
 
@@ -3176,6 +3634,11 @@ msgstr "Whisper local (opțional):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "Pentru a instala pachetele rămase:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "versiunea {0} este mai veche decât cea necesară {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3375,6 +3838,13 @@ msgstr "Tip de document neacceptat pentru inserarea graficelor."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Asistentul de vizualizare a eșuat."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr ""
+"Viziunea „{helper}” a fost finalizată. Nu a fost detectat niciun text. (a "
+"durat {time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3597,6 +4067,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"Viziunea „{helper}” a fost finalizată pentru {count} imagini. Nu a fost "
+"detectat niciun text. (a durat {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3759,6 +4238,14 @@ msgstr "Testare tunel"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "Testare tunel MCP"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"tokenul tunelului nu a putut fi citit (brelocul este blocat?). Deblocați-l, "
+"apoi opriți și reporniți serverul MCP."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3949,12 +4436,6 @@ msgid "Inserted: {count} characters."
 msgstr "Inserat: {count} caractere."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr ""
-"Imaginea a fost păstrată deoarece revizuirea editării Agentului "
-"înregistrează modificările."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Nu s-a putut crea documentul de previzualizare."
 
@@ -3962,22 +4443,15 @@ msgstr "Nu s-a putut crea documentul de previzualizare."
 msgid "Could not render the preview page."
 msgstr "Nu s-a putut randa pagina de previzualizare."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Selectați o imagine încorporată (sau o zonă care conține imagini), apoi "
-"rulați din nou."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "Imaginea „{name}” nu a putut fi exportată: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Nu s-a putut exporta imaginea selectată: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "Imaginea „{name}” nu a putut fi exportată: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -4020,6 +4494,10 @@ msgid "OCR complete."
 msgstr "OCR finalizat."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR finalizat. Nu a fost detectat niciun text."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR finalizat (doar text returnat; nu a fost inserat)."
 
@@ -4034,6 +4512,19 @@ msgid ""
 msgstr ""
 "Draw și Impress returnează doar text vizual; omiteți insert_into_document "
 "sau setați-l pe false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Imagini sursă șterse: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"Imaginea a fost păstrată deoarece LibreOffice nu poate înregistra ștergerea "
+"acesteia ca modificare urmărită."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4063,6 +4554,14 @@ msgstr "Imaginea a fost eliminată în timpul inserării OCR."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: Inserare OCR"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Această versiune WriterAgent a fost împachetată fără modulele de test "
+"opționale `plugin.tests`."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4730,14 +5229,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Oprit (HTTP static)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Cache maxim (MB)"
@@ -5315,13 +5817,14 @@ msgid "Document timeout (s)"
 msgstr "Timp limită document (s)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Oprește procesarea Docling a unui document după acest număr de secunde și "
-"păstrează paginile finalizate până în acel moment. Descărcarea și încărcarea"
-" modelului nu sunt luate în calcul. 0 dezactivează limita."
+"Oprește procesarea Docling a unui document după acest număr de secunde. Un "
+"PDF păstrează paginile finalizate până în acel moment; o imagine nu oferă "
+"niciun text. Descărcarea și încărcarea modelului nu sunt luate în calcul. 0 "
+"dezactivează limita."
 
 msgid "OCR engine"
 msgstr "Motor OCR"

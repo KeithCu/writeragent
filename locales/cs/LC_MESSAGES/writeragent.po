@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Czech <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Poslední úprava agentem byla vrácena zpět ({0} kroků)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "Obrázek se nepodařilo odstranit: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice nemůže zaznamenat odstranění tohoto obrázku jako sledovanou "
+"změnu, proto byl ponechán. Požádejte uživatele, aby jej odstranil."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "Obrázek nebyl nalezen."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "Obrázek se nepodařilo odstranit: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Vyberte vložený obrázek (nebo oblast obsahující obrázky) a poté spusťte "
+"znovu."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Vyberte vložený obrázek a poté spusťte znovu."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"Obrázek '{name}' nebyl nalezen. Použijte image_list nebo ponechte image_name"
+" prázdné a vyberte grafiku."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,37 +83,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Spouštím místní OCR na vybraném obrázku (obrázcích)..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Specializovaná úloha ({domain}) byla dokončena."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Vyřešit změny agenta"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Chyba"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Token je v klíčence, ale nebylo možné jej přečíst; odemkněte klíčenku, "
-"abyste jej viděli."
+"Před přejmenováním tohoto serveru odemkněte klíčenku nebo vymažte pole "
+"Token."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"Token je v klíčence, ale nepodařilo se jej přečíst. Odemkněte klíčenku pro "
+"jeho zobrazení nebo vymažte pole Token pro jeho odstranění."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Server s názvem {name} již existuje."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Před přejmenováním tohoto serveru odemkněte klíčenku."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -189,6 +219,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "Model nevrátil žádný text. Zkuste to znovu."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Vložit tabulku"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Komentář ke stránce"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Tento tvar byl vložen přímo a není sledován (Ctrl+Z jej vrátí zpět). "
+"Informujte uživatele."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Tento tvar byl přímo změněn a není sledován (Ctrl+Z jej vrátí zpět). "
+"Informujte uživatele."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Tento tvar byl přímo odstraněn a není sledován (Ctrl+Z jej vrátí zpět). "
+"Informujte uživatele."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice nezaznamenává krok zpět pro odstranění tvaru uvnitř skupiny, "
+"takže toto odstranění nelze vrátit zpět a Ctrl+Z vrátí úpravu před ním. "
+"Informujte uživatele."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Nejedná se ani o sledovanou změnu."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Odstranit tvar"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -458,9 +538,13 @@ msgstr ""
 "malé kontextové okno."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "Poskytovatel AI"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "Chyba HTTP {0} od poskytovatele AI: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "Chyba HTTP {0} z {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -885,6 +969,10 @@ msgstr ""
 "nebo více buněk Pythonu (limit zjišťování). List byl ponechán bez změn, aby "
 "částečný seznam nebyl považován za úplný."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Vložit graf"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -930,7 +1018,19 @@ msgstr "Vizualizační pomocník nevrátil žádná obrazová data."
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Vložit HTML"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Vložit diagram"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Tento diagram byl vložen přímo a není sledován (Ctrl+Z jej vrátí zpět). "
+"Informujte uživatele."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Vložit výsledek"
 
@@ -938,19 +1038,25 @@ msgstr "WriterAgent: Vložit výsledek"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Vytvořit kontingenční tabulku"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"Obrázek '{name}' nebyl nalezen. Použijte image_list nebo ponechte image_name"
-" prázdné a vyberte grafiku."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Kopírovat oblast"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Vyberte vložený obrázek a poté spusťte znovu."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Zapsat vzorce"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Nastavit styl"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Sloučit buňky"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Seřadit oblast"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -972,12 +1078,12 @@ msgstr "Konverze dokončena s neshodami"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} buňka(ek) neprošla ověřením.\n"
+"{0} buněk nebylo ověřeno (původní vzorec zachován).\n"
 "První: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1131,6 +1237,211 @@ msgstr "Nahlásit chybu..."
 msgid "More actions..."
 msgstr "Další akce..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"Dokument obsahuje nevyřízené sledované změny a LibreOffice vytváří rejstřík,"
+" jako by byly přijaty: přeškrtnutý text je vynechán (zcela přeškrtnutý "
+"nadpis zanechá prázdný řádek) a nevyřízená vložení jsou zahrnuta. Spusťte "
+"index_update_all znovu poté, co je uživatel přijme nebo odmítne."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Aktualizovat rejstříky"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"Přestavba rejstříku není zaznamenána jako sledovaná změna (Ctrl+Z ji vrátí "
+"zpět). Informujte uživatele."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"Samotný rejstřík není sledovanou změnou: odmítnutí změn jej neodstraní. "
+"Text, který nahradil, je sledované odstranění čekající na kontrolu "
+"uživatelem, takže tento text v dokumentu zůstává, dokud jej uživatel "
+"nepřijme. Nepřijímejte ani neodmítejte jej sami."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"Samotný rejstřík není sledovanou změnou: odmítnutí změn jej neodstraní."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Nastavit buňku tabulky"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Odstranit řádek"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Odstranit sloupec"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice neumí zaznamenat sloučení buněk tabulky jako sledovanou změnu, "
+"proto byly buňky sloučeny přímo a zamítnutí změn je znovu nerozdělí (Ctrl+Z "
+"je vrátí zpět). Informujte uživatele."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice zaznamenává rozdělení buňky tabulky na řádky, ale ne na sloupce,"
+" proto bylo toto rozdělení provedeno přímo a zamítnutí změn jej nevrátí "
+"(Ctrl+Z ano). Informujte uživatele."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Odstranit tabulku"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Tato změna komentáře není sledovanou změnou, proto ji zamítnutí změn nevrátí"
+" (Ctrl+Z ano). Informujte uživatele."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"Odpověď je sledovanou změnou, ale značka vyřešení nikoliv: po zamítnutí změn"
+" zůstane (Ctrl+Z ji vrátí zpět). Informujte uživatele."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"Komentovaný text je čekající sledované vložení. Pokud je toto vložení "
+"zamítnuto, zatímco komentář je zachován, komentář zůstane v dokumentu jako "
+"komentář v prázdném bodě."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Sledování změn zaznamenalo odstranění. Pokud jej uživatel zamítne, komentář "
+"se vrátí bez rozsahu textu, ke kterému byl připojen (jako komentář v jednom "
+"bodě)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Vytvořit formulář"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Generovat formulář"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Upravit ovládací prvek formuláře"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Odstranit ovládací prvek formuláře"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Nastavit vlastnosti textového rámce"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Vložit textový rámec"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Tento textový rámec byl vložen přímo a není sledován, ale text, který "
+"nahradil, je sledovaným odstraněním čekajícím na kontrolu uživatelem, takže "
+"tento text je stále v dokumentu (Ctrl+Z vrátí obojí). Sami jej nepřijímejte "
+"ani neodmítejte. Informujte uživatele."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Tento textový rámec byl vložen přímo a není sledován (Ctrl+Z jej vrátí "
+"zpět). Informujte uživatele."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Odstranit textový rámec"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Vytvořit sekci"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Odstranit sekci"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Nastavit sloupce sekce"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Nastavit ochranu sekce"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Nastavit viditelnost sekce"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Nastavit heslo sekce"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Přejmenovat sekci"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Nastavit okraje sekce"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nemůže zaznamenat změnu vlastní značky poznámky jako sledovanou "
+"změnu, proto byla značka změněna přímo a odmítnutí změn ji neobnoví (Ctrl+Z "
+"ji vrátí zpět). Informujte uživatele."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Přijmout celou změnu (agent)"
@@ -1138,6 +1449,14 @@ msgstr "Přijmout celou změnu (agent)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Odmítnout celou změnu (agent)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Vložit objekt"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Nahradit text"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1199,22 +1518,20 @@ msgstr "V tomto dokumentu nejsou žádné změny agenta ke kontrole."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"Zde nebylo možné vyřešit žádnou změnu – každá se překrývá s jednou z vašich "
-"vlastních sledovaných změn. Vyřešte je v nabídce Úpravy > Sledovat změny > "
-"Spravovat."
+"Zde nebylo možné nic vyřešit – každá změna se překrývá s jinou sledovanou "
+"změnou. Vyřešte je v nabídce Úpravy > Sledovat změny > Spravovat."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"Vyřešeno %(resolved)d z %(total)d. Ostatní se překrývají s vašimi vlastními "
-"sledovanými změnami – ty vyřešte v nabídce Úpravy > Sledovat změny > "
-"Spravovat."
+"Vyřešeno %(resolved)d z %(total)d. Ostatní se překrývají s jinou sledovanou "
+"změnou – vyřešte je v nabídce Úpravy > Sledovat změny > Spravovat."
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1224,10 +1541,6 @@ msgstr "Nejprve umístěte kurzor na zvýrazněnou změnu agenta."
 msgid "Review agent changes"
 msgstr "Zkontrolovat změny agenta"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Vyřešit změny agenta"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Přijmout tuto změnu"
@@ -1236,22 +1549,116 @@ msgstr "Přijmout tuto změnu"
 msgid "Reject this change"
 msgstr "Odmítnout tuto změnu"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"Klonovaný blok byl vložen přímo a není sledován (Ctrl+Z jej vrátí zpět). "
+"Informujte uživatele."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"Zdrojový blok obsahuje nevyřízené sledované vložení od {authors}. Klon nebyl"
+" zaznamenán, takže kopie obsahuje tento text jako běžný text, který zůstane "
+"zachován, i když budou tato vložení zamítnuta; přeškrtnutý text byl "
+"vynechán. Informujte uživatele. Chcete-li získat kopii, která následuje "
+"revizi, požádejte uživatele, aby nejprve přijal nebo zamítl nevyřízené "
+"změny, nebo aby zapnul Sledování změn, aby byl klon zaznamenán."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Náhled obrázku se nepodařilo dekódovat."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Vložit obrázek"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Vložit obrázek do záhlaví/zápatí"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Nahradit obrázek"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice nemůže zaznamenat nahrazení obrázku na místě jako sledovanou "
+"změnu, proto byl nahrazen přímo a nelze jej zamítnout (Ctrl+Z jej vrátí "
+"zpět). Informujte uživatele."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Nastavit vlastnosti obrázku"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Oříznout a zvýraznit obrázek"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice nemůže zaznamenat odstranění %s jako sledovanou změnu, proto byl"
+" odstraněn přímo a nelze jej zamítnout (Ctrl+Z jej vrátí zpět). Informujte "
+"uživatele."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Tento výběr obsahuje sledované vložení nebo odstranění. Nejprve tyto změny "
-"přijměte nebo odmítněte. Výběr nebyl změněn."
+"Tento výběr obsahuje sledované změny. Nejprve je přijměte nebo zamítněte. "
+"Výběr nebyl změněn."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Tento výběr obsahuje tabulku. Upravit výběr a Rozšířit výběr fungují pouze "
+"na textu: vyberte text mimo tabulku nebo uvnitř jedné buňky. Výběr nebyl "
+"změněn."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Tento dokument obsahuje tabulku. Přepis celého dokumentu funguje pouze u "
+"textových dokumentů bez tabulek."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Zápis streamovaného textu do dokumentu selhal: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Nebylo možné aktualizovat všechny odkazy na přejmenovaný nebo odstraněný "
+"nadpis: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Upravit výběr"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1269,6 +1676,10 @@ msgstr ""
 "Nepodařilo se sloučit streamovanou úpravu do jedné sledované změny. "
 "Vygenerovaný text byl zachován, ale může se stále zobrazovat jako několik "
 "sledovaných změn."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Rozšířit výběr"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1302,6 +1713,17 @@ msgstr "Dokument je prázdný."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Upravit výběr"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Zapnutí záhlaví nebo zápatí či jejich automatické výšky vymazalo historii "
+"zpětných kroků dokumentu (LibreOffice to provádí při každé změně stylu "
+"stránky), takže Ctrl+Z nemůže tuto změnu ani předchozí úpravy vrátit zpět. "
+"Informujte uživatele."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Není k dispozici žádná automatická náhrada."
@@ -1322,6 +1744,10 @@ msgstr "Vyberte náhradu níže."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI gramatika"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Klonovat styl"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1408,6 +1834,10 @@ msgstr "Chyba převodu LaTeXu"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Během vkládání LaTeXu došlo k neočekávané chybě."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Vložit vzorec"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1707,6 +2137,21 @@ msgid "Tool: %s"
 msgstr "Nástroj: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "tento editor"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Uložit změny do {0}?\n"
+"\n"
+"Ano je uloží před přepnutím. Ne je zahodí. Zrušit ponechá aktuální editor."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Zkopírováno!"
 
@@ -1818,10 +2263,6 @@ msgid ""
 msgstr ""
 "Odpovězte pouze vzorcem. Musí začínat znakem =. Používejte anglické názvy "
 "funkcí. Žádný text ani markdown."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "Vzorec se nepodařilo vložit."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2326,6 +2767,11 @@ msgstr "Na šířku (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Na výšku (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "Nepodařilo se uložit nastavení: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2364,6 +2810,10 @@ msgstr "Uloženo do vyrovnávací paměti výzkumu (klíč: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "Otevírám „%s“ pro přístup pouze pro čtení."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "všechny načtené stránky"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Webový průzkum dokončen."
@@ -2371,31 +2821,22 @@ msgstr "Webový průzkum dokončen."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama neohlásila num_ctx, takže WriterAgent předpokládal {0} tokenů, což je"
-" pro webový průzkum příliš málo (samotný dotaz pro průzkum a nástroje "
-"využijí přibližně 2 000 tokenů, plus výstupní tokeny). Zvyšte num_ctx na "
-"alespoň {1} (pomocí PARAMETER num_ctx {2} nebo vyšší hodnoty v souboru "
-"Modelfile pomocí ollama create), poté použijte Test připojení v Nastavení "
-"(nebo restartujte LibreOffice) a zkuste to znovu."
+"Varování: kontextové okno modelu ({0} tokenů) je pro webový průzkum malé, "
+"takže odpověď může být neúplná. Pro lepší výsledky použijte model nebo "
+"nastavení s alespoň {1} tokeny.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"Kontextové okno ({0} tokenů) je pro webový průzkum příliš malé (samotný "
-"dotaz pro průzkum a nástroje využijí přibližně 2 000 tokenů, plus výstupní "
-"tokeny). Zvyšte num_ctx na alespoň {1} (nebo přepněte na model s větším "
-"kontextovým oknem) a zkuste to znovu."
+"Varování: Webový průzkum Firefox není dostupný ({0}; pokud instalujete ze "
+"zdrojových kódů, spusťte `make vendor`). Používá se statické HTTP.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2756,13 +3197,6 @@ msgstr "Moje skripty"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Vestavění pomocníci jsou pouze pro čtení. Použijte Uložit jako pro "
-"zkopírování do Moje skripty."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2806,6 +3240,12 @@ msgstr "Opravdu chcete odstranit skript „{0}“?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "tento skript"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Není vybrán žádný skript k uložení. Použijte Uložit jako nebo zvolte "
+"Neukládat."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2858,17 +3298,19 @@ msgstr "'{0}' je vyhrazeno pro inicializační skript sešitu."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Skript s názvem '{0}' již v tomto dokumentu existuje."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "Skript '{0}' v tomto dokumentu neexistuje."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Tento dokument"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Vestavění pomocníci jsou pouze pro čtení. Použijte Uložit jako pro "
+"zkopírování do Moje skripty."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2914,10 +3356,6 @@ msgid "Running..."
 msgstr "Spouští se..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Chyba při provádění"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "Skript „%s“ byl uložen do Mých skriptů."
@@ -2944,6 +3382,10 @@ msgstr "Skript „%s“ byl vytvořen v tomto dokumentu."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "Skript „%s“ byl vytvořen v Mých skriptech."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Chyba při provádění"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3027,21 +3469,6 @@ msgstr "inicializační skript"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "vzorec LaTeX"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "tento editor"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Uložit změny do {0}?\n"
-"\n"
-"Ano je uloží před přepnutím. Ne je zahodí. Zrušit ponechá aktuální editor."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3129,6 +3556,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "DuckDB: test selhal (viz writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "Modul OCR:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Tento modul OCR není pro WriterAgent známý."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "žádný"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "jazyky:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} je nainstalován, ale nefunguje: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "Nemotron OCR nelze v tomto venv spustit:"
 
@@ -3147,6 +3595,11 @@ msgstr "Místní Whisper (volitelné):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "Pro instalaci zbývajících balíčků:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "verze {0} je starší než požadovaná {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3345,6 +3798,12 @@ msgstr "Nepodporovaný typ dokumentu pro vložení grafu."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Vizualizační pomocník selhal."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr ""
+"Vize '{helper}' dokončena. Nebyl detekován žádný text. (trvalo {time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3565,6 +4024,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"Vize '{helper}' dokončena pro {count} obrázků. Nebyl detekován žádný text. "
+"(trvalo {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3725,6 +4193,14 @@ msgstr "Test tunelu"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "Test tunelu MCP"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"token tunelu se nepodařilo přečíst (uzamčená klíčenka?). Odemkněte ji, poté "
+"zastavte a znovu spusťte server MCP."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3916,10 +4392,6 @@ msgid "Inserted: {count} characters."
 msgstr "Vloženo: {count} znaků."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr "Obrázek byl ponechán, protože probíhá revize úprav agenta."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Nepodařilo se vytvořit dokument náhledu."
 
@@ -3927,22 +4399,15 @@ msgstr "Nepodařilo se vytvořit dokument náhledu."
 msgid "Could not render the preview page."
 msgstr "Náhled stránky se nepodařilo vykreslit."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Vyberte vložený obrázek (nebo oblast obsahující obrázky) a poté spusťte "
-"znovu."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "Obrázek „{name}“ se nepodařilo exportovat: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Nelze exportovat vybraný obrázek: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "Obrázek „{name}“ se nepodařilo exportovat: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -3984,6 +4449,10 @@ msgid "OCR complete."
 msgstr "OCR dokončeno."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR dokončeno. Nebyl detekován žádný text."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR dokončeno (vrácen pouze text; nevloženo)."
 
@@ -3998,6 +4467,19 @@ msgid ""
 msgstr ""
 "Draw a Impress vrací text vidění pouze jako text; vynechejte "
 "insert_into_document nebo jej nastavte na false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Zdrojové obrázky smazány: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"Obrázek ponechán, protože LibreOffice nemůže zaznamenat jeho smazání jako "
+"sledovanou změnu."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4027,6 +4509,14 @@ msgstr "Obrázek byl během vkládání OCR odstraněn."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: Vložit OCR"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Toto sestavení WriterAgent bylo zabaleno bez volitelných testovacích modulů "
+"`plugin.tests`."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4688,14 +5178,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Vypnuto (statické HTTP)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Maximální velikost mezipaměti (MB)"
@@ -5270,13 +5763,14 @@ msgid "Document timeout (s)"
 msgstr "Časový limit dokumentu (s)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
 "Zastaví zpracování dokumentu nástrojem Docling po uplynutí tohoto počtu "
-"sekund a ponechá dosud dokončené stránky. Stahování a načítání modelu se "
-"nezapočítává. Hodnota 0 limit vypne."
+"sekund. U PDF zůstanou zachovány dosud zpracované stránky; u obrázku nebude "
+"vrácen žádný text. Stahování a načítání modelu se do limitu nepočítá. "
+"Hodnota 0 limit vypíná."
 
 msgid "OCR engine"
 msgstr "OCR engine"

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Indonesian <LL@li.org>\n"
@@ -35,13 +35,42 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Membatalkan suntingan agen terakhir ({0} langkah)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "Tidak dapat menghapus gambar: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice tidak dapat merekam penghapusan gambar ini sebagai perubahan "
+"terlacak, sehingga gambar tersebut dipertahankan. Minta pengguna untuk "
+"menghapusnya."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "Gambar tidak ditemukan."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "Tidak dapat menghapus gambar: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Pilih gambar yang disematkan (atau rentang yang berisi gambar), lalu "
+"Jalankan lagi."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Pilih gambar yang disematkan, lalu Jalankan lagi."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"Gambar '{name}' tidak ditemukan. Gunakan image_list atau biarkan image_name "
+"kosong dan pilih grafisnya."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,37 +84,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Menjalankan OCR lokal pada gambar yang dipilih..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Tugas khusus ({domain}) selesai."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Selesaikan perubahan agen"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Galat"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Token ada di dalam keyring tetapi tidak dapat dibaca; buka kunci keyring "
-"untuk melihatnya."
+"Buka kunci keyring atau kosongkan kolom Token sebelum mengganti nama server "
+"ini."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"Token ada di dalam keyring tetapi tidak dapat dibaca. Buka kunci keyring "
+"untuk melihatnya, atau kosongkan kolom Token untuk menghapusnya."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Server bernama {name} sudah ada."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Buka kunci keyring sebelum mengganti nama server ini."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -188,6 +219,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "Model tidak mengembalikan teks. Coba lagi."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Sisipkan tabel"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Komentar halaman"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Bentuk ini disisipkan secara langsung dan tidak dilacak (Ctrl+Z "
+"membatalkannya). Beri tahu pengguna."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Bentuk ini diubah secara langsung dan tidak dilacak (Ctrl+Z membatalkannya)."
+" Beri tahu pengguna."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Bentuk ini dihapus secara langsung dan tidak dilacak (Ctrl+Z "
+"membatalkannya). Beri tahu pengguna."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice tidak merekam langkah urungkan untuk penghapusan bentuk di dalam"
+" grup, sehingga penghapusan ini tidak dapat dibatalkan dan Ctrl+Z akan "
+"mengembalikan suntingan sebelumnya. Beri tahu pengguna."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Ini juga bukan perubahan yang dilacak."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Hapus bentuk"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -459,9 +540,13 @@ msgstr ""
 "jendela konteks yang terlalu kecil."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "Penyedia AI"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "Kesalahan HTTP {0} dari Penyedia AI: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "Galat HTTP {0} dari {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -883,6 +968,10 @@ msgstr ""
 " sel Python atau lebih (batas penemuan). Lembar dibiarkan tidak berantai "
 "sehingga daftar parsial tidak dianggap lengkap."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Sisipkan plot"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -928,7 +1017,19 @@ msgstr "Pembantu Viz tidak mengembalikan payload gambar."
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Sisipkan HTML"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Sisipkan bagan"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Bagan ini disisipkan secara langsung dan tidak dilacak (Ctrl+Z untuk "
+"membatalkan). Beritahu pengguna."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Sisipkan hasil"
 
@@ -936,19 +1037,25 @@ msgstr "WriterAgent: Sisipkan hasil"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Buat tabel pivot"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"Gambar '{name}' tidak ditemukan. Gunakan image_list atau biarkan image_name "
-"kosong dan pilih grafisnya."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Salin rentang"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Pilih gambar yang disematkan, lalu Jalankan lagi."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Tulis rumus"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Atur gaya"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Gabungkan sel"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Urutkan rentang"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -969,12 +1076,12 @@ msgstr "Konversi selesai dengan ketidakcocokan"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} sel tidak terverifikasi.\n"
+"{0} sel tidak terverifikasi (rumus asli dipertahankan).\n"
 "Pertama: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1128,6 +1235,218 @@ msgstr "Laporkan bug..."
 msgid "More actions..."
 msgstr "Tindakan lainnya..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"Dokumen memiliki perubahan terlacak yang tertunda, dan LibreOffice membangun"
+" indeks seolah-olah perubahan tersebut diterima: teks yang dicoret "
+"ditinggalkan (judul yang dicoret sepenuhnya meninggalkan baris kosong) dan "
+"penyisipan yang tertunda disertakan. Jalankan index_update_all lagi setelah "
+"pengguna menerima atau menolaknya."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Perbarui indeks"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"Pembangunan ulang indeks tidak dicatat sebagai perubahan terlacak (Ctrl+Z "
+"membatalkannya). Beritahu pengguna."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"Indeks itu sendiri bukan merupakan perubahan terlacak: menolak perubahan "
+"tidak menghapusnya. Teks yang digantikannya adalah penghapusan terlacak yang"
+" menunggu tinjauan pengguna, sehingga teks tersebut masih ada di dalam "
+"dokumen sampai pengguna menerimanya. Jangan terima atau tolak sendiri."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"Indeks itu sendiri bukan merupakan perubahan terlacak: menolak perubahan "
+"tidak menghapusnya."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Atur sel tabel"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Hapus baris"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Hapus kolom"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice tidak dapat merekam penggabungan sel tabel sebagai perubahan "
+"terlacak, sehingga sel digabungkan secara langsung dan menolak perubahan "
+"tidak akan memisahkannya kembali (Ctrl+Z akan membatalkannya). Beritahu "
+"pengguna."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice merekam pemisahan sel tabel menjadi baris tetapi tidak menjadi "
+"kolom, sehingga pemisahan ini dilakukan secara langsung dan menolak "
+"perubahan tidak akan membatalkannya (Ctrl+Z akan membatalkannya). Beritahu "
+"pengguna."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Hapus tabel"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Perubahan komentar ini bukan merupakan perubahan terlacak, sehingga menolak "
+"perubahan tidak akan membatalkannya (Ctrl+Z akan membatalkannya). Beritahu "
+"pengguna."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"Balasan adalah perubahan terlacak, tetapi tanda selesai tidak: tanda "
+"tersebut tetap ada setelah menolak perubahan (Ctrl+Z akan membatalkannya). "
+"Beritahu pengguna."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"Teks yang dikomentari adalah penyisipan terlacak yang tertunda. Jika "
+"penyisipan tersebut ditolak sementara komentar dipertahankan, komentar akan "
+"tetap ada di dokumen sebagai komentar pada titik kosong."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Lacak Perubahan merekam penghapusan tersebut. Jika pengguna menolaknya, "
+"komentar akan kembali tanpa rentang teks yang dilampirkan (sebagai komentar "
+"pada satu titik)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Buat Formulir"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Hasilkan Formulir"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Sunting kontrol formulir"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Hapus kontrol formulir"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Atur properti bingkai teks"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Sisipkan bingkai teks"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Bingkai teks ini disisipkan secara langsung dan tidak dilacak, namun teks "
+"yang digantikannya merupakan penghapusan terlacak yang menunggu tinjauan "
+"pengguna, sehingga teks tersebut masih ada di dalam dokumen (Ctrl+Z "
+"membatalkan keduanya). Jangan terima atau tolak sendiri. Beritahu pengguna."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Bingkai teks ini disisipkan secara langsung dan tidak dilacak (Ctrl+Z "
+"membatalkannya). Beritahu pengguna."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Hapus bingkai teks"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Buat bagian"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Hapus bagian"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Atur kolom bagian"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Atur perlindungan bagian"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Atur visibilitas bagian"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Atur kata sandi bagian"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Ubah nama bagian"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Atur margin bagian"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice tidak dapat merekam perubahan tanda kustom catatan sebagai "
+"perubahan yang dilacak, sehingga tanda diubah secara langsung dan menolak "
+"perubahan tidak akan memulihkannya (Ctrl+Z untuk membatalkan). Beritahu "
+"pengguna."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Terima seluruh perubahan (agen)"
@@ -1135,6 +1454,14 @@ msgstr "Terima seluruh perubahan (agen)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Tolak seluruh perubahan (agen)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Sisipkan objek"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Ganti teks"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1196,21 +1523,21 @@ msgstr "Tidak ada perubahan agen untuk ditinjau dalam dokumen ini."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
 "Tidak ada yang dapat diselesaikan di sini -- masing-masing tumpang tindih "
-"dengan salah satu perubahan terlacak Anda sendiri. Selesaikan dari Edit > "
-"Lacak Perubahan > Kelola."
+"dengan perubahan yang dilacak lainnya. Selesaikan dari Edit > Lacak "
+"Perubahan > Kelola."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
 "Telah menyelesaikan %(resolved)d dari %(total)d. Sisanya tumpang tindih "
-"dengan perubahan terlacak Anda sendiri -- selesaikan dari Edit > Lacak "
+"dengan perubahan yang dilacak lainnya -- selesaikan dari Edit > Lacak "
 "Perubahan > Kelola."
 
 #: plugin/writer/inline_review.py
@@ -1221,10 +1548,6 @@ msgstr "Letakkan kursor pada perubahan agen yang disorot terlebih dahulu."
 msgid "Review agent changes"
 msgstr "Tinjau perubahan agen"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Selesaikan perubahan agen"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Terima perubahan ini"
@@ -1233,22 +1556,117 @@ msgstr "Terima perubahan ini"
 msgid "Reject this change"
 msgstr "Tolak perubahan ini"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"Blok yang dikloning disisipkan secara langsung dan tidak dilacak (Ctrl+Z "
+"untuk membatalkan). Beritahu pengguna."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"Blok sumber menampung penyisipan terlacak yang tertunda oleh {authors}. "
+"Tidak ada yang merekam kloning tersebut, sehingga salinan menampung teks itu"
+" sebagai teks biasa yang tetap ada meskipun penyisipan tersebut ditolak; "
+"teks yang dicoret ditinggalkan. Beri tahu pengguna. Untuk mendapatkan "
+"salinan yang mengikuti tinjauan, minta pengguna untuk menerima atau menolak "
+"perubahan yang tertunda terlebih dahulu, atau untuk mengaktifkan Lacak "
+"Perubahan agar kloning direkam."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Tidak dapat mendekode gambar pratinjau."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Sisipkan gambar"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Sisipkan gambar di header/footer"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Ganti gambar"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice tidak dapat merekam penggantian gambar di tempat sebagai "
+"perubahan terlacak, sehingga gambar diganti secara langsung dan tidak dapat "
+"ditolak (Ctrl+Z membatalkannya). Beri tahu pengguna."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Atur properti gambar"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Pangkas dan sorot gambar"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice tidak dapat merekam penghapusan %s sebagai perubahan terlacak, "
+"sehingga dihapus secara langsung dan tidak dapat ditolak (Ctrl+Z "
+"membatalkannya). Beri tahu pengguna."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Pilihan ini berisi penyisipan atau penghapusan yang dilacak. Terima atau "
-"tolak perubahan tersebut terlebih dahulu. Pilihan tidak diubah."
+"Pilihan ini berisi perubahan terlacak. Terima atau tolak perubahan tersebut "
+"terlebih dahulu. Pilihan tidak diubah."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Pilihan ini mencakup tabel. Edit Pilihan dan Perluas Pilihan hanya berfungsi"
+" pada teks: pilih teks di luar tabel atau di dalam satu sel. Pilihan tidak "
+"diubah."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Dokumen ini berisi tabel. Penulisan ulang seluruh dokumen hanya berfungsi "
+"pada dokumen teks tanpa tabel."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Gagal menulis teks yang dialirkan ke dokumen: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Tautan ke judul yang diganti namanya atau dihapus tidak semuanya dapat "
+"diperbarui: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Edit pilihan"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1267,6 +1685,10 @@ msgstr ""
 "Gagal menggabungkan suntingan yang dialirkan menjadi satu perubahan "
 "terlacak. Teks yang dihasilkan tetap disimpan, namun mungkin masih muncul "
 "sebagai beberapa perubahan terlacak."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Perluas pilihan"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1301,6 +1723,17 @@ msgstr "Dokumen kosong."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Sunting Pilihan"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Mengaktifkan header atau footer atau tinggi otomatisnya menghapus riwayat "
+"urungkan dokumen (LibreOffice melakukan itu pada setiap perubahan gaya "
+"halaman), jadi Ctrl+Z tidak dapat membatalkan perubahan ini atau pengeditan "
+"sebelumnya. Beri tahu pengguna."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Tidak ada penggantian otomatis yang tersedia."
@@ -1323,6 +1756,10 @@ msgstr "Pilih penggantian di bawah."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "Tata Bahasa AI"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Klon gaya"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1409,6 +1846,10 @@ msgstr "Kesalahan Konversi LaTeX"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Terjadi kesalahan yang tidak terduga saat penyisipan LaTeX."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Sisipkan rumus"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1707,6 +2148,21 @@ msgid "Tool: %s"
 msgstr "Alat: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "editor ini"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Simpan perubahan ke {0}?\n"
+"\n"
+"Ya untuk menyimpannya sebelum beralih. Tidak untuk membuangnya. Batal untuk tetap di editor saat ini."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Tersalin!"
 
@@ -1818,10 +2274,6 @@ msgid ""
 msgstr ""
 "Balas hanya dengan rumus. Harus dimulai dengan =. Gunakan nama fungsi bahasa"
 " Inggris. Tanpa prosa atau markdown."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "Tidak dapat menyisipkan rumus."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2330,6 +2782,11 @@ msgstr "Lanskap (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Potret (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "Gagal menyimpan pengaturan: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2368,6 +2825,10 @@ msgstr "Cache riset disimpan (kunci: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "Membuka '%s' untuk akses baca-saja."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "semua halaman yang diambil"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Riset web selesai."
@@ -2375,31 +2836,22 @@ msgstr "Riset web selesai."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama tidak melaporkan num_ctx, sehingga WriterAgent mengasumsikan {0} "
-"token, yang terlalu kecil untuk riset web (prompt riset dan alat saja "
-"menggunakan sekitar 2.000 token, ditambah token output). Tingkatkan num_ctx "
-"menjadi setidaknya {1} (melalui PARAMETER num_ctx {2} atau lebih tinggi "
-"dalam Modelfile dengan ollama create), lalu gunakan Uji Koneksi di "
-"Pengaturan (atau mulai ulang LibreOffice) dan coba lagi."
+"Peringatan: jendela konteks model ({0} token) terlalu kecil untuk riset web,"
+" sehingga jawaban mungkin tidak lengkap. Gunakan model atau pengaturan "
+"dengan setidaknya {1} token untuk hasil yang lebih baik.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"Jendela konteks ({0} token) terlalu kecil untuk riset web (prompt riset dan "
-"alat saja menggunakan sekitar 2.000 token, ditambah token output). "
-"Tingkatkan num_ctx menjadi setidaknya {1} (atau beralih ke model dengan "
-"jendela konteks yang lebih besar) dan coba lagi."
+"Peringatan: Riset web Firefox tidak tersedia ({0}; jalankan `make vendor` "
+"jika melakukan deployment dari sumber). Beralih ke HTTP statis.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2758,13 +3210,6 @@ msgstr "Skrip Saya"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Pembantu bawaan bersifat hanya-baca. Gunakan Simpan Sebagai untuk "
-"menyalinnya ke Skrip Saya."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2808,6 +3253,12 @@ msgstr "Apakah Anda yakin ingin menghapus skrip '{0}'?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "skrip ini"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Tidak ada skrip yang dipilih untuk disimpan. Gunakan Simpan Sebagai atau "
+"pilih Jangan simpan."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2861,17 +3312,19 @@ msgstr "'{0}' dicadangkan untuk skrip inisialisasi buku kerja."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Skrip bernama '{0}' sudah ada di dokumen ini."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "Skrip '{0}' tidak ada dalam dokumen ini."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Dokumen Ini"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Pembantu bawaan bersifat hanya-baca. Gunakan Simpan Sebagai untuk "
+"menyalinnya ke Skrip Saya."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2918,10 +3371,6 @@ msgid "Running..."
 msgstr "Menjalankan..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Kesalahan Eksekusi"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "Skrip '%s' disimpan ke Skrip Saya."
@@ -2948,6 +3397,10 @@ msgstr "Skrip '%s' dibuat di dokumen ini."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "Skrip '%s' dibuat di Skrip Saya."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Kesalahan Eksekusi"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3033,21 +3486,6 @@ msgid "the LaTeX formula"
 msgstr "rumus LaTeX"
 
 #: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "editor ini"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Simpan perubahan ke {0}?\n"
-"\n"
-"Ya untuk menyimpannya sebelum beralih. Tidak untuk membuangnya. Batal untuk tetap di editor saat ini."
-
-#: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
 msgstr "Tidak dapat memulai editor Python."
 
@@ -3131,6 +3569,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "Pemeriksaan DuckDB gagal (lihat writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "Mesin OCR:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Mesin OCR ini tidak dikenal oleh WriterAgent."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "tidak ada"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "bahasa:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} terinstal tetapi tidak berfungsi: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "Nemotron OCR tidak dapat dimulai di venv ini:"
 
@@ -3149,6 +3608,11 @@ msgstr "Whisper Lokal (opsional):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "Untuk menginstal paket yang tersisa:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "versi {0} lebih lama dari yang diperlukan {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3346,6 +3810,13 @@ msgstr "Tipe dokumen tidak didukung untuk penyisipan plot."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Pembantu Viz gagal."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr ""
+"Vision '{helper}' selesai. Tidak ada teks yang terdeteksi. (memakan waktu "
+"{time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3566,6 +4037,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"Vision '{helper}' selesai untuk {count} gambar. Tidak ada teks yang "
+"terdeteksi. (memakan waktu {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3726,6 +4206,14 @@ msgstr "Uji Terowongan"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "Uji Terowongan MCP"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"token tunnel tidak dapat dibaca (apakah keyring terkunci?). Buka kuncinya, "
+"lalu hentikan dan mulai ulang server MCP."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3917,11 +4405,6 @@ msgid "Inserted: {count} characters."
 msgstr "Disisipkan: {count} karakter."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr ""
-"Gambar dipertahankan karena tinjauan edit Agen sedang merekam perubahan."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Tidak dapat membuat dokumen pratinjau."
 
@@ -3929,22 +4412,15 @@ msgstr "Tidak dapat membuat dokumen pratinjau."
 msgid "Could not render the preview page."
 msgstr "Tidak dapat merender halaman pratinjau."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Pilih gambar yang disematkan (atau rentang yang berisi gambar), lalu "
-"Jalankan lagi."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "Gambar '{name}' tidak dapat diekspor: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Tidak dapat mengekspor gambar yang dipilih: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "Gambar '{name}' tidak dapat diekspor: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -3986,6 +4462,10 @@ msgid "OCR complete."
 msgstr "OCR selesai."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR selesai. Tidak ada teks yang terdeteksi."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR selesai (teks hanya dikembalikan; tidak disisipkan)."
 
@@ -4000,6 +4480,19 @@ msgid ""
 msgstr ""
 "Draw dan Impress hanya mengembalikan teks visi; abaikan insert_into_document"
 " atau atur ke false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Gambar sumber dihapus: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"Gambar dipertahankan karena LibreOffice tidak dapat mencatat penghapusannya "
+"sebagai perubahan yang dilacak."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4029,6 +4522,13 @@ msgstr "Gambar dihapus selama penyisipan OCR."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: Sisipkan OCR"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Build WriterAgent ini dikemas tanpa modul pengujian opsional `plugin.tests`."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4690,14 +5190,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Mati (HTTP Statis)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Cache maksimal (MB)"
@@ -5271,13 +5774,14 @@ msgid "Document timeout (s)"
 msgstr "Batas waktu dokumen (detik)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Menghentikan pemrosesan Docling pada satu dokumen setelah sekian detik dan "
-"menyimpan halaman yang telah selesai sejauh ini. Pengunduhan dan pemuatan "
-"model tidak dihitung. 0 menonaktifkan batas."
+"Menghentikan pemrosesan Docling pada satu dokumen setelah sekian detik. PDF "
+"akan menyimpan halaman yang sudah selesai; gambar tidak menghasilkan teks. "
+"Pengunduhan dan pemuatan model tidak dihitung. 0 berarti menonaktifkan batas"
+" waktu."
 
 msgid "OCR engine"
 msgstr "Mesin OCR"

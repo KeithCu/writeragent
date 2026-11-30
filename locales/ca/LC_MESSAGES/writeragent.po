@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Catalan <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "S'ha desfet l'última edició de l'agent ({0} passos)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "No s'ha pogut suprimir la imatge: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"El LibreOffice no pot enregistrar l'eliminació d'aquesta imatge com a canvi "
+"seguit, per la qual cosa s'ha mantingut. Demaneu a l'usuari que l'elimini."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "No s'ha trobat la imatge."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "No s'ha pogut suprimir la imatge: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Seleccioneu una imatge incrustada (o un interval que contingui imatges) i "
+"torneu a executar-ho."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Seleccioneu una imatge incrustada i torneu a executar."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"No s'ha trobat la imatge '{name}'. Utilitzeu image_list o deixeu image_name "
+"buit i seleccioneu el gràfic."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,37 +83,40 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "S'està executant l'OCR local en les imatges seleccionades..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Tasques especialitzades ({domain}) completades."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Resol els canvis de l'agent"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Error"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"El testimoni és al clauer però no s'ha pogut llegir; desbloquegeu el clauer "
-"per veure'l."
+"Desbloquegeu el magatzem de claus o netegeu el camp del testimoni abans de "
+"reanomenar aquest servidor."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"El testimoni és al magatzem de claus però no s'ha pogut llegir. Desbloquegeu"
+" el magatzem de claus per veure'l, o netegeu el camp del testimoni per "
+"eliminar-lo."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Ja existeix un servidor anomenat {name}."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Desbloquegeu el clauer abans de canviar el nom d'aquest servidor."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -188,6 +219,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "El model no ha retornat cap text. Torneu-ho a provar."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Insereix una taula"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Comentari de pàgina"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Aquesta forma s'ha inserit directament i no es fa el seguiment (Ctrl+Z ho "
+"desfà). Informeu l'usuari."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Aquesta forma s'ha modificat directament i no es fa el seguiment (Ctrl+Z ho "
+"desfà). Informeu l'usuari."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Aquesta forma s'ha eliminat directament i no es fa el seguiment (Ctrl+Z ho "
+"desfà). Informeu l'usuari."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"El LibreOffice no registra cap pas de desfer per a l'eliminació d'una forma "
+"dins d'un grup, per la qual cosa aquesta eliminació no es pot desfer i "
+"Ctrl+Z reverteix l'edició anterior. Informeu l'usuari."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Tampoc no és un canvi seguit."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Suprimeix la forma"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -464,9 +545,13 @@ msgstr ""
 "una finestra de context massa petita."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "Proveïdor d'IA"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "Error HTTP {0} del proveïdor d'IA: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "Error HTTP {0} de {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -902,6 +987,10 @@ msgstr ""
 " o més cel·les Python (límit de descoberta). El full s'ha deixat sense "
 "encadenar perquè una llista parcial no es tracti com a completa."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Insereix un gràfic"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -948,7 +1037,19 @@ msgstr ""
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Insereix HTML"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Insereix un diagrama"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Aquest diagrama s'ha inserit directament i no es fa seguiment (Ctrl+Z el "
+"desfà). Informa l'usuari."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Insereix el resultat"
 
@@ -956,19 +1057,25 @@ msgstr "WriterAgent: Insereix el resultat"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Crea una taula dinàmica"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"No s'ha trobat la imatge '{name}'. Utilitzeu image_list o deixeu image_name "
-"buit i seleccioneu el gràfic."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Copia el rang"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Seleccioneu una imatge incrustada i torneu a executar."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Escriu fórmules"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Defineix l'estil"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Fusiona les cel·les"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Ordena el rang"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -989,12 +1096,12 @@ msgstr "La conversió ha finalitzat amb desajustos"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} cel·la/es no s'han verificat.\n"
+"{0} cel·la/es no s'han verificat (s'ha mantingut la fórmula original).\n"
 "Primera: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1148,6 +1255,214 @@ msgstr "Informa d'un error..."
 msgid "More actions..."
 msgstr "Més accions..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"El document conté canvis pendents de seguiment i el LibreOffice construeix "
+"l'índex com si s'haguessin acceptat: el text ratllat s'omet (un "
+"encapçalament totalment ratllat deixa una fila en blanc) i s'inclouen les "
+"insercions pendents. Torneu a executar index_update_all després que l'usuari"
+" els accepti o els rebutgi."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Actualitza els índexs"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"La reconstrucció de l'índex no es registra com un canvi de seguiment (Ctrl+Z"
+" la desfà). Informeu l'usuari."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"L'índex en si no és un canvi de seguiment: rebutjar els canvis no l'elimina."
+" El text que ha substituït és una supressió de seguiment pendent de la "
+"revisió de l'usuari, de manera que aquest text encara és al document fins "
+"que l'usuari l'accepta. No l'accepteu ni el rebutgeu vosaltres mateixos."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"L'índex en si no és un canvi de seguiment: rebutjar els canvis no l'elimina."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Defineix la cel·la de la taula"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Suprimeix la fila"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Suprimeix la columna"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"El LibreOffice no pot enregistrar la combinació de cel·les de taula com un "
+"canvi seguit, per la qual cosa les cel·les s'han combinat directament i "
+"rebutjar els canvis no les torna a separar (Ctrl+Z ho desfà). Informeu "
+"l'usuari."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"El LibreOffice enregistra la divisió d'una cel·la de taula en files però no "
+"en columnes, per la qual cosa aquesta divisió s'ha fet directament i "
+"rebutjar els canvis no la desfà (Ctrl+Z sí que ho fa). Informeu l'usuari."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Suprimeix la taula"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Aquest canvi de comentari no és un canvi seguit, per la qual cosa rebutjar "
+"els canvis no el desfà (Ctrl+Z sí que ho fa). Informeu l'usuari."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"La resposta és un canvi seguit, però la marca de resolució no ho és: roman "
+"després de rebutjar els canvis (Ctrl+Z ho desfà). Informeu l'usuari."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"El text comentat és una inserció seguida pendent. Si aquesta inserció es "
+"rebutja mentre es manté el comentari, el comentari roman al document com un "
+"comentari en un punt buit."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"El control de canvis ha enregistrat la supressió. Si l'usuari la rebutja, el"
+" comentari torna sense l'interval de text al qual estava adjunt (com a "
+"comentari en un punt)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Crea formulari"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Genera formulari"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Edita el control de formulari"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Suprimeix el control de formulari"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Defineix les propietats del marc de text"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Insereix un marc de text"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Aquest marc de text s'ha inserit directament i no es fa el seguiment, però "
+"el text que ha substituït és una supressió amb seguiment pendent de revisió "
+"per part de l'usuari, de manera que aquest text encara és al document "
+"(Ctrl+Z desfà ambdues accions). No l'accepteu ni el rebutgeu vosaltres "
+"mateixos. Informeu l'usuari."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Aquest marc de text s'ha inserit directament i no se'n fa el seguiment "
+"(Ctrl+Z el desfà). Informeu l'usuari."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Suprimeix el marc de text"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Crea una secció"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Suprimeix la secció"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Defineix les columnes de la secció"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Defineix la protecció de la secció"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Defineix la visibilitat de la secció"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Defineix la contrasenya de la secció"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Canvia el nom de la secció"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Defineix els marges de la secció"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"El LibreOffice no pot enregistrar el canvi de la marca personalitzada d'una "
+"nota com a canvi seguit, per la qual cosa la marca s'ha canviat directament "
+"i rebutjar els canvis no la restaurarà (Ctrl+Z ho desfà). Informeu l'usuari."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Accepta el canvi sencer (agent)"
@@ -1155,6 +1470,14 @@ msgstr "Accepta el canvi sencer (agent)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Rebutja el canvi sencer (agent)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Insereix un objecte"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Substitueix el text"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1216,22 +1539,20 @@ msgstr "No hi ha canvis de l'agent per revisar en aquest document."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"No se n'ha pogut resoldre cap aquí; cadascun se superposa amb un dels "
-"vostres propis canvis de control. Resoleu-los a Edita > Segueix els canvis >"
-" Gestiona."
+"No s'ha pogut resoldre res aquí: cada un se superposa amb un altre canvi "
+"seguit. Resoleu-los des d'Edita > Segueix els canvis > Gestiona."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"S'han resolt %(resolved)d de %(total)d. La resta se superposen amb els "
-"vostres propis canvis de control; resoleu-los a Edita > Segueix els canvis >"
-" Gestiona."
+"S'han resolt %(resolved)d de %(total)d. La resta se superposen amb un altre "
+"canvi seguit: resoleu-los des d'Edita > Segueix els canvis > Gestiona."
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1241,10 +1562,6 @@ msgstr "Col·loqueu el cursor primer sobre un canvi de l'agent ressaltat."
 msgid "Review agent changes"
 msgstr "Revisa els canvis de l'agent"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Resol els canvis de l'agent"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Accepta aquest canvi"
@@ -1253,22 +1570,116 @@ msgstr "Accepta aquest canvi"
 msgid "Reject this change"
 msgstr "Rebutja aquest canvi"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"El bloc clonat s'ha inserit directament i no es fa el seguiment (Ctrl+Z ho "
+"desfà). Informeu l'usuari."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"El bloc d'origen conté insercions pendents de seguiment de {authors}. Com "
+"que no s'ha registrat el clon, la còpia conserva aquest text com a text "
+"ordinari que roman fins i tot si es rebutgen les insercions; el text ratllat"
+" s'ha omès. Informeu l'usuari. Per obtenir una còpia que segueixi la "
+"revisió, demaneu a l'usuari que accepti o rebutgi primer els canvis "
+"pendents, o que activi el Seguiment de canvis perquè es registri el clon."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "No s'ha pogut descodificar la imatge de previsualització."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Insereix una imatge"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Insereix una imatge a la capçalera/peu de pàgina"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Substitueix la imatge"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"El LibreOffice no pot registrar la substitució d'una imatge al seu lloc com "
+"a canvi seguit, per la qual cosa s'ha substituït directament i no es pot "
+"rebutjar (Ctrl+Z ho desfà). Informeu l'usuari."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Defineix les propietats de la imatge"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Retalla i ressalta la imatge"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"El LibreOffice no pot registrar l'eliminació d'un %s com a canvi seguit, per"
+" la qual cosa s'ha eliminat directament i no es pot rebutjar (Ctrl+Z ho "
+"desfà). Informeu l'usuari."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Aquesta selecció conté insercions o supressions amb seguiment. Accepteu o "
-"rebutgeu aquests canvis primer. La selecció no s'ha modificat."
+"Aquesta selecció conté canvis seguits. Accepteu-los o rebutgeu-los primer. "
+"La selecció no s'ha modificat."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Aquesta selecció inclou una taula. «Edita la selecció» i «Amplia la "
+"selecció» només funcionen amb text: seleccioneu text fora de la taula o dins"
+" d'una cel·la. La selecció no s'ha modificat."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Aquest document conté una taula. La reescriptura de tot el document funciona"
+" en documents de text sense taules."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "No s'ha pogut escriure el text transmès al document: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"No s'han pogut actualitzar tots els enllaços a un títol reanomenat o "
+"suprimit: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Edita la selecció"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1285,6 +1696,10 @@ msgid ""
 msgstr ""
 "No s'ha pogut combinar l'edició transmesa en un sol canvi seguit. El text "
 "generat s'ha conservat, però pot aparèixer com a diversos canvis seguits."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Amplia la selecció"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1319,6 +1734,17 @@ msgstr "El document és buit."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Edita la selecció"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"L'activació de la capçalera o el peu de pàgina o la seva alçada automàtica "
+"ha esborrat l'historial de desfer del document (el LibreOffice ho fa en cada"
+" canvi d'estil de pàgina), per la qual cosa Ctrl+Z no pot desfer aquest "
+"canvi ni edicions anteriors. Informa l'usuari."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "No hi ha cap substitució automàtica disponible."
@@ -1343,6 +1769,10 @@ msgstr "Trieu una substitució a sota."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "Gramàtica d'IA"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Clona l'estil"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1432,6 +1862,10 @@ msgstr "Error de conversió LaTeX"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "S'ha produït un error inesperat durant la inserció de LaTeX."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Insereix una fórmula"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1734,6 +2168,21 @@ msgid "Tool: %s"
 msgstr "Eina: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "aquest editor"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Desar els canvis a {0}?\n"
+"\n"
+"«Sí» els desa abans de canviar. «No» els descarta. «Cancel·la» manté l'editor actual."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Copiat!"
 
@@ -1847,10 +2296,6 @@ msgid ""
 msgstr ""
 "Respon només amb la fórmula. Ha de començar amb =. Utilitza noms de funcions"
 " en anglès. Sense prosa ni markdown."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "No s'ha pogut inserir la fórmula."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2360,6 +2805,11 @@ msgstr "Horitzontal (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Vertical (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "No s'ha pogut desar la configuració: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2398,6 +2848,10 @@ msgstr "S'ha desat la memòria cau de recerca (clau: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "S'està obrint «%s» per a accés de només lectura."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "totes les pàgines recuperades"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Recerca web completada."
@@ -2405,31 +2859,22 @@ msgstr "Recerca web completada."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama no ha informat de num_ctx, per la qual cosa WriterAgent ha assumit "
-"{0} tokens, que és massa poc per a la cerca web (el missatge de cerca i les "
-"eines utilitzen uns 2.000 tokens, més els tokens de sortida). Augmenteu "
-"num_ctx almenys a {1} (mitjançant PARAMETER num_ctx {2} o superior en un "
-"Modelfile amb ollama create), després utilitzeu «Prova la connexió» a la "
-"configuració (o reinicieu el LibreOffice) i torneu-ho a provar."
+"Avís: la finestra de context del model ({0} tokens) és petita per a la cerca"
+" web, per la qual cosa la resposta pot ser incompleta. Utilitzeu un model o "
+"una configuració amb almenys {1} tokens per obtenir millors resultats.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"La finestra de context ({0} tokens) és massa petita per a la cerca web (el "
-"missatge de cerca i les eines utilitzen uns 2.000 tokens, més els tokens de "
-"sortida). Augmenteu num_ctx almenys a {1} (o canvieu a un model amb una "
-"finestra de context més gran) i torneu-ho a provar."
+"Avís: la cerca web al Firefox no està disponible ({0}; executeu `make "
+"vendor` si desplegueu des del codi font). S'utilitzarà HTTP estàtic.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2793,13 +3238,6 @@ msgstr "Els meus scripts"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Els ajudants integrats són de només lectura. Utilitzeu «Anomena i desa» per "
-"copiar-ne un a «Els meus scripts»."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2847,6 +3285,12 @@ msgstr "Esteu segur que voleu suprimir l'script «{0}»?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "aquest script"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"No s'ha seleccionat cap script per desar. Utilitzeu «Anomena i desa» o trieu"
+" «No desis»."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2906,17 +3350,19 @@ msgstr ""
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Ja existeix un script anomenat «{0}» en aquest document."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "El script «{0}» no existeix en aquest document."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Aquest document"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Els ajudants integrats són de només lectura. Utilitzeu «Anomena i desa» per "
+"copiar-ne un a «Els meus scripts»."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2963,10 +3409,6 @@ msgid "Running..."
 msgstr "S'està executant..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Error d'execució"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "El script «%s» s'ha desat a Els meus scripts."
@@ -2993,6 +3435,10 @@ msgstr "El script «%s» s'ha creat en aquest document."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "El script «%s» s'ha creat a Els meus scripts."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Error d'execució"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3076,21 +3522,6 @@ msgstr "l'script d'inicialització"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "la fórmula LaTeX"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "aquest editor"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Desar els canvis a {0}?\n"
-"\n"
-"«Sí» els desa abans de canviar. «No» els descarta. «Cancel·la» manté l'editor actual."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3180,6 +3611,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "La comprovació de DuckDB ha fallat (vegeu writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "Motor d'OCR:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Aquest motor d'OCR no és conegut per WriterAgent."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "cap"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "idiomes:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} està instal·lat però no funciona: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "L'OCR Nemotron no pot iniciar-se en aquest venv:"
 
@@ -3198,6 +3650,11 @@ msgstr "Whisper local (opcional):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "Per instal·lar els paquets restants:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "la versió {0} és anterior a la requerida {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3401,6 +3858,13 @@ msgstr "Tipus de document no admès per a la inserció de gràfics."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "L'assistent de visualització ha fallat."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr ""
+"La visió «{helper}» s'ha completat. No s'ha detectat cap text. (ha trigat "
+"{time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3625,6 +4089,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"La visió «{helper}» s'ha completat per a {count} imatges. No s'ha detectat "
+"cap text. (ha trigat {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3787,6 +4260,14 @@ msgstr "Prova del túnel"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "Prova del túnel MCP"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"no s'ha pogut llegir el testimoni del túnel (el porta-claus està blocat?). "
+"Desbloqueu-lo i, a continuació, atureu i inicieu el servidor MCP."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3978,12 +4459,6 @@ msgid "Inserted: {count} characters."
 msgstr "Inserit: {count} caràcters."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr ""
-"S'ha conservat la imatge perquè la revisió d'edició de l'Agent està "
-"enregistrant els canvis."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "No s'ha pogut crear el document de previsualització."
 
@@ -3991,22 +4466,15 @@ msgstr "No s'ha pogut crear el document de previsualització."
 msgid "Could not render the preview page."
 msgstr "No s'ha pogut renderitzar la pàgina de previsualització."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Seleccioneu una imatge incrustada (o un interval que contingui imatges) i "
-"torneu a executar-ho."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "La imatge '{name}' no s'ha pogut exportar: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "No s'ha pogut exportar la imatge seleccionada: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "La imatge '{name}' no s'ha pogut exportar: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -4049,6 +4517,10 @@ msgid "OCR complete."
 msgstr "OCR completat."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR completat. No s'ha detectat cap text."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR completat (només s'ha retornat el text; no s'ha inserit)."
 
@@ -4063,6 +4535,19 @@ msgid ""
 msgstr ""
 "El Draw i l'Impress només retornen text de visió; ometeu "
 "insert_into_document o establiu-lo a false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Imatges d'origen suprimides: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"S'ha conservat la imatge perquè el LibreOffice no pot registrar-ne la "
+"supressió com a canvi seguit."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4092,6 +4577,14 @@ msgstr "La imatge s'ha suprimit durant la inserció de l'OCR."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: Insereix OCR"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Aquesta compilació del WriterAgent s'ha empaquetat sense els mòduls de prova"
+" opcionals `plugin.tests`."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4757,14 +5250,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Desactivat (HTTP estàtic)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Màxim de la memòria cau (MB)"
@@ -5348,13 +5844,14 @@ msgid "Document timeout (s)"
 msgstr "Temps d'espera del document (s)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Atura el processament del document per part de Docling després d'aquests "
-"segons i conserva les pàgines finalitzades fins al moment. La descàrrega i "
-"la càrrega del model no compten. 0 desactiva el límit."
+"Atura el processament del Docling d'un document després d'aquests segons. Un"
+" PDF conserva les pàgines finalitzades fins al moment; una imatge no retorna"
+" cap text. La descàrrega i la càrrega del model no compten. 0 desactiva el "
+"límit."
 
 msgid "OCR engine"
 msgstr "Motor d'OCR"

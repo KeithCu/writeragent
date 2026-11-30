@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Dutch <LL@li.org>\n"
@@ -35,13 +35,42 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Laatste agent-bewerking ongedaan gemaakt ({0} stappen)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "Kon de afbeelding niet verwijderen: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice kan het verwijderen van deze afbeelding niet als een bijgehouden"
+" wijziging registreren, dus is deze behouden. Vraag de gebruiker om deze te "
+"verwijderen."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "Afbeelding niet gevonden."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "Kon de afbeelding niet verwijderen: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Selecteer een ingesloten afbeelding (of een bereik met afbeeldingen) en voer"
+" het opnieuw uit."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Selecteer een ingesloten afbeelding en voer het opnieuw uit."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"Afbeelding '{name}' niet gevonden. Gebruik image_list of laat image_name "
+"leeg en selecteer de afbeelding."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -55,37 +84,39 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Lokale OCR uitvoeren op geselecteerde afbeelding(en)..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Gespecialiseerde taak ({domain}) voltooid."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Agentwijzigingen verwerken"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Fout"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Het token staat in de sleutelbos maar kon niet worden gelezen; ontgrendel de"
-" sleutelbos om het te bekijken."
+"Ontgrendel de sleutelbos of wis het veld Token voordat u deze server "
+"hernoemt."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"Het token staat in de sleutelbos, maar kon niet worden gelezen. Ontgrendel "
+"de sleutelbos om het te zien, of wis het veld Token om het te verwijderen."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Er bestaat al een server met de naam {name}."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Ontgrendel de sleutelbos voordat u deze server hernoemt."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -188,6 +219,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "Het model gaf geen tekst terug. Probeer het opnieuw."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Tabel invoegen"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Pagina-opmerking"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Deze vorm is direct ingevoegd en wordt niet bijgehouden (Ctrl+Z maakt dit "
+"ongedaan). Informeer de gebruiker."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Deze vorm is direct gewijzigd en wordt niet bijgehouden (Ctrl+Z maakt dit "
+"ongedaan). Informeer de gebruiker."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Deze vorm is direct verwijderd en wordt niet bijgehouden (Ctrl+Z maakt dit "
+"ongedaan). Informeer de gebruiker."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice registreert geen ongedaan-stap voor het verwijderen van een vorm"
+" binnen een groep, dus deze verwijdering kan niet ongedaan worden gemaakt en"
+" Ctrl+Z draait de bewerking daarvoor terug. Informeer de gebruiker."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Het is ook geen bijgehouden wijziging."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Vorm verwijderen"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -457,9 +538,13 @@ msgstr ""
 "contextvenster heeft overschreden."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "AI-provider"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "HTTP-fout {0} van AI-provider: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "HTTP-fout {0} van {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -890,6 +975,10 @@ msgstr ""
 "ongewijzigd gelaten zodat een gedeeltelijke lijst niet als volledig wordt "
 "behandeld."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Plot invoegen"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -935,7 +1024,19 @@ msgstr "Viz-helper heeft geen afbeeldingspayload geretourneerd."
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: HTML invoegen"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Grafiek invoegen"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Deze grafiek is direct ingevoegd en wordt niet bijgehouden (Ctrl+Z maakt dit"
+" ongedaan). Informeer de gebruiker."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Resultaat invoegen"
 
@@ -943,19 +1044,25 @@ msgstr "WriterAgent: Resultaat invoegen"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Draaitabel maken"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"Afbeelding '{name}' niet gevonden. Gebruik image_list of laat image_name "
-"leeg en selecteer de afbeelding."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Bereik kopiëren"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Selecteer een ingesloten afbeelding en voer het opnieuw uit."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Formules schrijven"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Stijl instellen"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Cellen samenvoegen"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Bereik sorteren"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -977,12 +1084,12 @@ msgstr "Conversie voltooid met verschillen"
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} cel(len) niet geverifieerd.\n"
+"{0} cel(len) niet geverifieerd (oorspronkelijke formule behouden).\n"
 "Eerste: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1136,6 +1243,217 @@ msgstr "Bug rapporteren..."
 msgid "More actions..."
 msgstr "Meer acties..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"Het document bevat nog niet verwerkte wijzigingen en LibreOffice bouwt de "
+"index alsof deze zijn geaccepteerd: doorgehaalde tekst wordt weggelaten (een"
+" volledig doorgehaalde kop laat een lege rij achter) en ingevoegde tekst "
+"wordt opgenomen. Voer index_update_all opnieuw uit nadat de gebruiker de "
+"wijzigingen heeft geaccepteerd of geweigerd."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Indexen bijwerken"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"Het opnieuw opbouwen van de index wordt niet geregistreerd als een wijziging"
+" (Ctrl+Z maakt het ongedaan). Informeer de gebruiker."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"De index zelf is geen wijziging: het weigeren van wijzigingen verwijdert "
+"deze niet. De tekst die werd vervangen is een verwijdering die wacht op "
+"beoordeling door de gebruiker, dus die tekst staat nog in het document "
+"totdat de gebruiker deze accepteert. Accepteer of weiger deze niet zelf."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"De index zelf is geen wijziging: het weigeren van wijzigingen verwijdert "
+"deze niet."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Tabelcel instellen"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Rij verwijderen"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Kolom verwijderen"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice kan het samenvoegen van tabelcellen niet als een bijgehouden "
+"wijziging registreren, dus de cellen zijn direct samengevoegd en het "
+"afwijzen van wijzigingen splitst ze niet opnieuw (Ctrl+Z maakt dit "
+"ongedaan). Informeer de gebruiker."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice registreert het splitsen van een tabelcel in rijen, maar niet in"
+" kolommen, dus deze splitsing is direct uitgevoerd en het afwijzen van "
+"wijzigingen maakt dit niet ongedaan (Ctrl+Z wel). Informeer de gebruiker."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Tabel verwijderen"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Deze opmerkingwijziging is geen bijgehouden wijziging, dus het afwijzen van "
+"wijzigingen maakt dit niet ongedaan (Ctrl+Z wel). Informeer de gebruiker."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"Het antwoord is een bijgehouden wijziging, maar de markering 'opgelost' "
+"niet: deze blijft staan na het afwijzen van wijzigingen (Ctrl+Z maakt dit "
+"ongedaan). Informeer de gebruiker."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"De becommentarieerde tekst is een in behandeling zijnde bijgehouden "
+"invoeging. Als die invoeging wordt afgewezen terwijl de opmerking behouden "
+"blijft, blijft de opmerking in het document staan als een opmerking op een "
+"leeg punt."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Wijzigingen bijhouden heeft de verwijdering geregistreerd. Als de gebruiker "
+"deze afwijst, komt de opmerking terug zonder het tekstbereik waaraan deze "
+"was gekoppeld (als een opmerking op één punt)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Formulier maken"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Formulier genereren"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Formulierbesturingselement bewerken"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Formulierbesturingselement verwijderen"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Eigenschappen van tekstkader instellen"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Tekstkader invoegen"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Dit tekstkader is direct ingevoegd en wordt niet bijgehouden, maar de tekst "
+"die het verving is een bijgehouden verwijdering die wacht op beoordeling "
+"door de gebruiker, dus die tekst staat nog in het document (Ctrl+Z maakt "
+"beide ongedaan). Accepteer of verwerp het niet zelf. Informeer de gebruiker."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Dit tekstkader is direct ingevoegd en wordt niet bijgehouden (Ctrl+Z maakt "
+"het ongedaan). Informeer de gebruiker."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Tekstkader verwijderen"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Sectie maken"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Sectie verwijderen"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Sectiekolommen instellen"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Sectiebeveiliging instellen"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Sectie-zichtbaarheid instellen"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Sectiewachtwoord instellen"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Sectie hernoemen"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Sectiemarges instellen"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice kan het wijzigen van het aangepaste merkteken van een notitie "
+"niet als een bijgehouden wijziging registreren, dus het merkteken is direct "
+"gewijzigd en het weigeren van wijzigingen herstelt dit niet (Ctrl+Z maakt "
+"het ongedaan). Informeer de gebruiker."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Gehele wijziging accepteren (agent)"
@@ -1143,6 +1461,14 @@ msgstr "Gehele wijziging accepteren (agent)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Gehele wijziging weigeren (agent)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Object invoegen"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Tekst vervangen"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1204,22 +1530,21 @@ msgstr "Geen agentwijzigingen om te beoordelen in dit document."
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"Er konden hier geen wijzigingen worden opgelost -- elke wijziging overlapt "
-"met een van uw eigen bijgehouden wijzigingen. Los deze op via Bewerken > "
-"Wijzigingen bijhouden > Beheren."
+"Geen kon hier worden opgelost -- elk overlapt met een andere bijgehouden "
+"wijziging. Los ze op via Bewerken > Wijzigingen bijhouden > Beheren."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"%(resolved)d van de %(total)d opgelost. De rest overlapt met uw eigen "
-"bijgehouden wijzigingen -- los deze op via Bewerken > Wijzigingen bijhouden "
-"> Beheren."
+"%(resolved)d van %(total)d opgelost. De rest overlapt met een andere "
+"bijgehouden wijziging -- los deze op via Bewerken > Wijzigingen bijhouden > "
+"Beheren."
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1229,10 +1554,6 @@ msgstr "Plaats de cursor eerst op een gemarkeerde agent-wijziging."
 msgid "Review agent changes"
 msgstr "Agent-wijzigingen controleren"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Agentwijzigingen verwerken"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Deze wijziging accepteren"
@@ -1241,22 +1562,117 @@ msgstr "Deze wijziging accepteren"
 msgid "Reject this change"
 msgstr "Deze wijziging weigeren"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"Het gekloonde blok is direct ingevoegd en wordt niet bijgehouden (Ctrl+Z "
+"maakt het ongedaan). Informeer de gebruiker."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"Het bronblok bevat in behandeling zijnde bijgehouden invoegingen door "
+"{authors}. Niets heeft de kloon vastgelegd, dus de kopie bevat die tekst als"
+" gewone tekst die blijft staan, zelfs als die invoegingen worden geweigerd; "
+"doorgehaalde tekst is weggelaten. Informeer de gebruiker. Om een kopie te "
+"krijgen die de revisie volgt, moet de gebruiker eerst de wijzigingen "
+"accepteren of weigeren, of 'Wijzigingen bijhouden' inschakelen zodat de "
+"kloon wordt vastgelegd."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Kon de voorbeeld-afbeelding niet decoderen."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Afbeelding invoegen"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Afbeelding invoegen in koptekst/voettekst"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Afbeelding vervangen"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice kan het direct vervangen van een afbeelding niet als een "
+"bijgehouden wijziging registreren, dus deze is direct vervangen en kan niet "
+"worden geweigerd (Ctrl+Z maakt dit ongedaan). Informeer de gebruiker."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Afbeeldingseigenschappen instellen"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Afbeelding bijsnijden en markeren"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice kan het verwijderen van een %s niet als een bijgehouden "
+"wijziging registreren, dus deze is direct verwijderd en kan niet worden "
+"geweigerd (Ctrl+Z maakt dit ongedaan). Informeer de gebruiker."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Deze selectie bevat bijgehouden invoegingen of verwijderingen. Accepteer of "
-"negeer deze wijzigingen eerst. De selectie is niet gewijzigd."
+"Deze selectie bevat bijgehouden wijzigingen. Accepteer of weiger deze eerst."
+" De selectie is niet gewijzigd."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Deze selectie bevat een tabel. 'Selectie bewerken' en 'Selectie uitbreiden' "
+"werken alleen op tekst: selecteer tekst buiten de tabel of binnen één cel. "
+"De selectie is niet gewijzigd."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Dit document bevat een tabel. Herschrijven van het volledige document werkt "
+"alleen in tekstdocumenten zonder tabellen."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Kan gestreamde tekst niet naar het document schrijven: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Koppelingen naar een hernoemde of verwijderde kop konden niet allemaal "
+"worden bijgewerkt: {0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Selectie bewerken"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1275,6 +1691,10 @@ msgstr ""
 "Kon de gestreamde bewerking niet samenvoegen tot één bijgehouden wijziging. "
 "De gegenereerde tekst is behouden, maar kan nog steeds als meerdere "
 "bijgehouden wijzigingen verschijnen."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Selectie uitbreiden"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1309,6 +1729,18 @@ msgstr "Het document is leeg."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Selectie bewerken"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Het inschakelen van de koptekst of voettekst of de automatische hoogte ervan"
+" heeft de ongedaan-maken-geschiedenis van het document gewist (LibreOffice "
+"doet dit bij elke wijziging van de paginastijl), dus Ctrl+Z kan deze "
+"wijziging of eerdere bewerkingen niet ongedaan maken. Informeer de "
+"gebruiker."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Er is geen automatische vervanging beschikbaar."
@@ -1333,6 +1765,10 @@ msgstr "Kies hieronder een vervanging."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI-grammatica"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Stijl klonen"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1422,6 +1858,10 @@ msgstr "LaTeX-conversiefout"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Er is een onverwachte fout opgetreden tijdens het invoegen van LaTeX."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Formule invoegen"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1721,6 +2161,21 @@ msgid "Tool: %s"
 msgstr "Hulpmiddel: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "deze editor"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Wijzigingen in {0} opslaan?\n"
+"\n"
+"Ja slaat ze op voordat u wisselt. Nee verwijdert ze. Annuleren behoudt de huidige editor."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Gekopieerd!"
 
@@ -1832,10 +2287,6 @@ msgid ""
 msgstr ""
 "Antwoord alleen met de formule. Deze moet beginnen met =. Gebruik Engelse "
 "functienamen. Geen proza of markdown."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "Kon de formule niet invoegen."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2345,6 +2796,11 @@ msgstr "Liggend (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Staand (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "Opslaan van instellingen mislukt: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2383,6 +2839,10 @@ msgstr "Research cache opgeslagen (sleutel: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "'%s' openen voor alleen-lezen toegang."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "alle opgehaalde pagina's"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Webonderzoek voltooid."
@@ -2390,31 +2850,23 @@ msgstr "Webonderzoek voltooid."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama rapporteerde geen num_ctx, dus WriterAgent ging uit van {0} tokens, "
-"wat te klein is voor webonderzoek (de onderzoeksprompt en tools alleen al "
-"gebruiken ongeveer 2.000 tokens, plus output-tokens). Verhoog num_ctx naar "
-"ten minste {1} (via PARAMETER num_ctx {2} of hoger in een Modelfile met "
-"ollama create), gebruik daarna Verbinding testen in Instellingen (of "
-"herstart LibreOffice) en probeer het opnieuw."
+"Waarschuwing: het contextvenster van het model ({0} tokens) is klein voor "
+"webonderzoek, dus het antwoord kan onvolledig zijn. Gebruik een model of "
+"instelling met ten minste {1} tokens voor betere resultaten.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"Contextvenster ({0} tokens) is te klein voor webonderzoek (de "
-"onderzoeksprompt en tools alleen al gebruiken ongeveer 2.000 tokens, plus "
-"output-tokens). Verhoog num_ctx naar ten minste {1} (of schakel over naar "
-"een model met een groter contextvenster) en probeer het opnieuw."
+"Waarschuwing: Firefox-webonderzoek niet beschikbaar ({0}; voer `make vendor`"
+" uit bij implementatie vanuit broncode). Er wordt teruggevallen op statische"
+" HTTP.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2778,13 +3230,6 @@ msgstr "Mijn scripts"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Ingebouwde helpers zijn alleen-lezen. Gebruik 'Opslaan als' om er een naar "
-"'Mijn scripts' te kopiëren."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2830,6 +3275,12 @@ msgstr "Weet u zeker dat u script '{0}' wilt verwijderen?"
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "dit script"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Er is geen script geselecteerd om op te slaan. Gebruik Opslaan als of kies "
+"Niet opslaan."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2885,17 +3336,19 @@ msgstr "'{0}' is gereserveerd voor het initialisatiescript van de werkmap."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Een script met de naam '{0}' bestaat al in dit document."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "Script '{0}' bestaat niet in dit document."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Dit document"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Ingebouwde helpers zijn alleen-lezen. Gebruik 'Opslaan als' om er een naar "
+"'Mijn scripts' te kopiëren."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2942,10 +3395,6 @@ msgid "Running..."
 msgstr "Bezig met uitvoeren..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Uitvoeringsfout"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "Script '%s' opgeslagen in Mijn scripts."
@@ -2972,6 +3421,10 @@ msgstr "Script '%s' aangemaakt in dit document."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "Script '%s' aangemaakt in Mijn scripts."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Uitvoeringsfout"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3055,21 +3508,6 @@ msgstr "het initialisatiescript"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "de LaTeX-formule"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "deze editor"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Wijzigingen in {0} opslaan?\n"
-"\n"
-"Ja slaat ze op voordat u wisselt. Nee verwijdert ze. Annuleren behoudt de huidige editor."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3156,6 +3594,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "DuckDB-sonde mislukt (zie writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "OCR-engine:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Deze OCR-engine is niet bekend bij WriterAgent."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "geen"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "talen:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} is geïnstalleerd maar werkt niet: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "Nemotron OCR kan niet starten in deze venv:"
 
@@ -3174,6 +3633,11 @@ msgstr "Lokale Whisper (optioneel):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "Om resterende pakketten te installeren:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "versie {0} is ouder dan de vereiste {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3372,6 +3836,11 @@ msgstr "Niet-ondersteund documenttype voor het invoegen van een grafiek."
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Viz-helper mislukt."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr "Vision '{helper}' voltooid. Geen tekst gedetecteerd. (duurde {time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3593,6 +4062,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"Vision '{helper}' voltooid voor {count} afbeeldingen. Geen tekst "
+"gedetecteerd. (duurde {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3756,6 +4234,14 @@ msgstr "Testtunnel"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "MCP-tunneltest"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"het tunnel-token kon niet worden gelezen (sleutelbos vergrendeld?). "
+"Ontgrendel deze, stop de MCP-server en start deze opnieuw."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3946,11 +4432,6 @@ msgid "Inserted: {count} characters."
 msgstr "Ingevoegd: {count} tekens."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr ""
-"Afbeelding behouden omdat Agent-bewerkingscontrole wijzigingen opneemt."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Kon het voorbeelddocument niet aanmaken."
 
@@ -3958,22 +4439,15 @@ msgstr "Kon het voorbeelddocument niet aanmaken."
 msgid "Could not render the preview page."
 msgstr "Kon de voorbeeldpagina niet renderen."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Selecteer een ingesloten afbeelding (of een bereik met afbeeldingen) en voer"
-" het opnieuw uit."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "Afbeelding '{name}' kon niet worden geëxporteerd: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Kon de geselecteerde afbeelding niet exporteren: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "Afbeelding '{name}' kon niet worden geëxporteerd: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -4016,6 +4490,10 @@ msgid "OCR complete."
 msgstr "OCR voltooid."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR voltooid. Geen tekst gedetecteerd."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr "OCR voltooid (alleen tekst geretourneerd; niet ingevoegd)."
 
@@ -4030,6 +4508,19 @@ msgid ""
 msgstr ""
 "Draw en Impress retourneren alleen vision-tekst; laat insert_into_document "
 "weg of zet deze op false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Bronafbeeldingen verwijderd: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"Afbeelding behouden omdat LibreOffice het verwijderen ervan niet als een "
+"bijgehouden wijziging kan registreren."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4060,6 +4551,14 @@ msgstr "De afbeelding is verwijderd tijdens de OCR-invoeging."
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: OCR invoegen"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Deze WriterAgent-build is verpakt zonder de optionele `plugin.tests` "
+"testmodules."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4722,14 +5221,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Uit (Statische HTTP)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Cache max (MB)"
@@ -5301,13 +5803,14 @@ msgid "Document timeout (s)"
 msgstr "Time-out document (s)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Stopt de Docling-verwerking van een document na dit aantal seconden en "
-"behoudt de tot dan toe voltooide pagina's. Het downloaden en laden van het "
-"model telt niet mee. 0 schakelt de limiet uit."
+"Stopt de Docling-verwerking van één document na dit aantal seconden. Een PDF"
+" behoudt de tot dan toe voltooide pagina's; een afbeelding levert geen tekst"
+" op. Het downloaden en laden van het model telt niet mee. 0 schakelt de "
+"limiet uit."
 
 msgid "OCR engine"
 msgstr "OCR-engine"

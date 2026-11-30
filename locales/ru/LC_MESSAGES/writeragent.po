@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 15:33-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Russian <LL@li.org>\n"
@@ -35,13 +35,41 @@ msgid "Undid the last agent edit ({0} steps)"
 msgstr "Отменено последнее действие агента ({0} шагов)"
 
 #: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
+msgstr "Не удалось удалить изображение: %s"
+
+#: plugin/doc/visual_helpers.py
+msgid ""
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
+msgstr ""
+"LibreOffice не может записать удаление этого изображения как отслеживаемое "
+"изменение, поэтому оно было сохранено. Попросите пользователя удалить его."
+
+#: plugin/doc/visual_helpers.py
 msgid "Image not found."
 msgstr "Изображение не найдено."
 
 #: plugin/doc/visual_helpers.py
-#, python-format
-msgid "Could not delete the image: %s"
-msgstr "Не удалось удалить изображение: %s"
+msgid ""
+"Select an embedded image (or a range containing images), then Run again."
+msgstr ""
+"Выберите внедренное изображение (или диапазон, содержащий изображения), "
+"затем запустите снова."
+
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr "Выберите встроенное изображение, затем запустите снова."
+
+#: plugin/doc/visual_helpers.py
+#, python-brace-format
+msgid ""
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
+msgstr ""
+"Изображение «{name}» не найдено. Используйте image_list или оставьте "
+"image_name пустым и выберите графический объект."
 
 #: plugin/doc/specialized_base.py
 msgid ""
@@ -56,37 +84,40 @@ msgstr ""
 msgid "Running local OCR on selected image(s)..."
 msgstr "Запуск локального OCR для выбранного изображения(-й)..."
 
-#: plugin/doc/specialized_base.py
-#, python-brace-format
-msgid "Specialized task ({domain}) completed."
-msgstr "Специализированная задача ({domain}) выполнена."
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
+msgstr "Применить изменения агента"
 
 #: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
-#: plugin/chatbot/panel_voice.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr "Ошибка"
 
 #: plugin/mcp_client/settings_ui.py
 msgid ""
-"The token is in the keyring but could not be read; unlock the keyring to see"
-" it."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
-"Токен находится в связке ключей, но не может быть прочитан; разблокируйте "
-"связку ключей, чтобы увидеть его."
+"Разблокируйте связку ключей или очистите поле «Токен» перед переименованием "
+"этого сервера."
+
+#: plugin/mcp_client/settings_ui.py
+msgid ""
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
+msgstr ""
+"Токен находится в связке ключей, но не может быть прочитан. Разблокируйте "
+"связку ключей, чтобы увидеть его, или очистите поле «Токен», чтобы удалить "
+"его."
 
 #: plugin/mcp_client/settings_ui.py
 #, python-brace-format
 msgid "A server named {name} already exists."
 msgstr "Сервер с именем {name} уже существует."
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Unlock the keyring before renaming this server."
-msgstr "Разблокируйте связку ключей перед переименованием этого сервера."
 
 #: plugin/mcp_client/settings_ui.py
 msgid "Checking…"
@@ -189,6 +220,56 @@ msgstr ""
 #: plugin/draw/editselection.py plugin/calc/editselection.py
 msgid "The model returned no text. Try again."
 msgstr "Модель не вернула текст. Попробуйте еще раз."
+
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
+msgstr "WriterAgent: Вставить таблицу"
+
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
+msgstr "WriterAgent: Комментарий к странице"
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Эта фигура была вставлена напрямую и не отслеживается (Ctrl+Z отменяет это "
+"действие). Сообщите об этом пользователю."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Эта фигура была изменена напрямую и не отслеживается (Ctrl+Z отменяет это "
+"действие). Сообщите об этом пользователю."
+
+#: plugin/draw/shapes.py
+msgid ""
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"Эта фигура была удалена напрямую и не отслеживается (Ctrl+Z отменяет это "
+"действие). Сообщите об этом пользователю."
+
+#: plugin/draw/shapes.py
+msgid ""
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
+msgstr ""
+"LibreOffice не записывает шаг отмены для удаления фигуры внутри группы, "
+"поэтому это удаление невозможно отменить, а Ctrl+Z отменяет правку до него. "
+"Сообщите об этом пользователю."
+
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr "Это также не является отслеживаемым изменением."
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr "WriterAgent: Удалить фигуру"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -459,9 +540,13 @@ msgstr ""
 "превысил слишком малое контекстное окно."
 
 #: plugin/framework/client/errors.py
+msgid "AI Provider"
+msgstr "Провайдер ИИ"
+
+#: plugin/framework/client/errors.py
 #, python-brace-format
-msgid "HTTP Error {0} from AI Provider: {1}"
-msgstr "HTTP-ошибка {0} от ИИ-провайдера: {1}"
+msgid "HTTP Error {0} from {1}: {2}"
+msgstr "Ошибка HTTP {0} от {1}: {2}"
 
 #: plugin/framework/client/errors.py
 #, python-brace-format
@@ -894,6 +979,10 @@ msgstr ""
 "%(cap)s или более ячеек Python (лимит обнаружения). Лист оставлен без "
 "изменений, чтобы неполный список не считался завершенным."
 
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr "WriterAgent: Вставить график"
+
 #: plugin/calc/excel_py_convert/auto_open.py
 #, python-brace-format
 msgid ""
@@ -939,7 +1028,19 @@ msgstr "Помощник визуализации не вернул изобра
 msgid "WriterAgent: Insert HTML"
 msgstr "WriterAgent: Вставить HTML"
 
-#: plugin/calc/tabular_egress.py
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr "WriterAgent: Вставить диаграмму"
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
+msgstr ""
+"Эта диаграмма была вставлена напрямую и не отслеживается (Ctrl+Z отменяет "
+"действие). Сообщить пользователю."
+
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
 msgid "WriterAgent: Insert result"
 msgstr "WriterAgent: Вставить результат"
 
@@ -947,19 +1048,25 @@ msgstr "WriterAgent: Вставить результат"
 msgid "WriterAgent: Create pivot table"
 msgstr "WriterAgent: Создать сводную таблицу"
 
-#: plugin/calc/vision_egress.py plugin/vision/vision_runner.py
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
-msgstr ""
-"Изображение «{name}» не найдено. Используйте image_list или оставьте "
-"image_name пустым и выберите графический объект."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
+msgstr "WriterAgent: Копировать диапазон"
 
-#: plugin/calc/vision_egress.py
-msgid "Select an embedded image, then Run again."
-msgstr "Выберите встроенное изображение, затем запустите снова."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
+msgstr "WriterAgent: Написать формулы"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
+msgstr "WriterAgent: Установить стиль"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
+msgstr "WriterAgent: Объединить ячейки"
+
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
+msgstr "WriterAgent: Сортировка диапазона"
 
 #: plugin/calc/vision_egress.py
 msgid "Anchor the image to a cell, select it, then Run again."
@@ -980,12 +1087,12 @@ msgstr "Преобразование завершено с несоответс�
 #: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
 msgid ""
-"{0} cell(s) did not verify.\n"
+"{0} cell(s) did not verify (original formula kept).\n"
 "First: {1}: {2}\n"
 "\n"
 "{3}"
 msgstr ""
-"{0} ячеек не прошли проверку.\n"
+"{0} ячеек не прошли проверку (исходная формула сохранена).\n"
 "Первая: {1}: {2}\n"
 "\n"
 "{3}"
@@ -1139,6 +1246,218 @@ msgstr "Сообщить об ошибке..."
 msgid "More actions..."
 msgstr "Другие действия..."
 
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+"В документе есть ожидающие обработки отслеживаемые изменения, и LibreOffice "
+"строит индекс так, как если бы они были приняты: зачеркнутый текст "
+"исключается (полностью зачеркнутый заголовок оставляет пустую строку), а "
+"ожидающие вставки включаются. Запустите index_update_all снова после того, "
+"как пользователь примет или отклонит их."
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr "WriterAgent: Обновление индексов"
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+"Перестроение индекса не записывается как отслеживаемое изменение (Ctrl+Z "
+"отменяет его). Сообщите об этом пользователю."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+"Сам индекс не является отслеживаемым изменением: отклонение изменений не "
+"удаляет его. Текст, который он заменил, является отслеживаемым удалением, "
+"ожидающим проверки пользователем, поэтому этот текст все еще находится в "
+"документе, пока пользователь не примет его. Не принимайте и не отклоняйте "
+"его самостоятельно."
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+"Сам индекс не является отслеживаемым изменением: отклонение изменений не "
+"удаляет его."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr "WriterAgent: Установка ячейки таблицы"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr "WriterAgent: Удалить строку"
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr "WriterAgent: Удалить столбец"
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice не может записать объединение ячеек таблицы как отслеживаемое "
+"изменение, поэтому ячейки были объединены напрямую, и отклонение изменений "
+"не разделит их снова (Ctrl+Z отменяет это действие). Сообщите пользователю."
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+"LibreOffice записывает разделение ячейки таблицы на строки, но не на "
+"столбцы, поэтому это разделение было выполнено напрямую, и отклонение "
+"изменений не отменяет его (Ctrl+Z отменяет). Сообщите пользователю."
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr "WriterAgent: Удалить таблицу"
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+"Это изменение комментария не является отслеживаемым изменением, поэтому "
+"отклонение изменений не отменяет его (Ctrl+Z отменяет). Сообщите "
+"пользователю."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"Ответ является отслеживаемым изменением, но отметка о решении — нет: она "
+"остается после отклонения изменений (Ctrl+Z отменяет это действие). Сообщите"
+" пользователю."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+"Комментируемый текст является ожидаемой отслеживаемой вставкой. Если эта "
+"вставка будет отклонена при сохранении комментария, комментарий останется в "
+"документе как комментарий к пустой точке."
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+"Функция «Запись изменений» зафиксировала удаление. Если пользователь "
+"отклонит его, комментарий вернется без текстового диапазона, к которому он "
+"был привязан (как комментарий к одной точке)."
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr "WriterAgent: Создать форму"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr "WriterAgent: Сгенерировать форму"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr "WriterAgent: Редактировать элемент управления формы"
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr "WriterAgent: Удалить элемент управления формой"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr "WriterAgent: Задать свойства текстового фрейма"
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr "WriterAgent: Вставить текстовый фрейм"
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+"Этот текстовый фрейм был вставлен напрямую и не отслеживается, но замененный"
+" им текст является отслеживаемым удалением, ожидающим проверки "
+"пользователем, поэтому этот текст все еще находится в документе (Ctrl+Z "
+"отменяет оба действия). Не принимайте и не отклоняйте его самостоятельно. "
+"Сообщите об этом пользователю."
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+"Этот текстовый фрейм был вставлен напрямую и не отслеживается (Ctrl+Z "
+"отменяет это действие). Сообщите об этом пользователю."
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr "WriterAgent: Удалить текстовый фрейм"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr "WriterAgent: Создать раздел"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr "WriterAgent: Удалить раздел"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr "WriterAgent: Задать колонки раздела"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr "WriterAgent: Задать защиту раздела"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr "WriterAgent: Установка видимости раздела"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr "WriterAgent: Установка пароля раздела"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr "WriterAgent: Переименование раздела"
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr "WriterAgent: Установка полей раздела"
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice не может записать изменение пользовательского знака примечания "
+"как отслеживаемое изменение, поэтому знак был изменен напрямую, и отклонение"
+" изменений не восстановит его (Ctrl+Z отменяет это действие). Сообщить "
+"пользователю."
+
 #: plugin/writer/change_context_menu.py
 msgid "Accept whole change (agent)"
 msgstr "Принять всё изменение (агент)"
@@ -1146,6 +1465,14 @@ msgstr "Принять всё изменение (агент)"
 #: plugin/writer/change_context_menu.py
 msgid "Reject whole change (agent)"
 msgstr "Отклонить всё изменение (агент)"
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr "WriterAgent: Вставка объекта"
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr "WriterAgent: Замена текста"
 
 #: plugin/writer/inline_review.py
 #, python-format
@@ -1208,22 +1535,22 @@ msgstr "В этом документе нет изменений агента д
 
 #: plugin/writer/inline_review.py
 msgid ""
-"None could be resolved here -- each overlaps with one of your own tracked "
-"changes. Resolve them from Edit > Track Changes > Manage."
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
 msgstr ""
-"Здесь ничего не удалось разрешить — каждое изменение перекрывается с одним "
-"из ваших собственных отслеживаемых изменений. Разрешите их в меню «Правка» >"
-" «Записанные изменения» > «Управление»."
+"Ни одно из них не может быть разрешено здесь — каждое перекрывается с другим"
+" отслеживаемым изменением. Разрешите их через Правка > Отслеживание "
+"изменений > Управление."
 
 #: plugin/writer/inline_review.py
 #, python-format
 msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with your own tracked "
-"changes -- resolve those from Edit > Track Changes > Manage."
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
 msgstr ""
-"Разрешено %(resolved)d из %(total)d. Остальные перекрываются с вашими "
-"собственными отслеживаемыми изменениями — разрешите их в меню «Правка» > "
-"«Записанные изменения» > «Управление»."
+"Разрешено %(resolved)d из %(total)d. Остальные перекрываются с другими "
+"отслеживаемыми изменениями — разрешите их через Правка > Отслеживание "
+"изменений > Управление."
 
 #: plugin/writer/inline_review.py
 msgid "Put the cursor on a highlighted agent change first."
@@ -1233,10 +1560,6 @@ msgstr "Сначала установите курсор на выделенно
 msgid "Review agent changes"
 msgstr "Проверить изменения агента"
 
-#: plugin/writer/inline_review.py
-msgid "Resolve agent changes"
-msgstr "Применить изменения агента"
-
 #: plugin/writer/review_click_popup.py
 msgid "Accept this change"
 msgstr "Принять это изменение"
@@ -1245,22 +1568,117 @@ msgstr "Принять это изменение"
 msgid "Reject this change"
 msgstr "Отклонить это изменение"
 
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+"Клонированный блок был вставлен напрямую и не отслеживается (Ctrl+Z отменяет"
+" это действие). Сообщить пользователю."
+
+#: plugin/writer/structural.py
+#, python-brace-format
+msgid ""
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
+msgstr ""
+"Исходный блок содержит ожидающие отслеживания вставки от {authors}. "
+"Клонирование не было записано, поэтому копия содержит этот текст как обычный"
+" текст, который останется, даже если эти вставки будут отклонены; "
+"зачеркнутый текст был исключен. Сообщите об этом пользователю. Чтобы "
+"получить копию, соответствующую рецензированию, попросите пользователя "
+"сначала принять или отклонить ожидающие изменения либо включить «Запись "
+"изменений», чтобы клон был зафиксирован."
+
 #: plugin/writer/images/image_tools.py
 msgid "Could not decode the preview image."
 msgstr "Не удалось декодировать изображение предварительного просмотра."
 
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr "WriterAgent: Вставить изображение"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr "WriterAgent: Вставить изображение в верхний/нижний колонтитул"
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr "WriterAgent: Заменить изображение"
+
+#: plugin/writer/images/images.py
+msgid ""
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
+msgstr ""
+"LibreOffice не может записать замену изображения на месте как отслеживаемое "
+"изменение, поэтому оно было заменено напрямую и не может быть отклонено "
+"(Ctrl+Z отменяет действие). Сообщите об этом пользователю."
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
+msgstr "WriterAgent: Установить свойства изображения"
+
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr "WriterAgent: Обрезать и выделить изображение"
+
+#: plugin/writer/edit_review.py
+#, python-format
+msgid ""
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+"LibreOffice не может записать удаление %s как отслеживаемое изменение, "
+"поэтому оно было удалено напрямую и не может быть отклонено (Ctrl+Z отменяет"
+" действие). Сообщите об этом пользователю."
+
 #: plugin/writer/edit_review.py
 msgid ""
-"This selection contains tracked insertions or deletions. Accept or reject "
-"those changes first. The selection was not modified."
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
-"Это выделение содержит отслеживаемые вставки или удаления. Сначала примите "
-"или отклоните эти изменения. Выделение не было изменено."
+"Это выделение содержит отслеживаемые изменения. Сначала примите или "
+"отклоните их. Выделение не было изменено."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
+msgstr ""
+"Это выделение включает таблицу. Функции «Изменить выделение» и «Расширить "
+"выделение» работают только с текстом: выделите текст вне таблицы или внутри "
+"одной ячейки. Выделение не было изменено."
+
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
+msgstr ""
+"Этот документ содержит таблицу. Переписывание всего документа работает "
+"только в текстовых документах без таблиц."
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
 msgid "Failed to write streamed text to the document: {0}"
 msgstr "Не удалось записать потоковый текст в документ: {0}"
+
+#: plugin/writer/edit_review.py
+#, python-brace-format
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgstr ""
+"Не удалось обновить все ссылки на переименованный или удаленный заголовок: "
+"{0}"
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr "WriterAgent: Редактировать выделенное"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1279,6 +1697,10 @@ msgstr ""
 "Не удалось объединить потоковое редактирование в одно отслеживаемое "
 "изменение. Сгенерированный текст сохранен, но он может отображаться как "
 "несколько отслеживаемых изменений."
+
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr "WriterAgent: Расширить выделение"
 
 #: plugin/writer/edit_review.py
 #, python-brace-format
@@ -1313,6 +1735,17 @@ msgstr "Документ пуст."
 msgid "WriterAgent: Edit Selection"
 msgstr "WriterAgent: Редактировать выделение"
 
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+"Включение верхнего или нижнего колонтитула или изменение их высоты очистило "
+"историю отмены действий документа (LibreOffice делает это при каждом "
+"изменении стиля страницы), поэтому Ctrl+Z не сможет отменить это или "
+"предыдущие изменения. Сообщите об этом пользователю."
+
 #: plugin/writer/locale/grammar_proofread_text.py
 msgid "No automatic replacement is available."
 msgstr "Автоматическая замена недоступна."
@@ -1335,6 +1768,10 @@ msgstr "Выберите вариант замены ниже."
 #: plugin/writer/locale/ai_grammar_proofreader.py
 msgid "AI Grammar"
 msgstr "AI Grammar"
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr "WriterAgent: Клонировать стиль"
 
 #: plugin/writer/math/latex_dialog.py
 msgid "Update"
@@ -1421,6 +1858,10 @@ msgstr "Ошибка преобразования LaTeX"
 #: plugin/writer/math/latex_dialog.py
 msgid "An unexpected error occurred during LaTeX insertion."
 msgstr "Произошла непредвиденная ошибка при вставке LaTeX."
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr "WriterAgent: Вставить формулу"
 
 #: plugin/chatbot/research_cache_fluff.py
 msgid "about"
@@ -1721,6 +2162,21 @@ msgid "Tool: %s"
 msgstr "Инструмент: %s"
 
 #: plugin/chatbot/dialogs.py
+msgid "this editor"
+msgstr "этот редактор"
+
+#: plugin/chatbot/dialogs.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+msgstr ""
+"Сохранить изменения в {0}?\n"
+"\n"
+"«Да» сохранит их перед переключением. «Нет» отменит их. «Отмена» оставит текущий редактор."
+
+#: plugin/chatbot/dialogs.py
 msgid "Copied!"
 msgstr "Скопировано!"
 
@@ -1832,10 +2288,6 @@ msgid ""
 msgstr ""
 "Ответьте только формулой. Она должна начинаться с =. Используйте английские "
 "имена функций. Без пояснительного текста и разметки."
-
-#: plugin/chatbot/slash_undo_formula.py
-msgid "Could not insert the formula."
-msgstr "Не удалось вставить формулу."
 
 #: plugin/chatbot/slash_undo_formula.py
 #, python-brace-format
@@ -2346,6 +2798,11 @@ msgstr "Альбомная (3:2)"
 msgid "Portrait (2:3)"
 msgstr "Книжная (2:3)"
 
+#: plugin/chatbot/settings_dialog.py
+#, python-brace-format
+msgid "Failed to save settings: {0}"
+msgstr "Не удалось сохранить настройки: {0}"
+
 #: plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "This search query '%s' will be sent to the search engine."
@@ -2384,6 +2841,10 @@ msgstr "Исследование сохранено в кэше (ключ: %s)"
 msgid "Opening '%s' for read-only access."
 msgstr "Открытие «%s» в режиме только для чтения."
 
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr "все полученные страницы"
+
 #: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
 msgid "Web research completed."
 msgstr "Веб-исследование завершено."
@@ -2391,31 +2852,23 @@ msgstr "Веб-исследование завершено."
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Ollama did not report num_ctx, so WriterAgent assumed {0} tokens, which is "
-"too small for web research (the research prompt and tools alone use about "
-"2,000 tokens, plus output tokens). Raise num_ctx to at least {1} (via "
-"PARAMETER num_ctx {2} or higher in a Modelfile with ollama create), then use"
-" Test Connection in Settings (or restart LibreOffice) and try again."
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
 msgstr ""
-"Ollama не сообщила num_ctx, поэтому WriterAgent принял значение {0} токенов,"
-" что слишком мало для веб-поиска (только системный запрос и инструменты "
-"занимают около 2000 токенов, плюс токены вывода). Увеличьте num_ctx как "
-"минимум до {1} (через PARAMETER num_ctx {2} или выше в Modelfile при "
-"использовании ollama create), затем воспользуйтесь «Проверить соединение» в "
-"настройках (или перезапустите LibreOffice) и попробуйте снова."
+"Предупреждение: контекстное окно модели ({0} токенов) слишком мало для веб-"
+"исследований, поэтому ответ может быть неполным. Используйте модель или "
+"настройку с объемом не менее {1} токенов для получения лучших результатов.\n"
 
 #: plugin/chatbot/web_research.py
 #, python-brace-format
 msgid ""
-"Context window ({0} tokens) is too small for web research (the research "
-"prompt and tools alone use about 2,000 tokens, plus output tokens). Raise "
-"num_ctx to at least {1} (or switch to a model with a larger context window) "
-"and try again."
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
 msgstr ""
-"Контекстное окно ({0} токенов) слишком мало для веб-поиска (только системный"
-" запрос и инструменты занимают около 2000 токенов, плюс токены вывода). "
-"Увеличьте num_ctx как минимум до {1} (или переключитесь на модель с большим "
-"контекстным окном) и попробуйте снова."
+"Предупреждение: веб-исследование через Firefox недоступно ({0}; выполните "
+"`make vendor`, если развертываете из исходного кода). Используется "
+"статический HTTP.\n"
 
 #: plugin/chatbot/external_editor.py
 #, python-brace-format
@@ -2777,13 +3230,6 @@ msgstr "Мои скрипты"
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-"Встроенные помощники доступны только для чтения. Используйте «Сохранить "
-"как», чтобы скопировать их в «Мои скрипты»."
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
 "Document changed — close and reopen Run Python Script to edit document "
 "scripts."
 msgstr ""
@@ -2828,6 +3274,12 @@ msgstr "Вы уверены, что хотите удалить скрипт «{
 #: plugin/scripting/editor_ui_strings.py
 msgid "this script"
 msgstr "этот скрипт"
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+"Не выбран скрипт для сохранения. Используйте «Сохранить как» или выберите "
+"«Не сохранять»."
 
 #: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
 msgid "Select data range or enter A1 address (injected as data)."
@@ -2884,17 +3336,19 @@ msgstr "«{0}» зарезервировано для скрипта иници�
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
-msgid "A script named '{0}' already exists in this document."
-msgstr "Скрипт с именем «{0}» уже существует в этом документе."
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
 msgid "Script '{0}' does not exist in this document."
 msgstr "Скрипт '{0}' не существует в этом документе."
 
 #: plugin/scripting/document_scripts.py
 msgid "This Document"
 msgstr "Этот документ"
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+"Встроенные помощники доступны только для чтения. Используйте «Сохранить "
+"как», чтобы скопировать их в «Мои скрипты»."
 
 #: plugin/scripting/document_scripts.py
 #, python-brace-format
@@ -2941,10 +3395,6 @@ msgid "Running..."
 msgstr "Выполнение..."
 
 #: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr "Ошибка выполнения"
-
-#: plugin/scripting/python_runner_ui.py
 #, python-format
 msgid "Script '%s' saved to My Scripts."
 msgstr "Скрипт «%s» сохранён в «Мои скрипты»."
@@ -2971,6 +3421,10 @@ msgstr "Скрипт «%s» создан в этом документе."
 #, python-format
 msgid "Script '%s' created in My Scripts."
 msgstr "Скрипт «%s» создан в «Мои скрипты»."
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr "Ошибка выполнения"
 
 #: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Script executed successfully."
@@ -3054,21 +3508,6 @@ msgstr "скрипт инициализации"
 #: plugin/scripting/editor_host.py
 msgid "the LaTeX formula"
 msgstr "формула LaTeX"
-
-#: plugin/scripting/editor_host.py
-msgid "this editor"
-msgstr "этот редактор"
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
-msgstr ""
-"Сохранить изменения в {0}?\n"
-"\n"
-"«Да» сохранит их перед переключением. «Нет» отменит их. «Отмена» оставит текущий редактор."
 
 #: plugin/scripting/editor_host.py
 msgid "Could not start the Python editor."
@@ -3156,6 +3595,27 @@ msgid "DuckDB probe failed (see writeragent_debug.log)."
 msgstr "Ошибка проверки DuckDB (см. writeragent_debug.log)."
 
 #: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr "OCR-движок:"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr "Этот OCR-движок неизвестен WriterAgent."
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr "нет"
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr "языки:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr "{0} установлен, но не работает: {1}"
+
+#: plugin/scripting/venv_diagnostics.py
 msgid "Nemotron OCR cannot start in this venv:"
 msgstr "Nemotron OCR не может запуститься в этой виртуальной среде (venv):"
 
@@ -3174,6 +3634,11 @@ msgstr "Локальный Whisper (необязательно):"
 #: plugin/scripting/venv_diagnostics.py
 msgid "To install remaining packages:"
 msgstr "Для установки оставшихся пакетов:"
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr "версия {0} старее требуемой {1}"
 
 #: plugin/scripting/venv_diagnostics.py
 msgid "Starting Python worker..."
@@ -3374,6 +3839,11 @@ msgstr "Неподдерживаемый тип документа для вст
 #: plugin/scripting/viz.py
 msgid "Viz helper failed."
 msgstr "Ошибка помощника визуализации."
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
+msgstr "Vision '{helper}' завершено. Текст не обнаружен. (заняло {time})"
 
 #: plugin/scripting/domain_registry.py
 #, python-brace-format
@@ -3598,6 +4068,15 @@ msgstr ""
 #: plugin/scripting/python_runner.py
 #, python-brace-format
 msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+"Vision '{helper}' завершено для {count} изображений. Текст не обнаружен. "
+"(заняло {time})"
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
 "Vision '{helper}' completed. Text returned only (not inserted). (took "
 "{time})"
 msgstr ""
@@ -3761,6 +4240,14 @@ msgstr "Тест туннеля"
 #: plugin/mcp_server/mcp_ui.py
 msgid "MCP Tunnel Test"
 msgstr "Тест туннеля MCP"
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+"Не удалось прочитать токен туннеля (связка ключей заблокирована?). "
+"Разблокируйте её, затем остановите и запустите сервер MCP."
 
 #: plugin/mcp_server/tunnel.py
 #, python-brace-format
@@ -3952,12 +4439,6 @@ msgid "Inserted: {count} characters."
 msgstr "Вставлено: {count} символов."
 
 #: plugin/vision/vision_preview.py
-msgid "Image kept because Agent edit review is recording changes."
-msgstr ""
-"Изображение сохранено, так как Agent выполняет запись изменений для "
-"проверки."
-
-#: plugin/vision/vision_preview.py
 msgid "Could not create the preview document."
 msgstr "Не удалось создать документ предварительного просмотра."
 
@@ -3965,22 +4446,15 @@ msgstr "Не удалось создать документ предварите
 msgid "Could not render the preview page."
 msgstr "Не удалось отобразить страницу предварительного просмотра."
 
-#: plugin/vision/vision_runner.py plugin/vision/vision_egress.py
-msgid ""
-"Select an embedded image (or a range containing images), then Run again."
-msgstr ""
-"Выберите внедренное изображение (или диапазон, содержащий изображения), "
-"затем запустите снова."
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr "Не удалось экспортировать изображение «{name}»: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
 msgid "Could not export the selected image: {error}"
 msgstr "Не удалось экспортировать выбранное изображение: {error}"
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr "Не удалось экспортировать изображение «{name}»: {error}"
 
 #: plugin/vision/vision_runner.py
 #, python-brace-format
@@ -4022,6 +4496,10 @@ msgid "OCR complete."
 msgstr "Распознавание текста завершено."
 
 #: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr "OCR завершено. Текст не обнаружен."
+
+#: plugin/vision/vision_runner.py
 msgid "OCR complete (text returned only; not inserted)."
 msgstr ""
 "Распознавание текста завершено (текст только получен, но не вставлен)."
@@ -4039,6 +4517,19 @@ msgid ""
 msgstr ""
 "В Draw и Impress возвращается только текст; пропустите параметр "
 "insert_into_document или установите его значение false."
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr "Исходные изображения удалены: {count}."
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+"Изображение сохранено, так как LibreOffice не может записать его удаление "
+"как отслеживаемое изменение."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4068,6 +4559,14 @@ msgstr "Изображение было удалено во время вста�
 #: plugin/vision/vision_egress.py
 msgid "WriterAgent: Insert OCR"
 msgstr "WriterAgent: Вставка OCR"
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+"Эта сборка WriterAgent была упакована без дополнительных тестовых модулей "
+"`plugin.tests`."
 
 #: plugin/main.py
 #, python-brace-format
@@ -4729,14 +5228,17 @@ msgstr ""
 msgid "Off (Static HTTP)"
 msgstr "Выкл (статический HTTP)"
 
-msgid "Firefox (CDP)"
-msgstr "Firefox (CDP)"
+msgid "Brave (CDP)"
+msgstr "Brave (CDP)"
 
 msgid "Chromium (CDP)"
 msgstr "Chromium (CDP)"
 
 msgid "Chrome (CDP)"
 msgstr "Chrome (CDP)"
+
+msgid "Firefox (WebDriver BiDi)"
+msgstr "Firefox (WebDriver BiDi)"
 
 msgid "Cache max (MB)"
 msgstr "Макс. размер кэша (МБ)"
@@ -5320,13 +5822,14 @@ msgid "Document timeout (s)"
 msgstr "Тайм-аут документа (с)"
 
 msgid ""
-"Stops Docling processing of one document after this many seconds and keeps "
-"the pages finished so far. Model download and loading do not count. 0 turns "
-"the limit off."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Останавливает обработку документа в Docling по истечении указанного "
-"количества секунд и сохраняет уже обработанные страницы. Загрузка модели не "
-"учитывается. 0 отключает ограничение."
+"Останавливает обработку документа Docling по истечении указанного количества"
+" секунд. Для PDF сохраняются уже обработанные страницы; для изображений "
+"текст не возвращается. Загрузка модели не учитывается. 0 отключает "
+"ограничение."
 
 msgid "OCR engine"
 msgstr "OCR-движок"
