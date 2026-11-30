@@ -104,7 +104,7 @@ def _run_wire_controls(
         def _update_backend_indicator(self, _root: object) -> None:
             return None
 
-        def _on_config_changed(self, *_args: object) -> None:
+        def _refresh_controls_from_config(self, *_args: object, **_kwargs: object) -> None:
             return None
 
         def _on_keystore_unlocked(self, *_args: object) -> None:
