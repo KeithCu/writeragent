@@ -22,7 +22,7 @@ from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from tests.testing_utils import close_draw_family_doc, logo_32_path, with_native_doc
+from tests.testing_utils import close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
 
 
 def _settled_shape(page, index: int):
@@ -1137,6 +1137,8 @@ def test_draw_custom_shape_empty_save_reload_keeps_center(ctx, doc):
     finally:
         if reloaded is not None:
             close_draw_family_doc(reloaded)
+            reloaded = None
+            settle_after_draw_family_close()
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 

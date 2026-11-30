@@ -40,6 +40,7 @@ def _create_grep_test_env(ctx, temp_dir):
     writer.storeAsURL(uno.systemPathToFileUrl(writer_path), ())
     TestingFactory.close_doc(writer)
 
+    # A factory Calc is accepted here because _create_grep_test_env already opens one for budget.
     active_doc = TestingFactory.create_native_doc(ctx, "calc", hidden=hidden)
     active_path = os.path.join(temp_dir, "Report.ods")
     active_doc.storeAsURL(uno.systemPathToFileUrl(active_path), ())
