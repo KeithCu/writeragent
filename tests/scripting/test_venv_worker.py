@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import os
 import pickle
+import shlex
 import stat
 import struct
 import subprocess
@@ -31,6 +32,7 @@ from plugin.scripting.venv_worker import (
     _classify_read_failure,
     _resolve_worker_python,
     _worker_error_message,
+    get_worker_manager,
     parse_worker_stdout_frame,
     reset_python_session,
     run_code_in_user_venv,
@@ -2680,3 +2682,99 @@ def test_default_pool_falls_back_to_lo_python_when_venv_empty():
     assert err is None
     assert exe == sys.executable
     mock_lo.assert_called_once()
+
+
+@pytest.fixture
+def bundled_lo_program_env(tmp_path, monkeypatch) -> Generator[str, None, None]:
+    program = tmp_path / "program"
+    program.mkdir()
+    pybin = program / "python.bin"
+    wrapper = program / "python"
+    for p in (pybin, wrapper):
+        p.write_text("#!/bin/sh\n", encoding="utf-8")
+        p.chmod(p.stat().st_mode | stat.S_IXUSR)
+
+    monkeypatch.setattr(sys, "executable", str(pybin))
+    monkeypatch.setenv("PYTHONHOME", "/lo/python-core")
+    monkeypatch.setenv("PYTHONPATH", "/lo/program:/lo/python-core/lib")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/lo/program")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    shutdown_venv_workers_for_tests()
+    try:
+        yield str(wrapper)
+    finally:
+        shutdown_venv_workers_for_tests()
+
+
+def test_get_worker_manager_bundled_python_bin_uses_wrapper_and_scrubbed_env(bundled_lo_program_env):
+    with patch("plugin.scripting.venv_worker.configured_venv_path", return_value=""):
+        mgr, err = get_worker_manager(pool=WORKER_POOL_DEFAULT)
+    assert err is None
+    assert mgr is not None
+    assert mgr.exe == bundled_lo_program_env
+    for dropped in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "OPENAI_API_KEY"):
+        assert dropped not in mgr.env
+
+
+def test_get_worker_manager_user_venv_ignores_lo_wrapper_and_drops_overrides(
+    tmp_path, bundled_lo_program_env
+):
+    del bundled_lo_program_env
+    venv = tmp_path / "uservenv"
+    bindir = venv / ("Scripts" if os.name == "nt" else "bin")
+    bindir.mkdir(parents=True)
+    venv_py = bindir / ("python.exe" if os.name == "nt" else "python3")
+    venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    venv_py.chmod(venv_py.stat().st_mode | stat.S_IXUSR)
+
+    with patch("plugin.scripting.venv_worker.configured_venv_path", return_value=str(venv)):
+        mgr, err = get_worker_manager(pool=WORKER_POOL_DEFAULT)
+    assert err is None
+    assert mgr is not None
+    assert mgr.exe == str(venv_py)
+    for dropped in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "OPENAI_API_KEY"):
+        assert dropped not in mgr.env
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell wrapper launch")
+def test_get_worker_manager_spawns_via_program_python_wrapper(tmp_path, monkeypatch):
+    real_python = sys.executable
+    program = tmp_path / "program"
+    program.mkdir()
+    pybin = program / "python.bin"
+    pybin.write_text(
+        "#!/bin/sh\n"
+        'if [ "${WA_TEST_WRAPPER_READY:-}" != "1" ]; then\n'
+        '  echo "ModuleNotFoundError: No module named encodings" >&2\n'
+        "  exit 1\n"
+        "fi\n"
+        f'exec {shlex.quote(real_python)} "$@"\n',
+        encoding="utf-8",
+    )
+    pybin.chmod(pybin.stat().st_mode | stat.S_IXUSR)
+
+    wrapper = program / "python"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'sd_prog=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+        "WA_TEST_WRAPPER_READY=1\n"
+        "export WA_TEST_WRAPPER_READY\n"
+        'exec "$sd_prog/python.bin" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+
+    monkeypatch.setattr(sys, "executable", str(pybin))
+    monkeypatch.delenv("WA_TEST_WRAPPER_READY", raising=False)
+    shutdown_venv_workers_for_tests()
+    try:
+        with patch("plugin.scripting.venv_worker.configured_venv_path", return_value=""):
+            mgr, err = get_worker_manager(pool=WORKER_POOL_DEFAULT)
+            assert err is None
+            assert mgr is not None
+            assert mgr.exe == str(wrapper)
+            res = mgr.execute(ExecRequest(code="result = 2 + 2", timeout_sec=15))
+        assert res["status"] == "ok", res
+        assert res["result"] == 4
+    finally:
+        shutdown_venv_workers_for_tests()
