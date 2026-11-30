@@ -528,11 +528,11 @@ def test_standalone_numeric_field_step_and_bounds(tmp_path: Path) -> None:
     ns = {"dlg": _DLG_NS}
     elements = {el.get(f"{{{_DLG_NS}}}id"): el for el in root.findall(".//dlg:numericfield", ns)}
 
-    scale = elements["images_scale"]
-    assert scale.get(f"{{{_DLG_NS}}}value-min") == "0.5"
-    assert scale.get(f"{{{_DLG_NS}}}value-max") == "3.0"
-    assert scale.get(f"{{{_DLG_NS}}}decimal-accuracy") == "1"
-    assert scale.get(f"{{{_DLG_NS}}}value-step") is None
+    score = elements["text_score"]
+    assert score.get(f"{{{_DLG_NS}}}value-min") == "0.0"
+    assert score.get(f"{{{_DLG_NS}}}value-max") == "1.0"
+    assert score.get(f"{{{_DLG_NS}}}decimal-accuracy") == "1"
+    assert score.get(f"{{{_DLG_NS}}}value-step") is None
 
     synthetic = {
         "name": "custom",

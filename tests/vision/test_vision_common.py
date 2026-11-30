@@ -143,29 +143,27 @@ def test_merge_vision_params_reads_ocr_engine_settings():
     values = {
         "vision.ocr_backend": "tesseract",
         "vision.lang": "de",
+        "vision.quality": "accurate",
         "vision.device": "cpu",
-        "vision.rapidocr_model_size": "medium",
-        "vision.rapidocr_detect_orientation": False,
-        "vision.ocrmac_recognition": "fast",
+        "vision.rapidocr_detect_orientation": True,
     }
     with patch("plugin.framework.config.get_config", side_effect=lambda k: values.get(k)):
         merged = merge_vision_params(None)
         assert merged == {
             "ocr_backend": "tesseract",
             "lang": "de",
+            "quality": "accurate",
             "device": "cpu",
-            "rapidocr_model_size": "medium",
-            "rapidocr_detect_orientation": False,
-            "ocrmac_recognition": "fast",
+            "rapidocr_detect_orientation": True,
         }
-        overridden = merge_vision_params({"lang": "fr"})
+        overridden = merge_vision_params({"lang": "fr", "rapidocr_model_size": "tiny"})
         assert overridden == {
             "ocr_backend": "tesseract",
             "lang": "fr",
+            "quality": "accurate",
             "device": "cpu",
-            "rapidocr_model_size": "medium",
-            "rapidocr_detect_orientation": False,
-            "ocrmac_recognition": "fast",
+            "rapidocr_detect_orientation": True,
+            "rapidocr_model_size": "tiny",
         }
 
 

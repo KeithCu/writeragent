@@ -20,46 +20,18 @@ actions:
     title: Vision OCR Settings...
 
 config:
-  images_scale:
-    type: float
-    default: 1.0
-    min: 0.5
-    max: 3.0
-    widget: number
-    page: general
-    label: Image scale
-    width: 50
-    # Shares row 1 with document_timeout.
-    inline: true
-    helper: Upscale before OCR/layout. Try 2.0 for small screenshots.
-
-  document_timeout:
-    type: float
-    default: 0
-    min: 0
-    # Plus DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC (60) equals the 600 s python_exec_timeout ceiling.
-    max: 540
-    widget: number
-    page: general
-    label: Document timeout (s)
-    label_x: 188
-    label_width: 100
-    x: 290
-    width: 52
-    helper: Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off.
-
   ocr_backend:
     type: string
     default: rapidocr
     widget: select
     page: general
     label: OCR engine
-    helper: OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be installed in the Python venv; Settings → Python → Test lists the installed ones.
+    helper: OCR engine Docling uses. Every engine except RapidOCR must be installed in the Python venv; Settings → Python → Test lists the installed ones.
     options:
-      - {value: rapidocr, label: "RapidOCR (ONNX, default)"}
-      - {value: rapidocr_openvino, label: "RapidOCR (OpenVINO)"}
-      - {value: rapidocr_paddle, label: "RapidOCR (PaddlePaddle)"}
-      - {value: rapidocr_torch, label: "RapidOCR (PyTorch)"}
+      - {value: rapidocr, label: "RapidOCR (default)"}
+      - {value: rapidocr_openvino, label: "RapidOCR on OpenVINO"}
+      - {value: rapidocr_paddle, label: "RapidOCR on PaddlePaddle"}
+      - {value: rapidocr_torch, label: "RapidOCR on PyTorch"}
       - {value: easyocr, label: EasyOCR}
       - {value: tesseract, label: "Tesseract (command line)"}
       - {value: ocrmac, label: "Apple Vision (macOS)"}
@@ -72,20 +44,98 @@ config:
     page: general
     label: OCR language
     width: 50
+    # Shares row 2 with quality.
     inline: true
-    helper: Language codes such as en, de or zh-TW, comma separated. Docling engines read every code; the Paddle engine reads the first. Empty uses the language of the image or of LibreOffice.
+    helper: Language codes such as en, de or zh-TW, comma separated. RapidOCR reads only the first code; EasyOCR, Tesseract and Apple Vision read all of them. Empty uses the language of the image or of LibreOffice.
+
+  quality:
+    type: string
+    default: balanced
+    widget: select
+    page: general
+    label: Quality
+    label_x: 188
+    label_width: 100
+    x: 290
+    width: 52
+    helper: Speed against accuracy. RapidOCR uses a smaller or larger model (some languages have one model size); Apple Vision uses its fast or accurate mode. Other engines ignore it.
+    options:
+      - {value: fast, label: Fast}
+      - {value: balanced, label: "Balanced (default)"}
+      - {value: accurate, label: Accurate}
+
+  rapidocr_detect_orientation:
+    type: boolean
+    default: true
+    widget: checkbox
+    page: general
+    label: Fix rotated text
+    width: 150
+    # Shares row 3 with delete_image_after_insert.
+    inline: true
+    helper: Reads a sideways or upside-down region again the right way up. RapidOCR only; Tesseract always does this, and the other engines cannot.
+
+  delete_image_after_insert:
+    type: boolean
+    default: false
+    widget: checkbox
+    page: general
+    label: Delete image after OCR
+    x: 188
+    width: 150
+    helper: Remove the source image from the document after OCR inserts its content.
+
+  table_mode:
+    type: string
+    default: accurate
+    widget: select
+    page: tables
+    label: Table extraction mode
+    options:
+      - {value: accurate, label: Accurate (default)}
+      - {value: fast, label: Fast}
+
+  do_cell_matching:
+    type: boolean
+    default: true
+    widget: checkbox
+    page: tables
+    label: Table cell matching
+    helper: Snap detected table cells to the text found by OCR. Turn off if cell text lands in the wrong column.
+
+  insert_mode:
+    type: string
+    default: html
+    widget: select
+    page: tables
+    label: Document insert mode
+    helper: Standard HTML imports Docling's HTML. Structured places text by position in Writer and fills real cells in Calc.
+    options:
+      - {value: html, label: Standard HTML}
+      - {value: structured, label: Structured (layout / cell grid)}
+
+  document_timeout:
+    type: float
+    default: 240
+    min: 0
+    # Plus DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC (60) equals the 600 s python_exec_timeout ceiling.
+    max: 540
+    widget: number
+    page: advanced
+    label: Document timeout (s)
+    width: 52
+    helper: Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off.
 
   device:
     type: string
     default: auto
     widget: select
-    page: general
+    page: advanced
     label: Device
-    label_x: 188
-    label_width: 100
-    x: 290
     width: 52
-    helper: Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works.
+    # Shares row 2 with text_score.
+    inline: true
+    helper: Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU.
     options:
       - {value: auto, label: Auto}
       - {value: cpu, label: CPU}
@@ -98,10 +148,60 @@ config:
     min: 0.0
     max: 1.0
     widget: number
-    page: general
-    width: 50
+    page: advanced
     label: OCR confidence threshold
+    label_x: 188
+    label_width: 100
+    x: 290
+    width: 52
     helper: Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text.
+
+  layout_model:
+    type: string
+    default: heron
+    widget: select
+    page: advanced
+    label: Layout model
+    options:
+      - {value: heron, label: Heron (default)}
+      - {value: egret_large, label: "Egret large (slower, complex docs)"}
+
+  create_orphan_clusters:
+    type: boolean
+    default: true
+    widget: checkbox
+    page: advanced
+    label: Keep orphan text clusters
+    helper: Keep text the layout model did not assign to any block. Turn off to drop stray marks and page furniture.
+
+  do_formula_enrichment:
+    type: boolean
+    default: false
+    widget: checkbox
+    page: advanced
+    label: Extract formulas (LaTeX)
+    width: 150
+    # Shares row 5 with do_code_enrichment.
+    inline: true
+    helper: Opt-in. Downloads extra VLM models on first use; slower.
+
+  do_code_enrichment:
+    type: boolean
+    default: false
+    widget: checkbox
+    page: advanced
+    label: Code block enrichment
+    x: 188
+    width: 150
+    helper: Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM models on first use and is slower.
+
+  images_scale:
+    type: float
+    default: 1.0
+    min: 0.5
+    max: 3.0
+    internal: true
+    helper: Scale for Docling layout/page images and Paddle input (does not change Docling OCR crop resolution, which defaults to 3.0x).
 
   # Read by client._resolve_vision_timeout_sec; configured in writeragent.json only.
   worker_timeout_sec:
@@ -123,111 +223,3 @@ config:
     default: true
     internal: true
     helper: OCR the whole image, not only detected text regions. PDFs ignore this setting.
-
-  table_mode:
-    type: string
-    default: accurate
-    widget: select
-    page: tables
-    label: Table extraction mode
-    options:
-      - {value: accurate, label: Accurate (default)}
-      - {value: fast, label: Fast}
-
-  do_cell_matching:
-    type: boolean
-    default: true
-    widget: checkbox
-    page: tables
-    label: Table cell matching
-    helper: Align detected table cells with content (extract_structure).
-
-  create_orphan_clusters:
-    type: boolean
-    default: true
-    widget: checkbox
-    page: tables
-    label: Keep orphan text clusters
-    helper: Group unassigned text into clusters for messy layouts.
-
-  insert_mode:
-    type: string
-    default: html
-    widget: select
-    page: tables
-    label: Document insert mode
-    helper: html = Docling HTML import (default). structured = bbox column layout in Writer; native Calc cells for extract_structure tables.
-    options:
-      - {value: html, label: Standard HTML}
-      - {value: structured, label: Structured (layout / cell grid)}
-
-  delete_image_after_insert:
-    type: boolean
-    default: false
-    widget: checkbox
-    page: tables
-    label: Delete image after OCR
-    helper: Remove the source image from the document after OCR inserts its content.
-
-  layout_model:
-    type: string
-    default: heron
-    widget: select
-    page: advanced
-    label: Layout model
-    options:
-      - {value: heron, label: Heron (default)}
-      - {value: egret_large, label: "Egret large (slower, complex docs)"}
-
-  do_formula_enrichment:
-    type: boolean
-    default: false
-    widget: checkbox
-    page: advanced
-    label: Extract formulas (LaTeX)
-    helper: Opt-in. Downloads extra VLM models on first use; slower.
-
-  do_code_enrichment:
-    type: boolean
-    default: false
-    widget: checkbox
-    page: advanced
-    label: Code block enrichment
-    helper: Specialized OCR for code/terminal screenshots.
-
-  rapidocr_model_size:
-    type: string
-    default: small
-    widget: select
-    page: advanced
-    label: RapidOCR model size
-    width: 52
-    # Shares row 4 with rapidocr_detect_orientation.
-    inline: true
-    helper: RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny is fastest and has no Japanese model; medium is the most accurate.
-    options:
-      - {value: tiny, label: Tiny}
-      - {value: small, label: Small (default)}
-      - {value: medium, label: Medium}
-
-  rapidocr_detect_orientation:
-    type: boolean
-    default: false
-    widget: checkbox
-    page: advanced
-    label: Fix rotated text (RapidOCR)
-    x: 188
-    width: 150
-    helper: Re-read a region at 90, 180 and 270 degrees when fewer than half its lines read confidently. Fixes sideways scans; costs time only on poor reads. Applies to the RapidOCR engines.
-
-  ocrmac_recognition:
-    type: string
-    default: accurate
-    widget: select
-    page: advanced
-    label: Apple Vision recognition
-    width: 52
-    helper: Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer languages.
-    options:
-      - {value: accurate, label: Accurate (default)}
-      - {value: fast, label: Fast}
