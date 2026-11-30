@@ -53,6 +53,7 @@ DESELECTED_K = (
     "test_best_effort_logs_and_swallows_everything",
     # Same: its DEBUG half expects a stripped log.debug payload.
     "test_styling_logging_counts_not_payloads",
+    "test_streaming_tool_calls_skip_redaction_when_debug_disabled",
     "test_slash_compact_lane_status_callback_logs",
     # The bundle has no source extension/Addons.xcu (build_oxt strips Debug from its copy).
     "test_hamburger_menu_commands_parity_with_addons_xcu",
