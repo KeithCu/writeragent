@@ -970,3 +970,18 @@ def test_add_undo_action_builds_action_that_swallows_callback_errors() -> None:
     action.undo()
     action.redo()
     on_redo.assert_called_once_with()
+
+
+def test_add_undo_action_reuses_action_class_across_calls() -> None:
+    um = MagicMock()
+    calls: list[str] = []
+    add_undo_action(um, "First", lambda: calls.append("u1"), lambda: calls.append("r1"))
+    add_undo_action(um, "Second", lambda: calls.append("u2"), lambda: calls.append("r2"))
+
+    a1 = um.addUndoAction.call_args_list[0].args[0]
+    a2 = um.addUndoAction.call_args_list[1].args[0]
+    assert type(a1) is type(a2)
+    assert (a1.Title, a2.Title) == ("First", "Second")
+    a1.undo()
+    a2.redo()
+    assert calls == ["u1", "r2"]

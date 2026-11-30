@@ -291,6 +291,18 @@ class TestErrorHandling:
         assert payload["message"] == text
         assert payload["code"] == "TOOL_EXECUTION_ERROR"
 
+    def test_user_stopped_payload_requires_message(self):
+        from plugin.framework.errors import user_stopped_payload
+
+        with pytest.raises(TypeError):
+            user_stopped_payload()  # type: ignore[call-arg]
+
+        assert user_stopped_payload("Stopped.") == {
+            "status": "error",
+            "code": "USER_STOPPED",
+            "message": "Stopped.",
+        }
+
 
 def test_best_effort_logs_and_swallows_everything(caplog):
     import logging

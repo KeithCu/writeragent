@@ -535,7 +535,7 @@ def append_warnings(
     return result
 
 
-def user_stopped_payload(message: str = "Document read stopped by user.") -> dict[str, Any]:
+def user_stopped_payload(message: str) -> dict[str, Any]:
     return {"status": "error", "code": "USER_STOPPED", "message": message}
 
 

@@ -38,6 +38,12 @@ project does not turn it on for these tests.
 - Bullets export as `Bullet_20_Symbols` (`•`). `ListLabelString` on the
   bullet paragraph is empty; `NumberingType` at that level is `CHAR_SPECIAL`
   (6). Nested numbered children use `ARABIC` (4) and `1.`.
+- Every StarWriter HTML import (`insert_html_fragment_at_cursor`) strips
+  exported `odf2xhtml` list-label spans (`display:block;float:(left|right);min-width:...`,
+  covering `Numbering_20_Symbols`, `Bullet_20_Symbols`, Word-origin
+  `ListLabel_20_*`, and unclassed label spans) and `odfLiEnd` markers before
+  import so a read-then-write keeps the label as list numbering rather than
+  literal paragraph text.
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

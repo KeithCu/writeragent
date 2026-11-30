@@ -33,7 +33,7 @@ from plugin.framework.errors import is_disposal, reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.framework.uno_context import supports_service
 
-from ..edit_review import flag_tracked, flag_tracked_delete, next_agent_edit_undo_title, record_write
+from ..edit_review import flag_tracked, flag_tracked_delete, next_agent_edit_undo_title, run_in_review_session
 from ..record_changes import insert_recorded_content
 from ..search import LocationLabeler
 from ..specialized_base import ToolWriterFieldBase, target_params
@@ -220,25 +220,24 @@ class FieldsDelete(ToolWriterFieldBase):
 
         undo_title = next_agent_edit_undo_title()
         count_before = _field_count(doc)
-        recorded = False
 
         def delete_all() -> None:
             for anchor in anchors:
                 # setString("") on the anchor removes only the field (same as footnote_delete); see test_fields_uno.py.
                 anchor.setString("")
 
-        def mutate() -> dict[str, Any] | None:
-            nonlocal recorded
-            _unused, recorded = record_write(doc, ctx.ctx, delete_all)
-            return None
-
-        err = commit_or_rollback_mutation(
+        err, recorded = run_in_review_session(
             doc,
-            undo_title,
-            mutate,
-            what="this field deletion",
-            rollback_msg="Failed to delete fields; the change was rolled back",
-            deleted_count=0,
+            ctx.ctx,
+            lambda session: commit_or_rollback_mutation(
+                doc,
+                undo_title,
+                lambda: session.record_mutation(delete_all),
+                what="this field deletion",
+                rollback_msg="Failed to delete fields; the change was rolled back",
+                session=session,
+                deleted_count=0,
+            ),
         )
         if err is not None:
             return err

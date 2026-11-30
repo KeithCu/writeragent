@@ -18,10 +18,11 @@ from plugin.doc.compound_undo import undo_titles
 from plugin.draw.bridge import DrawBridge
 from plugin.draw.shapes import AlignShapes, DeleteShape, DistributeShapes, GetDrawSummary, GroupShapes, UpsertShape
 from plugin.draw.tree import GetDrawTree, find_shape_on_page
+from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from tests.testing_utils import logo_32_path, with_native_doc
+from tests.testing_utils import close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
 
 
 def _settled_shape(page, index: int):
@@ -1135,7 +1136,9 @@ def test_draw_custom_shape_empty_save_reload_keeps_center(ctx, doc):
         assert 1500 < pos[0][1] < 3000, pos
     finally:
         if reloaded is not None:
-            reloaded.close(True)
+            close_draw_family_doc(reloaded)
+            reloaded = None
+            settle_after_draw_family_close()
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
@@ -1509,12 +1512,12 @@ def test_writer_delete_grouped_text_boxes_uno(ctx, doc):
             assert "in box 1" in restored.getByIndex(1).getString()
         finally:
             try:
-                reloaded.close(True)
+                close_scratch_document(reloaded)
             except Exception:
                 pass
             if anchor == AS_CHARACTER:
                 try:
-                    scratch.close(True)
+                    close_scratch_document(scratch)
                 except Exception:
                     pass
             if os.path.exists(docx_path):
@@ -1629,11 +1632,11 @@ def test_writer_inline_shape_upsert_x_refused_uno(ctx, doc):
         assert child0.getPosition().X == child.getPosition().X
     finally:
         try:
-            reloaded.close(True)
+            close_scratch_document(reloaded)
         except Exception:
             pass
         try:
-            scratch.close(True)
+            close_scratch_document(scratch)
         except Exception:
             pass
         if os.path.exists(docx_path):

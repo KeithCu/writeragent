@@ -201,7 +201,9 @@ def insert_html_fragment_at_cursor(
     *extra_css* is injected into ``<head>`` (e.g. sidebar list margins).
     When *advance* is True, moves *cursor* past the imported content.
     """
-    html_fragment = _split_nested_links(escape_prose_angle_brackets(html_fragment))
+    html_fragment = html_import_styles.strip_export_list_labels(
+        _split_nested_links(escape_prose_angle_brackets(html_fragment))
+    )
     prepared = _wrap_html_fragment(html_fragment, extra_css=extra_css) if wrap else html_fragment
     tail = _parked_cursor(cursor) if advance else None
     with with_temp_buffer(prepared) as (_path, file_url):
