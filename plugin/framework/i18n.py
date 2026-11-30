@@ -75,6 +75,7 @@ def get_lo_locale(ctx: Any | None = None) -> str:
     """
     # crosshair: off
     try:
+        # Host boundary: child processes and compute bundles import i18n for _() without loading uno.
         import uno
 
         from plugin.framework.queue_executor import main

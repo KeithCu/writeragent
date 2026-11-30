@@ -157,7 +157,7 @@ def test_get_lo_product_info_reads_valid_properties_only():
         "ooSetupVersion": "24.8",
     }[name]
 
-    with patch.dict("sys.modules", {"uno": MagicMock(createUnoStruct=MagicMock())}):
+    with patch("plugin.chatbot.bug_report.uno", MagicMock(createUnoStruct=MagicMock())):
         product = br._get_lo_product_info(ctx)
 
     assert product == {
@@ -179,7 +179,7 @@ def test_get_lo_product_info_skips_unknown_properties_without_get_property_value
     prop_info.hasPropertyByName.return_value = False
     ca.getPropertySetInfo.return_value = prop_info
 
-    with patch.dict("sys.modules", {"uno": MagicMock(createUnoStruct=MagicMock())}):
+    with patch("plugin.chatbot.bug_report.uno", MagicMock(createUnoStruct=MagicMock())):
         assert br._get_lo_product_info(ctx) == {}
 
     ca.getPropertyValue.assert_not_called()

@@ -646,9 +646,11 @@ class EditReviewSession:
         (``UndoManagerHelper_Impl::impl_doUndoRedo``, framework/source/fwe/helper/undomanagerhelper.cxx).
         Inside a caller's undo group the step joins that group and the caller's rollback applies.
         A rollback inside ``apply_fn`` must therefore raise: an error dict returned after a
-        partial write leaves that write in the document.
+        partial write leaves that write in the document. When undo is locked or the group
+        cannot be entered, raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` before
+        *apply_fn* runs, so the edit never lands without an undo step.
         """
-        with UndoStepOrRollback(self.doc, _AGENT_EDIT_UNDO_TITLE, warn=False):
+        with UndoStepOrRollback(self.doc, _AGENT_EDIT_UNDO_TITLE, what="this edit"):
             if not self._active:
                 # The user's own Track Changes recording still makes redlines; note them so
                 # left_tracked_changes can report the edit whatever the review mode.

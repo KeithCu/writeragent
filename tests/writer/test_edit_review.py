@@ -1830,3 +1830,25 @@ def test_edit_is_recorded_uses_review_snapshot():
         patch("plugin.writer.edit_review.is_recording_changes", return_value=False),
     ):
         assert edit_is_recorded(doc, review=False) is False
+
+
+def test_record_mutation_refuses_when_undo_locked():
+    from plugin.doc.compound_undo import undo_unavailable_message
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.tests.testing_utils import FakeUndoManager
+    from plugin.writer.edit_review import EditReviewSession
+
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    fake_undo = FakeUndoManager(locked=True)
+    doc.getUndoManager.return_value = fake_undo
+    session = EditReviewSession(doc, MagicMock(), enabled=False)
+    apply_fn = MagicMock()
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        session.record_mutation(apply_fn)
+
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this edit")
+    apply_fn.assert_not_called()
+    assert fake_undo.entered == []

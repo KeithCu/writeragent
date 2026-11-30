@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import TYPE_CHECKING, Any
+import uno
 from com.sun.star.awt import Point, Size
 
 from plugin.draw.base import DRAW_REQUIRED_PAGE_PROPERTY, ToolDrawMathBase
@@ -98,8 +99,6 @@ def _try_ole_shape_content_size_hmm(shape: Any) -> tuple[int, int] | None:
         if emb is None:
             return None
         if not hasattr(emb, "getVisualAreaSize"):
-            import uno
-
             emb = emb.queryInterface(uno.getTypeByName("com.sun.star.embed.XVisualObject"))
             if emb is None or not hasattr(emb, "getVisualAreaSize"):
                 return None

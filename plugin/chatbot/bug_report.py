@@ -31,6 +31,7 @@ import platform
 import sys
 from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
+import uno
 from com.sun.star.system import SystemShellExecuteFlags
 
 from plugin.framework.client.http_security import collect_secrets, redact_secrets, secrets_from_target
@@ -58,8 +59,6 @@ def _redact_endpoint(endpoint: str) -> str:
 def _get_lo_product_info(ctx: Any) -> dict[str, str]:
     """Read LibreOffice version strings from setup configuration."""
     def _read() -> dict[str, str]:
-        import uno
-
         out: dict[str, str] = {}
         smgr = ctx.getServiceManager()
         config_provider = smgr.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)

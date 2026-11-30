@@ -214,7 +214,7 @@ def _table_deletion_result(names: list[str], tracked: bool) -> dict[str, Any]:
     if tracked:
         message = (
             "Table %s marked for deletion as a tracked change: it stays in the document, "
-            "struck through, until the user accepts the change. Do not accept or reject it yourself."
+            "struck through, until the user accepts the change."
             % label
         )
     elif len(names) == 1:

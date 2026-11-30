@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+import uno
 
 from plugin.draw.base import DRAW_PAGE_PROPERTY, ToolDrawSlideLayoutBase, ToolDrawSlideTransitionsBase
 from plugin.draw.bridge import DrawBridge
@@ -38,8 +39,6 @@ _SPEED_ENUM: tuple[str, ...] = ("slow", "medium", "fast")
 def _pres_enum(type_name: str, member: str) -> Any:
     """One com.sun.star.presentation enum member."""
     # uno.Enum builds the member by name, so no com.sun.star.presentation import is needed.
-    import uno
-
     return uno.Enum("com.sun.star.presentation.%s" % type_name, member)
 
 def apply_slide_layout(page: Any, name: str) -> str:

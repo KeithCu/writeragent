@@ -2163,7 +2163,7 @@ def test_replace_header_footer_codes():
     res = _replace(doc, all_matches=True)
     assert res["status"] == "error"
     assert res["code"] == "UNDO_UNAVAILABLE"
-    assert undo_unavailable_message("this header or footer replacement") in res["message"]
+    assert undo_unavailable_message("this edit") in res["message"]
     assert seen and all(c.written is None for c in seen)
 
     # Locked undo with one match -> UNDO_UNAVAILABLE, nothing written
@@ -2173,7 +2173,7 @@ def test_replace_header_footer_codes():
     res2 = _replace(doc2)
     assert res2["status"] == "error"
     assert res2["code"] == "UNDO_UNAVAILABLE"
-    assert undo_unavailable_message("this header or footer replacement") in res2["message"]
+    assert undo_unavailable_message("this edit") in res2["message"]
     assert seen2 and all(c.written is None for c in seen2)
 
     # setString fails and undo raises -> ROLLBACK_FAILED

@@ -2597,3 +2597,20 @@ def test_append_locked_matches_note():
     unchanged_err = {"status": "error", "message": "Failed."}
     append_locked_matches_note(unchanged_err, locks)
     assert unchanged_err["message"] == "Failed."
+
+
+def test_insert_content_at_position_refuses_when_undo_locked():
+    from plugin.doc.compound_undo import undo_unavailable_message
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import insert_content_at_position
+
+    model = MagicMock()
+    model.getUndoManager().isLocked.return_value = True
+
+    with patch("plugin.writer.html_import._insert_at_end") as mock_end:
+        with pytest.raises(ToolExecutionError) as exc_info:
+            insert_content_at_position(model, MagicMock(), "<p>hello</p>", "end")
+
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this insert")
+    mock_end.assert_not_called()

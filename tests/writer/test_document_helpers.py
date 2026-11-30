@@ -104,6 +104,9 @@ class _MockUndoManager:
         self.titles = []
         self.discard_empty_context = False
 
+    def isLocked(self) -> bool:
+        return False
+
     def enterUndoContext(self, title: str) -> None:
         self.entered = True
         self.current_title = title
