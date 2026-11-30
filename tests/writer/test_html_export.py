@@ -374,7 +374,7 @@ def test_offset_window_leading_and_adjacent_tables():
 
     t1, t2 = MagicMock(), MagicMock()
     texts = {id(t1): "T1", id(t2): "T23"}
-    with patch("plugin.writer.html_export.table_visible_text", side_effect=lambda t, _opened: texts[id(t)]):
+    with patch("plugin.writer.html_export.table_visible_text", side_effect=lambda t, _opened, **_kw: texts[id(t)]):
         # Leading t1 (0..2), t2 (3..6), para "Beta" (7..11)
         _past_end, window = _offset_window(0, 2)
         assert window(MagicMock(), "Beta", [t1, t2], False) == ([t1], None)
@@ -399,7 +399,7 @@ def test_offset_window_empty_and_struck_tables():
     from plugin.writer.html_export import _offset_window
 
     empty_t, struck_t = MagicMock(), MagicMock()
-    with patch("plugin.writer.html_export.table_visible_text", side_effect=lambda _t, opened: "" if opened else "Cell"):
+    with patch("plugin.writer.html_export.table_visible_text", side_effect=lambda _t, opened, **_kw: "" if opened else "Cell"):
         # Para "A" (0..1), empty_t (2..6), para "B" (7..8)
         _past_end, window = _offset_window(2, 6)
         assert window(MagicMock(), "A", [], False) == ([], None)
@@ -409,6 +409,18 @@ def test_offset_window_empty_and_struck_tables():
         _past_end, window = _offset_window(3, 4)
         assert window(MagicMock(), "A", [], False) == ([], None)
         assert window(MagicMock(), "B", [struck_t], True) == ([], (0, 1))
+
+
+def test_offset_window_passes_shared_deletions_to_table_visible_text():
+    from plugin.writer.html_export import _offset_window
+
+    table = MagicMock()
+    shared_deletions = object()
+    with patch("plugin.writer.html_export.table_visible_text", return_value="Cell") as tvt:
+        _past_end, window = _offset_window(0, 10)
+        assert window(MagicMock(), "Beta", [table], False, shared_deletions) == ([table], (0, 4))
+
+    tvt.assert_called_once_with(table, False, deletions=shared_deletions)
 
 
 @pytest.mark.parametrize(

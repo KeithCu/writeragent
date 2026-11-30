@@ -29,7 +29,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from plugin.calc.base import ToolCalcSpecialTracking
-from plugin.doc.text_helpers import KeepViewSelection, iter_elements_limited, redline_endpoints
+from plugin.doc.text_helpers import KeepViewSelection, held_redlines, redline_endpoints
 from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import uno_read
 from plugin.framework.uno_context import execute_dispatch, uno_same
@@ -47,13 +47,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("writeragent.writer")
 
 _TRACK_CHANGES_UNO_SERVICES = ["com.sun.star.text.TextDocument", "com.sun.star.sheet.SpreadsheetDocument"]
-
-
-def _enumerate_redlines(redlines: Any) -> tuple[list[Any], int]:
-    # Cap at getCount() and return (objs, total) so callers can detect truncation.
-    total = int(redlines.getCount())
-    objs = list(iter_elements_limited(redlines.createEnumeration(), total))
-    return objs, total
 
 
 def _identity_keys(objs: list[Any]) -> list[tuple[Any, ...]] | None:
@@ -360,7 +353,9 @@ class TrackChangesList(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # type
                 result["agent_review_mode"] = agent_mode
             return result
 
-        redline_objs, total = _enumerate_redlines(doc.getRedlines())
+        redlines = doc.getRedlines()
+        total = int(redlines.getCount())
+        redline_objs = held_redlines(redlines, total)
         if len(redline_objs) != total:
             return self._tool_error(
                 "Couldn't read every tracked change (saw %d of %d). The list was not returned, so indexes would be wrong. Use Edit > Track Changes > Manage."
@@ -535,7 +530,8 @@ class ManageTrackedChanges(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # 
             return self._tool_error("Document does not expose redlines API.")
 
         redlines = ctx.doc.getRedlines()
-        objs, total = _enumerate_redlines(redlines)
+        total = int(redlines.getCount())
+        objs = held_redlines(redlines, total)
         if len(objs) != total:
             return self._tool_error(
                 "Couldn't read every tracked change (saw %d of %d), so nothing was resolved."
@@ -577,7 +573,8 @@ class ManageTrackedChanges(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # 
             if shown.changed:
                 # Showing deletions resorts the redline table (SetRedlineFlags), so the change at
                 # *index*, read with them hidden, is found again by identity key; messages keep *index*.
-                objs, total = _enumerate_redlines(redlines)
+                total = int(redlines.getCount())
+                objs = held_redlines(redlines, total)
                 shown_keys = _identity_keys(objs) if len(objs) == total else None
                 if shown_keys is None or Counter(shown_keys) != Counter(before_keys):
                     return self._tool_error(
@@ -618,7 +615,8 @@ class ManageTrackedChanges(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # 
                 cmd = ".uno:AcceptTrackedChange" if is_accept else ".uno:RejectTrackedChange"
                 execute_dispatch(ctx.ctx, controller, cmd)
 
-                objs2, total2 = _enumerate_redlines(redlines)
+                total2 = int(redlines.getCount())
+                objs2 = held_redlines(redlines, total2)
                 after_keys = _identity_keys(objs2) if len(objs2) == total2 else None
                 if after_keys is None:
                     return self._undo_error(ctx, "Couldn't re-read tracked changes after the resolve.")

@@ -623,7 +623,7 @@ def _trim_to_source(
 # deletion) -> (tables inside the window, (trim_start, trim_end) in visible
 # coordinates (_visible_portions, tracked deletions removed) or None to skip
 # the element). Tables are read whole.
-_Window = Callable[[Any, str, "list[Any]", bool], "tuple[list[Any], tuple[int, int] | None]"]
+_Window = Callable[[Any, str, "list[Any]", bool, "TrackedDeletions | None"], "tuple[list[Any], tuple[int, int] | None]"]
 
 
 def _selection_window(text: Any, source: Any) -> tuple[Callable[[Any], bool], _Window]:
@@ -632,7 +632,7 @@ def _selection_window(text: Any, source: Any) -> tuple[Callable[[Any], bool], _W
         return starts_at_or_after(text, el.getStart(), source.getEnd())
 
     def window(
-        el: Any, para_text: str, tables: list[Any], opened: bool
+        el: Any, para_text: str, tables: list[Any], opened: bool, _deletions: TrackedDeletions | None = None
     ) -> tuple[list[Any], tuple[int, int] | None]:
         # A table has no getStart; its anchor is a point inside its first cell.
         # >= at start is needed because _TableStartRange.getStart() can be the table's own anchor.
@@ -660,13 +660,13 @@ def _offset_window(start: int, end: int) -> tuple[Callable[[Any], bool], _Window
     pos = 0
 
     def window(
-        el: Any, para_text: str, tables: list[Any], opened: bool
+        el: Any, para_text: str, tables: list[Any], opened: bool, deletions: TrackedDeletions | None = None
     ) -> tuple[list[Any], tuple[int, int] | None]:
         nonlocal pos
         inside = []
         for table in tables:
             table_start = pos
-            pos += len(table_visible_text(table, opened)) + 1
+            pos += len(table_visible_text(table, opened, deletions=deletions)) + 1
             if table_start < end and pos > start:
                 inside.append(table)
         para_start = pos
@@ -764,7 +764,7 @@ def _copy_window_to_scratch(
         para_text = "".join(chunk for _unused, chunk in portions)
         struck = state.strikes_paragraph(el, opened)
 
-        inside, trim = window(el, para_text, tables, opened)
+        inside, trim = window(el, para_text, tables, opened, deletions)
         if deletions:
             # A table struck by a spanning deletion or by Delete Table is not live content.
             inside = [t for t in inside if not range_copy.table_is_struck(model, t, DeletionState(opened))]

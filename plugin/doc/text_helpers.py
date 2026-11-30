@@ -160,9 +160,9 @@ def iter_elements_limited(enum: Any, limit: int) -> Generator[Any, None, None]:
         yield enum.nextElement()
 
 
-def held_redlines(redlines: Any) -> list[Any]:
-    """Every redline of *redlines* (``doc.getRedlines()``), fetched once and kept referenced
-    until the caller's scan ends.
+def iter_held_redlines(redlines: Any, count: int | None = None) -> Iterator[Any]:
+    """Yield every redline of *redlines* (``doc.getRedlines()``), keeping each yielded proxy
+    referenced until the caller's scan ends.
 
     Over the test pipe each release of a remote ``SwXRedline`` runs on its own bridge thread, and
     its destructor (``SvtListener::~SvtListener`` / ``EndListeningAll``,
@@ -172,7 +172,18 @@ def held_redlines(redlines: Any) -> list[Any]:
     ``tests/writer/doc_builders.list_redlines`` holds them for the same reason (unlike
     ``list_redlines``, this helper fetches through ``nextElement``, which takes no SolarMutex).
     """
-    return list(iter_elements_limited(redlines.createEnumeration(), int(redlines.getCount())))
+    held: list[Any] = []
+    limit = int(redlines.getCount()) if count is None else count
+    for rl in iter_elements_limited(redlines.createEnumeration(), limit):
+        held.append(rl)
+        yield rl
+
+
+def held_redlines(redlines: Any, count: int | None = None) -> list[Any]:
+    """Every redline of *redlines* (``doc.getRedlines()``), fetched once and kept referenced
+    until the caller's scan ends (see ``iter_held_redlines``).
+    """
+    return list(iter_held_redlines(redlines, count))
 
 
 def walk_cap_warning(kind: str, seen: int, limit: int) -> str:

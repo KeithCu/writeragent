@@ -38,6 +38,7 @@ from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
     TrackedDeletions,
+    held_redlines,
     is_text_table,
     iter_elements,
     iter_elements_limited,
@@ -482,11 +483,9 @@ def _flag_stacked_format_redlines(res: dict[str, Any], doc: Any, cursors: list[A
     is flagged too. Nothing is walked without a ``ParagraphFormat`` redline in the document.
     """
     try:
-        redlines = doc.getRedlines()
-        # The loop variable must keep each redline alive: dropping it before the next read crashes headless soffice.
         if not any(
             rl.getPropertyValue("RedlineType") == "ParagraphFormat"
-            for rl in iter_elements_limited(redlines.createEnumeration(), int(redlines.getCount()))
+            for rl in held_redlines(doc.getRedlines())
         ):
             return
         for cursor in cursors:

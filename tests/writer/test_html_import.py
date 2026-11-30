@@ -2597,3 +2597,50 @@ def test_append_locked_matches_note():
     unchanged_err = {"status": "error", "message": "Failed."}
     append_locked_matches_note(unchanged_err, locks)
     assert unchanged_err["message"] == "Failed."
+
+
+def test_pending_change_authors_holds_redlines_until_scan_ends():
+    from plugin.writer.html_import import pending_change_authors
+
+    released: list[bool] = []
+    seen_released_during_scan: list[bool] = []
+
+    class _TrackedRL:
+        def __del__(self):
+            released.append(True)
+
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                return "Format"
+            return None
+
+    class _CheckingRL:
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                seen_released_during_scan.append(bool(released))
+                return "Format"
+            return None
+
+    class _Enum:
+        def __init__(self):
+            self._step = 0
+
+        def hasMoreElements(self):
+            return self._step < 2
+
+        def nextElement(self):
+            self._step += 1
+            return _TrackedRL() if self._step == 1 else _CheckingRL()
+
+    class _Redlines:
+        def getCount(self):
+            return 2
+
+        def createEnumeration(self):
+            return _Enum()
+
+    model = MagicMock()
+    model.getRedlines.return_value = _Redlines()
+    assert pending_change_authors(model) == []
+    assert seen_released_during_scan == [False]
+    assert released == [True]
