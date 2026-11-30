@@ -16,6 +16,7 @@ import pytest
 
 from plugin.framework.config import save
 from plugin.tests.testing_utils import DisposedException, TestingFactory
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 from plugin.doc.document_research_tools import ListNearbyFiles
@@ -2432,6 +2433,7 @@ def test_image_replace_warns_untracked_only_when_recording(tmp_path):
 
 
 def test_image_download_logs_hide_signed_query(tmp_path, monkeypatch, caplog):
+    skip_if_release_build("log.debug/log.info stripped in release bundle")
     import logging
 
     monkeypatch.setattr("plugin.writer.images.image_tools.image_cache_dir", lambda: str(tmp_path))

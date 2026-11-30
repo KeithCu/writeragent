@@ -17,6 +17,7 @@ import pytest
 from plugin.app import get_tools
 from plugin.framework.doc_type import DocumentType
 from plugin.framework.errors import name_miss_details
+from tests.harness.strip_bundle import skip_if_release_build
 
 from plugin.calc.charts import (
     ChartRef,
@@ -807,6 +808,7 @@ def test_styling_background_failure_returns_warnings_not_removed():
 
 
 def test_styling_logging_counts_not_payloads(caplog):
+    skip_if_release_build("log.debug stripped in release bundle")
     # Logs record counts, not cell contents, at INFO
     import logging
     chart_doc = MagicMock()

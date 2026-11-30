@@ -6,6 +6,7 @@ import pytest
 
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.client.response_normalizers import normalize_message_content
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 def _make_sse_lines(*chunks, done=True):
@@ -455,6 +456,7 @@ class TestStreamingHttpErrors:
 
 
 def test_streaming_tool_calls_skip_redaction_when_debug_disabled(monkeypatch):
+    skip_if_release_build("log.debug stripped in release bundle (sync retry redacts outside log.debug, so it stays)")
     import logging
 
     import plugin.framework.client.llm_client as llm_client_mod

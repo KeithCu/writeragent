@@ -27,6 +27,7 @@ from plugin.chatbot.sticky_reply import (
 from plugin.chatbot.smol_agent import SmolToolAdapter
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.default_tools import FinalAnswerTool
+from tests.harness.strip_bundle import requires_asserts
 
 
 @pytest.mark.parametrize(
@@ -68,6 +69,7 @@ def test_stay_is_ok_dict():
     }
 
 
+@requires_asserts
 def test_spec_validation_asserts():
     # Empty leave_flag
     with pytest.raises(AssertionError):

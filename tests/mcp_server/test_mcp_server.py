@@ -7,6 +7,7 @@ from typing import Any
 
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
 from plugin.mcp_server.server import read_json_body
+from tests.harness.strip_bundle import skip_if_release_build
 from tests.mcp_server.conftest import MockHandler
 
 def test_handle_mcp_post_unsupported_protocol_sets_content_length():
@@ -602,6 +603,7 @@ def test_dispatch_resets_response_started_for_subsequent_requests():
 
 
 def test_dispatch_client_disconnect_is_not_a_500():
+    skip_if_release_build("log.info stripped in release bundle")
     from http.client import HTTPMessage
 
     handler = _bare_generic_handler({}, b"{}")
@@ -625,6 +627,7 @@ def test_dispatch_client_disconnect_is_not_a_500():
 
 
 def test_dispatch_body_read_reset_does_not_write_a_500():
+    skip_if_release_build("log.info stripped in release bundle")
     from http.client import HTTPMessage
 
     handler = _bare_generic_handler({}, b"")

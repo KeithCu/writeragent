@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 import plugin.mcp_server.http_trace as http_trace
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 class _FakeHandler:
@@ -33,6 +34,7 @@ class _FakeHandler:
 
 
 def test_header_case_insensitivity_and_none(caplog: pytest.LogCaptureFixture) -> None:
+    skip_if_release_build("log.info stripped in release bundle")
     msg = email.message.Message()
     msg["origin"] = "  https://app.example  "
     handler_msg = _FakeHandler(headers=msg)
@@ -63,6 +65,7 @@ def test_log_forbidden_origin_strips_query_and_escapes(caplog: pytest.LogCapture
 
 
 def test_log_mcp_transport_entry_casing_and_defaults(caplog: pytest.LogCaptureFixture) -> None:
+    skip_if_release_build("log.info stripped in release bundle")
     with caplog.at_level(logging.INFO, logger="writeragent.mcp.http"):
         msg = email.message.Message()
         msg["mcp-protocol-version"] = "2025-06-18"

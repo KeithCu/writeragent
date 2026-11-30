@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from plugin.framework.http_server import DualStackThreadPoolHTTPServer, _RequestThreads
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 class _Handler:
@@ -506,6 +507,7 @@ def test_accept_queue_cap_closes_excess_socket() -> None:
 
 
 def test_handle_error_connection_error_does_not_call_super(caplog: pytest.LogCaptureFixture) -> None:
+    skip_if_release_build("log.info stripped in release bundle")
     from unittest.mock import patch
 
     server = DualStackThreadPoolHTTPServer.__new__(DualStackThreadPoolHTTPServer)
