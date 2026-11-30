@@ -35,6 +35,17 @@ from types import SimpleNamespace
 from typing import Any, final
 from urllib.parse import unquote
 
+# Host boundary: external test/development Pythons can see LibreOffice's uno.py
+# without pyuno or lack uno altogether; keep module import portable.
+_uno_mod: Any
+try:
+    import uno as _uno_impl
+
+    _uno_mod = _uno_impl
+except (ImportError, AttributeError):
+    _uno_mod = None
+uno: Any = _uno_mod
+
 
 from plugin.contrib.nbformat import read_ipynb
 from plugin.doc.text_helpers import iter_elements_limited
@@ -224,15 +235,15 @@ def resolve_para_style(doc: Any, style_name: str | None) -> str | None:
 
 def _no_spellcheck_locale() -> Any:
     """Locale that disables Writer spell/grammar checking (ISO 639-2 ``zxx``)."""
+    if uno is None:
+        return SimpleNamespace(Language="zxx", Country="")
     try:
-        import uno
-        create = uno.createUnoStruct
-    except (ImportError, AttributeError):
+        loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
+    except AttributeError:
         # External test/development Pythons can see LibreOffice's uno.py but fail to
         # load pyuno when the bundled Python ABI differs. A namespace with the same
         # attributes is enough for setPropertyValue mocks and keeps import tests portable.
         return SimpleNamespace(Language="zxx", Country="")
-    loc: Any = create("com.sun.star.lang.Locale")
     loc.Language = "zxx"
     loc.Country = ""
     return loc
@@ -1283,8 +1294,6 @@ def _file_url_to_local_path(src: str) -> str:
 
     norm = normalize_file_url(src)
     try:
-        import uno
-
         return str(uno.fileUrlToSystemPath(norm))
     except Exception:
         log.debug("uno.fileUrlToSystemPath failed for %s", norm, exc_info=True)

@@ -1,6 +1,5 @@
 from plugin.framework.queue_executor import main
 
-import builtins
 import os
 import sys
 import threading
@@ -41,10 +40,9 @@ def test_get_ctx_with_uno():
     saved = uc._fallback_ctx
     set_fallback_ctx(None)
     try:
-        with patch.dict(sys.modules, {'uno': mock_uno}):
+        with patch("plugin.framework.uno_context.uno", mock_uno):
             assert get_ctx() == mock_ctx
             mock_uno.getComponentContext.assert_called_once()
-        assert sys.modules.get("uno") is not mock_uno and "uno" in sys.modules
     finally:
         set_fallback_ctx(saved)
 
@@ -52,14 +50,8 @@ def test_get_ctx_with_uno():
 def test_get_ctx_fallback():
     mock_fallback = MagicMock()
     set_fallback_ctx(mock_fallback)
-    orig_import = builtins.__import__
-
-    def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if (name == 'uno'):
-            raise ImportError('simulated missing uno')
-        return orig_import(name, globals, locals, fromlist, level)
     try:
-        with patch.object(builtins, '__import__', failing_import):
+        with patch("plugin.framework.uno_context.uno", None):
             assert get_ctx() == mock_fallback
     finally:
         set_fallback_ctx(None)
@@ -68,8 +60,7 @@ def test_get_ctx_fallback_uno_returns_none():
     mock_uno = MagicMock()
     mock_uno.getComponentContext.return_value = None
     mock_fallback = MagicMock()
-    # patch.dict restores the session-wide uno mock afterwards (see test_get_ctx_with_uno).
-    with patch.dict(sys.modules, {'uno': mock_uno}):
+    with patch("plugin.framework.uno_context.uno", mock_uno):
         try:
             set_fallback_ctx(mock_fallback)
             assert get_ctx() == mock_fallback

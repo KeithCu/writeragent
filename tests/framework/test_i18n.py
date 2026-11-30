@@ -6,7 +6,6 @@ import deal
 from plugin.framework.deal_shim import DEAL_MAX_MSGID
 from plugin.framework.i18n import _, get_lo_locale
 import plugin.framework.i18n as i18n_module
-import sys
 
 
 class TestI18n:
@@ -56,7 +55,7 @@ class TestI18n:
         mock_uno = MagicMock()
         mock_uno.createUnoStruct.return_value = "mock_struct"
 
-        with patch.dict(sys.modules, {'uno': mock_uno}):
+        with patch("plugin.framework.i18n.uno", mock_uno):
             locale = get_lo_locale(mock_ctx)
             assert locale == "fr_FR"
 
@@ -118,7 +117,7 @@ class TestI18n:
         with (
             patch.object(main, "is_current", return_value=True),
             patch("plugin.framework.uno_context.get_ctx", return_value=guarded_ctx) as mock_get_ctx,
-            patch.dict(sys.modules, {"uno": mock_uno}),
+            patch("plugin.framework.i18n.uno", mock_uno),
         ):
             locale = get_lo_locale(None)
         mock_get_ctx.assert_called_once()
