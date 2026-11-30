@@ -191,23 +191,22 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 
 | Key | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| `images_scale` | `float` | `1.0` | `0.5`–`3.0` | Upscale before OCR/layout. Try 2.0 for small screenshots. |
-| `document_timeout` | `float` | `0` | `0`–`540` | Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off. |
-| `ocr_backend` | `string` | `"rapidocr"` |  | OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be installed in the Python venv; Settings → Python → Test lists the installed ones. Options: rapidocr (RapidOCR (ONNX, default)), rapidocr_openvino (RapidOCR (OpenVINO)), rapidocr_paddle (RapidOCR (PaddlePaddle)), rapidocr_torch (RapidOCR (PyTorch)), easyocr (EasyOCR), tesseract (Tesseract (command line)), ocrmac (Apple Vision (macOS)), nemotron (NVIDIA Nemotron OCR (Linux, CUDA)) |
-| `lang` | `string` | `""` |  | Language codes such as en, de or zh-TW, comma separated. Docling engines read every code; the Paddle engine reads the first. Empty uses the language of the image or of LibreOffice. |
-| `device` | `string` | `"auto"` |  | Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. Options: auto (Auto), cpu (CPU), cuda (CUDA), mps (MPS) |
+| `ocr_backend` | `string` | `"rapidocr"` |  | OCR engine Docling uses. Every engine except RapidOCR must be installed in the Python venv; Settings → Python → Test lists the installed ones. Options: rapidocr (RapidOCR (default)), rapidocr_openvino (RapidOCR on OpenVINO), rapidocr_paddle (RapidOCR on PaddlePaddle), rapidocr_torch (RapidOCR on PyTorch), easyocr (EasyOCR), tesseract (Tesseract (command line)), ocrmac (Apple Vision (macOS)), nemotron (NVIDIA Nemotron OCR (Linux, CUDA)) |
+| `lang` | `string` | `""` |  | Language codes such as en, de or zh-TW, comma separated. RapidOCR reads only the first code; EasyOCR, Tesseract and Apple Vision read all of them. Empty uses the language of the image or of LibreOffice. |
+| `quality` | `string` | `"balanced"` |  | Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger model (some languages have one model size); Apple Vision uses its fast or accurate mode. Other engines ignore it. Options: fast (Fast), balanced (Balanced), accurate (Accurate) |
+| `rapidocr_detect_orientation` | `boolean` | `true` |  | Reads a sideways or upside-down region again the right way up. RapidOCR only; Tesseract always does this, and the other engines cannot. Can be slower on images that read badly. |
+| `delete_image_after_insert` | `boolean` | `false` |  | Remove the source image from the document after OCR inserts its content. |
+| `table_mode` | `string` | `"accurate"` |  | Table extraction mode Options: accurate (Accurate (default)), fast (Fast) |
+| `do_cell_matching` | `boolean` | `true` |  | Snap detected table cells to the text found by OCR. Turn off if cell text lands in the wrong column. |
+| `insert_mode` | `string` | `"html"` |  | Standard HTML imports Docling's HTML. Structured places text by position in Writer and fills real cells in Calc. Options: html (Standard HTML), structured (Structured (layout / cell grid)) |
+| `document_timeout` | `float` | `240` | `0`–`540` | Stops Docling processing of one document after this many seconds. A PDF keeps the pages finished so far; an image gives no text. Model download and loading do not count. 0 turns the limit off. |
+| `device` | `string` | `"auto"` |  | Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU. Options: auto (Auto), cpu (CPU), cuda (CUDA), mps (MPS) |
 | `text_score` | `float` | `0.5` | `0.0`–`1.0` | Minimum confidence for recognized text (RapidOCR and EasyOCR; other engines ignore it). Raise it to drop garbage text; 0.0 keeps all text. |
+| `layout_model` | `string` | `"heron"` |  | Layout model Options: heron (Heron (default)), egret_large (Egret large (slower, complex docs)) |
+| `create_orphan_clusters` | `boolean` | `true` |  | Keep text the layout model did not assign to any block. Turn off to drop stray marks and page furniture. |
+| `do_formula_enrichment` | `boolean` | `false` |  | Opt-in. Downloads extra VLM models on first use; slower. |
+| `do_code_enrichment` | `boolean` | `false` |  | Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM models on first use and is slower. |
+| `images_scale` | `float` | `1.0` | `0.5`–`3.0` | Internal. Scale for Docling layout/page images and Paddle input (does not change Docling OCR crop resolution, which defaults to 3.0x). |
 | `worker_timeout_sec` | `int` | `300` | `30`–`600` | Internal. Host time limit for one Vision helper call, including Docling import and first model download. |
 | `artifacts_path` | `string` | `""` |  | Internal. Optional folder from docling-tools models download (offline use). |
 | `force_full_page_ocr` | `boolean` | `true` |  | Internal. OCR the whole image, not only detected text regions. PDFs ignore this setting. |
-| `table_mode` | `string` | `"accurate"` |  | Table extraction mode Options: accurate (Accurate (default)), fast (Fast) |
-| `do_cell_matching` | `boolean` | `true` |  | Align detected table cells with content (extract_structure). |
-| `create_orphan_clusters` | `boolean` | `true` |  | Group unassigned text into clusters for messy layouts. |
-| `insert_mode` | `string` | `"html"` |  | html = Docling HTML import (default). structured = bbox column layout in Writer; native Calc cells for extract_structure tables. Options: html (Standard HTML), structured (Structured (layout / cell grid)) |
-| `delete_image_after_insert` | `boolean` | `false` |  | Remove the source image from the document after OCR inserts its content. |
-| `layout_model` | `string` | `"heron"` |  | Layout model Options: heron (Heron (default)), egret_large (Egret large (slower, complex docs)) |
-| `do_formula_enrichment` | `boolean` | `false` |  | Opt-in. Downloads extra VLM models on first use; slower. |
-| `do_code_enrichment` | `boolean` | `false` |  | Specialized OCR for code/terminal screenshots. |
-| `rapidocr_model_size` | `string` | `"small"` |  | RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny is fastest and has no Japanese model; medium is the most accurate. Options: tiny (Tiny), small (Small (default)), medium (Medium) |
-| `rapidocr_detect_orientation` | `boolean` | `false` |  | Re-read a region at 90, 180 and 270 degrees when fewer than half its lines read confidently. Fixes sideways scans; costs time only on poor reads. Applies to the RapidOCR engines. |
-| `ocrmac_recognition` | `string` | `"accurate"` |  | Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer languages. Options: accurate (Accurate (default)), fast (Fast) |

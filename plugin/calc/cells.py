@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any, Callable, ClassVar
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import CalcError, Diagnostic, ToolExecutionError, WriterAgentException, format_error_payload, is_disposal, make_tool_error, make_tool_ok
 from plugin.framework.i18n import _
 from plugin.framework.tool import ToolBase
@@ -323,7 +324,7 @@ class ReadCellRange(ToolBase):
         },
         "required": ["range"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     tier: str = "core"
     is_mutation: bool | None = False
 
@@ -467,7 +468,7 @@ class WriteCellRange(ToolBase):
         },
         "required": ["range"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     tier: str = "core"
     is_mutation: bool | None = True
 
@@ -583,7 +584,7 @@ class InsertCellHtml(ToolBase):
         },
         "required": ["cell", "html"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -645,7 +646,7 @@ class SetCellStyle(ToolBase):
         },
         "required": ["range"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -728,7 +729,7 @@ class MergeCells(ToolBase):
         },
         "required": ["range"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -832,7 +833,7 @@ class SortRange(ToolCalcRangeBase):
         },
         "required": ["range", "has_header"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -869,7 +870,7 @@ class _StructureTool(ToolBase):
     """
 
     insert: ClassVar[bool]
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:

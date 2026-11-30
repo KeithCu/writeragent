@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.queue_executor import main
 from plugin.framework.tool import ToolBase
 from plugin.writer.edit_review import (
@@ -647,7 +648,7 @@ class ApplyDocumentContent(ToolBase):
         },
         "required": ["content"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     tier: str = "core"
     is_mutation: bool | None = True
 

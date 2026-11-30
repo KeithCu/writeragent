@@ -41,6 +41,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.doc.visual_helpers import safe_get_property
 from plugin.draw.tree import custom_shape_geometry
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, append_warnings, best_effort, reraise_if_disposed
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.tool_schema import page_index_param
@@ -85,7 +86,7 @@ class NavGotoPage(ToolWriterStructuralBase):
     is_mutation: bool | None = False
     description: str = "Navigate the view cursor to the start of a page."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"page": _PAGE_PROPERTY}, "required": ["page"]}
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page = kwargs["page"]
@@ -114,7 +115,7 @@ class GetPageObjects(ToolBase):
         "properties": {"page": _PAGE_PROPERTY, "locator": {"type": "string", "description": "Locator to determine page"}, "paragraph": {"type": "integer", "description": "Paragraph index to determine page"}},
         "required": [],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         doc = ctx.doc
@@ -328,7 +329,7 @@ class CloneHeadingBlock(ToolBaseDummy):
         "When nothing records the clone, pending tracked insertions in the block are copied as ordinary text and the result warns; struck text is left out."
     )
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"locator": {"type": "string", "description": ("Locator of the heading to clone (e.g. 'bookmark:_mcp_abc123', 'heading_text:Introduction').")}, "paragraph_index": {"type": "integer", "description": "Paragraph index of the heading (0-based)."}}}
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:

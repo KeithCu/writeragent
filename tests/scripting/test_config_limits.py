@@ -17,6 +17,7 @@ from plugin.framework.deal_shim import DEAL_MAX_ARGV
 from plugin.framework.errors import ConfigError
 from plugin.scripting.config_limits import (
     DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC,
+    DOCLING_WORKER_TIMEOUT_SEC,
     _bounds,
     _clamp,
     configured_python_max_data_cells,
@@ -158,6 +159,14 @@ def test_vision_document_timeout_max_plus_margin_fits_exec_ceiling() -> None:
     vision_mod = next(m for m in MODULES if isinstance(m, dict) and m.get("name") == "vision")
     doc_timeout_max = vision_mod["config"]["document_timeout"]["max"]
     assert doc_timeout_max + DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC <= _bounds("python_exec_timeout")[1]
+
+
+def test_vision_document_timeout_default_plus_margin_fits_worker_timeout() -> None:
+    from plugin._manifest import MODULES
+
+    vision_mod = next(m for m in MODULES if isinstance(m, dict) and m.get("name") == "vision")
+    doc_timeout_default = vision_mod["config"]["document_timeout"]["default"]
+    assert doc_timeout_default + DOCLING_DOCUMENT_TIMEOUT_MARGIN_SEC <= DOCLING_WORKER_TIMEOUT_SEC
 
 
 def test_data_cells_fallbacks_match_manifest() -> None:

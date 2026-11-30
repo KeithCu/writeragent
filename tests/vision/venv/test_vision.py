@@ -415,13 +415,6 @@ def test_pdf_docling_unavailable_does_not_call_paddle(mock_convert):
     assert result["code"] == "DOCLING_UNAVAILABLE"
 
 
-def test_run_vision_rejects_oversized_image():
-    with patch("plugin.vision.venv.vision.VISION_IMAGE_MAX_BYTES", 4):
-        result = run_vision({"helper": "extract_text"}, b"12345", {})
-    assert result["status"] == "error"
-    assert result["code"] == "IMAGE_TOO_LARGE"
-
-
 @patch("plugin.vision.venv.vision_docling._convert_image_bytes")
 def test_paddle_fallback_failure_preserves_docling_error(mock_convert):
     # Paddle fallback failures must not mask the original Docling error; return the docling_result after logging.

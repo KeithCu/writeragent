@@ -143,6 +143,27 @@ def _check_docling_version() -> None:
 
 _OCRMAC_RECOGNITION = ("accurate", "fast")  # OcrMacOptions.recognition values ocrmac accepts
 
+# Maps user-facing quality ("fast" | "balanced" | "accurate") to (rapidocr_model_size, ocrmac_recognition).
+_QUALITY_MAP: dict[str, tuple[str, str]] = {
+    "fast": ("tiny", "fast"),
+    "balanced": ("small", "accurate"),
+    "accurate": ("medium", "accurate"),
+}
+
+
+def _is_japanese_ocr_lang(lang: tuple[str, ...]) -> bool:
+    """True when the primary OCR language is Japanese (RapidOCR has no PP-OCRv6 tiny Japanese model).
+
+    Mirrors Docling's ``rapid_ocr_model._validate_rapidocr_model_size``, which raises
+    ``RapidOcrModelSizeNotSupportedError`` (mapped to ``INVALID_PARAM`` in ``_classify_convert_error``);
+    re-check on a Docling / RapidOCR version bump.
+    """
+    if not lang:
+        return False
+    first = lang[0].strip().lower().removeprefix("iso:")
+    base = re.split(r"[-_]", first, maxsplit=1)[0]
+    return base in ("ja", "jpn", "japan")
+
 
 @dataclass(frozen=True, slots=True)
 class DoclingPipelineParams:
@@ -180,12 +201,25 @@ class DoclingPipelineParams:
             full_page_ocr = False
         else:
             full_page_ocr = vision_bool(params.get("force_full_page_ocr", True))
-        recognition = str(params.get("ocrmac_recognition") or "accurate").strip().lower() or "accurate"
+        lang = docling_ocr_langs(params.get("lang"))
+        quality = str(params.get("quality") or "balanced").strip().lower() or "balanced"
+        if quality not in _QUALITY_MAP:
+            raise ValueError(f"quality must be 'fast', 'balanced', or 'accurate', not {quality!r}")
+        q_model_size, q_recognition = _QUALITY_MAP[quality]
+        if quality == "fast" and _is_japanese_ocr_lang(lang):
+            q_model_size = "small"
+
+        # Per-run template overrides win over quality.
+        raw_model_size = str(params.get("rapidocr_model_size") or "").strip().lower()
+        rapidocr_model_size = raw_model_size or q_model_size
+        raw_recognition = str(params.get("ocrmac_recognition") or "").strip().lower()
+        recognition = raw_recognition or q_recognition
         if recognition not in _OCRMAC_RECOGNITION:
             raise ValueError(f"ocrmac_recognition must be 'accurate' or 'fast', not {recognition!r}")
+
         return cls(
             backend=resolve_ocr_backend(params),
-            lang=docling_ocr_langs(params.get("lang")),
+            lang=lang,
             input_format=input_format,
             images_scale=float(params.get("images_scale") or 1.0),
             device=str(params.get("device") or "").strip(),
@@ -200,8 +234,8 @@ class DoclingPipelineParams:
             full_page_ocr=full_page_ocr,
             document_timeout=float(params.get("document_timeout") or 0),
             artifacts_path=str(params.get("artifacts_path") or "").strip(),
-            rapidocr_model_size=str(params.get("rapidocr_model_size") or "small").strip().lower() or "small",
-            rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation", False)),
+            rapidocr_model_size=rapidocr_model_size,
+            rapidocr_detect_orientation=vision_bool(params.get("rapidocr_detect_orientation", True)),
             ocrmac_recognition=recognition,
         )
 

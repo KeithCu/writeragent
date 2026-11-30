@@ -33,6 +33,7 @@ tools (``plugin/writer/images/images.py``, which also run on Calc),
 
 from typing import ClassVar
 
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.prompts import DELEGATION_PUBLIC_WEB_HINT, DELEGATION_USER_FILE_DATA_HINT
 from plugin.framework.tool import ToolSpecialBase
 
@@ -57,7 +58,7 @@ class ToolCalcSpecialBase(ToolSpecialBase):
     """
 
     required_core_tools: ClassVar[frozenset[str] | None] = frozenset(["get_sheet_summary", "read_range"])
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
 
 
 # --- Domain-Specific Base Classes ---

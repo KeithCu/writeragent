@@ -1,3 +1,5 @@
+import ast
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -2422,3 +2424,68 @@ def test_redline_endpoints_swaps_reversed_on_lo_below_26_2():
         got_start, got_end = redline_endpoints(rl)
     assert got_start is end_table
     assert got_end is start
+
+
+_REDLINE_ENDPOINT_PROPS = frozenset({"RedlineStart", "RedlineEnd"})
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _find_redline_endpoint_reads(tree: ast.AST, rel: str) -> list[str]:
+    """Return ``rel:lineno:scope`` for any RedlineStart/RedlineEnd read outside redline_endpoints.
+
+    LO < 26.2 can return the pair reversed and endpoints can be SwXTextTable/SwXTextSection,
+    so callers must read via ``redline_endpoints`` / ``redline_bounds``.
+    """
+    offenders: list[str] = []
+
+    def _visit(node: ast.AST, scope: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                _visit(child, [*scope, child.name])
+                continue
+            is_prop_const = (
+                isinstance(child, ast.Constant)
+                and isinstance(child.value, str)
+                and child.value in _REDLINE_ENDPOINT_PROPS
+            )
+            is_prop_attr = isinstance(child, ast.Attribute) and child.attr in _REDLINE_ENDPOINT_PROPS
+            if is_prop_const or is_prop_attr:
+                allowed = rel == "plugin/doc/text_helpers.py" and bool(scope) and scope[0] == "redline_endpoints"
+                if not allowed:
+                    qual = ".".join(scope) or "<module>"
+                    offenders.append(f"{rel}:{child.lineno}:{qual}")
+            _visit(child, scope)
+
+    _visit(tree, [])
+    return offenders
+
+
+def test_redline_endpoints_only_reader_in_plugin():
+    offenders: list[str] = []
+    for path in sorted((ROOT / "plugin").rglob("*.py")):
+        rel = path.relative_to(ROOT).as_posix()
+        if rel.startswith(("plugin/contrib/", "plugin/lib/")):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        offenders.extend(_find_redline_endpoint_reads(tree, rel))
+    assert offenders == [], (
+        "Read RedlineStart/RedlineEnd through plugin.doc.text_helpers.redline_endpoints "
+        f"(LO < 26.2 can return the pair reversed, and endpoints can be tables/sections): {offenders}"
+    )
+
+
+def test_find_redline_endpoint_reads_catches_outside_redline_endpoints():
+    bad_src = (
+        'PROP = "RedlineStart"\n'
+        "def f(rl):\n"
+        '    return rl.getPropertyValue("RedlineEnd"), rl.RedlineStart\n'
+    )
+    hits = _find_redline_endpoint_reads(ast.parse(bad_src), "plugin/writer/tracking.py")
+    assert len(hits) == 3
+
+    good_src = (
+        "def redline_endpoints(rl):\n"
+        '    return rl.getPropertyValue("RedlineStart"), rl.getPropertyValue("RedlineEnd")\n'
+    )
+    assert _find_redline_endpoint_reads(ast.parse(good_src), "plugin/doc/text_helpers.py") == []
+    assert len(_find_redline_endpoint_reads(ast.parse(good_src), "plugin/writer/tracking.py")) == 2

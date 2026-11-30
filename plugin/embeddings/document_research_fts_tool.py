@@ -10,7 +10,9 @@ import logging
 import os
 from typing import Any, ClassVar
 
+from plugin.doc.document_research import DOC_READ_STOPPED_MSG
 from plugin.embeddings.embeddings_fs import ALL_INDEXABLE_EXTENSIONS
+from plugin.framework.errors import user_stopped_payload
 from plugin.framework.tool import ToolBase, ToolContext
 
 log = logging.getLogger(__name__)
@@ -73,7 +75,7 @@ class SearchNearbyFiles(ToolBase):
         from plugin.framework.send_cancellation import is_cancelled
 
         if is_cancelled(ctx.send_cancellation):
-            return self._tool_error("Cancelled", code="USER_STOPPED")
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
         from plugin.framework.constants import folder_search_enabled
         from plugin.framework.queue_executor import main
 
@@ -228,7 +230,7 @@ class SearchNearbyFiles(ToolBase):
                 combined.sort(key=lambda hit: hit.get("score", 0), reverse=True)
                 hits = combined[:k]
         except _FolderHybridSearchCancelled:
-            return self._tool_error("Cancelled", code="USER_STOPPED")
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
         except _FolderHybridSearchFailed as exc:
             return self._tool_error(exc.message, code="FOLDER_HYBRID_SEARCH_ERROR")
 

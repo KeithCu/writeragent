@@ -15,6 +15,7 @@ from plugin.calc.spreadsheet_search import (
     iter_target_sheets,
     search_spreadsheet_cells,
 )
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, make_tool_ok
 from plugin.writer.search import (
     case_sensitive_param,
@@ -50,7 +51,7 @@ class SearchInSpreadsheet(ToolCalcSearchBase):
         },
         "required": ["pattern"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         pattern = kwargs["pattern"]
@@ -98,7 +99,7 @@ class ReplaceInSpreadsheet(ToolCalcSearchBase):
         },
         "required": ["search", "replace"],
     }
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:

@@ -491,10 +491,6 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         log.debug("[RICH-LIFECYCLE] ChatPanelElement.__init__ resource_url=%s parent_window=%s",
                   resource_url, id(parent_window) if parent_window else None)
 
-    def _on_config_changed(self, **kwargs: Any) -> None:
-        """Event bus listener for config changes."""
-        self._refresh_controls_from_config()
-
     def _on_keystore_unlocked(self, **_kwargs: Any) -> None:
         """Post a sidebar refresh after a locked keyring item is unlocked later.
 
@@ -618,7 +614,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         from plugin.framework.event_bus import get_event_bus
 
         bus = get_event_bus()
-        bus.unsubscribe("config:changed", self._on_config_changed)
+        bus.unsubscribe("config:changed", self._refresh_controls_from_config)
         bus.unsubscribe("keystore:unlocked", self._on_keystore_unlocked)
 
         # Clean up the always-present resize listener.
@@ -639,7 +635,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
 
         self.rich_text_widget = None
 
-    def _refresh_controls_from_config(self) -> None:
+    def _refresh_controls_from_config(self, **_kwargs: Any) -> None:
         """Reload sidebar controls from config (e.g. after user changes Settings).
 
         Refreshes model, image, and mode selectors, Voice (TTS) checkbox, and backend indicator.

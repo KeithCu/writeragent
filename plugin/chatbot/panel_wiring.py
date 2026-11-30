@@ -369,7 +369,7 @@ def wire_chatpanel_controls(self: Any, root_window: Any) -> None:
     self._update_backend_indicator(root_window)
 
     # Global Config Listener
-    get_event_bus().subscribe("config:changed", self._on_config_changed, weak=True)
+    get_event_bus().subscribe("config:changed", self._refresh_controls_from_config, weak=True)
     get_event_bus().subscribe("keystore:unlocked", self._on_keystore_unlocked, weak=True)
 
     # Weekly extension update check: run once per process, late (after sidebar UI is wired)

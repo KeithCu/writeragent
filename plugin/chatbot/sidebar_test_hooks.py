@@ -38,7 +38,7 @@ from plugin.chatbot.panel import (
 )
 from plugin.chatbot.rich_text_control import debug_env_active
 from plugin.chatbot.send_state import SendEvent, SendEventKind
-from plugin.doc.text_helpers import redline_endpoints
+from plugin.doc.text_helpers import held_redlines, redline_endpoints
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import best_effort, uno_read, user_stopped_payload
@@ -3005,12 +3005,7 @@ def list_redlines(doc: Any) -> list[dict[str, Any]]:
     redlines: list[dict[str, Any]] = []
     if not hasattr(doc, "getRedlines"):
         return redlines
-    rls = doc.getRedlines()
-    from plugin.framework.uno_context import enum_has_more
-
-    enum = rls.createEnumeration()
-    while enum_has_more(enum):
-        rl = enum.nextElement()
+    for rl in held_redlines(doc.getRedlines()):
         entry: dict[str, Any] = {}
         for prop in ("RedlineAuthor", "RedlineComment", "RedlineType", "RedlineIdentifier"):
             entry[prop] = rl.getPropertyValue(prop)

@@ -31,7 +31,7 @@ from plugin.doc.text_helpers import (
     redline_endpoints,
 )
 from plugin.draw import tables as draw_tables
-from plugin.framework.doc_type import is_draw
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
@@ -518,7 +518,7 @@ def _delete_writer_table_tracked(
         return
     if doc.getTextTables().hasByName(name):
         if pending_insertion:
-            _remove_writer_table(doc, table, _not_nested())
+            _remove_writer_table(doc, table)
             return
         raise ToolExecutionError(
             "LibreOffice did not record deleting table '%s' as a tracked change, so it was left in place. "
@@ -915,7 +915,7 @@ def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> None:
         # Reverse order: a deleted table passes its page style to the paragraph
         # after it, not to a following table.
         for table in reversed(tables):
-            _remove_writer_table(doc, table, _not_nested())
+            _remove_writer_table(doc, table)
         return
     # Compute pending insertions once before any removal, because deleting one
     # table can shift the redline start off the next table node.
@@ -1114,7 +1114,7 @@ def _require_no_protected_cells(doc: Any, table: Any, *, from_clear: bool = Fals
 
 
 def delete_writer_table(
-    doc: Any, uno_ctx: Any, table: Any, name: str, nesting: dict[str, Any], *, from_clear: bool = False
+    doc: Any, uno_ctx: Any, table: Any, name: str, *, from_clear: bool = False
 ) -> bool:
     """Remove *table*. True when the deletion was recorded as a tracked change.
 
@@ -1131,7 +1131,7 @@ def delete_writer_table(
             raise _pending_insertion_error("Table '%s'" % name, "table")
         _delete_writer_table_tracked(doc, uno_ctx, table, name)
         return True
-    _remove_writer_table(doc, table, nesting)
+    _remove_writer_table(doc, table)
     return False
 
 
@@ -1144,28 +1144,24 @@ def record_table_deletions(session: Any, doc: Any, ctx: Any, doomed: list[tuple[
     """
     tracked = False
     uno_ctx = resolve_uno_context(ctx)
-    planned = [(table, name, _nesting_for(doc, table, name)) for table, name in doomed]
-    for table, name, nesting in planned:
+    for table, name in doomed:
 
-        def _apply(table: Any = table, name: str = name, nesting: dict[str, Any] = nesting) -> bool:
-            return delete_writer_table(doc, uno_ctx, table, name, nesting, from_clear=True)
+        def _apply(table: Any = table, name: str = name) -> bool:
+            return delete_writer_table(doc, uno_ctx, table, name, from_clear=True)
 
         if session.record_mutation(_apply):
             tracked = True
     return tracked
 
 
-def _remove_writer_table(doc: Any, table: Any, nesting: dict[str, Any]) -> None:
-    """Remove a TextTable from the XText that contains it (body or host cell).
+def _remove_writer_table(doc: Any, table: Any) -> None:
+    """Remove a TextTable via ``doc.getText().removeTextContent`` (body or nested).
 
+    ``SwXText::removeTextContent`` delegates directly to ``xContent->dispose()``
+    (``sw/source/core/unocore/unotext.cxx``), so no host-cell lookup is needed.
     Deleting a host table also destroys nested children — that is intentional
     (``table_delete``), unlike the row/column refuse-guards.
     """
-    if nesting["is_nested"]:
-        parent = _get_table(doc, nesting["parent_table"])
-        host = parent.getCellByName(nesting["parent_cell"])
-        host.removeTextContent(table)
-        return
     doc.getText().removeTextContent(table)
 
 
@@ -1661,7 +1657,7 @@ class TableMergeCells(ToolWriterTableBase):
     """Merge a rectangular block of Writer table cells into one cell."""
 
     name: str | None = "table_merge_cells"
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
     description: str = (
         "Merge a rectangular block of Writer table cells into one cell. Each merged cell's text "
@@ -1727,7 +1723,7 @@ class TableSplitCell(ToolWriterTableBase):
     """Split one Writer table cell into 2-20 parts as rows or columns."""
 
     name: str | None = "table_split_cell"
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
     description: str = (
         "Split one Writer table cell into 2-20 parts, as rows or as columns. The cell's text and "
@@ -1975,7 +1971,7 @@ class TableDelete(ToolWriterTableBase):
                 # In review mode the wrapper below has just turned change tracking on; a user
                 # who tracks changes by hand has it on already. Either way the deletion must
                 # be recorded, not silently applied.
-                return delete_writer_table(ctx.doc, uno_ctx, table, name, nesting)
+                return delete_writer_table(ctx.doc, uno_ctx, table, name)
 
             tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Delete table"), _apply)
             result = {
