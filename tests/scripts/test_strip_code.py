@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+import _thread
 import inspect
+import threading
+from typing import Any
 
 import plugin.framework.thread_guard as live_tg
 from scripts.strip_code import THREAD_GUARD_RELEASE_STUB
@@ -18,7 +21,7 @@ def test_thread_guard_release_stub_public_surface() -> None:
 
     assert stub_ns["__all__"] == live_tg.__all__
 
-    for fn_name in ("is_guard_proxy", "unwrap_uno", "sync_host_dispatch"):
+    for fn_name in ("is_guard_proxy", "unwrap_uno", "sync_host_dispatch", "background_if_dummy_thread"):
         stub_fn = stub_ns[fn_name]
         live_fn = getattr(live_tg, fn_name)
         stub_params = [(p.name, p.kind) for p in inspect.signature(stub_fn).parameters.values()]  # type: ignore[arg-type]
@@ -55,3 +58,35 @@ def test_thread_guard_release_stub_context_managers_preserve_pyuno_exception() -
         with background_if_dummy_thread("proofreading"):  # type: ignore[operator]
             raise err_bg
     assert caught_bg.value is err_bg
+
+
+def test_thread_guard_release_stub_background_if_dummy_thread_tags_dummy_only() -> None:
+    stub_ns: dict[str, Any] = {}
+    exec(THREAD_GUARD_RELEASE_STUB, stub_ns)
+
+    background_if_dummy_thread = stub_ns["background_if_dummy_thread"]
+    get_background_task_name = stub_ns["get_background_task_name"]
+
+    assert get_background_task_name() is None
+    with background_if_dummy_thread("proofreading"):
+        assert get_background_task_name() is None
+
+    done = threading.Event()
+    exc: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            assert isinstance(threading.current_thread(), threading._DummyThread)  # type: ignore[attr-defined]
+            assert get_background_task_name() is None
+            with background_if_dummy_thread("proofreading"):
+                assert get_background_task_name() == "proofreading"
+            assert get_background_task_name() is None
+        except BaseException as err:
+            exc.append(err)
+        finally:
+            done.set()
+
+    _thread.start_new_thread(target, ())
+    assert done.wait(timeout=5.0), "Dummy thread timed out"
+    if exc:
+        raise exc[0]
