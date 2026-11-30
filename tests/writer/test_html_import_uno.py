@@ -4353,3 +4353,62 @@ def test_bare_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
     assert res.get("status") == "ok", res
     assert doc.getGraphicObjects().getCount() == 1
     assert "<img" not in doc.getText().getString()
+
+
+@native_test
+@with_native_doc("writer")
+def test_space_round_trip_restores_ordinary_spaces_and_keeps_nbsp_uno(ctx: Any, doc: Any) -> None:
+    """Leading spaces and double spaces round-trip as ordinary spaces while standalone nbsp stays."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    expected_paras = [
+        "Text  two spaces.",
+        "Text   three spaces.",
+        " Leading one.",
+        "  Leading two.",
+        "Keep\xa0nbsp here",
+        "Trailing  ",
+    ]
+
+    def _seed() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        for idx, line in enumerate(expected_paras):
+            if idx > 0:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+
+    for record in (False, True):
+        _seed()
+        got = get_tool.execute(tctx, scope="full")
+        assert got.get("status") == "ok", got
+
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            res = apply_tool.execute(tctx, target="full_document", content=got["content"])
+            assert res.get("status") == "ok", res
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        actual = body_texts(doc.getText())
+        expected = [*expected_paras, ""] if record else expected_paras
+        assert actual == expected, (record, actual)
+
+    # Empty heading and bare <li> fillers must also survive import without leaving nbsp.
+    res = apply_tool.execute(
+        tctx,
+        target="full_document",
+        content="<h1>\xa0</h1><ul><li>\xa0</li></ul><p>After.</p>",
+    )
+    assert res.get("status") == "ok", res
+    actual_empty = body_texts(doc.getText())
+    assert actual_empty == ["", "", "After."], actual_empty

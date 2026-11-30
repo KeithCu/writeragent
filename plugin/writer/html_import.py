@@ -17,6 +17,7 @@ Not a text field — do not use ``TextField.Ruby``.
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import contextlib
 import logging
 import re
@@ -34,6 +35,7 @@ from plugin.doc.text_helpers import (
     go_right,
     iter_elements,
     iter_elements_limited,
+    iter_portions,
     language_at_start,
     live_insert_range,
     normalize_linebreaks as _normalize,
@@ -370,6 +372,124 @@ def _clear_empty_paragraph_marks(text_obj: Any, nonce: str) -> None:
     token = html_import_styles.empty_paragraph_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token))):
         cursor.setString("")
+
+
+_MAX_NBSP_TEXT_DEPTH = 4
+_SPACE_RUN_RE = re.compile(r"[ \xa0]+")
+
+
+def nbsp_space_offsets(text: str) -> list[int]:
+    """Return offsets of U+00A0 in *text* that represent ordinary spaces after StarWriter import.
+
+    LibreOffice's ODF->XHTML export turns leading spaces and runs of 2+ ordinary
+    spaces into ``<text:s/>`` -> ``&#160;`` (``body.xsl:write-breakable-whitespace``).
+    StarWriter's HTML importer collapses ordinary space runs, so these ``\\xa0``
+    characters must be restored after import: any ``\\xa0`` in a ``[ \\xa0]+`` run at
+    paragraph start (offset 0) or containing at least one ordinary space ``' '``.
+    Standalone ``\\xa0`` between non-space characters (e.g. ``Keep\\xa0nbsp``) is kept.
+    """
+    if "\xa0" not in text:
+        return []
+    offsets: list[int] = []
+    for m in _SPACE_RUN_RE.finditer(text):
+        run = m.group(0)
+        if "\xa0" not in run:
+            continue
+        if m.start() == 0 or " " in run:
+            run_start = m.start()
+            for idx, ch in enumerate(run):
+                if ch == "\xa0":
+                    offsets.append(run_start + idx)
+    return offsets
+
+
+def _normalize_para_nbsp(
+    xtext: Any,
+    para: Any,
+    start: Any = None,
+    end: Any = None,
+) -> None:
+    """Replace ordinary-space U+00A0 artifacts in *para* with ASCII spaces."""
+    para_text = uno_read(lambda: para.getString(), None)
+    if para_text is not None and "\xa0" not in para_text:
+        return
+    portions = uno_read(lambda: para.createEnumeration(), None)
+    if portions is None:
+        return
+    chunks: list[str] = []
+    offsets: list[int] = []
+    para_portions: list[Any] = []
+    pos = 0
+    for portion, kind in iter_portions(portions):
+        if kind is None:
+            break
+        chunk = "\x00" if kind == "TextField" else uno_read(lambda: portion.getString(), "")
+        if chunk:
+            chunks.append(chunk)
+            offsets.append(pos)
+            para_portions.append(portion)
+            pos += len(chunk)
+    hit_offsets = nbsp_space_offsets("".join(chunks))
+    if not hit_offsets:
+        return
+    start_bound = start.getStart() if start is not None else None
+    end_bound = end.getStart() if end is not None else None
+    for hit in reversed(hit_offsets):
+        idx = bisect_right(offsets, hit) - 1
+        cur = xtext.createTextCursorByRange(para_portions[idx].getStart())
+        if not go_right(cur, hit - offsets[idx], False):
+            continue
+        if cur.goRight(1, True) is False:
+            continue
+        if start_bound is not None and xtext.compareRegionStarts(cur.getStart(), start_bound) > 0:
+            continue
+        if end_bound is not None and xtext.compareRegionStarts(cur.getEnd(), end_bound) < 0:
+            continue
+        if cur.getString() == "\xa0":
+            cur.setString(" ")
+
+
+def _normalize_imported_nbsp(
+    text_obj: Any,
+    start: Any = None,
+    end: Any = None,
+    depth: int = 0,
+) -> None:
+    """Restore ordinary spaces from U+00A0 artifacts in the imported range."""
+    if depth >= _MAX_NBSP_TEXT_DEPTH:
+        return
+    if start is not None and end is not None:
+        range_cur = text_obj.createTextCursorByRange(start.getStart())
+        range_cur.gotoRange(end.getStart(), True)
+        if range_cur.isCollapsed():
+            return
+        enum = uno_read(lambda: range_cur.createEnumeration(), None)
+    else:
+        enum = uno_read(lambda: text_obj.createEnumeration(), None)
+    if enum is None:
+        return
+    end_bound = end.getStart() if end is not None else None
+    try:
+        for el in iter_elements(enum):
+            if el is None:
+                break
+            if supports_service(el, "com.sun.star.text.TextTable"):
+                for name in uno_read(lambda: el.getCellNames(), ()) or ():
+                    cell = uno_read(lambda: el.getCellByName(name), None)
+                    if cell is not None:
+                        _normalize_imported_nbsp(cell, depth=depth + 1)
+                continue
+            if supports_service(el, "com.sun.star.text.TextFrame"):
+                inner_text = uno_read(lambda: el.getText(), None)
+                if inner_text is not None:
+                    _normalize_imported_nbsp(inner_text, depth=depth + 1)
+                continue
+            if end_bound is not None and text_obj.compareRegionStarts(el.getStart(), end_bound) != 1:
+                continue
+            _normalize_para_nbsp(text_obj, el, start=start, end=end)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("_normalize_imported_nbsp enumeration failed: %s", exc)
 
 
 def _apply_ruby_and_restore_fields(
@@ -719,6 +839,10 @@ def _insert_mixed_or_plain_html(
     _apply_ruby_and_restore_fields(model, text_obj, ruby_spans, nonce)
     if marked_empty:
         _clear_empty_paragraph_marks(text_obj, nonce)
+    if added_content:
+        start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+        end = imported_end if imported_end is not None else cursor
+        _normalize_imported_nbsp(text_obj, start=start, end=end)
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
     math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
     return html_import_styles.WriteReport(
@@ -1073,8 +1197,12 @@ def insert_inline_at_cursor(model: Any, ctx: Any, cursor: Any, content: str) -> 
             return []
         inline_html, ruby_spans, formulas, nonce = _prep_inline_html(swapped)
         text = cursor.getText()
+        start_anchor = _insert_start_anchor(text, cursor)
         _insert_raw_inline_html(model, text, cursor, inline_html)
         _apply_ruby_and_restore_fields(model, text, ruby_spans, nonce)
+        _normalize_imported_nbsp(
+            text, start=_insert_start_from_anchor(text, start_anchor, cursor), end=cursor,
+        )
         return _place_formulas(model, ctx, text, formulas, nonce)
 
 
@@ -2287,6 +2415,10 @@ def replace_xtext_with_html(
         _apply_ruby_and_restore_fields(model, text_obj, ruby_spans, nonce)
         if marked_empty:
             _clear_empty_paragraph_marks(text_obj, nonce)
+        if leftover is None:
+            _normalize_imported_nbsp(text_obj)
+        else:
+            _normalize_imported_nbsp(text_obj, start=text_obj.getStart(), end=leftover)
         if leftover is not None:
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.

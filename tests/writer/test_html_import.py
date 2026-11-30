@@ -2597,3 +2597,25 @@ def test_append_locked_matches_note():
     unchanged_err = {"status": "error", "message": "Failed."}
     append_locked_matches_note(unchanged_err, locks)
     assert unchanged_err["message"] == "Failed."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Text \xa0two spaces.", [5]),
+        ("Text \xa0 three spaces.", [5]),
+        ("Text \xa0 \xa0four spaces.", [5, 7]),
+        ("\xa0Leading one.", [0]),
+        ("\xa0 Leading two.", [0]),
+        ("\xa0 \xa0Leading three.", [0, 2]),
+        ("Trailing \xa0", [9]),
+        ("Keep\xa0nbsp here", []),
+        ("100\xa0km and\xa0more", []),
+        ("Normal text.", []),
+        ("", []),
+    ],
+)
+def test_nbsp_space_offsets(text, expected):
+    from plugin.writer.html_import import nbsp_space_offsets
+
+    assert nbsp_space_offsets(text) == expected
