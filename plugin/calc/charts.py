@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 from plugin.calc.address_utils import format_range_address, parse_address, split_sheet_and_name, split_sheet_prefix
 from plugin.calc.base import ToolCalcChartBase
 from plugin.calc.bridge import CalcBridge
-from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, DOCUMENT_SERVICES
+from plugin.framework.doc_type import DOCUMENT_SERVICES, DocumentType, get_document_type
 from plugin.framework.errors import (
     ToolExecutionError,
     WriterAgentException,
@@ -55,7 +55,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
-from plugin.framework.uno_context import enum_has_more, get_desktop, process_events_to_idle, supports_service, uno_same
+from plugin.framework.uno_context import enum_has_more, get_desktop, process_events_to_idle, uno_same
 from plugin.writer.edit_review import flag_tracked, flag_untracked, flag_untracked_delete, record_write
 from plugin.writer.record_changes import insert_recorded_content
 from plugin.writer.specialized_base import ToolWriterChartBase
@@ -71,13 +71,6 @@ class ChartRef(NamedTuple):
     parent: Any
     kind: Literal["calc_sheet", "writer_embed", "draw_page"]
     page_index: int | None = None
-
-
-def _is_draw_doc(doc: Any) -> bool:
-    """True for a Draw or Impress document."""
-    return supports_service(doc, "com.sun.star.drawing.DrawingDocument") or supports_service(
-        doc, "com.sun.star.presentation.PresentationDocument"
-    )
 
 
 log = logging.getLogger(__name__)
@@ -877,11 +870,12 @@ def chart_host(doc: Any) -> SheetCharts | WriterEmbeds | DrawPage:
     The registry only offers chart tools on these four services
     (``_ChartTool.uno_services``), so the final raise is for direct calls.
     """
-    if supports_service(doc, CALC_DOCUMENT_SERVICE):
+    doc_type = get_document_type(doc)
+    if doc_type == DocumentType.CALC:
         return SheetCharts(doc)
-    if supports_service(doc, "com.sun.star.text.TextDocument"):
+    if doc_type == DocumentType.WRITER:
         return WriterEmbeds(doc)
-    if _is_draw_doc(doc):
+    if doc_type in (DocumentType.DRAW, DocumentType.IMPRESS):
         return DrawPage(doc)
     raise ToolExecutionError("Unsupported document type for charts.", code="UNSUPPORTED_DOCUMENT")
 
