@@ -634,6 +634,20 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
         reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha GAMMA delta."
 
+        # Track Changes off: abutting Alice's Delete stays surgical and preserves Alice's redline.
+        pc_del_off = _seed_alice_delete()
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            assert record_preserve_replace(session, doc, pc_del_off, "Alpha GAMMA delta.", review=False) == FORMATTING_KEPT
+        assert {(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)} == {("Delete", "Alice")}
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha GAMMA delta."
+
+        pc_del_off_reject = _seed_alice_delete()
+        with EditReviewSession(doc, ctx, enabled=False) as session:
+            assert record_preserve_replace(session, doc, pc_del_off_reject, "Alpha GAMMA delta.", review=False) == FORMATTING_KEPT
+        reject_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha old GAMMA delta."
+
 
 @native_test
 @with_native_doc("writer")

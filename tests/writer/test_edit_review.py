@@ -1076,6 +1076,12 @@ def test_visible_sub_edits_maps_offsets_across_deletions():
     res_beta = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", spans, 0.6)
     assert res_beta.sub_edits == [SubEdit(6, 10, "BETA", "BETAX")]
 
+    # Start-side seam: non-empty sub-edit right after a Delete maps after the struck run.
+    res_seam = _visible_sub_edits(
+        "Alpha old gamma delta.", "Alpha GAMMA delta.", [_BlockChange(6, 10, "Delete", "Alice")], 0.6
+    )
+    assert res_seam.sub_edits == [SubEdit(10, 15, "gamma", "GAMMA")]
+
     no_spans = _visible_sub_edits(raw, "Alpha BETAX gamma delta epsilon.", [], 0.6)
     direct = split_change(raw, "Alpha BETAX gamma delta epsilon.", 0.6)
     assert (no_spans.mode, no_spans.fraction_changed, no_spans.sub_edits) == (

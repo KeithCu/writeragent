@@ -218,12 +218,17 @@ def format_replaced_zero_debug_line(func_args_str: str) -> str:
 
 
 def is_replaced_zero_result(result_data: Mapping[str, Any]) -> bool:
-    """True when apply_content reported replaced_count == 0."""
+    """True when apply_content reported a failed replacement (replaced_count == 0, status != 'ok')."""
     # crosshair: off
     # Plain dict/str only — isinstance(str) is true for CrossHair LazyIntSymbolicStr.
     # Only a real int zero counts. ``replaced_count == 0`` is also true
     # for False, which would append the debug params line.
-    return type(result_data) is dict and type(result_data.get("replaced_count")) is int and result_data.get("replaced_count") == 0
+    return (
+        type(result_data) is dict
+        and result_data.get("status") != "ok"
+        and type(result_data.get("replaced_count")) is int
+        and result_data.get("replaced_count") == 0
+    )
 
 
 # Stop writes this as an ordinary assistant row. It is not matched by text

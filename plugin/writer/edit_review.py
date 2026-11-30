@@ -1100,7 +1100,9 @@ def _visible_sub_edits(
 
     For a non-empty sub-edit, ``old_start`` maps after a struck run at the same visible offset
     and ``old_end`` maps before one, so a sub-edit abutting a pending deletion selects only its
-    live text while a sub-edit spanning across a deletion still includes it and is refused.
+    live text while a sub-edit spanning across a deletion still includes it and is refused. A pure
+    insertion at the seam maps before the struck run so the new text goes before the deletion and
+    ``SwTextNode::Update`` moves its Start forward, keeping the insertion outside the range.
     """
     deletes = sorted((s.start, s.end) for s in spans if s.kind == "Delete" and s.end > s.start)
     if not deletes:
@@ -1119,7 +1121,7 @@ def _visible_sub_edits(
     def to_raw(v: int, *, after: bool) -> int:
         r = v
         for s, e in deletes:
-            if s <= r if after else s < r:
+            if (s <= r) if after else (s < r):
                 r += e - s
             else:
                 break

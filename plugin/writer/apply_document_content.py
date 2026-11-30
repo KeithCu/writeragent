@@ -1639,9 +1639,10 @@ class ApplyDocumentContent(ToolBase):
         max_limit_hit: bool,  # computed before skipping crossing matches so the cap note reflects all found hits
     ) -> dict[str, Any]:
         doc = ctx.doc
-        # replaced_count is the machine-readable success signal: 0 -> status "error" (a silent
-        # no-op surfaced as a failure), N>0 -> "ok". No matched_count/warning/partial-replace:
-        # if a replace raises mid-all_matches the existing abort behavior stands.
+        # replaced_count is the machine-readable replacement count: 0 with status "error" on a
+        # search miss, 0 with status "ok" when visible text already matches, and N>0 with "ok" when
+        # edits landed. No matched_count/warning/partial-replace: if a replace raises mid-all_matches
+        # the existing abort behavior stands.
         # Decide before any replace. An empty replacement that is the last text
         # in a table deletes the table instead of leaving an empty shell; those
         # matches are not also cleared as text (that would add a second redline).
