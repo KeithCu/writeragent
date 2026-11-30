@@ -90,7 +90,12 @@ from plugin.writer import html_import_styles
 from plugin.writer import review_authors
 from plugin.writer import review_scan as _review_scan
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
-from plugin.writer.html_import import replace_preserving_format, whole_replace_keeps_formatting
+from plugin.writer.html_import import (
+    char_before_range,
+    normalize_replaced_nbsp,
+    replace_preserving_format,
+    whole_replace_keeps_formatting,
+)
 from plugin.writer.record_changes import (
     INSERT_DELETE_REDLINES,
     is_recording_changes,
@@ -1340,6 +1345,8 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group).
     """
     split_author = review and review_authors.split_author_colors()
+    if "\xa0" in new_text:
+        new_text = normalize_replaced_nbsp(found.getString(), new_text, prev_char=char_before_range(found))
 
     def _whole() -> html_import_styles.FormattingOutcome:
         original = found.getString()

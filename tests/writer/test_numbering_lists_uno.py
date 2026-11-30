@@ -387,12 +387,170 @@ def test_read_then_write_native_numbered_list_keeps_label_out_of_text_uno(ctx, d
     one, two = paras
     assert one["text"].rstrip("\xa0") == "Item one", one
     assert two["text"].rstrip("\xa0") == "Item two", two
-    _assert_list_item(one, level=0, label="1.", numbering_type=_NUMBERING_ARABIC)
+    _assert_list_item(
+        one, level=0, label="1.", style="Numbering 123", numbering_type=_NUMBERING_ARABIC
+    )
     _assert_list_item(
         two,
         level=0,
         label="2.",
         list_id=one["ListId"],
-        style=one["NumberingStyleName"],
+        style="Numbering 123",
         numbering_type=_NUMBERING_ARABIC,
     )
+
+
+def _create_custom_numbering_style(doc, name, numbering_type, list_format, char_style=""):
+    from com.sun.star.beans import PropertyValue
+
+    families = doc.getStyleFamilies()
+    num_styles = families.getByName("NumberingStyles")
+    if not num_styles.hasByName(name):
+        style = doc.createInstance("com.sun.star.style.NumberingStyle")
+        num_styles.insertByName(name, style)
+    style = num_styles.getByName(name)
+    rules = style.getPropertyValue("NumberingRules")
+    overrides = {"NumberingType": numbering_type, "ListFormat": list_format}
+    if char_style:
+        char_styles = families.getByName("CharacterStyles")
+        if not char_styles.hasByName(char_style):
+            char_styles.insertByName(char_style, doc.createInstance("com.sun.star.style.CharacterStyle"))
+        overrides["CharStyleName"] = char_style
+    props = []
+    seen = set()
+    for p in rules.getByIndex(0):
+        if p.Name in overrides:
+            pv = PropertyValue()
+            pv.Name = p.Name
+            pv.Value = overrides[p.Name]
+            props.append(pv)
+            seen.add(p.Name)
+        else:
+            props.append(p)
+    for k, v in overrides.items():
+        if k not in seen:
+            pv = PropertyValue()
+            pv.Name = k
+            pv.Value = v
+            props.append(pv)
+    uno.invoke(rules, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(props))))
+    style.setPropertyValue("NumberingRules", rules)
+
+
+@native_test
+@with_native_doc("writer")
+def test_read_then_write_custom_list_styles_and_bullets_uno(ctx, doc):
+    """Read-then-write preserves Word-origin (a), (i), §1 numbering formats, restarts, and bullet style."""
+    from tests.writer.doc_builders import accept_all_changes
+
+    _create_custom_numbering_style(doc, "WWNum1", 1, "(%1%)", char_style="ListLabel 1")
+    _create_custom_numbering_style(doc, "WWNum2", 3, "(%1%)")
+    _create_custom_numbering_style(doc, "WWNum3", 4, "§%1%")
+
+    def _seed():
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        blocks = [
+            ("WWNum1", "Alpha one"),
+            ("WWNum1", "Alpha two"),
+            ("", "Explanatory paragraph"),
+            ("WWNum1", "Alpha continues"),
+            ("", "Between alpha lists"),
+            ("WWNum1", "Alpha restart"),
+            ("", "Before roman"),
+            ("WWNum2", "Roman one"),
+            ("WWNum2", "Roman two"),
+            ("", "Before section"),
+            ("WWNum3", "Section one"),
+            ("WWNum3", "Section two"),
+            ("", "Before bullets"),
+            ("List 1", "Bullet one"),
+            ("List 1", "Bullet two"),
+        ]
+        for idx, (nstyle, body) in enumerate(blocks):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            cur.setPropertyValue("NumberingStyleName", nstyle)
+            if body == "Alpha restart":
+                cur.setPropertyValue("ParaIsNumberingRestart", True)
+            text.insertString(cur, body, False)
+
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    for record in (False, True):
+        _seed()
+        read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+        assert read_res.get("status") == "ok", read_res
+        xhtml = read_res.get("content") or ""
+        assert 'data-lo-list="WWNum1"' in xhtml, xhtml
+        assert 'data-lo-list="WWNum2"' in xhtml, xhtml
+        assert 'data-lo-list="WWNum3"' in xhtml, xhtml
+        assert 'data-lo-list="List 1"' in xhtml, xhtml
+        assert 'data-lo-list-restart="1"' in xhtml, xhtml
+        assert "ListLabel_20_1" in xhtml, xhtml
+
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            write_res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=xhtml)
+            assert write_res.get("status") == "ok", write_res
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        by_text = {p["text"].rstrip("\xa0"): p for p in _iter_paras(doc)}
+        _assert_list_item(by_text["Alpha one"], level=0, label="(a)", style="WWNum1", numbering_type=1)
+        _assert_list_item(by_text["Alpha two"], level=0, label="(b)", style="WWNum1", numbering_type=1)
+        _assert_list_item(by_text["Alpha continues"], level=0, label="(c)", style="WWNum1", numbering_type=1)
+        _assert_list_item(by_text["Alpha restart"], level=0, label="(a)", style="WWNum1", numbering_type=1)
+        _assert_list_item(by_text["Roman one"], level=0, label="(i)", style="WWNum2", numbering_type=3)
+        _assert_list_item(by_text["Roman two"], level=0, label="(ii)", style="WWNum2", numbering_type=3)
+        _assert_list_item(by_text["Section one"], level=0, label="§1", style="WWNum3", numbering_type=4)
+        _assert_list_item(by_text["Section two"], level=0, label="§2", style="WWNum3", numbering_type=4)
+        _assert_list_item(
+            by_text["Bullet one"], level=0, label="", style="List 1", numbering_type=_NUMBERING_CHAR_SPECIAL
+        )
+        _assert_list_item(
+            by_text["Bullet two"], level=0, label="", style="List 1", numbering_type=_NUMBERING_CHAR_SPECIAL
+        )
+
+
+@native_test
+@with_native_doc("writer")
+def test_read_back_list_markup_matches_old_content_dry_run_and_anchors_uno(ctx, doc):
+    """Pasting read-back list markup into old_content or anchors matches the item text without its label."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+    for idx, body in enumerate(("Clause alpha", "Clause beta", "Clause gamma")):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, body, False)
+
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_res.get("status") == "ok", read_res
+    items = re.findall(r"<li>.*?</li>", read_res["content"], re.DOTALL)
+    assert len(items) == 3, read_res["content"]
+    assert "Numbering_20_Symbols" in items[0], items[0]
+
+    dry = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content=items[0], content=items[0].replace("alpha", "ALPHA"), dry_run=True
+    )
+    assert dry.get("status") == "ok" and dry.get("replaceable_count") == 1, dry
+    assert dry.get("normalized_old_content") == "Clause alpha", dry
+
+    rep = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content=items[0], content="Clause ALPHA"
+    )
+    assert rep.get("status") == "ok", rep
+    assert _para(doc, "Clause ALPHA")["ListLabelString"] == "1."
+
+    anc = ApplyDocumentContent().execute(
+        tool_ctx, target="search", start_anchor=items[1], end_anchor=items[2], content="Clause merged"
+    )
+    assert anc.get("status") == "ok", anc
+    texts = [p["text"] for p in _iter_paras(doc)]
+    assert texts == ["Clause ALPHA", "Clause merged"], texts

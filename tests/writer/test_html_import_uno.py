@@ -4554,3 +4554,123 @@ def test_insert_content_at_position_refuses_when_undo_locked_uno(ctx: Any, doc: 
     assert cm.exception.code == "UNDO_UNAVAILABLE"
     assert text.getString() == "USER EDIT"
     assert tuple(um.getAllUndoActionTitles() or ()) == titles_before
+
+
+@native_test
+@with_native_doc("writer")
+def test_tab_round_trip_in_span_and_heading_uno(ctx: Any, doc: Any) -> None:
+    """Tabs exported via common/body.xsl:69 map back to '\\t' on read and survive HTML/plain write-back."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Before ", False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    text.insertString(cur, "BoldA\tBoldB", False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", "Heading 2")
+    text.insertString(cur, "HeadA\tHeadB", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", "Standard")
+    text.insertString(cur, "Pre ", False)
+    cur.setPropertyValue("CharWeight", 150.0)
+    text.insertString(cur, "Col1\t\tCol3", False)
+    cur.setPropertyValue("CharWeight", 100.0)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    got = GetDocumentContent().execute(tctx, scope="full")
+    assert got.get("status") == "ok", got
+    content = got["content"]
+    assert "\xa0 " * 4 not in content, content
+    assert "BoldA\tBoldB" in content, content
+    assert "HeadA\tHeadB" in content, content
+    assert "Col1\t\tCol3" in content, content
+
+    write_res = ApplyDocumentContent().execute(tctx, target="full_document", content=content)
+    assert write_res.get("status") == "ok", write_res
+    assert body_texts(doc.getText()) == ["Before BoldA\tBoldB", "HeadA\tHeadB", "Pre Col1\t\tCol3"]
+
+    rep_res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="BoldA\tBoldB", content="BoldA\tUpdatedB"
+    )
+    assert rep_res.get("status") == "ok", rep_res
+    assert body_texts(doc.getText())[0] == "Before BoldA\tUpdatedB"
+
+
+@native_test
+@with_native_doc("writer")
+def test_plain_text_inline_insert_and_search_replace_normalize_nbsp_uno(ctx: Any, doc: Any) -> None:
+    """Plain-text insert_inline_at_cursor and literal search replace apply the nbsp_space_offsets rule."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from tests.writer.doc_builders import accept_all_changes
+
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+
+    def _seed(line: str) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        text.insertString(text.createTextCursor(), line, False)
+
+    for record in (False, True):
+        # 1. Literal search replace (use_preserve / setString / replace_preserving_format):
+        _seed("Alpha old Section 4.\xa0 The end")
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            res = apply_tool.execute(
+                tctx,
+                target="search",
+                old_content="old",
+                content="new \xa0spaces and\xa0nbsp",
+            )
+            assert res.get("status") == "ok", res
+
+            # 2. Plain-text inline insert (insert_inline_at_cursor without HTML import):
+            res2 = apply_tool.execute(
+                tctx,
+                target="search",
+                old_content="end",
+                position="after",
+                content=" \xa0tail\xa0keep",
+            )
+            assert res2.get("status") == "ok", res2
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert body_texts(doc.getText()) == [
+            "Alpha new  spaces and\xa0nbsp Section 4.\xa0 The end  tail\xa0keep"
+        ]
+
+    # 3. Replacing ordinary double-space with echoed " \xa0" is a no-op under RecordChanges:
+    _seed("Text  two spaces.")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        noop = apply_tool.execute(
+            tctx, target="search", old_content="Text  two spaces.", content="Text \xa0two spaces."
+        )
+        assert noop.get("status") == "ok", noop
+        assert doc.getRedlines().getCount() == 0
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert body_texts(doc.getText()) == ["Text  two spaces."]
+
+    # 4. Echoing real leading NBSPs unchanged while editing another word keeps those NBSPs untouched:
+    for record in (False, True):
+        _seed("\xa0\xa0By: Alice")
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            kept = apply_tool.execute(
+                tctx, target="search", old_content="\xa0\xa0By: Alice", content="\xa0\xa0By: Bob"
+            )
+            assert kept.get("status") == "ok", kept
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert body_texts(doc.getText()) == ["\xa0\xa0By: Bob"]

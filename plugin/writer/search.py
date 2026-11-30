@@ -1536,6 +1536,9 @@ def replace_text_in_shape(
         if left_units:
             cursor.goRight(left_units, False)
         cursor.goRight(old_units, True)
+        if "\xa0" in new:
+            prev_char = "" if start == 0 or s[start - 1] == "\n" else s[start - 1]
+            new = html_import.normalize_replaced_nbsp(s[start:end], new, prev_char=prev_char)
         cursor.setString(new)
         return True
     except Exception as exc:

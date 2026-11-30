@@ -2623,6 +2623,87 @@ def test_nbsp_space_offsets(text, expected):
     assert nbsp_space_offsets(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "prev_char", "expected"),
+    [
+        ("Text \xa0two spaces.", "", "Text  two spaces."),
+        ("Text \xa0two spaces.", ".", "Text  two spaces."),
+        ("\xa0Leading one.", "", " Leading one."),
+        ("\xa0Mid nbsp.", ".", "\xa0Mid nbsp."),
+        ("\xa0After space.", " ", " After space."),
+        ("\xa0After nbsp.", "\xa0", "\xa0After nbsp."),
+        ("Keep\xa0nbsp\n\xa0Second line.", ".", "Keep\xa0nbsp\n Second line."),
+        ("Section 4.\xa0 The", "", "Section 4.\xa0 The"),
+        ("Trailing \xa0", "x", "Trailing  "),
+    ],
+)
+def test_normalize_nbsp_text(text, prev_char, expected):
+    from plugin.writer.html_import import normalize_nbsp_text
+
+    assert normalize_nbsp_text(text, prev_char=prev_char) == expected
+
+
+@pytest.mark.parametrize(
+    ("old_text", "new_text", "prev_char", "expected"),
+    [
+        ("\xa0\xa0By: Alice", "\xa0\xa0By: Bob", "", "\xa0\xa0By: Bob"),
+        ("\xa0\n\xa0\xa0By: Alice\n\xa0", "\xa0\n\xa0\xa0By: Bob\n\xa0", "", "\xa0\n\xa0\xa0By: Bob\n\xa0"),
+        (
+            "Alpha old\n\xa0\xa0By: Firm\nBeta old",
+            "Alpha new\n\xa0\xa0By: Firm\nBeta new",
+            "",
+            "Alpha new\n\xa0\xa0By: Firm\nBeta new",
+        ),
+        ("Text  two spaces.", "Text \xa0two spaces.", "", "Text  two spaces."),
+        (
+            "\xa0\xa0By: Alice  end",
+            "\xa0\xa0By: Bob \xa0end",
+            "",
+            "\xa0\xa0By: Bob  end",
+        ),
+        ("old", "new \xa0spaces and\xa0nbsp", ".", "new  spaces and\xa0nbsp"),
+    ],
+)
+def test_normalize_replaced_nbsp_preserves_existing_doc_nbsp(old_text, new_text, prev_char, expected):
+    from plugin.writer.html_import import normalize_replaced_nbsp
+
+    assert normalize_replaced_nbsp(old_text, new_text, prev_char=prev_char) == expected
+
+
+def test_html_to_plain_text_strips_export_list_labels():
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.html_import import html_to_plain_text
+
+    exported = (
+        '<ol><li><p class="P1" style="margin-left:0cm;">'
+        '<span class="ListLabel_20_1" style="display:block;float:left;min-width:0.635cm;">(a)</span>'
+        'First clause<span class="odfLiEnd"/>\xa0</p></li>'
+        '<li><p class="P1" style="margin-left:0cm;">'
+        '<span class="ListLabel_20_1" style="display:block;float:left;min-width:0.635cm;">(b)</span>'
+        'Second clause<span class="odfLiEnd"/>\xa0</p></li></ol>'
+    )
+    assert html_to_plain_text(exported) == "First clause\nSecond clause"
+    assert ApplyDocumentContent._replacement_plain(exported) == "First clause\nSecond clause"
+
+
+def test_insert_inline_at_cursor_plain_text_normalizes_echoed_nbsp():
+    from plugin.writer.html_import import insert_inline_at_cursor
+
+    model = MagicMock()
+    ctx = MagicMock()
+    cursor = MagicMock()
+    text = MagicMock()
+    cursor.getText.return_value = text
+    probe_cur = MagicMock()
+    probe_cur.isStartOfParagraph.return_value = False
+    probe_cur.goLeft.return_value = True
+    probe_cur.getString.return_value = "."
+    text.createTextCursorByRange.return_value = probe_cur
+
+    insert_inline_at_cursor(model, ctx, cursor, "\xa0Keep nbsp and \xa0two spaces")
+    text.insertString.assert_called_once_with(cursor, "\xa0Keep nbsp and  two spaces", False)
+
+
 def test_pending_change_authors_holds_redlines_until_scan_ends():
     from plugin.writer.html_import import pending_change_authors
     from tests.writer.doc_builders import streaming_redlines_probe

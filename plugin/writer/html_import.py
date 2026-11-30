@@ -18,6 +18,7 @@ Not a text field — do not use ``TextField.Ruby``.
 from __future__ import annotations
 
 import contextlib
+import difflib
 import logging
 import re
 import uuid
@@ -123,7 +124,7 @@ def html_to_plain_text(html_string: str) -> str:
     if "<" not in html_string and "&" not in html_string:
         return html_string.strip()
 
-    stripped = html_ruby.strip_ruby(html_string)
+    stripped = html_ruby.strip_ruby(html_import_styles.strip_export_list_labels(html_string))
     return html_to_search_text(stripped).strip()
 
 
@@ -375,10 +376,17 @@ def _clear_empty_paragraph_marks(text_obj: Any, nonce: str) -> None:
         cursor.setString("")
 
 
+def _restore_tab_marks(text_obj: Any, nonce: str) -> None:
+    """Restore ``[[WA-TAB:<nonce>]]`` tokens back to literal tab characters."""
+    token = html_import_styles.tab_token(nonce)
+    for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token))):
+        cursor.setString("\t")
+
+
 _SPACE_RUN_RE = re.compile(r"[ \xa0]+")
 
 
-def nbsp_space_offsets(text: str) -> list[int]:
+def nbsp_space_offsets(text: str, *, prev_char: str = "") -> list[int]:
     """Return offsets of U+00A0 in *text* that represent ordinary spaces after StarWriter import.
 
     ``XMLTextParagraphExport::exportCharacterData`` (``xmloff/source/text/txtparae.cxx:3757``)
@@ -386,10 +394,12 @@ def nbsp_space_offsets(text: str) -> list[int]:
     2nd+ spaces as ``<text:s/>``, which ``common/body.xsl:40-65`` (``write-breakable-whitespace``)
     emits as ``&#160;`` followed by alternating ``' '`` / ``&#160;``. Only at paragraph
     start (``bPrevCharIsSpace=true``) does an artifact run begin with ``\\xa0``.
-    Requiring offset 0 or ``run[0] == ' '`` preserves real NBSPs followed by a space
-    (e.g. ``Section 4.\\xa0 The``) and ``text:tab`` runs (``body.xsl:69``). Real leading
-    NBSP and ``a \\xa0b`` cannot be distinguished from ``text:s`` in XHTML and are an
-    accepted cost.
+    *prev_char* is the character immediately before *text* (``""`` at paragraph start,
+    ``" "`` after an ASCII space, or another character mid-paragraph). Requiring an
+    offset-0 run with ``prev_char in ("", " ")`` or ``run[0] == ' '`` preserves real NBSPs
+    followed by a space (e.g. ``Section 4.\\xa0 The``) and ``text:tab`` runs (``body.xsl:69``).
+    Real leading NBSP and ``a \\xa0b`` cannot be distinguished from ``text:s`` in XHTML and
+    are an accepted cost.
     """
     if "\xa0" not in text:
         return []
@@ -398,12 +408,74 @@ def nbsp_space_offsets(text: str) -> list[int]:
         run = m.group(0)
         if "\xa0" not in run:
             continue
-        if m.start() == 0 or run[0] == " ":
+        if (m.start() == 0 and prev_char in ("", " ")) or run[0] == " ":
             run_start = m.start()
             for idx, ch in enumerate(run):
                 if ch == "\xa0":
                     offsets.append(run_start + idx)
     return offsets
+
+
+def normalize_nbsp_text(text: str, *, prev_char: str = "") -> str:
+    """Apply ``nbsp_space_offsets`` to plain text *text*, one paragraph per line.
+
+    *prev_char* is the character immediately before the insertion point (``""`` at
+    paragraph start, ``" "`` after an ASCII space, or another character mid-paragraph)
+    so leading ``\\xa0`` matches ``_normalize_para_nbsp``'s rule.
+    """
+    if "\xa0" not in text:
+        return text
+    lines = text.split("\n")
+    out: list[str] = []
+    for idx, line in enumerate(lines):
+        offsets = nbsp_space_offsets(line, prev_char=prev_char if idx == 0 else "")
+        if not offsets:
+            out.append(line)
+            continue
+        chars = list(line)
+        for pos in offsets:
+            chars[pos] = " "
+        out.append("".join(chars))
+    return "\n".join(out)
+
+
+def normalize_replaced_nbsp(old_text: str, new_text: str, *, prev_char: str = "") -> str:
+    """Normalize echoed ``\\xa0`` artifacts in *new_text* without altering NBSPs already in *old_text*."""
+    if "\xa0" not in new_text:
+        return new_text
+    if "\xa0" not in old_text:
+        return normalize_nbsp_text(new_text, prev_char=prev_char)
+    out: list[str] = []
+    matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        seg = new_text[j1:j2]
+        if not seg:
+            continue
+        if tag == "equal" or "\xa0" not in seg:
+            out.append(seg)
+            continue
+        if j1 == 0:
+            seg_prev = prev_char
+        else:
+            last = out[-1][-1] if out else new_text[j1 - 1]
+            seg_prev = "" if last == "\n" else last
+        out.append(normalize_nbsp_text(seg, prev_char=seg_prev))
+    return "".join(out)
+
+
+def char_before_range(text_range: Any) -> str:
+    """Return ``""`` at paragraph start, else the character immediately before *text_range*."""
+    try:
+        text = text_range.getText()
+        cur = text.createTextCursorByRange(text_range.getStart())
+        if cur.isStartOfParagraph():
+            return ""
+        if cur.goLeft(1, True):
+            s = cur.getString()
+            return s[-1] if s else ""
+    except Exception as exc:
+        reraise_if_disposed(exc)
+    return ""
 
 
 def _normalize_para_nbsp(
@@ -501,13 +573,16 @@ def _finish_html_import(
     end: Any = None,
     after_anchor: Any = None,
     marked_empty: bool = False,
+    marked_tabs: bool = False,
     normalize_nbsp: bool = True,
 ) -> None:
-    """Run post-import ruby placement, field restoration, empty-mark cleanup, and space restoration."""
+    """Run post-import ruby placement, field restoration, empty/tab cleanup, and space restoration."""
     _place_ruby(text_obj, ruby_spans, nonce)
     field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
     if marked_empty:
         _clear_empty_paragraph_marks(text_obj, nonce)
+    if marked_tabs:
+        _restore_tab_marks(text_obj, nonce)
     if normalize_nbsp:
         _normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
 
@@ -792,16 +867,23 @@ def _insert_mixed_or_plain_html(
     unescaped_content = field_restore.rewrite_exported_field_spans(unescaped_content, nonce=nonce)
     unescaped_content, formulas = math_placeholders(unescaped_content, nonce)
     unescaped_content, marked_empty = html_import_styles.mark_empty_paragraphs(unescaped_content, nonce)
-    # Strip data-lo-style and data-lo-para so the StarWriter import sees clean markup (it drops unknown
-    # attributes anyway); we re-apply formatting via UNO afterwards only when apply_styles is True.
-    clean, block_styles, block_paras, skipped_paras = html_import_styles.extract_block_lo_styles(unescaped_content)
-    # Expand literal \n and \t before StarWriter import
+    # Strip data-lo-style, data-lo-para, and data-lo-list so StarWriter sees clean markup (it drops
+    # unknown attributes anyway); we re-apply formatting via UNO afterwards only when apply_styles is True.
+    extracted = html_import_styles.extract_block_lo_styles(unescaped_content)
+    clean = extracted.html
+    block_styles = extracted.styles
+    block_paras = extracted.paras
+    skipped_paras = extracted.skipped_para
+    block_list_styles = extracted.list_styles
+    block_list_restarts = extracted.list_restarts
+    # Expand literal \n and \t before StarWriter import, then hold inline tabs across import.
     clean = html_import_styles.expand_escapes(clean)
+    clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
     # Replace <ruby> with a placeholder + base so StarWriter does not concatenate reading; paint RubyText after.
     clean, ruby_spans = html_ruby.ruby_placeholders(clean, nonce)
     has_table = "<table" in clean.lower()
     tables_before = _table_count(model) if has_table else None
-    styled = bool(apply_styles and (any(block_styles) or any(block_paras)))
+    styled = bool(apply_styles and (any(block_styles) or any(block_paras) or any(block_list_styles)))
     text_obj = cursor.getText()
     # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
     imported_end = _parked_cursor(cursor) if styled else None
@@ -837,7 +919,14 @@ def _insert_mixed_or_plain_html(
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
         start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
         failures = html_import_styles.apply_block_lo_styles(
-            model, text_obj, start, block_styles, end=imported_end, paras=block_paras,
+            model,
+            text_obj,
+            start,
+            block_styles,
+            end=imported_end,
+            paras=block_paras,
+            list_styles=block_list_styles,
+            list_restarts=block_list_restarts,
         )
         # Parked cursor lives in this range's XText (which may be a cell, frame,
         # header, or footer, not just the body text) and lands right after the
@@ -858,6 +947,7 @@ def _insert_mixed_or_plain_html(
         end=imported_end if imported_end is not None else cursor,
         after_anchor=start_anchor,
         marked_empty=marked_empty,
+        marked_tabs=marked_tabs,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
@@ -1147,13 +1237,16 @@ def _open_absorb_paragraph_at_end(
     text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
 
 
-def _prep_inline_html(html: str) -> tuple[str, list[html_ruby.ImportRubySpan], list[MathSegment], str]:
+def _prep_inline_html(
+    html: str,
+) -> tuple[str, list[html_ruby.ImportRubySpan], list[MathSegment], str, bool]:
     nonce = uuid.uuid4().hex[:8]
     inline_html = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
     inline_html, formulas = math_placeholders(inline_html, nonce)
     inline_html = html_import_styles.expand_escapes(inline_html)
+    inline_html, marked_tabs = html_import_styles.mark_inline_tabs(inline_html, nonce)
     inline_html, ruby_spans = html_ruby.ruby_placeholders(inline_html, nonce)
-    return inline_html, ruby_spans, formulas, nonce
+    return inline_html, ruby_spans, formulas, nonce, marked_tabs
 
 
 def _edge_inline_ws(run: str) -> str:
@@ -1210,9 +1303,11 @@ def insert_inline_at_cursor(model: Any, ctx: Any, cursor: Any, content: str) -> 
         # character references here while leaving incomplete ones like "&sect 2o" untouched.
         if not content_needs_html_import(swapped):
             plain = html_import_styles.decode_complete_character_references(swapped)
+            if "\xa0" in plain:
+                plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
             return []
-        inline_html, ruby_spans, formulas, nonce = _prep_inline_html(swapped)
+        inline_html, ruby_spans, formulas, nonce, marked_tabs = _prep_inline_html(swapped)
         text = cursor.getText()
         start_anchor = _insert_start_anchor(text, cursor)
         _insert_raw_inline_html(model, text, cursor, inline_html)
@@ -1224,6 +1319,7 @@ def insert_inline_at_cursor(model: Any, ctx: Any, cursor: Any, content: str) -> 
             nonce,
             end=cursor,
             after_anchor=start_anchor,
+            marked_tabs=marked_tabs,
             normalize_nbsp="\xa0" in inline_html,
         )
         return _place_formulas(model, ctx, text, formulas, nonce)
@@ -1354,7 +1450,7 @@ def _restore_host_para_props(
     first_para = next(iter_elements(start.createEnumeration()), None)
     if first_para is None or first_para.getPropertyValue("ParaStyleName") != host_style:
         return
-    _clean, _styles, block_paras, _skipped = html_import_styles.extract_block_lo_styles(content)
+    block_paras = html_import_styles.extract_block_lo_styles(content).paras
     explicit_uno = (
         {uno_prop for uno_prop, _unused in html_import_styles.parse_data_lo_para(block_paras[0])[0].values()}
         if block_paras and block_paras[0]
@@ -1706,11 +1802,14 @@ def _lo_style_for_replaced_range(
     not restyled. Returns ``"STYLE_IGNORED_PARTIAL_MATCH"`` when that check fails so callers
     can report specific warnings for data-lo-style and data-lo-para.
     """
-    if not content or ("data-lo-style" not in content and "data-lo-para" not in content):
+    if not content or (
+        "data-lo-style" not in content
+        and "data-lo-para" not in content
+        and "data-lo-list" not in content
+    ):
         return False, None
-    _clean, styles, paras, _skipped = html_import_styles.extract_block_lo_styles(content)
-    has_style = any(styles)
-    if not has_style and not any(paras):
+    extracted = html_import_styles.extract_block_lo_styles(content)
+    if not any(extracted.styles) and not any(extracted.paras) and not any(extracted.list_styles):
         return False, None
     if not _range_covers_whole_paragraphs(text_range):
         return False, "STYLE_IGNORED_PARTIAL_MATCH"
@@ -2235,7 +2334,7 @@ def replace_single_range_with_content(
             # the insert point) can end up after it too; [anchor, cursor] still lies in
             # the host paragraph, and apply_paragraph_style_preserving_direct_char expands
             # to whole paragraphs.
-            inline_html, ruby_spans, formulas, nonce = _prep_inline_html(prepared)
+            inline_html, ruby_spans, formulas, nonce, marked_tabs = _prep_inline_html(prepared)
             start_anchor = _insert_start_anchor(text_obj, cursor)
             _insert_raw_inline_html(model, text_obj, cursor, inline_html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
@@ -2246,6 +2345,7 @@ def replace_single_range_with_content(
                 nonce,
                 end=cursor,
                 after_anchor=start_anchor,
+                marked_tabs=marked_tabs,
                 normalize_nbsp="\xa0" in inline_html,
             )
             # Re-apply the saved paragraph style (the HTML import can demote Heading -> body).
@@ -2264,7 +2364,7 @@ def replace_single_range_with_content(
             # Run after restore_style so a style write cannot reset a centred display-math paragraph.
             math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
-            _clean, _styles, _paras, skipped = html_import_styles.extract_block_lo_styles(prepared)
+            skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return html_import_styles.WriteReport(
                 unapplied_para=html_import_styles.declared_para_names(skipped),
                 math=math_entries,
@@ -2410,7 +2510,13 @@ def replace_xtext_with_html(
     html, ruby_spans = html_ruby.ruby_placeholders(html, nonce)
     rewritten = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
     rewritten, marked_empty = html_import_styles.mark_empty_paragraphs(rewritten, nonce)
-    clean, block_styles, block_paras, skipped_paras = html_import_styles.extract_block_lo_styles(rewritten)
+    extracted = html_import_styles.extract_block_lo_styles(rewritten)
+    clean, marked_tabs = html_import_styles.mark_inline_tabs(extracted.html, nonce)
+    block_styles = extracted.styles
+    block_paras = extracted.paras
+    skipped_paras = extracted.skipped_para
+    block_list_styles = extracted.list_styles
+    block_list_restarts = extracted.list_restarts
     prepared = ensure_html_linebreaks(clean)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     report = html_import_styles.WriteReport(
@@ -2439,11 +2545,17 @@ def replace_xtext_with_html(
         if has_table:
             with record_changes.record_changes(model, False):
                 _drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
-        if any(block_styles) or any(block_paras):
+        if any(block_styles) or any(block_paras) or any(block_list_styles):
             # The whole region was replaced, so the walk starts at the text start and
             # needs no end bound: it stops after the last imported block.
             report.unapplied_para.extend(html_import_styles.apply_block_lo_styles(
-                model, text_obj, text_obj.getStart(), block_styles, paras=block_paras,
+                model,
+                text_obj,
+                text_obj.getStart(),
+                block_styles,
+                paras=block_paras,
+                list_styles=block_list_styles,
+                list_restarts=block_list_restarts,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         _finish_html_import(
@@ -2453,6 +2565,7 @@ def replace_xtext_with_html(
             nonce,
             end=leftover,
             marked_empty=marked_empty,
+            marked_tabs=marked_tabs,
             normalize_nbsp="\xa0" in prepared,
         )
         if leftover is not None:
@@ -2915,6 +3028,8 @@ def replace_preserving_format(
     text = target_range.getText()
     old_text = _normalize(target_range.getString())
     new_text = _normalize(new_text)
+    if "\xa0" in new_text:
+        new_text = normalize_replaced_nbsp(old_text, new_text, prev_char=char_before_range(target_range))
 
     if new_text == old_text:
         return False
