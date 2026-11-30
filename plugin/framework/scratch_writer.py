@@ -117,6 +117,15 @@ def is_scratch_document(doc: Any) -> bool:
     return is_scratch_uid(get_runtime_uid(doc))
 
 
+def reset_for_tests() -> None:
+    """Clear registered scratch RuntimeUIDs and deferred load callbacks (tests only)."""
+    global _scratch_loads, _after_loads
+    with _scratch_lock:
+        _scratch_uids.clear()
+        _scratch_loads = 0
+        _after_loads = []
+
+
 def run_after_scratch_loads(report: Callable[[], object]) -> None:
     """Run *report* now, or once when the scratch loads in progress finish.
 

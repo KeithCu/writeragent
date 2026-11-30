@@ -345,3 +345,15 @@ def test_run_after_scratch_loads_runs_pending_report_on_failed_load(isolated_scr
     assert calls == ["during-failed-load"]
     sw.run_after_scratch_loads(lambda: calls.append("after"))
     assert calls == ["during-failed-load", "after"]
+
+
+def test_reset_for_tests_clears_scratch_registry(isolated_scratch_registry):
+    sw = isolated_scratch_registry
+    doc = _fake_uid_doc("7")
+    desktop = MagicMock()
+    desktop.loadComponentFromURL.return_value = doc
+    sw.load_scratch_document(desktop, "private:factory/swriter")
+    assert sw.is_scratch_uid("7") is True
+
+    sw.reset_for_tests()
+    assert sw.is_scratch_uid("7") is False

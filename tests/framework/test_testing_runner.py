@@ -821,6 +821,80 @@ def test_rebootstrap_follows_the_new_office_profile(monkeypatch, tmp_path: Path)
     }
 
 
+def test_recycle_resets_and_reattaches_workbook_global_listener(monkeypatch, tmp_path) -> None:
+    """After an office recycle, stale Calc/scratch registries clear and the new office gets a listener."""
+    import plugin.app as app_mod
+    import plugin.calc.python.workbook_lifecycle as wl
+    import plugin.calc.python.workbook_state as ws
+    import plugin.framework.queue_executor as qe_mod
+    import plugin.framework.scratch_writer as sw
+    import plugin.framework.uno_context as uno_ctx_mod
+
+    attached: list[tuple[str, Any]] = []
+
+    def _fake_ctx(label: str, user_config: Path) -> Any:
+        user_config.mkdir(parents=True, exist_ok=True)
+        path_settings = types.SimpleNamespace(UserConfig=str(user_config))
+        broadcaster = types.SimpleNamespace(
+            addDocumentEventListener=lambda listener: attached.append((label, listener))
+        )
+
+        def _create(service: str, _ctx: Any) -> Any:
+            if service == "com.sun.star.frame.GlobalEventBroadcaster":
+                return broadcaster
+            return path_settings
+
+        sm = types.SimpleNamespace(createInstanceWithContext=_create)
+        return types.SimpleNamespace(getServiceManager=lambda: sm)
+
+    ctx_a = _fake_ctx("office_a", tmp_path / "office_a" / "config")
+    ctx_b = _fake_ctx("office_b", tmp_path / "office_b" / "config")
+
+    office = current_office()
+    saved_proc = office.soffice_proc
+    saved_user_profile = office.options.use_user_profile
+    monkeypatch.setattr(uno_ctx_mod, "set_fallback_ctx", lambda _ctx: None)
+    monkeypatch.setattr(qe_mod.main, "set_context", lambda _ctx: None)
+    monkeypatch.setattr(tr, "_ensure_writeragent_bind", lambda: None)
+    monkeypatch.setattr(app_mod, "bootstrap", lambda ctx=None: None)
+    monkeypatch.setattr(tr, "_terminate_bootstrap_soffice", lambda: None)
+    monkeypatch.setattr(tr.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(tr, "_soffice_pids", lambda: "4321")
+    monkeypatch.setattr(tr, "_bootstrap_office", lambda: ctx_b)
+    monkeypatch.setattr(tr, "_open_keeper", lambda _ctx: None)
+    monkeypatch.setattr(office.options, "use_user_profile", False)
+
+    wl.reset_listeners_for_tests()
+    ws.WorkbookState.reset_for_tests()
+    sw.reset_for_tests()
+    config_mod.reset_config_for_tests()
+    try:
+        tr._rebootstrap_ctx(ctx_a)
+        assert len(attached) == 1
+        assert attached[0][0] == "office_a"
+        first_listener = wl._global_listener
+        assert first_listener is not None
+
+        # Simulate per-document state accumulated on office_a before recycle.
+        wl._LISTENERS["uid-1"] = types.SimpleNamespace(_workbook_session_id="calc:old")  # type: ignore[assignment]
+        sw._scratch_uids.add("1")
+
+        got_ctx, _keeper = tr._recycle_harness_office(ctx_a, "timeout")
+        assert got_ctx is ctx_b
+        assert wl._LISTENERS == {}
+        assert sw.is_scratch_uid("1") is False
+        assert wl._global_listener is not None
+        assert wl._global_listener is not first_listener
+        assert [label for label, _l in attached] == ["office_a", "office_b"]
+    finally:
+        wl.reset_listeners_for_tests()
+        ws.WorkbookState.reset_for_tests()
+        sw.reset_for_tests()
+        config_mod.reset_config_for_tests()
+        office.soffice_proc = saved_proc
+        office.options.use_user_profile = saved_user_profile
+
+
 def _run_two_uno_suites(monkeypatch, tmp_path, suite_a_body: str, ctx: Any, *, filters: list[str] | None = None) -> dict[str, Any]:
     plugin_dir = tmp_path / "plugin"
     tests_dir = tmp_path / "tests"

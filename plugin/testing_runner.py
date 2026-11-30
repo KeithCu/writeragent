@@ -1415,8 +1415,12 @@ def _rebootstrap_ctx(ctx: Any) -> None:
     _ensure_writeragent_bind()
     if not _office.options.use_user_profile:
         from plugin.app import bootstrap
+        from plugin.calc.python.workbook_lifecycle import install_global_document_event_listener
 
         bootstrap(ctx=ctx)
+        # bootstrap() is one-shot per process, so after _recycle_harness_office clears dead-office
+        # listeners, re-attach the Calc GlobalEventBroadcaster listener to the new office context.
+        install_global_document_event_listener(ctx)
 
 
 def _open_keeper(ctx: Any) -> Any:

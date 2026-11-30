@@ -19,7 +19,7 @@ Windows CI harness cleanup notes (if present under `docs/archive/`).
 | Draw / Impress | **Never** | Factory each test (`private:factory/sdraw`); Windows **skips** leftover Draw/Impress when leftover_open>2 | Windows leftover_open>0 (foreign non-keeper, non-pooled Writers open): skip close (`native_doc: teardown skip impress/draw close leftover_open=N`; suite-end recycle). Else `close_draw_family_doc` + `settle_after_draw_family_close` (Windows bare `close(True)` with automatic GC paused). Math OLE Draw still uses `close_doc` so that skip stays |
 
 - **Foreign leftover count:** `prepare_windows_writer_factory` (`tests/testing_utils.py`) counts only Writers the harness did not open (excluding the keeper and every document currently in `_NATIVE_DOC_POOL`), so pooled Writers and `notebook_host` do not trigger Calc reuse or Draw-family close skips.
-- **Recycle reset:** `_recycle_harness_office` calls `forget_office_documents()` so the cached `leftover_open` count resets to `0` in the new office.
+- **Recycle reset:** `_recycle_harness_office` calls `forget_office_documents()`, which clears `_NATIVE_DOC_POOL`, resets `leftover_open` to `0`, and clears dead-office `workbook_lifecycle`, `WorkbookState`, and `scratch_writer` registries (so the new office's restarted `RuntimeUID`s do not collide with old scratch ids and stale listeners are dropped). `_rebootstrap_ctx` then re-attaches the Calc `GlobalEventBroadcaster` listener because `bootstrap()` is one-shot per process.
 - **Recycle reasons:** `HarnessOffice.request_recycle(reason)` / `consume_recycle_request()` preserve distinct reasons so `LIFECYCLE recycle office ... reason=...` logs why the office was recycled.
 
 The Writer wipe (`_reset_writer_doc` in `tests/testing_utils.py`) runs about once per Writer UNO test, and every UNO call in it is a round trip over the bridge, so it is kept short:
@@ -49,10 +49,17 @@ After a non-pooled close, the harness probes `desktop.getComponents()` and
 prints `LIFECYCLE office dead after close` if URP is already gone.
 
 Before `doc.close(True)`, `close_doc` runs `gc.collect()` then sleeps 50 ms
-(all apps, not Draw-only). That is a **release-order settle** so URP can
-finish `~SvxShape` / `SdrObject` before the drawing item pool dies — not
-proof LibreOffice is healthy. If SalAbort still prints, `#698` fail-closed
-still names that test. Details and soak rates:
+(all apps, not Draw-only) and wraps `doc.close(True)` in
+`automatic_gc_suspended()`. That is a **release-order settle** so async URP
+`XInterface::release` calls (`binaryurp/source/bridge.cxx:Bridge::makeReleaseCall`
+on TID `"releasehack"`, which has no synchronous barrier API) can finish
+`~SvxShape` / `~SdrObject` before the drawing item pool dies — not proof
+LibreOffice is healthy. Tests that open extra Calc or Writer documents (for
+example XLSX reload copies or standalone `.fodt` fixtures) must drop local
+sub-object proxies and close through `TestingFactory.close_doc` (or
+`close_scratch_document` for scratch documents) rather than bare
+`doc.close(True)`. If SalAbort still prints, `#698` fail-closed still names
+that test. Details and soak rates:
 [salabort-svxshape-close.md](../archive/salabort-svxshape-close.md).
 
 ### Automatic GC during Draw-family close

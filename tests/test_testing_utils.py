@@ -1472,3 +1472,27 @@ def test_native_doc_yields_doc_when_body_succeeds(monkeypatch):
         assert doc is sentinel
 
     mock_close.assert_called_once_with(sentinel)
+
+
+def test_close_doc_suspends_automatic_gc_during_close(monkeypatch):
+    import gc
+    from unittest.mock import MagicMock
+
+    from plugin.tests import testing_utils as tu
+
+    was_enabled = gc.isenabled()
+    gc.enable()
+    gc_during_close: list[bool] = []
+    doc = MagicMock()
+    doc.close.side_effect = lambda _deliver: gc_during_close.append(gc.isenabled())
+    monkeypatch.setattr(tu.sys, "platform", "linux")
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    try:
+        TestingFactory.close_doc(doc)
+        assert gc_during_close == [False]
+        assert gc.isenabled() is True
+    finally:
+        if was_enabled:
+            gc.enable()
+        else:
+            gc.disable()

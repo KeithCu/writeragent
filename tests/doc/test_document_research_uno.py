@@ -10,13 +10,19 @@ import sys
 import tempfile
 
 import uno
+from com.sun.star.document import XDocumentEventListener
 
-from plugin.doc.document_research import list_nearby_files, open_document_for_read
+from plugin.doc.document_research import (
+    close_document_research_document,
+    list_nearby_files,
+    open_document_for_read,
+)
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.app import get_services, get_tools
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
+    TestingFactory,
     note_windows_hidden_open_bitmap,
     reset_native_doc,
     skip_windows_hidden_open_after_bitmap,
@@ -128,10 +134,7 @@ def test_open_document_for_read_hidden_readonly(ctx, doc):
             val = sheet.getCellByPosition(1, 1).getValue()
             assert val == 42.0
         finally:
-            try:
-                model.close(True)
-            except Exception:
-                pass
+            close_document_research_document(model, opened_for_document_research=opened_for_document_research)
     finally:
         _cleanup_nearby_test_env(temp_dir)
 
@@ -143,7 +146,7 @@ def test_inner_read_cell_range_on_opened_sibling(ctx, doc):
     skip_windows_hidden_open_after_bitmap("document_research Hidden Budget_read")
     temp_dir, _unused_budget, open_path = _create_nearby_test_env(ctx, doc)
     try:
-        model, doc_type, err, unused_opened = open_document_for_read(ctx, open_path)
+        model, doc_type, err, opened = open_document_for_read(ctx, open_path)
         note_windows_hidden_open_bitmap(err)
         skip_windows_hidden_open_after_bitmap("document_research Hidden Budget_read")
         assert err is None and doc_type == "calc"
@@ -154,10 +157,7 @@ def test_inner_read_cell_range_on_opened_sibling(ctx, doc):
             cell_data = result.get("result")
             assert cell_data is not None
         finally:
-            try:
-                model.close(True)
-            except Exception:
-                pass
+            close_document_research_document(model, opened_for_document_research=opened)
     finally:
         _cleanup_nearby_test_env(temp_dir)
 
@@ -183,7 +183,7 @@ def test_open_document_for_read_html_and_already_open_web_uno(ctx, doc):
         try:
             assert "Hello HTML" in model.getText().getString()
         finally:
-            model.close(True)
+            close_document_research_document(model, opened_for_document_research=opened)
 
         # Open as Writer/Web (default filter) and verify open_document_for_read refuses without closing it.
         desktop = get_desktop(ctx)
@@ -203,10 +203,7 @@ def test_open_document_for_read_html_and_already_open_web_uno(ctx, doc):
         assert desktop.getFrames().getCount() == frames_before
     finally:
         if web_model is not None:
-            try:
-                web_model.close(True)
-            except Exception:
-                pass
+            TestingFactory.close_doc(web_model)
         _cleanup_nearby_test_env(temp_dir)
 
 
@@ -214,9 +211,8 @@ def test_open_document_for_read_html_and_already_open_web_uno(ctx, doc):
 @with_native_doc("calc")
 def test_research_read_stays_out_of_catalog_uno(ctx, doc):
     import unohelper
-    from com.sun.star.document import XDocumentEventListener
 
-    from plugin.doc.document_research import close_document_research_document, get_open_documents
+    from plugin.doc.document_research import get_open_documents
     from plugin.framework.scratch_writer import is_scratch_document, run_after_scratch_loads
     from plugin.framework.uno_context import get_runtime_uid
 
@@ -279,7 +275,6 @@ def test_research_read_never_adopts_an_open_document_uno(ctx, doc):
     import unittest
     from unittest.mock import patch
 
-    from plugin.doc.document_research import close_document_research_document
     from plugin.framework.uno_context import get_runtime_uid
 
     if sys.platform == "win32":
@@ -323,7 +318,7 @@ def test_research_read_never_adopts_an_open_document_uno(ctx, doc):
 def test_user_open_during_research_read_survives_uno(ctx, doc):
     import unittest
 
-    from plugin.doc.document_research import close_document_research_document, get_open_documents
+    from plugin.doc.document_research import get_open_documents
     from plugin.framework.uno_context import get_runtime_uid, resolve_document_by_url
 
     if sys.platform == "win32":
@@ -363,10 +358,7 @@ def test_user_open_during_research_read_survives_uno(ctx, doc):
         if research_model is not None:
             close_document_research_document(research_model, opened_for_document_research=opened)
         if user_doc is not None:
-            try:
-                user_doc.close(True)
-            except Exception:
-                pass
+            TestingFactory.close_doc(user_doc)
         _cleanup_nearby_test_env(temp_dir)
 
 
@@ -375,7 +367,6 @@ def test_user_open_during_research_read_survives_uno(ctx, doc):
 def test_document_open_during_research_read_uno(ctx, doc):
     import unittest
 
-    from plugin.doc.document_research import close_document_research_document
     from plugin.framework.uno_context import get_runtime_uid, resolve_document_by_url
 
     if sys.platform == "win32":
@@ -411,10 +402,7 @@ def test_document_open_during_research_read_uno(ctx, doc):
         if research_model is not None:
             close_document_research_document(research_model, opened_for_document_research=opened)
         if user_doc is not None:
-            try:
-                user_doc.close(True)
-            except Exception:
-                pass
+            TestingFactory.close_doc(user_doc)
         _cleanup_nearby_test_env(temp_dir)
 
 
@@ -422,7 +410,6 @@ def test_document_open_during_research_read_uno(ctx, doc):
 def test_overlapping_research_reads_are_independent_uno(ctx):
     import unittest
 
-    from plugin.doc.document_research import close_document_research_document
     from plugin.framework.uno_context import get_runtime_uid
 
     if sys.platform == "win32":
@@ -459,8 +446,6 @@ def test_research_close_keeps_user_python_session_uno(ctx):
     from unittest.mock import patch
 
     from plugin.calc.python import workbook_lifecycle
-    from plugin.doc.document_research import close_document_research_document
-    from plugin.tests.testing_utils import TestingFactory
 
     if sys.platform == "win32":
         raise unittest.SkipTest("Windows Hidden open test")
@@ -501,17 +486,14 @@ def test_research_close_keeps_user_python_session_uno(ctx):
             research_model = None
             reset_mock.assert_not_called()
 
-            user_doc.close(True)
+            TestingFactory.close_doc(user_doc)
             user_doc = None
             reset_mock.assert_called_once()
     finally:
         if research_model is not None:
             close_document_research_document(research_model, opened_for_document_research=opened)
         if user_doc is not None:
-            try:
-                user_doc.close(True)
-            except Exception:
-                pass
+            TestingFactory.close_doc(user_doc)
         if not had_global and workbook_lifecycle._global_listener is not None:
             try:
                 broadcaster = ctx.getServiceManager().createInstanceWithContext(
