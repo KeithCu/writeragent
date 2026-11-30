@@ -343,17 +343,16 @@ class FrameInsert(ToolWriterTextFramesBase):
         frame.setPropertyValue("Size", size)
         frame.setPropertyValue("AnchorType", text_content_anchor(anchor_type))
 
-        recorded = False
         replaced_pending = False
 
         def mutate(cursor: Any) -> dict[str, Any] | None:
-            nonlocal recorded, replaced_pending
+            nonlocal replaced_pending
             # insert_at_target has already deleted a search match. A recorded deletion only strikes
             # the match, so the cursor still spans it.
             replaced_pending = kwargs.get("target") == "search" and not cursor.isCollapsed()
             host = cursor.getText()
             if anchor_type == 1:
-                recorded = insert_recorded_content(doc, host, cursor, frame)
+                insert_recorded_content(doc, host, cursor, frame)
             else:
                 host.insertTextContent(cursor, frame, False)
                 if anchor_type == 2:
@@ -373,7 +372,7 @@ class FrameInsert(ToolWriterTextFramesBase):
                     frame_text.insertString(frame_cursor, text, False)
             return None
 
-        err, _recorded = insert_at_target(
+        err, recording = insert_at_target(
             ctx,
             kwargs,
             mutate,
@@ -388,7 +387,7 @@ class FrameInsert(ToolWriterTextFramesBase):
         # LibreOffice changes an anchor type the target cannot hold, such as AT_FRAME outside a frame.
         real_anchor_type = anchor_type_index(frame.getPropertyValue("AnchorType"))
         result: dict[str, Any] = {"status": "ok", "frame_name": inserted_name, "anchor_type": real_anchor_type}
-        if recorded:
+        if anchor_type == 1 and recording:
             flag_tracked(result)
         elif replaced_pending:
             flag_untracked(

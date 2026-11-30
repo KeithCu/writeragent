@@ -986,17 +986,18 @@ def _delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: st
         )
 
 
-def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], _T]) -> _T:
+def _mutate_or_rollback(doc: Any, uno_ctx: Any, title: str, apply: Callable[[], _T]) -> tuple[_T, bool]:
     """Run a Writer table mutation with optional review inside an undo rollback guard.
 
-    A failed rollback raises ``RollbackFailedError`` from the guard because the band,
-    table or cell edit may already be in the document.
+    Returns ``record_write``'s ``(result, recorded)`` tuple. A failed rollback raises
+    ``RollbackFailedError`` from the guard because the band, table or cell edit may
+    already be in the document.
     """
     # The guard stays outside record_mutation, which keeps its own undo group open while apply
     # runs: XUndoManager.undo refuses inside an open context (impl_doUndoRedo in
     # framework/source/fwe/helper/undomanagerhelper.cxx).
     with UndoStepOrRollback(doc, title):
-        return record_write(doc, uno_ctx, apply)[0]
+        return record_write(doc, uno_ctx, apply)
 
 
 def _protected_with_hosts(doc: Any, table: Any, names: list[str], nesting: dict[str, Any]) -> list[str]:
@@ -1426,14 +1427,8 @@ class TableSetCell(ToolWriterTableBase):
             if format_refusal is not None:
                 return format_refusal
             uno_ctx = resolve_uno_context(ctx)
-            # Decide from Writer's recording state at write time, not from the review mode or
-            # left_tracked_changes() (False when the user records with review Off): the review
-            # session has already turned recording on in Record/Wait, and a user who records
-            # has it on already.
-            recorded = False
 
             def _apply() -> None:
-                nonlocal recorded
                 recording = is_recording_changes(ctx.doc)
                 if nested:
                     # setString on a host cell wipes nested TextTables, so only host paragraphs are
@@ -1443,7 +1438,6 @@ class TableSetCell(ToolWriterTableBase):
                             ctx.doc, uno_ctx, deletions, list(host_paragraphs(cell)), cell_name, name
                         )
                     set_host_paragraphs(cell, new)
-                    recorded = recording
                     return
                 spans = redline_spans(ctx.doc) if recording else []
                 span = cell.createTextCursor()
@@ -1481,9 +1475,8 @@ class TableSetCell(ToolWriterTableBase):
                             "do not accept or reject it yourself." % (cell_name, name),
                             code="CELL_TEXT_IS_PENDING_DELETION",
                         )
-                    recorded = recording
 
-            _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Set table cell"), _apply)
+            _unused, recorded = _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Set table cell"), _apply)
             if recorded:
                 flag_tracked(result)
             return result
@@ -1627,7 +1620,7 @@ class ManageTableStructure(ToolWriterTableBase):
                     return False
 
                 undo_title = _("WriterAgent: Delete row") if axis_arg == "row" else _("WriterAgent: Delete column")
-                tracked = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
+                tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, undo_title, _apply)
             rows, cols = table_dims(table)
             result: dict[str, Any] = {"status": "ok", "table_name": name, "rows": rows, "cols": cols}
             label = "Row" if axis_arg == "row" else "Column"
@@ -1984,7 +1977,7 @@ class TableDelete(ToolWriterTableBase):
                 # be recorded, not silently applied.
                 return delete_writer_table(ctx.doc, uno_ctx, table, name, nesting)
 
-            tracked = _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Delete table"), _apply)
+            tracked, _recorded = _mutate_or_rollback(ctx.doc, uno_ctx, _("WriterAgent: Delete table"), _apply)
             result = {
                 "status": "ok",
                 "message": "Table deleted",
