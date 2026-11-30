@@ -853,6 +853,51 @@ def test_range_read_after_tables_is_not_shifted_uno(ctx: Any, doc: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+def test_range_read_table_with_pending_deletion_uno(ctx: Any, doc: Any) -> None:
+    """Range offsets stay aligned with read_visible_body across a table holding a pending deletion."""
+    import re
+    from plugin.doc.text_helpers import read_visible_body
+    from plugin.writer.html_export import document_to_content
+
+    text = doc.getText()
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    text.insertTextContent(text.getEnd(), tbl, False)
+    cell_a = tbl.getCellByName("A1")
+    cell_a.setString("Keep GONE")
+    tbl.getCellByName("B1").setString("Right")
+
+    cur = text.createTextCursor()
+    cur.gotoEnd(False)
+    text.insertString(cur, "After", False)
+
+    # Record a pending tracked deletion inside cell A1.
+    doc.setPropertyValue("RecordChanges", True)
+    cell_cur = cell_a.createTextCursor()
+    cell_cur.gotoStart(False)
+    cell_cur.goRight(5, False)
+    cell_cur.goRight(4, True)
+    cell_cur.setString("")
+    doc.setPropertyValue("RecordChanges", False)
+
+    full_str, _, _ = read_visible_body(doc)
+    assert "Keep" in full_str
+    assert "GONE" not in full_str
+    for word in ("Keep", "Right", "After"):
+        offset = full_str.index(word)
+        html = document_to_content(
+            doc, ctx, scope="range", range_start=offset, range_end=offset + len(word)
+        )
+        plain = re.sub(r"<[^>]+>", "", html).strip()
+        if word == "After":
+            assert plain == word, (word, offset, full_str, html)
+        else:
+            # Tables are read whole, so both cells appear in the table HTML.
+            assert word in plain, (word, offset, full_str, html)
+
+
+@native_test
+@with_native_doc("writer")
 def test_range_and_selection_reads_include_tables_uno(ctx: Any, doc: Any) -> None:
     import re
     from plugin.writer.html_export import document_to_content

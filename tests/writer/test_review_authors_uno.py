@@ -32,12 +32,12 @@ from tests.writer.doc_builders import (
 @with_native_doc("writer", reuse=False)
 def test_restore_author_after_crash_new_redline_has_user_name_uno(ctx: Any, doc: Any) -> None:
     access = review_authors._author_access(ctx)
-    saved_profile = (str(access.getPropertyValue("givenname")), str(access.getPropertyValue("sn")))
-    prior: tuple[str, str] | None = None
+    saved_profile = review_authors._profile_name(access)
+    prior: tuple[str, str, str] | None = None
     try:
         assert review_authors.set_office_author(ctx, "Alice") is True
         prior = review_authors.begin(ctx)
-        assert prior == ("Alice", "")
+        assert prior == ("Alice", "", "")
 
         review_authors.restore_author_after_crash(ctx)
 
@@ -57,7 +57,34 @@ def test_restore_author_after_crash_new_redline_has_user_name_uno(ctx: Any, doc:
     finally:
         review_authors.end(ctx, prior)
         cleanup_access = review_authors._author_access(ctx)
-        review_authors._commit_author(cleanup_access, saved_profile[0], saved_profile[1])
+        review_authors._commit_author(cleanup_access, *saved_profile)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_begin_clears_and_end_restores_fathersname_uno(ctx: Any, doc: Any) -> None:
+    access = review_authors._author_access(ctx)
+    saved_profile = review_authors._profile_name(access)
+    prior: tuple[str, str, str] | None = None
+    try:
+        review_authors._commit_author(access, "Ivan", "Sidorov", "Petrovich")
+        prior = review_authors.begin(ctx)
+        assert prior == ("Ivan", "Sidorov", "Petrovich")
+        assert str(review_authors._author_access(ctx).getPropertyValue("fathersname")) == ""
+
+        doc.setPropertyValue("RecordChanges", True)
+        text = doc.getText()
+        text.insertString(text.createTextCursor(), "Agent text", False)
+        authors = [r["RedlineAuthor"] for r in list_redlines(doc)]
+        assert authors == [review_authors.INSERT_AUTHOR]
+
+        review_authors.end(ctx, prior)
+        prior = None
+        assert review_authors._profile_name(review_authors._author_access(ctx)) == ("Ivan", "Sidorov", "Petrovich")
+    finally:
+        review_authors.end(ctx, prior)
+        cleanup_access = review_authors._author_access(ctx)
+        review_authors._commit_author(cleanup_access, *saved_profile)
 
 
 def _styles(doc: Any) -> list[tuple[str, str]]:

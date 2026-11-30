@@ -33,8 +33,8 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     clear_direct_numbering,
     go_right,
+    held_redlines,
     iter_elements,
-    iter_elements_limited,
     language_at_start,
     live_insert_range,
     normalize_linebreaks as _normalize,
@@ -718,7 +718,7 @@ def pending_change_authors(model: Any, region: Any | None = None) -> list[str]:
     redlines = model.getRedlines()
     authors: list[str] = []
     seen: set[str] = set()
-    for rl in iter_elements_limited(redlines.createEnumeration(), redlines.getCount()):
+    for rl in held_redlines(redlines):
         if rl.getPropertyValue("RedlineType") not in record_changes.INSERT_DELETE_REDLINES:
             continue
         text, _start, _end = redline_bounds(rl)

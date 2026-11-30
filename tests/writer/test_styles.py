@@ -3027,6 +3027,20 @@ def test_flag_stacked_format_redlines_skips_walk_without_paragraph_format():
     assert res == {"status": "ok"}
 
 
+def test_flag_stacked_format_redlines_holds_redlines_until_scan_ends():
+    from plugin.writer import styles as fmt
+    from tests.writer.doc_builders import streaming_redlines_probe
+
+    redlines, released, seen_released_during_scan = streaming_redlines_probe()
+    doc = MagicMock()
+    doc.getRedlines.return_value = redlines
+    res: dict[str, object] = {"status": "ok"}
+    fmt._flag_stacked_format_redlines(res, doc, [MagicMock()])
+
+    assert seen_released_during_scan == [False]
+    assert released == [True]
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

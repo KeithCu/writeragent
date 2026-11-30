@@ -87,6 +87,25 @@ def test_scan_redlines_unreliable_when_count_exceeds_enum():
     assert total == 2
 
 
+def test_scan_redlines_holds_redlines_until_scan_ends():
+    from tests.writer.doc_builders import streaming_redlines_probe
+
+    redlines, released, seen_released_during_scan = streaming_redlines_probe()
+
+    class _Doc:
+        def getRedlines(self):
+            return redlines
+
+    def _on_item(rl):
+        rl.getPropertyValue("RedlineType")
+        return True
+
+    reliable, seen, total = scan_redlines(_Doc(), _on_item)
+    assert (reliable, seen, total) == (True, 2, 2)
+    assert seen_released_during_scan == [False]
+    assert released == [True]
+
+
 def test_snapshot_redline_ids_complete():
     class _Rl:
         def __init__(self, ident):

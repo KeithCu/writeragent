@@ -357,6 +357,42 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
     assert kept.formatting == html_import_styles.FORMATTING_REMAPPED
 
 
+@pytest.mark.parametrize(
+    ("initial", "sequence", "expected"),
+    [
+        (
+            html_import_styles.FORMATTING_UNCHANGED,
+            (html_import_styles.FORMATTING_UNCHANGED, html_import_styles.FORMATTING_KEPT),
+            html_import_styles.FORMATTING_KEPT,
+        ),
+        (
+            html_import_styles.FORMATTING_UNCHANGED,
+            (html_import_styles.FORMATTING_KEPT, html_import_styles.FORMATTING_UNCHANGED),
+            html_import_styles.FORMATTING_KEPT,
+        ),
+        (
+            html_import_styles.FORMATTING_UNCHANGED,
+            (html_import_styles.FORMATTING_UNCHANGED, html_import_styles.FORMATTING_FLATTENED),
+            html_import_styles.FORMATTING_FLATTENED,
+        ),
+        (
+            html_import_styles.FORMATTING_UNCHANGED,
+            (html_import_styles.FORMATTING_FLATTENED, html_import_styles.FORMATTING_KEPT),
+            html_import_styles.FORMATTING_FLATTENED,
+        ),
+    ],
+)
+def test_write_report_note_formatting_precedence(
+    initial: html_import_styles.FormattingOutcome,
+    sequence: tuple[html_import_styles.FormattingOutcome, ...],
+    expected: html_import_styles.FormattingOutcome,
+) -> None:
+    report = html_import_styles.WriteReport(formatting=initial)
+    for outcome in sequence:
+        report.note_formatting(outcome)
+    assert report.formatting == expected
+
+
 def test_decode_complete_character_references_only_decodes_with_semicolon() -> None:
     decode = html_import_styles.decode_complete_character_references
     assert decode("&sect 2o &amp;lt;") == "&sect 2o &lt;"

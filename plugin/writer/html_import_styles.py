@@ -755,11 +755,12 @@ MATH_POSITION_LOST = "formula position lost in the HTML import"
 LINK_TARGET_NOT_FOUND = "LINK_TARGET_NOT_FOUND"
 
 StyleSkipCode = Literal["STYLE_IGNORED_PARTIAL_MATCH"]
-FormattingOutcome = Literal["kept", "flattened", "remapped"]
+FormattingOutcome = Literal["kept", "flattened", "remapped", "unchanged"]
 
 FORMATTING_KEPT: FormattingOutcome = "kept"  # new text has the old runs' formatting
 FORMATTING_FLATTENED: FormattingOutcome = "flattened"  # recorded whole-range replace over several runs: one run's look after Accept
 FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
+FORMATTING_UNCHANGED: FormattingOutcome = "unchanged"  # visible text already matched; nothing was written
 
 
 @dataclass
@@ -781,9 +782,10 @@ class WriteReport:
     is internal (not reported): tables the import added, or None when not measured.
     ``formatting`` says how a plain replace treated character formatting: ``kept``,
     ``flattened`` (a recorded whole-range replace over several runs gave the new text one
-    run's look) or ``remapped`` (an untracked whole-range replace over several runs kept
-    run boundaries at their old offsets); the result message claims "(formatting preserved)"
-    only for ``kept``. all_matches merges one report per match with ``extend``.
+    run's look), ``remapped`` (an untracked whole-range replace over several runs kept
+    run boundaries at their old offsets), or ``unchanged`` (visible text already matched and
+    nothing was written); the result message claims "(formatting preserved)" only for
+    ``kept``. all_matches merges one report per match with ``extend``.
     """
 
     unapplied_para: list[str] = field(default_factory=list)
@@ -798,8 +800,12 @@ class WriteReport:
     formatting: FormattingOutcome = FORMATTING_KEPT
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
-        """Keep the first outcome that is not FORMATTING_KEPT; later kept replaces do not clear a loss."""
-        if self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED):
+        """Record the strongest formatting outcome: loss (flattened/remapped) > kept > unchanged."""
+        if outcome == FORMATTING_UNCHANGED:
+            return
+        if self.formatting == FORMATTING_UNCHANGED or (
+            self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED)
+        ):
             self.formatting = outcome
 
     def extend(self, other: WriteReport) -> None:

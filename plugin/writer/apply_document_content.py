@@ -413,8 +413,11 @@ def build_search_replace_response(
 
     A plain replace claims "(formatting preserved)" unless *report* says a whole-range replace
     over several runs flattened the formatting (recorded; the message says what is gone after
-    Accept) or remapped it by position (untracked; the claim is dropped).
+    Accept), remapped it by position (untracked; the claim is dropped), or wrote nothing because
+    the visible text was already identical.
     """
+    if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_UNCHANGED:
+        return {"status": "ok", "message": "No change needed (visible text is already identical).", "replaced_count": 0}
     if message is not None:
         msg = message
     elif replaced_count == 1:
@@ -911,6 +914,9 @@ class ApplyDocumentContent(ToolBase):
                 else []
             )
             report.links_retargeted, report.stale_links = retarget_renamed_links(session, doc, headings)
+            if use_preserve and (any(r.get("hyperlink_updated") for r in reports) or report.links_retargeted):
+                # The text matched but a link was rewritten: that is a change, so do not report no-change.
+                report.note_formatting(html_import_styles.FORMATTING_KEPT)
             return reports
 
         if batch:
@@ -1633,9 +1639,10 @@ class ApplyDocumentContent(ToolBase):
         max_limit_hit: bool,  # computed before skipping crossing matches so the cap note reflects all found hits
     ) -> dict[str, Any]:
         doc = ctx.doc
-        # replaced_count is the machine-readable success signal: 0 -> status "error" (a silent
-        # no-op surfaced as a failure), N>0 -> "ok". No matched_count/warning/partial-replace:
-        # if a replace raises mid-all_matches the existing abort behavior stands.
+        # replaced_count is the machine-readable replacement count: 0 with status "error" on a
+        # search miss, 0 with status "ok" when visible text already matches, and N>0 with "ok" when
+        # edits landed. No matched_count/warning/partial-replace: if a replace raises mid-all_matches
+        # the existing abort behavior stands.
         # Decide before any replace. An empty replacement that is the last text
         # in a table deletes the table instead of leaving an empty shell; those
         # matches are not also cleared as text (that would add a second redline).
@@ -1650,7 +1657,13 @@ class ApplyDocumentContent(ToolBase):
             ctx, params, [item for item in ranges if _table_and_name(item)[1] not in doomed_names]
         )
         count = 0
-        report = html_import_styles.WriteReport()
+        report = html_import_styles.WriteReport(
+            formatting=(
+                html_import_styles.FORMATTING_UNCHANGED
+                if params.use_preserve
+                else html_import_styles.FORMATTING_KEPT
+            )
+        )
         link_reports: list[dict[str, Any]] = []
         tracked_delete = False
         headings = headings_if_touched(doc, ranges)
@@ -1718,7 +1731,7 @@ class ApplyDocumentContent(ToolBase):
             resp = build_search_replace_response(count, use_preserve=params.use_preserve, report=report)
             if max_limit_hit:
                 resp["message"] += f" Note: Replacement stopped at the safety limit of {search_mod.MAX_SEARCH_REPLACEMENTS} to avoid excessive document changes. The document is not fully updated."
-            if count > 1:
+            if count > 1 and resp["replaced_count"] > 0:
                 resp["message"] += " edited_context shows the first occurrence's neighborhood."
             if doomed:
                 deletion = _table_deletion_result([name for _table, name in doomed], tracked_delete)
@@ -2021,7 +2034,13 @@ class ApplyDocumentContent(ToolBase):
             )
             return _table_deletion_result([name for _table, name in doomed], tracked_delete)
         _refuse_edits_over_pending_insertions(ctx, params, [found])
-        report = html_import_styles.WriteReport()
+        report = html_import_styles.WriteReport(
+            formatting=(
+                html_import_styles.FORMATTING_UNCHANGED
+                if params.use_preserve
+                else html_import_styles.FORMATTING_KEPT
+            )
+        )
         # A refused import (a table into a cell) is rolled back by Undo, which leaves the view
         # cursor at the match; put the user's selection back, as the insert paths do.
         with KeepViewSelection(uno_read(lambda: doc.getCurrentController(), None)):

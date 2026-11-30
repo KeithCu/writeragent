@@ -16,7 +16,7 @@ import logging
 import re
 from typing import Any, Callable, Collection
 
-from plugin.doc.text_helpers import iter_elements_limited
+from plugin.doc.text_helpers import iter_held_redlines
 from plugin.framework.errors import is_disposal
 from plugin.writer.record_changes import INSERT_DELETE_REDLINES
 from plugin.writer.review_authors import AGENT_AUTHORS
@@ -164,9 +164,8 @@ def scan_redlines(doc: Any, on_item: Callable[[Any], bool]) -> tuple[bool, int, 
     try:
         redlines = doc.getRedlines()
         total = int(redlines.getCount())
-        enum = redlines.createEnumeration()
     except Exception:
-        # Incomplete or dead doc: unreliable, NOT "zero pending / review complete".
+        # Incomplete or dead doc (getRedlines or getCount failed): unreliable, NOT "zero pending / review complete".
         # EditReviewSession._pending_tokens probes document_is_disposed before calling this; do not fold dispose into this.
         return False, 0, 0
     reliable = True
@@ -174,7 +173,7 @@ def scan_redlines(doc: Any, on_item: Callable[[Any], bool]) -> tuple[bool, int, 
     # Cap iterations at getCount(), not hasMoreElements() alone: auto-mocked UNO enumerations
     # (pytest MagicMock) return a truthy hasMoreElements forever and would hang otherwise.
     try:
-        for rl in iter_elements_limited(enum, total):
+        for rl in iter_held_redlines(redlines, total):
             seen += 1
             if not on_item(rl):
                 reliable = False

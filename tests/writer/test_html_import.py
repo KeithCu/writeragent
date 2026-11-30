@@ -2623,6 +2623,18 @@ def test_nbsp_space_offsets(text, expected):
     assert nbsp_space_offsets(text) == expected
 
 
+def test_pending_change_authors_holds_redlines_until_scan_ends():
+    from plugin.writer.html_import import pending_change_authors
+    from tests.writer.doc_builders import streaming_redlines_probe
+
+    redlines, released, seen_released_during_scan = streaming_redlines_probe()
+    model = MagicMock()
+    model.getRedlines.return_value = redlines
+    assert pending_change_authors(model) == []
+    assert seen_released_during_scan == [False]
+    assert released == [True]
+
+
 def test_insert_content_at_position_refuses_when_undo_locked():
     from plugin.doc.compound_undo import undo_unavailable_message
     from plugin.framework.errors import ToolExecutionError
