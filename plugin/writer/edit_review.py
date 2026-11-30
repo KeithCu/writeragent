@@ -237,9 +237,10 @@ def flag_untracked(result: dict[str, Any], doc: Any, message: str, *, replaced_p
     """Flag a Writer mutation, or the part of one, that was not recorded as a tracked change.
 
     *replaced_pending* means the text it replaced was struck as a tracked deletion, which keeps
-    ``pending_review``, ``tracked: False``, and the warning even if the review mode is off by now.
-    A result that ``flag_tracked`` already marked keeps ``tracked: True``, because part of the call
-    was recorded; only the warning is added for the part that was not.
+    ``pending_review``, ``tracked: False``, and the warning even if the review mode is off by now;
+    it also appends "Do not accept or reject it yourself." because that pending deletion belongs to
+    the user's review. A result that ``flag_tracked`` already marked keeps ``tracked: True``, because
+    part of the call was recorded; only the warning is added for the part that was not.
     """
     if result.get("status") != "ok" or not is_writer(doc):
         return
@@ -549,8 +550,9 @@ def commit_recorded_mutation(
 ) -> tuple[dict[str, Any] | None, bool]:
     """Run *mutate* recorded in a review session inside an undo transaction.
 
-    Combines ``run_in_review_session`` with ``commit_or_rollback_mutation`` and
-    returns ``(error, recording)``.
+    The review session wraps the undo transaction so that a rollback drops the session's
+    recorded changes (``session=session``) and the edit stays one Ctrl+Z step. Returns
+    ``(error, recording)``.
     """
     return run_in_review_session(
         doc,

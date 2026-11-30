@@ -1258,7 +1258,7 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
             raise RuntimeError("the replace removed a field or graphic")
 
-    outcome = commit_or_rollback(doc, title, mutate)
+    outcome = commit_or_rollback(doc, title, mutate, what="this header or footer replace")
     mut_exc = outcome.mutate_error
     if mut_exc is not None:
         raise ToolExecutionError(str(mut_exc)) from mut_exc
