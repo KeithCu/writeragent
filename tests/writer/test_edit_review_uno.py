@@ -989,3 +989,28 @@ def test_record_mutation_with_review_off_is_one_undo_step_and_rolls_back_on_rais
         with unittest.TestCase().assertRaises(ValueError):
             session.record_mutation(write_then_fail)
     assert text.getString() == "Alpha."
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_record_write_refuses_when_undo_locked_uno(ctx, doc):
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.edit_review import record_write
+
+    reset_body(doc, ctx, "")
+    um = doc.getUndoManager()
+    um.clear()
+    text = doc.getText()
+    text.insertString(text.getEnd(), "USER EDIT", False)
+    titles_before = tuple(um.getAllUndoActionTitles() or ())
+
+    um.lock()
+    try:
+        with unittest.TestCase().assertRaises(ToolExecutionError) as cm:
+            record_write(doc, ctx, lambda: text.insertString(text.getEnd(), " AGENT", False))
+    finally:
+        um.unlock()
+
+    assert cm.exception.code == "UNDO_UNAVAILABLE"
+    assert text.getString() == "USER EDIT"
+    assert tuple(um.getAllUndoActionTitles() or ()) == titles_before

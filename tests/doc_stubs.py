@@ -60,7 +60,14 @@ class WriterDocStub:
         self.url = f"test://{doc_type}"
         self._created = {}
         self._load_styles_calls = []
+        self._undo_manager = None
         self.CharacterCount = 0
+
+    def getUndoManager(self):
+        if self._undo_manager is None:
+            from plugin.tests.testing_utils import FakeUndoManager
+            self._undo_manager = FakeUndoManager()
+        return self._undo_manager
 
     def getText(self):
         class TextStub:
