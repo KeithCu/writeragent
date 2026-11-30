@@ -27,6 +27,7 @@ config:
     page: general
     label: OCR engine
     helper: OCR engine Docling uses. Every engine except RapidOCR must be installed in the Python venv; Settings → Python → Test lists the installed ones.
+    # options below is both the XDL fallback stub and the label source for ocr_backend_options; OS compatibility lives on OcrBackend.sys_platform.
     options_provider: plugin.vision.vision_common:ocr_backend_options
     options:
       - {value: rapidocr, label: "RapidOCR (default)"}

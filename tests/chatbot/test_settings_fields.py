@@ -620,6 +620,8 @@ def test_read_secret_in_background_calls_on_done_when_read_raises(monkeypatch):
 
 
 def test_build_module_field_specs_filters_options_by_platform_and_keeps_saved():
+    import sys
+
     manifest = {
         "name": "demo",
         "config": {
@@ -637,7 +639,7 @@ def test_build_module_field_specs_filters_options_by_platform_and_keeps_saved():
     }
     with (
         patch("plugin.chatbot.settings_fields.find_module_manifest", return_value=manifest),
-        patch("plugin.chatbot.settings_fields.sys.platform", "win32"),
+        patch.object(sys, "platform", "win32"),
         patch("plugin.chatbot.settings_fields.get_config", return_value="any_os"),
     ):
         specs = build_module_field_specs("demo", control_ids="flat")
@@ -646,7 +648,7 @@ def test_build_module_field_specs_filters_options_by_platform_and_keeps_saved():
     # Saved hidden value stays visible so the user can see and change it, and saves back cleanly.
     with (
         patch("plugin.chatbot.settings_fields.find_module_manifest", return_value=manifest),
-        patch("plugin.chatbot.settings_fields.sys.platform", "linux"),
+        patch.object(sys, "platform", "linux"),
         patch("plugin.chatbot.settings_fields.get_config", return_value="mac_only"),
         patch("plugin.chatbot.settings_fields.save") as mock_save,
     ):

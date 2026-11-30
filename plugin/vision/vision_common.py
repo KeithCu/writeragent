@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import re
-from typing import Any, cast
+from typing import Any
 
 from plugin.framework.constants import TESSERACT_PROGRAMS
 
@@ -233,7 +233,9 @@ class OcrBackend:
     # empty when the engine has no recognition-confidence filter.
     threshold_field: str = ""
     # sys.platform value the engine runs on ("" = any). Docling's OcrMacModel.__init__
-    # (models/stages/ocr/ocr_mac_model.py) refuses anything but "darwin".
+    # (models/stages/ocr/ocr_mac_model.py) refuses anything but "darwin", and
+    # NemotronOcrModel.validate_runtime (models/stages/ocr/nemotron_ocr_model.py:223)
+    # refuses anything but "linux".
     sys_platform: str = ""
     # Start of the ImportError/RuntimeError message Docling's model __init__ raises when the
     # engine passed pre-flight but cannot start (broken dependency, program that does not run).
@@ -277,6 +279,7 @@ OCR_BACKENDS: dict[str, OcrBackend] = {
         "NemotronOcrOptions",
         # Namespace package, so its real import failure arrives through startup_errors.
         ("nemotron_ocr",),
+        # startup_errors below still catches non-x86_64 Linux ("only supported on x86_64 machines").
         sys_platform="linux",
         install_hint=(
             "Nemotron OCR runs in a Python venv set up for it: Linux x86_64 with an NVIDIA GPU, a CUDA build "
@@ -300,14 +303,16 @@ OCR_BACKENDS: dict[str, OcrBackend] = {
 
 
 def ocr_backend_options(_services: Any = None) -> list[dict[str, Any]]:
-    """Return ocr_backend select options annotated with ``OcrBackend.sys_platform``."""
-    from plugin._manifest import MODULES
+    """Return ocr_backend options annotated with ``OcrBackend.sys_platform``.
 
-    modules = cast("list[dict[str, Any]]", MODULES)
-    vision = next((m for m in modules if m.get("name") == "vision"), None)
-    cfg = cast("dict[str, Any]", (vision or {}).get("config") or {})
-    ocr_cfg = cast("dict[str, Any]", cfg.get("ocr_backend") or {})
-    raw_opts = cast("list[Any]", ocr_cfg.get("options") or [])
+    Reads labels from module.yaml so ``OcrBackend.sys_platform`` stays the single
+    owner of OS compatibility and the dialog filter cannot drift from pre-flight.
+    """
+    # Host-only boundary: vision_common is also imported in the user venv where chatbot is absent.
+    from plugin.chatbot.settings_fields import find_module_manifest
+
+    vision = find_module_manifest("vision")
+    raw_opts = ((vision or {}).get("config") or {}).get("ocr_backend", {}).get("options") or []
     out: list[dict[str, Any]] = []
     for opt in raw_opts:
         if not isinstance(opt, dict):
