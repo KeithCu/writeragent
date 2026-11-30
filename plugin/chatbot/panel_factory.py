@@ -493,11 +493,6 @@ class ChatPanelElement(unohelper.Base, XUIElement):
 
     def _on_config_changed(self, **kwargs: Any) -> None:
         """Event bus listener for config changes."""
-        if self._released:
-            return
-        if not main.is_current():
-            main.post(self._refresh_controls_from_config)
-            return
         self._refresh_controls_from_config()
 
     def _on_keystore_unlocked(self, **_kwargs: Any) -> None:
@@ -660,7 +655,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         emit('config:changed') -> _refresh_controls_from_config in an infinite synchronous
         recursion loop on the main UI thread that freezes LibreOffice.
         """
-        # No-op once released. A config refresh queued by _on_config_changed
+        # No-op once released: a config:changed posted from a background save
         # can run after teardown and touch disposed controls.
         if self._released:
             return

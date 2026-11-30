@@ -4353,3 +4353,29 @@ def test_bare_data_uri_image_imports_as_picture_uno(ctx: Any, doc: Any) -> None:
     assert res.get("status") == "ok", res
     assert doc.getGraphicObjects().getCount() == 1
     assert "<img" not in doc.getText().getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_content_at_position_refuses_when_undo_locked_uno(ctx: Any, doc: Any) -> None:
+    import unittest
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import insert_content_at_position
+
+    reset_body(doc, ctx, "")
+    um = doc.getUndoManager()
+    um.clear()
+    text = doc.getText()
+    text.insertString(text.getEnd(), "USER EDIT", False)
+    titles_before = tuple(um.getAllUndoActionTitles() or ())
+
+    um.lock()
+    try:
+        with unittest.TestCase().assertRaises(ToolExecutionError) as cm:
+            insert_content_at_position(doc, ctx, "<p>AGENT</p>", "end")
+    finally:
+        um.unlock()
+
+    assert cm.exception.code == "UNDO_UNAVAILABLE"
+    assert text.getString() == "USER EDIT"
+    assert tuple(um.getAllUndoActionTitles() or ()) == titles_before

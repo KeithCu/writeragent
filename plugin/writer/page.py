@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.PageStyleLayout import ALL, LEFT, MIRRORED, RIGHT
 from com.sun.star.text.TextContentAnchorType import AT_CHARACTER
-from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback, undo_unavailable_error
+from plugin.doc.compound_undo import commit_or_rollback
 from plugin.doc.visual_helpers import color_param
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -1240,7 +1240,7 @@ def _character_anchor_in_matches(doc: Any, text_obj: Any, cursors: list[Any]) ->
 def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: str) -> tuple[int, int]:
     """setString from the last match backward. Returns (fields, shapes).
 
-    Refuses with UNDO_UNAVAILABLE, writing nothing, when LibreOffice is not recording undo.
+    Runs inside ``record_write``, which refuses with UNDO_UNAVAILABLE when undo is locked.
     A failed replace raises ToolExecutionError with the undo layer's code.
     A refused write that changed nothing raises the plain error.
     A failed before-scan raises before anything is written; a failed after-scan
@@ -1258,11 +1258,7 @@ def _apply_match_cursors(doc: Any, text_obj: Any, cursors: list[Any], new_text: 
         if len(after["fields"]) < len(before["fields"]) or len(after["images"]) < len(before["images"]):
             raise RuntimeError("the replace removed a field or graphic")
 
-    try:
-        outcome = commit_or_rollback(doc, title, mutate)
-    except UndoUnavailable as exc:
-        # Writing anyway would add no undo entry, so Ctrl+Z would revert the user's previous edit instead.
-        raise undo_unavailable_error("this header or footer replacement") from exc
+    outcome = commit_or_rollback(doc, title, mutate)
     mut_exc = outcome.mutate_error
     if mut_exc is not None:
         raise ToolExecutionError(str(mut_exc)) from mut_exc
