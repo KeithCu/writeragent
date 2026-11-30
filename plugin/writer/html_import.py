@@ -18,6 +18,7 @@ Not a text field — do not use ``TextField.Ruby``.
 from __future__ import annotations
 
 import contextlib
+import difflib
 import logging
 import re
 import uuid
@@ -385,7 +386,7 @@ def _restore_tab_marks(text_obj: Any, nonce: str) -> None:
 _SPACE_RUN_RE = re.compile(r"[ \xa0]+")
 
 
-def nbsp_space_offsets(text: str) -> list[int]:
+def nbsp_space_offsets(text: str, *, prev_char: str = "") -> list[int]:
     """Return offsets of U+00A0 in *text* that represent ordinary spaces after StarWriter import.
 
     ``XMLTextParagraphExport::exportCharacterData`` (``xmloff/source/text/txtparae.cxx:3757``)
@@ -393,10 +394,12 @@ def nbsp_space_offsets(text: str) -> list[int]:
     2nd+ spaces as ``<text:s/>``, which ``common/body.xsl:40-65`` (``write-breakable-whitespace``)
     emits as ``&#160;`` followed by alternating ``' '`` / ``&#160;``. Only at paragraph
     start (``bPrevCharIsSpace=true``) does an artifact run begin with ``\\xa0``.
-    Requiring offset 0 or ``run[0] == ' '`` preserves real NBSPs followed by a space
-    (e.g. ``Section 4.\\xa0 The``) and ``text:tab`` runs (``body.xsl:69``). Real leading
-    NBSP and ``a \\xa0b`` cannot be distinguished from ``text:s`` in XHTML and are an
-    accepted cost.
+    *prev_char* is the character immediately before *text* (``""`` at paragraph start,
+    ``" "`` after an ASCII space, or another character mid-paragraph). Requiring an
+    offset-0 run with ``prev_char in ("", " ")`` or ``run[0] == ' '`` preserves real NBSPs
+    followed by a space (e.g. ``Section 4.\\xa0 The``) and ``text:tab`` runs (``body.xsl:69``).
+    Real leading NBSP and ``a \\xa0b`` cannot be distinguished from ``text:s`` in XHTML and
+    are an accepted cost.
     """
     if "\xa0" not in text:
         return []
@@ -405,7 +408,7 @@ def nbsp_space_offsets(text: str) -> list[int]:
         run = m.group(0)
         if "\xa0" not in run:
             continue
-        if m.start() == 0 or run[0] == " ":
+        if (m.start() == 0 and prev_char in ("", " ")) or run[0] == " ":
             run_start = m.start()
             for idx, ch in enumerate(run):
                 if ch == "\xa0":
@@ -425,23 +428,39 @@ def normalize_nbsp_text(text: str, *, prev_char: str = "") -> str:
     lines = text.split("\n")
     out: list[str] = []
     for idx, line in enumerate(lines):
-        if "\xa0" not in line:
-            out.append(line)
-            continue
-        # Prefix a non-space sentinel + prev_char when not at paragraph start so offset-0
-        # NBSP is judged against the real preceding character rather than paragraph start.
-        prefix = ("x" + prev_char) if (idx == 0 and prev_char) else ""
-        offsets = nbsp_space_offsets(prefix + line)
+        offsets = nbsp_space_offsets(line, prev_char=prev_char if idx == 0 else "")
         if not offsets:
             out.append(line)
             continue
-        shift = len(prefix)
         chars = list(line)
         for pos in offsets:
-            if pos >= shift:
-                chars[pos - shift] = " "
+            chars[pos] = " "
         out.append("".join(chars))
     return "\n".join(out)
+
+
+def normalize_replaced_nbsp(old_text: str, new_text: str, *, prev_char: str = "") -> str:
+    """Normalize echoed ``\\xa0`` artifacts in *new_text* without altering NBSPs already in *old_text*."""
+    if "\xa0" not in new_text:
+        return new_text
+    if "\xa0" not in old_text:
+        return normalize_nbsp_text(new_text, prev_char=prev_char)
+    out: list[str] = []
+    matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        seg = new_text[j1:j2]
+        if not seg:
+            continue
+        if tag == "equal" or "\xa0" not in seg:
+            out.append(seg)
+            continue
+        if j1 == 0:
+            seg_prev = prev_char
+        else:
+            last = out[-1][-1] if out else new_text[j1 - 1]
+            seg_prev = "" if last == "\n" else last
+        out.append(normalize_nbsp_text(seg, prev_char=seg_prev))
+    return "".join(out)
 
 
 def char_before_range(text_range: Any) -> str:
@@ -856,6 +875,7 @@ def _insert_mixed_or_plain_html(
     block_paras = extracted.paras
     skipped_paras = extracted.skipped_para
     block_list_styles = extracted.list_styles
+    block_list_restarts = extracted.list_restarts
     # Expand literal \n and \t before StarWriter import, then hold inline tabs across import.
     clean = html_import_styles.expand_escapes(clean)
     clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
@@ -906,6 +926,7 @@ def _insert_mixed_or_plain_html(
             end=imported_end,
             paras=block_paras,
             list_styles=block_list_styles,
+            list_restarts=block_list_restarts,
         )
         # Parked cursor lives in this range's XText (which may be a cell, frame,
         # header, or footer, not just the body text) and lands right after the
@@ -2496,6 +2517,7 @@ def replace_xtext_with_html(
     block_paras = extracted.paras
     skipped_paras = extracted.skipped_para
     block_list_styles = extracted.list_styles
+    block_list_restarts = extracted.list_restarts
     prepared = ensure_html_linebreaks(clean)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     report = html_import_styles.WriteReport(
@@ -2534,6 +2556,7 @@ def replace_xtext_with_html(
                 block_styles,
                 paras=block_paras,
                 list_styles=block_list_styles,
+                list_restarts=block_list_restarts,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         _finish_html_import(
@@ -3010,7 +3033,7 @@ def replace_preserving_format(
     old_text = _normalize(target_range.getString())
     new_text = _normalize(new_text)
     if "\xa0" in new_text:
-        new_text = normalize_nbsp_text(new_text, prev_char=char_before_range(target_range))
+        new_text = normalize_replaced_nbsp(old_text, new_text, prev_char=char_before_range(target_range))
 
     if new_text == old_text:
         return False

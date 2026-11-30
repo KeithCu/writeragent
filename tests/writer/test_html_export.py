@@ -46,11 +46,15 @@ def _run_range_export(
     portions_fn=None,
     xhtml: str = "<p>Hello</p><p>Hello</p>",
     export_side_effect=None,
-    autostyle_return=({}, {}, {}, False),
+    autostyle_return=None,
     passthrough_semantic: bool = True,
 ):
     """Run _range_to_content_via_temp_doc with standard mocked collaborators."""
     from contextlib import ExitStack
+    from plugin.writer.html_export import _AutostyleMaps
+
+    if autostyle_return is None:
+        autostyle_return = _AutostyleMaps(has_ruby=False)
 
     temp_doc = temp_doc if temp_doc is not None else MagicMock()
     temp_text = MagicMock()
@@ -101,7 +105,7 @@ def _run_range_export(
             stack.enter_context(
                 patch(
                     "plugin.writer.html_export.xhtml_post.xhtml_to_semantic_html",
-                    side_effect=lambda xhtml_arg, parents, overrides, list_styles=None: xhtml_arg,
+                    side_effect=lambda xhtml_arg, *args, **kwargs: xhtml_arg,
                 )
             )
         html = _range_to_content_via_temp_doc(
@@ -178,7 +182,7 @@ def test_empty_xhtml_export_of_a_document_with_text_falls_back():
     from plugin.writer import html_export
 
     with patch.object(html_export, "_export_xhtml", return_value=""), \
-         patch.object(html_export, "_autostyle_maps", return_value=({}, {}, {}, None)), \
+         patch.object(html_export, "_autostyle_maps", return_value=html_export._AutostyleMaps()), \
          patch("plugin.writer.html_export.with_temp_buffer") as buf, \
          patch("builtins.open") as opener:
         buf.return_value.__enter__.return_value = ("/tmp/x.html", "file:///tmp/x.html")
@@ -211,8 +215,8 @@ def test_full_export_happy_path_produces_no_fallback_warning():
     warnings: list[str] = []
     with (
         patch.object(html_export, "_export_xhtml", return_value="<p>x</p>"),
-        patch.object(html_export, "_autostyle_maps", return_value=({}, {}, {}, False)),
-        patch("plugin.writer.xhtml_style_postprocess.xhtml_to_semantic_html", side_effect=lambda xhtml, parents, overrides, list_styles=None: xhtml),
+        patch.object(html_export, "_autostyle_maps", return_value=html_export._AutostyleMaps(has_ruby=False)),
+        patch("plugin.writer.xhtml_style_postprocess.xhtml_to_semantic_html", side_effect=lambda xhtml, *args, **kwargs: xhtml),
         patch("plugin.writer.html_export.inject_exported_math_tex", side_effect=lambda model, ctx, content: content),
         patch("plugin.writer.html_ruby.inject_ruby_from_model", side_effect=lambda model, content, spans: content),
     ):
@@ -225,7 +229,7 @@ def test_an_empty_document_still_reads_as_empty():
     from plugin.writer import html_export
 
     with patch.object(html_export, "_export_xhtml", return_value=""), \
-         patch.object(html_export, "_autostyle_maps", return_value=({}, {}, {}, None)):
+         patch.object(html_export, "_autostyle_maps", return_value=html_export._AutostyleMaps()):
         assert html_export.document_to_content(_content_doc(""), None) == ""
 def test_shorten_outline_anchor_ids_replaces_picture_data_in_heading_anchor():
     from plugin.writer.html_export import shorten_outline_anchor_ids
@@ -505,12 +509,12 @@ def test_document_to_content_max_chars_does_not_split_a_tag():
     long_html = '<p><a href="https://example.com/very-long-path">visible</a></p>'
     with (
         patch.object(html_export, "_export_xhtml", return_value=long_html),
-        patch.object(html_export, "_autostyle_maps", return_value=({}, {}, {}, False)),
+        patch.object(html_export, "_autostyle_maps", return_value=html_export._AutostyleMaps(has_ruby=False)),
         patch.object(html_export, "inject_exported_math_tex", side_effect=lambda model, ctx, content: content),
         patch.object(html_ruby, "inject_ruby_from_model", side_effect=lambda model, content, fodt_has_ruby=None: content),
         patch(
             "plugin.writer.html_export.xhtml_post.xhtml_to_semantic_html",
-            side_effect=lambda xhtml, parents, overrides, list_styles=None: xhtml,
+            side_effect=lambda xhtml, *args, **kwargs: xhtml,
         ),
     ):
         out = html_export.document_to_content(_content_doc(), None, max_chars=12)
@@ -880,11 +884,13 @@ def test_substitute_math_placeholders_entities_and_fallback():
 
 def test_range_export_skips_flat_odf_when_no_autostyle():
     """Flat ODF is skipped when XHTML contains no paragraph-P<digits> autostyle classes."""
+    from plugin.writer.html_export import _AutostyleMaps
+
     # Case 1: XHTML with paragraph-Text_20_body does not call _autostyle_maps
     out_named, _c1, _td1, autostyle_mock1 = _run_range_export(
         [_para("Text body")],
         xhtml='<html><body><p class="paragraph-Text_20_body">Hello</p></body></html>',
-        autostyle_return=({"P1": "Standard"}, {"P1": "margin:0"}, {}, False),
+        autostyle_return=_AutostyleMaps(parents={"P1": "Standard"}, overrides={"P1": "margin:0"}, has_ruby=False),
         passthrough_semantic=False,
     )
     autostyle_mock1.assert_not_called()
@@ -894,7 +900,7 @@ def test_range_export_skips_flat_odf_when_no_autostyle():
     out_auto, _c2, temp_doc2, autostyle_mock2 = _run_range_export(
         [_para("Text body")],
         xhtml='<html><body><p class="paragraph-P1">Hello</p></body></html>',
-        autostyle_return=({"P1": "Standard"}, {"P1": "color:red"}, {}, False),
+        autostyle_return=_AutostyleMaps(parents={"P1": "Standard"}, overrides={"P1": "color:red"}, has_ruby=False),
         passthrough_semantic=False,
     )
     autostyle_mock2.assert_called_once_with(temp_doc2, None)

@@ -455,6 +455,8 @@ def test_read_then_write_custom_list_styles_and_bullets_uno(ctx, doc):
         blocks = [
             ("WWNum1", "Alpha one"),
             ("WWNum1", "Alpha two"),
+            ("", "Explanatory paragraph"),
+            ("WWNum1", "Alpha continues"),
             ("", "Between alpha lists"),
             ("WWNum1", "Alpha restart"),
             ("", "Before roman"),
@@ -485,6 +487,7 @@ def test_read_then_write_custom_list_styles_and_bullets_uno(ctx, doc):
         assert 'data-lo-list="WWNum2"' in xhtml, xhtml
         assert 'data-lo-list="WWNum3"' in xhtml, xhtml
         assert 'data-lo-list="List 1"' in xhtml, xhtml
+        assert 'data-lo-list-restart="1"' in xhtml, xhtml
         assert "ListLabel_20_1" in xhtml, xhtml
 
         doc.setPropertyValue("RecordChanges", record)
@@ -499,6 +502,7 @@ def test_read_then_write_custom_list_styles_and_bullets_uno(ctx, doc):
         by_text = {p["text"].rstrip("\xa0"): p for p in _iter_paras(doc)}
         _assert_list_item(by_text["Alpha one"], level=0, label="(a)", style="WWNum1", numbering_type=1)
         _assert_list_item(by_text["Alpha two"], level=0, label="(b)", style="WWNum1", numbering_type=1)
+        _assert_list_item(by_text["Alpha continues"], level=0, label="(c)", style="WWNum1", numbering_type=1)
         _assert_list_item(by_text["Alpha restart"], level=0, label="(a)", style="WWNum1", numbering_type=1)
         _assert_list_item(by_text["Roman one"], level=0, label="(i)", style="WWNum2", numbering_type=3)
         _assert_list_item(by_text["Roman two"], level=0, label="(ii)", style="WWNum2", numbering_type=3)

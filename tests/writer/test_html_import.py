@@ -2643,6 +2643,33 @@ def test_normalize_nbsp_text(text, prev_char, expected):
     assert normalize_nbsp_text(text, prev_char=prev_char) == expected
 
 
+@pytest.mark.parametrize(
+    ("old_text", "new_text", "prev_char", "expected"),
+    [
+        ("\xa0\xa0By: Alice", "\xa0\xa0By: Bob", "", "\xa0\xa0By: Bob"),
+        ("\xa0\n\xa0\xa0By: Alice\n\xa0", "\xa0\n\xa0\xa0By: Bob\n\xa0", "", "\xa0\n\xa0\xa0By: Bob\n\xa0"),
+        (
+            "Alpha old\n\xa0\xa0By: Firm\nBeta old",
+            "Alpha new\n\xa0\xa0By: Firm\nBeta new",
+            "",
+            "Alpha new\n\xa0\xa0By: Firm\nBeta new",
+        ),
+        ("Text  two spaces.", "Text \xa0two spaces.", "", "Text  two spaces."),
+        (
+            "\xa0\xa0By: Alice  end",
+            "\xa0\xa0By: Bob \xa0end",
+            "",
+            "\xa0\xa0By: Bob  end",
+        ),
+        ("old", "new \xa0spaces and\xa0nbsp", ".", "new  spaces and\xa0nbsp"),
+    ],
+)
+def test_normalize_replaced_nbsp_preserves_existing_doc_nbsp(old_text, new_text, prev_char, expected):
+    from plugin.writer.html_import import normalize_replaced_nbsp
+
+    assert normalize_replaced_nbsp(old_text, new_text, prev_char=prev_char) == expected
+
+
 def test_html_to_plain_text_strips_export_list_labels():
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.html_import import html_to_plain_text

@@ -144,6 +144,11 @@ _FODT_AUTO_STYLES_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _FODT_LIST_STYLE_DECL_RE = re.compile(r'<text:list-style\b[^>]*\bstyle:name="([^"]*)"', re.IGNORECASE)
+_FODT_BODY_TEXT_RE = re.compile(r"<office:text\b[^>]*>(.*)</office:text>", re.IGNORECASE | re.DOTALL)
+_FODT_LIST_WALK_RE = re.compile(
+    r"<(/?)(table:table|text:list-item|text:list-header|text:list)(?=[\s/>])([^>]*?)(/?)>",
+    re.IGNORECASE,
+)
 # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2806 (create-list-style) translates
 # these characters to '_' when writing a list-item paragraph's class attribute.
 _LIST_CLASS_TRANS = str.maketrans(".,;: %()[]/+\\", "_____________")
@@ -194,6 +199,15 @@ def parse_fodt_autostyles(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
     return parents, overrides
 
 
+def _fodt_auto_list_names(text: str) -> set[str]:
+    # crosshair: off
+    auto_lists: set[str] = set()
+    for block in _FODT_AUTO_STYLES_RE.findall(text):
+        for lm in _FODT_LIST_STYLE_DECL_RE.finditer(block):
+            auto_lists.add(_html.unescape(lm.group(1)))
+    return auto_lists
+
+
 def parse_fodt_list_styles(fodt: str) -> dict[str, str]:
     """Map paragraph style and autostyle names in *fodt* to their named UNO list style.
 
@@ -203,10 +217,7 @@ def parse_fodt_list_styles(fodt: str) -> dict[str, str]:
     """
     # crosshair: off
     text = fodt if type(fodt) is str else ""
-    auto_lists: set[str] = set()
-    for block in _FODT_AUTO_STYLES_RE.findall(text):
-        for lm in _FODT_LIST_STYLE_DECL_RE.finditer(block):
-            auto_lists.add(_html.unescape(lm.group(1)))
+    auto_lists = _fodt_auto_list_names(text)
     result: dict[str, str] = {}
     for m in _FODT_PARA_STYLE_RE.finditer(text):
         head = m.group(1) + m.group(2)
@@ -224,6 +235,71 @@ def parse_fodt_list_styles(fodt: str) -> dict[str, str]:
         if translated != style_name:
             result[translated] = uno_list
     return result
+
+
+def parse_fodt_list_restarts(fodt: str) -> dict[int, int]:
+    """Return ``{li_index: start_value}`` for body list items (outside tables) that restart numbering.
+
+    An item restarts when its ``<text:list-item>`` carries ``text:start-value="N"`` (``N >= 1``),
+    or when it opens a subsequent top-level ``<text:list>`` with a previously seen named
+    ``text:style-name`` and neither ``text:continue-numbering="true"`` nor ``text:continue-list``.
+    """
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    if "<text:list" not in text:
+        return {}
+    auto_lists = _fodt_auto_list_names(text)
+    body_m = _FODT_BODY_TEXT_RE.search(text)
+    body = _TRACKED_CHANGES_RE.sub("", body_m.group(1) if body_m else text)
+    table_depth = 0
+    item_index = 0
+    seen_named: set[str] = set()
+    list_stack: list[list[bool]] = []
+    restarts: dict[int, int] = {}
+    for m in _FODT_LIST_WALK_RE.finditer(body):
+        closing = bool(m.group(1))
+        tag = m.group(2).lower()
+        attrs = m.group(3)
+        self_close = bool(m.group(4))
+        if tag == "table:table":
+            if closing:
+                table_depth = max(0, table_depth - 1)
+            elif not self_close:
+                table_depth += 1
+            continue
+        if table_depth > 0:
+            continue
+        if tag == "text:list":
+            if closing:
+                if list_stack:
+                    list_stack.pop()
+                continue
+            style_m = re.search(r'text:style-name="([^"]*)"', attrs)
+            raw_style = _html.unescape(style_m.group(1)) if style_m else ""
+            is_named = bool(raw_style and raw_style != "Outline" and raw_style not in auto_lists)
+            continues = bool(
+                re.search(r'text:continue-numbering="true"|text:continue-list="[^"]+"', attrs)
+            )
+            restarts_first = bool(not list_stack and is_named and raw_style in seen_named and not continues)
+            if not list_stack and is_named:
+                seen_named.add(raw_style)
+            if not self_close:
+                list_stack.append([restarts_first])
+        elif not closing:
+            idx = item_index
+            item_index += 1
+            parent_restarts = False
+            if list_stack and list_stack[-1][0]:
+                parent_restarts = True
+                list_stack[-1][0] = False
+            sv_m = re.search(r'text:start-value="(\d+)"', attrs)
+            if sv_m:
+                sv = int(sv_m.group(1))
+                if sv >= 1:
+                    restarts[idx] = sv
+            elif parent_restarts:
+                restarts[idx] = 1
+    return restarts
 
 
 @deal.post(lambda result: isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], dict) and isinstance(result[1], dict))
@@ -330,6 +406,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
+    _list_restarts: dict[int, int]
+    _restore_tabs: bool
+    _li_index: int
+    _prev_char: str
     _colliding_tokens: set[str]
     _norm: dict[str, str]
     _open: list[str]
@@ -343,6 +423,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         autostyle_parents: dict[str, str] | None = None,
         autostyle_overrides: dict[str, str] | None = None,
         autostyle_list_styles: dict[str, str] | None = None,
+        list_restarts: dict[int, int] | None = None,
+        has_tabs: bool | None = None,
     ) -> None:
         # crosshair: off
         super().__init__()
@@ -350,6 +432,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._autostyle_parents = autostyle_parents or {}
         self._autostyle_overrides = autostyle_overrides or {}
         self._list_styles = autostyle_list_styles or {}
+        self._list_restarts = list_restarts or {}
+        self._restore_tabs = has_tabs is not False
+        self._li_index = 0
+        self._prev_char = ""
         self._open = []
         self._box_next = False
         self._block_stack = []
@@ -485,19 +571,24 @@ class _SemanticTransformer(HtmlPassthroughParser):
             data = data.replace(DELETED_MARK, "")
             if not data:
                 return
-        data = _restore_exported_tabs(data)
+        if self._restore_tabs:
+            data = _restore_exported_tabs(data, prev_char=self._prev_char)
+        if data:
+            self._prev_char = data[-1]
         super().handle_data(data)
 
     def handle_entityref(self, name: str) -> None:
         # crosshair: off
         if self._in_frame_after_box():
             return
+        self._prev_char = "\xa0" if name == "nbsp" else "x"
         super().handle_entityref(name)
 
     def handle_charref(self, name: str) -> None:
         # crosshair: off
         if self._in_frame_after_box():
             return
+        self._prev_char = "\xa0" if name.lower() in ("160", "xa0") else "x"
         super().handle_charref(name)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -507,6 +598,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if t in ("div", "span"):
             self._open.append("box" if self._box_next else "")
             self._box_next = False
+        if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "br", "hr", "ul", "ol"):
+            self._prev_char = ""
         if t == "table":
             self._table_depth += 1
             self._out.append(raw)
@@ -514,6 +607,11 @@ class _SemanticTransformer(HtmlPassthroughParser):
             # A paragraph that holds a frame (an image) is exported as <div class="paragraph-X">:
             # it is one Writer paragraph, so it gets its data-lo-style like a <p>. Without it the
             # write side's positional styles would skip that paragraph and shift the next ones.
+            if t == "li" and self._table_depth == 0:
+                start_val = self._list_restarts.get(self._li_index)
+                self._li_index += 1
+                if start_val is not None:
+                    raw = inject_attr(raw, ' data-lo-list-restart="%d"' % start_val)
             self._block_stack.append(_OpenBlock(t, len(self._out)))
             self._out.append(self._rewrite_block(raw, attrs))
         elif t in ("ul", "ol"):
@@ -539,6 +637,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
     def handle_endtag(self, tag: str) -> None:
         # crosshair: off
         t = tag.lower()
+        if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "ul", "ol"):
+            self._prev_char = ""
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
             if closed == "box" and self._open:
@@ -620,16 +720,27 @@ def _drop_image_title_text(body: str) -> str:
 
 # filter/source/xslt/odf2xhtml/export/common/body.xsl:69 (template text:tab) calls
 # write-breakable-whitespace(8), emitting four alternating U+00A0 / ASCII-space pairs.
-# Requiring no preceding space/NBSP keeps mid-paragraph <text:s> runs (which start with ' '),
-# and disallowing a trailing NBSP avoids splitting odd-length alternating runs.
+# Requiring no preceding space/NBSP (including across inline tag boundaries via _prev_char)
+# keeps mid-paragraph <text:s> runs (which start with ' '), and disallowing a trailing NBSP
+# avoids splitting odd-length alternating runs. At paragraph start, xmloff
+# (xmloff/source/text/txtparae.cxx:3757) writes 8*k leading spaces as <text:s text:c="8"/>
+# with no literal first space, producing identical bytes: when the flat-ODF sidecar reports
+# has_tabs=False this pass is skipped altogether; when the document also contains <text:tab>
+# (or no sidecar ran), mapping 8*k leading spaces at paragraph start to '\t' is an accepted cost.
 _EXPORT_TAB_RE = re.compile(r"(?<![ \xa0])((?:\xa0 ){4})+(?!\xa0)")
 
 
-def _restore_exported_tabs(text: str) -> str:
+def _restore_exported_tabs(text: str, *, prev_char: str = "") -> str:
     # crosshair: off
     if "\xa0 " not in text:
         return text
-    return _EXPORT_TAB_RE.sub(lambda m: "\t" * (len(m.group(0)) // 8), text)
+
+    def _sub(m: re.Match[str]) -> str:
+        if m.start() == 0 and prev_char in (" ", "\xa0"):
+            return m.group(0)
+        return "\t" * (len(m.group(0)) // 8)
+
+    return _EXPORT_TAB_RE.sub(_sub, text)
 
 
 def xhtml_to_semantic_html(
@@ -637,6 +748,9 @@ def xhtml_to_semantic_html(
     autostyle_parents: dict[str, str] | None = None,
     autostyle_overrides: dict[str, str] | None = None,
     autostyle_list_styles: dict[str, str] | None = None,
+    *,
+    list_restarts: dict[int, int] | None = None,
+    has_tabs: bool | None = None,
 ) -> str:
     """Convert raw LO ``XHTML Writer File`` output to the agent-facing semantic HTML.
 
@@ -645,12 +759,13 @@ def xhtml_to_semantic_html(
     paragraphs. Pure string work — fully unit-testable without LibreOffice.
 
     *autostyle_parents* — ``{Pn: parent_style_name}``, *autostyle_overrides* —
-    ``{Pn: css}``, and *autostyle_list_styles* — ``{style: uno_list_style_name}``,
-    all from ``parse_fodt_autostyles`` / ``parse_fodt_list_styles`` on a paired
-    flat-ODF export, joined by style/autostyle name, not block index. The parent
-    recovers the base style name after a StarWriter write→read when the CSS
-    fingerprint fails; overrides are emitted as ``data-lo-para`` and named list
-    styles on list items as ``data-lo-list`` outside tables.
+    ``{Pn: css}``, *autostyle_list_styles* — ``{style: uno_list_style_name}``, and
+    *list_restarts* — ``{li_index: start_value}``, all from the paired flat-ODF export.
+    The parent recovers the base style name after a StarWriter write→read when the CSS
+    fingerprint fails; overrides are emitted as ``data-lo-para``, named list styles on
+    list items as ``data-lo-list``, and restarts as ``data-lo-list-restart`` outside tables.
+    *has_tabs* is False when the flat-ODF sidecar contains no ``<text:tab``, skipping the
+    8-char tab-run mapping so 8 leading spaces at paragraph start stay spaces.
     """
     # crosshair: off
     raw_map, norm_map = parse_style_block(full_xhtml)
@@ -661,7 +776,13 @@ def xhtml_to_semantic_html(
         )
     )
     tr = _SemanticTransformer(
-        raw_map, norm_map, autostyle_parents, autostyle_overrides, autostyle_list_styles
+        raw_map,
+        norm_map,
+        autostyle_parents,
+        autostyle_overrides,
+        autostyle_list_styles,
+        list_restarts=list_restarts,
+        has_tabs=has_tabs,
     )
     tr.feed(body)
     tr.close()

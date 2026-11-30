@@ -48,9 +48,11 @@ project does not turn it on for these tests.
 - Named list styles (such as `Numbering 123`, `Numbering abc`, `List 1`, or
   Word-origin `WWNum*` styles) are carried across read-then-write via `data-lo-list`
   (parsed from the flat-ODF sidecar, skipping automatic `L*` list styles and
-  `Outline`) and re-applied as `NumberingStyleName` after HTML import, with
-  `ParaIsNumberingRestart` set when a second list in the same import reuses the
-  same named style.
+  `Outline`) and re-applied as `NumberingStyleName` after HTML import. Interrupted
+  lists without `data-lo-list-restart` continue numbering under the named list style,
+  while `data-lo-list-restart` (from FODT `text:start-value` or a subsequent
+  non-continuing `<text:list>`) sets `ParaIsNumberingRestart` (and
+  `NumberingStartValue` when greater than 1).
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

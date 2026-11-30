@@ -93,7 +93,7 @@ from plugin.writer import review_scan as _review_scan
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
 from plugin.writer.html_import import (
     char_before_range,
-    normalize_nbsp_text,
+    normalize_replaced_nbsp,
     replace_preserving_format,
     whole_replace_keeps_formatting,
 )
@@ -1315,7 +1315,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     """
     split_author = review and review_authors.split_author_colors()
     if "\xa0" in new_text:
-        new_text = normalize_nbsp_text(new_text, prev_char=char_before_range(found))
+        new_text = normalize_replaced_nbsp(found.getString(), new_text, prev_char=char_before_range(found))
 
     def _whole() -> html_import_styles.FormattingOutcome:
         original = found.getString()

@@ -4659,3 +4659,18 @@ def test_plain_text_inline_insert_and_search_replace_normalize_nbsp_uno(ctx: Any
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert body_texts(doc.getText()) == ["Text  two spaces."]
+
+    # 4. Echoing real leading NBSPs unchanged while editing another word keeps those NBSPs untouched:
+    for record in (False, True):
+        _seed("\xa0\xa0By: Alice")
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            kept = apply_tool.execute(
+                tctx, target="search", old_content="\xa0\xa0By: Alice", content="\xa0\xa0By: Bob"
+            )
+            assert kept.get("status") == "ok", kept
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert body_texts(doc.getText()) == ["\xa0\xa0By: Bob"]

@@ -409,17 +409,17 @@ def test_nested_blocks_share_one_style_slot():
             '<blockquote><p data-lo-style="Quotations">q</p></blockquote>'
             '<ul><li><p data-lo-style="Standard">a</p></li><li><p data-lo-style="Standard">b</p></li></ul>'
             '<h2 data-lo-style="Heading2">D</h2>')
-    clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(html)
-    assert styles == ["Heading1", "Quotations", "Standard", "Standard", "Heading2"]
-    assert "data-lo-style" not in clean
+    res = extract_block_lo_styles(html)
+    assert res.styles == ["Heading1", "Quotations", "Standard", "Standard", "Heading2"]
+    assert "data-lo-style" not in res.html
 
 
 def test_second_block_inside_a_block_gets_its_own_slot():
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(
+    res = extract_block_lo_styles(
         '<li data-lo-style="List"><p>a</p><p data-lo-style="Standard">b</p></li><p data-lo-style="Standard">c</p>')
-    assert styles == ["List", "Standard", "Standard"]
+    assert res.styles == ["List", "Standard", "Standard"]
 
 
 def test_block_styles_stop_at_the_end_of_the_import():
@@ -545,9 +545,8 @@ def test_apply_block_lo_styles_skips_when_style_already_matches():
 def test_styled_div_is_a_slot_and_plain_div_is_not(value, value_2):
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(
-        value)
-    assert styles == ["Standard", value_2]
+    res = extract_block_lo_styles(value)
+    assert res.styles == ["Standard", value_2]
 
 
 def test_parse_data_lo_para_text_align_center():
@@ -704,9 +703,10 @@ def test_round_trip_read_fodt_autostyle_value():
     assert dropped == []
 
     html = f'<p data-lo-para="{emitted}">Clause text</p>'
-    clean, styles, paras, skipped, _lists = html_import_styles.extract_block_lo_styles(html)
-    assert clean == "<p>Clause text</p>"
-    assert paras == [emitted]
+    extracted = html_import_styles.extract_block_lo_styles(html)
+    assert extracted.html == "<p>Clause text</p>"
+    assert extracted.paras == [emitted]
+    styles, paras = extracted.styles, extracted.paras
 
     model = MagicMock()
     fam = MagicMock()
@@ -838,12 +838,12 @@ def test_extractor_handles_data_lo_para():
             '<p data-lo-para="margin-left:1cm">Indented quote</p>'
             '</blockquote>'
             '<p data-lo-para="text-align:right">Only para</p>')
-    clean, styles, paras, skipped, _lists = extract_block_lo_styles(html)
-    assert "data-lo-para" not in clean
-    assert "data-lo-style" not in clean
-    assert styles == ["Quotations", None]
-    assert paras == ["margin-left:1cm", "text-align:right"]
-    assert skipped == []
+    res = extract_block_lo_styles(html)
+    assert "data-lo-para" not in res.html
+    assert "data-lo-style" not in res.html
+    assert res.styles == ["Quotations", None]
+    assert res.paras == ["margin-left:1cm", "text-align:right"]
+    assert res.skipped_para == []
 
 
 def test_apply_block_lo_styles_cursor_walk_no_prefix_enumeration():
@@ -1072,7 +1072,7 @@ def test_extract_block_lo_styles_drops_empty_block_before_content(empty_block: s
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = f'<p data-lo-style="Standard">A</p>{empty_block}<h1 data-lo-style="Heading1">B</h1>'
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(html)
+    styles = extract_block_lo_styles(html).styles
     assert styles[0] == "Standard"
     assert styles[-1] == "Heading1"
     assert "Textbody" not in styles
@@ -1086,7 +1086,7 @@ def test_extract_block_lo_styles_keeps_alignment_after_empty_first_blockquote_pa
         '<blockquote data-lo-style="Textbody"><p></p><p>Inner</p></blockquote>'
         '<h1 data-lo-style="Heading1">B</h1>'
     )
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(html)
+    styles = extract_block_lo_styles(html).styles
     assert len(styles) == 3
     assert styles[0] == "Standard"
     assert styles[-1] == "Heading1"
@@ -1104,8 +1104,7 @@ def test_extract_block_lo_styles_keeps_non_empty_blocks(kept_block: str, expecte
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = f'<p data-lo-style="Standard">A</p>{kept_block}<h1 data-lo-style="Heading1">B</h1>'
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(html)
-    assert styles == ["Standard", expected_style, "Heading1"]
+    assert extract_block_lo_styles(html).styles == ["Standard", expected_style, "Heading1"]
 
 
 def test_extract_block_lo_styles_keeps_trailing_empty_block_and_reports_dropped_para():
@@ -1117,10 +1116,10 @@ def test_extract_block_lo_styles_keeps_trailing_empty_block_and_reports_dropped_
         '<p data-lo-style="Heading1">B</p>'
         '<p data-lo-style="Quotations"></p>'
     )
-    _clean, styles, paras, skipped, _lists = extract_block_lo_styles(html)
-    assert styles == ["Standard", "Heading1", "Quotations"]
-    assert paras == [None, None, None]
-    assert skipped == ["margin-left:1cm"]
+    res = extract_block_lo_styles(html)
+    assert res.styles == ["Standard", "Heading1", "Quotations"]
+    assert res.paras == [None, None, None]
+    assert res.skipped_para == ["margin-left:1cm"]
 
 
 @pytest.mark.parametrize("hr_tag", ["<hr>", "<hr/>"])
@@ -1128,8 +1127,7 @@ def test_extract_block_lo_styles_allocates_slot_for_hr(hr_tag: str):
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = f'<p data-lo-style="Heading1">A</p>{hr_tag}<p data-lo-style="Quotations">B</p>'
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(html)
-    assert styles == ["Heading1", None, "Quotations"]
+    assert extract_block_lo_styles(html).styles == ["Heading1", None, "Quotations"]
 
 
 def test_extract_block_lo_styles_nested_list_does_not_share_outer_li_slot():
@@ -1141,15 +1139,13 @@ def test_extract_block_lo_styles_nested_list_does_not_share_outer_li_slot():
         '</li></ul>'
         '<p data-lo-style="Quotations">After</p>'
     )
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(html)
-    assert styles == ["List1", "List2", "Quotations"]
+    assert extract_block_lo_styles(html).styles == ["List1", "List2", "Quotations"]
 
     exported_nested = (
         '<ul><li><ul><li><p data-lo-style="Heading2">InnerOnly</p></li></ul></li></ul>'
         '<p data-lo-style="Quotations">After</p>'
     )
-    _clean2, styles2, _paras2, _skipped2, _lists2 = extract_block_lo_styles(exported_nested)
-    assert styles2 == ["Heading2", "Quotations"]
+    assert extract_block_lo_styles(exported_nested).styles == ["Heading2", "Quotations"]
 
 
 def test_block_summarizer_marks_filled_on_text_and_hr():
@@ -1212,8 +1208,7 @@ def test_block_summarizer_marks_filled_on_text_and_hr():
 def test_extract_block_lo_styles_nested_and_void_shapes(html: str, expected: list[str | None]):
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
-    _clean, styles, _paras, _skipped, _lists = extract_block_lo_styles(html)
-    assert styles == expected
+    assert extract_block_lo_styles(html).styles == expected
 
 
 def test_strip_export_heading_numbers():
@@ -1330,13 +1325,14 @@ def test_extract_block_lo_styles_collects_and_strips_data_lo_list():
 
     html = (
         '<ol><li><p data-lo-list="WWNum1">Alpha</p></li>'
-        '<li><p data-lo-list="WWNum1">Beta</p></li></ol>'
+        '<li data-lo-list-restart="1"><p data-lo-list="WWNum1">Beta</p></li></ol>'
         '<p data-lo-style="Standard">Body</p>'
-        '<table><tr><td><ol><li><p data-lo-list="WWNum2">Cell</p></li></ol></td></tr></table>'
+        '<table><tr><td><ol><li data-lo-list-restart="1"><p data-lo-list="WWNum2">Cell</p></li></ol></td></tr></table>'
     )
     extracted = extract_block_lo_styles(html)
     assert "data-lo-list" not in extracted.html
     assert extracted.list_styles == ["WWNum1", "WWNum1", None]
+    assert extracted.list_restarts == [None, 1, None]
     assert extracted.styles == [None, None, "Standard"]
 
 
@@ -1354,10 +1350,15 @@ def test_mark_inline_tabs_marks_text_tabs_and_skips_html_indentation():
         f'<p>Name:{tok}Alice</p><p>Two{tok}{tok}tabs</p><p>{tok}Lead</p>'
         f'<p><span>A</span>{tok}<span>B</span></p>'
     )
+    bare_marked, bare_hit = mark_inline_tabs("Name:\tAlice", "t1")
+    assert bare_hit is True
+    assert bare_marked == f"Name:{tok}Alice"
 
     for raw in (
         "<ul>\n\t<li>Indented</li>\n</ul>",
         "<ul>\t<li>Between tags</li></ul>",
+        "<p>a</p>\t<p>b</p>",
+        "<body><p>a</p>\t<p>b</p></body>",
         "<p>   \n\t </p>",
         "<p>line1\t\nline2</p>",
         '<p\tclass="x">Attr tab</p>',
