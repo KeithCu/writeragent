@@ -1087,7 +1087,7 @@ class ChatPanelElement(unohelper.Base, XUIElement):
         stored_id = get_document_property(model, "WriterAgentSessionID")
         stored_url = get_document_property(model, "WriterAgentSessionURL")
         url = ""
-        if model is not None and hasattr(model, "getURL"):
+        if model is not None:
             raw_url = model.getURL()
             url = raw_url if isinstance(raw_url, str) else ""
 

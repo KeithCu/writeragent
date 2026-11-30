@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.calc.base import ToolCalcSpecialTracking
 from plugin.doc.text_helpers import KeepViewSelection, held_redlines, redline_endpoints
-from plugin.framework.doc_type import is_writer
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import uno_read
 from plugin.framework.uno_context import execute_dispatch, uno_same
 from plugin.writer.edit_review import get_agent_edit_review_mode
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("writeragent.writer")
 
-_TRACK_CHANGES_UNO_SERVICES = ["com.sun.star.text.TextDocument", "com.sun.star.sheet.SpreadsheetDocument"]
+_TRACK_CHANGES_UNO_SERVICES = [TEXT_DOCUMENT_SERVICE, CALC_DOCUMENT_SERVICE]
 
 
 def _identity_keys(objs: list[Any]) -> list[tuple[Any, ...]] | None:

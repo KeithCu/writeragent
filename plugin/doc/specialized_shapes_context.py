@@ -13,6 +13,12 @@ from __future__ import annotations
 
 from typing import Any, TYPE_CHECKING
 
+from plugin.framework.doc_type import (
+    CALC_DOCUMENT_SERVICE,
+    DRAW_DOCUMENT_SERVICE,
+    IMPRESS_DOCUMENT_SERVICE,
+    TEXT_DOCUMENT_SERVICE,
+)
 from plugin.framework.errors import uno_read
 from plugin.framework.thread_guard import assert_main_thread
 
@@ -123,10 +129,10 @@ def _format_calc_canvas(doc: Any) -> str:
 
 
 _SHAPES_CANVAS_DISPATCH = (
-    ("com.sun.star.text.TextDocument", _format_writer_canvas),
-    ("com.sun.star.sheet.SpreadsheetDocument", _format_calc_canvas),
-    ("com.sun.star.presentation.PresentationDocument", lambda doc: _format_draw_canvas(doc, product_label="Impress")),
-    ("com.sun.star.drawing.DrawingDocument", lambda doc: _format_draw_canvas(doc, product_label="Draw")),
+    (TEXT_DOCUMENT_SERVICE, _format_writer_canvas),
+    (CALC_DOCUMENT_SERVICE, _format_calc_canvas),
+    (IMPRESS_DOCUMENT_SERVICE, lambda doc: _format_draw_canvas(doc, product_label="Impress")),
+    (DRAW_DOCUMENT_SERVICE, lambda doc: _format_draw_canvas(doc, product_label="Draw")),
 )
 
 

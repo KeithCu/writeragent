@@ -1496,3 +1496,28 @@ def test_close_doc_suspends_automatic_gc_during_close(monkeypatch):
             gc.enable()
         else:
             gc.disable()
+
+
+def test_forget_office_documents_clears_per_office_flags(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from plugin.tests import testing_utils as tu
+
+    saved_bitmap = tu._windows_hidden_open_bitmap()
+    saved_leftover = tu._windows_leftover_open()
+    saved_uids = tu._windows_math_ole_uids()
+    monkeypatch.setattr(tu.sys, "platform", "win32")
+    tu._set_windows_hidden_open_bitmap(True)
+    tu._set_windows_leftover_open(2)
+    tu.mark_windows_math_ole_doc(MagicMock(RuntimeUID="uid-stale-1"))
+    try:
+        tu.forget_office_documents()
+        assert tu._windows_hidden_open_bitmap() is False
+        assert tu._windows_leftover_open() == 0
+        assert tu._windows_math_ole_uids() == set()
+    finally:
+        tu._set_windows_hidden_open_bitmap(saved_bitmap)
+        tu._set_windows_leftover_open(saved_leftover)
+        tu._clear_windows_math_ole_uids()
+        for uid in saved_uids:
+            tu._STATE.math_ole_uids.add(uid)

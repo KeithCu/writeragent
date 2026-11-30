@@ -781,3 +781,18 @@ def test_maybe_convert_excel_py_document_converts_despite_sandbox_advisory(tmp_p
     doc = CalcDocStub()
     with patch("plugin.calc.excel_py_convert.auto_open.get_document_path", return_value=str(xlsx)):
         assert maybe_convert_excel_py_document(doc) is True
+
+
+def test_busy_path_blocks_reentry_and_releases_on_exception():
+    from plugin.calc.excel_py_convert.auto_open import _busy_path
+
+    key = "/tmp/test_busy_path_reentry.xlsx"
+    with pytest.raises(RuntimeError, match="boom"):
+        with _busy_path(key) as acquired:
+            assert acquired is True
+            with _busy_path(key) as inner_acquired:
+                assert inner_acquired is False
+            raise RuntimeError("boom")
+
+    with _busy_path(key) as reacquired:
+        assert reacquired is True

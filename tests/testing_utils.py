@@ -259,13 +259,17 @@ def _set_windows_leftover_open(n: int) -> None:
 
 
 def forget_office_documents() -> None:
-    """Clear pooled documents, cached leftover count, and dead-office registries after office recycle.
+    """Clear pooled documents, cached leftover count, per-office Windows flags, and dead-office registries after office recycle.
 
     The runner calls this when it replaces soffice, because the new office holds none of the
-    old documents, restarts RuntimeUID numbering, and needs fresh GlobalEventBroadcaster listeners.
+    old documents, restarts RuntimeUID numbering (so stale Math-OLE uids would skip unrelated
+    closes), has not hit the system-bitmap error (so Hidden opens should run again), and needs
+    fresh GlobalEventBroadcaster listeners.
     """
     _NATIVE_DOC_POOL.clear()
     _set_windows_leftover_open(0)
+    _set_windows_hidden_open_bitmap(False)
+    _clear_windows_math_ole_uids()
     # Lazy imports: testing_utils is loaded by lightweight unit tests that never import Calc.
     from plugin.calc.python.workbook_lifecycle import reset_listeners_for_tests
     from plugin.calc.python.workbook_state import WorkbookState
@@ -528,7 +532,7 @@ def _windows_math_ole_uids() -> set[str]:
 
 
 def _clear_windows_math_ole_uids() -> None:
-    """Unit-test reset."""
+    """Drop all Math-OLE marks (recycle and unit tests)."""
     _STATE.math_ole_uids.clear()
 
 

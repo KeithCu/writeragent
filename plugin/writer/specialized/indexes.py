@@ -47,7 +47,7 @@ from plugin.writer.edit_review import (
     flag_untracked,
     next_agent_edit_undo_title,
     range_has_redline,
-    record_write,
+    run_in_review_session,
 )
 from plugin.writer.html_import import content_has_markup, replace_preserving_format
 from plugin.writer.hyperlink_fixup import (
@@ -497,7 +497,7 @@ def _commit_toc_mutation(
     ``IsProtected`` only for the edit, then restoring it, keeps the flag the
     document had. On failure the undo title is undone so neighbors stay put.
     *mutate* returns an error payload to roll back, or None on success. It runs
-    through ``record_write``, so in Record/Wait and while the user records the
+    through ``run_in_review_session``, so in Record/Wait and while the user records the
     entry text change is a tracked change and the result says so; *deletes*
     words that result as an entry left in place, struck.
     """
@@ -508,15 +508,13 @@ def _commit_toc_mutation(
 
     # A failed read raises before anything is edited and execute_safe reports it.
     was_protected = bool(idx.getPropertyValue("IsProtected"))
-    recorded = False
 
     def _wrapped_mutate() -> dict[str, Any] | None:
-        nonlocal recorded
         if was_protected:
             idx.setPropertyValue("IsProtected", False)
         restore_err: str | None = None
         try:
-            res, recorded = record_write(doc, uno_ctx, mutate)
+            res = mutate()
         finally:
             if was_protected:
                 try:
@@ -532,13 +530,18 @@ def _commit_toc_mutation(
         return res
 
     undo_title = next_agent_edit_undo_title()
-    error = commit_or_rollback_mutation(
+    error, recorded = run_in_review_session(
         doc,
-        undo_title,
-        _wrapped_mutate,
-        "this table of contents entry edit",
-        failure_message,
-        code=failure_code,
+        uno_ctx,
+        lambda session: commit_or_rollback_mutation(
+            doc,
+            undo_title,
+            lambda: session.record_mutation(_wrapped_mutate),
+            "this table of contents entry edit",
+            failure_message,
+            code=failure_code,
+            session=session,
+        ),
     )
     if error is not None:
         return error

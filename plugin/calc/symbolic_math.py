@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from plugin.calc.base import ToolCalcPythonBase
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import CalcError
 from plugin.framework.queue_executor import main
 from plugin.scripting.helper_domain import run_domain
@@ -55,8 +56,8 @@ class SymbolicMathTool(ToolCalcPythonBase):
     # fail with "Symbolic helpers require a Writer or Calc document." Draw and
     # Impress insert formulas with math_insert.
     uno_services: list[str] | None = [
-        "com.sun.star.sheet.SpreadsheetDocument",
-        "com.sun.star.text.TextDocument",
+        CALC_DOCUMENT_SERVICE,
+        TEXT_DOCUMENT_SERVICE,
     ]
     long_running: bool = True
 

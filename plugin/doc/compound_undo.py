@@ -41,10 +41,7 @@ log = logging.getLogger(__name__)
 
 def is_undo_locked(um: Any) -> bool:
     """Return True when *um* reports that undo recording is currently locked."""
-    fn = getattr(um, "isLocked", None)
-    if fn is None:
-        return False
-    return fn() is True
+    return um.isLocked() is True
 
 
 class UndoLock:
@@ -109,29 +106,38 @@ class UndoLock:
         return False
 
 
-def _undo_action(title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> Any:
-    class _UndoAction(unohelper.Base, XUndoAction):
-        # XUndoAction.Title (readonly). Python UNO requires a property; getTitle() alone fails addUndoAction.
-        @property  # type: ignore[misc]
-        def Title(self) -> str:  # type: ignore[override]  # ty: ignore[invalid-property-type-override]  # pyright: ignore[reportIncompatibleMethodOverride]
-            return title
+class _UndoAction(unohelper.Base, XUndoAction):
+    """UNO ``XUndoAction`` delegating undo and redo to instance callables."""
 
-        # An exception here would make LibreOffice clear the whole undo stack
-        # (SfxUndoManager::ImplUndo, catch branch, svl/source/undo/undo.cxx).
-        def undo(self) -> None:
-            best_effort(on_undo, "undo action failed")
+    _title: str
+    _on_undo: Callable[[], Any]
+    _on_redo: Callable[[], Any]
 
-        def redo(self) -> None:
-            best_effort(on_redo, "redo action failed")
+    def __init__(self, title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> None:
+        super().__init__()
+        self._title = title
+        self._on_undo = on_undo
+        self._on_redo = on_redo
 
-    return _UndoAction()
+    # XUndoAction.Title (readonly). Python UNO requires a property; getTitle() alone fails addUndoAction.
+    @property  # type: ignore[misc]
+    def Title(self) -> str:  # type: ignore[override]  # ty: ignore[invalid-property-type-override]  # pyright: ignore[reportIncompatibleMethodOverride]
+        return self._title
+
+    # An exception here would make LibreOffice clear the whole undo stack
+    # (SfxUndoManager::ImplUndo, catch branch, svl/source/undo/undo.cxx).
+    def undo(self) -> None:
+        best_effort(self._on_undo, "undo action failed")
+
+    def redo(self) -> None:
+        best_effort(self._on_redo, "redo action failed")
 
 
 def add_undo_action(um: Any, title: str, on_undo: Callable[[], Any], on_redo: Callable[[], Any]) -> None:
     """Add one undo entry for an edit LibreOffice does not record itself. Nothing is added
     while *um* is locked (UndoManagerHelper_Impl::impl_addUndoAction,
     framework/source/fwe/helper/undomanagerhelper.cxx)."""
-    um.addUndoAction(_undo_action(title, on_undo, on_redo))
+    um.addUndoAction(_UndoAction(title, on_undo, on_redo))
 
 
 def undo_titles(doc: Any) -> tuple[str, ...] | None:

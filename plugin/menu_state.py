@@ -12,6 +12,13 @@ from typing import Any, cast
 import uno
 
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
+from plugin.framework.doc_type import (
+    CALC_DOCUMENT_SERVICE,
+    DRAW_DOCUMENT_SERVICE,
+    IMPRESS_DOCUMENT_SERVICE,
+    TEXT_DOCUMENT_SERVICE,
+    WEB_DOCUMENT_SERVICE,
+)
 from plugin.framework.logging import log
 from plugin.framework.menu_icon_dpi import STOCK_ACTION_ICONS, load_menu_graphic
 from plugin.framework.queue_executor import Policy, main
@@ -26,12 +33,12 @@ _DISPATCH_PROTOCOL = f"{EXTENSION_ID_WRITERAGENT}:"
 
 # LO document modules whose menubars show WriterAgent commands (Addons.xcu Context); each has its own ImageManager.
 _IMAGE_MANAGER_MODULES = (
-    "com.sun.star.text.TextDocument",
-    "com.sun.star.text.WebDocument",
+    TEXT_DOCUMENT_SERVICE,
+    WEB_DOCUMENT_SERVICE,
     "com.sun.star.text.GlobalDocument",
-    "com.sun.star.sheet.SpreadsheetDocument",
-    "com.sun.star.presentation.PresentationDocument",
-    "com.sun.star.drawing.DrawingDocument",
+    CALC_DOCUMENT_SERVICE,
+    IMPRESS_DOCUMENT_SERVICE,
+    DRAW_DOCUMENT_SERVICE,
 )
 
 

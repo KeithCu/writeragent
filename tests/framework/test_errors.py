@@ -291,6 +291,18 @@ class TestErrorHandling:
         assert payload["message"] == text
         assert payload["code"] == "TOOL_EXECUTION_ERROR"
 
+    def test_user_stopped_payload_requires_message(self):
+        from plugin.framework.errors import user_stopped_payload
+
+        with pytest.raises(TypeError):
+            user_stopped_payload()  # type: ignore[call-arg]
+
+        assert user_stopped_payload("Stopped.") == {
+            "status": "error",
+            "code": "USER_STOPPED",
+            "message": "Stopped.",
+        }
+
 
 def test_best_effort_logs_and_swallows_everything(caplog):
     import logging
@@ -1433,7 +1445,7 @@ def test_no_generator_contextmanager_in_uno_packages():
     """UNO-facing packages must use class context managers, not @contextmanager."""
     repo_root = Path(__file__).resolve().parents[2]
     offenders: list[str] = []
-    for pkg in ("writer", "doc", "notebook"):
+    for pkg in ("calc", "writer", "doc", "notebook"):
         for py_file in sorted((repo_root / "plugin" / pkg).rglob("*.py")):
             rel = py_file.relative_to(repo_root).as_posix()
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))

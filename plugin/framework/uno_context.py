@@ -64,6 +64,16 @@ from plugin.framework.vcl_pumping import (
 
 log = logging.getLogger("writeragent.context")
 
+# Host boundary: unit tests and child processes import this module without PyUNO.
+_uno_mod: Any
+try:
+    import uno as _uno_impl
+
+    _uno_mod = _uno_impl
+except ImportError:
+    _uno_mod = None
+uno: Any = _uno_mod
+
 _fallback_ctx = None
 # id(target) -> (target, proxy). Holding the target keeps the id from being reused.
 _component_context_proxies: dict[int, tuple[Any, Any]] = {}
@@ -276,9 +286,7 @@ def get_ctx() -> Any:
     """
     if _fallback_ctx is not None:
         return _stable_component_context(_fallback_ctx)
-    try:
-        import uno
-
+    if uno is not None:
         ctx = uno.getComponentContext()
         if ctx is not None:
             # Bootstrap-less unit tests still need this branch. Log once:
@@ -291,8 +299,6 @@ def get_ctx() -> Any:
                     "(set_fallback_ctx was not called)"
                 )
             return _stable_component_context(ctx)
-    except ImportError:
-        pass
     return None
 
 
@@ -394,9 +400,7 @@ def get_extension_path(ctx: Any | None = None, extension_id: str | None = None) 
     url = get_extension_url(ctx, extension_id)
     if not url:
         return ""
-    if url.startswith("file://"):
-        import uno
-
+    if url.startswith("file://") and uno is not None:
         return str(uno.fileUrlToSystemPath(url))
     # A vnd.sun.star.extension:// URL is not a filesystem path; returning it
     # would make os.path.join treat the URL as a file path.
@@ -430,9 +434,8 @@ def _file_stat(url: Any) -> os.stat_result | None:
     file), and two such files would compare equal.
     """
     raw = str(url or "").strip()
-    if not raw.startswith("file:"):
+    if not raw.startswith("file:") or uno is None:
         return None
-    import uno  # unit-test and child processes import this module without LibreOffice
 
     try:
         st = os.stat(uno.fileUrlToSystemPath(normalize_file_url(raw)))
@@ -691,8 +694,6 @@ def document_id_for_frame(frame: Any) -> str:
 
 def create_property_value(name: str, value: Any) -> Any:
     """Create a ``com.sun.star.beans.PropertyValue``."""
-    import uno
-
     p = cast("Any", uno.createUnoStruct("com.sun.star.beans.PropertyValue"))
     p.Name = name
     p.Value = value
@@ -706,9 +707,6 @@ def uno_any(type_name: str, value: Any) -> Any:
     return value. The ``uno`` stubs do not declare ``Any``, so this is the one
     place that casts the module to reach it.
     """
-    # Host boundary: unit tests and child processes import this module without PyUNO.
-    import uno
-
     return cast("Any", uno).Any(type_name, value)
 
 

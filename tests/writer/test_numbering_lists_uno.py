@@ -358,3 +358,41 @@ def test_mixed_bullet_nested_number_does_not_leak_uno(ctx, doc):
         numbering_type=_NUMBERING_ARABIC,
     )
     _assert_not_list_item(trailing, "para after mixed list")
+
+
+@native_test
+@with_native_doc("writer")
+def test_read_then_write_native_numbered_list_keeps_label_out_of_text_uno(ctx, doc):
+    """Read-then-write of a native numbered list keeps '1.'/'2.' as list numbering, not text."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+    for idx, label in enumerate(("Item one", "Item two")):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, label, False)
+
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_res.get("status") == "ok", read_res
+    xhtml = read_res.get("content") or ""
+    assert "Numbering_20_Symbols" in xhtml, xhtml
+
+    write_res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=xhtml)
+    assert write_res.get("status") == "ok", write_res
+
+    paras = list(_iter_paras(doc))
+    assert len(paras) == 2, paras
+    one, two = paras
+    assert one["text"].rstrip("\xa0") == "Item one", one
+    assert two["text"].rstrip("\xa0") == "Item two", two
+    _assert_list_item(one, level=0, label="1.", numbering_type=_NUMBERING_ARABIC)
+    _assert_list_item(
+        two,
+        level=0,
+        label="2.",
+        list_id=one["ListId"],
+        style=one["NumberingStyleName"],
+        numbering_type=_NUMBERING_ARABIC,
+    )

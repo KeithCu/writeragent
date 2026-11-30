@@ -67,9 +67,10 @@ from plugin.framework.async_drain_guard import (
     release_drain_owner,
 )
 from plugin.framework.queue_executor import (
-    marshal_thread_tag,
     async_callback_for_drain_rearm,
     main,
+    make_xcallback,
+    marshal_thread_tag,
     pump_ui_idle,
 )
 from plugin.framework.send_cancellation import is_cancelled
@@ -500,21 +501,6 @@ def defer_until_drain_done(fn: Callable[[], None]) -> None:
     session.epilogues.append(fn)
 
 
-def _new_xcallback(fn: Callable[[], None]) -> Any:
-    """UNO ``XCallback`` whose ``notify`` runs *fn* on the main thread."""
-    # crosshair: off
-    # CrossHair imports this module without PyUNO (crosshair-deep.yml has no LibreOffice), so XCallback is resolved here, once per callback object.
-    import unohelper
-    from com.sun.star.awt import XCallback
-
-    class _SliceCallback(unohelper.Base, XCallback):
-        def notify(self, aData: Any) -> None:
-            del aData
-            fn()
-
-    return _SliceCallback()
-
-
 class _AsyncCallbackRearm:
     """Re-arm a drain slice via ``AsyncCallback.addCallback``.
 
@@ -544,7 +530,7 @@ class _AsyncCallbackRearm:
         self._pending = []
         self._closed = False
         # Created on the main thread. The timer thread only calls addCallback.
-        self._callback = _new_xcallback(self._notify)
+        self._callback = make_xcallback(self._notify)
         self._idle_target = None
         ref = weakref.ref(self)
 
