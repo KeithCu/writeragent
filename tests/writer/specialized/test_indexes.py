@@ -1264,13 +1264,15 @@ def test_indexes_create_search_rollback_failure_keeps_the_cause():
     assert "insert failed" in res["message"]
 
 
-def _direct_write(_doc, _ctx, apply_fn):
-    """record_write with review Off and no recording: the edit runs as is."""
-    return apply_fn(), False
+def _direct_session(_doc, _ctx, run):
+    """run_in_review_session with review Off and no recording: the edit runs as is."""
+    session = MagicMock()
+    session.record_mutation.side_effect = lambda fn: fn()
+    return run(session), False
 
 
-@patch("plugin.writer.specialized.indexes.record_write", side_effect=_direct_write)
-def test_commit_toc_mutation_mutate_exception_propagates_even_if_restore_protect_fails(_record_write):
+@patch("plugin.writer.specialized.indexes.run_in_review_session", side_effect=_direct_session)
+def test_commit_toc_mutation_mutate_exception_propagates_even_if_restore_protect_fails(_run_session):
     doc = MagicMock()
     mgr = MagicMock()
     mgr.isLocked.return_value = False
@@ -1304,8 +1306,8 @@ def test_commit_toc_mutation_mutate_exception_propagates_even_if_restore_protect
     assert "mutation crash" in res["message"]
 
 
-@patch("plugin.writer.specialized.indexes.record_write", side_effect=_direct_write)
-def test_commit_toc_mutation_restore_protect_failure_returns_error(_record_write):
+@patch("plugin.writer.specialized.indexes.run_in_review_session", side_effect=_direct_session)
+def test_commit_toc_mutation_restore_protect_failure_returns_error(_run_session):
     doc = MagicMock()
     mgr = MagicMock()
     mgr.isLocked.return_value = False
@@ -1337,8 +1339,8 @@ def test_commit_toc_mutation_restore_protect_failure_returns_error(_record_write
     assert res["message"] == "Edit failed: %s (Could not restore table-of-contents protection.)."
 
 
-@patch("plugin.writer.specialized.indexes.record_write", side_effect=_direct_write)
-def test_commit_toc_mutation_success(_record_write):
+@patch("plugin.writer.specialized.indexes.run_in_review_session", side_effect=_direct_session)
+def test_commit_toc_mutation_success(_run_session):
     doc = MagicMock()
     mgr = MagicMock()
     mgr.isLocked.return_value = False

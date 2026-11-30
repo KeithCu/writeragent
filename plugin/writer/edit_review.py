@@ -194,7 +194,7 @@ def flag_style_unreviewed(result: dict[str, Any], doc: Any | None = None) -> Non
     """
     if result.get("status") != "ok":
         return
-    if review_recording_enabled() or (doc is not None and is_recording_changes(doc)):
+    if edit_is_recorded(doc) if doc is not None else review_recording_enabled():
         result["style_unreviewed"] = True
 
 
