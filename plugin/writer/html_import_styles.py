@@ -997,6 +997,30 @@ def strip_export_heading_numbers(html: str) -> str:
     return _EXPORT_HEADING_ANCHOR_RE.sub(_replace, html)
 
 
+# odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157) emits
+# list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>
+# plus <span class="odfLiEnd"/>. The span's class is the list level's character style
+# name (Numbering_20_Symbols, Bullet_20_Symbols, Word-import ListLabel_20_1, WW8Num1z0, ...)
+# and a level with no character style has no class at all, so the float/min-width style
+# identifies the exported label regardless of style name. StarWriter imports those spans as
+# literal paragraph text on top of the native <ol>/<ul> numbering, so strip them on import.
+_EXPORT_LIST_LABEL_RE = re.compile(
+    r"<span\b(?:"
+    r'(?=[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\'))'
+    r'|(?=[^>]*\bstyle=(?:"[^"]*display:block;float:(?:left|right);min-width:[^"]*"'
+    r'|\'[^\']*display:block;float:(?:left|right);min-width:[^\']*\'))'
+    r")[^>]*?(?:/>|>(?:[^<]|<!--.*?-->)*</span>)",
+    re.DOTALL,
+)
+
+
+def strip_export_list_labels(html: str) -> str:
+    """Remove LibreOffice XHTML export list-label and list-end spans from *html*."""
+    if "odfLiEnd" not in html and "display:block;float:" not in html:
+        return html
+    return _EXPORT_LIST_LABEL_RE.sub("", html)
+
+
 # LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
 # template write-paragraph) writes a single &#160; into an empty paragraph in its
 # <xsl:otherwise> branch. StarWriter makes no paragraph for an empty block, so a
