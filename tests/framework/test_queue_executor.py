@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
-from tests.harness.strip_bundle import is_release_build, requires_asserts
+from tests.harness.strip_bundle import is_release_build, requires_asserts, skip_if_release_build
 import threading
 import time
 import plugin.framework.queue_executor as lc
@@ -83,6 +82,7 @@ def test_call_timeout(mock_poke, mock_get_async):
     Test that forces item.event.wait(timeout) to time out and asserts
     the raised TimeoutError message includes the function name.
     '''
+    skip_if_release_build("release bundles stub thread_guard")
     mock_get_async.return_value = MagicMock()
 
     def slow_func():
@@ -1685,30 +1685,10 @@ def test_main_post_or_run_asserts_callable() -> None:
         main.post_or_run("not_callable")
 
 
-def _run_in_dummy_thread(fn: Callable[[], None], timeout: float = 5.0) -> None:
-    import _thread
-
-    done = threading.Event()
-    exc: list[BaseException] = []
-
-    def target() -> None:
-        try:
-            fn()
-        except BaseException as err:
-            exc.append(err)
-        finally:
-            done.set()
-
-    _thread.start_new_thread(target, ())
-    if not done.wait(timeout):
-        raise TimeoutError("Dummy thread failed to finish within %s s" % timeout)
-    if exc:
-        raise exc[0]
-
-
 def test_on_python_main_thread_is_designated_or_python_main() -> None:
     from plugin.framework.queue_executor import MainThread, Policy, main
     from plugin.framework.thread_guard import UNTAGGED_DUMMY_IS_CURRENT, set_background_task
+    from tests.testing_utils import run_in_dummy_thread
 
     orig_policy = MainThread._policy
     orig_designated = MainThread.designated
@@ -1776,7 +1756,7 @@ def test_on_python_main_thread_is_designated_or_python_main() -> None:
             finally:
                 set_background_task(None)
 
-        _run_in_dummy_thread(dummy_target)
+        run_in_dummy_thread(dummy_target)
     finally:
         main.install(orig_policy, designated=orig_designated, poke=orig_poke)
         set_background_task(None)

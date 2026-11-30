@@ -185,7 +185,7 @@ def test_strip_on_save_omits_mcp_from_file(ctx):
             assert _mcp_count_in_odt(path) == 0
             assert set(_mcp_names(doc)) == names_before
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -201,7 +201,7 @@ def test_save_as_restores_same_names(ctx):
             assert set(_mcp_names(doc)) == names
             assert _mcp_count_in_odt(path) == 0
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -319,7 +319,7 @@ def test_heading_read_keeps_undo_off_when_it_was_off_uno(ctx):
         assert doc.getBookmarks().hasByName(bookmark_map[0])
         assert um.isLocked() is True
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 @native_test

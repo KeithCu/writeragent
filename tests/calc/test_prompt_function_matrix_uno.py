@@ -5,6 +5,8 @@ import unittest.mock
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import libreoffice_version, with_native_doc
 from tests.harness.uno_profile_config import repo_venv_in_profile
+from com.sun.star.beans import PropertyValue
+from tests.testing_utils import TestingFactory
 
 
 _MATRIX: dict[str, tuple[str, ...]] = {
@@ -141,7 +143,6 @@ def test_array_blocks_survive_save_and_reload(ctx, doc):
     import tempfile
 
     import uno
-    from com.sun.star.beans import PropertyValue
 
     from plugin.calc.python.workbook_state import WorkbookState
     from plugin.framework.uno_context import get_desktop
@@ -226,7 +227,7 @@ def test_array_blocks_survive_save_and_reload(ctx, doc):
                         reloaded_st = WorkbookState.known(reloaded)
                         if reloaded_st is not None:
                             WorkbookState.forget_key(reloaded_st.key)
-                        reloaded.close(True)
+                        TestingFactory.close_doc(reloaded)
     finally:
         st = WorkbookState.known(doc)
         if st is not None:

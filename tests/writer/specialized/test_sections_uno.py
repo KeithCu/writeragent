@@ -21,6 +21,7 @@ from plugin.writer.specialized.sections import (
     SectionSetVisibility,
 )
 from tests.writer.doc_builders import body_paragraphs, body_texts
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 def _fill_paragraphs(doc, count=6):
@@ -250,7 +251,7 @@ def test_section_visibility_changes_layout_uno(ctx, doc):
         assert fail_res["code"] == "SET_SECTION_VISIBILITY_FAILED"
         assert doc2.getTextSections().getByName("All").getPropertyValue("IsVisible") is True
     finally:
-        doc2.close(True)
+        TestingFactory.close_doc(doc2)
 
 
 @native_test
@@ -439,7 +440,6 @@ def test_section_starting_mid_deletion_hides_deleted_text_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_section_create_untracked_while_recording_and_span_guard_uno(ctx, doc):
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.framework.uno_context import execute_dispatch
 
     text = doc.getText()

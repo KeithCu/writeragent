@@ -15,12 +15,12 @@ from plugin.tests.testing_utils import (
     note_windows_html_paste_leftover,
     with_native_doc,
 )
+from com.sun.star.awt import FontWeight
+from com.sun.star.frame import DispatchResultState
 
 
 def _cell_has_bold_text(cell, needle: str) -> bool:
     """Return True if any text portion in *cell* is bold and contains *needle*."""
-    from com.sun.star.awt import FontWeight
-
     top = cell.getText().createEnumeration()
     while enum_has_more(top):
         block = top.nextElement()
@@ -272,7 +272,6 @@ def test_paste_formatting_does_not_reach_the_next_paste_uno(ctx, doc):
 def test_manage_changes_survives_unclearable_paste_writer_uno(ctx):
     from unittest.mock import patch
 
-    from com.sun.star.frame.DispatchResultState import SUCCESS
 
     from plugin.calc import rich_html
     from plugin.framework.errors import ToolExecutionError
@@ -300,7 +299,7 @@ def test_manage_changes_survives_unclearable_paste_writer_uno(ctx):
         frame = writer_doc.getCurrentController().getFrame()
         for _idx in range(2):
             result = dispatcher.executeDispatch(frame, ".uno:AcceptTrackedChanges", "", 0, ())
-            assert result.State == SUCCESS, result
+            assert result.State == DispatchResultState.SUCCESS, result
         assert writer_doc.getText().getString() == "keep"
 
 

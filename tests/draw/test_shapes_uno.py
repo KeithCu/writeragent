@@ -516,7 +516,6 @@ def test_shape_results_summarize_to_page_counts_uno(ctx, doc):
 @with_native_doc("draw")
 def test_shape_upsert_fill_and_line_style_enums(ctx, doc):
     """FillStyle, LineStyle, and TextFitToSizeType enums apply and read back cleanly."""
-
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
     page = DrawBridge(doc).get_pages().getByIndex(0)
     upsert = UpsertShape()

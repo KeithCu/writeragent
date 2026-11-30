@@ -7,14 +7,13 @@ import base64
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from com.sun.star.awt import Point, Size
 
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 def _add_rect(doc, page, color, x=1000, y=1000):
-    from com.sun.star.awt import Point, Size
-
     shape = doc.createInstance("com.sun.star.drawing.RectangleShape")
     shape.setPosition(Point(x, y))
     shape.setSize(Size(8000, 5000))

@@ -11,6 +11,8 @@ from plugin.framework.uno_context import enum_has_more, get_desktop
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.html_export import _visible_portions as html_visible_portions
+from com.sun.star.beans import PropertyValue
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
 
 # com.sun.star.text.ControlCharacter.PARAGRAPH_BREAK
@@ -25,7 +27,6 @@ def _first_paragraph(doc):
 @native_test
 def test_has_more_elements_returns_python_bool(ctx):
     """PyUNO maps sal_Bool from hasMoreElements() to bool, not integer 1."""
-
     def _assert_bool_row(enum, expected):
         value = enum.hasMoreElements()
         assert value is expected
@@ -509,7 +510,6 @@ def test_removes_anchored_matches_accept_all_uno(ctx, doc):
     import base64
     import os
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
     from plugin.doc.text_helpers import TrackedDeletions
     from plugin.framework.uno_context import execute_dispatch
 
@@ -522,7 +522,6 @@ def test_removes_anchored_matches_accept_all_uno(ctx, doc):
         f.write(png_bytes)
     try:
         provider = ctx.getServiceManager().createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
-        from com.sun.star.beans import PropertyValue
         pv = PropertyValue()
         pv.Name = "URL"
         pv.Value = uno.systemPathToFileUrl(img_path)

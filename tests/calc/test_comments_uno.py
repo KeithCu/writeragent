@@ -10,6 +10,7 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from com.sun.star.table import CellAddress
 
 
 @native_test
@@ -60,8 +61,6 @@ def test_calc_comments_update_keeps_one_note(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_calc_comment_on_named_range_cell(ctx, doc):
-    from com.sun.star.table import CellAddress
-
     named_ranges = doc.NamedRanges
     for name in ("NoteCell", "NoteMulti"):
         if named_ranges.hasByName(name):

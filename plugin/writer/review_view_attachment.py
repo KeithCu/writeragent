@@ -399,3 +399,13 @@ def install(ctx: Any) -> None:
     if listener is not None:
         with _lock:
             _doc_listener = listener
+
+
+def reset_for_tests() -> None:
+    """Clear tracked view attachments and the global view listener (tests only)."""
+    global _doc_listener
+    with _lock:
+        _attachments.clear()
+        _doc_listener = None
+    with _pending_lock:
+        _pending_refresh.clear()

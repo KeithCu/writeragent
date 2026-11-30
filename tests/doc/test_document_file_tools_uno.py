@@ -83,7 +83,7 @@ def test_document_save_export_open_roundtrip_uno(ctx):
             try:
                 assert tpl_model.getText().getString() == "Hello template updated"
             finally:
-                tpl_model.close(True)
+                TestingFactory.close_doc(tpl_model)
 
             # 6. Export ODT copy and open it fresh
             copy_odt = os.path.join(tmp_dir, "copy.odt")
@@ -99,7 +99,7 @@ def test_document_save_export_open_roundtrip_uno(ctx):
             try:
                 assert odt_model.getText().getString() == "Hello template updated"
             finally:
-                odt_model.close(True)
+                TestingFactory.close_doc(odt_model)
 
             # 7. Negative cases
             res_pdf_save = DocumentSave().execute(tool_ctx, path=os.path.join(tmp_dir, "x.pdf"))
@@ -110,7 +110,7 @@ def test_document_save_export_open_roundtrip_uno(ctx):
             assert res_missing["status"] == "error"
             assert res_missing["code"] == "FILE_NOT_FOUND"
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -146,7 +146,7 @@ def test_document_open_html_is_writer_uno(ctx, doc):
         assert "warning" not in res_odt
     finally:
         if model is not None:
-            model.close(True)
+            TestingFactory.close_doc(model)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -168,7 +168,7 @@ def test_document_open_refuses_master_document_uno(ctx, doc):
             path_to_file_url(odm_path),
             (create_property_value("FilterName", "writerglobal8"),),
         )
-        odm_model.close(True)
+        TestingFactory.close_doc(odm_model)
         odm_model = None
 
         frames_before = desktop.getFrames().getCount()
@@ -179,7 +179,7 @@ def test_document_open_refuses_master_document_uno(ctx, doc):
         assert desktop.getFrames().getCount() == frames_before
     finally:
         if odm_model is not None:
-            odm_model.close(True)
+            TestingFactory.close_doc(odm_model)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -227,7 +227,7 @@ def test_document_save_csv_warns_uno(ctx):
             assert res_ods["status"] == "ok", res_ods
             assert "warning" not in res_ods
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -310,7 +310,7 @@ def test_document_export_csv_named_sheet_uno(ctx):
                 raise AssertionError("Expected UnoObjectError for unknown sheet name")
             assert not os.path.exists(missing_out)
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -378,8 +378,8 @@ def test_document_export_and_save_refuse_open_paths_uno(ctx):
                 assert b"edited" in zf.read("content.xml")
         finally:
             if hidden_doc is not None:
-                hidden_doc.close(True)
-            doc.close(True)
+                TestingFactory.close_doc(hidden_doc)
+            TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -452,7 +452,7 @@ def test_document_export_single_sheet_csv_keeps_filter_options_uno(ctx):
         assert got == '"a";"b"\n1;2\n', f"got={got!r}"
     finally:
         if csv_doc is not None:
-            csv_doc.close(True)
+            TestingFactory.close_doc(csv_doc)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 class _SpyInteractionHandler(unohelper.Base, XInteractionHandler):  # type: ignore[misc]
     def __init__(self) -> None:
@@ -524,7 +524,7 @@ def test_document_save_refuses_file_changed_on_disk_uno(ctx, doc):
         assert res_again["status"] == "ok", res_again
     finally:
         if loaded is not None:
-            loaded.close(True)
+            TestingFactory.close_doc(loaded)
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -587,4 +587,4 @@ def test_document_save_own_path_keeps_password_uno(ctx):
             with zipfile.ZipFile(target) as zf:
                 assert b"encryption-data" in zf.read("META-INF/manifest.xml")
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)

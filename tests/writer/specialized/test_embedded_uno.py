@@ -23,6 +23,10 @@ from plugin.tests.testing_utils import (
     with_native_doc,
 )
 from plugin.writer.specialized.embedded import EmbeddedInsert
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AT_PAGE
+from tests.testing_utils import TestingFactory
 
 
 def _sheet_values(doc: Any, name: str) -> tuple[Any, int, int]:
@@ -83,7 +87,7 @@ def test_embedded_insert_persists_odt_and_docx(ctx, doc):
             assert rsheet.getCellByPosition(3, 5).getFormula().startswith("=SUM")
             assert reloaded_height > 2260
         finally:
-            reloaded.close(True)
+            TestingFactory.close_doc(reloaded)
 
         filter_docx = (create_property_value("FilterName", "Office Open XML Text"),)
         doc.storeToURL(uno.systemPathToFileUrl(docx_path), filter_docx)
@@ -108,7 +112,7 @@ def test_embedded_insert_persists_odt_and_docx(ctx, doc):
             assert sheet_docx.getCellByPosition(0, 1).getString() == "Widget"
             assert sheet_docx.getCellByPosition(3, 5).getFormula().startswith("=SUM")
         finally:
-            docx_doc.close(True)
+            TestingFactory.close_doc(docx_doc)
     finally:
         for path in (odt_path, docx_path):
             try:
@@ -159,10 +163,6 @@ def test_embedded_insert_search_while_recording_accept_and_reject_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_embedded_insert_with_at_page_ole_selected_uno(ctx, doc):
-    from com.sun.star.style.BreakType import PAGE_BEFORE
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-    from com.sun.star.text.TextContentAnchorType import AT_PAGE
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Page one", False)

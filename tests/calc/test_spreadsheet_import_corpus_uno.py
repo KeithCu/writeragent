@@ -11,6 +11,7 @@ from pathlib import Path
 
 from plugin.framework.uno_context import get_desktop
 from plugin.testing_runner import native_test
+from tests.testing_utils import TestingFactory
 
 _CORPUS_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "spreadsheet_import_corpus"
 
@@ -55,4 +56,4 @@ def test_corpus_income_statement_verify(ctx):
         pass_rate = len(converted) / total_attempted
         assert pass_rate >= 0.90, f"verify pass rate {pass_rate:.1%}: {failed[:5]}"
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)

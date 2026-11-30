@@ -191,7 +191,7 @@ def test_model_cannot_resolve_agent_changes_after_docx_reload_uno(ctx, doc):
                 assert reloaded.getRedlines().getCount() == 0
             finally:
                 if reloaded is not None:
-                    reloaded.close(True)
+                    TestingFactory.close_doc(reloaded)
     finally:
         save({"doc.agent_edit_review_mode": prev})
 

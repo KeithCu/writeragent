@@ -22,6 +22,7 @@ from plugin.doc.document_research_grep import (
 )
 from plugin.doc.document_research import file_entry_for_path
 from plugin.framework.url_utils import path_to_file_url
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 class _SequentialCancel:
@@ -632,6 +633,7 @@ def test_grep_nearby_files_invalid_regex_does_not_open_files(mock_resolve, mock_
 @patch("plugin.doc.document_research_grep._grep_text_in_calc")
 @patch("plugin.doc.document_research_grep.resolve_grep_candidates")
 def test_grep_nearby_files_runs_uno_only_when_current(mock_resolve, mock_search, mock_open, mock_close):
+    skip_if_release_build("release bundles stub the main-thread guard")
     from plugin.framework import thread_guard as tg
     from plugin.framework.worker_pool import run_in_background
     from tests.framework.thread_safety import start_uno_thread_safety_session

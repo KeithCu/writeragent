@@ -7,7 +7,12 @@
 import uno
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    native_writer_tool_context,
+    pinned_writer_tool_context,
+    with_native_doc,
+)
 from plugin.writer import review_authors
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle
@@ -23,6 +28,7 @@ from tests.writer.doc_builders import (
     review_mode,
     tagged_runs,
 )
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
 def _clear_body(doc):
@@ -521,7 +527,6 @@ def test_full_document_leading_table_with_image_placeholder_uno(ctx, doc):
     import base64
     import os
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
     from plugin.framework.config import get_config, save
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.html_export import document_to_content
@@ -651,7 +656,6 @@ def test_selection_spans_table_hidden_section_table_verify_and_titled_pic_uno(ct
     import os
     import tempfile
     from unittest.mock import patch
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer import html_import
     from plugin.writer.html_export import document_to_content
@@ -1030,7 +1034,6 @@ def test_selection_object_and_cell_block_refuse_uno(ctx, doc):
     assert res_cells.get("code") == "SELECTION_NOT_TEXT", res_cells
 
     _clear_body(doc)
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
     line = doc.createInstance("com.sun.star.drawing.LineShape")
     line.setPropertyValue("AnchorType", AT_PARAGRAPH)
@@ -1070,7 +1073,7 @@ def test_selection_in_print_preview_refuses_uno(ctx):
         assert res.get("code") == "SELECTION_NOT_TEXT", res
         assert doc.getText().getString() == "Hello preview"
     finally:
-        best_effort(lambda: doc.close(True), "close preview writer doc")
+        best_effort(lambda: TestingFactory.close_doc(doc), "close preview writer doc")
 
 
 @native_test
@@ -1100,7 +1103,6 @@ def test_linked_picture_round_trip_uno(ctx, doc):
     import os
     import re
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
     from plugin.writer.html_export import document_to_content
 
     tctx = native_writer_tool_context(doc, ctx)
@@ -1491,8 +1493,6 @@ def test_full_document_allows_sections_in_header_footer_containers_uno(ctx, doc)
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_full_document_refuses_protected_section_in_body_frame_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AT_PAGE
-
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
@@ -1744,7 +1744,6 @@ def test_outline_picture_link_round_trips_full_document_uno(ctx, doc):
     import base64
     import os
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
     from plugin.writer.html_export import document_to_content
 
     png = base64.b64decode(
@@ -1784,7 +1783,6 @@ def test_linked_picture_inside_text_link_keeps_trailing_link_uno(ctx, doc):
     import base64
     import os
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
 
     png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -1828,7 +1826,6 @@ def test_recorded_full_document_at_paragraph_surviving_picture_link_uno(ctx, doc
     import base64
     import os
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
     from plugin.writer.html_export import document_to_content
 
     png = base64.b64decode(
@@ -2237,7 +2234,6 @@ def _visible_paras(doc):
 @native_test
 def test_selection_as_character_object_inserts_after_it_uno(ctx):
     import os
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
     from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.html_import import insert_content_at_position
@@ -2349,7 +2345,6 @@ def test_selection_as_character_object_inserts_after_it_uno(ctx):
 @native_test
 def test_selection_floating_or_several_objects_refuse_uno(ctx):
     import os
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
     from plugin.tests.testing_utils import TestingFactory
 
     img_path = _write_tiny_png()
@@ -3145,8 +3140,6 @@ def test_selection_edit_refuses_protected_section_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_object_selected_in_protected_section_refuses_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
-
     sec = _insert_section_between(doc, "Head", "ObjSec", "In section ", "Tail", protected=False)
     pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
     pic.setPropertyValue("AnchorType", AS_CHARACTER)

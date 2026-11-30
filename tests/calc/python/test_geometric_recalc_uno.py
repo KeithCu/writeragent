@@ -27,6 +27,8 @@ from tests.harness.uno_profile_config import (
     profile_config_values,
     settle_soffice_config,
 )
+from com.sun.star.util import XModifyListener
+from tests.testing_utils import TestingFactory
 
 # Isolated testing_runner profiles do not inherit user-level unopkg, so sheet
 # =PY() is #NAME? (504/525) unless the runner seeds ``user/uno_packages``
@@ -207,7 +209,7 @@ def _close_extra_calc_docs(ctx, keep) -> int:
     closed = 0
     for other in extras:
         try:
-            other.close(True)
+            TestingFactory.close_doc(other)
             closed += 1
         except Exception:
             pass
@@ -679,7 +681,6 @@ def test_geometric_repair_setformula_does_not_reenter(ctx, doc):
     prevents the nest — the geometric flag is.
     """
     import unohelper
-    from com.sun.star.util import XModifyListener
 
     import plugin.calc.python.geometric_recalc as geo
     from plugin.testing_runner import _progress_verbose as _progress

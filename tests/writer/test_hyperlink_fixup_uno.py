@@ -18,6 +18,8 @@ from plugin.testing_runner import native_test
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import accept_all_changes, list_redline_types, reject_all_changes
+from com.sun.star.awt.FontWeight import BOLD, NORMAL
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 _OUTLINE = "#1.Old title|outline"
@@ -780,7 +782,6 @@ def test_outline_replace_after_emoji_uno(ctx, doc):
 
 def _portion_details(doc):
     """Per portion: (text, HyperLinkURL, CharWeight, CharColor, CharUnderline)."""
-
     out = []
     paras = doc.getText().createEnumeration()
     while enum_has_more(paras):
@@ -805,7 +806,6 @@ def _portion_details(doc):
 @native_test
 @with_native_doc("writer")
 def test_recorded_bold_link_keeps_bold_and_link_on_accept_and_reject_uno(ctx, doc):
-    from com.sun.star.awt.FontWeight import BOLD
     from plugin.framework.config import get_config, save
     from plugin.writer.record_changes import record_changes
 
@@ -878,7 +878,6 @@ def test_recorded_bold_link_keeps_bold_and_link_on_accept_and_reject_uno(ctx, do
 @native_test
 @with_native_doc("writer")
 def test_recorded_bold_mixed_single_link_hint_uno(ctx, doc):
-    from com.sun.star.awt.FontWeight import BOLD, NORMAL
     from plugin.writer.record_changes import record_changes
 
     def _setup_single_hint(trailing: str):
@@ -1030,7 +1029,6 @@ def test_unrecorded_mid_paragraph_outline_link_leaves_neighbors_unlinked_uno(ctx
 @native_test
 @with_native_doc("writer")
 def test_recorded_all_matches_across_paragraphs_does_not_merge_uno(ctx, doc):
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.writer.record_changes import record_changes
 
     def setup():
@@ -1190,7 +1188,6 @@ def test_html_rename_keeps_the_link_style_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_multiparagraph_html_replace_keeps_unmeasured_links_in_report_uno(ctx, doc):
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
     # Finding 1: multi-paragraph HTML replace moves anchor past prefix, leaving "1. " linked.
     text, cursor = _clear(doc)
@@ -1266,7 +1263,6 @@ def test_recorded_replace_over_two_links_reports_empty_and_partial_keeps_uno(ctx
 @native_test
 @with_native_doc("writer")
 def test_cross_paragraph_deletion_seeds_hyperlink_after_uno(ctx, doc):
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.framework.uno_context import enum_has_more, execute_dispatch
 
     for rec in (False, True):

@@ -9,12 +9,11 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import unittest
 
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import logo_32_path, TestingFactory, with_native_doc
+from plugin.tests.testing_utils import linked_logo_for_test, logo_32_path, TestingFactory, with_native_doc
 from plugin.doc.visual_helpers import GENERATED_IMAGE_MAX_DISPLAY_MM, px_to_units
 from plugin.writer.images.image_tools import (
     _should_link_image_path,
@@ -204,7 +203,6 @@ def test_writer_graphic_object_get_size_uno(ctx, doc):
 @with_native_doc("calc")
 def test_calc_insert_image_anchors_to_selection_top_left_uno(ctx, doc):
     """Embedded Calc picture insert anchors to selection top-left, moves on row insert, and uses A1 on another sheet."""
-
     sheet0 = doc.getSheets().getByIndex(0)
     draw_page0 = sheet0.getDrawPage()
     controller = doc.getCurrentController()
@@ -258,43 +256,6 @@ def test_calc_insert_image_anchors_to_selection_top_left_uno(ctx, doc):
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def _linked_logo_for_test(logo: str) -> tuple[str, str | None]:
-    """Return ``(path, cleanup_dir)`` for a copy of *logo* outside ``tempfile.gettempdir()``.
-
-    ``_should_link_image_path`` embeds files under ``tempfile.gettempdir()``, so
-    when the checkout itself lives under ``/tmp`` (as in ``make release``), the
-    test must copy the fixture into a writable directory outside tempdir.
-    """
-    if _should_link_image_path(logo):
-        return logo, None
-
-    candidates: list[str] = []
-    xdg_cache = os.environ.get("XDG_CACHE_HOME")
-    if xdg_cache:
-        candidates.append(xdg_cache)
-    home = os.path.expanduser("~")
-    if home and home != "~":
-        candidates.append(os.path.join(home, ".cache"))
-        candidates.append(home)
-
-    for base in candidates:
-        try:
-            os.makedirs(base, exist_ok=True)
-            tmp_dir = tempfile.mkdtemp(prefix="wa_linked_img_", dir=base)
-        except OSError:
-            continue
-        dst = os.path.join(tmp_dir, os.path.basename(logo))
-        try:
-            shutil.copyfile(logo, dst)
-            if _should_link_image_path(dst):
-                return dst, tmp_dir
-        except OSError:
-            pass
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    raise unittest.SkipTest("No writable directory outside tempfile.gettempdir() for linked-image test")
-
-
 @native_test
 @with_native_doc("calc")
 def test_calc_insert_linked_image_is_one_anchored_picture_uno(ctx, doc):
@@ -302,7 +263,7 @@ def test_calc_insert_linked_image_is_one_anchored_picture_uno(ctx, doc):
     import uno
 
     logo = logo_32_path()
-    linked_logo, cleanup_dir = _linked_logo_for_test(logo)
+    linked_logo, cleanup_dir = linked_logo_for_test(logo)
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
     controller = doc.getCurrentController()
@@ -331,7 +292,6 @@ def test_calc_insert_linked_image_is_one_anchored_picture_uno(ctx, doc):
 @with_native_doc("calc")
 def test_calc_insert_image_rtl_right_edge_on_cell_uno(ctx, doc):
     """On an RTL sheet (TableLayout=1), inserted picture's right edge aligns with the cell's right edge."""
-
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
     controller = doc.getCurrentController()
@@ -369,7 +329,7 @@ def test_linked_insert_while_recording_puts_the_caret_back_uno(ctx, doc):
     from plugin.writer.inline_review import agent_tokens, resolve_change_at_cursor, scan_redline_view
     from tests.writer.doc_builders import find_first, reset_body
 
-    linked_logo, cleanup_dir = _linked_logo_for_test(logo_32_path())
+    linked_logo, cleanup_dir = linked_logo_for_test(logo_32_path())
     assert _should_link_image_path(linked_logo), "the repo logo must take the linked .uno:InsertGraphic path"
     reset_body(doc, ctx, "Alpha one.", "Beta two.", "Gamma three.")
     controller = doc.getCurrentController()

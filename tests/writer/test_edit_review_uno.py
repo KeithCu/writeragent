@@ -19,6 +19,9 @@ from plugin.tests.testing_utils import with_native_doc
 from plugin.writer import review_authors
 from plugin.writer.edit_review import EditReviewSession
 from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reject_all_changes, reset_body
+from com.sun.star.awt.FontWeight import BOLD
+from com.sun.star.style.ParagraphAdjust import CENTER
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 
 def _replace_fn(doc, old, new):
@@ -279,7 +282,7 @@ def test_close_during_wait_returns_pending_without_crash_uno(ctx, doc):
         reset_body(closable, ctx, "Alpha two three.")
         with EditReviewSession(closable, ctx, enabled=True) as session:
             session.record_mutation(_replace_fn(closable, "two", "2"))
-        closable.close(True)
+        TestingFactory.close_doc(closable)
         result = session.wait_for_review(timeout=5, poll=0.05)
         assert result["complete"] is False and result["timed_out"] is False, result
         assert [c["outcome"] for c in result["changes"]] == ["pending"], result
@@ -287,7 +290,7 @@ def test_close_during_wait_returns_pending_without_crash_uno(ctx, doc):
         assert document_is_disposed(closable) is True
     finally:
         if not document_is_disposed(closable):
-            closable.close(True)
+            TestingFactory.close_doc(closable)
     reset_body(doc, ctx, "Still alive.")
     assert find_first(doc, "Still alive.") is not None
 
@@ -322,14 +325,14 @@ def test_stream_chunk_and_finish_after_close_do_not_crash_uno(ctx, doc):
         rng = find_first(closable, "Original text.")
         session = WriterStreamedRewriteSession(closable, rng, "Original text.", track_reviewable=True)
         session.append_chunk("2")
-        closable.close(True)
+        TestingFactory.close_doc(closable)
         session.append_chunk(" more")
         assert session.last_write_error is None
         with unittest.TestCase().assertRaises(DocumentDisposedError):
             session.finish()
     finally:
         if not document_is_disposed(closable):
-            closable.close(True)
+            TestingFactory.close_doc(closable)
     reset_body(doc, ctx, "Still alive.")
     assert find_first(doc, "Still alive.") is not None
 
@@ -516,7 +519,6 @@ def test_untagged_pending_change_is_not_reported_resolved_uno(ctx, doc):
 
     # An untagged agent format redline right after the change is not the change come back:
     # once the user accepts the change, the wait completes.
-    from com.sun.star.awt.FontWeight import BOLD  # type: ignore
     from plugin.writer import review_authors
 
     reset_body(doc, ctx, "Alpha two three.")
@@ -572,7 +574,6 @@ def test_edited_context_leaves_out_pending_deletions_uno(ctx, doc):
 
 def _shape(doc):
     """Snapshot paragraph styles, adjustments, bold runs, and embedded object counts."""
-    from com.sun.star.awt.FontWeight import BOLD  # type: ignore
     from plugin.framework.uno_context import enum_has_more
 
     paras = []
@@ -614,9 +615,6 @@ def _iter_fields(doc):
 
 
 def _build_multi_para(doc, ctx):
-    from com.sun.star.awt.FontWeight import BOLD  # type: ignore
-    from com.sun.star.style.ParagraphAdjust import CENTER  # type: ignore
-
     reset_body(doc, ctx, "Intro para one.", "Second quote.", "Third para centered.", "Outro para.")
     text = doc.getText()
     c2 = find_first(doc, "Second quote.")
@@ -695,8 +693,6 @@ def test_wait_returns_at_once_when_changes_are_protected_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_streamed_rewrite_objects_reject_restores_uno(ctx, doc):
-    from com.sun.star.awt.FontWeight import BOLD  # type: ignore
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER  # type: ignore
     from plugin.writer.edit_review import WriterStreamedRewriteSession
 
     reset_body(doc, ctx, "Before link text bold after.")

@@ -23,6 +23,8 @@ import types
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from tests.harness.strip_bundle import skip_if_release_build
+
 from plugin.framework.queue_executor import main
 from plugin.framework.tool import SelectionPin, ToolBase, ToolContext, ToolRegistry, ToolBaseDummy
 from plugin.framework.service import ServiceRegistry
@@ -1499,6 +1501,7 @@ class TestToolRegistryMainThreadMarshal:
     """Sync tools invoked via ToolRegistry.execute run on the logical main thread."""
 
     def test_sync_tool_marshaled_from_background(self, uno_thread_safety) -> None:
+        skip_if_release_build("release bundles stub thread_guard")
         threads_seen: list = []
 
         class DummySync(ToolBase):

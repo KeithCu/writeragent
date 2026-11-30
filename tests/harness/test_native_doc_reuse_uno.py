@@ -6,6 +6,8 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from com.sun.star.awt import Size
+from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 # Writer tests record the pooled doc's RuntimeUID; reader tests assert they got the
 # *same* doc, so the emptiness checks prove reset-on-reuse rather than a fresh document.
@@ -78,9 +80,6 @@ def test_writer_reuse_next_test_sees_empty_text(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_writer_reuse_leaves_free_shape_on_draw_page(ctx, doc):
-    from com.sun.star.awt import Size
-    from com.sun.star.text.TextContentAnchorType import AT_PAGE
-
     shape = doc.createInstance("com.sun.star.drawing.CustomShape")
     shape.setSize(Size(2000, 2000))
     doc.getDrawPage().add(shape)

@@ -17,6 +17,9 @@ from plugin.tests.testing_utils import (
     TestingFactory,
     with_native_doc,
 )
+from com.sun.star.awt import Size
+from com.sun.star.table import CellAddress
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE
 
 
 @native_test
@@ -214,8 +217,6 @@ def test_charts_validation_and_writer_arrays(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_chart_from_named_data_range(ctx, doc):
-    from com.sun.star.table import CellAddress
-
     active_sheet = doc.getCurrentController().getActiveSheet()
     data = [
         "Month", "Sales",
@@ -291,9 +292,6 @@ def test_writer_chart_while_recording_reject_removes_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_chart_delete_writer_anchors_uno(ctx, doc):
-    from com.sun.star.awt import Size
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE
-
     from plugin.calc.charts import CHART_CLSID_DRAW_OLE, ChartDelete
 
     text = doc.getText()

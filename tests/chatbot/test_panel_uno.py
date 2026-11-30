@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock
 
 from plugin.testing_runner import native_test
+from com.sun.star.beans import UnknownPropertyException
 
 
 @native_test
@@ -98,7 +99,6 @@ def test_setup_sessions_does_not_duplicate_history_on_save_as():
 
             def get_prop(k):
                 if k not in self._props:
-                    from com.sun.star.beans import UnknownPropertyException
                     raise UnknownPropertyException()
                 return self._props[k]
 

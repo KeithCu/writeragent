@@ -12,6 +12,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.page import copy_page_style
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 
 @native_test
@@ -131,7 +132,6 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
     import base64
     import os
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
     from plugin.framework.uno_context import execute_dispatch, supports_service
     from plugin.writer.page import _scan_region_content
 

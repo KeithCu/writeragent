@@ -15,6 +15,7 @@ from plugin.framework.uno_context import get_desktop
 from plugin.notebook.cell_registry import load_registry
 from plugin.testing_runner import _progress_verbose as _progress, native_test
 from plugin.tests.testing_utils import TestingFactory
+from com.sun.star.beans import PropertyValue
 
 
 def _ipynb_fixture_url() -> str:
@@ -42,7 +43,6 @@ def _load_ipynb(ctx, *, filter_name: str | None = None):
     """Hidden .ipynb load."""
     desktop = get_desktop(ctx)
     assert desktop is not None
-    from com.sun.star.beans import PropertyValue
 
     props = []
     if filter_name:

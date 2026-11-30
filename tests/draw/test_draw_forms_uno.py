@@ -1,6 +1,7 @@
 # WriterAgent - AI Writing Assistant for LibreOffice
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from com.sun.star.awt import Point, Size
 
 
 def _exec_tool(doc, ctx, name, args):
@@ -48,7 +49,6 @@ def test_form_edit_by_name_and_checkbox_state(ctx, doc):
     from plugin.draw.bridge import DrawBridge
 
     bridge = DrawBridge(doc)
-    from com.sun.star.awt import Point, Size
     from plugin.draw.shapes import DrawShapes
 
     page = bridge.get_active_page()

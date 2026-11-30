@@ -114,7 +114,7 @@ def test_redlined_contract_fixture_loads_uno(ctx):
             assert "whole struck clause" not in content
             assert INSERTED.strip() in content
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
 
 
 @native_test(timeout=900)

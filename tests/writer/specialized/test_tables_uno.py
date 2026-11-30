@@ -33,6 +33,8 @@ from tests.writer.doc_builders import (
     reject_all_changes,
     strike_substring,
 )
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
 
 @native_test
@@ -228,7 +230,6 @@ def test_table_in_frame_not_in_cell_xtext_is_not_hosted_uno(ctx, doc):
     outer = insert_named_table(doc, "FrameOuter", 2, 2)
     host = outer.getCellByName("B2")
     frame = doc.createInstance("com.sun.star.text.TextFrame")
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
     frame.setPropertyValue("AnchorType", AS_CHARACTER)
     frame.setPropertyValue("Width", 5000)
@@ -473,7 +474,6 @@ def test_manage_table_structure_delete_tracked_variants_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
 
     # Re-deleting an already marked row with a two-paragraph cell must succeed
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
     doc.getText().setString("")
     two_para_tbl = insert_named_table(doc, "TwoParaTbl", 2, 2)
@@ -1121,7 +1121,6 @@ def test_empty_tall_cell_row_delete_tracked_inner_allowed_edge_refused_uno(ctx, 
 @native_test
 @with_native_doc("writer")
 def test_table_insert_uses_pinned_caret_uno(ctx, doc):
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Alpha beta gamma", False)
@@ -1289,7 +1288,7 @@ def test_column_refusal_unequal_widths_says_do_not_split_uno(ctx, doc):
         assert "table_set_cell" in r_ref["message"], r_ref["message"]
     finally:
         if reloaded is not None:
-            reloaded.close(True)
+            TestingFactory.close_doc(reloaded)
         if os.path.exists(docx_path):
             os.remove(docx_path)
 
@@ -1761,7 +1760,6 @@ def test_table_set_cell_keeps_picture_uno(ctx, doc):
     import base64
     import os
     import tempfile
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
     png = base64.b64decode(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -1911,8 +1909,6 @@ def test_struck_row_reported_and_write_refused_uno(ctx, doc):
 @native_test
 def test_recorded_set_cell_keeps_as_character_picture_uno(ctx):
     """A recorded table_set_cell strikes only the text of a cell, so Accept All keeps its picture."""
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
-
     for resolve, expected in ((accept_all_changes, "pic text"), (reject_all_changes, "c2")):
         with TestingFactory.native_doc(ctx, doc_type="writer", hidden=True, reuse=False) as d:
             cell = _lettered_table(d).getCellByName("C2")

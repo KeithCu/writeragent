@@ -13,6 +13,7 @@ from plugin.writer.locale import grammar_proofread_text as gt
 from plugin.framework.config import get_config, save
 from plugin.testing_runner import native_test
 from tests.harness.uno_profile_config import profile_setting
+from tests.testing_utils import TestingFactory
 
 
 def setup_grammar_proof_tests(_ctx: Any = None) -> Any:
@@ -306,7 +307,7 @@ def test_each_of_several_open_writers_binds_by_its_own_document_id(ctx: Any) -> 
                         set_document_property(doc, GRAMMAR_DOC_CACHE_UDPROP, json.dumps(payload))
                         url = uno.systemPathToFileUrl(str(tmp_path / f"contract-{idx}.odt"))
                         doc.storeToURL(url, ())
-                        doc.close(True)
+                        TestingFactory.close_doc(doc)
 
                         vis_doc = desktop.loadComponentFromURL(url, "_blank", 0, ())
                         docs_to_close.append(vis_doc)
@@ -346,10 +347,7 @@ def test_each_of_several_open_writers_binds_by_its_own_document_id(ctx: Any) -> 
                         )
                 finally:
                     for doc in docs_to_close:
-                        try:
-                            doc.close(True)
-                        except Exception:
-                            pass
+                        TestingFactory.close_doc(doc)
                     if scratch is not None:
                         close_scratch_document(scratch)
     finally:

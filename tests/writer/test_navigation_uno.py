@@ -2,6 +2,8 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.navigation import NavHeading, NavSurroundings
+from com.sun.star.awt import Point, Size
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
 def _populate_nav_doc(doc):
@@ -134,9 +136,6 @@ def test_navigate_table(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_get_surroundings_frames_include_text_boxes_uno(ctx, doc):
-    from com.sun.star.awt import Point, Size
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE, AT_PARAGRAPH
-
     text = doc.getText()
     cur = text.createTextCursor()
     for idx in range(4):

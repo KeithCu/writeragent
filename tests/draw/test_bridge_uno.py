@@ -8,6 +8,7 @@ import json
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from com.sun.star.awt import Point, Size
 
 
 def _exec(doc, ctx, name, args):
@@ -27,8 +28,6 @@ def _rename(page, name):
 @with_native_doc("impress")
 def test_add_slide_page_zero_shifts_existing_and_reports_zero(ctx, doc):
     """slide_add(page=0) must occupy index 0 and point follow-up tools there."""
-    from com.sun.star.awt import Point, Size
-
     pages = doc.getDrawPages()
     first = pages.getByIndex(0)
     _rename(first, "KEEP")

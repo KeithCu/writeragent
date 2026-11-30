@@ -11,6 +11,7 @@ from plugin.framework.uno_context import create_property_value, get_desktop
 from plugin.framework.uno_listeners import install_view_doc_listener
 from plugin.testing_runner import native_test
 from plugin.writer import review_view_attachment as rva
+from tests.testing_utils import TestingFactory
 
 
 @native_test
@@ -52,7 +53,4 @@ def test_review_view_attachment_skips_scratch_and_attaches_user_hidden_uno(ctx):
             except Exception:
                 pass
         if user_hidden is not None:
-            try:
-                user_hidden.close(True)
-            except Exception:
-                pass
+            TestingFactory.close_doc(user_hidden)

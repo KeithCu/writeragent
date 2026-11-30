@@ -7,13 +7,12 @@ from plugin.calc.tabular_egress import insert_tabular_result_into_calc
 from plugin.doc.compound_undo import undo_titles
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from com.sun.star.table.CellContentType import EMPTY
 
 
 @native_test
 @with_native_doc("calc")
 def test_insert_tabular_result_is_one_undo_step_uno(ctx, doc):
-    from com.sun.star.table.CellContentType import EMPTY
-
     sheet = doc.getSheets().getByIndex(0)
     before = undo_titles(doc)
     assert before is not None

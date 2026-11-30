@@ -37,6 +37,8 @@ from tests.writer.doc_builders import (
     review_mode,
     strike_substring,
 )
+from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.style.BreakType import PAGE_BEFORE
 
 
 @native_test
@@ -609,7 +611,6 @@ def test_style_format_text_bad_value_leaves_document_unchanged_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_style_format_text_mixed_set_and_reset_including_unrecordable_uno(ctx, doc):
-    from com.sun.star.style.BreakType import PAGE_BEFORE
     from plugin.framework.config import get_config, save
 
     prev = get_config("doc.agent_edit_review_mode")
@@ -730,8 +731,6 @@ def test_style_format_text_reset_para_adjust_uno(ctx, doc):
 @with_native_doc("writer")
 def test_apply_no_character_style_clears_visible_style_uno(ctx, doc):
     """Applying 'No Character Style' clears CharStyleName, keeps direct italic, and records a Format redline."""
-    from com.sun.star.awt.FontSlant import ITALIC
-
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     list_res = StyleList().execute(tool_ctx, family="CharacterStyles")
     assert list_res["status"] == "ok", list_res
@@ -1022,7 +1021,7 @@ def test_style_import_loads_template_styles_uno(ctx, doc):
             assert res_overwrite["status"] == "ok", res_overwrite
             assert int(para.getPropertyValue("CharColor")) == 0x00AA00
         finally:
-            src.close(True)
+            TestingFactory.close_doc(src)
     finally:
         os.remove(path)
 
@@ -1092,7 +1091,7 @@ def test_style_format_text_para_back_color_reaches_tables_persists_and_resets_un
                 assert int(p.getPropertyValue("ParaBackColor")) == 0xFFE4C4
         finally:
             if reloaded is not None:
-                reloaded.close(True)
+                TestingFactory.close_doc(reloaded)
 
     res_reset = StyleFormatText().execute(
         tool_ctx, reset=["ParaBackColor"], target="full_document",
@@ -1321,7 +1320,7 @@ def test_style_tools_refuse_while_undo_is_locked_uno(ctx):
                     um.undo()
                     assert "TYPED" not in doc.getText().getString()
                 finally:
-                    doc.close(True)
+                    TestingFactory.close_doc(doc)
     finally:
         save({"doc.agent_edit_review_mode": prev_review})
 
@@ -1365,7 +1364,7 @@ def test_apply_style_word_contract_one_undo_keeps_redlines_uno(ctx):
 
                 src.storeToURL(docx_url, (create_property_value("FilterName", "MS Word 2007 XML"),))
             finally:
-                src.close(True)
+                TestingFactory.close_doc(src)
 
             for recording in (False, True):
                 doc = desktop.loadComponentFromURL(
@@ -1426,7 +1425,7 @@ def test_apply_style_word_contract_one_undo_keeps_redlines_uno(ctx):
                     for orig in redlines_before:
                         assert orig in redlines_undone, (recording, orig, redlines_undone)
                 finally:
-                    doc.close(True)
+                    TestingFactory.close_doc(doc)
     finally:
         save({"doc.agent_edit_review_mode": prev_review})
 

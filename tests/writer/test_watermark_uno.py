@@ -17,6 +17,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.writer.search import iter_draw_shapes
 from plugin.writer.watermark import PageGetWatermark, PageSetWatermark
+from com.sun.star.style.BreakType import PAGE_BEFORE
 
 
 def _shape_custom_type(shape: Any) -> str:
@@ -130,7 +131,7 @@ def test_watermark_docx_and_odt_round_trip_uno(ctx: Any, doc: Any) -> None:
     finally:
         for reloaded in (reloaded_docx, reloaded_odt):
             if reloaded is not None:
-                reloaded.close(True)
+                TestingFactory.close_doc(reloaded)
         for path in (docx_path, odt_path):
             if os.path.exists(path):
                 os.unlink(path)
@@ -259,7 +260,7 @@ def test_remove_watermark_clears_inactive_first_and_even_headers_uno(ctx: Any, d
         assert got["watermark"] is None
     finally:
         if reloaded is not None:
-            reloaded.close(True)
+            TestingFactory.close_doc(reloaded)
         for path in (src_docx, mod_docx, out_docx):
             if os.path.exists(path):
                 os.unlink(path)
@@ -269,7 +270,6 @@ def test_remove_watermark_clears_inactive_first_and_even_headers_uno(ctx: Any, d
 @with_native_doc("writer", reuse=False)
 def test_set_watermark_updates_inactive_first_and_even_headers_uno(ctx: Any, doc: Any) -> None:
     import uno
-    from com.sun.star.style.BreakType import PAGE_BEFORE
 
     standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     standard.setPropertyValue("HeaderIsOn", True)

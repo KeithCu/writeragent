@@ -14,23 +14,35 @@ from plugin.framework.main_shared import open_dialog_safely, register_action_han
 log = logging.getLogger("writeragent.menu_handlers")
 
 
-def register_common_handlers() -> None:
-    """Register handlers shared between the core extension and the main extension."""
-    from plugin.framework.uno_context import get_ctx
-
+def install_office_hooks(ctx: Any) -> None:
+    """Install (or re-install after office recycle) shared office-scoped UNO hooks."""
     try:
         from plugin.calc.python.editor_context_menu import install_calc_cell_context_menu
 
-        install_calc_cell_context_menu(get_ctx())
+        install_calc_cell_context_menu(ctx)
     except Exception:
         log.debug("Calc cell context menu install failed", exc_info=True)
 
     try:
         from plugin.calc.python.workbook_lifecycle import install_global_document_event_listener
 
-        install_global_document_event_listener(get_ctx())
+        install_global_document_event_listener(ctx)
     except Exception:
         log.debug("Document event listener install failed", exc_info=True)
+
+    try:
+        from plugin.notebook.notebook_controls import install_notebook_run_button_wiring
+
+        install_notebook_run_button_wiring(ctx)
+    except Exception:
+        log.debug("Notebook run button wiring install failed", exc_info=True)
+
+
+def register_common_handlers() -> None:
+    """Register handlers shared between the core extension and the main extension."""
+    from plugin.framework.uno_context import get_ctx
+
+    install_office_hooks(get_ctx())
 
     try:
         from plugin.calc.python.geometric_recalc import install_geometric_recalc
@@ -38,13 +50,6 @@ def register_common_handlers() -> None:
         install_geometric_recalc()
     except Exception:
         log.debug("Geometric recalc install failed", exc_info=True)
-
-    try:
-        from plugin.notebook.notebook_controls import install_notebook_run_button_wiring
-
-        install_notebook_run_button_wiring(get_ctx())
-    except Exception:
-        log.debug("Notebook run button wiring install failed", exc_info=True)
 
     def _report_bug(frame: Any | None = None) -> None:
         from plugin.chatbot.bug_report import open_bug_report_in_browser
