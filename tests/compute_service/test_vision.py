@@ -254,6 +254,17 @@ class TestVisionPoolSupervisor:
             out4 = _handle_request({"id": "worker-boom", "helper": "extract_text", "image_bytes": b"x"})
         assert out4.get("code") == "VISION_WORKER_ERROR"
 
+    def test_worker_accepts_image_above_lo_ipc_cap(self) -> None:
+        from plugin.vision.vision_common import VISION_IMAGE_MAX_BYTES
+
+        big_image = b"x" * (VISION_IMAGE_MAX_BYTES + 1)
+        assert len(big_image) <= MAX_BODY_BYTES
+        with patch("plugin.vision.venv.vision._dispatch_helper", return_value={"status": "ok", "helper": "extract_text", "full_text": "ok"}) as dispatch:
+            out = _handle_request({"id": "big-img", "helper": "extract_text", "image_bytes": big_image})
+        assert out["status"] == "ok"
+        assert out["id"] == "big-img"
+        assert len(dispatch.call_args.args[1]) == len(big_image)
+
     def test_symlink_swapped_between_check_and_open_is_not_read(self, tmp_path) -> None:
         """A name that was inside the allowlist can point outside before open.
 

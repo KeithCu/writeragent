@@ -17,7 +17,6 @@ from plugin.vision.vision_common import (
     DEFAULT_VISION_INSERT_MODE,
     HELPER_NAMES,
     LOAD_MODELS_HELPER,
-    VISION_IMAGE_MAX_BYTES,
     detect_vision_input_format,
     error_result,
     fallback_engine_enabled,
@@ -145,13 +144,6 @@ def run_vision(
     if raw_params is not None and not isinstance(raw_params, dict):
         return error_result("INVALID_PARAM", "spec.params must be a dict", helper=helper)
     params: dict[str, Any] = raw_params or {}
-
-    if isinstance(image, (bytes, bytearray)) and len(image) > VISION_IMAGE_MAX_BYTES:
-        return error_result(
-            "IMAGE_TOO_LARGE",
-            f"Image is {len(image)} bytes; limit is {VISION_IMAGE_MAX_BYTES}.",
-            helper=helper,
-        )
 
     try:
         if helper == LOAD_MODELS_HELPER:

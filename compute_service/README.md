@@ -270,9 +270,21 @@ Neither is `400` `MISSING_IMAGE_SOURCE` (not sent to the worker). Both is `400` 
   {
     "id": "ocr-123",
     "status": "ok",
-    "text": "Extracted text content...",
-    "format": "markdown",
-    "metrics": { "duration_ms": 450.2 }
+    "helper": "extract_text",
+    "html": "<p>Extracted text content...</p>",
+    "full_text": "Extracted text content...",
+    "regions": [
+      { "box": [10, 20, 200, 30], "text": "Extracted text content...", "confidence": null }
+    ],
+    "tables": [],
+    "metrics": {
+      "engine": "docling",
+      "ocr_backend": "rapidocr",
+      "input_format": "image",
+      "line_count": 1,
+      "table_count": 0
+    },
+    "warnings": []
   }
   ```
 
