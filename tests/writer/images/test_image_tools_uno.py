@@ -10,7 +10,6 @@ import os
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
@@ -370,20 +369,22 @@ def test_linked_insert_while_recording_puts_the_caret_back_uno(ctx, doc):
     from plugin.writer.inline_review import agent_tokens, resolve_change_at_cursor, scan_redline_view
     from tests.writer.doc_builders import find_first, reset_body
 
-    logo = logo_32_path()
+    linked_logo, cleanup_dir = _linked_logo_for_test(logo_32_path())
+    assert _should_link_image_path(linked_logo), "the repo logo must take the linked .uno:InsertGraphic path"
     reset_body(doc, ctx, "Alpha one.", "Beta two.", "Gamma three.")
     controller = doc.getCurrentController()
     controller.getViewCursor().gotoRange(find_first(doc, "Beta").getEnd(), False)
     prev = get_config("doc.agent_edit_review_mode")
     save({"doc.agent_edit_review_mode": "record"})
     try:
-        with patch("plugin.writer.images.image_tools._should_link_image_path", return_value=True):
-            res = ImageInsert().execute(
-                TestingFactory.create_context(doc=doc, ctx=ctx, env="native"),
-                path=logo, target="body", style="Standard", width_mm=10, height_mm=10,
-            )
+        res = ImageInsert().execute(
+            TestingFactory.create_context(doc=doc, ctx=ctx, env="native"),
+            path=linked_logo, target="body", style="Standard", width_mm=10, height_mm=10,
+        )
     finally:
         save({"doc.agent_edit_review_mode": prev})
+        if cleanup_dir is not None:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
     assert res.get("status") == "ok" and res.get("tracked") is True, res
     assert not controller.getSelection().supportsService("com.sun.star.text.TextGraphicObject")
 

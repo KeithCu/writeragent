@@ -479,6 +479,7 @@ def main_thread_only(fn: Any) -> Any:
 def background(fn: Any) -> Any:
     return fn
 
+# Release keeps the tag: release_verify runs UNO tests under Policy.test_inline, where an untagged Dummy makes main.call() inline document binding off-main; in production only the log tag changes.
 class background_if_dummy_thread:
     _name: str
     _prev: str | None
