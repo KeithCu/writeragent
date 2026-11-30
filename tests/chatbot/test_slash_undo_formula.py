@@ -71,6 +71,7 @@ def test_insert_slash_formula_on_main_uses_undo_context():
         title: str,
         fn: object,
         *,
+        what: object | None = None,
         session: object | None = None,
     ):
         from plugin.doc.compound_undo import UndoOutcome
@@ -169,3 +170,26 @@ def test_insert_slash_formula_records_undo_and_undo_reverts():
         msg = au.undo_last_agent_edit(doc)
         assert "1 steps" in msg
         assert um.undo_calls == 1
+
+
+def test_insert_slash_formula_locked_undo_shows_user_message():
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = True
+    cell = MagicMock()
+    host = MagicMock()
+
+    with patch("plugin.doc.agent_undo.compute_doc_key", return_value="uid:formula-locked"):
+        au.clear_agent_undo_record(doc)
+        insert_slash_formula_on_main(
+            host,
+            model=doc,
+            cell=cell,
+            target_addr="A1",
+            chunks=["=SUM(A1;A2)"],
+        )
+
+    cell.setFormula.assert_not_called()
+    output = host.append_output.call_args[0][0]
+    assert "not recording undo" in output
+    assert "Tell the user" not in output
+    assert "Do not repeat the call" not in output

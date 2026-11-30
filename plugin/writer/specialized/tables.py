@@ -1146,12 +1146,11 @@ def record_table_deletions(session: Any, doc: Any, ctx: Any, doomed: list[tuple[
     uno_ctx = resolve_uno_context(ctx)
     for table, name in doomed:
 
-        def _apply(table: Any = table, name: str = name) -> None:
-            nonlocal tracked
-            if delete_writer_table(doc, uno_ctx, table, name, from_clear=True):
-                tracked = True
+        def _apply(table: Any = table, name: str = name) -> bool:
+            return delete_writer_table(doc, uno_ctx, table, name, from_clear=True)
 
-        session.record_mutation(_apply)
+        if session.record_mutation(_apply):
+            tracked = True
     return tracked
 
 

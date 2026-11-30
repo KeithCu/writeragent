@@ -31,6 +31,7 @@ from plugin.framework.errors import (
     resolve_exception_message,
     uno_read,
 )
+from plugin.framework.i18n import _
 from plugin.framework.thread_guard import unwrap_uno
 
 if TYPE_CHECKING:
@@ -382,10 +383,6 @@ class UndoStepOrRollback(WriterCompoundUndo):
                 raise RollbackFailedError(self.rollback_reason, exc) from exc
 
 
-class UndoUnavailable(RuntimeError):
-    """Raised when an undo manager cannot be entered or is locked."""
-
-
 def undo_unavailable_message(what: str = "this content edit") -> str:
     """The UNDO_UNAVAILABLE message when LibreOffice is not recording undo for the document."""
     return (
@@ -393,6 +390,15 @@ def undo_unavailable_message(what: str = "this content edit") -> str:
         "so the change could not be undone. Nothing was changed. Do not repeat the call. "
         "Tell the user to save, close and reopen the document; if it still fails, "
         "Undo/Steps in LibreOffice's Expert Configuration must be at least 1."
+    )
+
+
+def undo_unavailable_user_message() -> str:
+    """User-facing UNDO_UNAVAILABLE message for dialogs (no agent instructions)."""
+    return _(
+        "LibreOffice is not recording undo for this document, so nothing was changed. "
+        "Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+        "LibreOffice's Expert Configuration to at least 1."
     )
 
 
@@ -445,11 +451,13 @@ def commit_or_rollback(
     title: str,
     mutate: Any,
     *,
+    what: str = "this content edit",
     session: Any | None = None,
 ) -> UndoOutcome:
     """Run mutate inside an undo context with title.
 
-    A locked undo manager, or one whose enterUndoContext raises, raises UndoUnavailable.
+    A locked undo manager, or one whose enterUndoContext raises, raises
+    ``undo_unavailable_error(what)`` (``ToolExecutionError`` with ``UNDO_UNAVAILABLE``).
     Rolls back on error dict or exception from mutate. Document disposal is re-raised
     immediately (not returned on the outcome). Other mutate exceptions are returned on
     ``UndoOutcome.mutate_error``, unless rollback failed, in which case ``rollback_failure``
@@ -464,7 +472,7 @@ def commit_or_rollback(
     """
     group = WriterCompoundUndo.try_enter(doc, title)
     if group is None:
-        raise UndoUnavailable("Undo manager is locked or could not be entered.")
+        raise undo_unavailable_error(what)
 
     error: dict[str, Any] | None = None
     exc_cause: Exception | None = None

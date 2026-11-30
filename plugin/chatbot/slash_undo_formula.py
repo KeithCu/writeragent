@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from plugin.framework.errors import format_error_message, reraise_if_disposed
+from plugin.framework.errors import ToolExecutionError, format_error_message, reraise_if_disposed
 from plugin.framework.i18n import N_, _
 from plugin.chatbot.send_state import spawn_scope
 
@@ -125,7 +125,7 @@ def insert_slash_formula_on_main(
 ) -> None:
     from plugin.calc.formula_dialect import to_api
     from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
-    from plugin.doc.compound_undo import commit_or_rollback
+    from plugin.doc.compound_undo import commit_or_rollback, undo_unavailable_user_message
 
     formula = clean_formula_model_reply("".join(chunks))
     if not formula.startswith("="):
@@ -140,9 +140,12 @@ def insert_slash_formula_on_main(
 
     try:
         try:
-            outcome = commit_or_rollback(model, _(FORMULA_UNDO_TITLE), mutate)
+            outcome = commit_or_rollback(model, _(FORMULA_UNDO_TITLE), mutate, what="this formula insert")
             outcome.raise_failure()
         except Exception as exc:
+            if isinstance(exc, ToolExecutionError) and exc.code == "UNDO_UNAVAILABLE":
+                host.append_output("\n" + undo_unavailable_user_message() + "\n")
+                return
             log.exception("slash /formula insert failed")
             host.append_output("\n" + format_error_message(exc) + "\n")
             return

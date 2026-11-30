@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterator, NamedTuple, Sequence, TypeVar, cast
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import UndoStepOrRollback, UndoUnavailable, WriterCompoundUndo, commit_or_rollback, undo_unavailable_error
+from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, commit_or_rollback
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -1364,8 +1364,7 @@ def _restore_host_para_props(
         prop for group in _SHARED_ITEM_GROUPS if group & explicit_uno for prop in group
     }
     states = {name: first_para.getPropertyState(name).value for name in kept_para}
-    recording = record_changes.is_recording_changes(model)
-    with record_changes.record_changes(model, False) if recording else contextlib.nullcontext():
+    with record_changes.record_changes(model, False):
         for name, value in kept_para.items():
             if name in explicit_uno:
                 continue
@@ -2490,10 +2489,7 @@ def replace_xtext_with_html(
         # is what keeps a logo-only last paragraph from being removed above.
         image_placeholders.restore_region_images(model, region_images)
 
-    try:
-        outcome = commit_or_rollback(model, title, mutate)
-    except UndoUnavailable as exc:
-        raise undo_unavailable_error("this header or footer rewrite") from exc
+    outcome = commit_or_rollback(model, title, mutate, what="this header or footer rewrite")
 
     outcome.raise_failure()
     return report

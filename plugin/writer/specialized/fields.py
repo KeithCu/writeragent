@@ -28,12 +28,11 @@ from plugin.doc.udprops import (
     set_document_property,
     write_builtin_document_properties,
 )
-from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.framework.errors import is_disposal, reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.framework.uno_context import supports_service
 
-from ..edit_review import flag_tracked, flag_tracked_delete, next_agent_edit_undo_title, run_in_review_session
+from ..edit_review import commit_recorded_mutation, flag_tracked, flag_tracked_delete, next_agent_edit_undo_title
 from ..record_changes import insert_recorded_content
 from ..search import LocationLabeler
 from ..specialized_base import ToolWriterFieldBase, target_params
@@ -226,18 +225,14 @@ class FieldsDelete(ToolWriterFieldBase):
                 # setString("") on the anchor removes only the field (same as footnote_delete); see test_fields_uno.py.
                 anchor.setString("")
 
-        err, recorded = run_in_review_session(
+        err, recorded = commit_recorded_mutation(
             doc,
             ctx.ctx,
-            lambda session: commit_or_rollback_mutation(
-                doc,
-                undo_title,
-                lambda: session.record_mutation(delete_all),
-                what="this field deletion",
-                rollback_msg="Failed to delete fields; the change was rolled back",
-                session=session,
-                deleted_count=0,
-            ),
+            undo_title,
+            delete_all,
+            what="this field deletion",
+            rollback_msg="Failed to delete fields; the change was rolled back",
+            deleted_count=0,
         )
         if err is not None:
             return err

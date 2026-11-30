@@ -43,11 +43,7 @@ from plugin.writer.edit_review import (
     next_agent_edit_undo_title,
 )
 from plugin.writer.target_resolver import covering_cursors, request_insert_range
-from plugin.doc.compound_undo import (
-    UndoUnavailable,
-    commit_or_rollback,
-    undo_unavailable_error,
-)
+from plugin.doc.compound_undo import commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.search import replace_text_in_shape
@@ -763,15 +759,13 @@ class ApplyDocumentContent(ToolBase):
             if reports is not None:
                 reports_holder.append(reports)
 
-        try:
-            outcome = commit_or_rollback(
-                doc,
-                next_agent_edit_undo_title(),
-                mutate,
-                session=session,
-            )
-        except UndoUnavailable as exc:
-            raise undo_unavailable_error("this outline-link edit") from exc
+        outcome = commit_or_rollback(
+            doc,
+            next_agent_edit_undo_title(),
+            mutate,
+            what="this outline-link edit",
+            session=session,
+        )
         if outcome.mutate_error is not None:
             mutate_err = outcome.mutate_error
             if isinstance(mutate_err, ToolExecutionError) and mutate_err.code == "TABLE_INSERT_FAILED":
@@ -812,6 +806,7 @@ class ApplyDocumentContent(ToolBase):
                     doc,
                     next_agent_edit_undo_title(),
                     mutate,
+                    what=f"the edit in drawing shape '{shape_name}'",
                 )
                 err = outcome.error
                 if outcome.mutate_error is not None:
@@ -833,8 +828,10 @@ class ApplyDocumentContent(ToolBase):
                         "review_bypassed": True,
                     }
                 # Failed shape replacement rolled back; fall through to delegation response below
-            except UndoUnavailable:
-                return format_error_payload(undo_unavailable_error(f"the edit in drawing shape '{shape_name}'"))
+            except ToolExecutionError as exc:
+                if exc.code != "UNDO_UNAVAILABLE":
+                    raise
+                return format_error_payload(exc)
 
         return search_mod.build_search_not_found_response(
             doc,
@@ -1697,10 +1694,13 @@ class ApplyDocumentContent(ToolBase):
                 doc,
                 next_agent_edit_undo_title(),
                 mutate,
+                what="all_matches",
                 session=session,
             )
-        except UndoUnavailable:
-            return format_error_payload(undo_unavailable_error("all_matches"))
+        except ToolExecutionError as exc:
+            if exc.code != "UNDO_UNAVAILABLE":
+                raise
+            return format_error_payload(exc)
         if outcome.rollback_failure is not None:
             payload = format_error_payload(outcome.rollback_failure)
             payload.update(replaced_count=count, partial_failure=True, attempted=count)

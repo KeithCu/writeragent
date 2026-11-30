@@ -486,3 +486,14 @@ def test_run_domain_symbolic_resolves_doc_type_from_model(service: str, should_s
             with pytest.raises(ToolExecutionError, match="Writer or Calc"):
                 run_domain("math", MagicMock(), doc, helper="symbolic_simplify", params={"expression": "x + x"})
             mock_run_symbolic.assert_not_called()
+
+
+def test_rps_insert_failed_outcome_uses_user_facing_undo_unavailable_message() -> None:
+    from plugin.doc.compound_undo import undo_unavailable_error
+    from plugin.scripting.helper_domain import rps_insert_failed_outcome
+
+    out = rps_insert_failed_outcome(undo_unavailable_error("this insert"), t0=0.0)
+    assert out["ok"] is False
+    assert "not recording undo" in out["message"]
+    assert "Tell the user" not in out["message"]
+    assert "Do not repeat the call" not in out["message"]

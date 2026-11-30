@@ -538,11 +538,14 @@ def test_commit_or_rollback_success():
 
 
 def test_commit_or_rollback_locked_raises_undo_unavailable():
-    from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback
+    from plugin.doc.compound_undo import commit_or_rollback
+    from plugin.framework.errors import ToolExecutionError
 
     doc, mgr = _mock_undo_doc(locked=True)
-    with pytest.raises(UndoUnavailable):
-        commit_or_rollback(doc, "Title", lambda: None)
+    with pytest.raises(ToolExecutionError) as exc_info:
+        commit_or_rollback(doc, "Title", lambda: None, what="this edit")
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert "this edit" in str(exc_info.value)
     mgr.enterUndoContext.assert_not_called()
 
 

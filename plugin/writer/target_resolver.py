@@ -3,15 +3,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
-from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.writer import search as search_mod
-from plugin.writer.edit_review import edit_is_recorded, next_agent_edit_undo_title, run_in_review_session
+from plugin.writer.edit_review import commit_recorded_mutation, edit_is_recorded, next_agent_edit_undo_title
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
     from plugin.framework.tool import ToolContext
-    from plugin.writer.edit_review import EditReviewSession
 
 
 def cursor_spanning_range(rng: Any) -> Any:
@@ -228,16 +226,13 @@ def insert_at_target(
         # attaches at its start.
         return insert(cursor)
 
-    def commit(session: EditReviewSession) -> dict[str, Any] | None:
-        return commit_or_rollback_mutation(
-            ctx.doc,
-            undo_title or next_agent_edit_undo_title(),
-            lambda: session.record_mutation(mutate),
-            f"the insert of {what}",
-            f"Failed to insert {what}; the change was rolled back",
-            code=code,
-            session=session,
-        )
-
-    err, recording = run_in_review_session(ctx.doc, ctx.ctx, commit)
+    err, recording = commit_recorded_mutation(
+        ctx.doc,
+        ctx.ctx,
+        undo_title or next_agent_edit_undo_title(),
+        mutate,
+        f"the insert of {what}",
+        f"Failed to insert {what}; the change was rolled back",
+        code=code,
+    )
     return err, err is None and recording

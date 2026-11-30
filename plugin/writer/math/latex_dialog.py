@@ -12,8 +12,9 @@ import uno
 
 from plugin.framework.uno_listeners import BaseActionListener
 from plugin.framework.uno_context import get_active_document
+from plugin.doc.compound_undo import undo_unavailable_user_message
 from plugin.framework.config import get_config, save
-from plugin.framework.errors import best_effort, resolve_exception_message
+from plugin.framework.errors import ToolExecutionError, best_effort, resolve_exception_message
 from plugin.chatbot.dialogs import (
     get_checkbox_state,
     get_control_text,
@@ -177,9 +178,14 @@ def _apply_latex_to_writer(
         controller = doc.getCurrentController()
         view_cursor = controller.getViewCursor()
         # Recorded and tagged in Record/Wait like the symbolic-math insert, so Reject removes it.
-        run_writer_mutation_with_optional_review(
-            doc, ctx, lambda: insert_writer_math_formula(doc, view_cursor, starmath, display_block=display_block)
-        )
+        try:
+            run_writer_mutation_with_optional_review(
+                doc, ctx, lambda: insert_writer_math_formula(doc, view_cursor, starmath, display_block=display_block)
+            )
+        except ToolExecutionError as exc:
+            if exc.code == "UNDO_UNAVAILABLE":
+                return False, undo_unavailable_user_message()
+            raise
         save({"last_latex_input": latex, "last_latex_display_block": display_block})
         msg = _("Formula inserted.")
     return True, msg

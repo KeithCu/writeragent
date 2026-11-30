@@ -1238,7 +1238,7 @@ def test_flag_untracked_replaced_pending_survives_mode_off():
             "status": "ok",
             "pending_review": True,
             "tracked": False,
-            "warning": "replaced pending",
+            "warning": "replaced pending Do not accept or reject it yourself.",
         }
 
         without_pending = {"status": "ok"}

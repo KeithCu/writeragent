@@ -1371,7 +1371,7 @@ def test_replace_all_rollback_failed_code(monkeypatch):
     rb = RollbackFailedError("undo broke", RuntimeError("boom"))
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.commit_or_rollback",
-        lambda doc, title, mutate, session=None: UndoOutcome(
+        lambda doc, title, mutate, **_kw: UndoOutcome(
             error=format_error_payload(rb), rollback_failure=rb
         ),
     )
@@ -1393,7 +1393,7 @@ def test_all_matches_leak_returns_error_with_count(monkeypatch):
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([r1], search_mod.MatchMode(True, False)))
     leak = UndoContextLeakError(RuntimeError("leave failed"))
 
-    def fake_commit(doc, title, mutate, session=None):
+    def fake_commit(doc, title, mutate, **_kw):
         mutate()
         return UndoOutcome(error=format_error_payload(leak), leak_failure=leak)
 
@@ -1421,7 +1421,7 @@ def test_replace_all_mutate_error_rollback_status(monkeypatch):
     rb = RollbackFailedError("undo broke", RuntimeError("boom"))
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.commit_or_rollback",
-        lambda doc, title, mutate, session=None: UndoOutcome(
+        lambda doc, title, mutate, **_kw: UndoOutcome(
             error=format_error_payload(rb), rollback_failure=rb
         ),
     )
@@ -1436,7 +1436,7 @@ def test_replace_all_mutate_error_rollback_status(monkeypatch):
     # Case 2: mutate_error only -> document rolled back cleanly.
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.commit_or_rollback",
-        lambda doc, title, mutate, session=None: UndoOutcome(
+        lambda doc, title, mutate, **_kw: UndoOutcome(
             mutate_error=RuntimeError("boom")
         ),
     )
