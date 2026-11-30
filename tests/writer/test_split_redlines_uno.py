@@ -551,7 +551,7 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
         reject_all_changes(doc, ctx)
         assert doc.getText().getString() == "Alpha beta gamma delta epsilon."
 
-        # Sub-edit on a word boundary abutting Alice's Insert end (10 == 10) -> whole-block fallback.
+        # Sub-edit on a word boundary abutting Alice's Insert end (10 == 10) -> stays surgical.
         reset_body(doc, ctx, "Alpha gamma delta.")
         with recording_as(doc, ctx, "Alice"):
             f = find_first(doc, "gamma")
@@ -561,9 +561,27 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
         pc_abut.gotoStartOfParagraph(False)
         pc_abut.gotoEndOfParagraph(True)
         with EditReviewSession(doc, ctx, enabled=True) as session:
-            assert record_preserve_replace(session, doc, pc_abut, "Alpha NEW GAMMA delta.", review=True) == FORMATTING_FLATTENED
+            assert record_preserve_replace(session, doc, pc_abut, "Alpha NEW GAMMA delta.", review=True) == FORMATTING_KEPT
         assert len(session.changes) == 1
-        assert doc.getText().getString().endswith("Alpha NEW GAMMA delta.")
+        pairs_abut = {(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)}
+        assert ("Insert", "Alice") in pairs_abut
+        assert ("Delete", DELETE_AUTHOR) in pairs_abut and ("Insert", INSERT_AUTHOR) in pairs_abut
+        accept_all_changes(doc, ctx)
+        assert doc.getText().getString() == "Alpha NEW GAMMA delta."
+
+        # Sub-edit sharing a character with Alice's Insert -> whole-block fallback.
+        reset_body(doc, ctx, "Alpha gamma delta.")
+        with recording_as(doc, ctx, "Alice"):
+            f = find_first(doc, "gamma")
+            tc = f.getText().createTextCursorByRange(f.getStart())
+            f.getText().insertString(tc, "NEW ", False)
+        pc_overlap = doc.getText().createTextCursor()
+        pc_overlap.gotoStartOfParagraph(False)
+        pc_overlap.gotoEndOfParagraph(True)
+        with EditReviewSession(doc, ctx, enabled=True) as session:
+            assert record_preserve_replace(session, doc, pc_overlap, "Alpha OLD gamma delta.", review=True) == FORMATTING_FLATTENED
+        assert len(session.changes) == 1
+        assert doc.getText().getString().endswith("Alpha OLD gamma delta.")
         accept_all_changes(doc, ctx)
 
         # One char further -> surgical again.
@@ -572,3 +590,28 @@ def test_surgical_beside_other_author_change_uno(ctx, doc):
             assert record_preserve_replace(session, doc, pc_clear, "Alpha BETA GAMMA delta.", review=True) == FORMATTING_KEPT
         assert doc.getText().getString() == "Alpha BETAbeta gammaGAMMA delta."
         accept_all_changes(doc, ctx)
+
+
+@native_test
+@with_native_doc("writer")
+def test_identical_visible_text_over_pending_deletion_returns_no_change_uno(ctx, doc):
+    """Identical visible text over a pending deletion writes nothing and returns a no-change message."""
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    reset_body(doc, ctx, "Alpha old beta.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "old ").setString("")
+
+    before_redlines = len(list_redlines(doc))
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Alpha beta.",
+            content="Alpha beta.",
+        )
+    assert res["status"] == "ok", res
+    assert res["replaced_count"] == 0, res
+    assert res["message"] == "No change needed (visible text is already identical).", res
+    assert len(list_redlines(doc)) == before_redlines

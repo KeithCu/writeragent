@@ -855,6 +855,15 @@ def test_build_search_replace_response_custom_message():
     assert "(formatting preserved)" not in flattened["message"]
     assert "gone after Accept" in flattened["message"]
 
+    unchanged = build_search_replace_response(
+        1,
+        use_preserve=True,
+        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_UNCHANGED),
+    )
+    assert unchanged["status"] == "ok"
+    assert unchanged["replaced_count"] == 0
+    assert unchanged["message"] == "No change needed (visible text is already identical)."
+
 
 def test_search_target_requires_old_content_or_anchors():
     tool = ApplyDocumentContent()

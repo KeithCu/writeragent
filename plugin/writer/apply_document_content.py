@@ -413,8 +413,11 @@ def build_search_replace_response(
 
     A plain replace claims "(formatting preserved)" unless *report* says a whole-range replace
     over several runs flattened the formatting (recorded; the message says what is gone after
-    Accept) or remapped it by position (untracked; the claim is dropped).
+    Accept), remapped it by position (untracked; the claim is dropped), or wrote nothing because
+    the visible text was already identical.
     """
+    if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_UNCHANGED:
+        return {"status": "ok", "message": "No change needed (visible text is already identical).", "replaced_count": 0}
     if message is not None:
         msg = message
     elif replaced_count == 1:
@@ -911,6 +914,8 @@ class ApplyDocumentContent(ToolBase):
                 else []
             )
             report.links_retargeted, report.stale_links = retarget_renamed_links(session, doc, headings)
+            if use_preserve and (any(r.get("hyperlink_updated") for r in reports) or report.links_retargeted):
+                report.note_formatting(html_import_styles.FORMATTING_KEPT)
             return reports
 
         if batch:

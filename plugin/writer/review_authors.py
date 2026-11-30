@@ -46,7 +46,7 @@ log = logging.getLogger(__name__)
 INSERT_AUTHOR = "WriterAgent"
 DELETE_AUTHOR = "WriterAgent (deletions)"
 AGENT_AUTHORS: frozenset[str] = frozenset({INSERT_AUTHOR, DELETE_AUTHOR})
-_AGENT_PROFILES: frozenset[tuple[str, str]] = frozenset((author, "") for author in AGENT_AUTHORS)
+_AGENT_PROFILES: frozenset[tuple[str, str, str]] = frozenset((author, "", "") for author in AGENT_AUTHORS)
 _SAVED_AUTHOR_FILE = "writeragent_office_author.json"
 
 _state = threading.local()
@@ -59,7 +59,7 @@ def _saved_author_path() -> str | None:
     return os.path.join(config_dir, _SAVED_AUTHOR_FILE)
 
 
-def _saved_prior() -> tuple[str, str] | None:
+def _saved_prior() -> tuple[str, str, str] | None:
     path = _saved_author_path()
     if path is None:
         return None
@@ -75,19 +75,20 @@ def _saved_prior() -> tuple[str, str] | None:
         return None
     given = data.get("givenname")
     sn = data.get("sn")
-    if isinstance(given, str) and isinstance(sn, str):
-        return (given, sn)
+    fathers = data.get("fathersname", "")
+    if isinstance(given, str) and isinstance(sn, str) and isinstance(fathers, str):
+        return (given, sn, fathers)
     return None
 
 
-def _save_prior(prior: tuple[str, str]) -> None:
+def _save_prior(prior: tuple[str, str, str]) -> None:
     path = _saved_author_path()
     if path is None:
         return
     try:
         atomic_write_text(
             path,
-            json.dumps({"givenname": prior[0], "sn": prior[1]}),
+            json.dumps({"givenname": prior[0], "sn": prior[1], "fathersname": prior[2]}),
             prefix=".office-author-",
         )
     except OSError:
@@ -114,16 +115,17 @@ def _author_access(ctx: Any) -> Any:
         "com.sun.star.configuration.ConfigurationUpdateAccess", (node,))
 
 
-def _commit_author(access: Any, given: str, sn: str) -> None:
+def _commit_author(access: Any, given: str, sn: str, fathers: str = "") -> None:
     access.setPropertyValue("givenname", given)
     access.setPropertyValue("sn", sn)
+    access.setPropertyValue("fathersname", fathers)
     access.commitChanges()
 
 
 def set_office_author(ctx: Any, given: str) -> bool:
     try:
         access = _author_access(ctx)
-        _commit_author(access, given, "")
+        _commit_author(access, given, "", "")
         _state.last = given
         return True
     except Exception:
@@ -149,13 +151,17 @@ def office_author(ctx: Any) -> str:
     return " ".join(p for p in parts if p) or str(access.getPropertyValue("initials") or "").strip() or "Unknown Author"
 
 
-def _profile_name(access: Any) -> tuple[str, str]:
-    return (str(access.getPropertyValue("givenname")), str(access.getPropertyValue("sn")))
+def _profile_name(access: Any) -> tuple[str, str, str]:
+    return (
+        str(access.getPropertyValue("givenname")),
+        str(access.getPropertyValue("sn")),
+        str(access.getPropertyValue("fathersname")),
+    )
 
 
-def begin(ctx: Any) -> tuple[str, str] | None:
+def begin(ctx: Any) -> tuple[str, str, str] | None:
     """Capture the prior office author, set the INSERT author as the default, and arm
-    ``deletion_author()`` on this thread. Returns the prior ``(given, sn)`` for ``end()``, or None.
+    ``deletion_author()`` on this thread. Returns the prior ``(given, sn, fathersname)`` for ``end()``, or None.
 
     Split authoring is armed ONLY if the office author was actually switched. If that fails, the
     thread-local is left disarmed -- so a failed begin() can never leave ``deletion_author()``
@@ -171,7 +177,7 @@ def begin(ctx: Any) -> tuple[str, str] | None:
         # configmgr writes it to registrymodifications.xcu about 1 s later (configmgr/source/components.cxx
         # WriteThread::execute), so a crash mid-edit can leave it on disk. The real name is saved first
         # so restore_author_after_crash can put it back.
-        _commit_author(access, INSERT_AUTHOR, "")
+        _commit_author(access, INSERT_AUTHOR, "", "")
         _state.last = INSERT_AUTHOR
         # Gate arming here rather than in callers so every deletion_author() path honours the flag.
         _state.ctx = ctx if split_author_colors() else None
@@ -199,7 +205,7 @@ def restore_author_after_crash(ctx: Any) -> None:
         log.exception("review_authors: startup author recovery failed")
 
 
-def end(ctx: Any, prior: tuple[str, str] | None) -> None:
+def end(ctx: Any, prior: tuple[str, str, str] | None) -> None:
     """Disarm split authoring and restore the prior office author."""
     last = getattr(_state, "last", None)
     _disarm()

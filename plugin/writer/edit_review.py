@@ -585,7 +585,7 @@ class EditReviewSession:
         self._active = False
         self._was_recording = False
         self._record_cm: Any = None
-        self._prior_author: tuple[str, str] | None = None
+        self._prior_author: tuple[str, str, str] | None = None
         self._first_snapshot: tuple[set[Any], bool] | None = None
 
     # -- context manager --------------------------------------------------------------------
@@ -1132,20 +1132,17 @@ def _visible_sub_edits(
 
 
 def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
-    """True when *se* shares a char with or abuts a foreign change, or contains any struck text.
+    """True when *se* shares a char with a foreign change or contains any struck text.
 
-    Abutting a foreign change is refused as a deliberate conservative choice, even though
-    LibreOffice keeps a different author's adjacent redline separate (``IsOwnRedline &&
-    CanCombine``; FOLLOWUPS [3226]). Struck text inside a sub-edit is refused because the visible
-    diff never saw it, so the raw slice would not equal ``old_text`` and Reject could fragment
-    the deletion.
+    Abutting a foreign change is allowed because LibreOffice keeps a different author's adjacent
+    redline separate (``IsOwnRedline && CanCombine``). Struck text inside a sub-edit is refused
+    because the visible diff never saw it, so the raw slice would not equal ``old_text`` and
+    Reject could fragment the deletion.
     """
     for span in spans:
-        if span.author not in review_authors.AGENT_AUTHORS:
-            if span.start <= se.old_end and se.old_start <= span.end:
+        if span.start < se.old_end and se.old_start < span.end:
+            if span.author not in review_authors.AGENT_AUTHORS or span.kind == "Delete":
                 return True
-        if span.kind == "Delete" and span.start < se.old_end and se.old_start < span.end:
-            return True
     return False
 
 
@@ -1287,11 +1284,11 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
 
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
-    stays surgical unless a sub-edit shares a character with or abuts that change, or contains
+    stays surgical unless a sub-edit shares a character with that change or contains
     struck text; otherwise, and for multi-paragraph or non-text blocks, the whole block is
     replaced at once. Returns one of ``html_import_styles.FORMATTING_*``: ``kept``,
-    ``flattened`` (recorded whole-block replace over several runs), or ``remapped`` (untracked
-    whole-block replace over several runs).
+    ``flattened`` (recorded whole-block replace over several runs), ``remapped`` (untracked
+    whole-block replace over several runs), or ``unchanged`` (visible text already identical).
 
     Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group,
@@ -1339,7 +1336,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
         found.getString(), new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
     )
     if result.is_surgical and not result.sub_edits:
-        return html_import_styles.FORMATTING_KEPT
+        return html_import_styles.FORMATTING_UNCHANGED
 
     if (
         spans is None

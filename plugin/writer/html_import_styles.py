@@ -755,11 +755,12 @@ MATH_POSITION_LOST = "formula position lost in the HTML import"
 LINK_TARGET_NOT_FOUND = "LINK_TARGET_NOT_FOUND"
 
 StyleSkipCode = Literal["STYLE_IGNORED_PARTIAL_MATCH"]
-FormattingOutcome = Literal["kept", "flattened", "remapped"]
+FormattingOutcome = Literal["kept", "flattened", "remapped", "unchanged"]
 
 FORMATTING_KEPT: FormattingOutcome = "kept"  # new text has the old runs' formatting
 FORMATTING_FLATTENED: FormattingOutcome = "flattened"  # recorded whole-range replace over several runs: one run's look after Accept
 FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
+FORMATTING_UNCHANGED: FormattingOutcome = "unchanged"  # visible text already matched; nothing was written
 
 
 @dataclass
@@ -796,10 +797,18 @@ class WriteReport:
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
     tables_added: int | None = None
     formatting: FormattingOutcome = FORMATTING_KEPT
+    _wrote_formatting: bool = field(default=False, init=False, repr=False)
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
-        """Keep the first outcome that is not FORMATTING_KEPT; later kept replaces do not clear a loss."""
-        if self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED):
+        """Keep the first real formatting loss; treat FORMATTING_UNCHANGED as no-op unless no write occurred."""
+        if outcome == FORMATTING_UNCHANGED:
+            if not self._wrote_formatting and self.formatting == FORMATTING_KEPT:
+                self.formatting = FORMATTING_UNCHANGED
+            return
+        self._wrote_formatting = True
+        if self.formatting == FORMATTING_UNCHANGED or (
+            self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED)
+        ):
             self.formatting = outcome
 
     def extend(self, other: WriteReport) -> None:
