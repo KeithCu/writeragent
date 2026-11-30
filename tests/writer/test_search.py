@@ -2313,7 +2313,14 @@ def test_format_change_check_all_matches_one_scan():
 
 
 def test_replace_refusal_routes_by_recorded():
-    from plugin.writer.search import SELECTION_CROSSES_DELETION_MESSAGE, replace_refusal
+    from plugin.writer.search import (
+        SELECTION_CROSSES_DELETION_MESSAGE,
+        UNRECORDED_REFUSAL_MESSAGES,
+        _SELECTION_UNRECORDED_REFUSAL_MESSAGES,
+        replace_refusal,
+    )
+
+    assert set(_SELECTION_UNRECORDED_REFUSAL_MESSAGES) == set(UNRECORDED_REFUSAL_MESSAGES)
 
     doc = MagicMock()
     found = MagicMock()
