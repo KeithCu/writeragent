@@ -21,7 +21,7 @@ import logging
 from typing import Any
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import bounds_cover, held_redlines, redline_bounds
+from plugin.doc.text_helpers import bounds_cover, held_redlines, redline_bounds, same_text
 from plugin.framework.errors import is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 
@@ -196,6 +196,8 @@ def _redline_upper_bound(
 def _bounds_overlap(bounds: tuple[Any, Any, Any], r_start: Any, r_end: Any) -> bool:
     """True when *bounds* intersects ``[r_start, r_end]``; incomparable spans fail closed."""
     text, start, end = bounds
+    if not same_text(text, r_start, r_end):
+        return True
     try:
         # compareRegionStarts(a, b): 1 when a starts before b.
         return bool(text.compareRegionStarts(start, r_end) > 0 and text.compareRegionStarts(r_start, end) > 0)
@@ -338,6 +340,8 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
             continue
         try:
             text, start, end = redline_bounds(rl)
+            if not same_text(text, point):
+                continue
             if text.compareRegionStarts(start, point) != 1:
                 continue
             end_cmp = text.compareRegionEnds(end, point)
@@ -348,7 +352,7 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
             if prev_end is not None and text.compareRegionEnds(end, prev_end) <= 0:
                 return True
         except Exception as exc:
-            reraise_if_disposed(exc)  # another text object, or not comparable
+            reraise_if_disposed(exc)  # bounds could not be read or compared
     return False
 
 
@@ -367,11 +371,13 @@ def tracked_change_spans_past(doc: Any, text_range: Any) -> bool:
             continue
         try:
             text, start, end = redline_bounds(rl)
+            if not same_text(text, text_range):
+                continue
             if (
                 text.compareRegionStarts(start, text_range) == 1
                 and text.compareRegionEnds(text_range, end) == 1
             ):
                 return True
         except Exception as exc:
-            reraise_if_disposed(exc)  # another text object, or not comparable
+            reraise_if_disposed(exc)  # bounds could not be read or compared
     return False

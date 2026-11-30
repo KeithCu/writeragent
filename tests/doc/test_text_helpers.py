@@ -1686,29 +1686,165 @@ def test_tracked_deletions_overlaps_does_not_scan_every_deletion():
     assert t1.compares < 40
 
 
+def test_same_text():
+    from plugin.doc.text_helpers import same_text
+    from plugin.framework.errors import DocumentDisposedError
+
+    class _ProxyText:
+        def __init__(self, key):
+            self.key = key
+
+        def __eq__(self, other):
+            return isinstance(other, _ProxyText) and self.key == other.key
+
+    class _Range:
+        def __init__(self, text, *, exc=None):
+            self._text = text
+            self._exc = exc
+
+        def getText(self):
+            if self._exc is not None:
+                raise self._exc
+            return self._text
+
+    body = _ProxyText("body")
+    body_alias = _ProxyText("body")
+    header = _ProxyText("header")
+
+    assert same_text(body, _Range(body)) is True
+    assert same_text(body, _Range(body_alias), _Range(body)) is True
+    assert same_text(body, _Range(body), _Range(header)) is False
+    assert same_text(body, _Range(header)) is False
+    assert same_text(None, _Range(None)) is False
+    assert same_text(body, None) is False
+    assert same_text(body, _Range(None)) is False
+    assert same_text(body, _Range(body, exc=RuntimeError("stale"))) is False
+    with pytest.raises(DocumentDisposedError):
+        same_text(body, _Range(body, exc=DisposedException("gone")))
+
+    # Table anchors return None from getText() and are checked against text's own bounds.
+    class _BoundedText:
+        def __init__(self, lo, hi, *, first_table=None):
+            self._lo = lo
+            self._hi = hi
+            self._first_table = first_table
+
+        def createEnumeration(self):
+            return FakeUnoEnum([self._first_table] if self._first_table is not None else [])
+
+        def getStart(self):
+            return self._lo
+
+        def getEnd(self):
+            return self._hi
+
+        def compareRegionStarts(self, a, b):
+            av = a.pos if hasattr(a, "pos") else a
+            bv = b.pos if hasattr(b, "pos") else b
+            return 1 if av < bv else (0 if av == bv else -1)
+
+        def compareRegionEnds(self, a, b):
+            return self.compareRegionStarts(a, b)
+
+    class _TableAnchor:
+        def __init__(self, pos):
+            self.pos = pos
+
+        def getText(self):
+            return None
+
+    class _LeadingTable:
+        def __init__(self, anchor):
+            self._anchor = anchor
+
+        def supportsService(self, name):
+            return name == "com.sun.star.text.TextTable"
+
+        def getAnchor(self):
+            return self._anchor
+
+    bounded = _BoundedText(10, 50)
+    assert same_text(bounded, _TableAnchor(25)) is True
+    assert same_text(bounded, _TableAnchor(2)) is False
+    assert same_text(bounded, _TableAnchor(60)) is False
+
+    lead_anchor = _TableAnchor(8)
+    leading = _BoundedText(10, 50, first_table=_LeadingTable(lead_anchor))
+    assert same_text(leading, lead_anchor) is True
+    assert same_text(leading, _TableAnchor(2)) is False
+
+
 def test_bounds_cover():
     from plugin.doc.text_helpers import bounds_cover
     from plugin.framework.errors import DocumentDisposedError
 
     class _Text:
         def compareRegionStarts(self, a, b):
-            if b == "disposed":
+            if b.tag == "disposed":
                 raise DisposedException("gone")
-            if isinstance(b, str):
+            if b.tag == "raise":
                 raise RuntimeError("foreign")
-            return 1 if a < b[0] else (0 if a == b[0] else -1)
+            return 1 if a < b.lo else (0 if a == b.lo else -1)
 
         def compareRegionEnds(self, a, b):
-            return 1 if a[1] < b else (0 if a[1] == b else -1)
+            return 1 if a.hi < b else (0 if a.hi == b else -1)
 
-    bounds = (_Text(), 5, 10)
-    assert bounds_cover(bounds, (6, 9)) is True
-    assert bounds_cover(bounds, (5, 10)) is True
-    assert bounds_cover(bounds, (4, 10)) is False
-    assert bounds_cover(bounds, (5, 11)) is False
-    assert bounds_cover(bounds, "other_text") is False
+    class _Range:
+        def __init__(self, text, lo=0, hi=0, *, tag=None):
+            self._text = text
+            self.lo = lo
+            self.hi = hi
+            self.tag = tag
+
+        def getText(self):
+            return self._text
+
+    text = _Text()
+    other_text = _Text()
+    bounds = (text, 5, 10)
+    assert bounds_cover(bounds, _Range(text, 6, 9)) is True
+    assert bounds_cover(bounds, _Range(text, 5, 10)) is True
+    assert bounds_cover(bounds, _Range(text, 4, 10)) is False
+    assert bounds_cover(bounds, _Range(text, 5, 11)) is False
+    assert bounds_cover(bounds, _Range(text, tag="raise")) is False
+    # A range in another XText returns False even when compareRegionStarts would not raise.
+    assert bounds_cover(bounds, _Range(other_text, 6, 9)) is False
     with pytest.raises(DocumentDisposedError):
-        bounds_cover(bounds, "disposed")
+        bounds_cover(bounds, _Range(text, tag="disposed"))
+
+
+def test_deletion_removes_anchor_ignores_foreign_text():
+    from plugin.doc.text_helpers import _deletion_removes_anchor
+
+    class _Text:
+        def compareRegionStarts(self, a, b):
+            return 1 if a.pos < b.pos else (0 if a.pos == b.pos else -1)
+
+        def compareRegionEnds(self, a, b):
+            return 1 if a.pos < b.pos else (0 if a.pos == b.pos else -1)
+
+    class _Pt:
+        def __init__(self, text, pos):
+            self._text = text
+            self.pos = pos
+
+        def getText(self):
+            return self._text
+
+        def getStart(self):
+            return self
+
+    body = _Text()
+    header = _Text()
+    bounds = (body, _Pt(body, 0), _Pt(body, 20))
+    same_anchor = _Pt(body, 5)
+    foreign_anchor = _Pt(header, 5)
+
+    assert _deletion_removes_anchor(bounds, "AS_CHARACTER", same_anchor) is True
+    assert _deletion_removes_anchor(bounds, "AT_CHARACTER", same_anchor) is True
+    assert _deletion_removes_anchor(bounds, "AS_CHARACTER", foreign_anchor) is False
+    assert _deletion_removes_anchor(bounds, "AT_CHARACTER", foreign_anchor) is False
+    assert _deletion_removes_anchor(bounds, "AT_PARAGRAPH", foreign_anchor) is False
 
 
 def test_visible_portions_resets_state_when_enumeration_fails():

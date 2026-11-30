@@ -201,6 +201,9 @@ class _FakeRange:
     def __getitem__(self, idx):
         return (self._lo._lo, self._hi._hi)[idx]
 
+    def getText(self):
+        return self._lo.getText()
+
     def getStart(self):
         return self._lo
 
@@ -408,7 +411,9 @@ def test_redline_kinds_covering_table_start():
     )
     doc = MagicMock()
     doc.getRedlines.return_value = redlines
-    assert redline_kinds_covering(redline_spans(doc), MagicMock()) == {"Delete"}
+    target = MagicMock()
+    target.getText.return_value = text
+    assert redline_kinds_covering(redline_spans(doc), target) == {"Delete"}
     text.compareRegionStarts.assert_called_once()
     assert text.compareRegionStarts.call_args[0][0] is anchor
 
@@ -530,6 +535,36 @@ def test_has_redline_covering_and_overlapping_skip_trailing_redlines():
     bad_doc = _FakeRedlineDoc([_FakeRL("Format", _FakePoint(0, 0, text=bad_text), _FakePoint(1, 1, text=bad_text))])
     assert has_redline_covering(bad_doc, target) is False
     assert has_redline_overlapping(bad_doc, target) is True
+
+    # Foreign-text redline whose compareRegionStarts does not raise (LO 25.2.0-25.2.6 node order):
+    # overlapping fails closed (True) even when node order looks disjoint; covering returns False
+    # even when node order looks enclosing.
+    other_text = _FakeText()
+    foreign_disjoint = _FakeRedlineDoc([
+        _FakeRL("Delete", _FakePoint(0, 0, text=other_text), _FakePoint(2, 2, text=other_text)),
+    ])
+    foreign_wrapping = _FakeRedlineDoc([
+        _FakeRL("Delete", _FakePoint(0, 0, text=other_text), _FakePoint(50, 50, text=other_text)),
+    ])
+    assert has_redline_overlapping(foreign_disjoint, target) is True
+    assert has_redline_covering(foreign_wrapping, target) is False
+
+
+def test_tracked_change_scans_skip_foreign_text_without_throwing():
+    body = _FakeText()
+    header = _FakeText()
+    point = _FakePoint(5, 5, text=body)
+    cur = MagicMock()
+    cur.isStartOfParagraph.return_value = False
+    cur.goLeft.return_value = False
+    body.createTextCursorByRange = lambda _r: cur
+
+    # Foreign-text redline spans (1, 10) in node order around point 5 / span (3, 7) and does not raise.
+    doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(1, 1, text=header), _FakePoint(10, 10, text=header), author="Alice"),
+    ])
+    assert tracked_change_before_point(doc, point) is False
+    assert tracked_change_spans_past(doc, _FakePoint(3, 7, text=body)) is False
 
 
 def test_redline_authors_per_range_reads_redlines_once():

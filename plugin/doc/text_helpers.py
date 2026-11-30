@@ -118,6 +118,55 @@ def redline_bounds(redline: Any) -> tuple[Any, Any, Any]:
     return end.getText(), start, end
 
 
+def _range_within_text_bounds(text: Any, rng: Any) -> bool:
+    """True when a range whose ``getText()`` is None (``SwXTextTable.getAnchor()``) lies in *text*.
+
+    ``SwXTextRange::getText()`` returns None for ``RANGE_IS_TABLE`` anchors, so check that
+    *rng* sits between *text*'s first element (a leading table's anchor, because
+    ``text.getStart()`` skips leading tables via ``SwNodes::GoStartOfSection``) and
+    ``text.getEnd()``. ``compareRegionEnds`` enforces ``SwXText::CheckForOwnMember`` on
+    LO 25.2.7+, and the two-sided bound rejects foreign sections by node order on 25.2.0-25.2.6.
+    """
+    def _check() -> bool:
+        first = next(iter_elements(text.createEnumeration()), None)
+        start = first.getAnchor() if first is not None and is_text_table(first) else text.getStart()
+        return (
+            text.compareRegionStarts(start, rng) >= 0
+            and text.compareRegionEnds(rng, text.getEnd()) >= 0
+        )
+
+    return uno_read(_check, False, object_type="TextRange")
+
+
+def same_text(text: Any, first: Any, *rest: Any) -> bool:
+    """True when *first* (and any *rest* ranges) belong to the same ``XText`` as *text*.
+
+    ``SwXText::compareRegionStarts`` and ``compareRegionEnds`` compare ``SwXTextRange``
+    pairs by node order across texts on all LibreOffice versions, and also do so for
+    cursors on 25.2.0-25.2.6 (tdf#168008) rather than throwing ``IllegalArgumentException``.
+    Check ``XText`` identity first whenever ranges in another text (header, footer, frame,
+    footnote, or cell) must count as incomparable. Table anchors (``SwXTextTable.getAnchor()``)
+    return None from ``getText()`` and are checked against *text*'s own bounds. Disposal
+    raises ``DocumentDisposedError``.
+    """
+    if text is None:
+        return False
+    for rng in (first, *rest):
+        if rng is None:
+            return False
+        try:
+            other = rng.getText()
+        except Exception as exc:
+            reraise_if_disposed(exc, object_type="TextRange")
+            return False
+        if other is None:
+            if not _range_within_text_bounds(text, rng):
+                return False
+        elif not uno_same(text, other):
+            return False
+    return True
+
+
 def bounds_cover(bounds: tuple[Any, Any, Any], text_range: Any) -> bool:
     """True when the tracked change spans all of *text_range*, edges included.
 
@@ -125,6 +174,8 @@ def bounds_cover(bounds: tuple[Any, Any, Any], text_range: Any) -> bool:
     ``DocumentDisposedError``.
     """
     text, start, end = bounds
+    if not same_text(text, text_range):
+        return False
     # compareRegionStarts(a, b): 1 when a starts before b, 0 when equal
     # (SwXText::ComparePositions, sw/source/core/unocore/unotext.cxx).
     return uno_read(
@@ -1144,6 +1195,8 @@ def _deletion_removes_anchor(bounds: tuple[Any, Any, Any], kind: str, anchor: An
     ``IsNotBackspaceHeuristic`` (``sw/source/core/undo/undobj.cxx``).
     """
     text, start, end = bounds
+    if not same_text(text, anchor):
+        return False
     point = anchor.getStart()
     after_start = text.compareRegionStarts(start, point)
     before_end = text.compareRegionStarts(point, end)

@@ -40,8 +40,12 @@ def test_get_paragraph_ranges_returns_enumerated_elements():
 
 def test_find_paragraph_for_range_binary_search_hit():
     class _Pos:
-        def __init__(self, n):
+        def __init__(self, n, text):
             self.n = n
+            self._text = text
+
+        def getText(self):
+            return self._text
 
         def getStart(self):
             return self.n
@@ -60,40 +64,57 @@ def test_find_paragraph_for_range_binary_search_hit():
                 return -1
             return 0
 
-    paras = [_Pos(0), _Pos(10), _Pos(20)]
-    match = _Pos(12)
-    assert find_paragraph_for_range(match, paras, _TextObj()) == 1
+    text = _TextObj()
+    paras = [_Pos(0, text), _Pos(10, text), _Pos(20, text)]
+    match = _Pos(12, text)
+    assert find_paragraph_for_range(match, paras, text) == 1
 
 
 class _TextObj:
     def compareRegionStarts(self, a, b):
-        if a < b:
+        av = a.pos if isinstance(a, _Point) else a
+        bv = b.pos if isinstance(b, _Point) else b
+        if av < bv:
             return 1
-        if a > b:
+        if av > bv:
             return -1
         return 0
 
 
+class _Point:
+    def __init__(self, pos, text=None):
+        self.pos = pos
+        self._text = text
+
+    def getText(self):
+        return self._text
+
+
 class _Para:
-    def __init__(self, start, end):
+    def __init__(self, start, end, text=None):
         self.start = start
         self.end = end
+        self._text = text
 
     def supportsService(self, name):
         return name == "com.sun.star.text.Paragraph"
 
+    def getText(self):
+        return self._text
+
     def getStart(self):
-        return self.start
+        return _Point(self.start, self._text)
 
     def getEnd(self):
-        return self.end
+        return _Point(self.end, self._text)
 
 
 class _Table:
     """SwXTextTable stand-in: enumeration element, not an XTextRange."""
 
-    def __init__(self, anchor_at):
+    def __init__(self, anchor_at, text=None):
         self.anchor_at = anchor_at
+        self._text = text
         self.start_calls = 0
 
     def supportsService(self, name):
@@ -107,7 +128,7 @@ class _Table:
         raise AttributeError("getEnd")
 
     def getAnchor(self):
-        return _Para(self.anchor_at, self.anchor_at)
+        return _Para(self.anchor_at, self.anchor_at, self._text)
 
 
 def test_get_paragraph_ranges_keeps_tables_for_enumeration_index():
@@ -124,18 +145,19 @@ def test_get_paragraph_ranges_keeps_tables_for_enumeration_index():
     ],
 )
 def test_find_paragraph_after_table_keeps_enumeration_index(value, value_2, expected):
-    table = _Table(15)
-    elements = [_Para(0, 10), table, _Para(20, 30)]
-    match = _Para(value, value_2)
-    assert find_paragraph_for_range(match, elements, _TextObj()) == expected
+    text = _TextObj()
+    table = _Table(15, text)
+    elements = [_Para(0, 10, text), table, _Para(20, 30, text)]
+    match = _Para(value, value_2, text)
+    assert find_paragraph_for_range(match, elements, text) == expected
     assert table.start_calls == 0
 
 def test_confirm_paragraph_index_keeps_real_zero_and_rejects_unplaced():
     """Index 0 is a real hit only when the anchor start is inside that paragraph."""
-    elements = [_Para(0, 10), _Para(20, 30)]
     text = _TextObj()
-    at_start = _Para(0, 0)
-    past_end = _Para(100, 100)
+    elements = [_Para(0, 10, text), _Para(20, 30, text)]
+    at_start = _Para(0, 0, text)
+    past_end = _Para(100, 100, text)
     assert find_paragraph_for_range(at_start, elements, text) == 0
     assert _confirm_paragraph_index(text, at_start, elements, 0) == 0
     assert paragraph_index_for_anchor(at_start, elements, text) == 0
@@ -143,9 +165,9 @@ def test_confirm_paragraph_index_keeps_real_zero_and_rejects_unplaced():
     assert find_paragraph_for_range(past_end, elements, text) is None
     assert _confirm_paragraph_index(text, past_end, elements, 0) is None
     assert _confirm_paragraph_index(text, past_end, elements, None) is None
-    assert _confirm_paragraph_index(text, _Para(24, 24), elements, 1) == 1
+    assert _confirm_paragraph_index(text, _Para(24, 24, text), elements, 1) == 1
     assert paragraph_index_for_anchor(past_end, elements, text) is None
-    assert paragraph_index_for_anchor(_Para(24, 24), elements, text) == 1
+    assert paragraph_index_for_anchor(_Para(24, 24, text), elements, text) == 1
 
     class _Broken:
         def getStart(self):
@@ -156,12 +178,24 @@ def test_confirm_paragraph_index_keeps_real_zero_and_rejects_unplaced():
 
 
 def test_find_paragraph_for_range_unplaced_returns_none():
-    elements = [_Para(5, 10)]
     text = _TextObj()
-    assert find_paragraph_for_range(_Para(0, 0), elements, text) is None
-    assert find_paragraph_for_range(_Para(50, 50), elements, text) is None
-    assert find_paragraph_for_range(_Para(0, 0), [], text) is None
-    assert find_paragraph_for_range(_Para(10, 10), elements, text) == 0
+    elements = [_Para(5, 10, text)]
+    assert find_paragraph_for_range(_Para(0, 0, text), elements, text) is None
+    assert find_paragraph_for_range(_Para(50, 50, text), elements, text) is None
+    assert find_paragraph_for_range(_Para(0, 0, text), [], text) is None
+    assert find_paragraph_for_range(_Para(10, 10, text), elements, text) == 0
+
+
+def test_find_paragraph_for_range_rejects_foreign_text():
+    body = _TextObj()
+    header = _TextObj()
+    elements = [_Para(0, 10, body), _Para(20, 30, body)]
+    foreign = _Para(5, 5, header)
+
+    assert find_paragraph_for_range(foreign, elements, body) is None
+    assert find_paragraph_for_range(foreign, elements) is None
+    assert paragraph_index_for_anchor(foreign, elements, body) is None
+    assert _confirm_paragraph_index(body, foreign, elements, 0) is None
 
 
 def test_find_paragraph_for_range_unplaced_logs_debug(caplog):
@@ -181,11 +215,12 @@ def test_find_paragraph_for_range_unplaced_logs_debug(caplog):
 
 
 def test_find_picks_matching_table_when_two_share_a_gap():
-    first = _Table(12)
-    second = _Table(18)
-    elements = [_Para(0, 10), first, second, _Para(30, 40)]
-    match = _Para(18, 18)
-    assert find_paragraph_for_range(match, elements, _TextObj()) == 2
+    text = _TextObj()
+    first = _Table(12, text)
+    second = _Table(18, text)
+    elements = [_Para(0, 10, text), first, second, _Para(30, 40, text)]
+    match = _Para(18, 18, text)
+    assert find_paragraph_for_range(match, elements, text) == 2
     assert first.start_calls == 0
     assert second.start_calls == 0
 
@@ -200,13 +235,16 @@ def test_find_paragraph_for_range_disposed():
 def test_two_finds_with_shared_entries_calls_supports_service_once():
     from plugin.doc.paragraph_search import paragraph_entries
 
+    text = _TextObj()
     p0 = MagicMock()
     p0.supportsService.return_value = True
+    p0.getText.return_value = text
     p0.getStart.return_value = 0
     p0.getEnd.return_value = 10
 
     p1 = MagicMock()
     p1.supportsService.return_value = True
+    p1.getText.return_value = text
     p1.getStart.return_value = 20
     p1.getEnd.return_value = 30
 
@@ -216,9 +254,8 @@ def test_two_finds_with_shared_entries_calls_supports_service_once():
     assert p0.supportsService.call_count == 1
     assert p1.supportsService.call_count == 1
 
-    text = _TextObj()
-    m1 = _Para(5, 5)
-    m2 = _Para(25, 25)
+    m1 = _Para(5, 5, text)
+    m2 = _Para(25, 25, text)
 
     idx1 = find_paragraph_for_range(m1, elements, text, entries=entries)
     idx2 = find_paragraph_for_range(m2, elements, text, entries=entries)
