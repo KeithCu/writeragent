@@ -101,12 +101,13 @@ else
     UNOPKG := unopkg
 endif
 
-# Lower CPU (and best-effort I/O when ionice is available) priority for test and
-# typecheck targets on Linux so heavy runs do not slow down interactive work.
-# Override with NICE= to disable or e.g. NICE='nice -n 5'.
+# Lower CPU (and best-effort I/O when ionice is available) priority for test,
+# typecheck, lint, and formal-verification targets on Linux so heavy runs do
+# not slow down interactive work (Windows has no nice/UNAME_S; macOS stays at
+# default priority). Override with NICE= to disable or e.g. NICE='nice -n 5'.
 ifeq ($(UNAME_S),Linux)
     ifneq ($(shell command -v ionice 2>/dev/null),)
-        NICE ?= nice -n 10 ionice -c2 -n7
+        NICE ?= nice -n 10 ionice -t -c2 -n7
     else
         NICE ?= nice -n 10
     endif
@@ -678,7 +679,7 @@ _typecheck-full-run:
 	@$(MAKE) -j6 basedpyright-full-run bandit opengrep-lint pyspector ty-run thread-safety-lint mypy-run
 
 # Unit pytest only: no *_uno.py collection, no testing_runner / live soffice.
-# Exact command: $(PYTHON) -m pytest tests -m "not slow and not integration" --ignore-glob='*_uno.py'
+# Exact command: $(PYTHON) -m pytest tests -m "not slow and not integration" --ignore-glob='*_uno.py' (prefixed with $(NICE) on Linux)
 # Default adds $(PYTEST_XDIST) (-n auto --dist=loadgroup). PYTEST_WORKERS=0 is serial.
 # Default is pytest dots. Full stderr heartbeats (pytest: N / last= / idle)
 # are opt-in: WRITERAGENT_PYTEST_PROGRESS=1. PR CI sets that in pr-ci.yml
@@ -927,7 +928,7 @@ check-fizzbee:
 		ok=0; \
 		for spec in tests/mcp_server/fizzbee/writer_mcp_protocol.fizz tests/mcp_server/fizzbee/writer_tools_model.fizz tests/mcp_server/fizzbee/calc_tools_model.fizz; do \
 			echo "--- $$spec ---"; \
-			if ! $$FB "$$spec" | tee /dev/stderr | grep -q "PASSED: Model checker completed successfully"; then \
+			if ! $(NICE) $$FB "$$spec" | tee /dev/stderr | grep -q "PASSED: Model checker completed successfully"; then \
 				echo "FAILED: $$spec"; ok=1; \
 			fi; \
 		done; \
@@ -940,10 +941,10 @@ check-fizzbee:
 # CrossHair on entire module files (correctness over speed; see docs/framework-formal-verification.md)
 # Use stream.py `run` (not a shell pipe) so engine crashes and exit codes are classified + summarized.
 crosshair-check:
-	"$(PYTHON)" scripts/crosshair_stream.py run check -- -v --report_all $(CROSSHAIR_MODULE)
+	$(NICE) "$(PYTHON)" scripts/crosshair_stream.py run check -- -v --report_all $(CROSSHAIR_MODULE)
 
 crosshair-cover:
-	"$(PYTHON)" scripts/crosshair_stream.py run cover -- -v $(CROSSHAIR_MODULE)
+	$(NICE) "$(PYTHON)" scripts/crosshair_stream.py run cover -- -v $(CROSSHAIR_MODULE)
 
 # Every plugin file with @deal. (deal contracts only). Not part of make test.
 # Regular: 25 uninteresting iters + 5s per condition + 120s module wall. Medium: 75 iters + 20s + 600s wall. Deep: 200 iters, no timeout/wall.
@@ -953,23 +954,23 @@ START_AT ?=
 START_AT_FLAG := $(if $(START_AT),--start-at $(START_AT),)
 
 crosshair-check-all:
-	"$(PYTHON)" scripts/crosshair_check_all.py $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_check_all.py $(START_AT_FLAG)
 
 crosshair-check-all-medium:
-	"$(PYTHON)" scripts/crosshair_check_all.py --medium $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_check_all.py --medium $(START_AT_FLAG)
 
 crosshair-check-all-deep:
-	"$(PYTHON)" scripts/crosshair_check_all.py --deep $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_check_all.py --deep $(START_AT_FLAG)
 
 # Cover (example synthesis) on the same @deal. set / skip list. Not part of make test.
 crosshair-cover-all:
-	"$(PYTHON)" scripts/crosshair_cover_all.py $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_cover_all.py $(START_AT_FLAG)
 
 crosshair-cover-all-medium:
-	"$(PYTHON)" scripts/crosshair_cover_all.py --medium $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_cover_all.py --medium $(START_AT_FLAG)
 
 crosshair-cover-all-deep:
-	"$(PYTHON)" scripts/crosshair_cover_all.py --deep $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_cover_all.py --deep $(START_AT_FLAG)
 
 # ── Benchmarks (scripts/prompt_optimization) ─────────────────────────────────
 
@@ -1083,14 +1084,14 @@ bandit-incr:
 ifeq ($(OS),Windows_NT)
 pyspector:
 	@if "$(PYTHON)" -c "import pyspector" >/dev/null 2>&1; then \
-		$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False; \
+		"$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False; \
 	else \
 		echo "pyspector not installed — skipped"; \
 	fi
 
 pyspector-incr:
 	@if "$(PYTHON)" -c "import pyspector" >/dev/null 2>&1; then \
-		$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
+		"$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
 		rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pyspector; else exit $$rc; fi; \
 	else \
 		echo "pyspector not installed — skipped"; \
@@ -1099,7 +1100,7 @@ pyspector-incr:
 pyspector-report:
 	@if "$(PYTHON)" -c "import pyspector" >/dev/null 2>&1; then \
 		$(MKDIR) build; \
-		$(NICE) "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json; \
+		"$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json; \
 	else \
 		echo "pyspector not installed — skipped"; \
 	fi
@@ -1136,7 +1137,7 @@ ruff:
 	$(NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS)
 
 ruff-fix:
-	$(NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
+	"$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
 
 # Bare `_` is gettext's name; throwaway bindings must use `_unused` (AGENTS.md, Translations).
 bare-underscore-check:
