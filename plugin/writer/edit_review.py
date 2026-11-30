@@ -161,60 +161,14 @@ def edit_is_recorded(doc: Any, *, review: bool | None = None) -> bool:
     return (review_recording_enabled() if review is None else review) or is_recording_changes(doc)
 
 
-def _agent_authors_format(doc: Any, ranges: list[Any]) -> bool:
-    """True when a character format recorded now on *ranges* is authored WriterAgent.
-
-    That is Record/Wait mode while the document records, unless *ranges* overlap an insertion
-    that is not WriterAgent's: LibreOffice folds a format into a pending insertion only when
-    both have the same author, otherwise rejecting keeps the inserted text
-    (PreAppendFormatRedline in DocumentRedlineManager.cxx), so the office author stays then.
-    """
-    return (
-        review_recording_enabled()
-        and is_recording_changes(doc)
-        and not overlaps_foreign_insertion(doc, ranges, review_authors.INSERT_AUTHOR)
-    )
-
-
-class agent_format_author:  # Named like a function: callers write ``with agent_format_author(...):``.
-    """Author redlines recorded on *ranges* in this block as WriterAgent when ``_agent_authors_format`` says so.
-
-    A class, not a generator context manager, so a UNO exception
-    from the block reaches the caller unchanged (see
-    ``plugin.doc.compound_undo.UndoStepOrRollback``).
-    """
-
-    _doc: Any
-    _ctx: Any
-    _ranges: list[Any]
-    _begun: bool
-    _prior: tuple[str, str] | None
-
-    def __init__(self, doc: Any, ctx: Any, ranges: list[Any]) -> None:
-        self._doc = doc
-        self._ctx = ctx
-        self._ranges = ranges
-        self._begun = False
-        self._prior = None
-
-    def __enter__(self) -> None:
-        self._begun = _agent_authors_format(self._doc, self._ranges)
-        self._prior = review_authors.begin(self._ctx) if self._begun else None
-
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if self._begun:
-            review_authors.end(self._ctx, self._prior)
-
-
 def format_overlaps_foreign_insertion(doc: Any, ctx: Any, ranges: list[Any]) -> bool:
     """True when a character format recorded now on *ranges* covers a pending insertion it cannot fold into.
 
-    The format's author follows ``_agent_authors_format``. An insertion by anyone else becomes
-    the Format redline, so Reject keeps the inserted text. Call before the write, which
-    changes the insertion.
+    LibreOffice folds a format into a pending insertion only when the authors match
+    (``IsOwnRedline`` in ``DocumentRedlineManager::PreAppendFormatRedline``), so an insertion by
+    anyone else becomes the Format redline and Reject keeps the inserted text. Call inside the
+    review session, which has set the author LibreOffice stamps now, and before the write.
     """
-    if _agent_authors_format(doc, ranges):
-        return False  # WriterAgent authors the format and every insertion it covers is its own
     return overlaps_foreign_insertion(doc, ranges, review_authors.office_author(ctx))
 
 
@@ -222,7 +176,7 @@ def paragraph_redline_author(ctx: Any) -> str:
     """Author for ``ParagraphFormat`` redlines, which makeRedline does not stamp itself.
 
     They never fold into an insertion (DocumentRedlineManager::AppendRedline has no case for
-    them), so unlike ``agent_format_author`` a foreign insertion in the range does not matter.
+    them), so unlike a character format, a foreign insertion in the range does not matter.
     """
     return review_authors.INSERT_AUTHOR if review_recording_enabled() else review_authors.office_author(ctx)
 
@@ -568,13 +522,16 @@ class ChangeRecord:
 _T = TypeVar("_T")
 
 
-def run_in_review_session(doc: Any, ctx: Any, run: Callable[[EditReviewSession], _T]) -> tuple[_T, bool]:
+def run_in_review_session(
+    doc: Any, ctx: Any, run: Callable[[EditReviewSession], _T], *, format_ranges: list[Any] | None = None
+) -> tuple[_T, bool]:
     """Run *run(session)* in an ``EditReviewSession``; return ``(its value, recording)``.
 
     *recording* is ``is_recording_changes(doc)`` read inside the session after *run* -- True
-    exactly when LibreOffice recorded what the edit inserted.
+    exactly when LibreOffice recorded what the edit inserted. *format_ranges* is passed to
+    the session (see ``EditReviewSession``).
     """
-    with EditReviewSession(doc, ctx, enabled=review_recording_enabled()) as review:
+    with EditReviewSession(doc, ctx, enabled=review_recording_enabled(), format_ranges=format_ranges) as review:
         return run(review), is_recording_changes(doc)
 
 
@@ -605,14 +562,22 @@ class EditReviewSession:
     _active: bool
     _was_recording: bool
     _track_inert_snapshot: bool
+    _format_ranges: list[Any] | None
 
     def __init__(
-        self, doc: Any, ctx: Any, enabled: bool, *, track_inert_snapshot: bool = False
+        self,
+        doc: Any,
+        ctx: Any,
+        enabled: bool,
+        *,
+        track_inert_snapshot: bool = False,
+        format_ranges: list[Any] | None = None,
     ) -> None:
         self.doc = doc
         self.ctx = ctx
         self.enabled = enabled
         self._track_inert_snapshot = track_inert_snapshot
+        self._format_ranges = format_ranges
         self.session_id = uuid.uuid4().hex[:8]
         self.changes: list[ChangeRecord] = []
         self._next_change: int = 0
@@ -636,7 +601,14 @@ class EditReviewSession:
             self._record_cm = None
             return self
         self._active = True
-        self._prior_author = review_authors.begin(self.ctx)
+        # A character format over another author's pending insertion keeps the office author:
+        # LibreOffice folds a format into an insertion only when both have the same author
+        # (IsOwnRedline in DocumentRedlineManager::PreAppendFormatRedline), so the user's own
+        # insertion stays rejectable as one change.
+        if self._format_ranges is None or not overlaps_foreign_insertion(
+            self.doc, self._format_ranges, review_authors.INSERT_AUTHOR
+        ):
+            self._prior_author = review_authors.begin(self.ctx)
         # Make the markup visible so the user actually sees what to review.
         _force_show_changes(self.doc, "EditReviewSession")
         return self
@@ -907,7 +879,9 @@ class EditReviewSession:
                 seen.add(comment)
             elif (not _review_scan.is_agent_token(comment)
                   and rl.getPropertyValue("RedlineAuthor") in review_authors.AGENT_AUTHORS
-                  # Ignore Format/ParagraphFormat redlines: style tools author them without a token.
+                  # Only Insert/Delete redlines stand in for a change whose token is gone; an untagged
+                  # agent Format or ParagraphFormat redline (one stacked on another author's change, or
+                  # one Redo brought back) does not.
                   and rl.getPropertyValue("RedlineType") in INSERT_DELETE_REDLINES):
                 untagged_spans.append((rl.getPropertyValue("RedlineStart"), rl.getPropertyValue("RedlineEnd")))
             return True

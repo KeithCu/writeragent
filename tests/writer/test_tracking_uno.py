@@ -198,7 +198,7 @@ def test_model_cannot_resolve_agent_changes_after_docx_reload_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
-def test_model_cannot_resolve_untagged_style_redlines_uno(ctx, doc):
+def test_model_cannot_resolve_style_redlines_uno(ctx, doc):
     import uno
     from plugin.app import get_services
     from plugin.framework.config import save

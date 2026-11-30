@@ -17,8 +17,7 @@ from plugin.framework.uno_context import execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer import review_authors
-from plugin.framework.config import get_config, save
-from plugin.writer.edit_review import EditReviewSession, agent_format_author
+from plugin.writer.edit_review import EditReviewSession
 from tests.writer.doc_builders import accept_all_changes, find_first, list_redlines, reject_all_changes, reset_body
 
 
@@ -136,29 +135,6 @@ def test_uno_error_inside_review_session_keeps_its_cause_uno(ctx, doc):
         assert isinstance(exc, UnknownPropertyException), repr(exc)
     assert doc.getPropertyValue("RecordChanges") is False
     assert review_authors.office_author(ctx) == author
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_uno_error_inside_agent_format_author_keeps_its_cause_uno(ctx, doc):
-    """A UNO exception from a format edit authored as WriterAgent reaches the caller as itself, with the author restored."""
-    flag = "doc.agent_edit_review_mode"
-    prev = get_config(flag)
-    author = review_authors.office_author(ctx)
-    save({flag: "record"})
-    doc.setPropertyValue("RecordChanges", True)
-    try:
-        try:
-            with agent_format_author(doc, ctx, []):
-                assert review_authors.office_author(ctx) == review_authors.INSERT_AUTHOR
-                doc.getPropertyValue("NoSuchProperty")
-            raise AssertionError("the UNO exception did not propagate")
-        except UnknownPropertyException:
-            pass
-        assert review_authors.office_author(ctx) == author
-    finally:
-        save({flag: prev})
-        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test
@@ -538,8 +514,8 @@ def test_untagged_pending_change_is_not_reported_resolved_uno(ctx, doc):
         assert result["complete"] is True, (user_action.__name__, result)
         assert result["changes"][0]["outcome"] != "pending", (user_action.__name__, result)
 
-    # A style tool's untagged WriterAgent format redline right after the change is not the change
-    # come back: once the user accepts the change, the wait completes.
+    # An untagged agent format redline right after the change is not the change come back:
+    # once the user accepts the change, the wait completes.
     from com.sun.star.awt.FontWeight import BOLD  # type: ignore
     from plugin.writer import review_authors
 

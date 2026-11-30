@@ -4,13 +4,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for agent edit review config helpers (no UNO)."""
 
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from plugin.writer.edit_review import (
     WriterStreamedRewriteSession,
-    agent_format_author,
     edit_review_wait_seconds,
     flag_style_unreviewed,
     flag_tracked,
@@ -514,7 +514,7 @@ def test_wait_for_review_completes_on_reliable_empty():
     ("WriterAgent", "", "Insert", True),                     # Undo then Redo brought the change back untagged
     ("WriterAgent (deletions)", "ask Bob", "Delete", True),  # the user rewrote the change comment
     ("Alice", "", "Insert", False),                          # another author's redline next to the change
-    ("WriterAgent", "", "ParagraphFormat", False),           # a style tool's untagged format redline
+    ("WriterAgent", "", "ParagraphFormat", False),           # an untagged agent format redline
 ])
 def test_untagged_agent_redline_at_the_anchor_keeps_the_change_pending(author, comment, redline_type, pending):
     from plugin.writer.edit_review import ChangeRecord, EditReviewSession
@@ -1456,46 +1456,42 @@ def test_record_mutation_failed_rollback_raises_rollback_failed():
 
 
 @pytest.mark.parametrize(
-    "review_on,recording,foreign",
+    "has_ranges,foreign",
     [
-        (False, True, False),
-        (True, False, False),
-        (True, True, True),
+        (False, False),
+        (True, False),
+        (True, True),
     ],
 )
-def test_agent_format_author_skips_when_disabled_not_recording_or_foreign(review_on, recording, foreign):
+def test_session_author_follows_format_ranges(has_ranges, foreign):
+    from plugin.writer.edit_review import EditReviewSession
+
     doc = MagicMock()
     ctx = MagicMock()
-    ranges = [MagicMock()]
-    with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=review_on),
-        patch("plugin.writer.edit_review.is_recording_changes", return_value=recording),
-        patch("plugin.writer.edit_review.overlaps_foreign_insertion", return_value=foreign),
-        patch("plugin.writer.edit_review.review_authors") as mock_authors,
-    ):
-        with agent_format_author(doc, ctx, ranges):
-            pass
-        mock_authors.begin.assert_not_called()
-        mock_authors.end.assert_not_called()
+    ranges = [MagicMock()] if has_ranges else None
 
+    @contextmanager
+    def fake_record_changes(_doc, _val):
+        yield False
 
-def test_agent_format_author_begins_and_ends_even_on_error():
-    doc = MagicMock()
-    ctx = MagicMock()
-    ranges = [MagicMock()]
-    token = ("old-first", "old-last")
     with (
-        patch("plugin.writer.edit_review.review_recording_enabled", return_value=True),
+        patch("plugin.writer.edit_review.record_changes", side_effect=fake_record_changes),
         patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
-        patch("plugin.writer.edit_review.overlaps_foreign_insertion", return_value=False),
+        patch("plugin.writer.edit_review.overlaps_foreign_insertion", return_value=foreign) as mock_overlap,
         patch("plugin.writer.edit_review.review_authors") as mock_authors,
     ):
-        mock_authors.begin.return_value = token
-        with pytest.raises(RuntimeError, match="boom"):
-            with agent_format_author(doc, ctx, ranges):
-                raise RuntimeError("boom")
-        mock_authors.begin.assert_called_once_with(ctx)
-        mock_authors.end.assert_called_once_with(ctx, token)
+        session = EditReviewSession(doc, ctx, enabled=True, format_ranges=ranges)
+        with session:
+            assert session._active is True
+            if has_ranges:
+                mock_overlap.assert_called_once_with(doc, ranges, mock_authors.INSERT_AUTHOR)
+            else:
+                mock_overlap.assert_not_called()
+            if has_ranges and foreign:
+                mock_authors.begin.assert_not_called()
+            else:
+                mock_authors.begin.assert_called_once_with(ctx)
+        mock_authors.end.assert_called_once()
 
 
 def test_paragraph_redline_author_uses_agent_in_review_and_office_when_off():
