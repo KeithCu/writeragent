@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 from plugin.doc.document_research import (
+    DOC_READ_STOPPED_MSG,
     FileEntry,
     ListingState,
     close_document_research_document,
@@ -378,7 +379,7 @@ def grep_nearby_files(
             cancel=cancel,
         )
     except SendCancelled:
-        return user_stopped_payload()
+        return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
     if list_err:
         return make_tool_error(list_err)
@@ -391,7 +392,7 @@ def grep_nearby_files(
 
     for idx, entry in enumerate(candidates):
         if is_cancelled(cancel):
-            return user_stopped_payload()
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
         path = entry["path"]
         name = entry["name"]
@@ -419,14 +420,14 @@ def grep_nearby_files(
                 cancel=cancel,
             )
         except SendCancelled:
-            return user_stopped_payload()
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
         except (TimeoutError, RuntimeError) as exc:
             # A file that cannot be marshalled must not abort the whole scan.
             errors.append({"path": path, "message": str(exc)})
             continue
 
         if is_cancelled(cancel):
-            return user_stopped_payload()
+            return user_stopped_payload(DOC_READ_STOPPED_MSG)
 
         if file_err or doc_type is None:
             errors.append({"path": path, "message": file_err or "Open failed"})

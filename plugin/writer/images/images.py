@@ -28,6 +28,7 @@ import tempfile
 import time
 from typing import Any, cast
 import urllib.parse
+import uno
 from com.sun.star.awt import Size
 from com.sun.star.text import GraphicCrop
 
@@ -896,7 +897,6 @@ def _resolve_orient(value: Any, axis: str) -> tuple[Any | None, str | None]:
         return None, f"unknown {axis} position '{value}'. Use one of: {', '.join(valid)}."
     group = "com.sun.star.text.HoriOrientation" if axis == "hori" else "com.sun.star.text.VertOrientation"
     member = name.upper()  # left/center/right/top/bottom -> LEFT/CENTER/RIGHT/TOP/BOTTOM
-    import uno
     return uno.getConstantByName("%s.%s" % (group, member)), None
 
 

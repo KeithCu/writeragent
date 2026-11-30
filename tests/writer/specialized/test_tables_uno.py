@@ -9,6 +9,7 @@ import uno  # noqa: F401
 
 from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.framework.uno_context import enum_has_more
+from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
 from plugin.writer.specialized.tables import (
@@ -20,6 +21,7 @@ from plugin.writer.specialized.tables import (
     TableMergeCells,
     TableSetCell,
     TableSplitCell,
+    raise_if_protected_cells,
 )
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
@@ -2487,3 +2489,36 @@ def test_split_and_insert_refuse_protected_content_uno(ctx, doc):
                 assert "B2" in n_res.get("message", ""), n_res
         finally:
             host_cell.setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_raise_if_protected_cells_skips_header_table_uno(ctx, doc):
+    page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    page_style.setPropertyValue("HeaderIsOn", True)
+    header_text = page_style.getPropertyValue("HeaderText")
+
+    hdr_tbl = doc.createInstance("com.sun.star.text.TextTable")
+    hdr_tbl.setName("HdrProtected")
+    hdr_tbl.initialize(1, 1)
+    header_text.insertTextContent(header_text.getEnd(), hdr_tbl, False)
+    hdr_tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
+
+    body_tbl = insert_named_table(doc, "BodyProtected", 1, 1, {"A1": "body"})
+    try:
+        # Header table alone with a protected cell must not be refused.
+        raise_if_protected_cells(doc)
+
+        # Body table with a protected cell must still be refused.
+        body_tbl.getCellByName("A1").setPropertyValue("IsProtected", True)
+        try:
+            raise_if_protected_cells(doc)
+        except ToolExecutionError as exc:
+            assert exc.code == "CELLS_PROTECTED"
+            assert "BodyProtected" in str(exc)
+            assert "HdrProtected" not in str(exc)
+        else:
+            raise AssertionError("expected ToolExecutionError for protected body table")
+    finally:
+        hdr_tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
+        body_tbl.getCellByName("A1").setPropertyValue("IsProtected", False)

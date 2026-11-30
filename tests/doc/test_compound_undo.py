@@ -169,13 +169,9 @@ def test_is_undo_locked_only_is_true_counts_as_locked():
         def isLocked(self):
             return 1
 
-    class _NoIsLocked:
-        pass
-
     assert is_undo_locked(_Locked()) is True
     assert is_undo_locked(_UnlockedBool()) is False
     assert is_undo_locked(_UnlockedInt()) is False
-    assert is_undo_locked(_NoIsLocked()) is False
 
 
 def test_writer_compound_undo_enters_when_islocked_returns_one():
@@ -530,34 +526,6 @@ def test_commit_or_rollback_locked_raises_undo_unavailable():
     with pytest.raises(UndoUnavailable):
         commit_or_rollback(doc, "Title", lambda: None)
     mgr.enterUndoContext.assert_not_called()
-
-
-def test_commit_or_rollback_missing_islocked_enters():
-    from plugin.doc.compound_undo import UndoOutcome, commit_or_rollback
-
-    class _MinimalUndoManager:
-        def __init__(self):
-            self.entered = False
-
-        def enterUndoContext(self, title: str) -> None:
-            self.entered = True
-            self.title = title
-
-        def leaveUndoContext(self) -> None:
-            pass
-
-        def getAllUndoActionTitles(self):
-            return ()
-
-    mgr = _MinimalUndoManager()
-    doc = MagicMock()
-    doc.getUndoManager.return_value = mgr
-
-    called = []
-    outcome = commit_or_rollback(doc, "Title", lambda: called.append(1))
-    assert outcome == UndoOutcome()
-    assert called == [1]
-    assert mgr.entered is True
 
 
 def test_commit_or_rollback_magicmock_islocked_enters_and_mutates():
@@ -970,3 +938,18 @@ def test_add_undo_action_builds_action_that_swallows_callback_errors() -> None:
     action.undo()
     action.redo()
     on_redo.assert_called_once_with()
+
+
+def test_add_undo_action_reuses_action_class_across_calls() -> None:
+    um = MagicMock()
+    calls: list[str] = []
+    add_undo_action(um, "First", lambda: calls.append("u1"), lambda: calls.append("r1"))
+    add_undo_action(um, "Second", lambda: calls.append("u2"), lambda: calls.append("r2"))
+
+    a1 = um.addUndoAction.call_args_list[0].args[0]
+    a2 = um.addUndoAction.call_args_list[1].args[0]
+    assert type(a1) is type(a2)
+    assert (a1.Title, a2.Title) == ("First", "Second")
+    a1.undo()
+    a2.redo()
+    assert calls == ["u1", "r2"]

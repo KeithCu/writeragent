@@ -53,22 +53,19 @@ def _create_nearby_test_env(ctx, active_doc):
     sheet.getCellByPosition(1, 1).setFormula("42")
 
     budget_path = os.path.join(temp_dir, "Budget_2026.ods")
-    active_doc.storeAsURL(uno.systemPathToFileUrl(budget_path), ())
+    active_doc.storeToURL(uno.systemPathToFileUrl(budget_path), ())
     _nearby_progress("store budget via active done")
 
-    # GHA 34639913692: Hidden+ReadOnly load of this same storeAsURL path
-    # raised ``Could not create system bitmap!`` then the next sibling
-    # open hung 30s. Product named target did not help.
-    # 34602219973 passed 3/3 when Budget lived on a *closed* factory
-    # Calc — a URL this pooled component never owned. Copy so the
-    # Hidden load is not the live document's recent URL. Do not open a
-    # second factory Calc (34633295036). Do not close leftover paste
-    # Writers (34556185752). Windows defers the leftover-creating
-    # paste suites until after this file so Hidden-open stays 3/3
-    # (34648929578). Still attempt Hidden-open (34652644656 was 3/3).
-    # GHA 34655847157: leftovers=0 and the copy still bitmap-failed;
-    # the next sibling Hidden open hung 30s. After bitmap, skip later
-    # Hidden-opens — do not hang.
+    # Budget is now written with storeToURL, so the pooled Calc never owns
+    # that path. Keep the Windows Budget_read.ods copy until Windows CI
+    # confirms it is redundant (34602219973 passed 3/3 when Budget lived on
+    # a closed factory Calc; 34639913692 / 34655847157 hit "Could not create
+    # system bitmap!" on Hidden+ReadOnly load and hung the next sibling
+    # open 30s). Do not open a second factory Calc (34633295036). Do not
+    # close leftover paste Writers (34556185752). Windows defers the
+    # leftover-creating paste suites until after this file so Hidden-open
+    # stays 3/3 (34648929578). Still attempt Hidden-open (34652644656 was
+    # 3/3); after bitmap, skip later Hidden-opens — do not hang.
     open_path = budget_path
     if sys.platform == "win32":
         open_path = os.path.join(temp_dir, "Budget_read.ods")
@@ -79,6 +76,8 @@ def _create_nearby_test_env(ctx, active_doc):
 
     active_path = os.path.join(temp_dir, "Report.ods")
     _nearby_progress("store active start")
+    # Documented exception to the "do not storeAsURL the pooled doc" rule (uno-test-lifecycle.md):
+    # a second factory Calc hangs on Windows (34633295036) and list_nearby_files needs active_doc in temp_dir.
     active_doc.storeAsURL(uno.systemPathToFileUrl(active_path), ())
     _nearby_progress("store active done")
 
@@ -270,47 +269,46 @@ def test_research_read_stays_out_of_catalog_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("calc")
-def test_research_read_never_adopts_an_open_document_uno(ctx, doc):
+def test_research_read_never_adopts_an_open_document_uno(ctx):
     import unittest
     from unittest.mock import patch
 
     from plugin.framework.uno_context import get_runtime_uid
 
     if sys.platform == "win32":
-        # GHA 34639913692: Hidden load of the pooled Calc's own storeAsURL path
+        # GHA 34639913692: Hidden load of the open Calc's own storeAsURL path
         # raises "Could not create system bitmap!" and hangs the next Hidden open.
-        raise unittest.SkipTest("Windows Hidden open of pooled Calc URL hits system bitmap error")
+        raise unittest.SkipTest("Windows Hidden open of open Calc URL hits system bitmap error")
 
-    temp_dir = tempfile.mkdtemp(prefix="wa_open_calc_")
-    calc_path = os.path.join(temp_dir, "saved.ods")
-    model = None
-    opened = False
-    try:
-        sheet = doc.Sheets.getByIndex(0)
-        sheet.getCellByPosition(0, 0).setString("saved")
-        doc.storeAsURL(uno.systemPathToFileUrl(calc_path), ())
-        sheet.getCellByPosition(0, 0).setString("unsaved edit")
-        user_uid = get_runtime_uid(doc)
-
-        with patch("plugin.doc.document_research.resolve_document_by_url", return_value=(None, None)):
-            model, doc_type, err, opened = open_document_for_read(ctx, calc_path)
-        note_windows_hidden_open_bitmap(err)
-        skip_windows_hidden_open_after_bitmap("document_research Hidden open calc")
-        assert err is None
-        assert doc_type == "calc"
-        assert opened is True
-        assert get_runtime_uid(model) != user_uid
-        assert model.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "saved"
-
-        close_document_research_document(model, opened_for_document_research=opened)
+    with tempfile.TemporaryDirectory(prefix="wa_open_calc_") as temp_dir:
+        calc_path = os.path.join(temp_dir, "saved.ods")
         model = None
-        assert get_runtime_uid(doc) == user_uid
-        assert doc.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "unsaved edit"
-    finally:
-        if model is not None:
-            close_document_research_document(model, opened_for_document_research=opened)
-        _cleanup_nearby_test_env(temp_dir)
+        opened = False
+        with TestingFactory.native_doc(ctx, "calc", reuse=False) as doc:
+            try:
+                sheet = doc.Sheets.getByIndex(0)
+                sheet.getCellByPosition(0, 0).setString("saved")
+                doc.storeAsURL(uno.systemPathToFileUrl(calc_path), ())
+                sheet.getCellByPosition(0, 0).setString("unsaved edit")
+                user_uid = get_runtime_uid(doc)
+
+                with patch("plugin.doc.document_research.resolve_document_by_url", return_value=(None, None)):
+                    model, doc_type, err, opened = open_document_for_read(ctx, calc_path)
+                note_windows_hidden_open_bitmap(err)
+                skip_windows_hidden_open_after_bitmap("document_research Hidden open calc")
+                assert err is None
+                assert doc_type == "calc"
+                assert opened is True
+                assert get_runtime_uid(model) != user_uid
+                assert model.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "saved"
+
+                close_document_research_document(model, opened_for_document_research=opened)
+                model = None
+                assert get_runtime_uid(doc) == user_uid
+                assert doc.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "unsaved edit"
+            finally:
+                if model is not None:
+                    close_document_research_document(model, opened_for_document_research=opened)
 
 
 @native_test

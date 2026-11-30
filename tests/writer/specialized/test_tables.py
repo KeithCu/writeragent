@@ -26,6 +26,7 @@ from plugin.writer.specialized.tables import (
     _hosted_in_band,
     _unknown_cell_message,
     _writer_named_cells,
+    raise_if_protected_cells,
     record_table_deletions,
 )
 from plugin.writer.range_copy import (
@@ -332,6 +333,9 @@ class FakeWriterDoc:
 class FakeTables:
     def __init__(self, mapping):
         self._m = mapping
+
+    def hasElements(self):
+        return bool(self._m)
 
     def getElementNames(self):
         return list(self._m.keys())
@@ -1096,35 +1100,28 @@ def test_table_insert_wrong_start_node_tells_caller_to_pass_parent_cell():
     assert "parent" in res["message"] and "cell" in res["message"]
 
 
-def test_table_delete_nested_via_anchor():
+def test_table_delete_nested_removes_from_host_cell():
     host = FakeBodyText(impl="SwXCell")
     child = FakeTable(1, 1, name="Child", anchor_text=host)
+    child.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
     parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]}, name="Parent")
     ctx = SimpleNamespace(doc=FakeWriterDoc({"Parent": parent, "Child": child}))
     res = TableDelete().execute(ctx, name="Child")
     assert res["status"] == "ok"
     assert res["nesting"] == {"is_nested": True, "parent_table": "Parent", "parent_cell": "B2"}
-    assert host.removed == [child]
+    assert parent.cell_removes == [("B2", child)]
+    assert host.removed == []
 
 
-def test_table_delete_top_level_via_anchor():
+def test_table_delete_top_level_removes_from_body():
     body = FakeBodyText()
     table = FakeTable(2, 2, name="T", anchor_text=body)
+    table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
     ctx = SimpleNamespace(doc=FakeWriterDoc({"T": table}, body=body))
     res = TableDelete().execute(ctx, name="T")
     assert res["status"] == "ok"
     assert res["nesting"]["is_nested"] is False
     assert body.removed == [table]
-
-
-def test_table_delete_nesting_fallback_when_anchor_fails():
-    child = FakeTable(1, 1, name="Child")  # getAnchor raises
-    parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]}, name="Parent")
-    ctx = SimpleNamespace(doc=FakeWriterDoc({"Parent": parent, "Child": child}))
-    res = TableDelete().execute(ctx, name="Child")
-    assert res["status"] == "ok"
-    assert parent.cell_removes and parent.cell_removes[-1][0] == "B2"
-    assert parent.cell_removes[-1][1] is child
 
 
 def test_table_delete_unknown_name_lists_open_tables():
@@ -2003,3 +2000,30 @@ def test_insert_allows_row_at_0_when_only_b2_is_protected():
     )
     assert res["status"] == "ok"
     assert table.getRows().inserts == [(0, 1)]
+
+
+def test_raise_if_protected_cells_skips_header_and_nested_header_tables():
+    header = FakeBodyText(impl="SwXHeadFootText")
+    hdr_table = FakeTable(1, 1, protected={"A1"}, name="HdrTable", anchor_text=header)
+    hdr_table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
+
+    hdr_cell = SimpleNamespace(
+        getImplementationName=lambda: "SwXCell",
+        getPropertyValue=lambda prop: header if prop == "ParentText" else None,
+    )
+    nested_hdr_table = FakeTable(1, 1, protected={"A1"}, name="NestedHdrTable", anchor_text=hdr_cell)
+    nested_hdr_table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
+
+    doc = FakeWriterDoc({"HdrTable": hdr_table, "NestedHdrTable": nested_hdr_table})
+    raise_if_protected_cells(doc)
+
+
+def test_raise_if_protected_cells_refuses_protected_body_table():
+    body = FakeBodyText()
+    body_table = FakeTable(1, 1, protected={"A1"}, name="BodyTable", anchor_text=body)
+    body_table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
+    doc = FakeWriterDoc({"BodyTable": body_table}, body=body)
+    with pytest.raises(ToolExecutionError) as exc_info:
+        raise_if_protected_cells(doc)
+    assert exc_info.value.code == "CELLS_PROTECTED"
+    assert "BodyTable" in str(exc_info.value)

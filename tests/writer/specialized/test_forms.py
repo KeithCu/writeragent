@@ -138,7 +138,7 @@ def _mock_form_ctx(doc=None):
         doc = MagicMock()
     mgr = MagicMock()
     mgr.isLocked.return_value = False
-    mgr.getAllUndoActionTitles.return_value = ["Form Create", "Form Generate"]
+    mgr.getAllUndoActionTitles.return_value = ["WriterAgent: Form Create", "WriterAgent: Form Generate"]
     doc.getUndoManager.return_value = mgr
     return SimpleNamespace(doc=doc, ctx=MagicMock())
 
@@ -421,7 +421,7 @@ def test_form_create_second_field_failure_triggers_undo(monkeypatch):
     mgr = MagicMock()
     mgr.isLocked.return_value = False
     # The stack only shows the title once the context was entered.
-    mgr.getAllUndoActionTitles.side_effect = lambda: ["Form Create"] if mgr.enterUndoContext.called else []
+    mgr.getAllUndoActionTitles.side_effect = lambda: ["WriterAgent: Form Create"] if mgr.enterUndoContext.called else []
     doc.getUndoManager.return_value = mgr
 
     res = tool.execute(SimpleNamespace(doc=doc, ctx=MagicMock()), fields=[{"control": "text", "name": "ok1"}, {"control": "text", "name": "bad"}])
@@ -429,7 +429,7 @@ def test_form_create_second_field_failure_triggers_undo(monkeypatch):
     assert res["status"] == "error"
     assert res.get("rolled_back") is True
     # Each field's record_mutation group nests inside the batch group; only the batch is undone.
-    assert mgr.enterUndoContext.call_args_list[0].args == ("Form Create",)
+    assert mgr.enterUndoContext.call_args_list[0].args == ("WriterAgent: Form Create",)
     assert mgr.leaveUndoContext.call_count == mgr.enterUndoContext.call_count
     mgr.undo.assert_called_once()
 
@@ -440,14 +440,14 @@ def test_commit_form_batch_rollback_failed_flag_is_false(monkeypatch):
     doc = MagicMock()
     mgr = MagicMock()
     mgr.isLocked.return_value = False
-    mgr.getAllUndoActionTitles.side_effect = [(), ("Form Create",)]
+    mgr.getAllUndoActionTitles.side_effect = [(), ("WriterAgent: Form Create",)]
     doc.getUndoManager.return_value = mgr
     mgr.undo.side_effect = RuntimeError("undo failed")
 
     def mutate():
         raise ValueError("field failed")
 
-    res = forms._commit_form_batch(SimpleNamespace(doc=doc, ctx=MagicMock()), "Form Create", mutate, "this form creation")
+    res = forms._commit_form_batch(SimpleNamespace(doc=doc, ctx=MagicMock()), "WriterAgent: Form Create", mutate, "this form creation")
     assert res is not None
     assert res.get("code") == "ROLLBACK_FAILED"
     assert res.get("rolled_back") is False

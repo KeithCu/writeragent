@@ -1210,6 +1210,49 @@ def test_strip_export_heading_numbers():
         assert strip_export_heading_numbers(raw) == raw
 
 
+def test_strip_export_list_labels():
+    from plugin.writer.html_import_styles import strip_export_list_labels
+
+    stripped_cases = [
+        (
+            '<ol><li><p><span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">1.</span>'
+            'Item one<span class="odfLiEnd"/>\xa0</p></li></ol>',
+            "<ol><li><p>Item one\xa0</p></li></ol>",
+        ),
+        (
+            '<ul><li><p><span class="Bullet_20_Symbols" style="display:block;float:left;min-width:0.7cm;">•</span>'
+            'Bullet one<span class="odfLiEnd"></span></p></li></ul>',
+            "<ul><li><p>Bullet one</p></li></ul>",
+        ),
+        (
+            '<ol><li><p><span class="ListLabel_20_1" style="display:block;float:left;min-width:0.7cm;">1.</span>'
+            "Contract clause</p></li></ol>",
+            "<ol><li><p>Contract clause</p></li></ol>",
+        ),
+        (
+            '<ol><li><p><span style="display:block;float:right;min-width:0cm;">a)</span>Alpha</p></li></ol>',
+            "<ol><li><p>Alpha</p></li></ol>",
+        ),
+        (
+            '<ol><li><p><span style="display:block;float:left;min-width:0cm;"><!-- \xa0 --></span>Empty</p></li></ol>',
+            "<ol><li><p>Empty</p></li></ol>",
+        ),
+        (
+            '<ol><li><p><span style="font-weight:bold">Item one<span class="odfLiEnd"/> keep me</span></p></li></ol>',
+            '<ol><li><p><span style="font-weight:bold">Item one keep me</span></p></li></ol>',
+        ),
+    ]
+    for raw, expected in stripped_cases:
+        assert strip_export_list_labels(raw) == expected
+
+    kept_cases = [
+        '<p><span style="display:block;float:right;color:red">Sidebar note</span>Body</p>',
+        '<ol><li><p><span style="font-weight:bold;">Important</span> point</p></li></ol>',
+    ]
+    for raw in kept_cases:
+        assert strip_export_list_labels(raw) == raw
+
+
 def test_mark_empty_paragraphs():
     from plugin.writer.html_import_styles import empty_paragraph_token, mark_empty_paragraphs
 
