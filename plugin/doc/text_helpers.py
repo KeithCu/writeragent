@@ -78,7 +78,11 @@ _TEXT_SECTION_SERVICE = "com.sun.star.text.TextSection"
 
 
 def _redline_comparable(endpoint: Any) -> Any:
-    """Return an XTextRange for *endpoint*, resolving SwXTextTable/SwXTextSection via getAnchor()."""
+    """Return an XTextRange for *endpoint*, resolving tables/sections via ``getAnchor()``.
+
+    SwXTextTable/SwXTextSection are not XTextRanges, and before 26.2 either end can be one
+    (unoredline.cxx, Section/Table cases).
+    """
     if is_text_table(endpoint) or supports_service(endpoint, _TEXT_SECTION_SERVICE):
         return endpoint.getAnchor()
     return endpoint

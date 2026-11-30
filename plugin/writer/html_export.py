@@ -160,13 +160,22 @@ def _truncate_html(content: str, max_chars: int) -> str:
     return window + "\n\n[... truncated ...]"
 
 
+def _has_pending_deletion(doc: Any) -> bool:
+    redlines = uno_read(doc.getRedlines, None)
+    if redlines is None or not uno_read(redlines.hasElements, False):
+        return False
+    return any(
+        uno_read(lambda: rl.getPropertyValue("RedlineType"), None) == "Delete"
+        for rl in iter_elements(redlines.createEnumeration())
+    )
+
+
 def _store_with_hidden_deletions(doc: Any, file_url: str, props: tuple[Any, ...]) -> None:
     # LO < 25.8 does not hide deletions during flat-ODF/XHTML export (core 7b31fb0c);
     # match 26.2's SwXMLExport::exportDoc by switching to show-insertions-only (1).
-    if (
-        not lo_version_below(25, 8)
-        or not uno_read(lambda: doc.getRedlines().hasElements(), False)
-    ):
+    # The display switch moves struck text, so it runs only when a Delete redline is
+    # present (the hidden-copy path), avoiding bookmark/style side effects on live docs.
+    if not lo_version_below(25, 8) or not _has_pending_deletion(doc):
         doc.storeToURL(file_url, props)
         return
     display = uno_read(lambda: doc.getPropertyValue("RedlineDisplayType"), None)

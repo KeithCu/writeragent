@@ -1164,3 +1164,21 @@ def test_lo_version_returns_none_without_ctx():
             assert uc.lo_version_below(26, 2) is False
     finally:
         uc.reset_lo_version_for_tests()
+
+
+def test_lo_version_caches_read_failure_when_ctx_present():
+    from plugin.framework import uno_context as uc
+
+    smgr = MagicMock()
+    smgr.createInstanceWithContext.side_effect = RuntimeError("config down")
+    ctx = MagicMock()
+    ctx.ServiceManager = smgr
+
+    uc.reset_lo_version_for_tests()
+    try:
+        with patch.object(uc, "get_ctx", return_value=ctx):
+            assert uc.lo_version() is None
+            assert uc.lo_version() is None
+            assert smgr.createInstanceWithContext.call_count == 1
+    finally:
+        uc.reset_lo_version_for_tests()

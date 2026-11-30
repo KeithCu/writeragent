@@ -1490,8 +1490,15 @@ def test_hidden_copy_showing_changes_cleans_temp_buffer_when_load_fails():
 def test_store_with_hidden_deletions_toggles_display_below_25_8():
     from plugin.writer import html_export as hx
 
+    del_rl = MagicMock()
+    del_rl.getPropertyValue.return_value = "Delete"
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = [True, False]
+    enum.nextElement.return_value = del_rl
+
     doc = MagicMock()
     doc.getRedlines.return_value.hasElements.return_value = True
+    doc.getRedlines.return_value.createEnumeration.return_value = enum
     doc.getPropertyValue.return_value = 2
     doc.disableSetModified.return_value = True
     events = []
@@ -1508,6 +1515,26 @@ def test_store_with_hidden_deletions_toggles_display_below_25_8():
     ]
     doc.disableSetModified.assert_called_once()
     doc.enableSetModified.assert_called_once()
+
+
+def test_store_with_hidden_deletions_skips_insert_only_redlines():
+    from plugin.writer import html_export as hx
+
+    ins_rl = MagicMock()
+    ins_rl.getPropertyValue.return_value = "Insert"
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = [True, False]
+    enum.nextElement.return_value = ins_rl
+
+    doc = MagicMock()
+    doc.getRedlines.return_value.hasElements.return_value = True
+    doc.getRedlines.return_value.createEnumeration.return_value = enum
+
+    with patch("plugin.writer.html_export.lo_version_below", return_value=True):
+        hx._store_with_hidden_deletions(doc, "file:///tmp/x.fodt", ())
+
+    doc.storeToURL.assert_called_once_with("file:///tmp/x.fodt", ())
+    doc.setPropertyValue.assert_not_called()
 
 
 def test_store_with_hidden_deletions_noop_on_25_8_plus():

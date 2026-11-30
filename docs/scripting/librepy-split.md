@@ -668,7 +668,7 @@ Remove from WriterAgent when core is the Python owner:
 
 ```xml
 <dependencies>
-  <l:LibreOffice-minimal-version d:name="LibreOffice 24.8" value="24.8"/>
+  <l:LibreOffice-minimal-version d:name="LibreOffice 25.2" value="25.2"/>
   <OpenOffice.org-extension name="org.extension.librepy" optional="false"/>
 </dependencies>
 ```

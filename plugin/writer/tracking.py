@@ -202,19 +202,18 @@ def _set_recording(doc: Any, record: bool) -> dict[str, Any]:
 _REDLINE_FIELD_UNREADABLE = "tracking_list: redline field unreadable"
 
 
-def redline_text(redline: Any, start: Any = None, end: Any = None) -> str:
+def redline_text(redline: Any, bounds: tuple[Any, Any] | None = None) -> str:
     # Text: for an insertion the live span RedlineStart..RedlineEnd holds it; for a
     # deletion that span is collapsed, so fall back to RedlineText (the removed text).
-    if start is None:
+    if bounds is None:
         try:
-            start, end = redline_endpoints(redline)
+            bounds = redline_endpoints(redline)
         except Exception:
             log.debug(_REDLINE_FIELD_UNREADABLE, exc_info=True)
     txt = ""
-    if start is not None:
+    if bounds is not None and bounds[0] is not None and bounds[1] is not None:
+        start, end = bounds
         try:
-            if end is None:
-                end = redline_endpoints(redline)[1]
             stext = start.getText()
             cur = stext.createTextCursorByRange(start)
             cur.gotoRange(end, True)
@@ -247,18 +246,17 @@ def _describe_redline(redline: Any, index: int, labeler: LocationLabeler) -> dic
     # index is guesswork. Redline objects from getRedlines() are property sets (no
     # getAnchor) with RedlineStart/RedlineEnd (XTextRange) and RedlineText (deleted
     # content). Each field is best-effort so one failure never drops the other.
-    start = None
-    end = None
+    bounds: tuple[Any, Any] | None = None
     try:
-        start, end = redline_endpoints(redline)
+        bounds = redline_endpoints(redline)
     except Exception:
         log.debug(_REDLINE_FIELD_UNREADABLE, exc_info=True)
-    if start is not None:
+    if bounds is not None and bounds[0] is not None:
         try:
-            entry["location"] = labeler.describe(start)
+            entry["location"] = labeler.describe(bounds[0])
         except Exception:
             log.debug(_REDLINE_FIELD_UNREADABLE, exc_info=True)
-    txt = redline_text(redline, start=start, end=end)
+    txt = redline_text(redline, bounds=bounds)
     if txt:
         entry["text"] = txt
     return entry
@@ -603,6 +601,10 @@ class ManageTrackedChanges(ToolWriterTrackingBase, ToolCalcSpecialTracking):  # 
             if end_val is not None:
                 end = end_val
                 cur.gotoRange(end, True)
+            else:
+                # Collapsed span (e.g. a deletion) or non-text node (SwXRedline::getPropertyValue
+                # default); selecting the start point suffices.
+                log.debug("tracking_manage: RedlineEnd is None; selecting the start point")
 
             refusal = _row_sibling_refusal(index, target_index, objs, start) or _overlap_refusal(
                 index, target_index, objs, start, end

@@ -46,6 +46,7 @@ from plugin.framework.constants import (
     EXTENSION_ID_WRITERAGENT,
 )
 from plugin.framework.errors import (
+    best_effort,
     reraise_if_disposed,
     suppress_disposed,
     uno_call,
@@ -75,7 +76,8 @@ _KNOWN_EXTENSION_IDS = (EXTENSION_ID_LIBREPY, EXTENSION_ID_WRITERAGENT, EXTENSIO
 
 # Process image does not change. None means not computed yet (False is a real answer).
 _desktop_create_unsafe: bool | None = None
-_lo_version: tuple[int, int] | None = None
+_LO_VERSION_UNSET: Any = object()
+_lo_version: tuple[int, int] | None = _LO_VERSION_UNSET
 
 # uno.bin / unopkg register helpers have no VCL. Creating Desktop there SEGVs
 # (issue #768). pythonloader often rewrites sys.argv, so also read /proc.
@@ -746,7 +748,7 @@ def execute_dispatch(ctx: Any, controller: Any, command: str, args: tuple[Any, .
 def reset_lo_version_for_tests() -> None:
     """Drop the cached LibreOffice version (for unit tests)."""
     global _lo_version
-    _lo_version = None
+    _lo_version = _LO_VERSION_UNSET
 
 
 def _parse_lo_version(raw: Any) -> tuple[int, int] | None:
@@ -761,28 +763,29 @@ def _parse_lo_version(raw: Any) -> tuple[int, int] | None:
         return None
 
 
-def lo_version() -> tuple[int, int] | None:
+def lo_version(ctx: Any | None = None) -> tuple[int, int] | None:
     """Return the running LibreOffice ``(major, minor)`` version, cached per process."""
     global _lo_version
-    if _lo_version is not None:
+    if _lo_version is not _LO_VERSION_UNSET:
         return _lo_version
-    ctx = get_ctx()
-    smgr = get_service_manager(ctx)
+    resolved_ctx = ctx if ctx is not None else get_ctx()
+    smgr = get_service_manager(resolved_ctx)
     if smgr is None:
+        # Context may not be ready during early bootstrap or in unit tests; retry later.
         return None
-    try:
-        provider = smgr.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
+
+    def _read() -> tuple[int, int] | None:
+        provider = smgr.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", resolved_ctx)
         if provider is None:
             return None
         node = create_property_value("nodepath", "/org.openoffice.Setup/Product")
         ca = provider.createInstanceWithArguments("com.sun.star.configuration.ConfigurationAccess", (node,))
         if ca is None:
             return None
-        parsed = _parse_lo_version(ca.getPropertyValue("ooSetupVersion"))
-    except Exception:
-        return None
-    if parsed is not None:
-        _lo_version = parsed
+        return _parse_lo_version(ca.getPropertyValue("ooSetupVersion"))
+
+    parsed = best_effort(_read, "lo_version: ooSetupVersion unreadable", None)
+    _lo_version = parsed
     return parsed
 
 

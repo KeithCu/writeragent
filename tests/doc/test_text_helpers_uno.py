@@ -1000,3 +1000,110 @@ def test_reads_with_deletions_hidden_match_shown_uno(ctx, doc):
         assert offsets == [expected.index("Beta")]
     finally:
         doc.setPropertyValue("RedlineDisplayType", 2)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_redline_endpoints_preserves_ordered_and_swaps_reversed_uno(ctx, doc):
+    from unittest.mock import patch
+
+    from plugin.doc.text_helpers import _redline_comparable, is_text_table, iter_elements, redline_endpoints
+    from plugin.framework.uno_context import execute_dispatch
+    from tests.writer.doc_builders import body_paragraphs, find_first
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+
+    # 1. Leading table followed by paragraph (SelectAll + Delete starts at SwXTextTable).
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    text.insertTextContent(cur, tbl, False)
+    tbl.getCellByName("A1").setString("cellA1")
+    cur.gotoEnd(False)
+    text.insertString(cur, "After table", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        ctrl = doc.getCurrentController()
+        execute_dispatch(ctx, ctrl, ".uno:SelectAll")
+        execute_dispatch(ctx, ctrl, ".uno:Delete")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # 2. Forward-selected multi-paragraph deletion.
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Start one", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Middle", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "End two", False)
+    text.insertControlCharacter(cur, 0, False)
+
+    # 3. Section followed by paragraph.
+    sec_start = cur.getEnd()
+    text.insertString(cur, "In section", False)
+    sec_cur = text.createTextCursorByRange(sec_start)
+    sec_cur.gotoRange(cur.getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("TestSec")
+    text.insertTextContent(sec_cur, sec, True)
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "After section", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        # Deletion 2: multi-paragraph forward selection.
+        d1 = text.createTextCursorByRange(find_first(doc, "one").getStart())
+        d1.gotoRange(find_first(doc, "End ").getEnd(), True)
+        d1.setString("")
+
+        # Deletion 3: starts at section and spans into following paragraph.
+        sec_para = next(p for p in body_paragraphs(text) if "In section" in p.getString())
+        d3 = text.createTextCursorByRange(sec_para.getStart())
+        d3.gotoRange(find_first(doc, "After section").getStart(), False)
+        d3.goRight(len("After "), True)
+        d3.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    rls = list(iter_elements(doc.getRedlines().createEnumeration()))
+    assert len(rls) >= 3
+
+    class _SwappedFakeRedline:
+        def __init__(self, orig_start, orig_end):
+            self._s = orig_end
+            self._e = orig_start
+
+        def getPropertyValue(self, name):
+            return self._s if name == "RedlineStart" else self._e
+
+    with patch("plugin.doc.text_helpers.lo_version_below", return_value=True):
+        saw_table_start = False
+        for rl in rls:
+            raw_start = rl.getPropertyValue("RedlineStart")
+            raw_end = rl.getPropertyValue("RedlineEnd")
+            start, end = redline_endpoints(rl)
+            assert is_text_table(start) == is_text_table(raw_start)
+            if is_text_table(start):
+                saw_table_start = True
+            a = _redline_comparable(start)
+            b = _redline_comparable(end)
+            a_raw = _redline_comparable(raw_start)
+            b_raw = _redline_comparable(raw_end)
+            if a.getText() is not None and a_raw.getText() is not None:
+                assert a.getText().compareRegionStarts(a, a_raw) == 0
+                assert b.getText().compareRegionStarts(b, b_raw) == 0
+                assert a.getText().compareRegionStarts(a, b) >= 0
+
+                # Reversed fake redline (distinct endpoints) must be swapped back.
+                if a.getText().compareRegionStarts(a, b) == 1:
+                    swapped_s, swapped_e = redline_endpoints(_SwappedFakeRedline(raw_start, raw_end))
+                    assert swapped_s is raw_start
+                    assert swapped_e is raw_end
+
+        assert saw_table_start is True, [
+            (rl.getPropertyValue("RedlineType"), rl.getPropertyValue("RedlineStart").getImplementationName())
+            for rl in rls
+        ]

@@ -2546,13 +2546,20 @@ def test_para_format_character_unit_indent_is_tracked_uno(ctx, doc):
             orig_left = p0.getPropertyValue("ParaLeftMargin")
             has_left_unit = info.hasPropertyByName("ParaLeftMarginUnit")
             has_first_unit = info.hasPropertyByName("ParaFirstLineIndentUnit")
+            from tests.testing_utils import libreoffice_version
+
             orig_left_unit = p0.getPropertyValue("ParaLeftMarginUnit") if has_left_unit else None
             orig_first_unit = p0.getPropertyValue("ParaFirstLineIndentUnit") if has_first_unit else None
-            # LO before 25.8 imports w:leftChars as absolute twips (tdf#83844).
-            has_left_unit = has_left_unit and orig_left_unit is not None
-            has_first_unit = has_first_unit and orig_first_unit is not None
-            if has_left_unit:
-                assert orig_left is None
+            if libreoffice_version(ctx) >= (25, 8):
+                if has_left_unit:
+                    assert orig_left is None
+                    assert orig_left_unit is not None
+            else:
+                # LO before 25.8 imports w:leftChars as absolute twips (tdf#83844).
+                has_left_unit = has_left_unit and orig_left_unit is not None
+                has_first_unit = has_first_unit and orig_first_unit is not None
+                if has_left_unit:
+                    assert orig_left is None
 
             res = ApplyStyle().execute(
                 native_writer_tool_context(reloaded, ctx), style="Heading 1", target="full_document", clear_direct="none",
