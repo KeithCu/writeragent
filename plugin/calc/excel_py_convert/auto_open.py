@@ -91,7 +91,6 @@ class _busy_path:
     def __enter__(self) -> bool:
         with _lock:
             if self._path_str in _busy_paths:
-                self._acquired = False
                 return False
             _busy_paths.add(self._path_str)
             self._acquired = True

@@ -240,9 +240,8 @@ def _no_spellcheck_locale() -> Any:
     try:
         loc: Any = uno.createUnoStruct("com.sun.star.lang.Locale")
     except AttributeError:
-        # External test/development Pythons can see LibreOffice's uno.py but fail to
-        # load pyuno when the bundled Python ABI differs. A namespace with the same
-        # attributes is enough for setPropertyValue mocks and keeps import tests portable.
+        # Isolated import tests install a bare ``types.ModuleType("uno")`` stub
+        # without ``createUnoStruct``; a namespace with the same attributes suffices.
         return SimpleNamespace(Language="zxx", Country="")
     loc.Language = "zxx"
     loc.Country = ""
