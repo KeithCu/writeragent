@@ -242,11 +242,6 @@ class NativePythonCellEditorDialog:
             def actionPerformed(self, rEvent: ActionEvent) -> None:
                 owner._save()
 
-        class _CancelListener(BaseActionListener):
-            def actionPerformed(self, rEvent: ActionEvent) -> None:
-                log.debug("native cell editor: BtnCancel")
-                owner.close()
-
         class _PlainListener(BaseItemListener):
             def itemStateChanged(self, rEvent: ItemEvent) -> None:
                 owner._sync_data_enabled()
@@ -257,7 +252,9 @@ class NativePythonCellEditorDialog:
                 owner._mark_dirty()
 
         dlg.getControl("BtnSave").addActionListener(_SaveListener())
-        dlg.getControl("BtnCancel").addActionListener(_CancelListener())
+        # BtnCancel uses dlg:button-type="cancel" in PythonCellEditorDialog.xdl, so
+        # CancelButton::Click closes the modeless dialog via _TopWindowListener without
+        # firing ActionListener.
         dlg.getControl("ChkPlainText").addItemListener(_PlainListener())
         dirty_listener = _DirtyTextListener()
         for name in ("CodeEdit", "DataEdit"):

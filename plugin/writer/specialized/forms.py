@@ -566,7 +566,7 @@ class FormCreate(ToolWriterFormBase):
 
         batch_err = _commit_form_batch(
             ctx,
-            "Form Create",
+            _("WriterAgent: Form Create"),
             mutate,
             "this form creation",
         )
@@ -690,7 +690,7 @@ Output ONLY the HTML content. No explanations. No Markdown like # Header.
 
         batch_err = _commit_form_batch(
             ctx,
-            "Form Generate",
+            _("WriterAgent: Form Generate"),
             mutate,
             "this form generation",
         )

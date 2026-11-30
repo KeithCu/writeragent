@@ -1632,7 +1632,7 @@ class ManageTableStructure(ToolWriterTableBase):
             elif tracked:
                 result["message"] = (
                     "%s marked for deletion as a tracked change: it stays in the table, "
-                    "so later indexes do not shift, until the user accepts. Do not accept or reject it yourself."
+                    "so later indexes do not shift, until the user accepts."
                     % label
                 )
                 flag_tracked(result)
@@ -1990,8 +1990,7 @@ class TableDelete(ToolWriterTableBase):
             if tracked:
                 result["message"] = (
                     "Table marked for deletion as a tracked change: it stays in the document, "
-                    "struck through, until the user accepts the change. Do not accept or "
-                    "reject it yourself."
+                    "struck through, until the user accepts the change."
                 )
                 flag_tracked(result)
             return result

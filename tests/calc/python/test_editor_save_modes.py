@@ -632,6 +632,9 @@ def test_follow_save_uses_one_undo_context():
     calls: list[tuple[str, Any]] = []
 
     class UndoManagerStub:
+        def isLocked(self) -> bool:
+            return False
+
         def enterUndoContext(self, title: str) -> None:
             calls.append(("enter", title))
 
