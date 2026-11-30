@@ -330,6 +330,11 @@ def _writer_nesting(
     return child_nesting, hosted, cell_counts
 
 
+def _table_parent_text(table: Any) -> Any:
+    """Containing XText via the top-left cell's ``ParentText`` (``getAnchor().getText()`` is always None)."""
+    return uno_read(lambda: table.getCellByPosition(0, 0).getPropertyValue("ParentText"), None)
+
+
 def _table_parent(table: Any) -> dict[str, Any] | None:
     """Nesting from the top-left cell's ``ParentText``: ``_not_nested()`` unless hosted in another cell.
 
@@ -339,10 +344,13 @@ def _table_parent(table: Any) -> dict[str, Any] | None:
     ``sw::CreateParentXText`` in ``unoobj2.cxx``). None means the table is nested or
     unreadable, and the caller does the cell walk to name the host.
     """
-    def probe() -> dict[str, Any] | None:
-        parent = table.getCellByPosition(0, 0).getPropertyValue("ParentText")
-        return None if parent.getImplementationName() == "SwXCell" else _not_nested()
-    return uno_read(probe, None)
+    parent = _table_parent_text(table)
+    if parent is None:
+        return None
+    return uno_read(
+        lambda: None if parent.getImplementationName() == "SwXCell" else _not_nested(),
+        None,
+    )
 
 
 def _nesting_for(doc: Any, table: Any, name: str) -> dict[str, Any]:
@@ -510,7 +518,7 @@ def _delete_writer_table_tracked(
         return
     if doc.getTextTables().hasByName(name):
         if pending_insertion:
-            _remove_writer_table(doc, table, name, _not_nested())
+            _remove_writer_table(doc, table, _not_nested())
             return
         raise ToolExecutionError(
             "LibreOffice did not record deleting table '%s' as a tracked change, so it was left in place. "
@@ -907,7 +915,7 @@ def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> None:
         # Reverse order: a deleted table passes its page style to the paragraph
         # after it, not to a following table.
         for table in reversed(tables):
-            _remove_writer_table(doc, table, table.getName(), _not_nested())
+            _remove_writer_table(doc, table, _not_nested())
         return
     # Compute pending insertions once before any removal, because deleting one
     # table can shift the redline start off the next table node.
@@ -1060,7 +1068,9 @@ def edit_lock(
 def raise_if_protected_cells(model: Any) -> None:
     """Refuse full_document when any body table has a protected cell.
 
-    A nested table's anchor text is None, so it counts as body (even if nested inside a header).
+    Uses the top-left cell's ``ParentText`` (``table.getAnchor().getText()`` is
+    always None) so ``in_header_footer`` skips header/footer tables, including
+    nested ones, while still checking body tables.
     """
     tables = model.getTextTables()
     if not tables.hasElements():
@@ -1068,7 +1078,7 @@ def raise_if_protected_cells(model: Any) -> None:
     protected: list[str] = []
     for name in tables.getElementNames():
         table = tables.getByName(name)
-        if in_header_footer(table.getAnchor().getText()):
+        if in_header_footer(_table_parent_text(table)):
             continue
         for cell_name in _protected_cells(table, _writer_named_cells(table)):
             protected.append(f"{cell_name} of table '{name}'")
@@ -1121,7 +1131,7 @@ def delete_writer_table(
             raise _pending_insertion_error("Table '%s'" % name, "table")
         _delete_writer_table_tracked(doc, uno_ctx, table, name)
         return True
-    _remove_writer_table(doc, table, name, nesting)
+    _remove_writer_table(doc, table, nesting)
     return False
 
 
@@ -1146,21 +1156,12 @@ def record_table_deletions(session: Any, doc: Any, ctx: Any, doomed: list[tuple[
     return tracked
 
 
-def _remove_writer_table(doc: Any, table: Any, name: str, nesting: dict[str, Any]) -> None:
+def _remove_writer_table(doc: Any, table: Any, nesting: dict[str, Any]) -> None:
     """Remove a TextTable from the XText that contains it (body or host cell).
 
-    Prefer ``getAnchor()`` (same pattern as bookmarks). If that is unusable,
-    fall back to nesting: host cell for nested tables, ``doc.getText()`` for
-    top-level. Deleting a host table also destroys nested children — that is
-    intentional (``table_delete``), unlike the row/column refuse-guards.
+    Deleting a host table also destroys nested children — that is intentional
+    (``table_delete``), unlike the row/column refuse-guards.
     """
-    try:
-        table.getAnchor().getText().removeTextContent(table)
-        return
-    except Exception as exc:
-        if is_disposal(exc):
-            raise
-        log.debug("table.getAnchor() remove failed for '%s'; using nesting fallback", name, exc_info=True)
     if nesting["is_nested"]:
         parent = _get_table(doc, nesting["parent_table"])
         host = parent.getCellByName(nesting["parent_cell"])
