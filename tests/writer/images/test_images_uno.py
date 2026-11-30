@@ -120,10 +120,7 @@ def test_docx_rotated_pictures_listed_and_deleted_uno(ctx, doc):
             s.getName() == "Image 1" and s.supportsService("com.sun.star.drawing.GraphicObjectShape") for s in shapes
         )
     finally:
-        try:
-            TestingFactory.close_doc(reloaded)
-        except Exception:
-            pass
+        TestingFactory.close_doc(reloaded)
         if os.path.exists(docx_path):
             os.unlink(docx_path)
 

@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.calc.python.spill import SpillRecord
+from tests.harness.strip_bundle import skip_if_release_build
 import plugin.calc.python.workbook_lifecycle as lifecycle
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.calc.python.geometric_recalc import (
@@ -40,10 +41,10 @@ def _ensure_calc_unload(doc: Any) -> WorkbookState:
 @pytest.fixture(autouse=True)
 def _reset_lifecycle_registry():
     WorkbookState.reset_for_tests()
-    lifecycle.reset_listeners_for_tests()
+    lifecycle.reset_for_tests()
     yield
     WorkbookState.reset_for_tests()
-    lifecycle.reset_listeners_for_tests()
+    lifecycle.reset_for_tests()
 
 
 def test_for_doc_reuses_state_by_runtime_key_when_known_misses() -> None:
@@ -556,7 +557,6 @@ def test_onload_rewrites_collabora_py_via_call():
 
 def test_onload_collabora_rewrite_inlines_on_untagged_dummy():
     """OnLoadFinished inlines Collabora rewrite on an untagged Dummy thread (dev UNTAGGED_DUMMY_IS_CURRENT)."""
-    from tests.harness.strip_bundle import skip_if_release_build
     from tests.testing_utils import run_in_dummy_thread
 
     skip_if_release_build("UNTAGGED_DUMMY_IS_CURRENT is False in release bundles")

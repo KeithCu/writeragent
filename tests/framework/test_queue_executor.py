@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
-from tests.harness.strip_bundle import is_release_build, requires_asserts
+from tests.harness.strip_bundle import is_release_build, requires_asserts, skip_if_release_build
 import threading
 import time
 import plugin.framework.queue_executor as lc
@@ -82,8 +82,6 @@ def test_call_timeout(mock_poke, mock_get_async):
     Test that forces item.event.wait(timeout) to time out and asserts
     the raised TimeoutError message includes the function name.
     '''
-    from tests.harness.strip_bundle import skip_if_release_build
-
     skip_if_release_build("release bundles stub thread_guard")
     mock_get_async.return_value = MagicMock()
 

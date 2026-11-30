@@ -1324,7 +1324,6 @@ def test_recording_doc_with_review_off_records_styles_and_flags_header_uno(ctx, 
 @with_native_doc("writer")
 def test_streamed_append_abort_and_restore_uno(ctx, doc):
     """abort_and_restore on WriterStreamedAppendSession collapses partial text when recording and stays plain when off."""
-
     _reset(doc, ctx, "Orig.")
     doc.setPropertyValue("RecordChanges", True)
     try:
@@ -1532,7 +1531,6 @@ def test_format_redline_author_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_recorded_mixed_ranges_longest_run_and_emoji_uno(ctx, doc):
-
     def _runs():
         out = []
         para = doc.getText().createEnumeration().nextElement()

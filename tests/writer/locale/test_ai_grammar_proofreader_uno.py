@@ -347,10 +347,7 @@ def test_each_of_several_open_writers_binds_by_its_own_document_id(ctx: Any) -> 
                         )
                 finally:
                     for doc in docs_to_close:
-                        try:
-                            TestingFactory.close_doc(doc)
-                        except Exception:
-                            pass
+                        TestingFactory.close_doc(doc)
                     if scratch is not None:
                         close_scratch_document(scratch)
     finally:

@@ -53,7 +53,4 @@ def test_review_view_attachment_skips_scratch_and_attaches_user_hidden_uno(ctx):
             except Exception:
                 pass
         if user_hidden is not None:
-            try:
-                TestingFactory.close_doc(user_hidden)
-            except Exception:
-                pass
+            TestingFactory.close_doc(user_hidden)

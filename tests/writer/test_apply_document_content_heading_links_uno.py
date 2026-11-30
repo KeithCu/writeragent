@@ -252,7 +252,6 @@ def test_heading_links_resolve_table_frame_and_variants_uno(ctx, doc) -> None:
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_heading_links_resolve_text_box_heading_uno(ctx, doc) -> None:
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Body start.", False)
@@ -465,7 +464,6 @@ def test_heading_rename_retargets_links_uno(ctx, doc) -> None:
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_heading_rename_reaches_cells_frames_notes_header_uno(ctx, doc) -> None:
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Target Heading", False)

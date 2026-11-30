@@ -28,7 +28,6 @@ def _rename(page, name):
 @with_native_doc("impress")
 def test_add_slide_page_zero_shifts_existing_and_reports_zero(ctx, doc):
     """slide_add(page=0) must occupy index 0 and point follow-up tools there."""
-
     pages = doc.getDrawPages()
     first = pages.getByIndex(0)
     _rename(first, "KEEP")

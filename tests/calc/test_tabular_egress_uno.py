@@ -13,7 +13,6 @@ from com.sun.star.table.CellContentType import EMPTY
 @native_test
 @with_native_doc("calc")
 def test_insert_tabular_result_is_one_undo_step_uno(ctx, doc):
-
     sheet = doc.getSheets().getByIndex(0)
     before = undo_titles(doc)
     assert before is not None

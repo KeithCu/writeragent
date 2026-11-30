@@ -27,7 +27,6 @@ def _first_paragraph(doc):
 @native_test
 def test_has_more_elements_returns_python_bool(ctx):
     """PyUNO maps sal_Bool from hasMoreElements() to bool, not integer 1."""
-
     def _assert_bool_row(enum, expected):
         value = enum.hasMoreElements()
         assert value is expected

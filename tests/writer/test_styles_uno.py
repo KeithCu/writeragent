@@ -731,7 +731,6 @@ def test_style_format_text_reset_para_adjust_uno(ctx, doc):
 @with_native_doc("writer")
 def test_apply_no_character_style_clears_visible_style_uno(ctx, doc):
     """Applying 'No Character Style' clears CharStyleName, keeps direct italic, and records a Format redline."""
-
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     list_res = StyleList().execute(tool_ctx, family="CharacterStyles")
     assert list_res["status"] == "ok", list_res

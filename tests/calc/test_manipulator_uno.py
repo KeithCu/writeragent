@@ -15,7 +15,6 @@ from com.sun.star.table.CellHoriJustify import CENTER
 @native_test
 @with_native_doc("calc")
 def test_undo_restores_previously_empty_cells(ctx, doc):
-
     sheet = doc.getCurrentController().getActiveSheet()
     res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["H1:I1"], "values": [["A", "B"]]})
     assert res.get("status") == "ok", f"write failed: {res}"
@@ -140,7 +139,6 @@ def test_range_sort_reorders_visible_rows(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_set_style_v_align_and_merge_center_vertical_justify_uno(ctx, doc):
-
     sheet = doc.getCurrentController().getActiveSheet()
     for addr, v_align, expected in (("A1", "top", 1), ("A2", "center", 2), ("A3", "bottom", 3)):
         res = _execute_calc_tool(doc, ctx, "set_style", {"range": [addr], "v_align": v_align})
@@ -340,7 +338,6 @@ def _cell_key(sheet, col: int, row: int) -> int:
 @with_native_doc("calc")
 def test_s29_restore_keeps_date_column_after_near_miss_text_uno(ctx, doc):
     """A near-miss text (08/05/2026) into a YYYY-MM-DD cell keeps the date key; an apostrophe literal keeps @."""
-
     sheet = doc.getCurrentController().getActiveSheet()
     date_key = _format_key(doc, "YYYY-MM-DD")
     text_key = _format_key(doc, "@")

@@ -163,7 +163,6 @@ def test_embedded_insert_search_while_recording_accept_and_reject_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_embedded_insert_with_at_page_ole_selected_uno(ctx, doc):
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Page one", False)

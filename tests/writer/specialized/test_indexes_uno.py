@@ -927,7 +927,6 @@ def test_list_toc_entries_links_on_request_uno(ctx, doc):
 @with_native_doc("writer")
 def test_indexes_add_mark_search_keeps_the_matched_text(ctx, doc):
     """index_add_mark on target='search' places mark at start and keeps matched text."""
-
     doc.getText().setString("alpha TARGET omega")
     tctx = native_writer_tool_context(doc, ctx)
     res = IndexesAddMark().execute(

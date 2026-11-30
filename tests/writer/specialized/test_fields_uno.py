@@ -97,7 +97,6 @@ def test_fields_insert_search_absorb(ctx, doc):
 @with_native_doc("writer")
 def test_fields_insert_page_number_visible_default(ctx, doc):
     """PageNumber inserted with no properties defaults to NumberingType=4 and SubType=CURRENT, visible on page 1."""
-
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     res = FieldsInsert().execute(tool_ctx, field="PageNumber", target="end")
     assert res["status"] == "ok", res

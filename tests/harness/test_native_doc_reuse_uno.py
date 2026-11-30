@@ -80,7 +80,6 @@ def test_writer_reuse_next_test_sees_empty_text(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_writer_reuse_leaves_free_shape_on_draw_page(ctx, doc):
-
     shape = doc.createInstance("com.sun.star.drawing.CustomShape")
     shape.setSize(Size(2000, 2000))
     doc.getDrawPage().add(shape)

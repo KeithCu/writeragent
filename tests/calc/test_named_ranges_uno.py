@@ -232,7 +232,6 @@ def test_transparent_named_range_read_write(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_create_from_titles_from_named_range(ctx, doc):
-
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellByPosition(0, 0).setString("ColAlpha")
     sheet.getCellByPosition(1, 0).setString("ColBeta")

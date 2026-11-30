@@ -821,18 +821,17 @@ def test_rebootstrap_follows_the_new_office_profile(monkeypatch, tmp_path: Path)
     }
 
 
-def test_recycle_resets_and_reattaches_workbook_global_listener(monkeypatch, tmp_path) -> None:
+def test_recycle_resets_and_reattaches_office_hooks(monkeypatch, tmp_path) -> None:
     """After an office recycle, stale registries/hooks clear and the new office gets fresh listeners."""
     import plugin.app as app_mod
     import plugin.calc.python.editor_context_menu as ecm
     import plugin.calc.python.workbook_lifecycle as wl
-    import plugin.calc.python.workbook_state as ws
     import plugin.doc.document_helpers as dh
     import plugin.framework.queue_executor as qe_mod
     import plugin.framework.scratch_writer as sw
     import plugin.framework.uno_context as uno_ctx_mod
     import plugin.notebook.notebook_controls as nc
-    import plugin.writer.review_view_attachment as rva
+    from tests.testing_utils import forget_office_documents
 
     attached: list[tuple[str, Any]] = []
 
@@ -879,13 +878,7 @@ def test_recycle_resets_and_reattaches_workbook_global_listener(monkeypatch, tmp
     monkeypatch.setattr(office.options, "use_user_profile", False)
     monkeypatch.setattr(dh, "_OPEN_DOC_TYPES_CALLBACK", None)
 
-    wl.reset_listeners_for_tests()
-    ecm.reset_for_tests()
-    nc.reset_listeners_for_tests()
-    dh.reset_listeners_for_tests()
-    rva.reset_for_tests()
-    ws.WorkbookState.reset_for_tests()
-    sw.reset_for_tests()
+    forget_office_documents()
     config_mod.reset_config_for_tests()
     try:
         tr._rebootstrap_ctx(ctx_a)
@@ -894,12 +887,6 @@ def test_recycle_resets_and_reattaches_workbook_global_listener(monkeypatch, tmp
 
         # 4 hooks from _rebootstrap_ctx (ecm, wl, nc, rva) + 1 from watch_open_doc_types.
         assert [label for label, _l in attached] == ["office_a"] * 5
-        first_wl = wl._global_listener
-        first_ecm = ecm._doc_listener
-        first_nc = nc._doc_listener
-        first_open_types = dh._OPEN_DOC_TYPES_LISTENER
-        first_rva = rva._doc_listener
-        assert all(x is not None for x in (first_wl, first_ecm, first_nc, first_open_types, first_rva))
 
         # Simulate per-document state accumulated on office_a before recycle.
         wl._LISTENERS["uid-1"] = types.SimpleNamespace(_workbook_session_id="calc:old")  # type: ignore[assignment]
@@ -913,21 +900,11 @@ def test_recycle_resets_and_reattaches_workbook_global_listener(monkeypatch, tmp
         assert sw.is_scratch_uid("1") is False
         assert ecm._registered_controllers == []
         assert nc._warned_no_container == set()
-        assert wl._global_listener not in (None, first_wl)
-        assert ecm._doc_listener not in (None, first_ecm)
-        assert nc._doc_listener not in (None, first_nc)
-        assert dh._OPEN_DOC_TYPES_LISTENER not in (None, first_open_types)
-        assert rva._doc_listener not in (None, first_rva)
         assert [label for label, _l in attached] == ["office_a"] * 5 + ["office_b"] * 5
+        assert len({id(listener) for _label, listener in attached}) == 10
     finally:
         monkeypatch.setattr(dh, "_OPEN_DOC_TYPES_CALLBACK", None)
-        wl.reset_listeners_for_tests()
-        ecm.reset_for_tests()
-        nc.reset_listeners_for_tests()
-        dh.reset_listeners_for_tests()
-        rva.reset_for_tests()
-        ws.WorkbookState.reset_for_tests()
-        sw.reset_for_tests()
+        forget_office_documents()
         config_mod.reset_config_for_tests()
         office.soffice_proc = saved_proc
         office.options.use_user_profile = saved_user_profile

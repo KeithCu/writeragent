@@ -55,7 +55,7 @@ __all__ = [
     "ensure_python_session_cleared_on_unload",
     "install_global_document_event_listener",
     "rekey_listener",
-    "reset_listeners_for_tests",
+    "reset_for_tests",
 ]
 
 # Re-entrant: ensure_* holds this lock while calling note_*, and note_* /
@@ -425,7 +425,7 @@ def install_global_document_event_listener(ctx: Any) -> None:
         log.warning("python_workbook_lifecycle: global document event listener install failed", exc_info=True)
 
 
-def reset_listeners_for_tests() -> None:
+def reset_for_tests() -> None:
     """Clear tracked unload listeners and the global event listener (tests only)."""
     global _global_listener
     with _LOCK:

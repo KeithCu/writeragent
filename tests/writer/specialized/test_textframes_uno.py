@@ -93,10 +93,7 @@ def test_docx_text_box_listed_and_deleted_uno(ctx, doc):
         assert not any(dp.getByIndex(i).getName() == "Text Box 2" for i in range(dp.getCount()))
         assert "Body paragraph two." in reloaded.getText().getString()
     finally:
-        try:
-            TestingFactory.close_doc(reloaded)
-        except Exception:
-            pass
+        TestingFactory.close_doc(reloaded)
         if os.path.exists(docx_path):
             os.unlink(docx_path)
 
@@ -104,7 +101,6 @@ def test_docx_text_box_listed_and_deleted_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_frame_delete_page_anchored_uno(ctx, doc):
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Body stays intact.", False)
@@ -191,7 +187,6 @@ def test_frame_insert_as_char_and_paragraph_while_recording_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_frame_insert_page_anchor_uses_target_page_uno(ctx, doc):
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Page one text", False)
@@ -233,7 +228,6 @@ def test_frame_insert_page_anchor_uses_target_page_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_frame_insert_reports_real_anchor_uno(ctx, doc):
-
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     res = FrameInsert().execute(
         tool_ctx,
@@ -379,10 +373,7 @@ def test_docx_text_box_set_properties_refused_uno(ctx, doc):
         assert abs(new_frame_size.Width - new_shape_size.Width) <= 20
         assert abs(new_frame_size.Height - new_shape_size.Height) <= 20
     finally:
-        try:
-            TestingFactory.close_doc(reloaded)
-        except Exception:
-            pass
+        TestingFactory.close_doc(reloaded)
         if os.path.exists(docx_path):
             os.unlink(docx_path)
 
@@ -435,10 +426,7 @@ def test_grouped_text_boxes_list_info_refuse_uno(ctx, doc):
         assert "in box 0" in group.getByIndex(0).getString()
         assert "in box 1" in group.getByIndex(1).getString()
     finally:
-        try:
-            TestingFactory.close_doc(reloaded)
-        except Exception:
-            pass
+        TestingFactory.close_doc(reloaded)
         if os.path.exists(docx_path):
             os.unlink(docx_path)
 
@@ -455,14 +443,8 @@ def test_grouped_text_boxes_list_info_refuse_uno(ctx, doc):
         assert as_char_info["status"] == "ok", as_char_info
         assert as_char_info["anchor_type"] == 1, as_char_info
     finally:
-        try:
-            TestingFactory.close_doc(as_char_doc)
-        except Exception:
-            pass
-        try:
-            TestingFactory.close_doc(scratch)
-        except Exception:
-            pass
+        TestingFactory.close_doc(as_char_doc)
+        TestingFactory.close_doc(scratch)
         if os.path.exists(as_char_path):
             os.unlink(as_char_path)
 
@@ -470,7 +452,6 @@ def test_grouped_text_boxes_list_info_refuse_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_inline_text_box_frame_get_info_reports_shape_anchor_uno(ctx, doc):
-
     text = doc.getText()
     cur = text.createTextCursor()
     shape = doc.createInstance("com.sun.star.drawing.CustomShape")

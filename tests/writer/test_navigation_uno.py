@@ -136,7 +136,6 @@ def test_navigate_table(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_get_surroundings_frames_include_text_boxes_uno(ctx, doc):
-
     text = doc.getText()
     cur = text.createTextCursor()
     for idx in range(4):

@@ -615,7 +615,6 @@ def _iter_fields(doc):
 
 
 def _build_multi_para(doc, ctx):
-
     reset_body(doc, ctx, "Intro para one.", "Second quote.", "Third para centered.", "Outro para.")
     text = doc.getText()
     c2 = find_first(doc, "Second quote.")

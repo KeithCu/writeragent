@@ -133,10 +133,7 @@ def _wait_spill_settled(doc, timeout: float = 10.0) -> None:
 def _close_doc_and_clear_sessions(ctx, doc) -> None:
     """Close the doc and any leftover showcase workbooks."""
     if doc is not None:
-        try:
-            TestingFactory.close_doc(doc)
-        except Exception:
-            pass
+        TestingFactory.close_doc(doc)
     _close_leftover_showcase_docs(ctx)
 
 
@@ -349,10 +346,7 @@ def test_row_insert_does_not_clear_moved_spill(ctx):
         assert (rec.rows, rec.cols) == (6, 1)
     finally:
         _wait_spill_settled(doc)
-        try:
-            TestingFactory.close_doc(doc)
-        except Exception:
-            pass
+        TestingFactory.close_doc(doc)
         for k in list(SPILL_REGISTRY.keys()):
             if k[0] == doc_key:
                 SPILL_REGISTRY.pop(k, None)
@@ -647,7 +641,6 @@ def test_py_spill_neighbors_temporal_formats(ctx, doc):
 @with_native_doc("calc")
 def test_calc_spill_undo_lock(ctx, doc):
     """Deferred spill writes must not create extra undo actions on top of the formula."""
-
     active_sheet = doc.getCurrentController().getActiveSheet()
     # Pass the spill registry key (RuntimeUID), like the real caller. A pooled doc can
     # be a saved file, and its URL would not match, so the spill would be skipped.
@@ -750,7 +743,6 @@ def test_nan_spill_neighbour_error_and_orphan_cleanup(ctx, doc):
 @with_native_doc("calc")
 def test_inf_spill_neighbour_survives_ods_reload_uno(ctx, doc):
     """±inf spill neighbours become #NUM! (503), ISERROR true, and survive ODS store and reload."""
-
     sheet = doc.getCurrentController().getActiveSheet()
     st = WorkbookState.for_doc(doc)
     assert st is not None

@@ -274,21 +274,18 @@ def forget_office_documents() -> None:
     _set_windows_hidden_open_bitmap(False)
     _clear_windows_math_ole_uids()
     # Lazy imports: testing_utils is loaded by lightweight unit tests that never import Calc.
-    from plugin.calc.python.editor_context_menu import reset_for_tests as reset_context_menu_for_tests
-    from plugin.calc.python.workbook_lifecycle import reset_listeners_for_tests
+    from plugin.calc.python import editor_context_menu, workbook_lifecycle
     from plugin.calc.python.workbook_state import WorkbookState
-    from plugin.doc.document_helpers import reset_listeners_for_tests as reset_doc_listeners_for_tests
+    from plugin.doc import document_helpers
     from plugin.framework import scratch_writer
-    from plugin.notebook.notebook_controls import (
-        reset_listeners_for_tests as reset_notebook_listeners_for_tests,
-    )
-    from plugin.writer.review_view_attachment import reset_for_tests as reset_review_for_tests
+    from plugin.notebook import notebook_controls
+    from plugin.writer import review_view_attachment
 
-    reset_listeners_for_tests()
-    reset_context_menu_for_tests()
-    reset_notebook_listeners_for_tests()
-    reset_doc_listeners_for_tests()
-    reset_review_for_tests()
+    workbook_lifecycle.reset_for_tests()
+    editor_context_menu.reset_for_tests()
+    notebook_controls.reset_for_tests()
+    document_helpers.reset_for_tests()
+    review_view_attachment.reset_for_tests()
     WorkbookState.reset_for_tests()
     scratch_writer.reset_for_tests()
 

@@ -293,7 +293,6 @@ def _red_pixel_count(ctx: Any, png: bytes) -> int:
 @with_native_doc("writer", reuse=False)
 def test_page_get_objects_and_image_get_agree_on_first_page_uno(ctx, doc):
     """page_get_objects, image_get, nav_goto_page, and page:N locators all use 0-based pages."""
-
     from plugin.doc.document_helpers import resolve_locator
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.get_image import GetImage
@@ -361,7 +360,6 @@ def test_page_get_objects_and_image_get_agree_on_first_page_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_page_get_objects_frames_include_text_boxes_uno(ctx, doc):
-
     from plugin.writer.specialized.textframes import FrameGetInfo
 
     text = doc.getText()

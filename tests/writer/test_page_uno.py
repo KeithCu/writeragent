@@ -678,7 +678,6 @@ def test_copy_page_style_clones_height_and_fields_correctly(ctx, doc):
     2. Footer paragraph count doesn't increase (no trailing empty para).
     3. PageNumber fields retain SubType and aren't reset to previous-page (0).
     """
-
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("CloneBug1424"):
         pages.removeByName("CloneBug1424")
@@ -758,7 +757,6 @@ def test_copy_page_style_clones_next_page_number_and_roman(ctx, doc):
     """
     Verifies NEXT-page field with offset 1 and roman numeral survives clone.
     """
-
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("CloneBug1424_Next"):
         pages.removeByName("CloneBug1424_Next")
@@ -1248,7 +1246,6 @@ def test_page_insert_break_uses_pinned_caret_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_page_replace_header_footer_with_controls_fields_and_frame_uno(ctx, doc):
-
     tool = PageReplaceHeaderFooterText()
     tool_ctx = writer_services_tool_context(doc, ctx)
     style, s_name = _style(doc)
@@ -1321,7 +1318,6 @@ def test_page_replace_header_footer_with_controls_fields_and_frame_uno(ctx, doc)
 @native_test
 @with_native_doc("writer")
 def test_replace_header_after_inline_logo_uno(ctx, doc):
-
     style, style_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")

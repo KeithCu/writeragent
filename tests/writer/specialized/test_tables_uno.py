@@ -1121,7 +1121,6 @@ def test_empty_tall_cell_row_delete_tracked_inner_allowed_edge_refused_uno(ctx, 
 @native_test
 @with_native_doc("writer")
 def test_table_insert_uses_pinned_caret_uno(ctx, doc):
-
     text = doc.getText()
     cur = text.createTextCursor()
     text.insertString(cur, "Alpha beta gamma", False)
@@ -1910,7 +1909,6 @@ def test_struck_row_reported_and_write_refused_uno(ctx, doc):
 @native_test
 def test_recorded_set_cell_keeps_as_character_picture_uno(ctx):
     """A recorded table_set_cell strikes only the text of a cell, so Accept All keeps its picture."""
-
     for resolve, expected in ((accept_all_changes, "pic text"), (reject_all_changes, "c2")):
         with TestingFactory.native_doc(ctx, doc_type="writer", hidden=True, reuse=False) as d:
             cell = _lettered_table(d).getCellByName("C2")

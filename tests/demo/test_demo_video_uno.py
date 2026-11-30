@@ -220,7 +220,6 @@ def _wait_idle(controls: dict[str, Any], timeout: float) -> bool:
 
 def _type_into_document(doc, text: str) -> None:
     """Type *text* at the end of the Writer body, one char at a time (grammar scene)."""
-
     body = doc.Text
     cur = body.createTextCursor()
     cur.gotoEnd(False)

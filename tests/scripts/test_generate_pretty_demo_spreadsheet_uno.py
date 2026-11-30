@@ -64,10 +64,7 @@ def test_ods_overview_kpi_and_matrix_merges_survive_load(ctx):
         assert sheet.getCellRangeByName("A9:B9").getIsMerged()
         assert sheet.getCellRangeByName("C9:D9").getIsMerged()
     finally:
-        try:
-            TestingFactory.close_doc(doc)
-        except Exception:
-            pass
+        TestingFactory.close_doc(doc)
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -90,8 +87,5 @@ def test_ods_sales_header_stays_on_a4_after_load(ctx):
         assert marketing.getCellByPosition(0, 1).getString() == ""
         assert marketing.getCellByPosition(0, 3).getString() == "Campaign"
     finally:
-        try:
-            TestingFactory.close_doc(doc)
-        except Exception:
-            pass
+        TestingFactory.close_doc(doc)
         shutil.rmtree(temp_dir, ignore_errors=True)

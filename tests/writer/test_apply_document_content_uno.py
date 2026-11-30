@@ -1493,7 +1493,6 @@ def test_full_document_allows_sections_in_header_footer_containers_uno(ctx, doc)
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_full_document_refuses_protected_section_in_body_frame_uno(ctx, doc):
-
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
     text = doc.getText()
@@ -3141,7 +3140,6 @@ def test_selection_edit_refuses_protected_section_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_object_selected_in_protected_section_refuses_uno(ctx, doc):
-
     sec = _insert_section_between(doc, "Head", "ObjSec", "In section ", "Tail", protected=False)
     pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
     pic.setPropertyValue("AnchorType", AS_CHARACTER)

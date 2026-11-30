@@ -968,7 +968,6 @@ def _insert_header_logo(doc, target_text, img_path, anchor_type, *, name="LogoPi
 # for the XHTML export; ~8 s on Linux CI, 15-33 s on Windows runners.
 @native_test(timeout=90)
 def test_header_logo_roundtrip_matrix_uno(ctx):
-
     img_path = _write_temp_png_file()
     try:
         for in_cell in (False, True):
@@ -1373,7 +1372,6 @@ def test_header_html_decodes_html5_entities_uno(ctx, doc):
 
 
 def _insert_at_para_logo(ctx, doc, header, at_end: bool, name: str = "LogoPic") -> None:
-
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
     with open(img_path, "wb") as f:
@@ -1926,7 +1924,6 @@ def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
 @native_test
 @with_native_doc("writer")
 def test_header_write_keeps_picture_link_target_uno(ctx, doc):
-
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
     header = style.getPropertyValue("HeaderText")
@@ -1982,7 +1979,6 @@ def test_page_set_header_preserves_tex_backslashes_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_page_count_keeps_visible_numbering_uno(ctx, doc):
-
     body = doc.getText()
     body.setString("Page 1")
     cur = body.createTextCursor()
@@ -2023,7 +2019,6 @@ def test_header_page_count_keeps_visible_numbering_uno(ctx, doc):
 @native_test
 def test_header_fields_keep_properties_on_roundtrip_uno(ctx):
     """Header file-name, fixed date/author, and chapter fields keep properties across page_get -> page_set."""
-
     with tempfile.TemporaryDirectory() as td:
         doc = TestingFactory.create_native_doc(ctx, "writer")
         try:

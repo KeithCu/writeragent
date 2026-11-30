@@ -41,7 +41,7 @@ ALLOWED_UNO_MODULE: set[str] = {
 
 
 ALLOWED_UNO_TEST_IMPORTS: set[str] = {
-    # In-flight HALIGN-FLAKE edits tests/draw/test_shapes_uno.py; keep untouched here.
+    # test_shapes_uno.py is not yet swept.
     "tests/draw/test_shapes_uno.py::test_writer_inline_shape_align_distribute_uno",
     "tests/draw/test_shapes_uno.py::test_writer_inline_shape_upsert_x_refused_uno",
     "tests/draw/test_shapes_uno.py::test_writer_delete_grouped_text_boxes_uno",

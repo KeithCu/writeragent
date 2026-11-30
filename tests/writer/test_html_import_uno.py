@@ -17,7 +17,6 @@ from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
-    logo_32_path,
     native_writer_tool_context,
     with_native_doc,
 )
@@ -436,7 +435,7 @@ def test_html_import_live_roundtrip_fields_and_image_uno(ctx: Any, doc: Any) -> 
         f"proj6_re={proj6_re} != proj6={proj6}"
     )
 
-    linked_logo, cleanup_dir = linked_logo_for_test(logo_32_path())
+    linked_logo, cleanup_dir = linked_logo_for_test()
     try:
         doc.getText().setString("")
         insert_image(ctx, doc, linked_logo, 32, 32, add_to_gallery=False, add_frame=False)

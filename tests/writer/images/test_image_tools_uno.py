@@ -203,7 +203,6 @@ def test_writer_graphic_object_get_size_uno(ctx, doc):
 @with_native_doc("calc")
 def test_calc_insert_image_anchors_to_selection_top_left_uno(ctx, doc):
     """Embedded Calc picture insert anchors to selection top-left, moves on row insert, and uses A1 on another sheet."""
-
     sheet0 = doc.getSheets().getByIndex(0)
     draw_page0 = sheet0.getDrawPage()
     controller = doc.getCurrentController()
@@ -293,7 +292,6 @@ def test_calc_insert_linked_image_is_one_anchored_picture_uno(ctx, doc):
 @with_native_doc("calc")
 def test_calc_insert_image_rtl_right_edge_on_cell_uno(ctx, doc):
     """On an RTL sheet (TableLayout=1), inserted picture's right edge aligns with the cell's right edge."""
-
     sheet = doc.getSheets().getByIndex(0)
     draw_page = sheet.getDrawPage()
     controller = doc.getCurrentController()

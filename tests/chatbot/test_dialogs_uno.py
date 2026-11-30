@@ -99,7 +99,6 @@ def test_set_combo_items_fills_combobox_and_listbox_without_duplicates(ctx):
 
 @native_test
 def test_set_combo_items_without_selected_keeps_typed_text_and_caret(ctx):
-
     from plugin.chatbot.dialogs import set_combo_items
 
     smgr = ctx.getServiceManager()

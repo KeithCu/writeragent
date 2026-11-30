@@ -61,7 +61,6 @@ def test_calc_comments_update_keeps_one_note(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_calc_comment_on_named_range_cell(ctx, doc):
-
     named_ranges = doc.NamedRanges
     for name in ("NoteCell", "NoteMulti"):
         if named_ranges.hasByName(name):

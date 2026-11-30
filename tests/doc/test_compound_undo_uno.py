@@ -18,7 +18,6 @@ from com.sun.star.table.CellContentType import EMPTY
 @native_test
 @with_native_doc("calc")
 def test_undo_step_or_rollback_restores_calc_cells_uno(ctx, doc):
-
     sheet = doc.getSheets().getByIndex(0)
     a1 = sheet.getCellByPosition(0, 0)
     b1 = sheet.getCellByPosition(1, 0)

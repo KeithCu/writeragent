@@ -782,7 +782,6 @@ def test_outline_replace_after_emoji_uno(ctx, doc):
 
 def _portion_details(doc):
     """Per portion: (text, HyperLinkURL, CharWeight, CharColor, CharUnderline)."""
-
     out = []
     paras = doc.getText().createEnumeration()
     while enum_has_more(paras):

@@ -23,6 +23,7 @@ from plugin.calc.python.spill import SpillRecord
 from plugin.calc.python.workbook_state import WorkbookState
 from plugin.scripting.calc_range import materialize_inputs
 from plugin.scripting.payload_codec import is_multi_data
+from tests.harness.strip_bundle import skip_if_release_build
 
 
 def _cell(ctx: Any, code: str, doc: Any = None, *, on_main: bool | None = None):
@@ -743,8 +744,6 @@ def test_execute_python_addin_from_background_thread_isolated(monkeypatch: pytes
 
     Must run without triggering Layer A UNO thread violations or deadlocking against main thread.
     """
-    from tests.harness.strip_bundle import skip_if_release_build
-
     skip_if_release_build("Thread-guard background tests require active dev thread_guard (stripped in release bundles)")
     from plugin.framework import thread_guard as tg
 
@@ -779,8 +778,6 @@ def test_execute_python_addin_from_background_thread_isolated(monkeypatch: pytes
 
 def test_execute_python_addin_from_background_thread_shared_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     """Issue #402: shared mode off-main falls back safely if main-thread marshal fails."""
-    from tests.harness.strip_bundle import skip_if_release_build
-
     skip_if_release_build("Thread-guard background tests require active dev thread_guard (stripped in release bundles)")
     from plugin.framework import thread_guard as tg
 
