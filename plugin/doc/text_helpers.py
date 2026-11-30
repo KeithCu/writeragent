@@ -182,6 +182,8 @@ def iter_held_redlines(redlines: Any, count: int | None = None) -> Iterator[Any]
 def held_redlines(redlines: Any, count: int | None = None) -> list[Any]:
     """Every redline of *redlines* (``doc.getRedlines()``), fetched once and kept referenced
     until the caller's scan ends (see ``iter_held_redlines``).
+
+    Pass the ``getCount()`` you will compare against in *count*, so a short read is detectable.
     """
     return list(iter_held_redlines(redlines, count))
 

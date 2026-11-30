@@ -925,6 +925,54 @@ def test_iter_elements_limited_leaves_enum_when_cap_hit():
     assert enum.hasMoreElements() is True
 
 
+def test_iter_held_redlines_caps_holds_and_releases_on_break():
+    from plugin.doc.text_helpers import iter_held_redlines
+
+    released: list[int] = []
+
+    class _Item:
+        def __init__(self, idx: int) -> None:
+            self._idx = idx
+
+        def __del__(self) -> None:
+            released.append(self._idx)
+
+    class _Enum:
+        def __init__(self) -> None:
+            self._next = 0
+
+        def hasMoreElements(self) -> bool:
+            return self._next < 3
+
+        def nextElement(self) -> _Item:
+            item = _Item(self._next)
+            self._next += 1
+            return item
+
+    class _Redlines:
+        def getCount(self) -> int:
+            return 3
+
+        def createEnumeration(self) -> _Enum:
+            return _Enum()
+
+    # Holds yielded items until the generator closes, and respects explicit count cap.
+    gen = iter_held_redlines(_Redlines(), count=2)
+    first = next(gen)
+    second = next(gen)
+    del first, second
+    assert released == []
+    assert list(gen) == []
+    assert released == [0, 1]
+
+    # Breaking out of the loop closes the generator and releases the held list.
+    released.clear()
+    for _item in iter_held_redlines(_Redlines()):
+        break
+    del _item
+    assert released == [0]
+
+
 def test_starts_at_or_after():
     from plugin.doc.text_helpers import starts_at_or_after
 

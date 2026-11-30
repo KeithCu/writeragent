@@ -165,7 +165,7 @@ def scan_redlines(doc: Any, on_item: Callable[[Any], bool]) -> tuple[bool, int, 
         redlines = doc.getRedlines()
         total = int(redlines.getCount())
     except Exception:
-        # Incomplete or dead doc: unreliable, NOT "zero pending / review complete".
+        # Incomplete or dead doc (getRedlines or getCount failed): unreliable, NOT "zero pending / review complete".
         # EditReviewSession._pending_tokens probes document_is_disposed before calling this; do not fold dispose into this.
         return False, 0, 0
     reliable = True

@@ -854,7 +854,7 @@ def test_range_read_after_tables_is_not_shifted_uno(ctx: Any, doc: Any) -> None:
 @native_test
 @with_native_doc("writer")
 def test_range_read_table_with_pending_deletion_uno(ctx: Any, doc: Any) -> None:
-    """Range reads share deletions with table_visible_text so offsets match read_visible_body."""
+    """Range offsets stay aligned with read_visible_body across a table holding a pending deletion."""
     import re
     from plugin.doc.text_helpers import read_visible_body
     from plugin.writer.html_export import document_to_content
@@ -889,7 +889,11 @@ def test_range_read_table_with_pending_deletion_uno(ctx: Any, doc: Any) -> None:
             doc, ctx, scope="range", range_start=offset, range_end=offset + len(word)
         )
         plain = re.sub(r"<[^>]+>", "", html).strip()
-        assert word in plain, (word, offset, full_str, html)
+        if word == "After":
+            assert plain == word, (word, offset, full_str, html)
+        else:
+            # Tables are read whole, so both cells appear in the table HTML.
+            assert word in plain, (word, offset, full_str, html)
 
 
 @native_test

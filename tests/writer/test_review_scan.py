@@ -88,41 +88,16 @@ def test_scan_redlines_unreliable_when_count_exceeds_enum():
 
 
 def test_scan_redlines_holds_redlines_until_scan_ends():
-    released: list[bool] = []
-    seen_released_during_scan: list[bool] = []
+    from tests.writer.doc_builders import streaming_redlines_probe
 
-    class _TrackedRL:
-        def __del__(self):
-            released.append(True)
-
-    class _CheckingRL:
-        pass
-
-    class _Enum:
-        def __init__(self):
-            self._step = 0
-
-        def hasMoreElements(self):
-            return self._step < 2
-
-        def nextElement(self):
-            self._step += 1
-            return _TrackedRL() if self._step == 1 else _CheckingRL()
-
-    class _Reds:
-        def getCount(self):
-            return 2
-
-        def createEnumeration(self):
-            return _Enum()
+    redlines, released, seen_released_during_scan = streaming_redlines_probe()
 
     class _Doc:
         def getRedlines(self):
-            return _Reds()
+            return redlines
 
     def _on_item(rl):
-        if isinstance(rl, _CheckingRL):
-            seen_released_during_scan.append(bool(released))
+        rl.getPropertyValue("RedlineType")
         return True
 
     reliable, seen, total = scan_redlines(_Doc(), _on_item)

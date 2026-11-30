@@ -352,11 +352,11 @@ def test_offset_window_slices_by_running_offset():
     past_end, window = _offset_window(2, 8)
     e1, e2, e3 = MagicMock(), MagicMock(), MagicMock()
     assert past_end(e1) is False
-    assert window(e1, "Hello", [], False) == ([], (2, 5))
+    assert window(e1, "Hello", [], False, None) == ([], (2, 5))
     assert past_end(e2) is False
-    assert window(e2, "World", [], False) == ([], (0, 2))
+    assert window(e2, "World", [], False, None) == ([], (0, 2))
     assert past_end(e3) is True
-    assert window(e3, "Next", [], False) == ([], None)
+    assert window(e3, "Next", [], False, None) == ([], None)
 
 
 def test_offset_window_past_end_exactly_at_end():
@@ -364,9 +364,9 @@ def test_offset_window_past_end_exactly_at_end():
 
     past_end, window = _offset_window(0, 6)
     e1, e2 = MagicMock(), MagicMock()
-    assert window(e1, "Hello", [], False) == ([], (0, 5))
+    assert window(e1, "Hello", [], False, None) == ([], (0, 5))
     assert past_end(e2) is True
-    assert window(e2, "", [], False) == ([], None)
+    assert window(e2, "", [], False, None) == ([], None)
 
 
 def test_offset_window_leading_and_adjacent_tables():
@@ -377,22 +377,22 @@ def test_offset_window_leading_and_adjacent_tables():
     with patch("plugin.writer.html_export.table_visible_text", side_effect=lambda t, _opened, **_kw: texts[id(t)]):
         # Leading t1 (0..2), t2 (3..6), para "Beta" (7..11)
         _past_end, window = _offset_window(0, 2)
-        assert window(MagicMock(), "Beta", [t1, t2], False) == ([t1], None)
+        assert window(MagicMock(), "Beta", [t1, t2], False, None) == ([t1], None)
 
         _past_end, window = _offset_window(3, 6)
-        assert window(MagicMock(), "Beta", [t1, t2], False) == ([t2], None)
+        assert window(MagicMock(), "Beta", [t1, t2], False, None) == ([t2], None)
 
         _past_end, window = _offset_window(7, 11)
-        assert window(MagicMock(), "Beta", [t1, t2], False) == ([], (0, 4))
+        assert window(MagicMock(), "Beta", [t1, t2], False, None) == ([], (0, 4))
 
 
 def test_offset_window_keeps_empty_paragraph_at_start():
     from plugin.writer.html_export import _offset_window
 
     _past_end, window = _offset_window(6, 8)
-    assert window(MagicMock(), "Alpha", [], False) == ([], None)
-    assert window(MagicMock(), "", [], False) == ([], (0, 0))
-    assert window(MagicMock(), "Beta", [], False) == ([], (0, 1))
+    assert window(MagicMock(), "Alpha", [], False, None) == ([], None)
+    assert window(MagicMock(), "", [], False, None) == ([], (0, 0))
+    assert window(MagicMock(), "Beta", [], False, None) == ([], (0, 1))
 
 
 def test_offset_window_empty_and_struck_tables():
@@ -402,13 +402,13 @@ def test_offset_window_empty_and_struck_tables():
     with patch("plugin.writer.html_export.table_visible_text", side_effect=lambda _t, opened, **_kw: "" if opened else "Cell"):
         # Para "A" (0..1), empty_t (2..6), para "B" (7..8)
         _past_end, window = _offset_window(2, 6)
-        assert window(MagicMock(), "A", [], False) == ([], None)
-        assert window(MagicMock(), "B", [empty_t], False) == ([empty_t], None)
+        assert window(MagicMock(), "A", [], False, None) == ([], None)
+        assert window(MagicMock(), "B", [empty_t], False, None) == ([empty_t], None)
 
         # Para "A" (0..1), struck_t (2..2, one break), para "B" (3..4)
         _past_end, window = _offset_window(3, 4)
-        assert window(MagicMock(), "A", [], False) == ([], None)
-        assert window(MagicMock(), "B", [struck_t], True) == ([], (0, 1))
+        assert window(MagicMock(), "A", [], False, None) == ([], None)
+        assert window(MagicMock(), "B", [struck_t], True, None) == ([], (0, 1))
 
 
 def test_offset_window_passes_shared_deletions_to_table_visible_text():

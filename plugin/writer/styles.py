@@ -38,10 +38,10 @@ from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
     TrackedDeletions,
-    held_redlines,
     is_text_table,
     iter_elements,
     iter_elements_limited,
+    iter_held_redlines,
     record_walk_cap,
     reset_properties_to_default,
     set_paragraph_background,
@@ -485,7 +485,7 @@ def _flag_stacked_format_redlines(res: dict[str, Any], doc: Any, cursors: list[A
     try:
         if not any(
             rl.getPropertyValue("RedlineType") == "ParagraphFormat"
-            for rl in held_redlines(doc.getRedlines())
+            for rl in iter_held_redlines(doc.getRedlines())
         ):
             return
         for cursor in cursors:

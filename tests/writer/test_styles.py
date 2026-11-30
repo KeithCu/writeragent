@@ -3029,44 +3029,11 @@ def test_flag_stacked_format_redlines_skips_walk_without_paragraph_format():
 
 def test_flag_stacked_format_redlines_holds_redlines_until_scan_ends():
     from plugin.writer import styles as fmt
+    from tests.writer.doc_builders import streaming_redlines_probe
 
-    released: list[bool] = []
-    seen_released_during_scan: list[bool] = []
-
-    class _TrackedRL:
-        def __del__(self):
-            released.append(True)
-
-        def getPropertyValue(self, name):
-            return "Format" if name == "RedlineType" else None
-
-    class _CheckingRL:
-        def getPropertyValue(self, name):
-            if name == "RedlineType":
-                seen_released_during_scan.append(bool(released))
-                return "Format"
-            return None
-
-    class _Enum:
-        def __init__(self):
-            self._step = 0
-
-        def hasMoreElements(self):
-            return self._step < 2
-
-        def nextElement(self):
-            self._step += 1
-            return _TrackedRL() if self._step == 1 else _CheckingRL()
-
-    class _Redlines:
-        def getCount(self):
-            return 2
-
-        def createEnumeration(self):
-            return _Enum()
-
+    redlines, released, seen_released_during_scan = streaming_redlines_probe()
     doc = MagicMock()
-    doc.getRedlines.return_value = _Redlines()
+    doc.getRedlines.return_value = redlines
     res: dict[str, object] = {"status": "ok"}
     fmt._flag_stacked_format_redlines(res, doc, [MagicMock()])
 
