@@ -13,6 +13,7 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
+import itertools
 import os
 from contextlib import contextmanager
 
@@ -1270,8 +1271,6 @@ def test_apply_style_all_matches_rolls_back():
     mgr = MagicMock()
     mgr.isLocked.return_value = False
     doc.getUndoManager.return_value = mgr
-    import itertools
-
     mgr.getAllUndoActionTitles.side_effect = itertools.chain([[]], itertools.repeat(["Agent Edit"]))
     ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
 

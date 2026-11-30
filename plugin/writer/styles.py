@@ -680,7 +680,8 @@ def apply_paragraph_style_preserving_direct_char(
         "clear_direct": clear_direct,
     }
     # Recording is off for the write: LibreOffice would record the Char* restore as Format
-    # redlines whose Reject keeps the new style.
+    # redlines whose Reject keeps the new style, or, on a paragraph the edit just inserted
+    # (HTML import data-lo-style), keeps the inserted text.
     with record_changes(doc, False):
         try:
             cursor.setPropertyValue("ParaStyleName", style_name)

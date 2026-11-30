@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for agent edit review config helpers (no UNO)."""
 
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1463,7 +1464,6 @@ def test_record_mutation_failed_rollback_raises_rollback_failed():
     ],
 )
 def test_session_author_follows_format_ranges(has_ranges, foreign):
-    from contextlib import contextmanager
     from plugin.writer.edit_review import EditReviewSession
 
     doc = MagicMock()
@@ -1477,16 +1477,21 @@ def test_session_author_follows_format_ranges(has_ranges, foreign):
     with (
         patch("plugin.writer.edit_review.record_changes", side_effect=fake_record_changes),
         patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
-        patch("plugin.writer.edit_review.overlaps_foreign_insertion", return_value=foreign),
+        patch("plugin.writer.edit_review.overlaps_foreign_insertion", return_value=foreign) as mock_overlap,
         patch("plugin.writer.edit_review.review_authors") as mock_authors,
     ):
         session = EditReviewSession(doc, ctx, enabled=True, format_ranges=ranges)
         with session:
             assert session._active is True
+            if has_ranges:
+                mock_overlap.assert_called_once_with(doc, ranges, mock_authors.INSERT_AUTHOR)
+            else:
+                mock_overlap.assert_not_called()
             if has_ranges and foreign:
                 mock_authors.begin.assert_not_called()
             else:
                 mock_authors.begin.assert_called_once_with(ctx)
+        mock_authors.end.assert_called_once()
 
 
 def test_paragraph_redline_author_uses_agent_in_review_and_office_when_off():

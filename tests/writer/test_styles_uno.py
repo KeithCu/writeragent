@@ -1968,22 +1968,22 @@ def test_style_tools_record_mode_change_is_one_tagged_change_uno(ctx, doc):
         res_char = ApplyStyle().execute(
             tool_ctx, style="Emphasis", family="CharacterStyles", target="search", old_content="alpha"
         )
-        tokens_1 = {
-            r["RedlineComment"] for r in list_redlines(doc) if is_agent_token(r["RedlineComment"])
-        }
+        rls_1 = list_redlines(doc)
+        assert rls_1 and all(is_agent_token(r["RedlineComment"]) for r in rls_1), rls_1
+        tokens_1 = {r["RedlineComment"] for r in rls_1}
         assert res_char["tracked"] is True and res_char["pending_review"] is True, res_char
         assert res_char["review_mode"] == "record", res_char
-        assert len(tokens_1) == 1, list_redlines(doc)
+        assert len(tokens_1) == 1, rls_1
 
         res_para = ApplyStyle().execute(
             tool_ctx, style="Heading 2", family="ParagraphStyles", target="search", old_content="Second paragraph here."
         )
-        tokens_2 = {
-            r["RedlineComment"] for r in list_redlines(doc) if is_agent_token(r["RedlineComment"])
-        } - tokens_1
+        rls_2 = list_redlines(doc)
+        assert len(rls_2) > len(rls_1) and all(is_agent_token(r["RedlineComment"]) for r in rls_2), rls_2
+        tokens_2 = {r["RedlineComment"] for r in rls_2} - tokens_1
         assert res_para["tracked"] is True and res_para["pending_review"] is True, res_para
         assert res_para["review_mode"] == "record", res_para
-        assert len(tokens_2) == 1, list_redlines(doc)
+        assert len(tokens_2) == 1, rls_2
 
         res_fmt = StyleFormatText().execute(
             tool_ctx,
@@ -1991,12 +1991,12 @@ def test_style_tools_record_mode_change_is_one_tagged_change_uno(ctx, doc):
             target="search",
             old_content="Third formatted line.",
         )
-        tokens_3 = {
-            r["RedlineComment"] for r in list_redlines(doc) if is_agent_token(r["RedlineComment"])
-        } - tokens_1 - tokens_2
+        rls_3 = list_redlines(doc)
+        assert len(rls_3) > len(rls_2) and all(is_agent_token(r["RedlineComment"]) for r in rls_3), rls_3
+        tokens_3 = {r["RedlineComment"] for r in rls_3} - tokens_1 - tokens_2
         assert res_fmt["tracked"] is True and res_fmt["pending_review"] is True, res_fmt
         assert res_fmt["review_mode"] == "record", res_fmt
-        assert len(tokens_3) == 1, list_redlines(doc)
+        assert len(tokens_3) == 1, rls_3
 
     assert doc.getPropertyValue("RecordChanges") is False
     tok_char = next(iter(tokens_1))
