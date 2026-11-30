@@ -266,6 +266,8 @@ def forget_office_documents() -> None:
     """
     _NATIVE_DOC_POOL.clear()
     _set_windows_leftover_open(0)
+    _set_windows_hidden_open_bitmap(False)
+    _clear_windows_math_ole_uids()
     # Lazy imports: testing_utils is loaded by lightweight unit tests that never import Calc.
     from plugin.calc.python.workbook_lifecycle import reset_listeners_for_tests
     from plugin.calc.python.workbook_state import WorkbookState

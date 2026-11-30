@@ -53,7 +53,7 @@ def _create_nearby_test_env(ctx, active_doc):
     sheet.getCellByPosition(1, 1).setFormula("42")
 
     budget_path = os.path.join(temp_dir, "Budget_2026.ods")
-    active_doc.storeAsURL(uno.systemPathToFileUrl(budget_path), ())
+    active_doc.storeToURL(uno.systemPathToFileUrl(budget_path), ())
     _nearby_progress("store budget via active done")
 
     # GHA 34639913692: Hidden+ReadOnly load of this same storeAsURL path
@@ -270,8 +270,7 @@ def test_research_read_stays_out_of_catalog_uno(ctx, doc):
 
 
 @native_test
-@with_native_doc("calc")
-def test_research_read_never_adopts_an_open_document_uno(ctx, doc):
+def test_research_read_never_adopts_an_open_document_uno(ctx):
     import unittest
     from unittest.mock import patch
 
@@ -282,35 +281,35 @@ def test_research_read_never_adopts_an_open_document_uno(ctx, doc):
         # raises "Could not create system bitmap!" and hangs the next Hidden open.
         raise unittest.SkipTest("Windows Hidden open of pooled Calc URL hits system bitmap error")
 
-    temp_dir = tempfile.mkdtemp(prefix="wa_open_calc_")
-    calc_path = os.path.join(temp_dir, "saved.ods")
-    model = None
-    opened = False
-    try:
-        sheet = doc.Sheets.getByIndex(0)
-        sheet.getCellByPosition(0, 0).setString("saved")
-        doc.storeAsURL(uno.systemPathToFileUrl(calc_path), ())
-        sheet.getCellByPosition(0, 0).setString("unsaved edit")
-        user_uid = get_runtime_uid(doc)
-
-        with patch("plugin.doc.document_research.resolve_document_by_url", return_value=(None, None)):
-            model, doc_type, err, opened = open_document_for_read(ctx, calc_path)
-        note_windows_hidden_open_bitmap(err)
-        skip_windows_hidden_open_after_bitmap("document_research Hidden open calc")
-        assert err is None
-        assert doc_type == "calc"
-        assert opened is True
-        assert get_runtime_uid(model) != user_uid
-        assert model.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "saved"
-
-        close_document_research_document(model, opened_for_document_research=opened)
+    with tempfile.TemporaryDirectory(prefix="wa_open_calc_") as temp_dir:
+        calc_path = os.path.join(temp_dir, "saved.ods")
         model = None
-        assert get_runtime_uid(doc) == user_uid
-        assert doc.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "unsaved edit"
-    finally:
-        if model is not None:
-            close_document_research_document(model, opened_for_document_research=opened)
-        _cleanup_nearby_test_env(temp_dir)
+        opened = False
+        with TestingFactory.native_doc(ctx, "calc", reuse=False) as doc:
+            try:
+                sheet = doc.Sheets.getByIndex(0)
+                sheet.getCellByPosition(0, 0).setString("saved")
+                doc.storeAsURL(uno.systemPathToFileUrl(calc_path), ())
+                sheet.getCellByPosition(0, 0).setString("unsaved edit")
+                user_uid = get_runtime_uid(doc)
+
+                with patch("plugin.doc.document_research.resolve_document_by_url", return_value=(None, None)):
+                    model, doc_type, err, opened = open_document_for_read(ctx, calc_path)
+                note_windows_hidden_open_bitmap(err)
+                skip_windows_hidden_open_after_bitmap("document_research Hidden open calc")
+                assert err is None
+                assert doc_type == "calc"
+                assert opened is True
+                assert get_runtime_uid(model) != user_uid
+                assert model.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "saved"
+
+                close_document_research_document(model, opened_for_document_research=opened)
+                model = None
+                assert get_runtime_uid(doc) == user_uid
+                assert doc.Sheets.getByIndex(0).getCellByPosition(0, 0).getString() == "unsaved edit"
+            finally:
+                if model is not None:
+                    close_document_research_document(model, opened_for_document_research=opened)
 
 
 @native_test

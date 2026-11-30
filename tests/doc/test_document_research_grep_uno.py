@@ -16,8 +16,7 @@ from plugin.testing_runner import current_office, native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 
 
-def _create_grep_test_env(ctx, active_doc):
-    temp_dir = tempfile.mkdtemp(prefix="wa_grep_")
+def _create_grep_test_env(ctx, temp_dir):
     hidden = not current_office().options.show_window
 
     budget = TestingFactory.create_native_doc(ctx, "calc", hidden=hidden)
@@ -41,23 +40,11 @@ def _create_grep_test_env(ctx, active_doc):
     writer.storeAsURL(uno.systemPathToFileUrl(writer_path), ())
     TestingFactory.close_doc(writer)
 
+    active_doc = TestingFactory.create_native_doc(ctx, "calc", hidden=hidden)
     active_path = os.path.join(temp_dir, "Report.ods")
     active_doc.storeAsURL(uno.systemPathToFileUrl(active_path), ())
 
-    return temp_dir
-
-
-def _cleanup_grep_test_env(temp_dir):
-    if temp_dir and os.path.isdir(temp_dir):
-        for name in os.listdir(temp_dir):
-            try:
-                os.remove(os.path.join(temp_dir, name))
-            except OSError:
-                pass
-        try:
-            os.rmdir(temp_dir)
-        except OSError:
-            pass
+    return active_doc
 
 
 def _desktop_component_count(ctx) -> int:
@@ -74,63 +61,63 @@ def _desktop_component_count(ctx) -> int:
 
 
 @native_test
-@with_native_doc("calc", hidden=not current_office().options.show_window)
-def test_grep_budget_calc_hit_excludes_notes_from_subset(ctx, doc):
-    temp_dir = _create_grep_test_env(ctx, doc)
-    try:
-        before = _desktop_component_count(ctx)
-        result = grep_nearby_files(
-            ctx,
-            doc,
-            get_services(),
-            "Q4",
-            file_subset="budget",
-        )
-        after = _desktop_component_count(ctx)
+def test_grep_budget_calc_hit_excludes_notes_from_subset(ctx):
+    with tempfile.TemporaryDirectory(prefix="wa_grep_") as temp_dir:
+        doc = _create_grep_test_env(ctx, temp_dir)
+        try:
+            before = _desktop_component_count(ctx)
+            result = grep_nearby_files(
+                ctx,
+                doc,
+                get_services(),
+                "Q4",
+                file_subset="budget",
+            )
+            after = _desktop_component_count(ctx)
 
-        assert result["status"] == "ok", result
-        assert result["files_with_hits"] >= 1
-        hit_names = {h["name"] for h in result["hits"]}
-        assert "Budget_2026.ods" in hit_names
-        assert "Notes.odt" not in hit_names
+            assert result["status"] == "ok", result
+            assert result["files_with_hits"] >= 1
+            hit_names = {h["name"] for h in result["hits"]}
+            assert "Budget_2026.ods" in hit_names
+            assert "Notes.odt" not in hit_names
 
-        budget_hit = next(h for h in result["hits"] if h["name"] == "Budget_2026.ods")
-        assert budget_hit["doc_type"] == "calc"
-        assert any("Q4" in m.get("value", "") for m in budget_hit["matches"])
+            budget_hit = next(h for h in result["hits"] if h["name"] == "Budget_2026.ods")
+            assert budget_hit["doc_type"] == "calc"
+            assert any("Q4" in m.get("value", "") for m in budget_hit["matches"])
 
-        # Hidden opens from grep must be closed (component count unchanged).
-        assert after == before
-    finally:
-        _cleanup_grep_test_env(temp_dir)
+            # Hidden opens from grep must be closed (component count unchanged).
+            assert after == before
+        finally:
+            TestingFactory.close_doc(doc)
 
 
 @native_test
-@with_native_doc("calc", hidden=not current_office().options.show_window)
-def test_grep_writer_paragraph_snippet(ctx, doc):
-    temp_dir = _create_grep_test_env(ctx, doc)
-    try:
-        before = _desktop_component_count(ctx)
-        result = grep_nearby_files(
-            ctx,
-            doc,
-            get_services(),
-            "Q4",
-            file_subset="notes",
-        )
-        after = _desktop_component_count(ctx)
+def test_grep_writer_paragraph_snippet(ctx):
+    with tempfile.TemporaryDirectory(prefix="wa_grep_") as temp_dir:
+        doc = _create_grep_test_env(ctx, temp_dir)
+        try:
+            before = _desktop_component_count(ctx)
+            result = grep_nearby_files(
+                ctx,
+                doc,
+                get_services(),
+                "Q4",
+                file_subset="notes",
+            )
+            after = _desktop_component_count(ctx)
 
-        assert result["status"] == "ok", result
-        assert result["files_with_hits"] >= 1
-        writer_hit = next(h for h in result["hits"] if h["name"] == "Notes.odt")
-        assert writer_hit["doc_type"] == "writer"
-        match = writer_hit["matches"][0]
-        assert "paragraph_index" in match
-        assert "context" in match
-        assert any("Q4" in c.get("text", "") for c in match.get("context", []))
+            assert result["status"] == "ok", result
+            assert result["files_with_hits"] >= 1
+            writer_hit = next(h for h in result["hits"] if h["name"] == "Notes.odt")
+            assert writer_hit["doc_type"] == "writer"
+            match = writer_hit["matches"][0]
+            assert "paragraph_index" in match
+            assert "context" in match
+            assert any("Q4" in c.get("text", "") for c in match.get("context", []))
 
-        assert after == before
-    finally:
-        _cleanup_grep_test_env(temp_dir)
+            assert after == before
+        finally:
+            TestingFactory.close_doc(doc)
 
 
 @native_test
