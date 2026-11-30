@@ -1711,7 +1711,9 @@ def libreoffice_version(ctx: Any) -> tuple[int, ...]:
     """Return the LibreOffice major.minor version tuple from ``ooSetupVersion`` (e.g. ``(26, 8)``)."""
     from plugin.framework.uno_context import lo_version
 
-    return lo_version(ctx) or ()
+    ver = lo_version(ctx)
+    assert ver is not None, "ooSetupVersion unreadable"
+    return ver
 
 
 def with_native_doc(doc_type="writer", hidden=True, reuse=None):

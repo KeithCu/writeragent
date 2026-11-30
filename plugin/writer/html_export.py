@@ -161,6 +161,7 @@ def _truncate_html(content: str, max_chars: int) -> str:
 
 
 def _has_pending_deletion(doc: Any) -> bool:
+    """Same filter as ``TrackedDeletions``; cheaper because it reads no bounds."""
     redlines = uno_read(doc.getRedlines, None)
     if redlines is None or not uno_read(redlines.hasElements, False):
         return False
