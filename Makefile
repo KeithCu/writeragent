@@ -101,6 +101,19 @@ else
     UNOPKG := unopkg
 endif
 
+# Lower CPU (and best-effort I/O when ionice is available) priority for test,
+# typecheck, lint, and formal-verification targets on Linux so heavy runs do
+# not slow down interactive work (Windows has no nice/UNAME_S; macOS stays at
+# default priority). Override with NICE= to disable or e.g. NICE='nice -n 5'.
+ifeq ($(UNAME_S),Linux)
+    ifneq ($(shell command -v ionice 2>/dev/null),)
+        NICE ?= nice -n 10 ionice -t -c2 -n7
+    else
+        NICE ?= nice -n 10
+    endif
+endif
+NICE ?=
+
 # Directory of *this* Makefile, not $(CURDIR). `make release` runs
 # `make -f $(PROJECT_ROOT)/Makefile test-uno` from a stripped tree in /tmp
 # (no Makefile there). Using CURDIR made PROJECT_ROOT=/tmp/... and
@@ -666,7 +679,7 @@ _typecheck-full-run:
 	@$(MAKE) -j6 basedpyright-full-run bandit opengrep-lint pyspector ty-run thread-safety-lint mypy-run
 
 # Unit pytest only: no *_uno.py collection, no testing_runner / live soffice.
-# Exact command: $(PYTHON) -m pytest tests -m "not slow and not integration" --ignore-glob='*_uno.py'
+# Exact command: $(PYTHON) -m pytest tests -m "not slow and not integration" --ignore-glob='*_uno.py' (prefixed with $(NICE) on Linux)
 # Default adds $(PYTEST_XDIST) (-n auto --dist=loadgroup). PYTEST_WORKERS=0 is serial.
 # Default is pytest dots. Full stderr heartbeats (pytest: N / last= / idle)
 # are opt-in: WRITERAGENT_PYTEST_PROGRESS=1. PR CI sets that in pr-ci.yml
@@ -706,7 +719,7 @@ endif
 # subprocess block (33447705893: 261s gap, no Failed: Timeout). Not in
 # pyproject addopts — vhs/slowtests need longer.
 PYTEST_UNIT_FLAGS = -m "not slow and not integration" --ignore-glob="*_uno.py" --timeout=300 --timeout-method=thread $(PYTEST_XDIST) $(PYTEST_CI_DEBUG_FLAGS)
-PYTEST_UNIT = PYTHONUNBUFFERED=1 "$(PYTHON)" -u -m pytest tests $(PYTEST_UNIT_FLAGS)
+PYTEST_UNIT = PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" -u -m pytest tests $(PYTEST_UNIT_FLAGS)
 
 pytest: proxy-stubs
 	@echo "=== pytest ==="
@@ -717,11 +730,11 @@ UNO_PROBE ?= $(HOME)/Desktop/Python/wa-pipeline-scripts/uno-probe.sh
 
 test-bot: proxy-stubs
 	@echo "=== test-bot (incremental pytest) ==="
-	@PYTHONUNBUFFERED=1 "$(PYTHON)" $(SCRIPTS)/test_incremental.py -- "$(PYTHON)" -u -m pytest $(PYTEST_UNIT_FLAGS); \
+	@PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_incremental.py -- "$(PYTHON)" -u -m pytest $(PYTEST_UNIT_FLAGS); \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest; rc=$$?; fi; \
 	if [ $$rc -ne 0 ]; then exit $$rc; fi
 	@echo "=== test-bot (branch UNO tests, isolated) ==="
-	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
+	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
 
 # Dev-only OpenAI-compatible stub (not MCP: 18766, not 8765/18765). See docs/chat/rich-text-control-sidebar.md
 mock-llm:
@@ -743,7 +756,7 @@ test-uno-full: proxy-stubs _check-lo-python
 	@$(MAKE) -C "$(PROJECT_ROOT)" lo-kill
 	# Release runs this from a /tmp tree with no .venv. The spill UNO test
 	# needs the checkout interpreter (matplotlib); VIRTUAL_ENV is stripped below.
-	"$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner $(FILTER); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
+	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner $(FILTER); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
 
 test-uno: proxy-stubs _check-lo-python
 ifneq ($(strip $(FILTER)),)
@@ -775,11 +788,11 @@ SOAK_FILTERS := --pair $(PAIR) $(FILTER)
 endif
 test-uno-soak: _check-lo-python
 	@$(MAKE) -C "$(PROJECT_ROOT)" lo-kill
-	"$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner --repeat $(REPEAT) $(SOAK_FILTERS); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
+	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner --repeat $(REPEAT) $(SOAK_FILTERS); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
 
 test-mock-sidebar: _check-lo-python
 	@$(MAKE) -C "$(PROJECT_ROOT)" lo-kill
-	"$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" --set WRITERAGENT_UNO_TEST_TIMEOUT=120 -- -u -m plugin.testing_runner --user-profile $(FILTER); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
+	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" --set WRITERAGENT_UNO_TEST_TIMEOUT=120 -- -u -m plugin.testing_runner --user-profile $(FILTER); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
 
 # Scripted product-video scenes (visible soffice, your profile). SCENE=scene3 re-runs one.
 demo-video: _check-lo-python
@@ -800,7 +813,7 @@ _VHS_EXTENSIVE = WRITERAGENT_VHS_EXTENSIVE=1 WRITERAGENT_SERIALIZATION_EXTENSIVE
 
 slowtests:
 	@echo "=== [1/2] Serialization contracts + extensive A/B fixtures ==="
-	$(_VHS_EXTENSIVE) "$(PYTHON)" -m pytest \
+	$(_VHS_EXTENSIVE) $(NICE) "$(PYTHON)" -m pytest \
 		tests/scripting/test_serialization_verification.py \
 		tests/scripting/test_serialization_ab.py -k "not hypothesis" -q
 	@echo "=== [2/2] Hypothesis fuzz (vhs: serialization + FSM/MCP) ==="
@@ -808,7 +821,7 @@ slowtests:
 
 vhs:
 	@echo "Running deep Hypothesis fuzz (serialization + FSM + Phase 8 + security/normalize)..."
-	$(_VHS_EXTENSIVE) "$(PYTHON)" -m pytest \
+	$(_VHS_EXTENSIVE) $(NICE) "$(PYTHON)" -m pytest \
 		tests/scripting/test_serialization_ab.py \
 		tests/chatbot/test_fsm_verification.py \
 		tests/calc/python/test_formula_edit.py \
@@ -823,13 +836,13 @@ vhs:
 		-k hypothesis -s --hypothesis-verbosity=verbose
 
 test-visible: _check-lo-python
-	"$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner --visible test_charts_uno test_enhanced_charts_uno test_document_research_grep_uno test_rich_html_uno; EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
+	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner --visible test_charts_uno test_enhanced_charts_uno test_document_research_grep_uno test_rich_html_uno; EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
 
 lo-test-threadguard:
 	WRITERAGENT_UNO_THREAD_GUARD=1 $(MAKE) test-uno-full
 
 lo-test-threadguard-visible: _check-lo-python
-	"$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" --set WRITERAGENT_UNO_THREAD_GUARD=1 -- -u -m plugin.testing_runner --visible test_charts_uno test_enhanced_charts_uno test_document_research_grep_uno test_rich_html_uno; EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
+	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" --set WRITERAGENT_UNO_THREAD_GUARD=1 -- -u -m plugin.testing_runner --visible test_charts_uno test_enhanced_charts_uno test_document_research_grep_uno test_rich_html_uno; EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
 
 build/uno_thread_safety.yml: $(OPENGREP_DIR)/uno_thread_safety.yml scripts/thread_safety_roots.py
 	"$(PYTHON)" -c "from pathlib import Path; from scripts.thread_safety_roots import write_opengrep_rules; write_opengrep_rules(Path('$<'), Path('$@'))"
@@ -837,24 +850,24 @@ build/uno_thread_safety.yml: $(OPENGREP_DIR)/uno_thread_safety.yml scripts/threa
 opengrep-lint: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
 
 opengrep-lint-incr: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool opengrep --root plugin $(OPENGREP_EXCLUDES) --config-path $(OPENGREP_DIR) --config-path scripts/thread_safety_roots.py -- env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)); \
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py opengrep "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool opengrep --root plugin $(OPENGREP_EXCLUDES) --config-path $(OPENGREP_DIR) --config-path scripts/thread_safety_roots.py -- env SEMGREP_SEND_METRICS=off "$(OPENGREP)" scan $(OPENGREP_SCAN_FLAGS) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)); \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) opengrep-lint; else exit $$rc; fi
 
 thread-safety-lint:
-	"$(PYTHON)" scripts/lint_thread_safety.py plugin
-	"$(PYTHON)" scripts/analyze_thread_deadlocks.py plugin
+	$(NICE) "$(PYTHON)" scripts/lint_thread_safety.py plugin
+	$(NICE) "$(PYTHON)" scripts/analyze_thread_deadlocks.py plugin
 
 uno-thread-lint: opengrep-lint thread-safety-lint
 
 opengrep-lint-advisory: build/uno_thread_safety.yml
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
 	@test -f $(OPENGREP_DIR)/third_party/SOURCES.json || (echo "vendored Opengrep rules missing — run: make opengrep-rules-sync" && exit 1)
-	$(OPENGREP_ENV) "$(OPENGREP)" scan --severity WARNING --taint-intrafile $(OPENGREP_EXCLUDES) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
+	$(OPENGREP_ENV) $(NICE) "$(OPENGREP)" scan --severity WARNING --taint-intrafile $(OPENGREP_EXCLUDES) $(foreach c,$(OPENGREP_CONFIGS),-c $(c)) plugin
 
 uno-thread-lint-advisory: opengrep-lint-advisory
 
@@ -863,7 +876,7 @@ opengrep-rules-sync:
 
 opengrep-rules-audit:
 	@test -x "$(OPENGREP)" || (echo "opengrep not found — run: make opengrep-install" && exit 1)
-	$(OPENGREP_ENV) "$(OPENGREP)" scan --config p/python $(OPENGREP_EXCLUDES) plugin
+	$(OPENGREP_ENV) $(NICE) "$(OPENGREP)" scan --config p/python $(OPENGREP_EXCLUDES) plugin
 
 opengrep-install:
 	"$(PYTHON)" "$(SCRIPTS)/install_opengrep.py"
@@ -874,7 +887,7 @@ excel-py-roundtrip:
 	@if ! ls PythonExcelSamples/*.xlsx >/dev/null 2>&1; then \
 		echo "excel-py-roundtrip: no PythonExcelSamples/*.xlsx — skipped"; \
 	else \
-		"$(PYTHON)" scripts/roundtrip_excel_py_samples.py --samples PythonExcelSamples --out build/excel_py_roundtrip; \
+		$(NICE) "$(PYTHON)" scripts/roundtrip_excel_py_samples.py --samples PythonExcelSamples --out build/excel_py_roundtrip; \
 	fi
 
 # Incremental typecheck + incremental pytest + incremental UNO tests (for humans and single users).
@@ -902,7 +915,7 @@ CROSSHAIR_MODULE = plugin/scripting/payload_codec.py
 
 verify:
 	@echo "=== Running All Formal Verification Unit Tests ==="
-	"$(PYTHON)" -m pytest tests/ -k "verification" -m "not slow" -q
+	$(NICE) "$(PYTHON)" -m pytest tests/ -k "verification" -m "not slow" -q
 
 install-fizzbee:
 	"$(PYTHON)" scripts/install_fizzbee.py --install
@@ -915,7 +928,7 @@ check-fizzbee:
 		ok=0; \
 		for spec in tests/mcp_server/fizzbee/writer_mcp_protocol.fizz tests/mcp_server/fizzbee/writer_tools_model.fizz tests/mcp_server/fizzbee/calc_tools_model.fizz; do \
 			echo "--- $$spec ---"; \
-			if ! $$FB "$$spec" | tee /dev/stderr | grep -q "PASSED: Model checker completed successfully"; then \
+			if ! $(NICE) $$FB "$$spec" | tee /dev/stderr | grep -q "PASSED: Model checker completed successfully"; then \
 				echo "FAILED: $$spec"; ok=1; \
 			fi; \
 		done; \
@@ -928,10 +941,10 @@ check-fizzbee:
 # CrossHair on entire module files (correctness over speed; see docs/framework-formal-verification.md)
 # Use stream.py `run` (not a shell pipe) so engine crashes and exit codes are classified + summarized.
 crosshair-check:
-	"$(PYTHON)" scripts/crosshair_stream.py run check -- -v --report_all $(CROSSHAIR_MODULE)
+	$(NICE) "$(PYTHON)" scripts/crosshair_stream.py run check -- -v --report_all $(CROSSHAIR_MODULE)
 
 crosshair-cover:
-	"$(PYTHON)" scripts/crosshair_stream.py run cover -- -v $(CROSSHAIR_MODULE)
+	$(NICE) "$(PYTHON)" scripts/crosshair_stream.py run cover -- -v $(CROSSHAIR_MODULE)
 
 # Every plugin file with @deal. (deal contracts only). Not part of make test.
 # Regular: 25 uninteresting iters + 5s per condition + 120s module wall. Medium: 75 iters + 20s + 600s wall. Deep: 200 iters, no timeout/wall.
@@ -941,23 +954,23 @@ START_AT ?=
 START_AT_FLAG := $(if $(START_AT),--start-at $(START_AT),)
 
 crosshair-check-all:
-	"$(PYTHON)" scripts/crosshair_check_all.py $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_check_all.py $(START_AT_FLAG)
 
 crosshair-check-all-medium:
-	"$(PYTHON)" scripts/crosshair_check_all.py --medium $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_check_all.py --medium $(START_AT_FLAG)
 
 crosshair-check-all-deep:
-	"$(PYTHON)" scripts/crosshair_check_all.py --deep $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_check_all.py --deep $(START_AT_FLAG)
 
 # Cover (example synthesis) on the same @deal. set / skip list. Not part of make test.
 crosshair-cover-all:
-	"$(PYTHON)" scripts/crosshair_cover_all.py $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_cover_all.py $(START_AT_FLAG)
 
 crosshair-cover-all-medium:
-	"$(PYTHON)" scripts/crosshair_cover_all.py --medium $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_cover_all.py --medium $(START_AT_FLAG)
 
 crosshair-cover-all-deep:
-	"$(PYTHON)" scripts/crosshair_cover_all.py --deep $(START_AT_FLAG)
+	$(NICE) "$(PYTHON)" scripts/crosshair_cover_all.py --deep $(START_AT_FLAG)
 
 # ── Benchmarks (scripts/prompt_optimization) ─────────────────────────────────
 
@@ -1032,35 +1045,35 @@ basedpyright: manifest basedpyright-run
 pyrefly: manifest pyrefly-run
 
 ty-run: ensure-uno
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/contrib/ --exclude plugin/lib/
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py ty "$(PYTHON)" -m ty check --exclude plugin/contrib/ --exclude plugin/lib/
 
 mypy-run: ensure-uno
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" -m mypy
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" -m mypy
 
 mypy-incr-run: ensure-uno
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool mypy --config-path pyproject.toml -- "$(PYTHON)" -m mypy; \
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py mypy "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool mypy --config-path pyproject.toml -- "$(PYTHON)" -m mypy; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) mypy-run; else exit $$rc; fi
 
 # Future task: try enabling `reportMissingTypeArgument = true` in pyproject.toml to enforce generic type parameters (dict[str, Any], list[str])
 basedpyright-run: ensure-uno
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" -m basedpyright
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" -m basedpyright
 
 basedpyright-incr-run: ensure-uno
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool basedpyright --config-path pyproject.toml -- "$(PYTHON)" -m basedpyright; \
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool basedpyright --config-path pyproject.toml -- "$(PYTHON)" -m basedpyright; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) basedpyright-run; else exit $$rc; fi
 
 basedpyright-full-run: ensure-uno
 	@test -f pyrightconfig.full.json || (echo "pyrightconfig.full.json missing — without -p config basedpyright scans .venv and hangs" && exit 1)
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright-full "$(PYTHON)" -m basedpyright -p pyrightconfig.full.json
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py basedpyright-full "$(PYTHON)" -m basedpyright -p pyrightconfig.full.json
 
 pyrefly-run: ensure-uno
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py pyrefly "$(PYTHON)" -m pyrefly check
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyrefly "$(PYTHON)" -m pyrefly check
 
 bandit:
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" -m bandit -r plugin -c pyproject.toml --severity-level medium
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" -m bandit -r plugin -c pyproject.toml --severity-level medium
 
 bandit-incr:
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool bandit --root plugin --config-path pyproject.toml -- "$(PYTHON)" -m bandit -c pyproject.toml --severity-level medium; \
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py bandit "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool bandit --root plugin --config-path pyproject.toml -- "$(PYTHON)" -m bandit -c pyproject.toml --severity-level medium; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) bandit; else exit $$rc; fi
 
 # Cross-file / AI-agent SAST (part of make typecheck-full; not build or default typecheck).
@@ -1094,48 +1107,48 @@ pyspector-report:
 else
 pyspector:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False
 
 pyspector-incr:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
-	@"$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
+	@$(NICE) "$(PYTHON)" $(SCRIPTS)/run_timed.py pyspector "$(PYTHON)" $(SCRIPTS)/typecheck_incremental.py --tool pyspector --root plugin --config-path pyspector.toml --config-path scripts/run_pyspector.py --config-path scripts/pyspector_semgrep_adapter.py --config-path $(OPENGREP_DIR) --max-files 5 -- "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan {target} --ai -c pyspector.toml --msg=False; \
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pyspector; else exit $$rc; fi
 
 pyspector-report:
 	@"$(PYTHON)" -c "import pyspector" 2>/dev/null || (echo "pyspector not found — run: uv sync" && exit 1)
 	@$(MKDIR) build
-	"$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/run_pyspector.py scan plugin --ai -c pyspector.toml --msg=False -f json -o build/pyspector-report.json
 endif
 
 # Dead code analysis with repo whitelist
 vulture:
 	@if command -v vulture >/dev/null 2>&1; then \
-		vulture; \
+		$(NICE) vulture; \
 	elif command -v uv >/dev/null 2>&1; then \
-		uv run --with vulture vulture; \
+		$(NICE) uv run --with vulture vulture; \
 	else \
-		"$(PYTHON)" -m vulture; \
+		$(NICE) "$(PYTHON)" -m vulture; \
 	fi
 
 # demos/ is never in the ruff gate (local packs only).
 RUFF_PATHS := plugin tests scripts compute_service
 
 ruff:
-	"$(PYTHON)" -m ruff check $(RUFF_PATHS)
+	$(NICE) "$(PYTHON)" -m ruff check $(RUFF_PATHS)
 
 ruff-fix:
 	"$(PYTHON)" -m ruff check $(RUFF_PATHS) --fix
 
 # Bare `_` is gettext's name; throwaway bindings must use `_unused` (AGENTS.md, Translations).
 bare-underscore-check:
-	"$(PYTHON)" $(SCRIPTS)/fix_bare_underscore_throwaways.py --check
+	$(NICE) "$(PYTHON)" $(SCRIPTS)/fix_bare_underscore_throwaways.py --check
 
 # Build gate: auto-fix then verify (standalone `make ruff` remains check-only).
 ruff-for-build: ruff-fix ruff
 
 ruff-format-check:
-	"$(PYTHON)" -m ruff format --check plugin
+	$(NICE) "$(PYTHON)" -m ruff format --check plugin
 
 # Grammar proofreader: formatting this file only is faster than `ruff format plugin`.
 ruff-format-grammar:
-	"$(PYTHON)" -m ruff format plugin/writer/locale/ai_grammar_proofreader.py
+	$(NICE) "$(PYTHON)" -m ruff format plugin/writer/locale/ai_grammar_proofreader.py
