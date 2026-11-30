@@ -394,6 +394,7 @@ def paragraph_portion_map(
     para: Any,
     *,
     skip_deleted: bool = False,
+    in_delete: bool = False,
 ) -> tuple[str, list[int], list[Any]]:
     """Build ``(joined_text, portion_offsets, portions)`` for *para*.
 
@@ -401,6 +402,9 @@ def paragraph_portion_map(
     (``unoportenum.cxx:lcl_ExportSoftPageBreak``), so a token or space run
     can span several portions. Mapping offsets back through the owning portion
     keeps cursor steps local to that portion across fields and breaks.
+    When *skip_deleted* is True, deleted text is masked as ``\\x00`` so a
+    match never lands in a tracked deletion; *in_delete* seeds the Delete
+    redline state at paragraph start for multi-paragraph deletions.
     """
     portions = uno_read(lambda: para.createEnumeration(), None)
     if portions is None:
@@ -409,7 +413,6 @@ def paragraph_portion_map(
     offsets: list[int] = []
     para_portions: list[Any] = []
     pos = 0
-    in_delete = False
     for portion, kind in iter_portions(portions):
         if kind is None:
             break
@@ -422,7 +425,7 @@ def paragraph_portion_map(
             chunk = "\x00"
         else:
             raw = uno_read(lambda: portion.getString(), "")
-            chunk = "\x00" * len(raw) if (in_delete and raw) else raw
+            chunk = "\x00" * len(raw) if (skip_deleted and in_delete and raw) else raw
         if chunk:
             chunks.append(chunk)
             offsets.append(pos)

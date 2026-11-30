@@ -30,6 +30,7 @@ from plugin.doc.compound_undo import UndoStepOrRollback, UndoUnavailable, Writer
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
+    TrackedDeletions,
     clear_direct_numbering,
     go_right,
     iter_elements,
@@ -411,12 +412,15 @@ def _normalize_para_nbsp(
     *,
     after_bound: Any = None,
     end_bound: Any = None,
+    in_delete: bool = False,
 ) -> None:
     """Replace ordinary-space U+00A0 artifacts in *para* with ASCII spaces."""
     para_text = uno_read(lambda: para.getString(), None)
     if para_text is not None and "\xa0" not in para_text:
         return
-    joined, offsets, para_portions = field_restore.paragraph_portion_map(para, skip_deleted=True)
+    joined, offsets, para_portions = field_restore.paragraph_portion_map(
+        para, skip_deleted=True, in_delete=in_delete,
+    )
     hit_offsets = nbsp_space_offsets(joined)
     if not hit_offsets:
         return
@@ -434,23 +438,24 @@ def _normalize_para_nbsp(
 
 
 def _normalize_imported_nbsp(
+    model: Any,
     text_obj: Any,
     *,
-    start: Any = None,
     end: Any = None,
     after_anchor: Any = None,
+    deletions: TrackedDeletions | None = None,
     depth: int = 0,
 ) -> None:
     """Restore ordinary spaces from U+00A0 artifacts in the imported range."""
     if depth >= field_restore.MAX_NESTED_TEXT_DEPTH:
         return
+    if deletions is None:
+        deletions = TrackedDeletions(model)
     try:
-        range_start = after_anchor.getStart() if after_anchor is not None else (
-            start.getStart() if start is not None else None
-        )
+        after_bound = after_anchor.getStart() if after_anchor is not None else None
         end_bound = end.getStart() if end is not None else None
-        if range_start is not None and end_bound is not None:
-            range_cur = text_obj.createTextCursorByRange(range_start)
+        if after_bound is not None and end_bound is not None:
+            range_cur = text_obj.createTextCursorByRange(after_bound)
             range_cur.gotoRange(end_bound, True)
             if range_cur.isCollapsed():
                 return
@@ -459,19 +464,28 @@ def _normalize_imported_nbsp(
             enum = text_obj.createEnumeration()
         if enum is None:
             return
-        after_bound = after_anchor.getStart() if after_anchor is not None else None
         for el in iter_elements(enum):
             if el is None:
                 break
             if supports_service(el, "com.sun.star.text.TextTable"):
+                anchor = uno_read(lambda: el.getAnchor(), None)
+                anchor_start = uno_read(lambda: anchor.getStart(), None) if anchor is not None else None
+                if anchor_start is not None:
+                    if end_bound is not None and text_obj.compareRegionStarts(anchor_start, end_bound) != 1:
+                        continue
+                    if after_bound is not None and text_obj.compareRegionStarts(anchor_start, after_bound) >= 0:
+                        continue
                 for name in uno_read(lambda: el.getCellNames(), ()) or ():
                     cell = uno_read(lambda: el.getCellByName(name), None)
                     if cell is not None:
-                        _normalize_imported_nbsp(cell, depth=depth + 1)
+                        _normalize_imported_nbsp(model, cell, deletions=deletions, depth=depth + 1)
                 continue
             if end_bound is not None and text_obj.compareRegionStarts(el.getStart(), end_bound) != 1:
                 continue
-            _normalize_para_nbsp(text_obj, el, after_bound=after_bound, end_bound=end_bound)
+            in_delete = deletions.state_at(el).in_delete if deletions else False
+            _normalize_para_nbsp(
+                text_obj, el, after_bound=after_bound, end_bound=end_bound, in_delete=in_delete,
+            )
     except Exception as exc:
         reraise_if_disposed(exc)
         log.debug("_normalize_imported_nbsp enumeration failed: %s", exc)
@@ -483,7 +497,6 @@ def _finish_html_import(
     ruby_spans: list[html_ruby.ImportRubySpan],
     nonce: str,
     *,
-    start: Any = None,
     end: Any = None,
     after_anchor: Any = None,
     marked_empty: bool = False,
@@ -495,7 +508,7 @@ def _finish_html_import(
     if marked_empty:
         _clear_empty_paragraph_marks(text_obj, nonce)
     if normalize_nbsp:
-        _normalize_imported_nbsp(text_obj, start=start, end=end, after_anchor=after_anchor)
+        _normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
 
 
 def _table_count(model: Any) -> int | None:
@@ -835,12 +848,12 @@ def _insert_mixed_or_plain_html(
         failures = html_import_styles.declared_para_names(block_paras)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     failures.extend(html_import_styles.declared_para_names(skipped_paras))
+    # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
     _finish_html_import(
         model,
         text_obj,
         ruby_spans,
         nonce,
-        start=text_obj.getStart() if start_anchor is None else None,
         end=imported_end if imported_end is not None else cursor,
         after_anchor=start_anchor,
         marked_empty=marked_empty,
@@ -1202,12 +1215,12 @@ def insert_inline_at_cursor(model: Any, ctx: Any, cursor: Any, content: str) -> 
         text = cursor.getText()
         start_anchor = _insert_start_anchor(text, cursor)
         _insert_raw_inline_html(model, text, cursor, inline_html)
+        # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         _finish_html_import(
             model,
             text,
             ruby_spans,
             nonce,
-            start=text.getStart() if start_anchor is None else None,
             end=cursor,
             after_anchor=start_anchor,
             normalize_nbsp="\xa0" in inline_html,
@@ -2224,12 +2237,12 @@ def replace_single_range_with_content(
             inline_html, ruby_spans, formulas, nonce = _prep_inline_html(prepared)
             start_anchor = _insert_start_anchor(text_obj, cursor)
             _insert_raw_inline_html(model, text_obj, cursor, inline_html)
+            # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
             _finish_html_import(
                 model,
                 text_obj,
                 ruby_spans,
                 nonce,
-                start=text_obj.getStart() if start_anchor is None else None,
                 end=cursor,
                 after_anchor=start_anchor,
                 normalize_nbsp="\xa0" in inline_html,
@@ -2431,6 +2444,7 @@ def replace_xtext_with_html(
             report.unapplied_para.extend(html_import_styles.apply_block_lo_styles(
                 model, text_obj, text_obj.getStart(), block_styles, paras=block_paras,
             ))
+        # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         _finish_html_import(
             model,
             text_obj,

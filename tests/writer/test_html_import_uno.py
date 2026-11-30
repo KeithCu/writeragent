@@ -4419,6 +4419,7 @@ def test_space_round_trip_restores_ordinary_spaces_and_keeps_nbsp_uno(ctx: Any, 
 @with_native_doc("writer")
 def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any, doc: Any) -> None:
     """Pin inline search/insert, header write, leading table at end, range bounds, and Delete-redline guard."""
+    from plugin.doc.text_helpers import iter_elements
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.html_import import replace_xtext_with_html
 
@@ -4435,9 +4436,9 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
                 text.insertControlCharacter(cur, 0, False)
             text.insertString(cur, line, False)
 
-    # 1. Inline search replace (replace_single_range_with_content inline branch) + bounded range guard:
-    # pre-existing "Keep \xa0this" outside the replaced range must stay untouched.
-    _seed_paras("Keep \xa0this", "Term ends.  The Buyer")
+    # 1. Inline search replace (replace_single_range_with_content inline branch) + in-paragraph bounds:
+    # prefix "Keep \xa0this." and suffix "end \xa0here" in the same host paragraph must stay untouched.
+    _seed_paras("Keep \xa0this. Term ends.  The Buyer end \xa0here")
     res = apply_tool.execute(
         tctx,
         target="search",
@@ -4445,18 +4446,18 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
         content="<b>Term</b> ends. \xa0The",
     )
     assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == ["Keep \xa0this", "Term ends.  The Buyer"], body_texts(doc.getText())
+    assert body_texts(doc.getText()) == ["Keep \xa0this. Term ends.  The Buyer end \xa0here"], body_texts(doc.getText())
 
-    # 2. Inline insert at caret/after-match (insert_inline_at_cursor):
+    # 2. Inline insert at caret/after-match (insert_inline_at_cursor) also respects in-paragraph bounds:
     res = apply_tool.execute(
         tctx,
         target="search",
         old_content="Buyer",
         position="after",
-        content=" <i>shall</i> \xa0pay.",
+        content=" <i>shall</i> \xa0pay",
     )
     assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == ["Keep \xa0this", "Term ends.  The Buyer shall  pay."]
+    assert body_texts(doc.getText()) == ["Keep \xa0this. Term ends.  The Buyer shall  pay end \xa0here"]
 
     # 3. Leading table at end (_insert_mixed_or_plain_html with start_anchor before table drop):
     res = apply_tool.execute(
@@ -4468,32 +4469,62 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
     tables = doc.getTextTables()
     assert tables.getCount() == 1
     assert tables.getByIndex(0).getCellByName("A1").getString() == "Cell  two."
-    assert body_texts(doc.getText()) == ["Keep \xa0this", "Term ends.  The Buyer shall  pay.", "Tail  two."]
+    assert body_texts(doc.getText()) == ["Keep \xa0this. Term ends.  The Buyer shall  pay end \xa0here", "Tail  two."]
 
-    # 4. Header write via replace_xtext_with_html:
+    # 3b. Leading table under full_document (start_anchor is None; Finding 1):
+    res = apply_tool.execute(
+        tctx,
+        target="full_document",
+        content="<table><tr><td><p>Party \xa0A</p></td></tr></table><p>Body \xa0two.</p>",
+    )
+    assert res.get("status") == "ok", res
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    assert tables.getByIndex(0).getCellByName("A1").getString() == "Party  A"
+    assert body_texts(doc.getText()) == ["Body  two."]
+
+    # 4. Header write via replace_xtext_with_html, plus tracked rewrite over an old header table (Finding 3):
     page_styles = doc.getStyleFamilies().getByName("PageStyles")
     std_style = page_styles.getByName("Standard")
     std_style.setPropertyValue("HeaderIsOn", True)
     header = std_style.getPropertyValue("HeaderText")
     replace_xtext_with_html(
         header,
-        "<p>\xa0Lead \xa0header.</p><p>Keep\xa0nbsp</p>",
+        "<table><tr><td><p>Old \xa0cell</p></td></tr></table><p>Tail</p>",
         model=doc,
     )
-    assert body_texts(header) == [" Lead  header.", "Keep\xa0nbsp"]
+    header_tbl = next(el for el in iter_elements(header.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable"))
+    header_tbl.getCellByName("A1").setString("Old \xa0cell")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        replace_xtext_with_html(
+            header,
+            "<p>\xa0Lead \xa0header.</p><p>Keep\xa0nbsp</p>",
+            model=doc,
+        )
+        assert body_texts(header)[:2] == [" Lead  header.", "Keep\xa0nbsp"]
+        reject_all_changes(doc, ctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    restored_tbl = next(el for el in iter_elements(header.createEnumeration()) if el.supportsService("com.sun.star.text.TextTable"))
+    assert restored_tbl.getCellByName("A1").getString() == "Old \xa0cell"
 
-    # 5. Recording-on partial block replace over struck "Old. \xa0Text" must not mutate the Delete redline:
-    _seed_paras("Prefix", "Old. \xa0Text here")
+    # 5. Recording-on two-paragraph partial block replace over struck "ends. \xa0The" / "Buyer \xa0here" (Finding 2):
+    _seed_paras("Prefix ends. \xa0The", "Buyer \xa0here")
+    sel_cur = doc.getText().createTextCursor()
+    sel_cur.gotoStart(False)
+    sel_cur.goRight(len("Prefix "), False)
+    sel_cur.gotoEnd(True)
+    doc.getCurrentController().select(sel_cur)
     doc.setPropertyValue("RecordChanges", True)
     try:
         res = apply_tool.execute(
             tctx,
-            target="search",
-            old_content="Old. \xa0Text",
+            target="selection",
             content="<p>New \xa0block.</p>",
         )
         assert res.get("status") == "ok", res
         reject_all_changes(doc, ctx)
     finally:
         doc.setPropertyValue("RecordChanges", False)
-    assert body_texts(doc.getText()) == ["Prefix", "Old. \xa0Text here"]
+    assert body_texts(doc.getText()) == ["Prefix ends. \xa0The", "Buyer \xa0here"]
