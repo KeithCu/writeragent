@@ -265,3 +265,45 @@ def tagged_runs(doc: Any, idx: int = 0) -> list[tuple[str, str]]:
         if tags:
             out.append((text, "".join(tags)))
     return out
+
+
+def streaming_redlines_probe(
+    redline_type: str = "Format",
+) -> tuple[Any, list[bool], list[bool]]:
+    """Build a fake redlines collection that records whether item 1 was released before item 2 is read."""
+    released: list[bool] = []
+    seen_released_during_scan: list[bool] = []
+
+    class _TrackedRL:
+        def __del__(self) -> None:
+            released.append(True)
+
+        def getPropertyValue(self, name: str) -> Any:
+            return redline_type if name == "RedlineType" else None
+
+    class _CheckingRL:
+        def getPropertyValue(self, name: str) -> Any:
+            if name == "RedlineType":
+                seen_released_during_scan.append(bool(released))
+                return redline_type
+            return None
+
+    class _Enum:
+        def __init__(self) -> None:
+            self._step = 0
+
+        def hasMoreElements(self) -> bool:
+            return self._step < 2
+
+        def nextElement(self) -> Any:
+            self._step += 1
+            return _TrackedRL() if self._step == 1 else _CheckingRL()
+
+    class _Redlines:
+        def getCount(self) -> int:
+            return 2
+
+        def createEnumeration(self) -> _Enum:
+            return _Enum()
+
+    return _Redlines(), released, seen_released_during_scan
