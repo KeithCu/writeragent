@@ -312,28 +312,33 @@ def _export_xhtml(doc: Any) -> str:
     return _read_filter_text(doc, XHTML_FILTER, ext=XHTML_EXTENSION)
 
 
-def _autostyle_maps(doc: Any, fodt: str | None = None) -> tuple[dict[str, str], dict[str, str], bool | None]:
-    """Return ``(parents, overrides, has_ruby)`` from *doc*'s flat-ODF sidecar.
+def _autostyle_maps(
+    doc: Any, fodt: str | None = None
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], bool | None]:
+    """Return ``(parents, overrides, list_styles, has_ruby)`` from *doc*'s flat-ODF sidecar.
 
     Exports *doc* as flat ODF when *fodt* is None; otherwise parses *fodt*.
     ``parents`` (Pn -> base style name) lets the read path recover an autostyle paragraph's real
     style name when the XHTML CSS fingerprint matches nothing. ``overrides`` (Pn -> CSS text) is
     the paragraph's DIRECT formatting, which the flattened XHTML cannot distinguish from inherited
-    values. ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (ODF keeps ruby;
-    the XHTML filter has no ``text:ruby`` rule and concatenates children). None means the
-    export failed — the caller should walk portions rather than assume there is no ruby.
+    values. ``list_styles`` (style/Pn -> named UNO NumberingStyleName) lets list items preserve
+    custom numbering formats across a write-back. ``has_ruby`` is True when the sidecar contains
+    ``<text:ruby`` (ODF keeps ruby; the XHTML filter has no ``text:ruby`` rule and concatenates
+    children). None means the export failed — the caller should walk portions rather than assume
+    there is no ruby.
 
-    Both come from the same export. Returns ``({}, {}, None)`` on any failure (the read still
-    works, just without autostyle-name recovery and without the direct-formatting report).
+    All four come from the same export. Returns ``({}, {}, {}, None)`` on any failure (the read
+    still works, just without autostyle-name recovery and without the direct-formatting report).
 
     Both scopes report overrides: the range path copies the source paragraphs' direct formatting
     onto the temp document first (see paint_direct_formatting)."""
-    def read_maps() -> tuple[dict[str, str], dict[str, str], bool | None]:
+    def read_maps() -> tuple[dict[str, str], dict[str, str], dict[str, str], bool | None]:
         sidecar = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION) if fodt is None else fodt
         parents, overrides = xhtml_post.parse_fodt_autostyles(sidecar)
-        return (parents, overrides, "<text:ruby" in sidecar)
+        list_styles = xhtml_post.parse_fodt_list_styles(sidecar)
+        return (parents, overrides, list_styles, "<text:ruby" in sidecar)
 
-    failed: tuple[dict[str, str], dict[str, str], bool | None] = ({}, {}, None)
+    failed: tuple[dict[str, str], dict[str, str], dict[str, str], bool | None] = ({}, {}, {}, None)
     return best_effort(read_maps, "_autostyle_maps: flat-ODF export failed", failed)
 
 
@@ -829,11 +834,11 @@ def _export_semantic(doc: Any, *, read_ruby: bool, fodt: str | None = None) -> t
     raises on export failure, and each caller owns its fallback.
     """
     xhtml = _export_xhtml(doc)
-    if read_ruby or xhtml_post.xhtml_has_paragraph_autostyle(xhtml):
-        parents, overrides, has_ruby = _autostyle_maps(doc, fodt)
+    if read_ruby or xhtml_post.xhtml_has_paragraph_autostyle(xhtml) or "<ol" in xhtml or "<ul" in xhtml:
+        parents, overrides, list_styles, has_ruby = _autostyle_maps(doc, fodt)
     else:
-        parents, overrides, has_ruby = {}, {}, None
-    return xhtml_post.xhtml_to_semantic_html(xhtml, parents, overrides), has_ruby
+        parents, overrides, list_styles, has_ruby = {}, {}, {}, None
+    return xhtml_post.xhtml_to_semantic_html(xhtml, parents, overrides, list_styles), has_ruby
 
 
 def _range_to_content_via_temp_doc(

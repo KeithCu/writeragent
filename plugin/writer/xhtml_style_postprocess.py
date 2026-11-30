@@ -139,6 +139,14 @@ _GENERATOR_VERSION_RE = re.compile(r"<meta:generator>[^<]*?/(\d+)\.(\d+)")
 _FODT_PARA_STYLE_RE = re.compile(
     r'<style:style\b([^>]*?)style:family="paragraph"([^>]*?)(?:/>|>(.*?)</style:style>)',
     re.IGNORECASE | re.DOTALL)
+_FODT_AUTO_STYLES_RE = re.compile(
+    r"<office:automatic-styles\b[^>]*>(.*?)</office:automatic-styles>",
+    re.IGNORECASE | re.DOTALL,
+)
+_FODT_LIST_STYLE_DECL_RE = re.compile(r'<text:list-style\b[^>]*\bstyle:name="([^"]*)"', re.IGNORECASE)
+# filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2806 (create-list-style) translates
+# these characters to '_' when writing a list-item paragraph's class attribute.
+_LIST_CLASS_TRANS = str.maketrans(".,;: %()[]/+\\", "_____________")
 
 
 def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
@@ -184,6 +192,38 @@ def parse_fodt_autostyles(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
         if css:
             overrides[style_name] = css
     return parents, overrides
+
+
+def parse_fodt_list_styles(fodt: str) -> dict[str, str]:
+    """Map paragraph style and autostyle names in *fodt* to their named UNO list style.
+
+    Skips automatic list styles declared inside ``<office:automatic-styles>`` (e.g. ``L1``
+    from StarWriter HTML import, which are not in ``NumberingStyles``) and ``Outline``
+    (Chapter Numbering).
+    """
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    auto_lists: set[str] = set()
+    for block in _FODT_AUTO_STYLES_RE.findall(text):
+        for lm in _FODT_LIST_STYLE_DECL_RE.finditer(block):
+            auto_lists.add(_html.unescape(lm.group(1)))
+    result: dict[str, str] = {}
+    for m in _FODT_PARA_STYLE_RE.finditer(text):
+        head = m.group(1) + m.group(2)
+        name_m = re.search(r'style:name="([^"]*)"', head)
+        list_m = re.search(r'style:list-style-name="([^"]*)"', head)
+        if not name_m or not list_m:
+            continue
+        raw_list = _html.unescape(list_m.group(1))
+        if not raw_list or raw_list == "Outline" or raw_list in auto_lists:
+            continue
+        uno_list = decode_lo_css_class_suffix(raw_list)
+        style_name = _html.unescape(name_m.group(1))
+        result[style_name] = uno_list
+        translated = style_name.translate(_LIST_CLASS_TRANS)
+        if translated != style_name:
+            result[translated] = uno_list
+    return result
 
 
 @deal.post(lambda result: isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], dict) and isinstance(result[1], dict))
@@ -289,18 +329,27 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _raw: dict[str, str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
+    _list_styles: dict[str, str]
     _colliding_tokens: set[str]
     _norm: dict[str, str]
     _open: list[str]
     _box_next: bool
     _block_stack: list[_OpenBlock]
 
-    def __init__(self, raw_map: dict[str, str], norm_map: dict[str, str], autostyle_parents: dict[str, str] | None = None, autostyle_overrides: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        raw_map: dict[str, str],
+        norm_map: dict[str, str],
+        autostyle_parents: dict[str, str] | None = None,
+        autostyle_overrides: dict[str, str] | None = None,
+        autostyle_list_styles: dict[str, str] | None = None,
+    ) -> None:
         # crosshair: off
         super().__init__()
         self._raw = raw_map
         self._autostyle_parents = autostyle_parents or {}
         self._autostyle_overrides = autostyle_overrides or {}
+        self._list_styles = autostyle_list_styles or {}
         self._open = []
         self._box_next = False
         self._block_stack = []
@@ -372,6 +421,14 @@ class _SemanticTransformer(HtmlPassthroughParser):
             # those are, so without it nothing is reported rather than a guess.
             if _AUTOSTYLE_RE.match(suffix):
                 para_css = self._autostyle_overrides.get(suffix, "")
+        list_style = None
+        if self._list_styles and self._table_depth == 0 and any(b.tag in ("ul", "ol") for b in self._block_stack):
+            for cls in classes.split():
+                key = cls[len("paragraph-"):] if cls.startswith("paragraph-") else cls
+                found = self._list_styles.get(key)
+                if found:
+                    list_style = found
+                    break
         # Strip every paragraph-* class (top-level or cell) so it never leaks to the agent.
         raw = _strip_class_names(raw)
         if token:
@@ -380,6 +437,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
             # ODF values are unescaped before this (a font name can contain "). Without
             # quote=True the injected attribute closes early and the tag is not well-formed.
             raw = inject_attr(raw, ' data-lo-para="%s"' % _html.escape(para_css, quote=True))
+        if list_style:
+            raw = inject_attr(raw, ' data-lo-list="%s"' % _html.escape(list_style, quote=True))
         return raw
 
     def _rewrite_span(self, raw: str, attrs: list[tuple[str, str | None]]) -> str:
@@ -426,6 +485,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             data = data.replace(DELETED_MARK, "")
             if not data:
                 return
+        data = _restore_exported_tabs(data)
         super().handle_data(data)
 
     def handle_entityref(self, name: str) -> None:
@@ -558,19 +618,39 @@ def _drop_image_title_text(body: str) -> str:
     return _IMG_TITLE_TEXT_RE.sub(_sub, body)
 
 
-def xhtml_to_semantic_html(full_xhtml: str, autostyle_parents: dict[str, str] | None = None, autostyle_overrides: dict[str, str] | None = None) -> str:
+# filter/source/xslt/odf2xhtml/export/common/body.xsl:69 (template text:tab) calls
+# write-breakable-whitespace(8), emitting four alternating U+00A0 / ASCII-space pairs.
+# Requiring no preceding space/NBSP keeps mid-paragraph <text:s> runs (which start with ' '),
+# and disallowing a trailing NBSP avoids splitting odd-length alternating runs.
+_EXPORT_TAB_RE = re.compile(r"(?<![ \xa0])((?:\xa0 ){4})+(?!\xa0)")
+
+
+def _restore_exported_tabs(text: str) -> str:
+    # crosshair: off
+    if "\xa0 " not in text:
+        return text
+    return _EXPORT_TAB_RE.sub(lambda m: "\t" * (len(m.group(0)) // 8), text)
+
+
+def xhtml_to_semantic_html(
+    full_xhtml: str,
+    autostyle_parents: dict[str, str] | None = None,
+    autostyle_overrides: dict[str, str] | None = None,
+    autostyle_list_styles: dict[str, str] | None = None,
+) -> str:
     """Convert raw LO ``XHTML Writer File`` output to the agent-facing semantic HTML.
 
     Single entry point: parse the ``<style>`` block, extract the body, inline char overrides,
     emit ``data-lo-style`` compact tokens for named paragraph styles, drop trailing ghost
     paragraphs. Pure string work — fully unit-testable without LibreOffice.
 
-    *autostyle_parents* — ``{Pn: parent_style_name}`` and *autostyle_overrides* —
-    ``{Pn: css}``, both from ``parse_fodt_autostyles`` on a paired flat-ODF
-    export, joined by autostyle name (``paragraph-Pn`` suffix), not block
-    index. The parent recovers the base style name after a StarWriter
-    write→read when the CSS fingerprint fails; the overrides are emitted as
-    ``data-lo-para`` on autostyle paragraphs outside tables.
+    *autostyle_parents* — ``{Pn: parent_style_name}``, *autostyle_overrides* —
+    ``{Pn: css}``, and *autostyle_list_styles* — ``{style: uno_list_style_name}``,
+    all from ``parse_fodt_autostyles`` / ``parse_fodt_list_styles`` on a paired
+    flat-ODF export, joined by style/autostyle name, not block index. The parent
+    recovers the base style name after a StarWriter write→read when the CSS
+    fingerprint fails; overrides are emitted as ``data-lo-para`` and named list
+    styles on list items as ``data-lo-list`` outside tables.
     """
     # crosshair: off
     raw_map, norm_map = parse_style_block(full_xhtml)
@@ -580,7 +660,9 @@ def xhtml_to_semantic_html(full_xhtml: str, autostyle_parents: dict[str, str] | 
             _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
         )
     )
-    tr = _SemanticTransformer(raw_map, norm_map, autostyle_parents, autostyle_overrides)
+    tr = _SemanticTransformer(
+        raw_map, norm_map, autostyle_parents, autostyle_overrides, autostyle_list_styles
+    )
     tr.feed(body)
     tr.close()
     out = _drop_trailing_empty_paragraphs(tr.result())
