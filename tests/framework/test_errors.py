@@ -1445,7 +1445,7 @@ def test_no_generator_contextmanager_in_uno_packages():
     """UNO-facing packages must use class context managers, not @contextmanager."""
     repo_root = Path(__file__).resolve().parents[2]
     offenders: list[str] = []
-    for pkg in ("writer", "doc", "notebook"):
+    for pkg in ("calc", "writer", "doc", "notebook"):
         for py_file in sorted((repo_root / "plugin" / pkg).rglob("*.py")):
             rel = py_file.relative_to(repo_root).as_posix()
             tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))

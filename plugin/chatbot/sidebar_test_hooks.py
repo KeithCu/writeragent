@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, TYPE_CHECKING
 from weakref import WeakKeyDictionary
+import uno
 
 from plugin.chatbot.panel import (
     StopButtonListener,
@@ -1788,8 +1789,6 @@ def _query_uno_interface(obj: Any, typename: str) -> Any:
     """PyUNO ``queryInterface`` needs ``uno.getTypeByName``, not the IDL class."""
     if obj is None or not hasattr(obj, "queryInterface"):
         return None
-    import uno
-
     return obj.queryInterface(uno.getTypeByName(typename))
 
 

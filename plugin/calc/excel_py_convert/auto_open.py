@@ -15,12 +15,11 @@ on save:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 import logging
 import threading
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, final
 
 from plugin.doc.text_helpers import get_document_path
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
@@ -76,20 +75,36 @@ def has_excel_python_xlsx(path: str | Path) -> bool:
     return False
 
 
-@contextmanager
-def _busy_path(path_str: str):
-    with _lock:
-        busy = path_str in _busy_paths
-        if not busy:
-            _busy_paths.add(path_str)
-    if busy:
-        yield False
-        return
-    try:
-        yield True
-    finally:
+@final
+class _busy_path:
+    """Track active conversion/export paths to prevent same-process reentry.
+
+    Implemented as a class rather than ``@contextmanager`` so any pyuno
+    exception unwinding through the ``with`` body is not rewritten by generator
+    ``__exit__``.
+    """
+
+    def __init__(self, path_str: str) -> None:
+        self._path_str = path_str
+        self._acquired = False
+
+    def __enter__(self) -> bool:
         with _lock:
-            _busy_paths.discard(path_str)
+            if self._path_str in _busy_paths:
+                return False
+            _busy_paths.add(self._path_str)
+            self._acquired = True
+            return True
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> None:
+        if self._acquired:
+            with _lock:
+                _busy_paths.discard(self._path_str)
 
 
 def _issue_summary(report: Any) -> str:

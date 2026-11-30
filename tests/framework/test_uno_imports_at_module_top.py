@@ -26,31 +26,57 @@ ALLOWED: set[str] = {
 }
 
 
-def _find_function_level_uno_imports() -> set[str]:
-    found: set[str] = set()
+ALLOWED_UNO_MODULE: set[str] = {
+    # CrossHair imports these modules without PyUNO (crosshair-deep.yml has no LibreOffice).
+    "plugin/framework/async_stream.py::_new_xcallback",
+    "plugin/framework/queue_executor.py::MainThread._make_callback_instance",
+    # URP test-runner client imports uno lazily.
+    "plugin/testing_runner.py::_uno_resolver_for_local_ctx",
+    "plugin/testing_runner.py::_open_keeper",
+    # Host boundary: embeddings venv child imports this module without PyUNO.
+    "plugin/writer/locale/grammar_proofread_locale.py::uno_locales_for_tags",
+    # Host boundary: child processes and compute bundles import i18n for _() without loading uno.
+    "plugin/framework/i18n.py::get_lo_locale",
+}
+
+
+def _find_function_level_uno_imports() -> tuple[set[str], set[str]]:
+    css_found: set[str] = set()
+    mod_found: set[str] = set()
     for path in sorted((ROOT / "plugin").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
         if rel.startswith(("plugin/contrib/", "plugin/lib/")):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        _visit(tree, rel, [], found)
-    return found
+        _visit(tree, rel, [], css_found, mod_found)
+    return css_found, mod_found
 
 
-def _visit(node: ast.AST, rel: str, scope: list[tuple[str, bool]], found: set[str]) -> None:
+def _visit(
+    node: ast.AST,
+    rel: str,
+    scope: list[tuple[str, bool]],
+    css_found: set[str],
+    mod_found: set[str],
+) -> None:
     for child in ast.iter_child_nodes(node):
         if isinstance(child, ast.ClassDef):
-            _visit(child, rel, [*scope, (child.name, False)], found)
+            _visit(child, rel, [*scope, (child.name, False)], css_found, mod_found)
         elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            _visit(child, rel, [*scope, (child.name, True)], found)
+            _visit(child, rel, [*scope, (child.name, True)], css_found, mod_found)
         elif isinstance(child, ast.ImportFrom) and child.module and child.module.startswith("com.sun.star"):
             if any(is_fn for _, is_fn in scope):
                 qual = ".".join(name for name, _ in scope)
-                found.add(f"{rel}::{qual}")
+                css_found.add(f"{rel}::{qual}")
+        elif isinstance(child, ast.Import) and any(a.name in ("uno", "unohelper") for a in child.names):
+            if any(is_fn for _, is_fn in scope):
+                qual = ".".join(name for name, _ in scope)
+                mod_found.add(f"{rel}::{qual}")
         else:
-            _visit(child, rel, scope, found)
+            _visit(child, rel, scope, css_found, mod_found)
 
 
 def test_uno_imports_at_module_top() -> None:
-    found = _find_function_level_uno_imports()
-    assert found - ALLOWED == set()
+    css_found, mod_found = _find_function_level_uno_imports()
+    assert css_found - ALLOWED == set()
+    assert mod_found - ALLOWED_UNO_MODULE == set()
