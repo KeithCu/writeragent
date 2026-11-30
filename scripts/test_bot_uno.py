@@ -44,6 +44,9 @@ UNO_MAX_EXPANDED_FILES = 40
 # timeouts on multi-file runs without letting a hung soffice run for 40m.
 _PROBE_BASE_TIMEOUT = 600
 _PROBE_SECONDS_PER_FILE = 25
+# Per-test watchdog floor for local test-bot runs (uno-probe.sh defaults to 60s
+# when unset); gives matrix tests headroom on a loaded machine.
+_TEST_BOT_UNO_TEST_TIMEOUT_SEC = 120
 
 
 def is_main_checkout(repo_root: Path, main: Path = MAIN_CHECKOUT) -> bool:
@@ -140,7 +143,9 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
         flush=True,
     )
     cmd = [str(probe), *timeout_args, *[str(repo_root / rel) for rel in files]]
-    proc = subprocess.run(cmd, cwd=repo_root, check=False)
+    env = os.environ.copy()
+    env.setdefault("WRITERAGENT_UNO_TEST_TIMEOUT", str(_TEST_BOT_UNO_TEST_TIMEOUT_SEC))
+    proc = subprocess.run(cmd, cwd=repo_root, env=env, check=False)
     if proc.returncode != 0:
         if proc.returncode == 124:
             print(

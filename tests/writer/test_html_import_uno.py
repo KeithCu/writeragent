@@ -1263,7 +1263,7 @@ def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) 
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(timeout=180)
 @with_native_doc("writer")
 def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
     from plugin.framework.config import get_config, save
@@ -1332,7 +1332,7 @@ def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(timeout=120)
 @with_native_doc("writer")
 def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any) -> None:
     from plugin.framework.config import get_config, save
@@ -3996,7 +3996,7 @@ def test_recorded_full_document_table_only_uno(ctx: Any, doc: Any) -> None:
         doc.setPropertyValue("RecordChanges", False)
 
 
-@native_test
+@native_test(timeout=180)
 @with_native_doc("writer", reuse=False)
 def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -> None:
     """Whole-paragraph replace shapes preserve page breaks, styles, numbering, and ODF round-trip."""

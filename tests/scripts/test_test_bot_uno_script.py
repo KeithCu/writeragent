@@ -122,6 +122,7 @@ def test_main_scales_timeout_honours_env_and_reports_124(
 ) -> None:
     monkeypatch.delenv("SKIP_UNO", raising=False)
     monkeypatch.delenv("UNO_PROBE_TIMEOUT", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TEST_TIMEOUT", raising=False)
     monkeypatch.setattr(tbu, "is_main_checkout", lambda repo_root, main=None: False)
     monkeypatch.setattr(
         tbu,
@@ -134,13 +135,19 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     monkeypatch.setenv("UNO_PROBE", str(probe))
 
     seen_cmds: list[list[str]] = []
+    seen_envs: list[dict[str, str]] = []
 
     def _run(rc: int):
-        return lambda cmd, **_: (seen_cmds.append(cmd), subprocess.CompletedProcess(cmd, rc))[1]
+        return lambda cmd, env=None, **_: (
+            seen_cmds.append(cmd),
+            seen_envs.append(dict(env or {})),
+            subprocess.CompletedProcess(cmd, rc),
+        )[2]
 
     monkeypatch.setattr(tbu.subprocess, "run", _run(124))
     assert tbu.main([], repo_root=tmp_path) == 124
     assert seen_cmds[0][:3] == [str(probe), "--timeout", "625"]
+    assert seen_envs[0]["WRITERAGENT_UNO_TEST_TIMEOUT"] == str(tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC)
     assert "timed out after 625s (exit 124)" in capsys.readouterr().err
 
     monkeypatch.setattr(tbu.subprocess, "run", _run(75))
@@ -148,6 +155,8 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     assert "UNO tests failed (exit 75)" in capsys.readouterr().err
 
     monkeypatch.setenv("UNO_PROBE_TIMEOUT", "900")
+    monkeypatch.setenv("WRITERAGENT_UNO_TEST_TIMEOUT", "240")
     monkeypatch.setattr(tbu.subprocess, "run", _run(0))
     assert tbu.main([], repo_root=tmp_path) == 0
     assert "--timeout" not in seen_cmds[2]
+    assert seen_envs[2]["WRITERAGENT_UNO_TEST_TIMEOUT"] == "240"
