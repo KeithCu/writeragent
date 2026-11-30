@@ -1100,16 +1100,18 @@ def test_table_insert_wrong_start_node_tells_caller_to_pass_parent_cell():
     assert "parent" in res["message"] and "cell" in res["message"]
 
 
-def test_table_delete_nested_removes_from_host_cell():
+def test_table_delete_nested_removes_via_body_text():
+    body = FakeBodyText()
     host = FakeBodyText(impl="SwXCell")
     child = FakeTable(1, 1, name="Child", anchor_text=host)
     child.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
     parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]}, name="Parent")
-    ctx = SimpleNamespace(doc=FakeWriterDoc({"Parent": parent, "Child": child}))
+    ctx = SimpleNamespace(doc=FakeWriterDoc({"Parent": parent, "Child": child}, body=body))
     res = TableDelete().execute(ctx, name="Child")
     assert res["status"] == "ok"
     assert res["nesting"] == {"is_nested": True, "parent_table": "Parent", "parent_cell": "B2"}
-    assert parent.cell_removes == [("B2", child)]
+    assert body.removed == [child]
+    assert parent.cell_removes == []
     assert host.removed == []
 
 
@@ -1348,7 +1350,7 @@ def test_record_table_deletions_accepts_a_bare_context():
     assert body.removed == [table]
 
 
-def test_record_table_deletions_precomputes_nesting():
+def test_record_table_deletions_removes_nested_via_body_text():
     body = FakeBodyText()
     child = FakeTable(1, 1, name="Child")  # getAnchor raises
     parent = FakeParentTable(
@@ -1368,12 +1370,8 @@ def test_record_table_deletions_precomputes_nesting():
     ctx = SimpleNamespace()
     res = record_table_deletions(session, doc, ctx, [(parent, "Parent"), (child, "Child")])
     assert res is False
-    assert (
-        parent.cell_removes
-        and parent.cell_removes[-1][0] == "B2"
-        and parent.cell_removes[-1][1] is child
-    )
-    assert child not in body.removed
+    assert body.removed == [parent, child]
+    assert parent.cell_removes == []
 
 
 def test_cell_matrix_text_hides_tracked_deletions():

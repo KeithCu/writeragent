@@ -1970,7 +1970,7 @@ def test_flag_on_saved_from_worker_reconciles_on_ui_thread(tmp_path, monkeypatch
             "plugin.calc.python.geometric_recalc.reconcile",
             lambda ctx, d: reconcile_calls.append((ctx, d)),
         )
-        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+        with patch("plugin.framework.config.get_ctx", return_value=ui_ctx):
             main.process_queue()
 
         assert reconcile_calls == [(ui_ctx, doc)]

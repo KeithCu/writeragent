@@ -20,6 +20,7 @@ import logging
 from typing import Any, Callable, cast
 
 from plugin.framework.constants import WORKFLOW_TASK_PREFIXES, now_aware
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import append_warnings, make_tool_error, reraise_if_disposed, uno_read
 import uno
 
@@ -187,7 +188,7 @@ class AddComment(ToolBase):
         "author": {"type": "string", "default": "WriterAgent", "description": "Comment author."},
         "parent_name": {"type": "string", "description": "Reply to this comment. Pass the 'name' from a prior comment_add success, or the 'name' field from comment_list. Immediate parent — not coerced to the thread root. When set, search/occurrence are skipped."},
     }, "required": ["content"]}
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:

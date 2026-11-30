@@ -308,7 +308,7 @@ def test_disposing_unsubscribes_config_changed():
     bus = MagicMock()
     with patch("plugin.framework.event_bus.get_event_bus", return_value=bus):
         el.disposing(None)
-        bus.unsubscribe.assert_any_call("config:changed", el._on_config_changed)
+        bus.unsubscribe.assert_any_call("config:changed", el._refresh_controls_from_config)
         bus.unsubscribe.assert_any_call("keystore:unlocked", el._on_keystore_unlocked)
 
 
@@ -1261,11 +1261,9 @@ def test_queued_config_refresh_after_disposing_noops() -> None:
         el.disposing()
     assert el._released is True
 
-    # Calling refresh directly (as if dequeued from main thread) must return early without touching controls
+    # Calling refresh directly (as if dequeued from main thread or via config:changed) must return early without touching controls
     el._refresh_controls_from_config()
-
-    # Calling _on_config_changed while released must return early without touching controls
-    el._on_config_changed()  # root.getControl raises if touched
+    el._refresh_controls_from_config(key="text_model")  # root.getControl raises if touched
 
 
 def test_wire_buttons_doc_type_probe_failure_stores_unknown() -> None:

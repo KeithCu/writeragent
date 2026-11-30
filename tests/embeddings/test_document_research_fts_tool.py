@@ -271,13 +271,17 @@ def test_search_nearby_files_cancels_before_second_subset_url():
         hybrid_side_effect=_hybrid,
         file_subset="pair",
     )
+    from plugin.doc.document_research import DOC_READ_STOPPED_MSG
+
     assert result["status"] == "error"
     assert result["code"] == "USER_STOPPED"
-    assert result["message"] == "Cancelled"
+    assert result["message"] == DOC_READ_STOPPED_MSG
     assert rpc_mock.call_count == 1
 
 
 def test_search_nearby_files_stopped_before_start_is_user_stopped():
+    from plugin.doc.document_research import DOC_READ_STOPPED_MSG
+
     scope = SendCancellation()
     scope.cancel()
     ctx = _ctx()
@@ -285,7 +289,7 @@ def test_search_nearby_files_stopped_before_start_is_user_stopped():
     result = SearchNearbyFiles().execute(ctx, query="budget")
     assert result["status"] == "error"
     assert result["code"] == "USER_STOPPED"
-    assert result["message"] == "Cancelled"
+    assert result["message"] == DOC_READ_STOPPED_MSG
 
 
 def test_search_nearby_files_unsupported_file_is_an_error():

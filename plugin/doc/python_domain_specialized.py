@@ -59,6 +59,7 @@ DELEGATE_TOOL_DOMAINS = "python_delegate_domains"
 _PYTHON_DOMAIN = "python"
 _VENV_SCRIPT_TOOL = "python_run_script"
 _DOMAINS_ERROR = "domains must be a non-empty list of specialized domain names."
+_DOMAIN_STOPPED_MSG = "Domain tool agent stopped by user."
 # Shapes-first: bulk geometry is a script loop, not N LLM mutator calls.
 # Other domains (footnotes, sheets, …) keep their ToolBase tools.
 _SCRIPT_PLACEMENT_DOMAINS = frozenset({"shapes"})
@@ -311,7 +312,7 @@ def run_inner_domain_tool_agent(parent_ctx: ToolContext, domains: list[str], tas
         examples_key=examples_key,
         final_answer_tool_name=FINISH_TOOL_NAME,
         task=task,
-        stop_message="Domain tool agent stopped by user.",
+        stop_message=_DOMAIN_STOPPED_MSG,
         error_prefix="Domain tool agent failed",
         tool_call_handler=tool_call_handler,
     )
@@ -380,9 +381,9 @@ class DelegateToolDomains(ToolBase):
             return self._tool_error(message, code=code or "UNKNOWN_SPECIALIZED_DOMAIN")
 
         if is_cancelled(ctx.send_cancellation):
-            return user_stopped_payload("Domain tool agent stopped by user.")
+            return user_stopped_payload(_DOMAIN_STOPPED_MSG)
 
         try:
             return run_inner_domain_tool_agent(ctx, names, task)
         except SendCancelled:
-            return user_stopped_payload("Domain tool agent stopped by user.")
+            return user_stopped_payload(_DOMAIN_STOPPED_MSG)

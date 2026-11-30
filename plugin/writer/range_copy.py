@@ -535,8 +535,8 @@ def iter_nested_texts(doc: Any, text_obj: Any, state: DeletionState) -> Iterator
     """Yield *text_obj* and recursively every cell XText inside its live tables.
 
     *state* is the tracked-deletion state at the start of *text_obj*; struck tables
-    (``table_is_struck``) are skipped. Walks down from *text_obj* because a header/footer
-    table's ``getAnchor().getText()`` is None.
+    (``table_is_struck``) are skipped. Walks down from *text_obj* because a table's
+    ``getAnchor().getText()`` is None.
     """
     yield text_obj
     enum = uno_read(lambda: text_obj.createEnumeration(), None)

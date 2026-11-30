@@ -29,6 +29,7 @@ from plugin.doc.compound_undo import UndoLock
 from plugin.doc.document_helpers import is_cacheable_doc_key
 from plugin.doc.paragraph_search import get_paragraph_ranges, paragraph_entries, paragraph_index_for_anchor
 from plugin.doc.text_helpers import TrackedDeletions
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import best_effort, make_tool_error, name_miss_details, reraise_if_disposed
 from plugin.framework.service import ServiceBase
 from plugin.framework.uno_context import uno_same
@@ -668,7 +669,7 @@ class BookmarkResolve(ToolWriterBookmarkBase):
     is_mutation: bool | None = False
     description: str = "Resolve a bookmark to its current paragraph index and text. Most tools accept 'bookmark:NAME' as locator directly -- use bookmark_resolve only when you need the raw paragraph index."
     parameters: dict[str, Any] | None = {"type": "object", "properties": {"name": {"type": "string", "description": "Bookmark name (e.g. _mcp_a1b2c3d4)."}}, "required": ["name"]}
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: Any, **kwargs: Any) -> dict[str, Any]:
         bookmark_name = kwargs["name"]
