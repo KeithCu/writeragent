@@ -8,7 +8,7 @@
     <identifier value="org.extension.writeragent"/>
     <version value="{{VERSION}}"/>
 	<dependencies>
-		<l:LibreOffice-minimal-version d:name="LibreOffice 24.8" value="24.8"/>
+		<l:LibreOffice-minimal-version d:name="LibreOffice 25.2" value="25.2"/>
 	</dependencies>
     <publisher>
         <name xlink:href="https://github.com/KeithCu/writeragent/">GitHub</name>

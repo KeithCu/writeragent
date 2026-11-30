@@ -43,7 +43,7 @@ from plugin.framework.scratch_writer import (
     load_scratch_document,
     new_blank_writer,
 )
-from plugin.framework.uno_context import create_property_value, get_desktop, supports_service
+from plugin.framework.uno_context import create_property_value, get_desktop, lo_version_below, supports_service
 from plugin.writer.math.math_mml_export import (
     OBJECT_REPLACEMENT,
     inject_exported_math_tex,
@@ -160,10 +160,38 @@ def _truncate_html(content: str, max_chars: int) -> str:
     return window + "\n\n[... truncated ...]"
 
 
+def _store_with_hidden_deletions(doc: Any, file_url: str, props: tuple[Any, ...]) -> None:
+    # LO < 25.8 does not hide deletions during flat-ODF/XHTML export (core 7b31fb0c);
+    # match 26.2's SwXMLExport::exportDoc by switching to show-insertions-only (1).
+    if (
+        not lo_version_below(25, 8)
+        or not uno_read(lambda: doc.getRedlines().hasElements(), False)
+    ):
+        doc.storeToURL(file_url, props)
+        return
+    display = uno_read(lambda: doc.getPropertyValue("RedlineDisplayType"), None)
+    if display not in (2, 3):
+        doc.storeToURL(file_url, props)
+        return
+    was_modified_enabled = doc.disableSetModified()
+    try:
+        doc.setPropertyValue("RedlineDisplayType", 1)
+        try:
+            doc.storeToURL(file_url, props)
+        finally:
+            doc.setPropertyValue("RedlineDisplayType", display)
+    finally:
+        if was_modified_enabled:
+            doc.enableSetModified()
+
+
 def _read_filter_text(doc: Any, filter_name: str, ext: str = ".html") -> str:
     with with_temp_buffer(ext=ext) as (path, file_url):
         props = (create_property_value("FilterName", filter_name),)
-        doc.storeToURL(file_url, props)
+        if filter_name in (FLAT_ODF_FILTER, XHTML_FILTER):
+            _store_with_hidden_deletions(doc, file_url, props)
+        else:
+            doc.storeToURL(file_url, props)
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             return f.read()
 

@@ -1128,3 +1128,39 @@ def test_supports_service_false_without_the_method_or_on_error():
 def test_supports_service_disposal_raises():
     with pytest.raises(DocumentDisposedError):
         supports_service(_ServiceObject(error=DisposedException("gone")), "com.sun.star.text.TextDocument")
+
+
+def test_lo_version_caches_and_compares():
+    from plugin.framework import uno_context as uc
+
+    ca = MagicMock()
+    ca.getPropertyValue.return_value = "25.2.3.2"
+    provider = MagicMock()
+    provider.createInstanceWithArguments.return_value = ca
+    smgr = MagicMock()
+    smgr.createInstanceWithContext.return_value = provider
+    ctx = MagicMock()
+    ctx.ServiceManager = smgr
+
+    uc.reset_lo_version_for_tests()
+    try:
+        with patch.object(uc, "get_ctx", return_value=ctx) as get_ctx_mock:
+            assert uc.lo_version() == (25, 2)
+            assert uc.lo_version_below(26, 2) is True
+            assert uc.lo_version_below(25, 8) is True
+            assert uc.lo_version_below(25, 2) is False
+            assert get_ctx_mock.call_count == 1
+    finally:
+        uc.reset_lo_version_for_tests()
+
+
+def test_lo_version_returns_none_without_ctx():
+    from plugin.framework import uno_context as uc
+
+    uc.reset_lo_version_for_tests()
+    try:
+        with patch.object(uc, "get_ctx", return_value=None):
+            assert uc.lo_version() is None
+            assert uc.lo_version_below(26, 2) is False
+    finally:
+        uc.reset_lo_version_for_tests()

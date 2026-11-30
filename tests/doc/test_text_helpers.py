@@ -2346,3 +2346,31 @@ def test_tracked_deletions_text_of_normalizes_crlf():
     text_range.getString.return_value = "First line\r\nSecond line\rThird line"
 
     assert TrackedDeletions(doc).text_of(text_range) == "First line\nSecond line\nThird line"
+
+
+def test_redline_endpoints_swaps_reversed_on_lo_below_26_2():
+    from plugin.doc.text_helpers import redline_endpoints
+
+    text = MagicMock()
+    text.compareRegionStarts.side_effect = lambda a, b: -1 if a is end_anchor else 1
+    start = MagicMock()
+    start.getText.return_value = text
+    start.supportsService.return_value = False
+    end_anchor = MagicMock()
+    end_anchor.getText.return_value = text
+    end_table = MagicMock()
+    end_table.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    end_table.getAnchor.return_value = end_anchor
+
+    rl = MagicMock()
+    rl.getPropertyValue.side_effect = lambda p: end_table if p == "RedlineStart" else start
+
+    with patch("plugin.doc.text_helpers.lo_version_below", return_value=True):
+        got_start, got_end = redline_endpoints(rl)
+    assert got_start is start
+    assert got_end is end_table
+
+    with patch("plugin.doc.text_helpers.lo_version_below", return_value=False):
+        got_start, got_end = redline_endpoints(rl)
+    assert got_start is end_table
+    assert got_end is start

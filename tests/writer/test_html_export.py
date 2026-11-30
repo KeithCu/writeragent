@@ -1485,3 +1485,37 @@ def test_hidden_copy_showing_changes_cleans_temp_buffer_when_load_fails():
                 pass
 
     temp_buf.__exit__.assert_called_once()
+
+
+def test_store_with_hidden_deletions_toggles_display_below_25_8():
+    from plugin.writer import html_export as hx
+
+    doc = MagicMock()
+    doc.getRedlines.return_value.hasElements.return_value = True
+    doc.getPropertyValue.return_value = 2
+    doc.disableSetModified.return_value = True
+    events = []
+    doc.setPropertyValue.side_effect = lambda k, v: events.append(("set", k, v))
+    doc.storeToURL.side_effect = lambda url, props: events.append(("store", url))
+
+    with patch("plugin.writer.html_export.lo_version_below", return_value=True):
+        hx._store_with_hidden_deletions(doc, "file:///tmp/x.fodt", ())
+
+    assert events == [
+        ("set", "RedlineDisplayType", 1),
+        ("store", "file:///tmp/x.fodt"),
+        ("set", "RedlineDisplayType", 2),
+    ]
+    doc.disableSetModified.assert_called_once()
+    doc.enableSetModified.assert_called_once()
+
+
+def test_store_with_hidden_deletions_noop_on_25_8_plus():
+    from plugin.writer import html_export as hx
+
+    doc = MagicMock()
+    with patch("plugin.writer.html_export.lo_version_below", return_value=False):
+        hx._store_with_hidden_deletions(doc, "file:///tmp/x.fodt", ())
+
+    doc.storeToURL.assert_called_once_with("file:///tmp/x.fodt", ())
+    doc.setPropertyValue.assert_not_called()

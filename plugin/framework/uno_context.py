@@ -75,6 +75,7 @@ _KNOWN_EXTENSION_IDS = (EXTENSION_ID_LIBREPY, EXTENSION_ID_WRITERAGENT, EXTENSIO
 
 # Process image does not change. None means not computed yet (False is a real answer).
 _desktop_create_unsafe: bool | None = None
+_lo_version: tuple[int, int] | None = None
 
 # uno.bin / unopkg register helpers have no VCL. Creating Desktop there SEGVs
 # (issue #768). pythonloader often rewrites sys.argv, so also read /proc.
@@ -740,3 +741,52 @@ def execute_dispatch(ctx: Any, controller: Any, command: str, args: tuple[Any, .
     return _create_service(ctx, "com.sun.star.frame.DispatchHelper").executeDispatch(
         controller.getFrame(), command, "", 0, args
     )
+
+
+def reset_lo_version_for_tests() -> None:
+    """Drop the cached LibreOffice version (for unit tests)."""
+    global _lo_version
+    _lo_version = None
+
+
+def _parse_lo_version(raw: Any) -> tuple[int, int] | None:
+    if raw is None:
+        return None
+    parts = str(raw).strip().split(".")
+    if len(parts) < 2:
+        return None
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+
+def lo_version() -> tuple[int, int] | None:
+    """Return the running LibreOffice ``(major, minor)`` version, cached per process."""
+    global _lo_version
+    if _lo_version is not None:
+        return _lo_version
+    ctx = get_ctx()
+    smgr = get_service_manager(ctx)
+    if smgr is None:
+        return None
+    try:
+        provider = smgr.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
+        if provider is None:
+            return None
+        node = create_property_value("nodepath", "/org.openoffice.Setup/Product")
+        ca = provider.createInstanceWithArguments("com.sun.star.configuration.ConfigurationAccess", (node,))
+        if ca is None:
+            return None
+        parsed = _parse_lo_version(ca.getPropertyValue("ooSetupVersion"))
+    except Exception:
+        return None
+    if parsed is not None:
+        _lo_version = parsed
+    return parsed
+
+
+def lo_version_below(major: int, minor: int) -> bool:
+    """True when the running LibreOffice version is known and older than ``(major, minor)``."""
+    ver = lo_version()
+    return ver is not None and ver < (major, minor)

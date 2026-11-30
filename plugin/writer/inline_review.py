@@ -38,7 +38,7 @@ from typing import Any, NamedTuple
 
 from plugin.chatbot.dialogs import msgbox
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.text_helpers import KeepViewSelection
+from plugin.doc.text_helpers import KeepViewSelection, redline_endpoints
 from plugin.doc.undo import RESOLVE_AGENT_CHANGES_UNDO_TITLE
 from plugin.framework.errors import is_disposal
 from plugin.framework.i18n import _
@@ -154,8 +154,7 @@ def scan_redline_view(model: Any) -> RedlineView:
         comment_raw = rl.getPropertyValue("RedlineComment")
         author_raw = rl.getPropertyValue("RedlineAuthor")
         token = review_scan.agent_review_token(author_raw, comment_raw)
-        start = rl.getPropertyValue("RedlineStart")
-        end = rl.getPropertyValue("RedlineEnd")
+        start, end = redline_endpoints(rl)
 
         identity = (
             None

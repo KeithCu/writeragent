@@ -28,6 +28,7 @@ from plugin.doc.text_helpers import (
     get_string_without_tracked_deletions,
     iter_elements,
     normalize_linebreaks,
+    redline_endpoints,
 )
 from plugin.draw import tables as draw_tables
 from plugin.framework.doc_type import is_draw
@@ -763,7 +764,10 @@ def _pending_insertions(doc: Any, names: list[str]) -> dict[str, str]:
     def _on_item(redline: Any) -> bool:
         if uno_read(lambda: redline.getPropertyValue("RedlineType"), None) != "Insert":
             return True
-        start = uno_read(lambda: redline.getPropertyValue("RedlineStart"), None)
+        bounds = uno_read(lambda: redline_endpoints(redline), None)
+        if bounds is None:
+            return True
+        start, end = bounds
         if start is None or not supports_service(start, "com.sun.star.text.TextTable"):
             return True
         start_name = uno_read(start.getName, None)
@@ -771,7 +775,6 @@ def _pending_insertions(doc: Any, names: list[str]) -> dict[str, str]:
             return True
         i = pos[start_name]
         j = len(names)
-        end = uno_read(lambda: redline.getPropertyValue("RedlineEnd"), None)
         if end is not None and supports_service(end, "com.sun.star.text.TextTable"):
             end_name = uno_read(end.getName, None)
             if end_name in pos:

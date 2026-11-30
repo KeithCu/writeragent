@@ -37,6 +37,7 @@ from plugin.chatbot.panel import (
 )
 from plugin.chatbot.rich_text_control import debug_env_active
 from plugin.chatbot.send_state import SendEvent, SendEventKind
+from plugin.doc.text_helpers import redline_endpoints
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import best_effort, uno_read, user_stopped_payload
@@ -3015,11 +3016,10 @@ def list_redlines(doc: Any) -> list[dict[str, Any]]:
         for prop in ("RedlineAuthor", "RedlineComment", "RedlineType", "RedlineIdentifier"):
             entry[prop] = rl.getPropertyValue(prop)
         entry["token"] = entry.get("RedlineIdentifier", "")
-        start = rl.getPropertyValue("RedlineStart")
+        start, end = redline_endpoints(rl)
         txt = ""
-        if start is not None:
+        if start is not None and end is not None:
             def _get_range_text() -> str:
-                end = rl.getPropertyValue("RedlineEnd")
                 stext = start.getText()
                 cur = stext.createTextCursorByRange(start)
                 cur.gotoRange(end, True)

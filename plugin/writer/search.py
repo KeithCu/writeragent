@@ -657,15 +657,31 @@ def _paragraph_matches_part(
     return actual_norm == expected_norm, None
 
 
+def _in_body(body: Any, rng: Any) -> bool:
+    """True when *rng* lies in *body* or one of its tables (node order between its ends).
+
+    Guards against LO 25.2.0-25.2.6 (tdf#168008) where ``compareRegionStarts`` does
+    not throw for a range in another text (header, footer, or frame).
+    """
+    return uno_read(
+        lambda: body.compareRegionStarts(body.getStart(), rng) >= 0
+        and body.compareRegionStarts(rng, body.getEnd()) >= 0,
+        False,
+    )
+
+
 def _starts_before(body: Any, left: Any, right: Any) -> bool:
     """True when *left* comes before *right* in LibreOffice's search order (body and its tables,
     then other texts). Two different texts outside the body have no order and return False."""
-    order = uno_read(lambda: body.compareRegionStarts(left, right), None)
+    in_l, in_r = _in_body(body, left), _in_body(body, right)
+    if in_l != in_r:
+        return in_l
+    order = uno_read(lambda: body.compareRegionStarts(left, right), None) if in_l else None
     if order is None:
         order = uno_read(lambda: left.getText().compareRegionStarts(left, right), None)
     if order is not None:
         return order == 1
-    return uno_read(lambda: body.compareRegionStarts(left, left) == 0, False)
+    return False
 
 
 def _crossing_hits(doc: Any, sd: Any, deletions: TrackedDeletions, after: Any) -> deque[Any]:
@@ -677,7 +693,7 @@ def _crossing_hits(doc: Any, sd: Any, deletions: TrackedDeletions, after: Any) -
     body = doc.getText()
     hits = [h for h in deletions.crossing_matches(pattern) if after is None or not _starts_before(body, h, after)]
     # Redlines list headers and frames before the body (node order); the search lists the body first.
-    hits.sort(key=lambda h: uno_read(lambda: body.compareRegionStarts(h, h), None) is None)
+    hits.sort(key=lambda h: not _in_body(body, h))
     return deque(hits)
 
 
