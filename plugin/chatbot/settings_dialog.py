@@ -223,8 +223,8 @@ def apply_settings_result(
     values differ from disk or from the schema default of a missing key). When
     ``changed`` contains secret keys, ``validate_patch`` runs synchronously so
     ``ConfigValidationError`` stays on the dialog thread, and the combined
-    ``save`` plus ``migrate_secrets_to_keystore`` run on a background worker
-    with ``config:changed`` posted back to the UI thread.
+    ``save`` plus ``migrate_secrets_to_keystore`` run on a background worker;
+    ``config.save`` posts ``config:changed`` back to the UI thread.
 
     Returns the ``BackgroundHandle`` covering the background secret save and
     migration, or ``None`` when no background work was queued.
@@ -376,8 +376,8 @@ def apply_settings_result(
     def _save_secrets() -> None:
         try:
             if has_secrets:
-                save(changed, emit_on_main=True)
-            migrate_secrets_to_keystore(emit_on_main=True)
+                save(changed)
+            migrate_secrets_to_keystore()
         except Exception as exc:
             log.exception("Failed to save settings secrets")
             if ctx is not None:

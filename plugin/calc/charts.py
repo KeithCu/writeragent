@@ -1146,6 +1146,15 @@ class WriterEmbeds:
             # would be recorded as WriterAgent.
             tracked = bool(record_write(doc, ctx.ctx, _insert_chart)[0])
             log.info("Successfully inserted chart object into text.")
+        except ToolExecutionError as e:
+            if e.code == "UNDO_UNAVAILABLE":
+                # A refused edit must not land ungrouped through the fallback.
+                raise
+            # Fallback: Try AT_PARAGRAPH
+            log.debug("First insertion attempt failed (%s). Trying AT_PARAGRAPH anchor...", e)
+            chart_obj.AnchorType = AT_PARAGRAPH
+            text.insertTextContent(cursor, chart_obj, False)
+            log.info("Successfully inserted chart object with AT_PARAGRAPH.")
         except Exception as e:
             if is_disposal(e):
                 raise

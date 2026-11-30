@@ -496,6 +496,24 @@ def test_undo_step_or_rollback_locked_runs_body_without_group():
     assert fake.undone == 0
 
 
+def test_undo_step_or_rollback_with_what_refuses_before_body():
+    from plugin.doc.compound_undo import undo_unavailable_message
+    from plugin.framework.errors import ToolExecutionError
+
+    fake = FakeUndoManager(locked=True)
+    doc = _doc_with_undo(fake)
+    ran = []
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        with UndoStepOrRollback(doc, "T", what="this probe"):
+            ran.append(1)
+
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_message("this probe")
+    assert ran == []
+    assert fake.entered == []
+
+
 def _mock_undo_doc(*, titles_seq=None, locked=False):
     doc = MagicMock()
     mgr = MagicMock()

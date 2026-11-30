@@ -4528,3 +4528,29 @@ def test_space_normalization_across_inline_header_table_and_bounds_uno(ctx: Any,
     finally:
         doc.setPropertyValue("RecordChanges", False)
     assert body_texts(doc.getText()) == ["Prefix ends. \xa0The", "Buyer \xa0here"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_content_at_position_refuses_when_undo_locked_uno(ctx: Any, doc: Any) -> None:
+    import unittest
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import insert_content_at_position
+
+    reset_body(doc, ctx, "")
+    um = doc.getUndoManager()
+    um.clear()
+    text = doc.getText()
+    text.insertString(text.getEnd(), "USER EDIT", False)
+    titles_before = tuple(um.getAllUndoActionTitles() or ())
+
+    um.lock()
+    try:
+        with unittest.TestCase().assertRaises(ToolExecutionError) as cm:
+            insert_content_at_position(doc, ctx, "<p>AGENT</p>", "end")
+    finally:
+        um.unlock()
+
+    assert cm.exception.code == "UNDO_UNAVAILABLE"
+    assert text.getString() == "USER EDIT"
+    assert tuple(um.getAllUndoActionTitles() or ()) == titles_before

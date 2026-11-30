@@ -1985,7 +1985,8 @@ def insert_content_at_position(
     """Insert formatted content at *position* (``'beginning'``, ``'end'``, or ``'selection'``).
 
     The whole insert runs as one undo step and is rolled back on failure, unless an outer
-    undo group is open, which then owns the rollback.
+    undo group is open, which then owns the rollback; with undo locked it raises
+    ``UNDO_UNAVAILABLE`` and inserts nothing.
     When ``position == 'selection'`` and the insert point is a collapsed caret (or a single
     selected as-character object, which counts as a caret just after it), inline
     content is inserted at the caret without splitting its paragraph, and block content
@@ -2006,7 +2007,7 @@ def insert_content_at_position(
     partial match.
     """
     with (
-        UndoStepOrRollback(model, _("WriterAgent: Insert result")),
+        UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
         image_placeholders.keep_placeholder_images(model, content) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)

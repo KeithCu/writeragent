@@ -968,19 +968,18 @@ def test_apply_settings_result_saves_secrets_and_migrates_off_caller_thread(fake
     from plugin.framework.errors import ConfigValidationError
 
     caller_tid = threading.get_ident()
-    save_calls: list[tuple[int, dict[str, object], bool]] = []
+    save_calls: list[tuple[int, dict[str, object]]] = []
     migrate_tids: list[int] = []
     entered = threading.Event()
     release = threading.Event()
 
-    def _fake_save(values, *, emit_on_main=False, **_kw):
-        save_calls.append((threading.get_ident(), dict(values), emit_on_main))
+    def _fake_save(values, **_kw):
+        save_calls.append((threading.get_ident(), dict(values)))
         entered.set()
         release.wait(timeout=5)
 
-    def _fake_migrate(*, emit_on_main=False):
+    def _fake_migrate():
         migrate_tids.append(threading.get_ident())
-        assert emit_on_main is True
 
     keystore.reset_for_tests(fake_keystore)
     with patch("plugin.chatbot.settings_dialog.get_current_endpoint", return_value="https://openrouter.ai/api"), \
@@ -1005,9 +1004,8 @@ def test_apply_settings_result_saves_secrets_and_migrates_off_caller_thread(fake
         handle.join()
 
     assert len(save_calls) == 1
-    worker_tid, saved_values, emit_on_main = save_calls[0]
+    worker_tid, saved_values = save_calls[0]
     assert worker_tid != caller_tid
-    assert emit_on_main is True
     assert "api_keys_by_endpoint" in saved_values
     assert saved_values["temperature"] == "0.3"
     assert migrate_tids == [worker_tid]
