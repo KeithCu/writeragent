@@ -1936,9 +1936,10 @@ def test_reconcile_returns_early_when_registry_load_fails(monkeypatch):
 def test_flag_on_saved_from_worker_reconciles_on_ui_thread(tmp_path, monkeypatch):
     import threading
 
-    from plugin.calc.python.geometric_recalc import install_geometric_recalc
+    from plugin.calc.python.geometric_recalc import _on_geometric_config_changed, install_geometric_recalc
     from plugin.calc.python.geometric_recalc_core import CONFIG_KEY
     from plugin.framework.config import reset_config_for_tests, save
+    from plugin.framework.event_bus import get_event_bus
     from plugin.framework.queue_executor import MainThread, Policy, main
 
     _reset_geo()
@@ -1974,6 +1975,7 @@ def test_flag_on_saved_from_worker_reconciles_on_ui_thread(tmp_path, monkeypatch
 
         assert reconcile_calls == [(ui_ctx, doc)]
     finally:
+        get_event_bus().unsubscribe("config:changed", _on_geometric_config_changed)
         _reset_geo()
         MainThread.install(old_policy)
         reset_config_for_tests()

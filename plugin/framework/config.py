@@ -539,7 +539,13 @@ def _emit_pending(
     *,
     event_key: str | None = None,
 ) -> None:
-    """Build and emit one config:changed. save() runs this on the UI thread after the write lock is released."""
+    """Build and emit one config:changed.
+
+    ``save()`` runs this on the UI thread after the write lock is released;
+    under ``Policy.test_inline`` without AsyncCallback (or the eval harness on
+    its designated thread) ``post()`` runs it inline on the caller, so ``ctx``
+    is taken only when ``main.is_current()``.
+    """
     from plugin.framework.queue_executor import main
     from plugin.framework.uno_context import get_ctx
 
