@@ -16,6 +16,7 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from com.sun.star.table import CellAddress
 
 
 @native_test
@@ -185,7 +186,6 @@ def test_create_from_titles(ctx, doc):
 def test_delete_named_range(ctx, doc):
     named_ranges = doc.NamedRanges
     if not named_ranges.hasByName("DeleteTestRange"):
-        from com.sun.star.table import CellAddress
         addr = CellAddress(Sheet=0, Column=0, Row=0)
         named_ranges.addNewByName("DeleteTestRange", "$Sheet1.$A$1", addr, 0)
 
@@ -199,7 +199,6 @@ def test_delete_named_range(ctx, doc):
 def test_transparent_named_range_read_write(ctx, doc):
     named_ranges = doc.NamedRanges
     if not named_ranges.hasByName("TransparentRange"):
-        from com.sun.star.table import CellAddress
         addr = CellAddress(Sheet=0, Column=0, Row=9)
         named_ranges.addNewByName("TransparentRange", "$Sheet1.$A$10:$B$10", addr, 0)
 
@@ -233,7 +232,6 @@ def test_transparent_named_range_read_write(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_create_from_titles_from_named_range(ctx, doc):
-    from com.sun.star.table import CellAddress
 
     sheet = doc.getSheets().getByIndex(0)
     sheet.getCellByPosition(0, 0).setString("ColAlpha")

@@ -2,6 +2,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.search import DEFAULT_SEARCH_RESULTS, SearchInDocument
 from tests.writer.doc_builders import build_chain_deletion_doc, list_redlines, reject_all_changes, strike_substring
+from com.sun.star.awt import Point, Size
 
 
 def _populate_search_doc(doc):
@@ -295,7 +296,6 @@ def test_explicit_case_sensitive_chains_paragraphs_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_search_miss_names_closest_text_box_text_uno(ctx, doc):
-    from com.sun.star.awt import Point, Size
     from plugin.tests.testing_utils import native_writer_tool_context
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.search import get_search_miss_haystack

@@ -554,30 +554,12 @@ def test_onload_rewrites_collabora_py_via_call():
         ]
 
 
-def _run_in_dummy_thread(fn: Callable[[], None], timeout: float = 5.0) -> None:
-    import _thread
-    import threading
-
-    done = threading.Event()
-    exc: list[BaseException] = []
-
-    def target() -> None:
-        try:
-            fn()
-        except BaseException as err:
-            exc.append(err)
-        finally:
-            done.set()
-
-    _thread.start_new_thread(target, ())
-    if not done.wait(timeout):
-        raise TimeoutError(f"Dummy thread failed to finish within {timeout} s")
-    if exc:
-        raise exc[0]
-
-
 def test_onload_collabora_rewrite_inlines_on_untagged_dummy():
     """OnLoadFinished inlines Collabora rewrite on an untagged Dummy thread (dev UNTAGGED_DUMMY_IS_CURRENT)."""
+    from tests.harness.strip_bundle import skip_if_release_build
+    from tests.testing_utils import run_in_dummy_thread
+
+    skip_if_release_build("UNTAGGED_DUMMY_IS_CURRENT is False in release bundles")
     ctx = MagicMock()
     listener = _installed(ctx)
     doc = CalcDocStub()
@@ -599,7 +581,7 @@ def test_onload_collabora_rewrite_inlines_on_untagged_dummy():
         def _fire() -> None:
             listener.on_document_event(event)
 
-        _run_in_dummy_thread(_fire)
+        run_in_dummy_thread(_fire)
         convert.assert_called_once()
         rewrite.assert_called_once_with(doc)
         marshal.assert_not_called()

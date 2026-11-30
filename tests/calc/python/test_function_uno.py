@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import uno
-from com.sun.star.table import CellAddress
+from com.sun.star.table import CellAddress, CellRangeAddress
 
 from plugin.calc.calc_addin_data import calc_addin_data_to_python
 from plugin.calc.python.workbook_state import WorkbookState
@@ -28,6 +28,9 @@ from plugin.testing_runner import native_test, teardown
 from plugin.tests.testing_utils import with_native_doc
 from plugin.framework.uno_context import create_property_value
 from tests.harness.uno_profile_config import profile_setting, repo_venv_in_profile
+from com.sun.star.beans import PropertyValue
+from com.sun.star.table.CellContentType import EMPTY, FORMULA
+from tests.testing_utils import TestingFactory
 
 _FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures"
 _XLSX = _FIXTURE_DIR / "python_showcase_demo.xlsx"
@@ -101,7 +104,7 @@ def _close_leftover_showcase_docs(ctx) -> int:
     closed = 0
     for other in leftovers:
         try:
-            other.close(True)
+            TestingFactory.close_doc(other)
             closed += 1
         except Exception:
             pass
@@ -131,7 +134,7 @@ def _close_doc_and_clear_sessions(ctx, doc) -> None:
     """Close the doc and any leftover showcase workbooks."""
     if doc is not None:
         try:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
         except Exception:
             pass
     _close_leftover_showcase_docs(ctx)
@@ -347,7 +350,7 @@ def test_row_insert_does_not_clear_moved_spill(ctx):
     finally:
         _wait_spill_settled(doc)
         try:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
         except Exception:
             pass
         for k in list(SPILL_REGISTRY.keys()):
@@ -544,7 +547,6 @@ def test_py_spill_neighbors_formula_error(ctx, doc):
 @with_native_doc("calc")
 def test_py_deferred_spill_late_collision_uno(ctx, doc):
     """Late collision between prepare_auto_spill and perform_deferred_spill preserves the user cell."""
-    from com.sun.star.table.CellContentType import EMPTY
     from plugin.calc.python.formula_locator_cache import FormulaOrigin
     from plugin.calc.python.spill import prepare_auto_spill
 
@@ -675,7 +677,6 @@ def test_calc_spill_undo_lock(ctx, doc):
 @with_native_doc("calc")
 def test_nan_spill_neighbour_error_and_orphan_cleanup(ctx, doc):
     """NaN spill neighbours become #NUM! (503) and orphan cleanup clears error literals but keeps user =1/0."""
-    from com.sun.star.table.CellContentType import EMPTY, FORMULA
     from plugin.calc.python.spill import cleanup_orphans, perform_deferred_spill
 
     sheet = doc.getCurrentController().getActiveSheet()
@@ -749,7 +750,6 @@ def test_nan_spill_neighbour_error_and_orphan_cleanup(ctx, doc):
 @with_native_doc("calc")
 def test_inf_spill_neighbour_survives_ods_reload_uno(ctx, doc):
     """±inf spill neighbours become #NUM! (503), ISERROR true, and survive ODS store and reload."""
-    from com.sun.star.beans import PropertyValue
 
     sheet = doc.getCurrentController().getActiveSheet()
     st = WorkbookState.for_doc(doc)
@@ -795,7 +795,7 @@ def test_inf_spill_neighbour_survives_ods_reload_uno(ctx, doc):
                     assert rc.getError() == 503
                     assert rc.getString() == "#NUM!"
             finally:
-                reloaded.close(True)
+                TestingFactory.close_doc(reloaded)
     finally:
         WorkbookState.forget_key(st.key)
 
@@ -804,7 +804,6 @@ def test_inf_spill_neighbour_survives_ods_reload_uno(ctx, doc):
 @with_native_doc("calc")
 def test_py_spill_cut_paste_leaves_block_and_drops_record_uno(ctx, doc):
     """Moving only the formula cell via moveRange drops the record, leaves old values, and refreshes used_ends."""
-    from com.sun.star.table import CellRangeAddress
     from plugin.calc.python.sheet_modify import flush_sheet_modify_pass_for_tests
 
     sheet = doc.getCurrentController().getActiveSheet()
@@ -924,7 +923,6 @@ def test_py_spill_user_formula_in_rect_blocks_uno(ctx, doc):
 def test_py_spill_old_registry_format_reloads_as_rect_uno(ctx, doc):
     """Old per-cell registry payloads load as bounding-box rectangles across ODS and XLSX and save as rows/cols."""
     import json
-    from com.sun.star.beans import PropertyValue
     from plugin.calc.python.spill import arm_spill_registry, save_spill_registry_for_doc
     from plugin.doc.udprops import get_document_property, set_document_property
 
@@ -969,4 +967,4 @@ def test_py_spill_old_registry_format_reloads_as_rect_uno(ctx, doc):
                 assert saved[f"{sheet_name}:0,0"] == {"code": "x", "rows": 3, "cols": 2}
             finally:
                 WorkbookState.forget_key(rst.key)
-                reloaded.close(True)
+                TestingFactory.close_doc(reloaded)

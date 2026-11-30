@@ -13,6 +13,7 @@ from typing import Any
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from tests.testing_utils import TestingFactory
 
 
 def _hidden_writer(ctx: Any) -> Any:
@@ -78,7 +79,7 @@ def test_user_row_color_does_not_bleed_into_previous_answer(ctx):
         assert runs[-1][0].endswith("second question"), runs
         assert runs[-1][1] == theme.user_color, "user row lost its color: %r" % runs
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -110,7 +111,7 @@ def test_html_body_range_covers_the_imported_list(ctx):
         assert "alpha" in seen[-1] and "beta" in seen[-1], "body range missed the list: %r" % seen
         assert "first question" not in seen[-1], "body range reached the previous row: %r" % seen
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 def _list_labels(doc: Any) -> list[tuple[str, str]]:
@@ -146,7 +147,7 @@ def test_leading_list_numbers_every_item(ctx):
         assert ("letter", "A.") in labels, labels
         assert "\u200b" not in doc.getText().getString()
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -194,7 +195,7 @@ def test_list_and_quote_paragraph_properties(ctx):
         assert by_text["code"]["ParaStyleName"] == "Preformatted Text", by_text["code"]
         assert by_text["code"]["ParaLeftMargin"] == 0, by_text["code"]
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -231,7 +232,7 @@ def test_autolinked_quoted_sheet_ref_navigates_uno(ctx, doc):
             if addr is not None:
                 break
     finally:
-        hidden.close(True)
+        TestingFactory.close_doc(hidden)
 
     assert addr == "My Sheet.C3"
     assert navigate_to_cell(doc, addr) is True

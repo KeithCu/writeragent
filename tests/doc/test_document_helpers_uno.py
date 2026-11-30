@@ -1,6 +1,7 @@
 
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 
 @native_test
@@ -165,7 +166,7 @@ def test_scratch_documents_excluded_from_open_documents_and_events_uno(ctx):
         if scratch_doc is not None:
             best_effort(lambda: close_scratch_document(scratch_doc), "close scratch draw doc")
         if user_hidden is not None:
-            best_effort(lambda: user_hidden.close(True), "close user hidden calc doc")
+            best_effort(lambda: TestingFactory.close_doc(user_hidden), "close user hidden calc doc")
 
 
 @native_test
@@ -189,14 +190,13 @@ def test_page_count_in_print_preview_uno(ctx):
         else:
             raise AssertionError("Expected UnoObjectError for get_page_for_paragraph in Print Preview")
     finally:
-        best_effort(lambda: doc.close(True), "close preview writer doc")
+        best_effort(lambda: TestingFactory.close_doc(doc), "close preview writer doc")
 
 
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_chat_context_objects_leave_out_struck_text_uno(ctx, doc):
     """The chat-context object lines show a frame's text and an anchor excerpt without pending deletions."""
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
     from plugin.doc.document_helpers import get_document_context_for_chat
     from tests.writer.doc_builders import reset_body, strike_substring
 

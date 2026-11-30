@@ -8,7 +8,6 @@ import importlib
 import logging
 import os
 import threading
-import _thread
 from typing import Any
 from unittest.mock import patch, MagicMock
 
@@ -17,6 +16,7 @@ import pytest
 # Import after possible env setup in specific tests; we mutate the module flags for isolation.
 import plugin.framework.thread_guard as tg
 from plugin.framework.queue_executor import MainThread, Policy, install_from_environ, main
+from tests.testing_utils import run_in_dummy_thread
 
 
 @pytest.fixture(autouse=True)
@@ -807,24 +807,6 @@ def test_pyuno_callable_is_not_proxied(monkeypatch):
         tg.GUARD_ON = saved_guard
 
 
-def _run_in_dummy_thread(fn: Any, timeout: float = 5.0) -> None:
-    done = threading.Event()
-    exc: list[BaseException] = []
-
-    def target() -> None:
-        try:
-            fn()
-        except BaseException as err:
-            exc.append(err)
-        finally:
-            done.set()
-
-    _thread.start_new_thread(target, ())
-    assert done.wait(timeout=timeout), "Dummy thread timed out"
-    if exc:
-        raise exc[0]
-
-
 @pytest.fixture
 def _guard_testing_env() -> Any:
     was_guard = tg.GUARD_ON
@@ -852,7 +834,7 @@ def test_untagged_dummy_is_allowed(_guard_testing_env: None) -> None:
         assert main.is_current() is True
         tg.assert_main_thread("get_runtime_uid")
 
-    _run_in_dummy_thread(worker)
+    run_in_dummy_thread(worker)
 
 
 def test_real_worker_still_flagged(_guard_testing_env: None) -> None:
@@ -886,7 +868,7 @@ def test_tagged_dummy_still_flagged(_guard_testing_env: None) -> None:
         finally:
             tg.set_background_task(None)
 
-    _run_in_dummy_thread(worker)
+    run_in_dummy_thread(worker)
 
 
 def test_designated_hook_wins(_guard_testing_env: None) -> None:
@@ -896,7 +878,7 @@ def test_designated_hook_wins(_guard_testing_env: None) -> None:
     def worker() -> None:
         assert main.is_current() is False
 
-    _run_in_dummy_thread(worker)
+    run_in_dummy_thread(worker)
 
 
 def test_helper_does_not_tag_python_main_thread(_guard_testing_env: None) -> None:
@@ -909,7 +891,7 @@ def test_helper_does_not_tag_python_main_thread(_guard_testing_env: None) -> Non
             assert main.is_current() is False
         assert tg.get_background_task_name() is None
 
-    _run_in_dummy_thread(worker)
+    run_in_dummy_thread(worker)
 
 
 def test_sync_host_dispatch_preserves_pyuno_exception_and_restores_flag(_guard_testing_env: None) -> None:
@@ -945,4 +927,4 @@ def test_background_if_dummy_thread_preserves_pyuno_exception(_guard_testing_env
         assert caught_dummy.value is err_dummy
         assert tg.get_background_task_name() is None
 
-    _run_in_dummy_thread(worker)
+    run_in_dummy_thread(worker)

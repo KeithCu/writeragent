@@ -43,18 +43,6 @@ IGNORED_TESTS = (
     "tests/chatbot/test_sidebar_test_hooks.py",
 )
 
-# Only tests that cannot detect the stripped tree themselves (thread_guard stub, dev-only flags).
-# Stripped log/assert/path tests skip in-test via tests/harness/strip_bundle.py; -k is a substring match, so prefer that.
-DESELECTED_K = (
-    "test_sync_tool_marshaled_from_background",
-    "test_call_timeout",
-    "test_execute_python_addin_from_background_thread",
-    # OnLoadFinished inlines Collabora rewrite on untagged Dummy only in dev (UNTAGGED_DUMMY_IS_CURRENT).
-    "test_onload_collabora_rewrite_inlines_on_untagged_dummy",
-    # --strip replaces thread_guard.py with a no-op stub (no _notify_thread_violation or active proxy).
-    "test_grep_nearby_files_runs_uno_only_when_current",
-)
-
 
 def _make_uno_env(
     lo_python: str,
@@ -200,8 +188,7 @@ def main(argv: list[str]) -> int:
             pytest_cmd.append("--timeout-method=thread")
         for ignore in IGNORED_TESTS:
             pytest_cmd.append(f"--ignore={ignore}")
-        k_expr = "not " + " and not ".join(DESELECTED_K)
-        pytest_cmd.extend(["-k", k_expr, "tests"])
+        pytest_cmd.append("tests")
 
         pytest_env = os.environ.copy()
         pytest_env["PYTHONPATH"] = str(root)

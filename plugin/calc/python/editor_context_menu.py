@@ -181,3 +181,12 @@ def install_calc_cell_context_menu(ctx: Any) -> None:
         _install_doc_event_listener(ctx)
     except Exception:
         log.debug("python_editor_context_menu: install failed", exc_info=True)
+
+
+def reset_for_tests() -> None:
+    """Clear tracked controllers, cached interceptor, and global view listener (tests only)."""
+    global _doc_listener, _interceptor
+    with _lock:
+        _registered_controllers.clear()
+        _doc_listener = None
+        _interceptor = None

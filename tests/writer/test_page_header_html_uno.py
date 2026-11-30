@@ -27,6 +27,13 @@ from plugin.tests.testing_utils import (
 )
 from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
 from tests.writer.doc_builders import body_shape, list_redline_types
+from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.beans import PropertyValue
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.PageNumberType import CURRENT
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
+from com.sun.star.util import DateTime as UnoDateTime
 
 # Known-good 1x1 PNG (not the truncated IDAT that libpng rejects).
 _PNG_BYTES = base64.b64decode(
@@ -104,7 +111,6 @@ def test_page_number_field_survives_html_roundtrip(ctx, doc):
     cur.gotoEnd(False)
     field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
     try:
-        from com.sun.star.text.PageNumberType import CURRENT
 
         field.setPropertyValue("PageNumberType", CURRENT)
         field.setPropertyValue("NumberingType", 4)
@@ -385,7 +391,6 @@ def _setup_header_with_field_and_logo(doc, ctx):
     cur.gotoEnd(False)
     field = doc.createInstance("com.sun.star.text.textfield.PageNumber")
     try:
-        from com.sun.star.text.PageNumberType import CURRENT
         field.setPropertyValue("PageNumberType", CURRENT)
         field.setPropertyValue("NumberingType", 4)
     except Exception:
@@ -589,7 +594,6 @@ def test_header_custom_style_read_reports_margin_uno(ctx, doc):
 @with_native_doc("writer")
 def test_header_read_does_not_repeat_run_formatting_uno(ctx, doc):
     """Header reads paint runs after plain insertion so formatting never leaks across runs."""
-    from com.sun.star.awt.FontSlant import ITALIC
     from plugin.writer.html_export import xtext_to_content
 
     style, _name = _style(doc)
@@ -715,7 +719,6 @@ def test_header_read_skips_tracked_deletions_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_read_graphic_position_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
     from plugin.writer.html_export import xtext_to_content
     from plugin.writer.record_changes import record_changes
 
@@ -894,7 +897,6 @@ def test_header_table_recorded_accept_uno(ctx, doc):
 @with_native_doc("writer")
 def test_header_table_cell_as_character_logo_round_trip_uno(ctx, doc):
     import uno
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -966,7 +968,6 @@ def _insert_header_logo(doc, target_text, img_path, anchor_type, *, name="LogoPi
 # for the XHTML export; ~8 s on Linux CI, 15-33 s on Windows runners.
 @native_test(timeout=90)
 def test_header_logo_roundtrip_matrix_uno(ctx):
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
     img_path = _write_temp_png_file()
     try:
@@ -1023,7 +1024,7 @@ def test_header_logo_roundtrip_matrix_uno(ctx):
                         doc.getUndoManager().undo()
                         assert doc.getGraphicObjects().getCount() == 1
                     finally:
-                        doc.close(True)
+                        TestingFactory.close_doc(doc)
     finally:
         os.unlink(img_path)
 
@@ -1031,7 +1032,6 @@ def test_header_logo_roundtrip_matrix_uno(ctx):
 @native_test
 @with_native_doc("writer")
 def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
     from unittest.mock import patch
     from plugin.framework.uno_context import execute_dispatch
     from plugin.writer import html_import
@@ -1070,7 +1070,6 @@ def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
 
         # Recording: Accept and Reject each leave one logo for AT_PARAGRAPH, AS_CHARACTER,
         # AT_CHARACTER, and a cell original (fresh doc per case).
-        from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
 
         for rec_in_cell, rec_anchor in (
             (False, AT_PARAGRAPH),
@@ -1124,7 +1123,7 @@ def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
                     rdoc.getGraphicObjects().getCount(),
                 )
             finally:
-                rdoc.close(True)
+                TestingFactory.close_doc(rdoc)
 
         # Recorded AT_CHARACTER at the end of the last paragraph: 1-para header keeps the
         # surviving original; 2-para header deletes it on Accept and keeps the restored copy.
@@ -1152,7 +1151,7 @@ def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
                 execute_dispatch(ctx, rctrl, ".uno:AcceptAllTrackedChanges")
                 assert rdoc.getGraphicObjects().getCount() == 1, two_paras
             finally:
-                rdoc.close(True)
+                TestingFactory.close_doc(rdoc)
 
         # Edge: wrapper copied from another region (body) creates a new logo in header and leaves body untouched.
         header.setString("")
@@ -1374,8 +1373,6 @@ def test_header_html_decodes_html5_entities_uno(ctx, doc):
 
 
 def _insert_at_para_logo(ctx, doc, header, at_end: bool, name: str = "LogoPic") -> None:
-    from com.sun.star.beans import PropertyValue
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
     fd, img_path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
@@ -1610,7 +1607,7 @@ def test_header_recorded_leading_table_rewrites_do_not_grow_uno(ctx):
                 elif case in ("tb", "t_empty"):
                     assert rejected == ["P:", *orig], (case, html, rejected)
             finally:
-                rdoc.close(True)
+                TestingFactory.close_doc(rdoc)
 
         # Accept All & Undo/Redo stability on one recorded write.
         rdoc = TestingFactory.create_native_doc(ctx, "writer")
@@ -1631,7 +1628,7 @@ def test_header_recorded_leading_table_rewrites_do_not_grow_uno(ctx):
             accepted = _header_structure(header)
             assert accepted == ["T", "P:z", "P:"], (case, accepted)
         finally:
-            rdoc.close(True)
+            TestingFactory.close_doc(rdoc)
 
 
 @native_test
@@ -1681,7 +1678,7 @@ def test_header_recorded_heading_does_not_leak_uno(ctx):
             assert h1_para.getPropertyValue("ParaTopMargin") == h1_style.getPropertyValue("ParaTopMargin"), recording
             assert h1_para.getPropertyValue("ParaBottomMargin") == h1_style.getPropertyValue("ParaBottomMargin"), recording
         finally:
-            rdoc.close(True)
+            TestingFactory.close_doc(rdoc)
 
 
 @native_test
@@ -1708,14 +1705,13 @@ def test_header_field_round_trip_keeps_spacing_uno(ctx):
                 assert res["status"] == "ok", res
             assert header.getString() == expected, (html, header.getString(), expected)
         finally:
-            rdoc.close(True)
+            TestingFactory.close_doc(rdoc)
 
 
 @native_test
 def test_header_read_joins_paragraphs_like_accept_uno(ctx):
     import re
     import uno
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.uno_context import enum_has_more, execute_dispatch
 
@@ -1776,7 +1772,7 @@ def test_header_read_joins_paragraphs_like_accept_uno(ctx):
         assert expected == [("p", "keeptail"), ("p", ""), ("p", "after")], expected
         assert read_items == expected, (read_items, expected)
     finally:
-        rdoc.close(True)
+        TestingFactory.close_doc(rdoc)
 
     # 2. Wholly struck Heading 1 lead joined to live Header paragraph takes Header style.
     rdoc = TestingFactory.create_native_doc(ctx, "writer")
@@ -1804,7 +1800,7 @@ def test_header_read_joins_paragraphs_like_accept_uno(ctx):
         assert expected == [("p", "Body")], expected
         assert read_items == expected, (read_items, expected)
     finally:
-        rdoc.close(True)
+        TestingFactory.close_doc(rdoc)
 
     # 3. Dropped struck last paragraph hands its surviving logo to the paragraph before it.
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
@@ -1838,7 +1834,7 @@ def test_header_read_joins_paragraphs_like_accept_uno(ctx):
             assert "Live" in got["content"] and "LastGone" not in got["content"], got["content"]
             assert got["content"].count("<img") == 1, got["content"]
         finally:
-            rdoc.close(True)
+            TestingFactory.close_doc(rdoc)
     finally:
         if os.path.exists(img_path):
             os.unlink(img_path)
@@ -1847,7 +1843,6 @@ def test_header_read_joins_paragraphs_like_accept_uno(ctx):
 @native_test
 def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
     import uno
-    from com.sun.star.text.TextContentAnchorType import AT_CHARACTER, AT_PARAGRAPH
     from plugin.framework.uno_context import execute_dispatch
 
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
@@ -1887,7 +1882,7 @@ def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
             execute_dispatch(ctx, rdoc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
             assert rdoc.getDrawPage().getCount() == 1
         finally:
-            rdoc.close(True)
+            TestingFactory.close_doc(rdoc)
 
         # Struck AT_PARAGRAPH logo inside a live cell has no <img> in header read.
         rdoc = TestingFactory.create_native_doc(ctx, "writer")
@@ -1922,7 +1917,7 @@ def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
             execute_dispatch(ctx, rdoc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
             assert rdoc.getDrawPage().getCount() == 0
         finally:
-            rdoc.close(True)
+            TestingFactory.close_doc(rdoc)
     finally:
         if os.path.exists(img_path):
             os.unlink(img_path)
@@ -1931,7 +1926,6 @@ def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
 @native_test
 @with_native_doc("writer")
 def test_header_write_keeps_picture_link_target_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1988,8 +1982,6 @@ def test_page_set_header_preserves_tex_backslashes_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_page_count_keeps_visible_numbering_uno(ctx, doc):
-    from com.sun.star.style.BreakType import PAGE_BEFORE
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
     body = doc.getText()
     body.setString("Page 1")
@@ -2031,7 +2023,6 @@ def test_header_page_count_keeps_visible_numbering_uno(ctx, doc):
 @native_test
 def test_header_fields_keep_properties_on_roundtrip_uno(ctx):
     """Header file-name, fixed date/author, and chapter fields keep properties across page_get -> page_set."""
-    from com.sun.star.util import DateTime as UnoDateTime
 
     with tempfile.TemporaryDirectory() as td:
         doc = TestingFactory.create_native_doc(ctx, "writer")
@@ -2135,7 +2126,7 @@ def test_header_fields_keep_properties_on_roundtrip_uno(ctx):
             assert rf_ch.getPropertyValue("ChapterFormat") == 2
             assert rf_ch.getPropertyValue("Level") == 1
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
         assert os.listdir(td) == ["contract.odt"], os.listdir(td)
 
 

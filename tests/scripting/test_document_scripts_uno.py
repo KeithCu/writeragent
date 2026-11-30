@@ -43,7 +43,7 @@ def test_document_scripts_survive_save_reopen(ctx):
             file_url = uno.systemPathToFileUrl(saved_path)
             doc.storeAsURL(file_url, ())
         finally:
-            doc.close(True)
+            TestingFactory.close_doc(doc)
 
         reopened = desktop.loadComponentFromURL(file_url, "_blank", 0, (_hidden_prop(),))
         try:
@@ -52,7 +52,7 @@ def test_document_scripts_survive_save_reopen(ctx):
             raw = reopened.getDocumentProperties().UserDefinedProperties.getPropertyValue(DOCUMENT_SCRIPTS_UDPROP)
             assert "RoundTrip" in str(raw)
         finally:
-            reopened.close(True)
+            TestingFactory.close_doc(reopened)
 
 
 @native_test

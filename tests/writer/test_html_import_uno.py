@@ -6,6 +6,7 @@
 
 import os
 import re
+import shutil
 from typing import Any
 
 import uno  # noqa: F401
@@ -13,7 +14,13 @@ import uno  # noqa: F401
 from plugin.doc.text_helpers import normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
-from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    linked_logo_for_test,
+    logo_32_path,
+    native_writer_tool_context,
+    with_native_doc,
+)
 from tests.writer.doc_builders import (
     accept_all_changes,
     body_paragraphs,
@@ -25,6 +32,12 @@ from tests.writer.doc_builders import (
     reset_body,
     seed_styled_body,
 )
+from com.sun.star.awt.FontWeight import BOLD
+from com.sun.star.lang import Locale
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
+from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 def _ruby_portions(doc: Any) -> list[tuple[str, str, str | None]]:
@@ -423,16 +436,10 @@ def test_html_import_live_roundtrip_fields_and_image_uno(ctx: Any, doc: Any) -> 
         f"proj6_re={proj6_re} != proj6={proj6}"
     )
 
-    directory = os.path.dirname(os.path.abspath(__file__))
-    while directory and not os.path.exists(os.path.join(directory, "pyproject.toml")):
-        parent = os.path.dirname(directory)
-        if parent == directory:
-            break
-        directory = parent
-    logo = os.path.join(directory, "extension", "assets", "logo_32.png")
-    if os.path.isfile(logo):
+    linked_logo, cleanup_dir = linked_logo_for_test(logo_32_path())
+    try:
         doc.getText().setString("")
-        insert_image(ctx, doc, logo, 32, 32, add_to_gallery=False, add_frame=False)
+        insert_image(ctx, doc, linked_logo, 32, 32, add_to_gallery=False, add_frame=False)
         count_before = len(doc.getGraphicObjects().getElementNames())
         got_img = GetDocumentContent().execute(tool_ctx, scope="full", include_images=False)
         assert got_img.get("status") == "ok", got_img
@@ -448,6 +455,9 @@ def test_html_import_live_roundtrip_fields_and_image_uno(ctx: Any, doc: Any) -> 
         assert res_img.get("status") == "ok", res_img
         count_after = len(doc.getGraphicObjects().getElementNames())
         assert count_after == count_before
+    finally:
+        if cleanup_dir:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
 
 
 def _assert_hanging_paragraph(para: Any) -> None:
@@ -1465,7 +1475,6 @@ def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any)
 @with_native_doc("writer")
 def test_full_document_does_not_inherit_old_character_formatting_uno(ctx: Any, doc: Any) -> None:
     """full_document drops old Char* formatting and character style while keeping language."""
-    from com.sun.star.lang import Locale
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -1939,7 +1948,6 @@ def test_paragraph_after_recorded_replace_stays_readable_uno(ctx: Any, doc: Any)
 @native_test
 @with_native_doc("writer")
 def test_end_insert_continues_direct_font_uno(ctx: Any, doc: Any) -> None:
-    from com.sun.star.style.BreakType import PAGE_BEFORE
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.record_changes import record_changes
 
@@ -2372,7 +2380,6 @@ def _first_text_portion_props(para: Any) -> dict[str, Any]:
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_replace_drops_old_formatting_uno(ctx: Any, doc: Any) -> None:
     """Whole-paragraph search/selection replace drops direct char formatting while keeping paragraph layout and language."""
-    from com.sun.star.lang import Locale
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -2490,7 +2497,6 @@ def test_whole_paragraph_replace_drops_old_formatting_uno(ctx: Any, doc: Any) ->
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_replace_undo_restores_formatting_uno(ctx: Any, doc: Any) -> None:
     """Untracked whole-paragraph replace Undo restores old direct character/paragraph formatting."""
-    from com.sun.star.lang import Locale
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -2677,7 +2683,6 @@ def test_whole_paragraph_list_replaces_bold_paragraph_uno(ctx: Any, doc: Any) ->
 @native_test
 def test_full_document_undo_restores_formatting_uno(ctx: Any) -> None:
     """Untracked full_document Undo restores formatting of a lone paragraph; reuse=False because a reused doc can hide formatting loss."""
-    from com.sun.star.lang import Locale
     from plugin.framework.config import get_config, save
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -2987,7 +2992,6 @@ def test_failed_insert_on_full_undo_stack_does_not_undo_prior_insert_uno(ctx: An
 @with_native_doc("writer", reuse=False)
 def test_full_document_language_from_first_paragraph_uno(ctx: Any, doc: Any) -> None:
     """full_document keeps the first old body character's language in every mode."""
-    from com.sun.star.lang import Locale
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -3190,9 +3194,6 @@ def test_table_then_trailing_inline_keeps_next_paragraph_uno(ctx: Any, doc: Any)
 def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: Any, doc: Any) -> None:
     """DOCX-reloaded numbered, justified clause keeps layout/font on <p> and resets on headings/lists/other styles."""
     import tempfile
-    from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
-    from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -3332,7 +3333,7 @@ def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: An
                         assert bool(paras[2].getPropertyValue("NumberingIsNumber")) is True
                         assert labels[0] == "1." and labels[-1] == "2."
                 finally:
-                    d.close(True)
+                    TestingFactory.close_doc(d)
     finally:
         tmpdir.cleanup()
         save({flag: prev})
@@ -3405,7 +3406,6 @@ def test_whole_paragraph_same_style_keeps_borders_and_background_uno(ctx: Any, d
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_text_body_data_lo_para_overrides_alignment_uno(ctx: Any, doc: Any) -> None:
     """Text body host with direct justification lets data-lo-para="text-align:right" win."""
-    from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -3463,7 +3463,6 @@ def test_whole_paragraph_text_body_data_lo_para_overrides_alignment_uno(ctx: Any
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_same_style_restore_anchor_positions_uno(ctx: Any, doc: Any) -> None:
     """Same-style restore works when target is first in text or follows a table (off and Accept)."""
-    from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -3512,7 +3511,6 @@ def test_whole_paragraph_same_style_restore_anchor_positions_uno(ctx: Any, doc: 
 @with_native_doc("writer", reuse=False)
 def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: Any) -> None:
     """Single-item <ul> on a directly bulleted host paragraph keeps its bullet and layout via _direct_list_tag."""
-    from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -3696,8 +3694,6 @@ def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: 
 @with_native_doc("writer", reuse=False)
 def test_block_insert_on_empty_paragraph_preserves_page_break_and_bookmark_uno(ctx: Any, doc: Any) -> None:
     """Block insert (<p> or <table>) on an empty paragraph preserves page break, page style, and bookmark."""
-    from com.sun.star.style.BreakType import PAGE_BEFORE
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.writer.html_import import insert_content_at_position
 
     try:
@@ -3776,8 +3772,6 @@ def test_block_insert_on_empty_paragraph_preserves_page_break_and_bookmark_uno(c
 @with_native_doc("writer", reuse=False)
 def test_table_insert_on_empty_paragraph_respects_direct_vs_style_page_break_uno(ctx: Any, doc: Any) -> None:
     """Table insert before a direct page break keeps it; before a style page break drops the empty line."""
-    from com.sun.star.style.BreakType import PAGE_BEFORE
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.writer.html_import import insert_content_at_position
 
     text = doc.getText()
@@ -3830,7 +3824,6 @@ def test_table_insert_on_empty_paragraph_respects_direct_vs_style_page_break_uno
 @with_native_doc("writer", reuse=False)
 def test_raise_if_pending_changes_untracked_scope_uno(ctx: Any, doc: Any) -> None:
     """Header inserts and body Format redlines pass; body table-cell inserts refuse when untracked."""
-    from com.sun.star.awt.FontWeight import BOLD
     from plugin.doc.text_helpers import iter_elements, redline_bounds
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer import review_authors
@@ -4002,7 +3995,6 @@ def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -
     """Whole-paragraph replace shapes preserve page breaks, styles, numbering, and ODF round-trip."""
     import os
     import tempfile
-    from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 

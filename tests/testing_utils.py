@@ -13,10 +13,13 @@
 #                      writer_services_tool_context
 #   HTTP mocks       — create_mock_http_response
 
+import _thread
+from collections.abc import Callable
 import contextlib
 import os
 import struct
 import sys
+import threading
 import zlib
 from typing import Any
 from unittest.mock import MagicMock
@@ -271,13 +274,34 @@ def forget_office_documents() -> None:
     _set_windows_hidden_open_bitmap(False)
     _clear_windows_math_ole_uids()
     # Lazy imports: testing_utils is loaded by lightweight unit tests that never import Calc.
+    from plugin.calc.python.editor_context_menu import reset_for_tests as reset_context_menu_for_tests
     from plugin.calc.python.workbook_lifecycle import reset_listeners_for_tests
     from plugin.calc.python.workbook_state import WorkbookState
+    from plugin.doc.document_helpers import reset_listeners_for_tests as reset_doc_listeners_for_tests
     from plugin.framework import scratch_writer
+    from plugin.notebook.notebook_controls import (
+        reset_listeners_for_tests as reset_notebook_listeners_for_tests,
+    )
+    from plugin.writer.review_view_attachment import reset_for_tests as reset_review_for_tests
 
     reset_listeners_for_tests()
+    reset_context_menu_for_tests()
+    reset_notebook_listeners_for_tests()
+    reset_doc_listeners_for_tests()
+    reset_review_for_tests()
     WorkbookState.reset_for_tests()
     scratch_writer.reset_for_tests()
+
+
+def reinstall_office_hooks_for_tests(ctx: Any) -> None:
+    """Re-install every office-scoped UNO hook after ``forget_office_documents()``."""
+    from plugin.doc.document_helpers import reinstall_open_doc_types_listener
+    from plugin.menu_handlers import install_office_hooks
+    from plugin.writer.review_view_attachment import install as install_review_view_attachment
+
+    install_office_hooks(ctx)
+    reinstall_open_doc_types_listener()
+    install_review_view_attachment(ctx)
 
 
 def _windows_leftover_open() -> int:
@@ -2241,3 +2265,68 @@ def logo_32_path() -> str:
             break
         directory = parent
     raise FileNotFoundError("logo_32.png not found")
+
+
+def linked_logo_for_test(logo: str | None = None) -> tuple[str, str | None]:
+    """Return ``(path, cleanup_dir)`` for a copy of *logo* outside ``tempfile.gettempdir()``.
+
+    ``_should_link_image_path`` embeds files under ``tempfile.gettempdir()``, so
+    when the checkout itself lives under ``/tmp`` (as in ``make release``), the
+    test must copy the fixture into a writable directory outside tempdir.
+    """
+    import shutil
+    import tempfile
+    import unittest
+
+    from plugin.writer.images.image_tools import _should_link_image_path
+
+    if logo is None:
+        logo = logo_32_path()
+    if _should_link_image_path(logo):
+        return logo, None
+
+    candidates: list[str] = []
+    xdg_cache = os.environ.get("XDG_CACHE_HOME")
+    if xdg_cache:
+        candidates.append(xdg_cache)
+    home = os.path.expanduser("~")
+    if home and home != "~":
+        candidates.append(os.path.join(home, ".cache"))
+        candidates.append(home)
+
+    for base in candidates:
+        try:
+            os.makedirs(base, exist_ok=True)
+            tmp_dir = tempfile.mkdtemp(prefix="wa_linked_img_", dir=base)
+        except OSError:
+            continue
+        dst = os.path.join(tmp_dir, os.path.basename(logo))
+        try:
+            shutil.copyfile(logo, dst)
+            if _should_link_image_path(dst):
+                return dst, tmp_dir
+        except OSError:
+            pass
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    raise unittest.SkipTest("No writable directory outside tempfile.gettempdir() for linked-image test")
+
+
+def run_in_dummy_thread(fn: Callable[[], None], timeout: float = 5.0) -> None:
+    """Run *fn* on a raw ``_thread`` (which Python sees as ``threading._DummyThread``)."""
+    done = threading.Event()
+    exc: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            fn()
+        except BaseException as err:
+            exc.append(err)
+        finally:
+            done.set()
+
+    _thread.start_new_thread(target, ())
+    if not done.wait(timeout):
+        raise TimeoutError(f"Dummy thread failed to finish within {timeout} s")
+    if exc:
+        raise exc[0]

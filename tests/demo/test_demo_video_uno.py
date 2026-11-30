@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from plugin.testing_runner import native_test, setup, teardown
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 DEMO_DIR = Path(os.environ.get("WRITERAGENT_DEMO_DIR", "build/demo")).resolve()
 REPORT = "WriterAgent_Enterprises_Q2_Review.odt"
@@ -219,7 +220,6 @@ def _wait_idle(controls: dict[str, Any], timeout: float) -> bool:
 
 def _type_into_document(doc, text: str) -> None:
     """Type *text* at the end of the Writer body, one char at a time (grammar scene)."""
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore[import-not-found]
 
     body = doc.Text
     cur = body.createTextCursor()

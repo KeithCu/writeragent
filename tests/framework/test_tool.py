@@ -1499,6 +1499,9 @@ class TestToolRegistryMainThreadMarshal:
     """Sync tools invoked via ToolRegistry.execute run on the logical main thread."""
 
     def test_sync_tool_marshaled_from_background(self, uno_thread_safety) -> None:
+        from tests.harness.strip_bundle import skip_if_release_build
+
+        skip_if_release_build("release bundles stub thread_guard")
         threads_seen: list = []
 
         class DummySync(ToolBase):

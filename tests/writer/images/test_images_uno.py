@@ -16,6 +16,7 @@ from plugin.writer.images.images import ImageDelete, ImageGetInfo, ImageInsert, 
 from plugin.draw.shapes import DeleteShape
 from tests.writer.doc_builders import list_redline_types, list_redlines
 from tests.writer.docx_objects_fixture import build_docx_objects_doc
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 @native_test
@@ -120,7 +121,7 @@ def test_docx_rotated_pictures_listed_and_deleted_uno(ctx, doc):
         )
     finally:
         try:
-            reloaded.close(True)
+            TestingFactory.close_doc(reloaded)
         except Exception:
             pass
         if os.path.exists(docx_path):
@@ -175,7 +176,6 @@ def test_image_insert_and_delete_tracked_uno(ctx, doc):
         text = doc.getText()
 
         # Body middle, empty paragraph, header, and table cell while recording
-        from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
         text.setString("")
         setup_cur = text.createTextCursor()

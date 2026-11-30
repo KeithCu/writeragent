@@ -19,6 +19,7 @@ from plugin.tests.testing_utils import unique_png_bytes, with_native_doc
 from plugin.vision.vision_runner import run_and_insert_vision_for_selection, run_trusted_vision
 from plugin.writer.images.image_tools import insert_image_at_locator
 from tests.writer.doc_builders import accept_all_changes
+from tests.testing_utils import TestingFactory
 
 _PNG_COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
 
@@ -591,7 +592,7 @@ def test_mock_ocr_reports_image_kept_when_delete_cannot_be_tracked_uno(ctx, doc)
 def test_named_image_on_closed_document_is_document_disposed_uno(ctx, doc):
     fixture = _build_labeled_fixture(ctx, doc, image_count=1)
     try:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
         with patch("plugin.vision.vision_runner.run_vision") as mock_run_vision:
             try:
                 run_trusted_vision(ctx, doc, helper="extract_structure", params={"image_name": fixture["names"][0]})

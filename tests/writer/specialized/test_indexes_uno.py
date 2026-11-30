@@ -17,6 +17,7 @@ from plugin.writer.specialized.indexes import (
     IndexesUpdateAll,
 )
 from tests.writer.doc_builders import body_texts, list_redline_types, list_redlines, reject_all_changes
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 @native_test
@@ -1088,7 +1089,6 @@ def test_index_create_recorded_search_and_pending_change_guard_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
 
     # 2. Unrecorded ["a", "head MATCH", "b"] gives no extra empty paragraph
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
     text.setString("")
     cur2 = text.createTextCursor()
@@ -1136,7 +1136,6 @@ def _clear_indexes(doc):
 @with_native_doc("writer")
 def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
     from unittest.mock import patch
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.framework.uno_context import execute_dispatch
 
     tctx = native_writer_tool_context(doc, ctx)
@@ -1213,7 +1212,6 @@ def test_index_create_search_in_record_mode_accept_and_reject_uno(ctx, doc):
 @with_native_doc("writer")
 def test_index_add_mark_in_record_mode_accept_and_reject_uno(ctx, doc):
     from unittest.mock import patch
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.uno_context import enum_has_more, execute_dispatch
 

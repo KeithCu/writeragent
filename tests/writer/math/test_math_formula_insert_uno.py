@@ -15,6 +15,7 @@ from plugin.tests.testing_utils import with_native_doc
 from plugin.writer import html_import
 from plugin.writer.math.math_mml_convert import MATH_CLSID, convert_mathml_to_starmath, insert_writer_math_formula
 from tests.writer.doc_builders import body_paragraphs, body_texts
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 def _merged_portions(para: Any) -> list[str]:
@@ -501,7 +502,6 @@ def test_mixed_math_import_paragraphs_styles_lists_cells_and_inline_uno(ctx: Any
             assert _merged_portions(a1_paras[0]) == ["cell ", "Frame", " end"]
 
             # 8. Mid-body failed conversion stays in place and keeps following paragraphs
-            from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
             _clear_untracked()
             doc.setPropertyValue("RecordChanges", False)
@@ -685,7 +685,6 @@ def test_math_tokens_across_soft_page_break_uno(ctx: Any, doc: Any) -> None:
 @native_test
 @with_native_doc("writer")
 def test_display_math_in_heading_stays_out_of_outline_uno(ctx: Any, doc: Any) -> None:
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.framework.uno_context import execute_dispatch
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent

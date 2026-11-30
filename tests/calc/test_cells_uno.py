@@ -10,6 +10,10 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from com.sun.star.awt import FontWeight
+from com.sun.star.awt.FontWeight import BOLD
+from com.sun.star.table import CellAddress
+from com.sun.star.table.CellContentType import TEXT
 
 
 def _range_payload(res):
@@ -22,7 +26,6 @@ def test_set_cell_style_bold_and_background(ctx, doc):
     active_sheet = doc.getCurrentController().getActiveSheet()
     _execute_calc_tool(doc, ctx, "set_style", {"range": "A1", "bold": True, "bg_color": "yellow"})
     cell = active_sheet.getCellByPosition(0, 0)
-    from com.sun.star.awt.FontWeight import BOLD
     assert cell.getPropertyValue("CharWeight") == BOLD, "Bold not set"
     assert cell.getPropertyValue("CellBackColor") == 0xFFFF00, "Background color not set"
 
@@ -848,8 +851,6 @@ def test_structure_on_named_sheet(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_set_style_on_single_cell_named_range(ctx, doc):
-    from com.sun.star.awt import FontWeight
-    from com.sun.star.table import CellAddress
 
     named_ranges = doc.NamedRanges
     if named_ranges.hasByName("StyleCell"):
@@ -868,7 +869,6 @@ def test_set_style_on_single_cell_named_range(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_write_named_range_mismatch_leaves_nothing_to_redo(ctx, doc):
-    from com.sun.star.table import CellAddress
 
     named_ranges = doc.NamedRanges
     if named_ranges.hasByName("Totals"):
@@ -899,7 +899,6 @@ def test_write_comma_prose_into_two_single_cells(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_write_reports_error_cells_numeric_text_and_apostrophe(ctx, doc):
-    from com.sun.star.table.CellContentType import TEXT
 
     res = _execute_calc_tool(
         doc,
@@ -1060,7 +1059,6 @@ def test_delete_structure_refuses_when_formulas_would_break(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_delete_structure_refuses_when_named_range_would_break(ctx, doc):
-    from com.sun.star.table import CellAddress
 
     sheet = doc.getSheets().getByIndex(0)
     for r in range(10):

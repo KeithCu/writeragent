@@ -23,6 +23,7 @@ from plugin.framework.errors import ToolExecutionError, UnoObjectError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from plugin.framework.uno_context import create_property_value
+from com.sun.star.table import CellAddress, CellRangeAddress
 
 
 def _fill_offset_table(doc) -> None:
@@ -193,7 +194,6 @@ def test_sheet_identity_used_range_grows(ctx, doc):
 @with_native_doc("calc")
 def test_named_range_identity_follows_current_bounds(ctx, doc):
     """{named_range} resolves referred cells at read time, not a stored A1."""
-    from com.sun.star.table import CellAddress
 
     sheet = doc.getSheets().getByIndex(0)
     sheet_name = sheet.getName()
@@ -244,7 +244,6 @@ def test_frozen_range_identity_does_not_grow(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_database_range_identity_reads_data_area(ctx, doc):
-    from com.sun.star.table import CellRangeAddress
 
     sheet = doc.getSheets().getByIndex(0)
     _sales_on_sheet(sheet)

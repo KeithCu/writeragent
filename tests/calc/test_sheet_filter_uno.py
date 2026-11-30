@@ -10,6 +10,7 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from com.sun.star.sheet import FilterOperator2
 
 
 @native_test
@@ -128,7 +129,6 @@ def test_calc_sheet_filter_invalid_range(ctx, doc):
 
 @native_test
 def test_filter_operator2_table_matches_live_uno(ctx):
-    from com.sun.star.sheet import FilterOperator2
     from plugin.calc.sheet_filter_criteria import FILTER_OPERATOR2_LABELS
 
     for code, name in enumerate(FILTER_OPERATOR2_LABELS):

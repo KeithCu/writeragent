@@ -13,6 +13,7 @@ failed to build. Mocked tests could not see this.
 from __future__ import annotations
 
 from plugin.testing_runner import native_test
+from com.sun.star.awt import Selection
 
 
 def _build(ctx):
@@ -98,7 +99,6 @@ def test_set_combo_items_fills_combobox_and_listbox_without_duplicates(ctx):
 
 @native_test
 def test_set_combo_items_without_selected_keeps_typed_text_and_caret(ctx):
-    from com.sun.star.awt import Selection
 
     from plugin.chatbot.dialogs import set_combo_items
 

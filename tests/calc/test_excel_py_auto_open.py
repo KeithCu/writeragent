@@ -146,8 +146,7 @@ def test_apply_dag_formulas_banks_long_scripts():
     assert not formula.startswith('=PY("')
 
 
-def test_apply_dag_formulas_defined_name_add_failure_rolls_back(monkeypatch):
-    import sys
+def test_apply_dag_formulas_defined_name_add_failure_rolls_back():
     from types import SimpleNamespace
 
     long_code = "x = data\n" + ("# pad\n" * 200)
@@ -166,7 +165,6 @@ def test_apply_dag_formulas_defined_name_add_failure_rolls_back(monkeypatch):
         raise RuntimeError("names locked")
 
     doc.NamedRanges = SimpleNamespace(hasByName=lambda _name: False, addNewByName=_boom)
-    monkeypatch.setitem(sys.modules, "uno", SimpleNamespace(createUnoStruct=lambda _name: None))
 
     errors = apply_dag_formulas_to_calc_doc(doc, report)
     assert any("script bank write failed" in e for e in errors)

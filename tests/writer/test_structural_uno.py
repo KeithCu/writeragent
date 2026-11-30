@@ -17,6 +17,10 @@ from plugin.writer.images.image_tools import graphic_from_bytes
 from plugin.doc.compound_undo import undo_titles
 from plugin.writer.structural import GetPageObjects, CloneHeadingBlock
 from tests.writer.doc_builders import body_texts, find_first, recording_as, reject_all_changes, reset_body, review_mode
+from com.sun.star.awt import Point, Size
+from com.sun.star.style.BreakType import PAGE_BEFORE
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
 @native_test
@@ -91,7 +95,6 @@ def test_get_page_objects_from_table_cell_resolves_page_two_uno(ctx, doc):
     raised RuntimeException, falling back to page 1 instead of page 2.
     """
     import time
-    from com.sun.star.style.BreakType import PAGE_BEFORE
 
     text = doc.getText()
     cursor = text.createTextCursor()
@@ -290,10 +293,6 @@ def _red_pixel_count(ctx: Any, png: bytes) -> int:
 @with_native_doc("writer", reuse=False)
 def test_page_get_objects_and_image_get_agree_on_first_page_uno(ctx, doc):
     """page_get_objects, image_get, nav_goto_page, and page:N locators all use 0-based pages."""
-    from com.sun.star.awt import Point, Size
-    from com.sun.star.style.BreakType import PAGE_BEFORE
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-    from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
     from plugin.doc.document_helpers import resolve_locator
     from plugin.framework.errors import ToolExecutionError
@@ -362,10 +361,6 @@ def test_page_get_objects_and_image_get_agree_on_first_page_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_page_get_objects_frames_include_text_boxes_uno(ctx, doc):
-    from com.sun.star.awt import Point, Size
-    from com.sun.star.style.BreakType import PAGE_BEFORE
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
     from plugin.writer.specialized.textframes import FrameGetInfo
 
@@ -468,7 +463,7 @@ def test_get_page_objects_print_preview_returns_tool_error_uno(ctx):
             assert res.get("status") == "error", res
             assert "Cannot resolve view cursor page:" in res.get("message", ""), res
     finally:
-        doc.close(True)
+        TestingFactory.close_doc(doc)
 
 
 def _heading_blocks_with_alice_changes(doc, ctx):

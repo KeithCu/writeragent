@@ -10,6 +10,7 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from com.sun.star.awt import FontWeight
 
 
 @native_test
@@ -124,7 +125,6 @@ def test_calc_conditional_formula_source_position(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_conditional_formatting_inline_style(ctx, doc):
-    from com.sun.star.awt import FontWeight
 
     _execute_calc_tool(doc, ctx, "write_range", {
         "range": ["C1:C3"],

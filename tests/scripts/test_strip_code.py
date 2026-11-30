@@ -6,13 +6,13 @@
 
 from __future__ import annotations
 
-import _thread
 import inspect
 import threading
 from typing import Any
 
 import plugin.framework.thread_guard as live_tg
 from scripts.strip_code import THREAD_GUARD_RELEASE_STUB
+from tests.testing_utils import run_in_dummy_thread
 
 
 def test_thread_guard_release_stub_public_surface() -> None:
@@ -71,22 +71,11 @@ def test_thread_guard_release_stub_background_if_dummy_thread_tags_dummy_only() 
     with background_if_dummy_thread("proofreading"):
         assert get_background_task_name() is None
 
-    done = threading.Event()
-    exc: list[BaseException] = []
-
     def target() -> None:
-        try:
-            assert isinstance(threading.current_thread(), threading._DummyThread)  # type: ignore[attr-defined]
-            assert get_background_task_name() is None
-            with background_if_dummy_thread("proofreading"):
-                assert get_background_task_name() == "proofreading"
-            assert get_background_task_name() is None
-        except BaseException as err:
-            exc.append(err)
-        finally:
-            done.set()
+        assert isinstance(threading.current_thread(), threading._DummyThread)  # type: ignore[attr-defined]
+        assert get_background_task_name() is None
+        with background_if_dummy_thread("proofreading"):
+            assert get_background_task_name() == "proofreading"
+        assert get_background_task_name() is None
 
-    _thread.start_new_thread(target, ())
-    assert done.wait(timeout=5.0), "Dummy thread timed out"
-    if exc:
-        raise exc[0]
+    run_in_dummy_thread(target)

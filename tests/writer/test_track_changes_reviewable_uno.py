@@ -45,6 +45,12 @@ from tests.writer.doc_builders import (
     list_redlines,
     reject_all_changes,
 )
+from com.sun.star.awt.FontWeight import BOLD, NORMAL
+from com.sun.star.beans import NamedValue, PropertyValue
+from com.sun.star.style import TabStop
+from com.sun.star.table import BorderLine2
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from tests.testing_utils import TestingFactory
 
 _FLAG = "doc.agent_edit_review_mode"
 
@@ -409,7 +415,6 @@ def test_apply_document_content_tool_untracked_when_config_off_uno(ctx, doc):
 
 
 def _alice_changes(doc, ctx):
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.writer import review_authors
 
     _reset(doc, ctx, "Clause one keep. Alice deletes this.")
@@ -1474,7 +1479,6 @@ def test_format_of_user_insertion_keeps_it_rejectable_uno(ctx, doc):
 @with_native_doc("writer")
 def test_format_redline_author_uno(ctx, doc):
     """Format redlines are authored WriterAgent in record mode, and office author when review is off."""
-    from com.sun.star.beans import NamedValue
     from plugin.writer.styles import StyleFormatText
 
     def _read_office_author():
@@ -1528,7 +1532,6 @@ def test_format_redline_author_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_recorded_mixed_ranges_longest_run_and_emoji_uno(ctx, doc):
-    from com.sun.star.awt.FontWeight import BOLD, NORMAL
 
     def _runs():
         out = []
@@ -1841,8 +1844,6 @@ def test_apply_para_style_recording_numbered_paragraph_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_apply_para_style_recording_fill_tabstop_border_survive_reject_uno(ctx, doc):
     import uno
-    from com.sun.star.style import TabStop
-    from com.sun.star.table import BorderLine2
     from plugin.writer.styles import ApplyStyle
 
     _reset(doc, ctx, "Decorated paragraph.")
@@ -1977,7 +1978,6 @@ def test_apply_para_style_recording_empty_paragraph_uno(ctx, doc):
 def test_apply_para_style_recording_docx_roundtrip_uno(ctx, doc):
     import os
     import tempfile
-    from com.sun.star.beans import PropertyValue
     import uno
     from plugin.writer.styles import ApplyStyle
 
@@ -2014,7 +2014,7 @@ def test_apply_para_style_recording_docx_roundtrip_uno(ctx, doc):
             assert abs(p0.getPropertyValue("ParaLeftMargin") - 500) <= 2
         finally:
             if reloaded is not None:
-                reloaded.close(True)
+                TestingFactory.close_doc(reloaded)
             doc.setPropertyValue("RecordChanges", False)
             save({_FLAG: prev})
             if len(doc.getRedlines()):
@@ -2394,7 +2394,6 @@ def test_para_format_reject_restores_bitmap_fill_uno(ctx, doc):
     import os
     import tempfile
     import uno
-    from com.sun.star.beans import PropertyValue
     from plugin.writer.styles import ApplyStyle
 
     _reset(doc, ctx, "Bitmap fill paragraph.")
@@ -2498,7 +2497,6 @@ def test_para_format_character_unit_indent_is_tracked_uno(ctx, doc):
     import tempfile
     import zipfile
     import uno
-    from com.sun.star.beans import PropertyValue
     from plugin.writer.styles import ApplyStyle
 
     content_types = (
@@ -2578,7 +2576,7 @@ def test_para_format_character_unit_indent_is_tracked_uno(ctx, doc):
                 assert p0.getPropertyValue("ParaFirstLineIndentUnit") == orig_first_unit
         finally:
             if reloaded is not None:
-                reloaded.close(True)
+                TestingFactory.close_doc(reloaded)
             save({_FLAG: prev})
 
 

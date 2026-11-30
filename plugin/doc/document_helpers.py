@@ -72,6 +72,7 @@ UNKNOWN_DOC_KEY = "unknown"
 # Module-level so extra DocumentService() objects in tests do not double-attach.
 _CACHE_LISTENERS: dict[str, "_CacheListenerPair"] = {}
 _OPEN_DOC_TYPES_LISTENER: Any = None
+_OPEN_DOC_TYPES_CALLBACK: Callable[[frozenset[str]], object] | None = None
 _IGNORE_DEPTH = 0
 
 # Do not import uno_listeners here: that module imports unohelper at load,
@@ -675,7 +676,8 @@ class DocumentService(ServiceBase):
         GlobalEventBroadcaster listener; later calls are no-ops. Creates a UNO
         service, so call on the main thread.
         """
-        global _OPEN_DOC_TYPES_LISTENER
+        global _OPEN_DOC_TYPES_CALLBACK, _OPEN_DOC_TYPES_LISTENER
+        _OPEN_DOC_TYPES_CALLBACK = on_change
         if _OPEN_DOC_TYPES_LISTENER is not None:
             return
         # in-function import: uno_listeners imports unohelper at load, which breaks
@@ -833,3 +835,16 @@ class DocumentService(ServiceBase):
         if 0 <= para_index < len(ranges):
             return ranges[para_index]
         return None
+
+
+def reset_listeners_for_tests() -> None:
+    """Clear dead-office document-cache and open-doc-types listeners (tests only)."""
+    global _OPEN_DOC_TYPES_LISTENER
+    _CACHE_LISTENERS.clear()
+    _OPEN_DOC_TYPES_LISTENER = None
+
+
+def reinstall_open_doc_types_listener() -> None:
+    """Re-attach the open-doc-types listener after an office recycle if watch was active."""
+    if _OPEN_DOC_TYPES_CALLBACK is not None:
+        DocumentService().watch_open_doc_types(_OPEN_DOC_TYPES_CALLBACK)

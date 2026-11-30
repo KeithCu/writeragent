@@ -738,19 +738,14 @@ def test_image_result_without_cell_values_keeps_text(
     assert out == expected_text
 
 
-def _skip_if_release_bundle() -> None:
-    from plugin.framework import thread_guard as tg
-    # In release bundles, thread_guard is replaced by a no-op stub that lacks internal guard machinery
-    if not hasattr(tg, "_violation_ui_lock"):
-        pytest.skip("Thread-guard background tests require active dev thread_guard (stripped in release bundles)")
-
-
 def test_execute_python_addin_from_background_thread_isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     """Issue #402: external PyUNO setFormula runs on a bridge thread (Dummy-N).
 
     Must run without triggering Layer A UNO thread violations or deadlocking against main thread.
     """
-    _skip_if_release_bundle()
+    from tests.harness.strip_bundle import skip_if_release_build
+
+    skip_if_release_build("Thread-guard background tests require active dev thread_guard (stripped in release bundles)")
     from plugin.framework import thread_guard as tg
 
     monkeypatch.setattr(tg, "GUARD_ON", True)
@@ -784,7 +779,9 @@ def test_execute_python_addin_from_background_thread_isolated(monkeypatch: pytes
 
 def test_execute_python_addin_from_background_thread_shared_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     """Issue #402: shared mode off-main falls back safely if main-thread marshal fails."""
-    _skip_if_release_bundle()
+    from tests.harness.strip_bundle import skip_if_release_build
+
+    skip_if_release_build("Thread-guard background tests require active dev thread_guard (stripped in release bundles)")
     from plugin.framework import thread_guard as tg
 
     monkeypatch.setattr(tg, "GUARD_ON", True)

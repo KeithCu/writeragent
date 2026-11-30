@@ -83,6 +83,8 @@ def _find_text(doc, params):
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc, writer_services_tool_context
+from com.sun.star.awt import FontWeight
+from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 
 
 def _read_doc_text(d):
@@ -590,7 +592,6 @@ def _is_bold_char_weight(wv) -> bool:
     if wv is None:
         return False
     try:
-        from com.sun.star.awt import FontWeight
 
         if wv == FontWeight.BOLD:
             return True
@@ -732,7 +733,6 @@ def test_replace_keeps_run_formatting_uno(ctx, doc):
     ], portions
 
     # Two runs bold + italic: Rep(bold) + lace(italic) -> Swap gives Swa(bold)/p(italic)
-    from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
     text.setString("")
     cur = text.createTextCursor()
     cur.setPropertyToDefault("CharStyleName")

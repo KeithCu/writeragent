@@ -8,12 +8,13 @@
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import execute_calc_tool as _execute_calc_tool, with_native_doc
+from com.sun.star.table.CellContentType import EMPTY, VALUE
+from com.sun.star.table.CellHoriJustify import CENTER
 
 
 @native_test
 @with_native_doc("calc")
 def test_undo_restores_previously_empty_cells(ctx, doc):
-    from com.sun.star.table.CellContentType import EMPTY
 
     sheet = doc.getCurrentController().getActiveSheet()
     res = _execute_calc_tool(doc, ctx, "write_range", {"range": ["H1:I1"], "values": [["A", "B"]]})
@@ -139,7 +140,6 @@ def test_range_sort_reorders_visible_rows(ctx, doc):
 @native_test
 @with_native_doc("calc")
 def test_set_style_v_align_and_merge_center_vertical_justify_uno(ctx, doc):
-    from com.sun.star.table.CellHoriJustify import CENTER
 
     sheet = doc.getCurrentController().getActiveSheet()
     for addr, v_align, expected in (("A1", "top", 1), ("A2", "center", 2), ("A3", "bottom", 3)):
@@ -340,7 +340,6 @@ def _cell_key(sheet, col: int, row: int) -> int:
 @with_native_doc("calc")
 def test_s29_restore_keeps_date_column_after_near_miss_text_uno(ctx, doc):
     """A near-miss text (08/05/2026) into a YYYY-MM-DD cell keeps the date key; an apostrophe literal keeps @."""
-    from com.sun.star.table.CellContentType import VALUE
 
     sheet = doc.getCurrentController().getActiveSheet()
     date_key = _format_key(doc, "YYYY-MM-DD")

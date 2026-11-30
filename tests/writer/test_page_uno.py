@@ -23,7 +23,7 @@ from plugin.tests.testing_utils import (
     with_native_doc,
     writer_services_tool_context,
 )
-from com.sun.star.text.TextContentAnchorType import AT_CHARACTER, AT_PARAGRAPH
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 
 from plugin.writer.images.image_tools import (
     _file_url_for_path,
@@ -39,6 +39,12 @@ from plugin.writer.page import (
     copy_page_style,
     resolve_page_style,
 )
+from com.sun.star.drawing.FillStyle import NONE as FILL_NONE, SOLID
+from com.sun.star.style.BreakType import NONE, PAGE_BEFORE
+from com.sun.star.text import GraphicCrop
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.PageNumberType import CURRENT, NEXT
+from com.sun.star.text.WrapTextMode import NONE as WRAP_NONE
 
 
 def _style_name(doc):
@@ -273,7 +279,6 @@ def test_page_insert_break_no_anchor(ctx, doc):
     para.gotoEndOfParagraph(True)
     assert para.getString() == "This is a paragraph with some text."
 
-    from com.sun.star.style.BreakType import PAGE_BEFORE
     assert para.getPropertyValue("BreakType") == PAGE_BEFORE
     assert view_cursor.getString() == "This is a "
 
@@ -294,8 +299,6 @@ def _para_with_text(doc, needle):
 @with_native_doc("writer")
 def test_page_insert_break_applies_cloned_style_and_restarts_numbering(ctx, doc):
     from plugin.writer.page import PageInsertBreak
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-    from com.sun.star.style.BreakType import PAGE_BEFORE, NONE
 
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("AnnexRestart1424"):
@@ -343,8 +346,6 @@ def test_page_insert_break_applies_cloned_style_and_restarts_numbering(ctx, doc)
 @with_native_doc("writer")
 def test_page_insert_break_after_text_styles_the_following_paragraph(ctx, doc):
     from plugin.writer.page import PageInsertBreak
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-    from com.sun.star.style.BreakType import PAGE_BEFORE, NONE
 
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("AnnexAfter1424"):
@@ -388,7 +389,6 @@ def test_page_insert_break_after_text_styles_the_following_paragraph(ctx, doc):
 @with_native_doc("writer")
 def test_page_insert_break_unknown_style_changes_nothing(ctx, doc):
     from plugin.writer.page import PageInsertBreak
-    from com.sun.star.style.BreakType import PAGE_BEFORE, NONE
 
     text = doc.getText()
     cursor = text.createTextCursor()
@@ -420,7 +420,6 @@ def test_page_insert_break_unknown_style_changes_nothing(ctx, doc):
 @with_native_doc("writer")
 def test_page_insert_break_after_last_paragraph_does_not_apply_style(ctx, doc):
     from plugin.writer.page import PageInsertBreak
-    from com.sun.star.style.BreakType import PAGE_BEFORE, NONE
 
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("AnnexLast1424"):
@@ -456,7 +455,6 @@ def test_page_insert_break_after_last_paragraph_does_not_apply_style(ctx, doc):
 @with_native_doc("writer")
 def test_page_insert_break_view_cursor_applies_style_and_keeps_selection(ctx, doc):
     from plugin.writer.page import PageInsertBreak
-    from com.sun.star.style.BreakType import PAGE_BEFORE
 
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("AnnexCursor1424"):
@@ -680,7 +678,6 @@ def test_copy_page_style_clones_height_and_fields_correctly(ctx, doc):
     2. Footer paragraph count doesn't increase (no trailing empty para).
     3. PageNumber fields retain SubType and aren't reset to previous-page (0).
     """
-    from com.sun.star.text.PageNumberType import CURRENT
 
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("CloneBug1424"):
@@ -761,7 +758,6 @@ def test_copy_page_style_clones_next_page_number_and_roman(ctx, doc):
     """
     Verifies NEXT-page field with offset 1 and roman numeral survives clone.
     """
-    from com.sun.star.text.PageNumberType import NEXT
 
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("CloneBug1424_Next"):
@@ -858,7 +854,6 @@ def test_page_break_inside_table_cell_uno(ctx, doc):
     assert res["status"] == "error", res
     assert "table cell" in res["message"]
 
-    from com.sun.star.style.BreakType import PAGE_BEFORE
     assert cell_cursor.getPropertyValue("BreakType") != PAGE_BEFORE
 
 
@@ -866,7 +861,6 @@ def test_page_break_inside_table_cell_uno(ctx, doc):
 @with_native_doc("writer")
 def test_page_break_inside_table_cell_with_page_style_uno(ctx, doc):
     from plugin.writer.page import PageInsertBreak
-    from com.sun.star.style.BreakType import PAGE_BEFORE
 
     pages = doc.getStyleFamilies().getByName("PageStyles")
     if pages.hasByName("AnnexCell1424"):
@@ -928,7 +922,6 @@ def test_column_spacing_zero_uno(ctx, doc):
 @with_native_doc("writer")
 def test_page_insert_break_anchor_matches_nbsp_and_curly_quotes(ctx, doc):
     from plugin.writer.page import PageInsertBreak
-    from com.sun.star.style.BreakType import PAGE_BEFORE
 
     text = doc.getText()
     cursor = text.createTextCursor()
@@ -1016,9 +1009,6 @@ def test_page_style_clone_copies_cell_and_nested_cell_logos_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_page_style_clone_preserves_graphic_layout_and_image_only_header_uno(ctx, doc):
-    from com.sun.star.text import GraphicCrop
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER
-    from com.sun.star.text.WrapTextMode import NONE as WRAP_NONE
     from plugin.writer.page import _region_shapes
 
     style, s_name = _style(doc)
@@ -1098,7 +1088,6 @@ def test_page_style_clone_preserves_graphic_layout_and_image_only_header_uno(ctx
 @native_test
 @with_native_doc("writer")
 def test_page_back_color_string_transparent_and_alpha_roundtrip_uno(ctx, doc):
-    from com.sun.star.drawing.FillStyle import NONE, SOLID
     from plugin.writer.page import get_page_style_properties
 
     tool = PageSetStyleProperties()
@@ -1118,7 +1107,7 @@ def test_page_back_color_string_transparent_and_alpha_roundtrip_uno(ctx, doc):
 
     res_none = tool.execute(tool_ctx, style=s_name, back_color="transparent")
     assert res_none["status"] == "ok", res_none
-    assert style.getPropertyValue("FillStyle") == NONE
+    assert style.getPropertyValue("FillStyle") == FILL_NONE
 
 
 @native_test
@@ -1230,7 +1219,6 @@ def test_copy_page_style_leaves_out_struck_header_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_page_insert_break_uses_pinned_caret_uno(ctx, doc):
-    from com.sun.star.style.BreakType import NONE, PAGE_BEFORE
     from plugin.writer.page import PageInsertBreak
 
     text = doc.getText()
@@ -1260,7 +1248,6 @@ def test_page_insert_break_uses_pinned_caret_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_page_replace_header_footer_with_controls_fields_and_frame_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
     tool = PageReplaceHeaderFooterText()
     tool_ctx = writer_services_tool_context(doc, ctx)
@@ -1334,7 +1321,6 @@ def test_page_replace_header_footer_with_controls_fields_and_frame_uno(ctx, doc)
 @native_test
 @with_native_doc("writer")
 def test_replace_header_after_inline_logo_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
     style, style_name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)

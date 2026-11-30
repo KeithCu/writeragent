@@ -513,3 +513,12 @@ def install_notebook_run_button_wiring(ctx: Any) -> None:
         _install_doc_event_listener(ctx)
     except Exception:
         log.debug("notebook controls: install wiring failed", exc_info=True)
+
+
+def reset_listeners_for_tests() -> None:
+    """Clear tracked form listeners and the global document listener (tests only)."""
+    global _doc_listener
+    with _lock:
+        _listener_refs.clear()
+        _warned_no_container.clear()
+        _doc_listener = None
