@@ -37,7 +37,7 @@ from ..html_import import insert_html_fragment_at_cursor
 from ..record_changes import insert_recorded_content
 from ..specialized_base import ToolWriterFormBase, enum_param, index_error
 from ..target_resolver import require_selection_range
-from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback, undo_unavailable_error
+from plugin.doc.compound_undo import commit_or_rollback
 from plugin.doc.text_helpers import clone_text_range
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page
@@ -248,18 +248,20 @@ def _commit_form_batch(
                 doc,
                 ctx.ctx,
                 lambda review: commit_or_rollback(
-                    doc, title, lambda: review.record_mutation(mutate), session=review
+                    doc, title, lambda: review.record_mutation(mutate), what=what, session=review
                 ),
             )
         else:
-            outcome = commit_or_rollback(doc, title, mutate)
+            outcome = commit_or_rollback(doc, title, mutate, what=what)
         error = outcome.error
         if error is not None:
             error["rolled_back"] = outcome.rolled_back
             return error
         outcome.raise_failure()
-    except UndoUnavailable:
-        return format_error_payload(undo_unavailable_error(what))
+    except ToolExecutionError as exc:
+        if exc.code != "UNDO_UNAVAILABLE":
+            raise
+        return format_error_payload(exc)
     return None
 
 

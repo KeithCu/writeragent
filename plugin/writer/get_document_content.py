@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import reraise_if_disposed
 from plugin.framework.tool import ToolBase
 from plugin.writer import html_export, tracking
@@ -120,7 +121,7 @@ class GetDocumentContent(ToolBase):
         },
         "required": [],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     tier: str = "core"
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:

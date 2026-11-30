@@ -766,7 +766,7 @@ def test_resolve_ocr_options_real_docling_builds_each_backend(
         }
     )
     with (
-        patch.object(sys, "platform", "darwin"),
+        patch.object(sys, "platform", "linux" if backend_id == "nemotron" else "darwin"),
         patch.object(docling_mod, "_import_engine_module"),
         patch("shutil.which", return_value="/usr/bin/tesseract"),
     ):
@@ -841,6 +841,51 @@ def test_resolve_ocr_options_ocrmac_gets_recognition(monkeypatch):
         assert forbidden not in opts
 
 
+def test_from_params_quality_mapping_and_overrides():
+    default = docling_mod.DoclingPipelineParams.from_params({})
+    assert (default.rapidocr_model_size, default.ocrmac_recognition) == ("small", "accurate")
+
+    yaml_path = Path(__file__).resolve().parents[3] / "plugin" / "vision" / "module.yaml"
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["config"]["quality"]
+    expected = {
+        "fast": ("tiny", "fast"),
+        "balanced": ("small", "accurate"),
+        "accurate": ("medium", "accurate"),
+    }
+    assert {opt["value"] for opt in cfg["options"]} == set(expected)
+    for opt in cfg["options"]:
+        parsed = docling_mod.DoclingPipelineParams.from_params({"quality": opt["value"]})
+        assert (parsed.rapidocr_model_size, parsed.ocrmac_recognition) == expected[opt["value"]]
+
+    # Per-run template overrides win over quality.
+    override_rapid = docling_mod.DoclingPipelineParams.from_params(
+        {"quality": "fast", "rapidocr_model_size": "medium"}
+    )
+    assert (override_rapid.rapidocr_model_size, override_rapid.ocrmac_recognition) == ("medium", "fast")
+
+    override_mac = docling_mod.DoclingPipelineParams.from_params(
+        {"quality": "fast", "ocrmac_recognition": "accurate"}
+    )
+    assert (override_mac.rapidocr_model_size, override_mac.ocrmac_recognition) == ("tiny", "accurate")
+
+    # Japanese + Fast uses small (RapidOCR has no PP-OCRv6 tiny Japanese model).
+    for ja_lang in ("ja", "ja-JP", "jpn", "japan"):
+        ja_fast = docling_mod.DoclingPipelineParams.from_params({"quality": "fast", "lang": ja_lang})
+        assert (ja_fast.rapidocr_model_size, ja_fast.ocrmac_recognition) == ("small", "fast")
+
+    # Explicit rapidocr_model_size="tiny" with Japanese still passes through so Docling reports INVALID_PARAM.
+    assert (
+        docling_mod.DoclingPipelineParams.from_params(
+            {"quality": "balanced", "rapidocr_model_size": "tiny", "lang": "ja"}
+        ).rapidocr_model_size
+        == "tiny"
+    )
+
+    res = extract_text(b"png", {"quality": "bogus"})
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+
+
 def test_from_params_ocrmac_recognition():
     default = docling_mod.DoclingPipelineParams.from_params({})
     assert default.ocrmac_recognition == "accurate"
@@ -848,12 +893,6 @@ def test_from_params_ocrmac_recognition():
     custom = docling_mod.DoclingPipelineParams.from_params({"ocrmac_recognition": " Fast "})
     assert custom.ocrmac_recognition == "fast"
     assert custom != default
-
-    yaml_path = Path(__file__).resolve().parents[3] / "plugin" / "vision" / "module.yaml"
-    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))["config"]["ocrmac_recognition"]
-    for opt in cfg["options"]:
-        parsed = docling_mod.DoclingPipelineParams.from_params({"ocrmac_recognition": opt["value"]})
-        assert parsed.ocrmac_recognition == opt["value"]
 
     res = extract_text(b"png", {"ocrmac_recognition": "bogus"})
     assert res["status"] == "error"
@@ -1005,7 +1044,7 @@ def test_resolve_layout_model_spec_real_docling():
 
 def test_from_params_rapidocr_options():
     default = docling_mod.DoclingPipelineParams.from_params({})
-    assert (default.rapidocr_model_size, default.rapidocr_detect_orientation) == ("small", False)
+    assert (default.rapidocr_model_size, default.rapidocr_detect_orientation) == ("small", True)
 
     custom = docling_mod.DoclingPipelineParams.from_params(
         {"rapidocr_model_size": " Medium ", "rapidocr_detect_orientation": "true"}

@@ -33,7 +33,7 @@ from com.sun.star.uno import RuntimeException
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
 
-from plugin.doc.compound_undo import UndoUnavailable, WriterCompoundUndo, commit_or_rollback, undo_unavailable_error
+from plugin.doc.compound_undo import WriterCompoundUndo, commit_or_rollback
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
     PROPERTY_READONLY,
@@ -1874,12 +1874,14 @@ def apply_to_cursors(
             reports.append(apply_one(c))
 
     try:
-        outcome = commit_or_rollback(ctx.doc, title, lambda: session.record_mutation(mutate), session=session)
+        outcome = commit_or_rollback(ctx.doc, title, lambda: session.record_mutation(mutate), what=label, session=session)
     # Writing here anyway would add no undo entry, so Ctrl+Z would revert the user's
     # previous edit and leave the style in place
     # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx).
-    except UndoUnavailable:
-        return [], format_error_payload(undo_unavailable_error(label))
+    except ToolExecutionError as exc:
+        if exc.code != "UNDO_UNAVAILABLE":
+            raise
+        return [], format_error_payload(exc)
     if outcome.mutate_error is not None:
         error = outcome.mutate_error
         msg = f"Failed to apply {label}: {error}." if outcome.deferred else f"Nothing was changed: {error}"
@@ -1940,7 +1942,7 @@ class ApplyStyle(ToolBase):
         },
         "required": ["style"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def _apply_one(
@@ -2416,7 +2418,7 @@ class StyleUpdate(ToolWriterStyleBase):
         },
         "required": ["style"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -2537,7 +2539,7 @@ class StyleCreate(ToolWriterStyleBase):
         },
         "required": ["style"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -2643,7 +2645,7 @@ class StyleClone(ToolWriterStyleBase):
         },
         "required": ["style", "new_style"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
@@ -2711,7 +2713,7 @@ class StyleImport(ToolWriterStyleBase):
         },
         "required": ["path"],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
     is_mutation: bool | None = True
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:

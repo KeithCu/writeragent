@@ -2391,3 +2391,28 @@ def test_in_body_and_starts_before_order_body_before_header_when_compare_does_no
     assert _in_body(body, header_rng) is False
     assert _starts_before(body, body_rng, header_rng) is True
     assert _starts_before(body, header_rng, body_rng) is False
+
+
+def test_prepare_old_content_strips_export_list_labels():
+    from plugin.writer.search import prepare_old_content
+
+    exported = (
+        '<ol><li><p class="P1" style="margin-left:0cm;">'
+        '<span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">1.</span>'
+        'Item one<span class="odfLiEnd"/>\xa0</p></li></ol>'
+    )
+    assert prepare_old_content(exported) == "Item one"
+
+
+def test_replace_text_in_shape_normalizes_echoed_nbsp():
+    from plugin.writer.search import replace_text_in_shape
+
+    shape = MagicMock()
+    xtext = MagicMock()
+    cursor = MagicMock()
+    shape.getText.return_value = xtext
+    xtext.getString.return_value = "Hello old world"
+    xtext.createTextCursorByRange.return_value = cursor
+
+    assert replace_text_in_shape(shape, "old", "new \xa0value and\xa0nbsp") is True
+    cursor.setString.assert_called_once_with("new  value and\xa0nbsp")

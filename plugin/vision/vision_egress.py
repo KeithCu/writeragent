@@ -351,7 +351,7 @@ def insert_vision_result_into_writer(
         # In WriterAgent this group nests inside record_mutation's, which does the rollback;
         # LibrePy ships without edit_review, so run_writer_mutation_with_optional_review applies
         # this directly and returns (outcome, RecordChanges); this group is the only undo step there.
-        with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR")):
+        with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
             cursor = prepare_vision_writer_insert(doc, ctx, image_name=image_name)
             html_import.insert_html_at_cursor(doc, ctx, cursor, html, apply_styles=False)
             # Shipped callers always set image_name; the selection-only path was checked pre-insert.

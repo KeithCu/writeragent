@@ -56,13 +56,12 @@ from typing import Any, Callable, ClassVar, NamedTuple, TypeVar
 
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
+from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.compound_undo import (
     UndoLock,
     UndoStepOrRollback,
-    UndoUnavailable,
     WriterCompoundUndo,
     commit_or_rollback,
-    undo_unavailable_error,
 )
 from plugin.doc.text_helpers import (
     FAILED,
@@ -91,7 +90,12 @@ from plugin.writer import html_import_styles
 from plugin.writer import review_authors
 from plugin.writer import review_scan as _review_scan
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
-from plugin.writer.html_import import replace_preserving_format, whole_replace_keeps_formatting
+from plugin.writer.html_import import (
+    char_before_range,
+    normalize_replaced_nbsp,
+    replace_preserving_format,
+    whole_replace_keeps_formatting,
+)
 from plugin.writer.record_changes import (
     INSERT_DELETE_REDLINES,
     is_recording_changes,
@@ -238,14 +242,16 @@ def flag_untracked(result: dict[str, Any], doc: Any, message: str, *, replaced_p
     """Flag a Writer mutation, or the part of one, that was not recorded as a tracked change.
 
     *replaced_pending* means the text it replaced was struck as a tracked deletion, which keeps
-    ``pending_review``, ``tracked: False``, and the warning even if the review mode is off by now.
-    A result that ``flag_tracked`` already marked keeps ``tracked: True``, because part of the call
-    was recorded; only the warning is added for the part that was not.
+    ``pending_review``, ``tracked: False``, and the warning even if the review mode is off by now;
+    it also appends "Do not accept or reject it yourself." because that pending deletion belongs to
+    the user's review. A result that ``flag_tracked`` already marked keeps ``tracked: True``, because
+    part of the call was recorded; only the warning is added for the part that was not.
     """
     if result.get("status") != "ok" or not is_writer(doc):
         return
     if replaced_pending:
         result["pending_review"] = True
+        message = f"{message} {_('Do not accept or reject it yourself.')}".strip()
     elif not edit_is_recorded(doc):
         return
     if result.get("tracked") is not True:
@@ -534,6 +540,39 @@ def run_in_review_session(
     """
     with EditReviewSession(doc, ctx, enabled=review_recording_enabled(), format_ranges=format_ranges) as review:
         return run(review), is_recording_changes(doc)
+
+
+def commit_recorded_mutation(
+    doc: Any,
+    ctx: Any,
+    undo_title: str,
+    mutate: Callable[[], Any],
+    what: str,
+    rollback_msg: str,
+    *,
+    code: str = "TOOL_EXECUTION_ERROR",
+    **extra_error: Any,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Run *mutate* recorded in a review session inside an undo transaction.
+
+    The review session wraps the undo transaction so that a rollback drops the session's
+    recorded changes (``session=session``) and the edit stays one Ctrl+Z step. Returns
+    ``(error, recording)``.
+    """
+    return run_in_review_session(
+        doc,
+        ctx,
+        lambda session: commit_or_rollback_mutation(
+            doc,
+            undo_title,
+            lambda: session.record_mutation(mutate),
+            what,
+            rollback_msg,
+            code=code,
+            session=session,
+            **extra_error,
+        ),
+    )
 
 
 def record_write(doc: Any, ctx: Any, apply_fn: Callable[[], _T]) -> tuple[_T, bool]:
@@ -1200,15 +1239,13 @@ def run_in_undo_group(
         else:
             result_holder.append(fn())
 
-    try:
-        outcome = commit_or_rollback(
-            doc,
-            next_agent_edit_undo_title(),
-            do_mutate,
-            session=session,
-        )
-    except UndoUnavailable as exc:
-        raise undo_unavailable_error(what) from exc
+    outcome = commit_or_rollback(
+        doc,
+        next_agent_edit_undo_title(),
+        do_mutate,
+        what=what,
+        session=session,
+    )
 
     outcome.raise_failure()
 
@@ -1305,10 +1342,11 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     whole-block replace over several runs), or ``unchanged`` (visible text already identical).
 
     Raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` when undo is unavailable instead
-    of falling back to an ungrouped whole-block op (callers already hold an outer undo group,
-    so the ``UndoUnavailable`` arms here are defensive).
+    of falling back to an ungrouped whole-block op (callers already hold an outer undo group).
     """
     split_author = review and review_authors.split_author_colors()
+    if "\xa0" in new_text:
+        new_text = normalize_replaced_nbsp(found.getString(), new_text, prev_char=char_before_range(found))
 
     def _whole() -> html_import_styles.FormattingOutcome:
         original = found.getString()
@@ -1326,15 +1364,12 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                         in_undo_context=True, split_author=split_author),
                     original_preview=_preview(original), proposed_preview=_preview(new_text))
 
-            try:
-                outcome = commit_or_rollback(
-                    doc,
-                    next_surgical_undo_title(),
-                    do_mutate,
-                    session=session,
-                )
-            except UndoUnavailable as exc:
-                raise undo_unavailable_error("this content edit") from exc
+            outcome = commit_or_rollback(
+                doc,
+                next_surgical_undo_title(),
+                do_mutate,
+                session=session,
+            )
 
             outcome.raise_failure()
         else:
@@ -1398,15 +1433,12 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                 original_preview=_preview(se.old_text),
                 proposed_preview=_preview(se.new_text))
 
-    try:
-        outcome = commit_or_rollback(
-            doc,
-            undo_title,
-            do_surgical,
-            session=session,
-        )
-    except UndoUnavailable as exc:
-        raise undo_unavailable_error("this content edit") from exc
+    outcome = commit_or_rollback(
+        doc,
+        undo_title,
+        do_surgical,
+        session=session,
+    )
 
     outcome.raise_failure()
     return html_import_styles.FORMATTING_KEPT

@@ -38,12 +38,21 @@ project does not turn it on for these tests.
 - Bullets export as `Bullet_20_Symbols` (`•`). `ListLabelString` on the
   bullet paragraph is empty; `NumberingType` at that level is `CHAR_SPECIAL`
   (6). Nested numbered children use `ARABIC` (4) and `1.`.
-- Every StarWriter HTML import (`insert_html_fragment_at_cursor`) strips
-  exported `odf2xhtml` list-label spans (`display:block;float:(left|right);min-width:...`,
-  covering `Numbering_20_Symbols`, `Bullet_20_Symbols`, Word-origin
-  `ListLabel_20_*`, and unclassed label spans) and `odfLiEnd` markers before
-  import so a read-then-write keeps the label as list numbering rather than
-  literal paragraph text.
+- Every StarWriter HTML import (`insert_html_fragment_at_cursor`) and plain-text
+  derivation (`html_to_plain_text`, used by `old_content`, anchors, dry-run previews,
+  and selection search) strips exported `odf2xhtml` list-label spans
+  (`display:block;float:(left|right);min-width:...`, covering `Numbering_20_Symbols`,
+  `Bullet_20_Symbols`, Word-origin `ListLabel_20_*`, and unclassed label spans) and
+  `odfLiEnd` markers so read-then-edit matches item text and write-back keeps labels
+  as list numbering rather than literal paragraph text.
+- Named list styles (such as `Numbering 123`, `Numbering abc`, `List 1`, or
+  Word-origin `WWNum*` styles) are carried across read-then-write via `data-lo-list`
+  (parsed from the flat-ODF sidecar, skipping automatic `L*` list styles and
+  `Outline`) and re-applied as `NumberingStyleName` after HTML import. Interrupted
+  lists without `data-lo-list-restart` continue numbering under the named list style,
+  while `data-lo-list-restart` (from FODT `text:start-value` or a subsequent
+  non-continuing `<text:list>`) sets `ParaIsNumberingRestart` (and
+  `NumberingStartValue` when greater than 1).
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

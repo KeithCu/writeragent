@@ -186,7 +186,7 @@ def test_embedded_insert_sequence_and_cell_writes():
     expected_size = embedded_mod._embed_size_for_used_range(len(data), max(len(row) for row in data))
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.target_resolver.commit_or_rollback_mutation", side_effect=_commit_mutate),
+        patch("plugin.writer.edit_review.commit_or_rollback_mutation", side_effect=_commit_mutate),
     ):
         res = EmbeddedInsert().execute(
             ctx,
@@ -222,7 +222,7 @@ def test_embedded_insert_explicit_size_reported():
 
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.target_resolver.commit_or_rollback_mutation", side_effect=_commit_mutate),
+        patch("plugin.writer.edit_review.commit_or_rollback_mutation", side_effect=_commit_mutate),
     ):
         res = EmbeddedInsert().execute(
             ctx,
@@ -247,7 +247,7 @@ def test_embedded_insert_name_unchanged_skips_get_embedded_object():
 
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.target_resolver.commit_or_rollback_mutation", side_effect=_commit_mutate),
+        patch("plugin.writer.edit_review.commit_or_rollback_mutation", side_effect=_commit_mutate),
     ):
         res = EmbeddedInsert().execute(ctx, object_type="spreadsheet", target="end", data=[])
 
@@ -265,7 +265,7 @@ def test_embedded_insert_duplicate_name_rejected_before_undo_step():
 
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", mock_resolve),
-        patch("plugin.writer.target_resolver.commit_or_rollback_mutation", mock_commit),
+        patch("plugin.writer.edit_review.commit_or_rollback_mutation", mock_commit),
     ):
         res = EmbeddedInsert().execute(
             ctx,
@@ -291,7 +291,7 @@ def test_embedded_insert_get_embedded_object_failure():
 
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.target_resolver.commit_or_rollback_mutation", side_effect=_commit_mutate),
+        patch("plugin.writer.edit_review.commit_or_rollback_mutation", side_effect=_commit_mutate),
     ):
         res = EmbeddedInsert().execute(ctx, object_type="spreadsheet", target="end", data=[])
 
@@ -314,7 +314,7 @@ def test_embedded_insert_translates_formula_via_to_api():
 
     with (
         patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.target_resolver.commit_or_rollback_mutation", side_effect=_commit_mutate),
+        patch("plugin.writer.edit_review.commit_or_rollback_mutation", side_effect=_commit_mutate),
         patch("plugin.writer.specialized.embedded.to_api", return_value="=SUM(A1;B1)") as mock_to_api,
     ):
         res = EmbeddedInsert().execute(

@@ -429,6 +429,7 @@ SUB_AGENT_HTML_CONTENT_RULES = f"""- `content`: prefer a JSON array with one HTM
   A data-lo-style or data-lo-para that is not applied is listed in warnings (run warnings[].suggested_call when present).
 - Fields: Writer fields are empty spans whose title is the field kind, e.g. <span title="page-number"/>. Same shape in body HTML and in headers/footers.
 - Hand-set formatting: `data-lo-para` (e.g. `data-lo-para="margin-left:3.25cm"`) reports what a paragraph has set directly — how you tell a hand-formatted block quote from body text.
+- Lists: list items carry `data-lo-list` = the named list style (and `data-lo-list-restart` when numbering restarts); copy `data-lo-list` onto edited and newly added items in that list so custom numbering formats survive.
 
 EXAMPLES:
 - Good: ["<h1>Title</h1>", "<p>Paragraph with <strong>bold</strong> text and \\"quotes\\".</p>"]

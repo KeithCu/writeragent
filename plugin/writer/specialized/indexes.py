@@ -34,20 +34,19 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.compound_undo import WriterCompoundUndo
 from plugin.doc.text_helpers import TrackedDeletions, iter_elements, iter_portions
-from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, uno_any
 
 from plugin.writer.edit_review import (
     collapsed_anchor,
+    commit_recorded_mutation,
     edit_is_recorded,
     flag_tracked,
     flag_tracked_delete,
     flag_untracked,
     next_agent_edit_undo_title,
     range_has_redline,
-    run_in_review_session,
 )
 from plugin.writer.html_import import content_has_markup, replace_preserving_format
 from plugin.writer.hyperlink_fixup import (
@@ -530,18 +529,14 @@ def _commit_toc_mutation(
         return res
 
     undo_title = next_agent_edit_undo_title()
-    error, recorded = run_in_review_session(
+    error, recorded = commit_recorded_mutation(
         doc,
         uno_ctx,
-        lambda session: commit_or_rollback_mutation(
-            doc,
-            undo_title,
-            lambda: session.record_mutation(_wrapped_mutate),
-            "this table of contents entry edit",
-            failure_message,
-            code=failure_code,
-            session=session,
-        ),
+        undo_title,
+        _wrapped_mutate,
+        "this table of contents entry edit",
+        failure_message,
+        code=failure_code,
     )
     if error is not None:
         return error
@@ -1438,7 +1433,7 @@ class IndexesCreate(ToolWriterIndexBase):
             warning = _(
                 "The index itself is not a tracked change: rejecting changes does not remove it. "
                 "The text it replaced is a tracked deletion pending the user's review, so that text "
-                "is still in the document until the user accepts it. Do not accept or reject it yourself."
+                "is still in the document until the user accepts it."
             )
         else:
             warning = _("The index itself is not a tracked change: rejecting changes does not remove it.")

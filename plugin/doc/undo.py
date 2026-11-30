@@ -13,8 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from plugin.doc.compound_undo import UndoUnavailable, commit_or_rollback, undo_unavailable_error
-from plugin.framework.errors import format_error_payload, is_disposal, make_tool_error, reraise_if_disposed
+from plugin.doc.compound_undo import commit_or_rollback
+from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, reraise_if_disposed
 from plugin.framework.i18n import N_, _
 from plugin.framework.tool import ToolBase, ToolContext
 
@@ -56,16 +56,18 @@ def commit_or_rollback_mutation(
     ``RollbackFailedError`` payload) is returned unchanged.
     """
     try:
-        outcome = commit_or_rollback(doc, undo_title, mutate, session=session)
-    except UndoUnavailable:
-        return format_error_payload(undo_unavailable_error(what))
+        outcome = commit_or_rollback(doc, undo_title, mutate, what=what, session=session)
+    except ToolExecutionError as e:
+        if e.code == "UNDO_UNAVAILABLE":
+            return format_error_payload(e)
+        cause: Exception = e
     except Exception as e:
         # Mutate failures come back on UndoOutcome; this arm catches rare faults in the
         # wrapper itself (such as the session snapshot), so the tool still gets a
         # structured error with its extra fields instead of a raw traceback.
         if is_disposal(e):
             raise
-        cause: Exception = e
+        cause = e
     else:
         if outcome.mutate_error is None:
             return outcome.error

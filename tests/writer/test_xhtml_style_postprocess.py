@@ -833,3 +833,117 @@ def test_space_after_inline_frame_is_plain_space():
     ):
         kept = xhtml_to_semantic_html(f"<html><body>{body}</body></html>")
         assert "\xa0" in kept, kept
+
+
+def test_xhtml_to_semantic_html_maps_exported_tab_run_to_tab():
+    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+
+    tab8 = "\xa0 " * 4
+    raw = (
+        f'<html><body>'
+        f'<p><span>Name:{tab8}Alice</span></p>'
+        f'<p><span>Col1{tab8}{tab8}Col3</span></p>'
+        f'<p><span>TabSpace{tab8} end</span></p>'
+        f'<p>Nine spaces: a {tab8}b</p>'
+        f'<p>Span boundary: a <b>{tab8}b</b></p>'
+        f'<p>Odd nine: a{tab8}\xa0b</p>'
+        f'<p>{tab8}Leading eight</p>'
+        f'<p title="{tab8}">Attr untouched</p>'
+        f'</body></html>'
+    )
+    out = xhtml_to_semantic_html(raw)
+    assert "<p><span>Name:\tAlice</span></p>" in out
+    assert "<p><span>Col1\t\tCol3</span></p>" in out
+    assert "<p><span>TabSpace\t end</span></p>" in out
+    assert f"Nine spaces: a {tab8}b" in out
+    assert f"Span boundary: a <b>{tab8}b</b>" in out
+    assert f"Odd nine: a{tab8}\xa0b" in out
+    # Without sidecar (or when has_tabs=True), paragraph-start 8*k spaces share the tab bytes.
+    assert "<p>\tLeading eight</p>" in out
+    assert f'title="{tab8}"' in out
+
+    # When the sidecar confirms the document has no <text:tab>, 8 leading spaces stay spaces.
+    no_tabs = xhtml_to_semantic_html(f"<html><body><p>{tab8}Leading eight</p></body></html>", has_tabs=False)
+    assert no_tabs == f"<p>{tab8}Leading eight</p>"
+
+
+def test_parse_fodt_list_restarts_tracks_continue_vs_restart():
+    from plugin.writer.xhtml_style_postprocess import parse_fodt_list_restarts, xhtml_to_semantic_html
+
+    fodt = (
+        "<office:document><office:body><office:text>"
+        '<text:list text:style-name="WWNum1">'
+        "<text:list-item><text:p>a</text:p></text:list-item>"
+        "<text:list-item><text:p>b</text:p></text:list-item>"
+        "</text:list>"
+        "<text:p>Sep</text:p>"
+        '<text:list text:continue-numbering="true" text:style-name="WWNum1">'
+        "<text:list-item><text:p>c</text:p></text:list-item>"
+        "</text:list>"
+        "<text:p>Sep2</text:p>"
+        '<text:list text:continue-numbering="true" text:style-name="WWNum1">'
+        '<text:list-item text:start-value="1"><text:p>restart</text:p></text:list-item>'
+        "</text:list>"
+        "<text:p>Sep3</text:p>"
+        '<text:list text:style-name="WWNum1">'
+        "<text:list-item><text:p>separate</text:p></text:list-item>"
+        "</text:list>"
+        "<table:table><table:table-row><table:table-cell>"
+        '<text:list text:style-name="WWNum1"><text:list-item text:start-value="1"><text:p>cell</text:p></text:list-item></text:list>'
+        "</table:table-cell></table:table-row></table:table>"
+        "</office:text></office:body></office:document>"
+    )
+    restarts = parse_fodt_list_restarts(fodt)
+    assert restarts == {3: 1, 4: 1}
+
+    xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1">a</p></li><li><p class="P1">b</p></li></ol>'
+        "<p>Sep</p>"
+        '<ol><li><p class="P1">c</p></li></ol>'
+        "<p>Sep2</p>"
+        '<ol><li><p class="P1">restart</p></li></ol>'
+        "<p>Sep3</p>"
+        '<ol><li><p class="P1">separate</p></li></ol>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, autostyle_list_styles={"P1": "WWNum1"}, list_restarts=restarts)
+    assert '<ol><li><p class="P1" data-lo-list="WWNum1">c</p></li></ol>' in out
+    assert '<ol><li data-lo-list-restart="1"><p class="P1" data-lo-list="WWNum1">restart</p></li></ol>' in out
+    assert '<ol><li data-lo-list-restart="1"><p class="P1" data-lo-list="WWNum1">separate</p></li></ol>' in out
+
+
+def test_parse_fodt_list_styles_and_emit_data_lo_list():
+    from plugin.writer.xhtml_style_postprocess import parse_fodt_list_styles, xhtml_to_semantic_html
+
+    fodt = (
+        "<office:document>"
+        "<office:styles>"
+        '<style:style style:name="Heading_20_1" style:family="paragraph" style:list-style-name="Outline"/>'
+        "</office:styles>"
+        "<office:automatic-styles>"
+        '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard" style:list-style-name="WWNum1"/>'
+        '<style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard" style:list-style-name="List_20_1"/>'
+        '<style:style style:name="P3" style:family="paragraph" style:parent-style-name="Standard" style:list-style-name="L1"/>'
+        '<text:list-style style:name="L1"/>'
+        "</office:automatic-styles>"
+        "</office:document>"
+    )
+    list_map = parse_fodt_list_styles(fodt)
+    assert list_map == {"P1": "WWNum1", "P2": "List 1"}
+
+    xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1" style="margin-left:0cm;">Alpha</p></li></ol>'
+        '<ul><li><p class="P2" style="margin-left:0cm;">Bullet</p></li></ul>'
+        '<ol><li><p class="P3" style="margin-left:0cm;">Auto</p></li></ol>'
+        '<p class="P1">Not in list</p>'
+        '<table><tr><td><ol><li><p class="P1">In table</p></li></ol></td></tr></table>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, autostyle_list_styles=list_map)
+    assert '<p class="P1" style="margin-left:0cm;" data-lo-list="WWNum1">Alpha</p>' in out
+    assert '<p class="P2" style="margin-left:0cm;" data-lo-list="List 1">Bullet</p>' in out
+    assert '<p class="P3" style="margin-left:0cm;">Auto</p>' in out
+    assert '<p class="P1">Not in list</p>' in out
+    assert '<p class="P1">In table</p>' in out

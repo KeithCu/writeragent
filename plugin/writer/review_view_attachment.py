@@ -14,6 +14,7 @@ from typing import Any
 import uno
 from com.sun.star.awt import Point
 from plugin.doc.document_helpers import UNKNOWN_DOC_KEY, compute_doc_key
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import is_disposal
 from plugin.framework.queue_executor import main
 from plugin.framework.scratch_writer import is_scratch_document, run_after_scratch_loads
@@ -50,7 +51,7 @@ def is_writer(model: Any) -> bool:
     the main thread.
     """
     try:
-        return bool(model is not None and model.supportsService("com.sun.star.text.TextDocument"))
+        return bool(model is not None and model.supportsService(TEXT_DOCUMENT_SERVICE))
     except Exception as exc:
         if is_disposal(exc):
             raise

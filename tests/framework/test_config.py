@@ -1285,6 +1285,40 @@ def test_rename_migrates_agy_model_to_agent_backend_model(tmp_path):
         assert written2.get("agent_backend.model") == "grok-4.6"
 
 
+def test_rename_migrates_vision_quality_keys(tmp_path):
+    reset_config_for_tests()
+    cfg_file = tmp_path / "writeragent.json"
+    with patch("plugin.framework.config.get_config_file_path", return_value=str(cfg_file)):
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.rapidocr_model_size": "medium"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "accurate"
+        written = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "vision.rapidocr_model_size" not in written
+        assert written.get("vision.quality") == "accurate"
+
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.ocr_backend": "ocrmac", "vision.ocrmac_recognition": "fast"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "fast"
+        written2 = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "vision.ocrmac_recognition" not in written2
+        assert written2.get("vision.quality") == "fast"
+
+        # A stale ocrmac key does not change quality when using RapidOCR.
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.ocr_backend": "rapidocr", "vision.ocrmac_recognition": "fast"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "balanced"
+        written3 = parse_config_json_text(cfg_file.read_text(encoding="utf-8"))
+        assert "vision.ocrmac_recognition" not in written3
+
+        with open(cfg_file, "w", encoding="utf-8") as f:
+            json.dump({"vision.rapidocr_model_size": "tiny", "vision.quality": "accurate"}, f)
+        reset_config_for_tests()
+        assert get_config("vision.quality") == "accurate"
+
+
 def test_bad_save_rolls_back_cache_and_keeps_disk(tmp_path):
     reset_config_for_tests()
     cfg_file = tmp_path / "writeragent.json"
@@ -1457,7 +1491,7 @@ def test_get_config_before_init_returns_default_when_uno_user_config_raises():
     ctx = MagicMock()
     ctx.getServiceManager.return_value.createInstanceWithContext.return_value = _FailingPathSettings()
     try:
-        with patch("plugin.framework.uno_context.get_ctx", return_value=ctx):
+        with patch("plugin.framework.config.get_ctx", return_value=ctx):
             assert get_config("chatbot.rich_text_control_sidebar") is True
     finally:
         reset_config_for_tests()
@@ -2051,11 +2085,11 @@ def test_background_save_delivers_config_changed_on_ui_thread_after_stop(tmp_pat
         assert records == []
         assert get_config("text_model") == "bg"
 
-        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+        with patch("plugin.framework.config.get_ctx", return_value=ui_ctx):
             main.process_queue()
         assert records == [(main_tid, "text_model", ("text_model",), ui_ctx)]
 
-        with patch("plugin.framework.uno_context.get_ctx", return_value=ui_ctx):
+        with patch("plugin.framework.config.get_ctx", return_value=ui_ctx):
             save({"text_model": "fg"})
         assert records == [
             (main_tid, "text_model", ("text_model",), ui_ctx),

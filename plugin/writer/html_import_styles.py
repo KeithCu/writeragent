@@ -16,7 +16,7 @@ import html as html_mod
 import logging
 import re
 from urllib.parse import unquote
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, final
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, final
 
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_paragraph_background
 from plugin.doc.visual_helpers import UNITS_PER_INCH, mm_to_unit
@@ -41,8 +41,8 @@ log = logging.getLogger("writeragent.writer")
 
 
 def _strip_data_lo_attrs(start_tag: str) -> str:
-    """Remove any data-lo-style or data-lo-para attribute from a single start-tag string."""
-    return re.sub(r'\s+data-lo-(?:style|para)=(?:"[^"]*"|\'[^\']*\')', "", start_tag)
+    """Remove any data-lo-style, data-lo-para, data-lo-list, or data-lo-list-restart attribute."""
+    return re.sub(r'\s+data-lo-(?:style|para|list-restart|list)=(?:"[^"]*"|\'[^\']*\')', "", start_tag)
 
 
 def _declaration_names(css: str) -> list[str]:
@@ -242,6 +242,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         super().__init__()
         self.styles: list[str | None] = []
         self.paras: list[str | None] = []
+        self.list_styles: list[str | None] = []
+        self.list_restarts: list[int | None] = []
         self.filled: list[bool] = []
         self.skipped_para: list[str] = []
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
@@ -254,6 +256,21 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     @staticmethod
     def _para_of(attrs: list[tuple[str, str | None]]) -> str | None:
         return dict(attrs).get("data-lo-para")
+
+    @staticmethod
+    def _list_of(attrs: list[tuple[str, str | None]]) -> str | None:
+        return dict(attrs).get("data-lo-list")
+
+    @staticmethod
+    def _list_restart_of(attrs: list[tuple[str, str | None]]) -> int | None:
+        raw = dict(attrs).get("data-lo-list-restart")
+        if raw is None:
+            return None
+        try:
+            val = int(raw.strip())
+        except ValueError:
+            return None
+        return val if val >= 1 else None
 
     def _is_block(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
         # A <div> is a transparent container -- except the one the read path gives a
@@ -272,14 +289,21 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def _on_block_popped(self, item: _OpenBlock) -> None:
         pass
 
-    def _slot(self, tag: str, style: str | None, para: str | None) -> int:
+    def _slot(
+        self,
+        tag: str,
+        style: str | None,
+        para: str | None,
+        list_style: str | None = None,
+        list_restart: int | None = None,
+    ) -> int:
         # <blockquote><p> and <li><p> take two slots but make ONE Writer
         # paragraph, so every later style lands one paragraph late ("2. DO
         # DIREITO" loses its heading, a list item becomes a quote).
         # StarWriter starts a new paragraph for a nested block only when the
         # current paragraph already has content (NewNumberBulletListItem,
         # NewTextFormatColl), so a nested block shares only an empty
-        # parent's slot, and its own style/para wins when it has one.
+        # parent's slot, and its own style/para/list wins when it has one.
         parent = self._open[-1] if self._open else None
         if (
             parent is not None
@@ -295,11 +319,17 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self.styles[slot_idx] = style
             if para is not None:
                 self.paras[slot_idx] = para
+            if list_style is not None:
+                self.list_styles[slot_idx] = list_style
+            if list_restart is not None:
+                self.list_restarts[slot_idx] = list_restart
             self._on_slot_shared(slot_idx, tag, style)
             return slot_idx
         slot_idx = len(self.styles)
         self.styles.append(style)
         self.paras.append(para)
+        self.list_styles.append(list_style)
+        self.list_restarts.append(list_restart)
         self.filled.append(False)
         self._on_slot_created(slot_idx, tag, style)
         return slot_idx
@@ -332,7 +362,13 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def _emit_hr(self, attrs: list[tuple[str, str | None]], raw: str) -> None:
         self._close_para_level()
-        slot_idx = self._slot("hr", self._style_of(attrs), self._para_of(attrs))
+        slot_idx = self._slot(
+            "hr",
+            self._style_of(attrs),
+            self._para_of(attrs),
+            self._list_of(attrs),
+            self._list_restart_of(attrs),
+        )
         # StarWriter always creates a Horizontal Line paragraph for <hr>.
         self.filled[slot_idx] = True
         self._on_block_popped(_OpenBlock("hr", False, slot_idx))
@@ -366,7 +402,13 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._out.append(_strip_data_lo_attrs(raw))
             return
         self._close_para_level()
-        slot_idx = self._slot(t, self._style_of(attrs), self._para_of(attrs))
+        slot_idx = self._slot(
+            t,
+            self._style_of(attrs),
+            self._para_of(attrs),
+            self._list_of(attrs),
+            self._list_restart_of(attrs),
+        )
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
 
@@ -379,7 +421,13 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._emit_hr(attrs, raw)
         elif self._table_depth == 0 and self._is_block(t, attrs):
             self._close_para_level()
-            slot_idx = self._slot(t, self._style_of(attrs), self._para_of(attrs))
+            slot_idx = self._slot(
+                t,
+                self._style_of(attrs),
+                self._para_of(attrs),
+                self._list_of(attrs),
+                self._list_restart_of(attrs),
+            )
             self._on_block_popped(_OpenBlock(t, False, slot_idx))
             self._out.append(_strip_data_lo_attrs(raw))
         else:
@@ -647,17 +695,30 @@ def summarize_written_blocks(
     return {"paragraph_count": len(parser.slots), "headings": headings}
 
 
-def extract_block_lo_styles(
-    html: str,
-) -> tuple[str, list[str | None], list[str | None], list[str]]:
-    """Return ``(clean_html, styles, para_css, skipped_para)`` per top-level block.
+class ExtractedBlockStyles(NamedTuple):
+    """Per-top-level-block style attributes extracted and stripped before HTML import."""
+
+    html: str
+    styles: list[str | None]
+    paras: list[str | None]
+    skipped_para: list[str]
+    list_styles: list[str | None]
+    list_restarts: list[int | None]
+
+
+def extract_block_lo_styles(html: str) -> ExtractedBlockStyles:
+    """Return ``(clean_html, styles, para_css, skipped_para, list_styles, list_restarts)`` per top-level block.
 
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
-    Short-circuits (returns the html unchanged, three empty lists) when neither data-lo-style
-    nor data-lo-para is present in the markup."""
-    if not html or ("data-lo-style" not in html and "data-lo-para" not in html):
-        return html, [], [], []
+    Short-circuits when none of ``data-lo-style``, ``data-lo-para``, ``data-lo-list``,
+    or ``data-lo-list-restart`` is present in the markup."""
+    if not html or (
+        "data-lo-style" not in html
+        and "data-lo-para" not in html
+        and "data-lo-list" not in html
+    ):
+        return ExtractedBlockStyles(html, [], [], [], [], [])
     ex = _BlockLoStyleExtractor()
     ex.feed(html)
     ex.close()
@@ -667,11 +728,13 @@ def extract_block_lo_styles(
     keep_list = [i for i, f in enumerate(ex.filled) if f or i > last]
     keep_set = set(keep_list)
     dropped = [p for i, p in enumerate(ex.paras) if p and i not in keep_set]
-    return (
+    return ExtractedBlockStyles(
         ex.result(),
         [ex.styles[i] for i in keep_list],
         [ex.paras[i] for i in keep_list],
         ex.skipped_para + dropped,
+        [ex.list_styles[i] for i in keep_list],
+        [ex.list_restarts[i] for i in keep_list],
     )
 
 
@@ -689,7 +752,7 @@ def first_block_keeps_layout(content: str, style: str, list_tag: str | None) -> 
     tag = match.group()[1:].lower() if match else "p"
     if tag == list_tag and len(_LIST_ITEM_RE.findall(content)) == 1:
         tag = "p"
-    _clean, styles, _paras, _skipped = extract_block_lo_styles(content)
+    styles = extract_block_lo_styles(content).styles
     token = styles[0] if styles else None
     if token is None and re.fullmatch("h[1-6]", tag):
         token = f"Heading{tag[1]}"
@@ -744,8 +807,8 @@ def unapplied_para_names_for_content(content: str) -> list[str]:
     """
     if "data-lo-para" not in content:
         return []
-    _clean, _styles, paras, skipped = extract_block_lo_styles(content)
-    return declared_para_names(paras, skipped)
+    extracted = extract_block_lo_styles(content)
+    return declared_para_names(extracted.paras, extracted.skipped_para)
 
 
 MATH_IMPORT_FAILED = "MATH_IMPORT_FAILED"
@@ -1051,6 +1114,79 @@ def mark_empty_paragraphs(html: str, nonce: str) -> tuple[str, bool]:
     return marked, count > 0
 
 
+# StarWriter's HTML parser collapses literal U+0009 tabs in normal text to ASCII spaces.
+# Inline tab runs not adjacent to line breaks (which are HTML source indentation) are
+# held by a placeholder token during import and restored as real '\t' afterwards.
+_INLINE_TAB_RE = re.compile(r"(?<![\r\n\t])\t+(?![\r\n\t])")
+_TAB_SKIP_TAGS = frozenset({"pre", "script", "style"})
+_TAB_NON_TEXT_CONTAINERS = frozenset({
+    "table", "thead", "tbody", "tfoot", "tr", "colgroup",
+    "ul", "ol", "dl", "select", "head", "html",
+})
+
+
+def tab_token(nonce: str) -> str:
+    """Return the per-import placeholder token for an inline tab character."""
+    return f"[[WA-TAB:{nonce}]]"
+
+
+@final
+class _InlineTabMarker(xhtml_post.HtmlPassthroughParser):
+    def __init__(self, token: str) -> None:
+        super().__init__()
+        self._token = token
+        self._skip_depth = 0
+        self._tags: list[str] = []
+        self.marked = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in _TAB_SKIP_TAGS:
+            self._skip_depth += 1
+        self._tags.append(t)
+        self._out.append(self.get_starttag_text() or ("<%s>" % tag))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._out.append(self.get_starttag_text() or ("<%s/>" % tag))
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in _TAB_SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        if t in self._tags:
+            for idx in range(len(self._tags) - 1, -1, -1):
+                if self._tags[idx] == t:
+                    del self._tags[idx:]
+                    break
+        self._out.append("</%s>" % tag)
+
+    def handle_data(self, data: str) -> None:
+        top_or_body = not self._tags or self._tags[-1] == "body"
+        in_non_text = bool(self._tags) and self._tags[-1] in _TAB_NON_TEXT_CONTAINERS
+        if (
+            "\t" in data
+            and self._skip_depth == 0
+            and not in_non_text
+            and not (top_or_body and not data.strip())
+        ):
+            replaced, count = _INLINE_TAB_RE.subn(lambda m: self._token * len(m.group(0)), data)
+            if count:
+                self.marked = True
+                self._out.append(replaced)
+                return
+        super().handle_data(data)
+
+
+def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
+    """Replace inline ``\\t`` in HTML text with a placeholder token; return ``(html, any_marked)``."""
+    if "\t" not in html:
+        return html, False
+    marker = _InlineTabMarker(tab_token(nonce))
+    marker.feed(html)
+    marker.close()
+    return marker.result(), marker.marked
+
+
 _LINK_TARGET_ADVICE = (
     'Use the exact heading text, href="#Heading text|outline", or give the target element '
     "an id and link to that."
@@ -1239,14 +1375,20 @@ def apply_block_lo_styles(
     styles: list[str | None],
     end: Any = None,
     paras: list[str | None] | None = None,
+    list_styles: list[str | None] | None = None,
+    list_restarts: list[int | None] | None = None,
 ) -> list[str]:
-    """Apply each block's data-lo-style and data-lo-para to the inserted paragraphs.
+    """Apply each block's data-lo-style, data-lo-list, and data-lo-para to the inserted paragraphs.
 
     Forward cursor walk from the insertion point avoids scanning the whole document.
     Compact tokens (``Heading1``) are resolved to UNO names; unknown styles fall back to
-    'Standard' (per the style-model plan). Para* properties are applied after the paragraph
-    style so style application does not overwrite them. Returns CSS property names that
-    could not be applied.
+    'Standard' (per the style-model plan). Named list styles (``data-lo-list``) are restored
+    after the paragraph style when present in ``NumberingStyles``; ``data-lo-list-restart``
+    (derived from the flat-ODF sidecar's ``text:start-value`` / non-continuing ``text:list``)
+    restarts numbering via ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1),
+    while interrupted lists without it continue naturally under the named list style.
+    Para* properties are applied after the paragraph style so style application does not
+    overwrite them. Returns CSS property names that could not be applied.
     """
     # LibrePy ships this module without styles.py (scripts/librepy_bundle_paths.py), so the
     # import fails there and no paragraph formatting is applied; every declaration is then
@@ -1260,6 +1402,13 @@ def apply_block_lo_styles(
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     element_names: list[str] = uno_read(lambda: list(fam.getElementNames()), []) if fam is not None else []
     para_list = paras if paras is not None else [None] * len(styles)
+    list_style_list = list_styles if list_styles is not None else [None] * len(styles)
+    list_restart_list = list_restarts if list_restarts is not None else [None] * len(styles)
+    num_fam = (
+        uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
+        if any(list_style_list)
+        else None
+    )
     failed: list[str] = []
 
     try:
@@ -1273,7 +1422,9 @@ def apply_block_lo_styles(
     style_cache: dict[Any, Any] = {}
     reached_count = 0
 
-    for idx, (style, para_css) in enumerate(zip(styles, para_list)):
+    for idx, (style, para_css, list_style, list_restart) in enumerate(
+        zip(styles, para_list, list_style_list, list_restart_list)
+    ):
         # Stop at the first paragraph that does not start before the parked end cursor.
         try:
             if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
@@ -1298,6 +1449,17 @@ def apply_block_lo_styles(
                 except Exception as exc:
                     reraise_if_disposed(exc)
                     log.debug("data-lo-style: failed to apply %r", style, exc_info=True)
+
+        if list_style and num_fam is not None and uno_read(lambda: num_fam.hasByName(list_style), False):
+            try:
+                walk_cur.setPropertyValue("NumberingStyleName", list_style)
+                if list_restart is not None:
+                    walk_cur.setPropertyValue("ParaIsNumberingRestart", True)
+                    if list_restart != 1:
+                        walk_cur.setPropertyValue("NumberingStartValue", list_restart)
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                log.debug("data-lo-list: failed to apply %r", list_style, exc_info=True)
 
         if para_css:
             mapped, dropped = parse_data_lo_para(para_css)

@@ -21,7 +21,12 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from plugin.framework.doc_type import DOCUMENT_SERVICES
+from plugin.framework.doc_type import (
+    DOCUMENT_SERVICES,
+    DRAW_DOCUMENT_SERVICE,
+    IMPRESS_DOCUMENT_SERVICE,
+    TEXT_DOCUMENT_SERVICE,
+)
 from plugin.framework.errors import make_tool_error
 from plugin.framework.tool import ToolBase, ToolSpecialBase
 
@@ -92,7 +97,7 @@ class ToolWriterSpecialBase(ToolSpecialBase):
     # The domain name this tool belongs to (e.g., "tables").
     # Subclasses MUST override this.
     required_core_tools: ClassVar[frozenset[str] | None] = frozenset(["get_content", "get_tree"])
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
 
 # --- Domain-Specific Base Classes ---
@@ -236,9 +241,9 @@ class ToolWriterTableBase(ToolWriterSpecialBase, ToolDrawTableBase):
     specialized_domain_description: ClassVar[str | None] = "Read and edit table structure and cell contents (rows, columns, cells; merge and split cells)."
     # Writer + Draw/Impress table hosts; ignore keeps the union assignable across mixins.
     uno_services: list[str] | None = [  # type: ignore[assignment]
-        "com.sun.star.text.TextDocument",
-        "com.sun.star.drawing.DrawingDocument",
-        "com.sun.star.presentation.PresentationDocument",
+        TEXT_DOCUMENT_SERVICE,
+        DRAW_DOCUMENT_SERVICE,
+        IMPRESS_DOCUMENT_SERVICE,
     ]
 
 

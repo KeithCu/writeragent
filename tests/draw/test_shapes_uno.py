@@ -206,12 +206,15 @@ def test_shape_upsert_axis_aligned_line(ctx, doc):
         width=4000,
         height=0,
     )
-    assert horizontal.get("status") == "ok", horizontal
-    shape = page.getByIndex(page.getCount() - 1)
-    size = shape.getSize()
-    assert size.Width == 4000
-    assert size.Height == 0
-    assert "LineShape" in shape.getShapeType()
+    assert horizontal.get("status") == "ok", f"create horizontal line: {horizontal!r}"
+    # Settle each newly created line and keep both wrappers alive through the test so an
+    # async URP ~SvxShape release cannot detach a freshly fetched wrapper.
+    h_shape = _settled_shape(page, horizontal["index"])
+    h_size = h_shape.getSize()
+    assert h_size.Width == 4000, f"create horizontal line: size=({h_size.Width}, {h_size.Height})"
+    assert h_size.Height == 0, f"create horizontal line: size=({h_size.Width}, {h_size.Height})"
+    h_type = h_shape.getShapeType()
+    assert "LineShape" in h_type, f"create horizontal line: shape_type={h_type!r}"
 
     vertical = UpsertShape().execute(
         tctx,
@@ -223,11 +226,11 @@ def test_shape_upsert_axis_aligned_line(ctx, doc):
         width=0,
         height=2500,
     )
-    assert vertical.get("status") == "ok", vertical
-    shape = page.getByIndex(page.getCount() - 1)
-    size = shape.getSize()
-    assert size.Width == 0
-    assert size.Height == 2500
+    assert vertical.get("status") == "ok", f"create vertical line: {vertical!r}"
+    v_shape = _settled_shape(page, vertical["index"])
+    v_size = v_shape.getSize()
+    assert v_size.Width == 0, f"create vertical line: size=({v_size.Width}, {v_size.Height})"
+    assert v_size.Height == 2500, f"create vertical line: size=({v_size.Width}, {v_size.Height})"
 
     rejected = UpsertShape().execute(
         tctx,
@@ -659,18 +662,21 @@ def test_writer_shape_upsert_negative_line_direction(ctx, doc):
         width=-2890,
         height=0,
     )
-    assert rtl_res.get("status") == "ok", rtl_res
-    line = page.getByIndex(rtl_res["index"])
+    assert rtl_res.get("status") == "ok", f"create rtl line: {rtl_res!r}"
+    # Settle after create and keep this wrapper alive across both follow-up edits so
+    # SdrObject::getUnoShape (svx/source/svdraw/svdobj.cxx) reuses it instead of racing with
+    # an async URP ~SvxShape release (binaryurp/source/bridge.cxx: Bridge::makeReleaseCall).
+    line = _settled_shape(page, rtl_res["index"])
     pos1 = line.getPosition()
     size1 = line.getSize()
-    assert abs(pos1.X - 2110) <= 2
-    assert abs(pos1.Y - 3000) <= 2
-    assert abs(size1.Width - 2890) <= 2
-    assert size1.Height == 0
+    assert abs(pos1.X - 2110) <= 2, f"create rtl line: pos=({pos1.X}, {pos1.Y}) size=({size1.Width}, {size1.Height})"
+    assert abs(pos1.Y - 3000) <= 2, f"create rtl line: pos=({pos1.X}, {pos1.Y}) size=({size1.Width}, {size1.Height})"
+    assert abs(size1.Width - 2890) <= 2, f"create rtl line: size=({size1.Width}, {size1.Height})"
+    assert size1.Height == 0, f"create rtl line: size=({size1.Width}, {size1.Height})"
     poly1 = [[(p.X, p.Y) for p in seq] for seq in line.getPropertyValue("PolyPolygon")]
-    assert len(poly1) == 1 and len(poly1[0]) == 2
-    assert poly1[0][0][0] > poly1[0][1][0]
-    assert abs((poly1[0][0][0] - poly1[0][1][0]) - 2890) <= 2
+    assert len(poly1) == 1 and len(poly1[0]) == 2, f"create rtl line: poly={poly1!r}"
+    assert poly1[0][0][0] > poly1[0][1][0], f"create rtl line: poly={poly1!r}"
+    assert abs((poly1[0][0][0] - poly1[0][1][0]) - 2890) <= 2, f"create rtl line: poly={poly1!r}"
 
     # Edit with negative width only (no x/y): stays at Y without a margin jump and keeps RTL.
     edit_neg = upsert.execute(tctx, action="edit", page=0, index=rtl_res["index"], width=-1000)
@@ -1146,10 +1152,33 @@ def test_draw_custom_shape_empty_save_reload_keeps_center(ctx, doc):
 def test_impress_empty_placeholder_h_align_stays_empty(ctx, doc):
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="impress", services=None, caller="test")
     page = DrawBridge(doc).get_pages().getByIndex(0)
-    assert page.getByIndex(0).getPropertyValue("IsEmptyPresentationObject") is True
-    res = UpsertShape().execute(tctx, action="edit", index=0, page=0, h_align="center")
-    assert res.get("status") == "ok", res
-    assert page.getByIndex(0).getPropertyValue("IsEmptyPresentationObject") is True
+    # Look each shape up once and keep the proxies alive across the edit so SdrObject::getUnoShape
+    # (svx/source/svdraw/svdobj.cxx) reuses the same wrapper. Dropping a proxy over URP triggers an
+    # async release (binaryurp/source/bridge.cxx: Bridge::makeReleaseCall) whose SvxShape::~SvxShape
+    # (svx/source/unodraw/unoshape.cxx) can detach a newer wrapper, making SdXShape::getPropertyValue
+    # (sd/source/ui/unoidl/unoobj.cxx) return None for IsEmptyPresentationObject.
+    shapes = [page.getByIndex(i) for i in range(page.getCount())]
+    title_idx = next(
+        (i for i, shape in enumerate(shapes) if "TitleTextShape" in shape.getShapeType()),
+        None,
+    )
+    assert title_idx is not None, (
+        f"locate title placeholder on slide 0: no TitleTextShape in "
+        f"{[(i, shape.getShapeType()) for i, shape in enumerate(shapes)]!r}"
+    )
+    title = shapes[title_idx]
+    shape_type = title.getShapeType()
+
+    before = title.getPropertyValue("IsEmptyPresentationObject")
+    assert before is True, (
+        f"pre-edit shape index={title_idx} type={shape_type!r}: IsEmptyPresentationObject={before!r}"
+    )
+    res = UpsertShape().execute(tctx, action="edit", index=title_idx, page=0, h_align="center")
+    assert res.get("status") == "ok", f"edit h_align on shape index={title_idx} type={shape_type!r}: {res!r}"
+    after = title.getPropertyValue("IsEmptyPresentationObject")
+    assert after is True, (
+        f"post-edit shape index={title_idx} type={shape_type!r}: IsEmptyPresentationObject={after!r}"
+    )
 
 
 @native_test
@@ -1664,6 +1693,10 @@ def _assert_delete_group_member_undo_warning(ctx, doc, doc_type):
     page = DrawBridge(doc).get_pages().getByIndex(0)
     start = page.getCount()
     created_indices = []
+    # Keep settled member and group wrappers alive across GroupShapes, DeleteShape, and undo
+    # so SdrObject::getUnoShape (svx/source/svdraw/svdobj.cxx) reuses them instead of racing
+    # with an async URP ~SvxShape release (binaryurp/source/bridge.cxx: Bridge::makeReleaseCall).
+    created_shapes = []
     for x in (1000, 4000, 7000):
         created = UpsertShape().execute(
             tctx,
@@ -1675,34 +1708,55 @@ def _assert_delete_group_member_undo_warning(ctx, doc, doc_type):
             width=1500,
             height=1200,
         )
-        assert created["status"] == "ok", created
+        assert created["status"] == "ok", f"{doc_type} create rectangle x={x}: {created!r}"
         created_indices.append(created["index"])
+        created_shapes.append(_settled_shape(page, created["index"]))
 
     grouped = GroupShapes().execute(tctx, indices=created_indices, page=0)
-    assert grouped["status"] == "ok", grouped
+    assert grouped["status"] == "ok", f"{doc_type} group {created_indices!r}: {grouped!r}"
     group_idx = grouped["index"]
-    group = page.getByIndex(group_idx)
-    assert group.getCount() == 3
+    group = _settled_shape(page, group_idx)
+    group_count = group.getCount()
+    assert group_count == 3, f"{doc_type} after group index={group_idx}: getCount()={group_count!r}"
 
     titles_before = undo_titles(doc)
     res_member = DeleteShape().execute(tctx, index=f"{group_idx}.1", page=0)
-    assert res_member["status"] == "ok", res_member
-    assert group.getCount() == 2
-    assert undo_titles(doc) == titles_before
-    assert "warning" in res_member
+    assert res_member["status"] == "ok", f"{doc_type} delete member {group_idx}.1: {res_member!r}"
+    count_after_member = group.getCount()
+    assert count_after_member == 2, (
+        f"{doc_type} after delete member {group_idx}.1: getCount()={count_after_member!r}"
+    )
+    titles_after_member = undo_titles(doc)
+    assert titles_after_member == titles_before, (
+        f"{doc_type} after delete member {group_idx}.1: undo_titles={titles_after_member!r} expected={titles_before!r}"
+    )
+    assert "warning" in res_member, f"{doc_type} delete member {group_idx}.1: missing warning in {res_member!r}"
 
     titles_before_group = undo_titles(doc)
     res_group = DeleteShape().execute(tctx, index=group_idx, page=0)
-    assert res_group["status"] == "ok", res_group
-    assert "warning" not in res_group
+    assert res_group["status"] == "ok", f"{doc_type} delete group index={group_idx}: {res_group!r}"
+    assert "warning" not in res_group, f"{doc_type} delete group index={group_idx}: unexpected warning in {res_group!r}"
     titles_after_group = undo_titles(doc)
-    assert len(titles_after_group) == len(titles_before_group) + 1
-    assert page.getCount() == start
+    assert len(titles_after_group) == len(titles_before_group) + 1, (
+        f"{doc_type} after delete group index={group_idx}: undo_titles={titles_after_group!r} before={titles_before_group!r}"
+    )
+    count_after_delete = page.getCount()
+    assert count_after_delete == start, (
+        f"{doc_type} after delete group index={group_idx}: page.getCount()={count_after_delete!r} expected={start!r}"
+    )
 
     doc.getUndoManager().undo()
-    assert page.getCount() == start + 1
+    count_after_undo = page.getCount()
+    assert count_after_undo == start + 1, (
+        f"{doc_type} after undo delete group index={group_idx}: page.getCount()={count_after_undo!r} expected={start + 1!r}"
+    )
+    # Writer's SwFmDrawPage::remove (sw/source/core/unocore/unodraw.cxx) detaches the old
+    # SwXShape, so refetch the restored group; Draw and Calc reuse the held group wrapper here.
     restored_group = page.getByIndex(group_idx)
-    assert restored_group.getCount() == 2
+    restored_count = restored_group.getCount()
+    assert restored_count == 2, (
+        f"{doc_type} after undo delete group index={group_idx}: restored getCount()={restored_count!r}"
+    )
 
 
 @native_test

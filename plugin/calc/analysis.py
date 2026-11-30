@@ -28,6 +28,7 @@ import logging
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import (
     ToolExecutionError,
     reraise_if_disposed,
@@ -142,7 +143,7 @@ class GoalSeekTool(ToolBaseDummy):
     is_mutation: bool | None = True
     # ScModelObj implements XGoalSeek (sc/source/ui/unoobj/docuno.cxx ScModelObj::seekGoal),
     # and the registry matches this list when the class is wired.
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         formula_str = kwargs["formula_cell"]
@@ -202,7 +203,7 @@ class SolverTool(ToolBaseDummy):
         "required": ["objective_cell", "variables"],
     }
     is_mutation: bool | None = True
-    uno_services: list[str] | None = ["com.sun.star.sheet.SpreadsheetDocument"]
+    uno_services: list[str] | None = [CALC_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         from com.sun.star.sheet import SolverConstraint

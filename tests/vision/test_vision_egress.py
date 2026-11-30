@@ -925,3 +925,22 @@ def test_insert_vision_item_resolves_duplicate_names_by_discovered_index():
         params={"delete_image_after_insert": True, "image_name": "Pic"},
         graphic=shape_b,
     )
+
+
+@patch("plugin.writer.html_import.run_writer_mutation_with_optional_review", side_effect=lambda _d, _c, fn: (fn(), False))
+@patch("plugin.writer.html_import.insert_html_at_cursor")
+@patch("plugin.vision.vision_egress.prepare_vision_writer_insert")
+def test_writer_ocr_insert_locked_undo_refuses_without_writing(mock_prepare, mock_insert, _run_mut):
+    from plugin.vision.vision_egress import insert_vision_result_into_writer
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value.isLocked.return_value = True
+    result = {"status": "ok", "helper": "extract_structure", "html": "<p>ocr</p>"}
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        insert_vision_result_into_writer(MagicMock(), doc, result)
+
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert "this OCR insert" in str(exc_info.value)
+    mock_prepare.assert_not_called()
+    mock_insert.assert_not_called()

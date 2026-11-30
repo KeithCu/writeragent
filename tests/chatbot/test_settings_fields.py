@@ -617,3 +617,43 @@ def test_read_secret_in_background_calls_on_done_when_read_raises(monkeypatch):
             is_closed=lambda: False,
         )
     assert done_calls == ["after_error"]
+
+
+def test_build_module_field_specs_filters_options_by_platform_and_keeps_saved():
+    import sys
+
+    manifest = {
+        "name": "demo",
+        "config": {
+            "engine": {
+                "type": "string",
+                "default": "any_os",
+                "widget": "select",
+                "options": [
+                    {"value": "any_os", "label": "Any OS"},
+                    {"value": "mac_only", "label": "Mac Only", "platforms": ["darwin"]},
+                    {"value": "linux_only", "label": "Linux Only", "platforms": ["linux"]},
+                ],
+            }
+        },
+    }
+    with (
+        patch("plugin.chatbot.settings_fields.find_module_manifest", return_value=manifest),
+        patch.object(sys, "platform", "win32"),
+        patch("plugin.chatbot.settings_fields.get_config", return_value="any_os"),
+    ):
+        specs = build_module_field_specs("demo", control_ids="flat")
+        assert [o["value"] for o in specs[0]["options"]] == ["any_os"]
+
+    # Saved hidden value stays visible so the user can see and change it, and saves back cleanly.
+    with (
+        patch("plugin.chatbot.settings_fields.find_module_manifest", return_value=manifest),
+        patch.object(sys, "platform", "linux"),
+        patch("plugin.chatbot.settings_fields.get_config", return_value="mac_only"),
+        patch("plugin.chatbot.settings_fields.save") as mock_save,
+    ):
+        specs = build_module_field_specs("demo", control_ids="flat")
+        assert [o["value"] for o in specs[0]["options"]] == ["any_os", "mac_only", "linux_only"]
+        assert specs[0]["value"] == "Mac Only"
+        apply_field_specs_result({"engine": "Mac Only"}, specs)
+        mock_save.assert_not_called()

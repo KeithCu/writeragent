@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.tool import ToolBase
 from plugin.writer.specialized_base import enum_param
 
@@ -60,7 +61,7 @@ class GetDocumentTree(ToolBase):
         "properties": {"strategy": enum_param(["heading_only", "first_lines", "full"], "Content to include with headings", default="first_lines"), "depth": {"type": "integer", "default": 1, "description": "Max tree depth (0=unlimited)"}},
         "required": [],
     }
-    uno_services: list[str] | None = ["com.sun.star.text.TextDocument"]
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE]
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         tree_svc = ctx.services.writer_tree

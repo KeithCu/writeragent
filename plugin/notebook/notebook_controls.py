@@ -31,6 +31,7 @@ from typing import Any
 
 import uno
 
+from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import best_effort, uno_read
 from plugin.framework.thread_guard import main_thread_only
 from plugin.framework.uno_listeners import BaseActionListener, BaseContainerListener, BaseDocumentEventListener
@@ -475,7 +476,7 @@ def _install_doc_event_listener(ctx: Any) -> None:
 
                     if doc is not None:
                         is_text_doc = uno_read(
-                            lambda: bool(doc.supportsService("com.sun.star.text.TextDocument")),
+                            lambda: bool(doc.supportsService(TEXT_DOCUMENT_SERVICE)),
                             True,
                         )
                         if not is_text_doc:
