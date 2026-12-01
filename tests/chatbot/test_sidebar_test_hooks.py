@@ -939,3 +939,137 @@ def test_ensure_slash_popup_registers_mock_commands(monkeypatch) -> None:
     monkeypatch.setattr(sidebar_test_hooks, "_urp_slash_controller", lambda: None)
     sidebar_test_hooks.ensure_slash_popup()
     assert "mock-bravo" in [c.name for c in slash.registered_slash_commands()]
+
+
+class _UrpButtonCtrl:
+    def __init__(self, label: str = "Send", *, enabled: bool = True) -> None:
+        self._model: Any = SimpleNamespace(Label=label, Enabled=enabled)
+        self._peer: Any = object()
+
+    def getModel(self) -> Any:
+        return self._model
+
+    def getPeer(self) -> Any:
+        return self._peer
+
+
+def test_press_stop_rec_urp_does_not_reenter_deck_lookup_after_click(monkeypatch) -> None:
+    # Re-walking chat_dialog_controls / SfxUnoPanel::getDialog in post-click _wait_for
+    # races MainThread's _do_send and can wedge the URP call (CI 46615106661).
+    send = _UrpButtonCtrl("Stop Rec", enabled=True)
+    stop = _UrpButtonCtrl("Stop", enabled=True)
+    doc = object()
+    ctx = object()
+    deck_lookups = 0
+    clicked: list[Any] = []
+    fallback_ops: list[str] = []
+    reads_after_click = 0
+
+    def _chat_controls(_ctx: Any, _doc: Any) -> dict[str, Any]:
+        nonlocal deck_lookups
+        deck_lookups += 1
+        return {"send": send, "stop": stop}
+
+    def _click(ctrl: Any) -> None:
+        clicked.append(ctrl)
+
+    orig_control_label = sidebar_test_hooks._control_label
+
+    def _label(ctrl: Any) -> str:
+        nonlocal reads_after_click
+        if clicked and ctrl is send:
+            reads_after_click += 1
+            if reads_after_click >= 2:
+                send._model.Label = "Send"
+        return orig_control_label(ctrl)
+
+    monkeypatch.setattr(sidebar_test_hooks, "send_listener", lambda frame=None: None)
+    monkeypatch.setattr(sidebar_test_hooks, "current_component", lambda _ctx: doc)
+    monkeypatch.setattr(sidebar_test_hooks, "chat_dialog_controls", _chat_controls)
+    monkeypatch.setattr(sidebar_test_hooks, "uno_click", _click)
+    monkeypatch.setattr(sidebar_test_hooks, "_control_label", _label)
+    monkeypatch.setattr(sidebar_test_hooks, "execute_debug_sidebar_op", lambda op, **_kw: fallback_ops.append(op) or {})
+    monkeypatch.setattr(sidebar_test_hooks.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(sidebar_test_hooks, "_HOOK_CTX", ctx)
+    monkeypatch.setattr(sidebar_test_hooks, "_HOOK_DOC", None)
+    monkeypatch.setattr(sidebar_test_hooks, "_URP_CONTROLS_CACHE", {})
+
+    press_stop_rec(listener=None)
+
+    assert clicked == [send]
+    assert deck_lookups == 1
+    assert fallback_ops == []
+
+
+def test_urp_controls_cache_reuses_live_and_evicts_disposed_or_new_ctx(monkeypatch) -> None:
+    send1 = _UrpButtonCtrl("Record", enabled=True)
+    send2 = _UrpButtonCtrl("Record", enabled=True)
+    send3 = _UrpButtonCtrl("Record", enabled=True)
+    doc = SimpleNamespace(RuntimeUID="writer-1")
+    ctx1 = object()
+    ctx2 = object()
+    batches = iter([{"send": send1}, {"send": send2}, {"send": send3}])
+    lookups = 0
+
+    def _chat_controls(_ctx: Any, _doc: Any) -> dict[str, Any]:
+        nonlocal lookups
+        lookups += 1
+        return next(batches)
+
+    monkeypatch.setattr(sidebar_test_hooks, "current_component", lambda _ctx: doc)
+    monkeypatch.setattr(sidebar_test_hooks, "chat_dialog_controls", _chat_controls)
+    monkeypatch.setattr(sidebar_test_hooks, "_HOOK_CTX", ctx1)
+    monkeypatch.setattr(sidebar_test_hooks, "_HOOK_DOC", None)
+    monkeypatch.setattr(sidebar_test_hooks, "_URP_CONTROLS_CACHE", {})
+
+    first = sidebar_test_hooks._urp_target_controls()
+    second = sidebar_test_hooks._urp_target_controls()
+    assert first is second
+    assert lookups == 1
+
+    # Simulate UnoControl::dispose clearing peer and model.
+    send1._peer = None
+    send1._model = None
+    third = sidebar_test_hooks._urp_target_controls()
+    assert third["send"] is send2
+    assert lookups == 2
+
+    # Recycled soffice hands out a new ctx; stale controls must be dropped.
+    monkeypatch.setattr(sidebar_test_hooks, "_HOOK_CTX", ctx2)
+    fourth = sidebar_test_hooks._urp_target_controls()
+    assert fourth["send"] is send3
+    assert lookups == 3
+
+
+def test_wait_idle_urp_reuses_controls_across_polls(monkeypatch) -> None:
+    send = _UrpButtonCtrl("Send", enabled=False)
+    stop = _UrpButtonCtrl("Stop", enabled=True)
+    doc = object()
+    ctx = object()
+    lookups = 0
+    polls = 0
+
+    def _chat_controls(_ctx: Any, _doc: Any) -> dict[str, Any]:
+        nonlocal lookups
+        lookups += 1
+        return {"send": send, "stop": stop}
+
+    def _sleep(_s: float) -> None:
+        nonlocal polls
+        polls += 1
+        if polls >= 3:
+            stop._model.Enabled = False
+            send._model.Enabled = True
+
+    monkeypatch.setattr(sidebar_test_hooks, "send_listener", lambda frame=None: None)
+    monkeypatch.setattr(sidebar_test_hooks, "current_component", lambda _ctx: doc)
+    monkeypatch.setattr(sidebar_test_hooks, "chat_dialog_controls", _chat_controls)
+    monkeypatch.setattr(sidebar_test_hooks.time, "sleep", _sleep)
+    monkeypatch.setattr(sidebar_test_hooks, "_HOOK_CTX", ctx)
+    monkeypatch.setattr(sidebar_test_hooks, "_HOOK_DOC", None)
+    monkeypatch.setattr(sidebar_test_hooks, "_URP_CONTROLS_CACHE", {})
+    monkeypatch.setenv("WRITERAGENT_UNO_USER_PROFILE", "1")
+
+    assert wait_idle(listener=None, timeout=1.0) is True
+    assert lookups == 1
+    assert polls >= 3

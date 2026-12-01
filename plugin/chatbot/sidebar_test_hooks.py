@@ -42,6 +42,7 @@ from plugin.doc.text_helpers import held_redlines, redline_endpoints
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import best_effort, uno_read, user_stopped_payload
+from plugin.framework.uno_context import get_runtime_uid
 from plugin.framework.worker_pool import run_in_background
 
 if TYPE_CHECKING:
@@ -67,6 +68,8 @@ _HOOK_CTX: Any = None
 _HOOK_DOC: Any = None
 # Out-of-process mock-sidebar: controller bound to the live XDL ListBox over URP.
 _URP_SLASH_POPUP: Any = None
+# Cached URP sidebar controls keyed by document RuntimeUID: uid -> (ctx, controls).
+_URP_CONTROLS_CACHE: dict[str, tuple[Any, dict[str, Any]]] = {}
 
 # Packet G recorder stub flags table
 _STUB_RECORDER_FLAGS: WeakKeyDictionary[Any, dict[str, Any]] = WeakKeyDictionary()
@@ -1385,8 +1388,6 @@ def execute_debug_sidebar_op(op: str, *, ctx: Any = None, doc: Any = None) -> di
     frame = _doc_frame(doc)
     if frame is None:
         raise RuntimeError("debug_sidebar: no frame for executeDispatch")
-    from plugin.framework.uno_context import get_runtime_uid
-
     uid = get_runtime_uid(doc) or ""
     smgr = uno_ctx.getServiceManager()
     helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", uno_ctx)
@@ -1406,6 +1407,54 @@ def execute_debug_sidebar_op(op: str, *, ctx: Any = None, doc: Any = None) -> di
     return _read_debug_snapshot()
 
 
+def _control_live(control: Any) -> bool:
+    """True when a URP control still has its model and VCL peer (not disposed).
+
+    ``UnoControl::dispose`` (toolkit/source/controls/unocontrol.cxx) clears both
+    the peer and the model; checking both drops stale handles after a deck closes.
+    """
+    if control is None:
+        return False
+    return bool(
+        uno_read(
+            lambda: control.getModel() is not None
+            and (not hasattr(control, "getPeer") or control.getPeer() is not None),
+            False,
+        )
+    )
+
+
+def _cache_urp_controls(ctx: Any, doc: Any, controls: dict[str, Any] | None) -> None:
+    if not controls or doc is None or not _control_live(controls.get("send")):
+        return
+    uid = get_runtime_uid(doc)
+    if uid:
+        _URP_CONTROLS_CACHE[uid] = (ctx, controls)
+
+
+def _urp_controls_for_doc(ctx: Any, doc: Any) -> dict[str, Any] | None:
+    """Return cached sidebar controls for *doc*, walking the deck only on miss or disposal.
+
+    Walking ``XSidebarProvider -> getDecks -> getPanels -> getDialog`` runs
+    ``SidebarController::CreateDeck``, ``Deck::ResetPanels``, ``getHeightForWidth``,
+    and ``SfxUnoPanel::getDialog`` under SolarMutex on the URP thread. Reusing the
+    live controls avoids racing the VCL main thread during Stop Rec and streaming.
+    """
+    if doc is None:
+        return None
+    uid = get_runtime_uid(doc)
+    if uid:
+        entry = _URP_CONTROLS_CACHE.get(uid)
+        if entry is not None:
+            cached_ctx, cached_controls = entry
+            if cached_ctx is ctx and _control_live(cached_controls.get("send")):
+                return cached_controls
+            _URP_CONTROLS_CACHE.pop(uid, None)
+    controls = chat_dialog_controls(ctx, doc)
+    _cache_urp_controls(ctx, doc, controls)
+    return controls
+
+
 def _urp_target_controls() -> dict[str, Any]:
     """Chat controls of the current doc, else of the last doc a test focused.
 
@@ -1415,18 +1464,18 @@ def _urp_target_controls() -> dict[str, Any]:
     ctx = _HOOK_CTX
     if ctx is None:
         return {}
-    controls = chat_dialog_controls(ctx, current_component(ctx))
+    controls = _urp_controls_for_doc(ctx, current_component(ctx))
     if controls:
         return controls
     doc = _HOOK_DOC
     if doc is not None:
-        return chat_dialog_controls(ctx, doc) or {}
+        return _urp_controls_for_doc(ctx, doc) or {}
     return {}
 
 
 def _urp_target_doc(ctx: Any) -> Any:
     doc = current_component(ctx)
-    if _HOOK_DOC is not None and not chat_dialog_controls(ctx, doc) and chat_dialog_controls(ctx, _HOOK_DOC):
+    if _HOOK_DOC is not None and not _urp_controls_for_doc(ctx, doc) and _urp_controls_for_doc(ctx, _HOOK_DOC):
         return _HOOK_DOC
     return doc
 
@@ -1435,9 +1484,10 @@ def _urp_send_control() -> Any:
     return _urp_target_controls().get("send")
 
 
-def _try_click_send_for_kind(kind: SendEventKind) -> bool:
+def _try_click_send_for_kind(kind: SendEventKind, send: Any = None) -> bool:
     """G1 path: Record / Stop Rec are the same widget. Click when the label matches."""
-    send = _urp_send_control()
+    if send is None:
+        send = _urp_send_control()
     if send is None:
         return False
     label = _control_label(send).lower()
@@ -1454,16 +1504,18 @@ def _send_label_lower() -> str:
     return _control_label(_urp_send_control()).lower()
 
 
-def _urp_record_click_took() -> bool:
+def _urp_record_click_took(controls: dict[str, Any] | None = None) -> bool:
     """True once a URP Record click left the idle Record state.
 
     Stop Rec is the usual sign. A stub silence auto-stop can flip the label
     straight on to Send (busy, Stop enabled) between two polls.
     """
-    label = _send_label_lower()
+    if controls is None:
+        controls = _urp_target_controls()
+    label = _control_label(controls.get("send")).lower()
     if "stop rec" in label or (label and "record" not in label):
         return True
-    return control_enabled(_urp_target_controls().get("stop")) is True
+    return control_enabled(controls.get("stop")) is True
 
 
 def _wait_for(timeout: float, pred: Callable[[], bool]) -> bool:
@@ -1491,21 +1543,34 @@ def _send_event_or_urp(kind: SendEventKind, *, listener: Any = None) -> None:
     if sl is not None:
         sl.dispatch(SendEvent(kind))
         return
+    # Resolve the sidebar controls once before polling so post-click _wait_for
+    # reads send.getModel().Label directly without re-entering SfxUnoPanel::getDialog.
+    controls = _urp_target_controls()
+
+    def _controls() -> dict[str, Any]:
+        nonlocal controls
+        if controls.get("send") is None:
+            controls = _urp_target_controls()
+        return controls
+
+    def _label_lower() -> str:
+        return _control_label(_controls().get("send")).lower()
+
     took = False
     if kind == SendEventKind.RECORD_CLICKED:
-        _wait_for(1.5, lambda: "record" in _send_label_lower() and "stop rec" not in _send_label_lower())
+        _wait_for(1.5, lambda: "record" in _label_lower() and "stop rec" not in _label_lower())
         spawns_before = read_fake_stt_state().get("spawn_count", 0)
-        took = _try_click_send_for_kind(kind) and _wait_for(
+        took = _try_click_send_for_kind(kind, _controls().get("send")) and _wait_for(
             2.0,
-            lambda: _urp_record_click_took() or read_fake_stt_state().get("spawn_count", 0) > spawns_before,
+            lambda: _urp_record_click_took(_controls()) or read_fake_stt_state().get("spawn_count", 0) > spawns_before,
         )
     elif kind == SendEventKind.STOP_REC_CLICKED:
-        _wait_for(2.0, lambda: "stop rec" in _send_label_lower())
-        took = _try_click_send_for_kind(kind) and _wait_for(
-            1.5, lambda: "stop rec" not in _send_label_lower()
+        _wait_for(2.0, lambda: "stop rec" in _label_lower())
+        took = _try_click_send_for_kind(kind, _controls().get("send")) and _wait_for(
+            1.5, lambda: "stop rec" not in _label_lower()
         )
     else:
-        took = _try_click_send_for_kind(kind)
+        took = _try_click_send_for_kind(kind, _controls().get("send"))
     if not took:
         execute_debug_sidebar_op(kind.name)
 
@@ -2058,6 +2123,8 @@ def wait_for_chat_dialog_controls(
     Packet P dual Writer+Calc). Default is ``current_component``.
     """
     global _HOOK_CTX, _HOOK_DOC
+    if ctx is not _HOOK_CTX:
+        _URP_CONTROLS_CACHE.clear()
     _HOOK_CTX = ctx
     if doc is not None:
         _HOOK_DOC = doc
@@ -2070,6 +2137,7 @@ def wait_for_chat_dialog_controls(
             show_writeragent_chat_deck(ctx, target)
             last = chat_dialog_controls(ctx, target)
             if last is not None:
+                _cache_urp_controls(ctx, target, last)
                 return last
         except Exception:
             log.debug("wait_for_chat_dialog_controls attempt failed", exc_info=True)
@@ -2123,7 +2191,6 @@ def send_listener_for_uid(uid: str) -> Any:
 
     if not main.is_current():
         return None
-    from plugin.framework.uno_context import get_runtime_uid
 
     for sl in iter_send_listeners():
         frame = getattr(sl, "frame", None)
@@ -2950,21 +3017,32 @@ def pump_until(pred: Callable[[], bool], timeout: float = 30.0, *, ctx: Any = No
 def wait_idle(*, listener: Any = None, timeout: float = 30.0) -> bool:
     _require_debug()
     sl0 = _sl(listener)
+    controls: dict[str, Any] = {}
     if sl0 is None:
         # Let Stop Rec / Send enable Stop before the first idle poll (else we
         # return immediately and Packet G never waits for the mock reply).
         time.sleep(0.35)
+        controls = _urp_target_controls()
 
     def _idle() -> bool:
+        nonlocal controls
         sl = _sl(listener)
         if sl is None:
             # Do not executeDispatch SNAPSHOT in a loop — that hangs the URP pipe.
-            controls = _urp_target_controls()
+            if controls.get("send") is None:
+                controls = _urp_target_controls()
             stop = controls.get("stop")
             send = controls.get("send")
             if control_enabled(stop) is True:
                 return False
-            return control_enabled(send) is True
+            if control_enabled(send) is True:
+                return True
+            if send is not None and not _control_live(send):
+                controls = _urp_target_controls()
+                if control_enabled(controls.get("stop")) is True:
+                    return False
+                return control_enabled(controls.get("send")) is True
+            return False
         send = sl.sidebar_state.send
         return (not send.is_busy) and (not send.is_recording)
 
