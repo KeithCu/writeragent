@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 13:46-0500\n"
+"POT-Creation-Date: 2026-11-30 15:24-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -17,2211 +17,106 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
-#: plugin/xdl_strings.py
-msgid "-1"
+#: plugin/doc/agent_undo.py
+msgid "There is no agent edit to undo."
 msgstr ""
 
-#: plugin/xdl_strings.py
-msgid "AI Model:"
+#: plugin/doc/agent_undo.py
+msgid "The document was edited since the last agent edit."
 msgstr ""
 
-#: plugin/xdl_strings.py
-msgid "API Key:"
+#: plugin/doc/agent_undo.py
+msgid "Could not undo the last agent edit."
 msgstr ""
 
-#: plugin/xdl_strings.py
-msgid "Active Sheet"
+#: plugin/doc/agent_undo.py
+#, python-brace-format
+msgid "Undid the last agent edit ({0} steps)"
 msgstr ""
 
-#: plugin/xdl_strings.py
-msgid "Additional Instructions (History):"
+#: plugin/doc/visual_helpers.py
+#, python-format
+msgid "Could not delete the image: %s"
 msgstr ""
 
-#: plugin/xdl_strings.py
-msgid "Additional Instructions:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "All"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Ask / instruct:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Aspect Ratio:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-msgid "Attach to this document"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Auto Gallery"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Base Size:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Base:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Cache Status: Checking..."
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Calc"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-msgid "Cancel"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Categories:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/chatbot/chat_sidebar_mode.py
-msgid "Chat"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Check Venv"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Clear"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/writer/math/latex_dialog.py
-#: plugin/scripting/python_runner.py plugin/scripting/editor_ui_strings.py
-msgid "Close"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Convert Sheet to Python"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Copy"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/chatbot/dialogs.py
-msgid "Copy URL"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-msgid "Data:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-msgid "Delete"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Diagnostics:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Draw"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Edit Cell"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Edit Init Script"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Edit config (JSON)…"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Edit extra tokens:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Edit search query"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Endpoint URL (/v1 added):"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Endpoint URL:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Enter LaTeX math code to convert and insert as formula:"
-msgstr ""
-
-#: plugin/xdl_strings.py
+#: plugin/doc/visual_helpers.py
 msgid ""
-"Enter Python code to execute in the user virtual environment.\n"
-"Assign the result to the 'result' variable."
+"LibreOffice cannot record deleting this image as a tracked change, so it was"
+" kept. Ask the user to delete it."
 msgstr ""
 
-#: plugin/xdl_strings.py
-msgid "Entities"
+#: plugin/doc/visual_helpers.py
+msgid "Image not found."
 msgstr ""
 
-#: plugin/xdl_strings.py
-msgid "Extend max tokens:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Extra tokens beyond original text length. 0 = same length as original."
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Filter:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "General"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Get API Key:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Hugging Face"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/chatbot/chat_sidebar_mode.py
-msgid "Image"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Image Model:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "In-place replacement"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/chatbot/selection.py
-msgid "Input"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Input:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/writer/math/latex_dialog.py
-#: plugin/scripting/editor_ui_strings.py
-msgid "Insert"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Insert Frame"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Insert LaTeX Math"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/writer/math/latex_dialog.py
-#: plugin/scripting/editor_ui_strings.py
-msgid "Insert as display block (centered paragraph)"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Insert report here"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Key Phrases"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/mcp_server/__init__.py
-msgid "Local Endpoint:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/_manifest.py
-msgid "MCP Server Status"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/mcp_server/__init__.py
-msgid "MCP server running"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Max Tokens:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Message"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Models to Test:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Multimodal"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "NVIDIA NIM"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-msgid "New"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py
-msgid "New Python Script"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "New Sheet (PythonImport)"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Number of Responses:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "OK"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "OpenRouter"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Options"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Output Mode"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Please enter edit instructions:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Preserve number formats"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Public Tunnel:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Python Settings…"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/venv_probe_ui.py
-msgid "Python Test"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/calc/python/editor.py
-msgid "Python cell editor"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Python cells (active sheet):"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Python:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Readability"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-#: plugin/chatbot/panel_wiring.py plugin/calc/python/cell_editor_ui.py
-msgid "Ready"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Rebuild"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Refresh"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/dialogs.py
-msgid "Report bug..."
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Reset Session"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Results:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/python_runner.py
-#: plugin/scripting/editor_ui_strings.py
-msgid "Run"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Run Benchmark"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/python_runner.py
-msgid "Run Python Script"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Run Script"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/python_runner_ui.py
-#: plugin/scripting/python_runner.py plugin/scripting/editor_ui_strings.py
-#: plugin/calc/python/editor.py
-msgid "Save"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-msgid "Save As..."
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-#: plugin/calc/python/editor.py
-msgid "Save without =PY()"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Scope"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/editor_ui_strings.py
-msgid "Script name:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/editor_ui_strings.py
-msgid "Script:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/embeddings/search_ui.py
-msgid "Search"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/embeddings/search_ui.py
-msgid "Search Nearby Files"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Search Query:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Search query:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Seed:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Selection"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Send"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Sentiment"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/panel_factory.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py
-msgid "Settings"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/chatbot/settings_dialog.py
-msgid "Square"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Status: Ready"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Steps:"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py
-msgid "Stop"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Temperature:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Test Connection"
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/venv_probe_ui.py
-msgid "Testing Python environment..."
-msgstr ""
-
-#: plugin/xdl_strings.py plugin/scripting/text_analytics_ui.py
-msgid "Text Analytics"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Text/Chat Model:"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Timeout (s):"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Together AI"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Topics"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Vectorize columns when safe"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Verify recalc (oracle diff)"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Whole Document"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "Writer"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "WriterAgent Evaluation Dashboard"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "√x"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "☰"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "⚙"
-msgstr ""
-
-#: plugin/xdl_strings.py
-msgid "🔍"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Convert Sheet to Python..."
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Extend Selection"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Edit Selection"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/panel_factory.py
-#: plugin/chatbot/hamburger_menu.py
-msgid "Search Nearby Files..."
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Toggle MCP Server"
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py
-msgid "Run All"
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py
-msgid "Run From Here"
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py
-msgid "Reset Python Session"
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/panel_factory.py plugin/chatbot/hamburger_menu.py
-#: plugin/calc/python/editor_context_menu.py
-msgid "Edit Python in Cell..."
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/panel_factory.py plugin/chatbot/hamburger_menu.py
-msgid "Run Python Script..."
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py
-msgid "OCR settings..."
-msgstr ""
-
-#: plugin/_manifest.py
-msgid "◀ Prev"
-msgstr ""
-
-#: plugin/_manifest.py
-msgid "Next ▶"
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/panel_factory.py plugin/chatbot/hamburger_menu.py
-msgid "Insert LaTeX Math..."
-msgstr ""
-
-#: plugin/_manifest.py
-msgid "Accept all"
-msgstr ""
-
-#: plugin/_manifest.py
-msgid "Reject all"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Debug"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Run format tests"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Run calc tests"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Run Calc API integration tests"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Run draw tests"
-msgstr ""
-
-#: plugin/_manifest.py plugin/chatbot/hamburger_menu.py
-msgid "Evaluation Dashboard"
-msgstr ""
-
-#: plugin/_manifest.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py
-msgid "Text Analytics..."
-msgstr ""
-
-#: plugin/writer/styles.py
-msgid "WriterAgent: Clone style"
-msgstr ""
-
-#: plugin/writer/structural.py
+#: plugin/doc/visual_helpers.py
 msgid ""
-"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
-"it). Tell the user."
+"Select an embedded image (or a range containing images), then Run again."
 msgstr ""
 
-#: plugin/writer/structural.py
+#: plugin/doc/visual_helpers.py
+msgid "Select an embedded image, then Run again."
+msgstr ""
+
+#: plugin/doc/visual_helpers.py
 #, python-brace-format
 msgid ""
-"The source block holds pending tracked insertions by {authors}. Nothing "
-"recorded the clone, so the copy holds that text as ordinary text that stays "
-"even if those insertions are rejected; struck text was left out. Tell the "
-"user. To get a copy that follows the review, ask the user to accept or "
-"reject the pending changes first, or to turn on Track Changes so the clone "
-"is recorded."
+"Image '{name}' not found. Use image_list or leave image_name empty and "
+"select the graphic."
 msgstr ""
 
-#: plugin/writer/specialized/textframes.py
-msgid "WriterAgent: Set text frame properties"
-msgstr ""
-
-#: plugin/writer/specialized/textframes.py
-msgid "WriterAgent: Insert text frame"
-msgstr ""
-
-#: plugin/writer/specialized/textframes.py
+#: plugin/doc/specialized_base.py
 msgid ""
-"This text frame was inserted directly and is not tracked, but the text it "
-"replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both)."
+"Local OCR requires Settings → Python venv with Docling or PaddleOCR "
+"(Settings → Python → Test for install hints)."
 msgstr ""
 
-#: plugin/writer/specialized/textframes.py
-msgid ""
-"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
-" Tell the user."
+#: plugin/doc/specialized_base.py
+msgid "Running local OCR on selected image(s)..."
 msgstr ""
 
-#: plugin/writer/specialized/textframes.py
-msgid "WriterAgent: Delete text frame"
+#: plugin/doc/undo.py
+msgid "Resolve agent changes"
 msgstr ""
 
-#: plugin/writer/specialized/tables.py
-msgid "WriterAgent: Set table cell"
-msgstr ""
-
-#: plugin/writer/specialized/tables.py
-msgid "WriterAgent: Delete row"
-msgstr ""
-
-#: plugin/writer/specialized/tables.py
-msgid "WriterAgent: Delete column"
-msgstr ""
-
-#: plugin/writer/specialized/tables.py
-msgid ""
-"LibreOffice cannot record merging table cells as a tracked change, so the "
-"cells were merged directly and rejecting changes does not split them again "
-"(Ctrl+Z undoes it). Tell the user."
-msgstr ""
-
-#: plugin/writer/specialized/tables.py
-msgid ""
-"LibreOffice records splitting a table cell into rows but not into columns, "
-"so this split was made directly and rejecting changes does not undo it "
-"(Ctrl+Z does). Tell the user."
-msgstr ""
-
-#: plugin/writer/specialized/tables.py
-msgid "WriterAgent: Delete table"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Create section"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Delete section"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Set section columns"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Set section protection"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Set section visibility"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Set section password"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Rename section"
-msgstr ""
-
-#: plugin/writer/specialized/sections.py
-msgid "WriterAgent: Set section margins"
-msgstr ""
-
-#: plugin/writer/specialized/indexes.py
-msgid ""
-"The document holds pending tracked changes, and LibreOffice builds the index"
-" as if they were accepted: struck text is left out (a wholly struck heading "
-"leaves a blank row) and pending insertions are included. Run "
-"index_update_all again after the user accepts or rejects them."
-msgstr ""
-
-#: plugin/writer/specialized/indexes.py
-msgid "WriterAgent: Update indexes"
-msgstr ""
-
-#: plugin/writer/specialized/indexes.py
-msgid ""
-"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
-"Tell the user."
-msgstr ""
-
-#: plugin/writer/specialized/indexes.py
-msgid ""
-"The index itself is not a tracked change: rejecting changes does not remove "
-"it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it."
-msgstr ""
-
-#: plugin/writer/specialized/indexes.py
-msgid ""
-"The index itself is not a tracked change: rejecting changes does not remove "
-"it."
-msgstr ""
-
-#: plugin/writer/specialized/forms.py
-msgid "WriterAgent: Form Create"
-msgstr ""
-
-#: plugin/writer/specialized/forms.py
-msgid "WriterAgent: Form Generate"
-msgstr ""
-
-#: plugin/writer/specialized/forms.py
-msgid "WriterAgent: Edit form control"
-msgstr ""
-
-#: plugin/writer/specialized/forms.py
-msgid "WriterAgent: Delete form control"
-msgstr ""
-
-#: plugin/writer/specialized/footnotes.py
-msgid ""
-"LibreOffice cannot record changing a note's custom mark as a tracked change,"
-" so the mark was changed directly and rejecting changes does not restore it "
-"(Ctrl+Z undoes it). Tell the user."
-msgstr ""
-
-#: plugin/writer/specialized/comments.py
-msgid ""
-"This comment change is not a tracked change, so rejecting changes does not "
-"undo it (Ctrl+Z does). Tell the user."
-msgstr ""
-
-#: plugin/writer/specialized/comments.py
-msgid ""
-"The reply is a tracked change, but the resolved mark is not: it stays after "
-"rejecting changes (Ctrl+Z undoes it). Tell the user."
-msgstr ""
-
-#: plugin/writer/specialized/comments.py
-msgid ""
-"The commented text is a pending tracked insertion. If that insertion is "
-"rejected while the comment is kept, the comment stays in the document as a "
-"comment on an empty point."
-msgstr ""
-
-#: plugin/writer/specialized/comments.py
-msgid ""
-"Track Changes recorded the deletion. If the user rejects it, the comment "
-"comes back without the text range it was attached to (as a comment on one "
-"point)."
-msgstr ""
-
-#: plugin/writer/review_click_popup.py
-msgid "Accept this change"
-msgstr ""
-
-#: plugin/writer/review_click_popup.py
-msgid "Reject this change"
-msgstr ""
-
-#: plugin/writer/record_changes.py
-msgid "WriterAgent: Insert object"
-msgstr ""
-
-#: plugin/writer/page.py
-msgid ""
-"Turning on the header or footer or its auto height cleared the document's "
-"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
-"cannot undo this change or earlier edits. Tell the user."
-msgstr ""
-
-#: plugin/writer/math/math_mml_convert.py
-msgid "WriterAgent: Insert formula"
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "Update"
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py plugin/scripting/script_dialogs.py
-#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
-#: plugin/scripting/editor_ui_strings.py plugin/chatbot/settings_dialog.py
-#: plugin/chatbot/panel_voice.py plugin/chatbot/panel.py
-#: plugin/chatbot/external_editor.py plugin/chatbot/dialog_views.py
+#: plugin/bootstrap_ui_hooks.py plugin/calc/python/cell_editor_ui.py
 #: plugin/calc/spreadsheet_import/import_dialog.py
-#: plugin/calc/python/cell_editor_ui.py plugin/bootstrap_ui_hooks.py
+#: plugin/writer/math/latex_dialog.py plugin/chatbot/panel.py
+#: plugin/chatbot/settings_dialog.py plugin/chatbot/external_editor.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_voice.py
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
 msgid "Error"
 msgstr ""
 
-#: plugin/writer/math/latex_dialog.py
-msgid "Could not open the LaTeX input dialog."
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "Edit LaTeX Math"
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "Select a single formula to update. Multiple formulas are selected."
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
+#: plugin/mcp_client/settings_ui.py
 msgid ""
-"Could not identify the selected formula. Click in the text, then insert a "
-"new formula."
+"Unlock the keyring or clear the Token field before renaming this server."
 msgstr ""
 
-#: plugin/writer/math/latex_dialog.py
-msgid "Could not convert formula to LaTeX. Enter formula manually."
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "Unknown conversion error"
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-#, python-brace-format
+#: plugin/mcp_client/settings_ui.py
 msgid ""
-"Failed to convert LaTeX to StarMath:\n"
-"\n"
-"{0}"
+"The token is in the keyring but could not be read. Unlock the keyring to see"
+" it, or clear the Token field to remove it."
 msgstr ""
 
-#: plugin/writer/math/latex_dialog.py
-msgid "The selected formula is no longer in the document."
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "Formula updated."
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py plugin/scripting/editor_ui_strings.py
-msgid "Formula inserted."
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "This command is only available in Writer documents."
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "LaTeX Math Editor"
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "LaTeX Conversion Error"
-msgstr ""
-
-#: plugin/writer/math/latex_dialog.py
-msgid "An unexpected error occurred during LaTeX insertion."
-msgstr ""
-
-#: plugin/writer/locale/grammar_proofread_text.py
-msgid "No automatic replacement is available."
-msgstr ""
-
-#: plugin/writer/locale/grammar_proofread_text.py
-msgid ""
-"Suggested fix: delete the highlighted text (the blank replacement below)."
-msgstr ""
-
-#: plugin/writer/locale/grammar_proofread_text.py
-msgid "Suggested fix: replace with one space (the blank replacement below)."
-msgstr ""
-
-#: plugin/writer/locale/grammar_proofread_text.py
-msgid "Choose a replacement below."
-msgstr ""
-
-#: plugin/writer/locale/ai_grammar_proofreader.py
-msgid "AI Grammar"
-msgstr ""
-
-#: plugin/writer/inline_review.py
-#, python-format
-msgid "%d overlapping agent changes accepted together."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-#, python-format
-msgid "%d overlapping agent changes rejected together."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid "Change accepted."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid "Change rejected."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid ""
-"Couldn't read this document's tracked changes reliably just now -- nothing "
-"was changed. Please try again."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid ""
-"Started resolving changes but couldn't confirm the result -- some may have "
-"been resolved. Please review remaining changes in Edit > Track Changes > "
-"Manage."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid ""
-"Nothing was changed. Resolve remaining changes from Edit > Track Changes > "
-"Manage."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid ""
-"Could not resolve this change here -- it may share a paragraph with one of "
-"your tracked changes or another agent change. Resolve it from Edit > Track "
-"Changes > Manage."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid "No agent changes to review in this document."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid ""
-"None could be resolved here -- each overlaps with another tracked change. "
-"Resolve them from Edit > Track Changes > Manage."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-#, python-format
-msgid ""
-"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
-"change -- resolve those from Edit > Track Changes > Manage."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid "Put the cursor on a highlighted agent change first."
-msgstr ""
-
-#: plugin/writer/inline_review.py
-msgid "Review agent changes"
-msgstr ""
-
-#: plugin/writer/images/images.py
-msgid ""
-"LibreOffice cannot record replacing a picture in place as a tracked change, "
-"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
-"the user."
-msgstr ""
-
-#: plugin/writer/images/images.py
-msgid "WriterAgent: Set image properties"
-msgstr ""
-
-#: plugin/writer/images/images.py
-msgid "WriterAgent: Crop and highlight image"
-msgstr ""
-
-#: plugin/writer/images/image_tools.py
-msgid "Could not decode the preview image."
-msgstr ""
-
-#: plugin/writer/images/image_tools.py
-msgid "WriterAgent: Insert image"
-msgstr ""
-
-#: plugin/writer/images/image_tools.py
-msgid "WriterAgent: Insert image in header/footer"
-msgstr ""
-
-#: plugin/writer/images/image_tools.py
-msgid "WriterAgent: Replace image"
-msgstr ""
-
-#: plugin/writer/html_import.py plugin/calc/tabular_egress.py
-msgid "WriterAgent: Insert result"
-msgstr ""
-
-#: plugin/writer/html_import.py
-msgid "WriterAgent: Replace text"
-msgstr ""
-
-#: plugin/writer/editselection.py
-msgid "Select text first"
-msgstr ""
-
-#: plugin/writer/editselection.py plugin/draw/editselection.py
-#: plugin/calc/editselection.py
-msgid ""
-"The rewrite ran out of tokens before producing text. Try again or shorten "
-"the selection."
-msgstr ""
-
-#: plugin/writer/editselection.py
-msgid "WriterAgent: Extend Selection"
-msgstr ""
-
-#: plugin/writer/editselection.py
-msgid "The document is empty."
-msgstr ""
-
-#: plugin/writer/editselection.py
-msgid "WriterAgent: Edit Selection"
-msgstr ""
-
-#: plugin/writer/edit_review.py
-msgid "Do not accept or reject it yourself."
-msgstr ""
-
-#: plugin/writer/edit_review.py
-#, python-format
-msgid ""
-"LibreOffice cannot record deleting a %s as a tracked change, so it was "
-"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
-msgstr ""
-
-#: plugin/writer/edit_review.py
-msgid ""
-"This selection contains tracked changes. Accept or reject them first. The "
-"selection was not modified."
-msgstr ""
-
-#: plugin/writer/edit_review.py
-msgid ""
-"This selection includes a table. Edit Selection and Extend Selection work on"
-" text only: select text outside the table or inside one cell. The selection "
-"was not modified."
-msgstr ""
-
-#: plugin/writer/edit_review.py
-msgid ""
-"This document contains a table. Whole-document rewrite works on text "
-"documents without tables."
-msgstr ""
-
-#: plugin/writer/edit_review.py
+#: plugin/mcp_client/settings_ui.py
 #, python-brace-format
-msgid "Failed to write streamed text to the document: {0}"
+msgid "A server named {name} already exists."
 msgstr ""
 
-#: plugin/writer/edit_review.py
+#: plugin/mcp_client/settings_ui.py
+msgid "Checking…"
+msgstr ""
+
+#: plugin/mcp_client/settings_ui.py
 #, python-brace-format
-msgid "Links to a renamed or deleted heading could not all be updated: {0}"
+msgid "Connected: {count} tools"
 msgstr ""
 
-#: plugin/writer/edit_review.py
-msgid "WriterAgent: Edit selection"
-msgstr ""
-
-#: plugin/writer/edit_review.py
+#: plugin/mcp_client/settings_ui.py
 #, python-brace-format
-msgid ""
-"Failed to finalize the tracked edit and preserve the generated text: {0}"
-msgstr ""
-
-#: plugin/writer/edit_review.py
-msgid ""
-"Failed to collapse the streamed edit into a single tracked change. The "
-"generated text was kept, but it may still appear as multiple tracked "
-"changes."
-msgstr ""
-
-#: plugin/writer/edit_review.py
-msgid "WriterAgent: Extend selection"
-msgstr ""
-
-#: plugin/writer/edit_review.py
-#, python-brace-format
-msgid ""
-"Failed to collapse the streamed continuation into a single tracked change: "
-"{0}"
-msgstr ""
-
-#: plugin/writer/edit_review.py
-msgid ""
-"Failed to collapse the streamed continuation into a single tracked change. "
-"The text was kept, but may not be reviewable."
-msgstr ""
-
-#: plugin/writer/change_context_menu.py
-msgid "Accept whole change (agent)"
-msgstr ""
-
-#: plugin/writer/change_context_menu.py
-msgid "Reject whole change (agent)"
-msgstr ""
-
-#: plugin/vision/vision_tools.py
-msgid "Vision OCR requires a Writer, Calc, Draw, or Impress document."
-msgstr ""
-
-#: plugin/vision/vision_tools.py
-msgid ""
-"Draw and Impress return vision text only; omit insert_into_document or set "
-"it to false."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported: {error}"
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Could not export the selected image: {error}"
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Image '{name}' could not be exported."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid ""
-"Image is too large to send to the vision worker ({size} bytes; limit "
-"{limit})."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-msgid "Cancelled by user."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid ""
-"OCR failed for {failed} ({error}); {count} of {total} images completed."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "Stopped after {count} of {total} images."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-#, python-brace-format
-msgid "OCR complete ({count} images)."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-msgid "OCR complete."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-msgid "OCR complete. No text detected."
-msgstr ""
-
-#: plugin/vision/vision_runner.py
-msgid "OCR complete (text returned only; not inserted)."
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid "Loading models…"
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid "Recognizing text…"
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid "No text detected."
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid "Rendering preview…"
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-#, python-brace-format
-msgid "Done: {count} characters."
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid ""
-"Vision OCR insert requires a Writer or Calc document; use Preview for "
-"Draw/Impress."
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid "Inserting…"
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-#, python-brace-format
-msgid "Inserted {count} images."
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-#, python-brace-format
-msgid "Inserted: {count} characters."
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid "Could not create the preview document."
-msgstr ""
-
-#: plugin/vision/vision_preview.py
-msgid "Could not render the preview page."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-#, python-brace-format
-msgid "Source images deleted: {count}."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid ""
-"Image kept because LibreOffice cannot record deleting it as a tracked "
-"change."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid "Vision helper failed."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid "Writer document has no controller."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid "Could not resolve the image anchor for insert."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-#, python-format
-msgid "Could not position insert after the image: %s"
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid "The image was removed while preparing OCR insert."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid "Cannot delete an unnamed image after OCR insert."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid "The image was removed during OCR insert."
-msgstr ""
-
-#: plugin/vision/vision_egress.py
-msgid "WriterAgent: Insert OCR"
-msgstr ""
-
-#: plugin/scripting/viz.py
-msgid "Unsupported document type for plot insertion."
-msgstr ""
-
-#: plugin/scripting/viz.py
-msgid "Viz helper failed."
-msgstr ""
-
-#: plugin/scripting/viz.py plugin/calc/viz.py
-msgid "Viz helper returned no image payload."
-msgstr ""
-
-#: plugin/scripting/venv_probe_ui.py
-msgid "Could not open the Python test progress dialog."
-msgstr ""
-
-#: plugin/scripting/venv_probe_ui.py
-msgid "Done"
-msgstr ""
-
-#: plugin/scripting/venv_probe_ui.py
-msgid "Failed"
-msgstr ""
-
-#: plugin/scripting/venv_probe_ui.py
-msgid "Venv OK"
-msgstr ""
-
-#: plugin/scripting/venv_probe_ui.py
-msgid "Venv check failed"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid ""
-"On Linux also install the system PortAudio package from your distribution "
-"(sounddevice needs it; the package name differs)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Audio probe timed out (sounddevice import failed or hung)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Audio probe failed (see writeragent_debug.log)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "UI / Editor probe timed out."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "UI / Editor probe failed (see writeragent_debug.log)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid ""
-"Text/NLP probe timed out (spaCy or transformers cold import can take 10–30s "
-"on first check)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Text/NLP probe failed (see writeragent_debug.log)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid ""
-"Vision probe timed out (Docling import can take 10–30s on first check)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Vision probe failed (see writeragent_debug.log)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid ""
-"Vector Search probe timed out (sentence-transformers import can take 10–30s "
-"on first check)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Vector Search probe failed (see writeragent_debug.log)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "DuckDB probe timed out."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "DuckDB probe failed (see writeragent_debug.log)."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "OCR engine:"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "This OCR engine is not known to WriterAgent."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "none"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "languages:"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-#, python-brace-format
-msgid "{0} is installed but does not work: {1}"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Nemotron OCR cannot start in this venv:"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "No microphone input devices detected."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Local TTS engines (optional):"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Local Whisper (optional):"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "To install remaining packages:"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-#, python-brace-format
-msgid "version {0} is older than the required {1}"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Starting Python worker..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Reading Python version..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Audio & Speech: checking sounddevice, TTS, and local Whisper..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Audio Recording & Speech"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "UI / Editor Libraries: checking outside the script worker..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Text / NLP Libraries: loading (first run may take a while)..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Text / NLP Libraries"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Vision Libraries: loading (first run may take a while)..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Vision Libraries"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Vector Search Libraries: loading (first run may take a while)..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Vector Search Libraries"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Using LibreOffice process Python..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid ""
-"No process interpreter: sys.executable is missing, not a file, or not "
-"executable. Set a venv path in Settings → Python, or fix the LibreOffice "
-"install."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Resolving venv Python..."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-#, python-brace-format
-msgid "Not a Python executable: {0}"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid ""
-"No python found. Use the venv root (folder containing bin/ or Scripts/), the"
-" bin/ or Scripts/ folder, env-root python.exe (conda/pyenv-win), or the full"
-" path to the interpreter."
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-#, python-brace-format
-msgid "Path not found: {0}"
-msgstr ""
-
-#: plugin/scripting/venv_diagnostics.py
-msgid "Using"
-msgstr ""
-
-#: plugin/scripting/units.py
-msgid "Units helper failed."
-msgstr ""
-
-#: plugin/scripting/units.py
-msgid "Units helper returned no formatted text."
-msgstr ""
-
-#: plugin/scripting/units.py
-msgid "Unsupported document type for units insertion."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Could not load the analytics dialog."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Could not read the scope checkbox."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Checking spaCy / textdescriptives / transformers installation..."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Open a Writer document to analyze."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py plugin/scripting/document_scripts.py
-msgid "The document was closed."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Nothing is selected."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Not enough text in the chosen scope."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Analyzing..."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-#, python-brace-format
-msgid ""
-"Error from the Text Analytics worker:\n"
-"{err}"
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-#, python-format
-msgid ""
-"Error: %s\n"
-"\n"
-"Required packages may be missing in your configured venv (Settings → Python). Click Check Venv in this dialog or use the full Test in Settings → Python for details on spacy, textdescriptives, transformers, torch etc."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-#, python-format
-msgid "Error: %s"
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "No Writer document to insert into."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Nothing to insert. Run an analysis first."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid ""
-"Switch back to the document that was analyzed, or run the analysis again."
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-#, python-format
-msgid "Insert failed: %s"
-msgstr ""
-
-#: plugin/scripting/text_analytics_ui.py
-msgid "Inserted after selection/caret."
-msgstr ""
-
-#: plugin/scripting/symbolic.py
-msgid "Symbolic helper failed."
-msgstr ""
-
-#: plugin/scripting/symbolic.py
-msgid "Symbolic helper returned no LaTeX."
-msgstr ""
-
-#: plugin/scripting/symbolic.py
-#, python-brace-format
-msgid "Failed to convert LaTeX to Writer Math: {error}"
-msgstr ""
-
-#: plugin/scripting/symbolic.py
-msgid "No active document view."
-msgstr ""
-
-#: plugin/scripting/symbolic.py
-msgid "Unsupported document type for symbolic insertion."
-msgstr ""
-
-#: plugin/scripting/session_manager.py plugin/framework/errors.py
-#: plugin/chatbot/quick_setup.py plugin/calc/python/addin_values.py
-#, python-brace-format
-msgid "Error: {0}"
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid ""
-"This Writer document has no imported notebook registry. File → Open a "
-"Jupyter notebook (.ipynb) first."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid ""
-"This notebook has no Python worker session yet. The execution counter was "
-"reset."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "Could not reset Python session."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "Notebook Python session reset for this document."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "This spreadsheet has no Python worker session yet."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "Could not restore the initialization script."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "Python session reset for this workbook."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid ""
-"Initialization script and any in-memory init state were reset for this "
-"workbook. Cell variables were already isolated per cell."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid ""
-"Python session mode is Isolated (each =PY() cell uses its own variables). "
-"There is no shared cell session to reset. Add an initialization script if "
-"you need to clear expensive one-time workbook setup."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "This document has no Python worker session yet."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "Python session reset for this document."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid ""
-"Several Calc spreadsheets are open and none is focused. Switch to the "
-"spreadsheet to reset and try again."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid ""
-"Several Writer documents are open and none is focused. Switch to the "
-"document to reset and try again."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid ""
-"Several Draw documents are open and none is focused. Switch to the document "
-"to reset and try again."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "Reset Python Session applies to Writer, Calc, and Draw documents."
-msgstr ""
-
-#: plugin/scripting/session_manager.py
-msgid "Open a Writer, Calc, or Draw document and try again."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-msgid "The document is no longer open."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-msgid "PythonScriptDialog could not be loaded from the extension."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/editor_ui_strings.py
-msgid "No script is selected to save. Use Save As or choose Don't save."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/editor_ui_strings.py
-#, python-brace-format
-msgid "A script named '{0}' already exists in this document. Overwrite?"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/editor_ui_strings.py
-#, python-brace-format
-msgid "A script named '{0}' already exists in My Scripts. Overwrite?"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Running..."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
-#: plugin/calc/python/addin_values.py
-msgid "Unknown error"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/editor_ui_strings.py
-msgid "Save Script As"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/document_scripts.py
-#, python-format
-msgid "Script '%s' saved to this document."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Script '%s' saved to My Scripts."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Are you sure you want to delete script '%s'?"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Delete Script"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/document_scripts.py
-#, python-format
-msgid "Script '%s' deleted."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-msgid "New Script"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Script '%s' created in this document."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-#, python-format
-msgid "Script '%s' created in My Scripts."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Execution Error"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
-msgid "Script executed successfully."
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-#: plugin/calc/spreadsheet_import/import_dialog.py
-msgid "Success"
-msgstr ""
-
-#: plugin/scripting/python_runner_ui.py
-msgid "Output"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-#, python-brace-format
-msgid ""
-"Vision '{helper}' completed. Inserted formatted HTML for {count} images. "
-"(took {time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-#, python-brace-format
-msgid ""
-"Vision '{helper}' completed for {count} images. Text returned only (not "
-"inserted). (took {time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-#, python-brace-format
-msgid ""
-"Vision '{helper}' completed for {count} images. No text detected. (took "
-"{time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py plugin/scripting/domain_registry.py
-#, python-brace-format
-msgid "Vision '{helper}' completed. Inserted formatted HTML. (took {time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-#, python-brace-format
-msgid ""
-"Vision '{helper}' completed. Text returned only (not inserted). (took "
-"{time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py plugin/scripting/domain_registry.py
-#, python-brace-format
-msgid "Vision '{helper}' completed. No text detected. (took {time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-#, python-brace-format
-msgid ""
-"Script executed successfully, but returned no result and produced no output."
-" (took {time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "Info"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "Result insertion into Draw/Impress is not yet supported. PRs welcome!"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "Unsupported document type for result insertion."
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-#, python-brace-format
-msgid "Script executed successfully. (took {time})"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-#, python-brace-format
-msgid "{status} ({count} line(s) printed.)"
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "Script saved."
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "A script is already running."
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "No script is selected. Use New or Save As to keep this code."
-msgstr ""
-
-#: plugin/scripting/python_runner.py plugin/scripting/editor_ui_strings.py
-msgid "Select data range or enter A1 address (injected as data)."
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "Run Python Script failed to open the editor."
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "Could not open the built-in script dialog."
-msgstr ""
-
-#: plugin/scripting/python_runner.py
-msgid "An unexpected error occurred while opening Run Python Script."
-msgstr ""
-
-#: plugin/scripting/helper_domain.py
-#, python-brace-format
-msgid "Failed to insert result: {error} (took {time})"
-msgstr ""
-
-#: plugin/scripting/helper_domain.py
-#, python-brace-format
-msgid "{domain} '{helper}' completed. Inserted: {preview} (took {time})"
-msgstr ""
-
-#: plugin/scripting/helper_domain.py
-#, python-brace-format
-msgid "Plot inserted ({title}). (took {time})"
-msgstr ""
-
-#: plugin/scripting/helper_domain.py
-#, python-brace-format
-msgid "Viz '{helper}' completed. {msg}"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/calc/python/cell_editor_ui.py
-msgid "Status:"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/calc/python/cell_editor_ui.py
-msgid "Saving…"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-#: plugin/chatbot/module_config_dialog.py
-msgid "Running…"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Editor loader missing."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Install jedi in the Python venv for completions."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "A1:C1  or  A1:C1, C1:C5"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/calc/python/cell_editor_ui.py
-msgid "Calc injects `data` and `ranges` from these range(s) at runtime."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/calc/python/cell_editor_ui.py
-msgid "Data ranges apply only when saving as a =PY() formula."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/calc/python/cell_editor_ui.py
-msgid "Saved."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Attach to this document (no document is open)"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Attach to this document (this document is read-only)"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Attach to this document (this document changed)"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Create"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid "Script name cannot be empty."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Scripts"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid "My Scripts"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
-msgid ""
-"Document changed — close and reopen Run Python Script to edit document "
-"scripts."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-#, python-brace-format
-msgid "Loaded script '{0}'."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-#, python-brace-format
-msgid "Saving script '{0}'..."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-#, python-brace-format
-msgid "Deleting script '{0}'..."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "Built-in helpers cannot be deleted."
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-#, python-brace-format
-msgid "Are you sure you want to delete script '{0}'?"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-msgid "this script"
-msgstr ""
-
-#: plugin/scripting/editor_ui_strings.py
-#: plugin/calc/python/init_script_editor.py
-msgid "Initialization script saved."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid ""
-"Set the Python venv path in Settings → Python (same venv where you ran 'uv "
-"pip install pywebview'). LibreOffice's built-in Python cannot run the "
-"editor."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-#, python-brace-format
-msgid ""
-"No python executable found under configured venv: {0} (expected bin/python, "
-"Scripts/python.exe, or env-root python.exe)."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "The script list update timed out."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "The script list update failed."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "Script execution failed."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "Saving the script timed out."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "Saving the script failed."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "the initialization script"
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "the LaTeX formula"
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "Could not start the Python editor."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "The Python editor window did not start."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "The Python editor exited before it could load your code."
-msgstr ""
-
-#: plugin/scripting/editor_host.py
-msgid "Could not talk to the Python editor."
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-#, python-brace-format
-msgid ""
-"Vision '{helper}' completed. Inserted HTML ({blocks} blocks, {tables} "
-"tables). (took {time})"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-#, python-brace-format
-msgid "{domain} '{helper}' completed. Wrote {rows} rows. (took {time})"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-#, python-brace-format
-msgid "{domain} '{helper}' completed. (took {time})"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Vision Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Math Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Units Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Analysis Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "SQL Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Viz Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Quant Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Optimize Helpers"
-msgstr ""
-
-#: plugin/scripting/domain_registry.py
-msgid "Forecast Helpers"
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-msgid "Stored document scripts are unreadable, so they were left unchanged."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-msgid "Document is read-only or properties cannot be written."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
-msgid ""
-"Stored document scripts are in an unsupported format (version {0}), so they "
-"were left unchanged."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-msgid "No document is open to save scripts."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
-msgid "Document scripts are too large to store in the document ({0} bytes)."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-msgid ""
-"Document properties cannot be written (missing or unwriteable "
-"UserDefinedProperties)."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
-msgid "'{0}' starts with a reserved prefix."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
-msgid "'{0}' is reserved for the workbook init script."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
-msgid "Script '{0}' does not exist in this document."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-msgid "This Document"
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-msgid ""
-"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
-msgid "Script '{0}' does not exist in My Scripts."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-format
-msgid "Script '%s' saved successfully."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py plugin/chatbot/slash_undo_formula.py
-msgid "No document is open."
-msgstr ""
-
-#: plugin/scripting/document_scripts.py
-#, python-brace-format
-msgid ""
-"Script '{0}' is not in My Scripts or this document, so it was not saved."
+msgid "Failed: {error}"
 msgstr ""
 
 #: plugin/notebook/notebook_runner.py
@@ -2270,330 +165,197 @@ msgstr ""
 msgid "Code"
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
+#: plugin/draw/editselection.py
+msgid "Select a text shape. Tables are not rewritten."
+msgstr ""
+
+#: plugin/draw/editselection.py
+msgid "Select a text shape."
+msgstr ""
+
+#: plugin/draw/editselection.py
+msgid "WriterAgent: Edit Selection (Draw)"
+msgstr ""
+
+#: plugin/draw/editselection.py
+msgid "WriterAgent: Extend Selection (Draw)"
+msgstr ""
+
+#: plugin/draw/editselection.py plugin/calc/editselection.py
+#, python-brace-format
+msgid "Only the first {0} non-empty cells are edited."
+msgstr ""
+
+#: plugin/draw/editselection.py
+msgid "Could not register undo for this edit. The change was not applied."
+msgstr ""
+
+#: plugin/draw/editselection.py plugin/calc/editselection.py
+#: plugin/writer/editselection.py
 msgid ""
-"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
-"and start the MCP server."
+"The rewrite ran out of tokens before producing text. Try again or shorten "
+"the selection."
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Public tunnel via {0} (no auth)"
+#: plugin/draw/editselection.py plugin/calc/editselection.py
+msgid "The model returned no text. Try again."
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Public tunnel via {0}: {1}"
+#: plugin/draw/tables.py
+msgid "WriterAgent: Insert table"
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-msgid "reconnecting…"
+#: plugin/draw/comments.py
+msgid "WriterAgent: Page comment"
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Public tunnel via {0} failed: {1}"
-msgstr ""
-
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Public tunnel via {0} starting…"
-msgstr ""
-
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Public tunnel via {0} not running (is the provider binary installed?)"
-msgstr ""
-
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Tunnel test mode: {0} provider simulated successfully."
-msgstr ""
-
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Unknown tunnel provider: {0}"
-msgstr ""
-
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
+#: plugin/draw/shapes.py
 msgid ""
-"Binary '{0}' for {1} not found on PATH.\n"
-"\n"
-"Install from: {2}"
+"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+" the user."
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
-msgid "Failed to execute {0} binary ({1}): {2}"
-msgstr ""
-
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
+#: plugin/draw/shapes.py
 msgid ""
-"{0} tunnel is running and responsive!\n"
-"\n"
-"Public endpoint:\n"
-"{1}\n"
-"\n"
-"Health check: OK (200)"
+"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
+#: plugin/draw/shapes.py
 msgid ""
-"{0} tunnel is active!\n"
-"\n"
-"Public endpoint:\n"
-"{1}\n"
-"\n"
-"(Public URL acquired from active tunnel session.)"
+"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
+"the user."
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
+#: plugin/draw/shapes.py
 msgid ""
-"{0} binary '{1}' is verified ({2}).\n"
-"\n"
-"(Note: An active {3} tunnel is currently running at {4}.)"
+"LibreOffice records no undo step for deleting a shape inside a group, so "
+"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
+"the user."
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
+#: plugin/draw/shapes.py
+msgid "It is also not a tracked change."
+msgstr ""
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shape"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "just now"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
 #, python-brace-format
+msgid "{0}m ago"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+#, python-brace-format
+msgid "{0}h ago"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+#, python-brace-format
+msgid "{0}d ago"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Failed to open search dialog."
+msgstr ""
+
+#: plugin/embeddings/search_ui.py plugin/xdl_strings.py
+msgid "Search Nearby Files"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Cache Status: No active document"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Cache Status: Folder not resolved"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Cache Status: Not built (zvec)"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Cache Status: Not built (lancedb)"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Cache Status: Not built"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+#, python-brace-format
+msgid "Cache Status: Built ({0})"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Cache Status: Built"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+#, python-brace-format
+msgid "Cache Status: Error ({0})"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py plugin/xdl_strings.py
+msgid "Search"
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Please enter a search query."
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "Searching..."
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
+msgid "No active document found."
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
 msgid ""
-"{0} binary '{1}' is installed and verified ({2}).\n"
-"\n"
-"MCP server is running locally on port {3}.\n"
-"Check 'Expose via public tunnel' and click OK to activate public routing."
+"Cross-file search is disabled. Enable Embeddings + FTS in Settings → "
+"Embeddings."
 msgstr ""
 
-#: plugin/mcp_server/tunnel.py
-#, python-brace-format
+#: plugin/embeddings/search_ui.py
+msgid "Error: "
+msgstr ""
+
+#: plugin/embeddings/search_ui.py
 msgid ""
-"{0} binary '{1}' is installed and verified ({2}).\n"
-"\n"
-"Note: MCP server is not currently running on port {3}."
+"Folder index is building in the background. Please retry search shortly."
 msgstr ""
 
-#: plugin/mcp_server/mcp_ui.py
-msgid "✓ Copied!"
+#: plugin/embeddings/search_ui.py
+msgid "No matches found."
 msgstr ""
 
-#: plugin/mcp_server/mcp_ui.py
-msgid "Testing…"
+#: plugin/embeddings/search_ui.py
+msgid "Error running search: "
 msgstr ""
 
-#: plugin/mcp_server/mcp_ui.py
-msgid "Test Tunnel"
+#: plugin/embeddings/search_ui.py
+msgid "Rebuilding cache..."
 msgstr ""
 
-#: plugin/mcp_server/mcp_ui.py
-msgid "MCP Tunnel Test"
+#: plugin/embeddings/search_ui.py
+msgid "No active folder resolved."
 msgstr ""
 
-#: plugin/mcp_server/__init__.py
-msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+#: plugin/embeddings/search_ui.py
+msgid "Cache rebuild completed successfully."
 msgstr ""
 
-#: plugin/mcp_server/__init__.py
-msgid "MCP server failed to start"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-msgid "Stop MCP Server"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-msgid "Start MCP Server"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-msgid "MCP server is not running"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-#, python-brace-format
-msgid "Routes: {0}"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-#, python-brace-format
-msgid "Local URL: {0}"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-#, python-brace-format
-msgid "Public URL: {0}"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-#, python-brace-format
-msgid "Public Tunnel ({0}):"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-msgid "Status: Active (connected)"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-#, python-brace-format
-msgid "Status: Reconnecting — {0}"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-msgid "retrying…"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-msgid "Status: Starting tunnel…"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-#, python-brace-format
-msgid "Status: Failed — {0}"
-msgstr ""
-
-#: plugin/mcp_server/__init__.py
-#, python-brace-format
-msgid "Status: Not running (is {0} binary installed?)"
-msgstr ""
-
-#: plugin/mcp_client/settings_ui.py
-msgid ""
-"Unlock the keyring or clear the Token field before renaming this server."
-msgstr ""
-
-#: plugin/mcp_client/settings_ui.py
-msgid ""
-"The token is in the keyring but could not be read. Unlock the keyring to see"
-" it, or clear the Token field to remove it."
-msgstr ""
-
-#: plugin/mcp_client/settings_ui.py
-#, python-brace-format
-msgid "A server named {name} already exists."
-msgstr ""
-
-#: plugin/mcp_client/settings_ui.py
-msgid "Checking…"
-msgstr ""
-
-#: plugin/mcp_client/settings_ui.py
-#, python-brace-format
-msgid "Connected: {count} tools"
-msgstr ""
-
-#: plugin/mcp_client/settings_ui.py
-#, python-brace-format
-msgid "Failed: {error}"
-msgstr ""
-
-#: plugin/main.py
-msgid ""
-"This WriterAgent build was packaged without the optional `plugin.tests` test"
-" modules."
-msgstr ""
-
-#: plugin/main.py
-#, python-brace-format
-msgid "{0}: {1} passed, {2} failed."
-msgstr ""
-
-#: plugin/main.py
-#, python-brace-format
-msgid "Tests failed to run: {0}"
-msgstr ""
-
-#: plugin/main.py
-msgid "Dispatch Error"
-msgstr ""
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
-msgid "More actions..."
-msgstr ""
-
-#: plugin/librepy/settings.py
-msgid "Cython Accelerator Download"
-msgstr ""
-
-#: plugin/librepy/settings.py
-msgid "Download Cython serialization binary:"
-msgstr ""
-
-#: plugin/librepy/settings.py
-msgid "Python Settings"
-msgstr ""
-
-#: plugin/librepy/settings.py
-msgid "Could not open Settings."
-msgstr ""
-
-#: plugin/librepy/settings.py plugin/chatbot/module_config_dialog.py
-#: plugin/chatbot/dialog_views.py
-msgid "Invalid Setting"
-msgstr ""
-
-#: plugin/librepy/python_sidebar.py
-msgid "Shared kernel"
-msgstr ""
-
-#: plugin/librepy/python_sidebar.py
-msgid "Isolated"
-msgstr ""
-
-#: plugin/librepy/python_sidebar.py
-#, python-brace-format
-msgid ""
-"{mode}\n"
-"Venv: (LibreOffice embedded Python)"
-msgstr ""
-
-#: plugin/librepy/python_sidebar.py
-#, python-brace-format
-msgid ""
-"{mode}\n"
-"Venv: {path}"
-msgstr ""
-
-#: plugin/librepy/python_sidebar.py
-#, python-brace-format
-msgid ""
-"{mode}\n"
-"Venv: missing python at {path}"
-msgstr ""
-
-#: plugin/librepy/python_sidebar.py
-msgid "(no diagnostics yet)"
-msgstr ""
-
-#: plugin/librepy/python_sidebar.py
-msgid "(no =PY() cells on active sheet)"
-msgstr ""
-
-#: plugin/framework/thread_guard.py
-msgid "UNO Thread Violation"
-msgstr ""
-
-#: plugin/framework/prompts.py
-msgid ""
-"AI: I can help you with formulas, data analysis, and colorful charts. Try "
-"me!"
-msgstr ""
-
-#: plugin/framework/prompts.py
-msgid ""
-"AI: I can help you create and edit polished, colorful shapes in Draw and "
-"Impress. Try me!"
-msgstr ""
-
-#: plugin/framework/prompts.py
-msgid ""
-"AI: I can edit or translate your document instantly with professional "
-"formatting and color. Try me!"
-msgstr ""
-
-#: plugin/framework/llm_lanes.py
-msgid "Waiting for another document's reply..."
+#: plugin/embeddings/search_ui.py
+msgid "Rebuild failed: "
 msgstr ""
 
 #: plugin/framework/errors.py
@@ -2676,42 +438,36 @@ msgstr ""
 msgid "The AI provider reported an error. Try again."
 msgstr ""
 
-#: plugin/framework/config.py
-msgid "Please set Endpoint in Settings."
-msgstr ""
-
-#: plugin/framework/config.py
-msgid "Please set Model in Settings."
-msgstr ""
-
-#: plugin/framework/config.py
-msgid "Please select a valid model in Settings (not a placeholder)."
-msgstr ""
-
-#: plugin/framework/client/request_controls.py
+#: plugin/framework/errors.py plugin/calc/python/addin_values.py
+#: plugin/chatbot/quick_setup.py plugin/scripting/session_manager.py
 #, python-brace-format
-msgid "Provider busy, retrying in {0}s…"
+msgid "Error: {0}"
 msgstr ""
 
-#: plugin/framework/client/request_controls.py
-#, python-brace-format
-msgid "Provider asked to wait {0}s, which is above the {1}s retry cap."
+#: plugin/framework/thread_guard.py
+msgid "UNO Thread Violation"
 msgstr ""
 
-#: plugin/framework/client/request_controls.py
-#, python-brace-format
-msgid "Spacing free-model requests, next send in {0}s…"
+#: plugin/framework/llm_lanes.py
+msgid "Waiting for another document's reply..."
 msgstr ""
 
-#: plugin/framework/client/llm_client.py
-#: plugin/framework/client/base_provider_shim.py
-msgid "Stream ended with finish_reason=error"
-msgstr ""
-
-#: plugin/framework/client/llm_client.py
+#: plugin/framework/prompts.py
 msgid ""
-"The model is repeating the same chunk (infinite loop). Try again or use a "
-"different model."
+"AI: I can help you with formulas, data analysis, and colorful charts. Try "
+"me!"
+msgstr ""
+
+#: plugin/framework/prompts.py
+msgid ""
+"AI: I can help you create and edit polished, colorful shapes in Draw and "
+"Impress. Try me!"
+msgstr ""
+
+#: plugin/framework/prompts.py
+msgid ""
+"AI: I can edit or translate your document instantly with professional "
+"formatting and color. Try me!"
 msgstr ""
 
 #: plugin/framework/client/errors.py
@@ -2748,360 +504,1504 @@ msgstr ""
 msgid " Request model was: {0}."
 msgstr ""
 
+#: plugin/framework/client/llm_client.py
+#: plugin/framework/client/base_provider_shim.py
+msgid "Stream ended with finish_reason=error"
+msgstr ""
+
+#: plugin/framework/client/llm_client.py
+msgid ""
+"The model is repeating the same chunk (infinite loop). Try again or use a "
+"different model."
+msgstr ""
+
+#: plugin/framework/client/request_controls.py
+#, python-brace-format
+msgid "Provider busy, retrying in {0}s…"
+msgstr ""
+
+#: plugin/framework/client/request_controls.py
+#, python-brace-format
+msgid "Provider asked to wait {0}s, which is above the {1}s retry cap."
+msgstr ""
+
+#: plugin/framework/client/request_controls.py
+#, python-brace-format
+msgid "Spacing free-model requests, next send in {0}s…"
+msgstr ""
+
 #: plugin/framework/client/anthropic_shim.py
 msgid "Anthropic model is not set. Choose a model in Settings."
 msgstr ""
 
-#: plugin/embeddings/search_ui.py
-msgid "just now"
+#: plugin/framework/config.py
+msgid "Please set Endpoint in Settings."
 msgstr ""
 
-#: plugin/embeddings/search_ui.py
+#: plugin/framework/config.py
+msgid "Please set Model in Settings."
+msgstr ""
+
+#: plugin/framework/config.py
+msgid "Please select a valid model in Settings (not a placeholder)."
+msgstr ""
+
+#: plugin/audio/tts_voices.py
+msgid "Hello, I'm your LibreOffice WriterAgent."
+msgstr ""
+
+#: plugin/audio/stt_service.py
 #, python-brace-format
-msgid "{0}m ago"
+msgid "Transcribing with local Whisper ({0})…"
 msgstr ""
 
-#: plugin/embeddings/search_ui.py
+#: plugin/audio/stt_service.py
 #, python-brace-format
-msgid "{0}h ago"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-#, python-brace-format
-msgid "{0}d ago"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Failed to open search dialog."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Cache Status: No active document"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Cache Status: Folder not resolved"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Cache Status: Not built (zvec)"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Cache Status: Not built (lancedb)"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Cache Status: Not built"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-#, python-brace-format
-msgid "Cache Status: Built ({0})"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Cache Status: Built"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-#, python-brace-format
-msgid "Cache Status: Error ({0})"
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Please enter a search query."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Searching..."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "No active document found."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
 msgid ""
-"Cross-file search is disabled. Enable Embeddings + FTS in Settings → "
-"Embeddings."
+"Transcribing with local Whisper ({0})… The first run downloads the model."
 msgstr ""
 
-#: plugin/embeddings/search_ui.py
-msgid "Error: "
+#: plugin/audio/stt_service.py
+msgid "Transcribing audio..."
 msgstr ""
 
-#: plugin/embeddings/search_ui.py
+#: plugin/audio/stt_service.py
+#, python-brace-format
+msgid "Local Whisper failed: {0}"
+msgstr ""
+
+#: plugin/audio/stt_service.py
+msgid "Local Whisper did not return a transcript."
+msgstr ""
+
+#: plugin/audio/stt_service.py
 msgid ""
-"Folder index is building in the background. Please retry search shortly."
+"Local Whisper timed out. Try again, or pick a smaller Local Model in "
+"Settings → Speech."
 msgstr ""
 
-#: plugin/embeddings/search_ui.py
-msgid "No matches found."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Error running search: "
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Rebuilding cache..."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "No active folder resolved."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Cache rebuild completed successfully."
-msgstr ""
-
-#: plugin/embeddings/search_ui.py
-msgid "Rebuild failed: "
-msgstr ""
-
-#: plugin/draw/tables.py
-msgid "WriterAgent: Insert table"
-msgstr ""
-
-#: plugin/draw/shapes.py
+#: plugin/audio/stt_service.py
 msgid ""
-"This shape was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
+"Local Whisper timed out. The first run downloads model weights; try again, "
+"or pick a smaller Local Model in Settings → Speech."
+msgstr ""
+
+#: plugin/audio/stt_service.py
+#, python-brace-format
+msgid ""
+"Local Whisper runs in the Settings → Python venv, not LibreOffice's Python. "
+"Set the venv, then install with: {0}"
+msgstr ""
+
+#: plugin/audio/stt_service.py
+msgid "Local Whisper script is missing from the extension."
+msgstr ""
+
+#: plugin/audio/stt_service.py
+#, python-brace-format
+msgid "Local Whisper could not start ({0})."
+msgstr ""
+
+#: plugin/audio/stt_service.py
+#, python-brace-format
+msgid ""
+"faster-whisper is not installed in the Settings → Python venv. Install with:"
+" {0}. Settings → Python Test lists it under Audio optional packages."
+msgstr ""
+
+#: plugin/audio/stt_service.py
+msgid "No language-model client is available for endpoint speech-to-text."
+msgstr ""
+
+#: plugin/audio/tts_models.py
+#, python-brace-format
+msgid "Downloading… {0}%"
+msgstr ""
+
+#: plugin/audio/tts_models.py
+msgid "Not enough disk space to download the voice model."
+msgstr ""
+
+#: plugin/audio/tts_models.py
+msgid "Downloading Kokoro voice model…"
+msgstr ""
+
+#: plugin/audio/tts_models.py
+msgid "Couldn't download Kokoro; using OS speech"
+msgstr ""
+
+#: plugin/audio/tts_models.py
+#, python-brace-format
+msgid "Downloading Piper voice {0}…"
+msgstr ""
+
+#: plugin/audio/tts_models.py
+#, python-brace-format
+msgid "Couldn't download {0}; using Lessac"
+msgstr ""
+
+#: plugin/audio/tts_models.py
+#, python-brace-format
+msgid "Couldn't download {0}; using OS speech"
+msgstr ""
+
+#: plugin/audio/tts_endpoint.py
+#, python-brace-format
+msgid "Speech request failed ({0}): {1}"
+msgstr ""
+
+#: plugin/audio/tts_endpoint.py
+#, python-brace-format
+msgid "Speech request failed: {0}"
+msgstr ""
+
+#: plugin/audio/tts_endpoint.py
+#, python-brace-format
+msgid "Speech request failed ({0})."
+msgstr ""
+
+#: plugin/audio/tts_endpoint.py
+msgid "Speech request failed."
+msgstr ""
+
+#: plugin/audio/tts_endpoint.py
+msgid "Speech endpoint returned no audio."
+msgstr ""
+
+#: plugin/audio/tts_service.py
+msgid "Kokoro used English phonemes for non-English voice"
+msgstr ""
+
+#: plugin/audio/tts_service.py
+msgid "Misaki not found; Kokoro used English phonemes"
+msgstr ""
+
+#: plugin/audio/tts_service.py
+msgid "Could not save speech audio."
+msgstr ""
+
+#: plugin/audio/kokoro_g2p.py
+msgid "Installing Kokoro phonemizer…"
+msgstr ""
+
+#: plugin/audio/kokoro_g2p.py
+msgid "Downloading Japanese phonemizer dictionary…"
+msgstr ""
+
+#: plugin/audio/kokoro_g2p.py
+#, python-brace-format
+msgid ""
+"Couldn't install the Kokoro phonemizer; this language may be misread. "
+"Install with: {0}"
+msgstr ""
+
+#: plugin/calc/manipulator.py
+msgid "WriterAgent: Delete rows or columns"
+msgstr ""
+
+#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
+#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py
+msgid "Edit Python in Cell..."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Edit Initialization Script"
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Open a Calc spreadsheet first."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid ""
+"The Python editor window is disabled by "
+"\"scripting.force_internal_script_editor\" in writeragent.json."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Configure a Python venv path in Settings → Python."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid "The Python editor check is still running. Open this again in a moment."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Cannot import webview (pywebview) in the configured venv."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid "The spreadsheet is no longer open. Reopen it and try again."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+#: plugin/scripting/editor_ui_strings.py
+msgid "Initialization script saved."
+msgstr ""
+
+#: plugin/calc/python/init_script_editor.py
+msgid "Save initialization script"
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py plugin/chatbot/panel_wiring.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "Ready"
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py plugin/scripting/editor_ui_strings.py
+msgid "Data ranges apply only when saving as a =PY() formula."
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py plugin/scripting/editor_ui_strings.py
+msgid "Calc injects `data` and `ranges` from these range(s) at runtime."
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py plugin/scripting/editor_ui_strings.py
+msgid "Status:"
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py plugin/scripting/editor_ui_strings.py
+msgid "Saving…"
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py plugin/scripting/editor_ui_strings.py
+msgid "Saved."
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py
+msgid "Could not save the cell."
+msgstr ""
+
+#: plugin/calc/python/cell_editor_ui.py
+msgid "PythonCellEditorDialog could not be loaded from the extension."
+msgstr ""
+
+#: plugin/calc/python/editor.py
+msgid "this cell"
+msgstr ""
+
+#: plugin/calc/python/editor.py
+#, python-brace-format
+msgid ""
+"Save changes to {0}?\n"
+"\n"
+"Yes saves. No discards and opens the new cell. Cancel keeps editing {0}."
+msgstr ""
+
+#: plugin/calc/python/editor.py
+#, python-format
+msgid "Could not rewrite xl() range literals into =PY data arguments: %s"
+msgstr ""
+
+#: plugin/calc/python/editor.py
+#, python-brace-format
+msgid "Saved code in {0}."
+msgstr ""
+
+#: plugin/calc/python/editor.py
+msgid "WriterAgent: Save Python cell"
+msgstr ""
+
+#: plugin/calc/python/editor.py
+msgid "Saved without =PY()."
+msgstr ""
+
+#: plugin/calc/python/editor.py plugin/xdl_strings.py
+msgid "Python cell editor"
+msgstr ""
+
+#: plugin/calc/python/editor.py plugin/scripting/editor_ui_strings.py
+#: plugin/xdl_strings.py
+msgid "Save without =PY()"
+msgstr ""
+
+#: plugin/calc/python/editor.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
+#: plugin/xdl_strings.py
+msgid "Save"
+msgstr ""
+
+#: plugin/calc/python/editor.py
+msgid "The Python editor failed unexpectedly."
+msgstr ""
+
+#: plugin/calc/python/editor.py
+msgid "Select a cell in a Calc spreadsheet to edit Python."
+msgstr ""
+
+#: plugin/calc/python/editor.py
+#, python-brace-format
+msgid "Could not open the code cell {0}."
+msgstr ""
+
+#: plugin/calc/python/editor.py
+msgid "Could not open the built-in Python cell editor."
+msgstr ""
+
+#: plugin/calc/python/function.py
+msgid "Image inserted"
+msgstr ""
+
+#: plugin/calc/python/function.py
+msgid "Images inserted"
+msgstr ""
+
+#: plugin/calc/python/addin_values.py
+msgid ""
+"Error: Python venv not found. Open Settings → Python, set the venv path, "
+"then Test."
+msgstr ""
+
+#: plugin/calc/python/addin_values.py
+msgid ""
+"Error: Python timed out. Open Settings → Python to raise the timeout, or "
+"Test the venv."
+msgstr ""
+
+#: plugin/calc/python/addin_values.py
+#, python-brace-format
+msgid "Error: Main-thread execution timed out ({0})"
+msgstr ""
+
+#: plugin/calc/python/addin_values.py plugin/scripting/python_runner_ui.py
+#: plugin/scripting/python_runner.py
+msgid "Unknown error"
+msgstr ""
+
+#: plugin/calc/python/geometric_recalc.py
+#, python-format
+msgid ""
+"Geometric Recalc Order skipped sheet '%(sheet)s': found %(cap)s or more "
+"Python cells (discovery cap). The sheet was left unchained so a partial list"
+" is not treated as complete."
+msgstr ""
+
+#: plugin/calc/python/image_egress.py
+msgid "WriterAgent: Insert plot"
+msgstr ""
+
+#: plugin/calc/excel_py_convert/auto_open.py
+#, python-brace-format
+msgid ""
+"Could not write Microsoft Excel Python package parts for:\n"
+"{0}\n"
+"\n"
+"The file was saved with LibreOffice =PY formulas. Excel will not see pythonScripts.xml / _xlws.PY until export succeeds.\n"
+"\n"
+"{1}"
+msgstr ""
+
+#: plugin/calc/editselection.py
+msgid "WriterAgent: Edit Selection (Calc)"
+msgstr ""
+
+#: plugin/calc/editselection.py
+msgid "WriterAgent: Extend Selection (Calc)"
+msgstr ""
+
+#: plugin/calc/editselection.py
+msgid "Select one or more non-empty cells."
+msgstr ""
+
+#: plugin/calc/editselection.py
+msgid "Formula cells are skipped."
+msgstr ""
+
+#: plugin/calc/named_ranges.py
+msgid "WriterAgent: Edit named range"
+msgstr ""
+
+#: plugin/calc/viz.py plugin/scripting/viz.py
+msgid "Viz helper returned no image payload."
+msgstr ""
+
+#: plugin/calc/rich_html.py
+msgid "WriterAgent: Insert HTML"
+msgstr ""
+
+#: plugin/calc/charts.py
+msgid "WriterAgent: Insert chart"
+msgstr ""
+
+#: plugin/calc/charts.py
+msgid ""
+"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
 " the user."
 msgstr ""
 
-#: plugin/draw/shapes.py
-msgid ""
-"This shape was changed directly and is not tracked (Ctrl+Z undoes it). Tell "
-"the user."
+#: plugin/calc/tabular_egress.py plugin/writer/html_import.py
+msgid "WriterAgent: Insert result"
 msgstr ""
 
-#: plugin/draw/shapes.py
-msgid ""
-"This shape was deleted directly and is not tracked (Ctrl+Z undoes it). Tell "
-"the user."
+#: plugin/calc/pivot.py
+msgid "WriterAgent: Create pivot table"
 msgstr ""
 
-#: plugin/draw/shapes.py
-msgid ""
-"LibreOffice records no undo step for deleting a shape inside a group, so "
-"this deletion cannot be undone and Ctrl+Z reverts the edit before it. Tell "
-"the user."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Copy range"
 msgstr ""
 
-#: plugin/draw/shapes.py
-msgid "It is also not a tracked change."
+#: plugin/calc/cells.py
+msgid "WriterAgent: Write formulas"
 msgstr ""
 
-#: plugin/draw/shapes.py
-msgid "WriterAgent: Delete shape"
+#: plugin/calc/cells.py
+msgid "WriterAgent: Set style"
 msgstr ""
 
-#: plugin/draw/shapes.py
-msgid "WriterAgent: Shapes"
+#: plugin/calc/cells.py
+msgid "WriterAgent: Merge cells"
 msgstr ""
 
-#: plugin/draw/shapes.py
-msgid "WriterAgent: Delete shapes"
+#: plugin/calc/cells.py
+msgid "WriterAgent: Sort range"
 msgstr ""
 
-#: plugin/draw/editselection.py
-msgid "Select a text shape. Tables are not rewritten."
+#: plugin/calc/vision_egress.py
+msgid "Anchor the image to a cell, select it, then Run again."
 msgstr ""
 
-#: plugin/draw/editselection.py
-msgid "Select a text shape."
+#: plugin/calc/vision_egress.py
+msgid "No structured tables or text blocks to insert."
 msgstr ""
 
-#: plugin/draw/editselection.py
-msgid "WriterAgent: Edit Selection (Draw)"
+#: plugin/calc/vision_egress.py
+msgid "WriterAgent: Insert extracted tables"
 msgstr ""
 
-#: plugin/draw/editselection.py
-msgid "WriterAgent: Extend Selection (Draw)"
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Conversion finished with mismatches"
 msgstr ""
 
-#: plugin/draw/editselection.py plugin/calc/editselection.py
+#: plugin/calc/spreadsheet_import/import_dialog.py
 #, python-brace-format
-msgid "Only the first {0} non-empty cells are edited."
+msgid ""
+"{0} cell(s) did not verify (original formula kept).\n"
+"First: {1}: {2}\n"
+"\n"
+"{3}"
 msgstr ""
 
-#: plugin/draw/editselection.py
-msgid "Could not register undo for this edit. The change was not applied."
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#: plugin/scripting/python_runner_ui.py
+msgid "Success"
 msgstr ""
 
-#: plugin/draw/editselection.py plugin/calc/editselection.py
-msgid "The model returned no text. Try again."
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid ""
+"Conversion completed successfully!\n"
+"\n"
+"{0}"
 msgstr ""
 
-#: plugin/draw/comments.py
-msgid "WriterAgent: Page comment"
+#: plugin/calc/spreadsheet_import/import_dialog.py
+msgid "Active document is not a spreadsheet."
 msgstr ""
 
-#: plugin/doc/visual_helpers.py
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Conversion failed: {0}"
+msgstr ""
+
+#: plugin/calc/spreadsheet_import/import_dialog.py
+#, python-brace-format
+msgid "Failed to open import dialog: {0}"
+msgstr ""
+
+#: plugin/librepy/settings.py
+msgid "Cython Accelerator Download"
+msgstr ""
+
+#: plugin/librepy/settings.py
+msgid "Download Cython serialization binary:"
+msgstr ""
+
+#: plugin/librepy/settings.py
+msgid "Python Settings"
+msgstr ""
+
+#: plugin/librepy/settings.py
+msgid "Could not open Settings."
+msgstr ""
+
+#: plugin/librepy/settings.py plugin/chatbot/module_config_dialog.py
+#: plugin/chatbot/dialog_views.py
+msgid "Invalid Setting"
+msgstr ""
+
+#: plugin/librepy/python_sidebar.py
+msgid "Shared kernel"
+msgstr ""
+
+#: plugin/librepy/python_sidebar.py
+msgid "Isolated"
+msgstr ""
+
+#: plugin/librepy/python_sidebar.py
+#, python-brace-format
+msgid ""
+"{mode}\n"
+"Venv: (LibreOffice embedded Python)"
+msgstr ""
+
+#: plugin/librepy/python_sidebar.py
+#, python-brace-format
+msgid ""
+"{mode}\n"
+"Venv: {path}"
+msgstr ""
+
+#: plugin/librepy/python_sidebar.py
+#, python-brace-format
+msgid ""
+"{mode}\n"
+"Venv: missing python at {path}"
+msgstr ""
+
+#: plugin/librepy/python_sidebar.py
+msgid "(no diagnostics yet)"
+msgstr ""
+
+#: plugin/librepy/python_sidebar.py
+msgid "(no =PY() cells on active sheet)"
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/_manifest.py
+msgid "Vision OCR Settings..."
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr ""
+
+#: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
+msgid "More actions..."
+msgstr ""
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The document holds pending tracked changes, and LibreOffice builds the index"
+" as if they were accepted: struck text is left out (a wholly struck heading "
+"leaves a blank row) and pending insertions are included. Run "
+"index_update_all again after the user accepts or rejects them."
+msgstr ""
+
+#: plugin/writer/specialized/indexes.py
+msgid "WriterAgent: Update indexes"
+msgstr ""
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index rebuild is not recorded as a tracked change (Ctrl+Z undoes it). "
+"Tell the user."
+msgstr ""
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it. The text it replaced is a tracked deletion pending the user's review, so"
+" that text is still in the document until the user accepts it. Do not accept"
+" or reject it yourself."
+msgstr ""
+
+#: plugin/writer/specialized/indexes.py
+msgid ""
+"The index itself is not a tracked change: rejecting changes does not remove "
+"it."
+msgstr ""
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Set table cell"
+msgstr ""
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete row"
+msgstr ""
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete column"
+msgstr ""
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice cannot record merging table cells as a tracked change, so the "
+"cells were merged directly and rejecting changes does not split them again "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+
+#: plugin/writer/specialized/tables.py
+msgid ""
+"LibreOffice records splitting a table cell into rows but not into columns, "
+"so this split was made directly and rejecting changes does not undo it "
+"(Ctrl+Z does). Tell the user."
+msgstr ""
+
+#: plugin/writer/specialized/tables.py
+msgid "WriterAgent: Delete table"
+msgstr ""
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"This comment change is not a tracked change, so rejecting changes does not "
+"undo it (Ctrl+Z does). Tell the user."
+msgstr ""
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The reply is a tracked change, but the resolved mark is not: it stays after "
+"rejecting changes (Ctrl+Z undoes it). Tell the user."
+msgstr ""
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"The commented text is a pending tracked insertion. If that insertion is "
+"rejected while the comment is kept, the comment stays in the document as a "
+"comment on an empty point."
+msgstr ""
+
+#: plugin/writer/specialized/comments.py
+msgid ""
+"Track Changes recorded the deletion. If the user rejects it, the comment "
+"comes back without the text range it was attached to (as a comment on one "
+"point)."
+msgstr ""
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Create"
+msgstr ""
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Form Generate"
+msgstr ""
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Edit form control"
+msgstr ""
+
+#: plugin/writer/specialized/forms.py
+msgid "WriterAgent: Delete form control"
+msgstr ""
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Set text frame properties"
+msgstr ""
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Insert text frame"
+msgstr ""
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked, but the text it "
+"replaced is a tracked deletion pending the user's review, so that text is "
+"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
+"yourself. Tell the user."
+msgstr ""
+
+#: plugin/writer/specialized/textframes.py
+msgid ""
+"This text frame was inserted directly and is not tracked (Ctrl+Z undoes it)."
+" Tell the user."
+msgstr ""
+
+#: plugin/writer/specialized/textframes.py
+msgid "WriterAgent: Delete text frame"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Create section"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Delete section"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section columns"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section protection"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section visibility"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section password"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Rename section"
+msgstr ""
+
+#: plugin/writer/specialized/sections.py
+msgid "WriterAgent: Set section margins"
+msgstr ""
+
+#: plugin/writer/specialized/footnotes.py
+msgid ""
+"LibreOffice cannot record changing a note's custom mark as a tracked change,"
+" so the mark was changed directly and rejecting changes does not restore it "
+"(Ctrl+Z undoes it). Tell the user."
+msgstr ""
+
+#: plugin/writer/change_context_menu.py
+msgid "Accept whole change (agent)"
+msgstr ""
+
+#: plugin/writer/change_context_menu.py
+msgid "Reject whole change (agent)"
+msgstr ""
+
+#: plugin/writer/record_changes.py
+msgid "WriterAgent: Insert object"
+msgstr ""
+
+#: plugin/writer/html_import.py
+msgid "WriterAgent: Replace text"
+msgstr ""
+
+#: plugin/writer/inline_review.py
 #, python-format
-msgid "Could not delete the image: %s"
+msgid "%d overlapping agent changes accepted together."
 msgstr ""
 
-#: plugin/doc/visual_helpers.py
+#: plugin/writer/inline_review.py
+#, python-format
+msgid "%d overlapping agent changes rejected together."
+msgstr ""
+
+#: plugin/writer/inline_review.py
+msgid "Change accepted."
+msgstr ""
+
+#: plugin/writer/inline_review.py
+msgid "Change rejected."
+msgstr ""
+
+#: plugin/writer/inline_review.py
 msgid ""
-"LibreOffice cannot record deleting this image as a tracked change, so it was"
-" kept. Ask the user to delete it."
+"Couldn't read this document's tracked changes reliably just now -- nothing "
+"was changed. Please try again."
 msgstr ""
 
-#: plugin/doc/visual_helpers.py
-msgid "Image not found."
-msgstr ""
-
-#: plugin/doc/visual_helpers.py
+#: plugin/writer/inline_review.py
 msgid ""
-"Select an embedded image (or a range containing images), then Run again."
+"Started resolving changes but couldn't confirm the result -- some may have "
+"been resolved. Please review remaining changes in Edit > Track Changes > "
+"Manage."
 msgstr ""
 
-#: plugin/doc/visual_helpers.py
-msgid "Select an embedded image, then Run again."
+#: plugin/writer/inline_review.py
+msgid ""
+"Nothing was changed. Resolve remaining changes from Edit > Track Changes > "
+"Manage."
 msgstr ""
 
-#: plugin/doc/visual_helpers.py
+#: plugin/writer/inline_review.py
+msgid ""
+"Could not resolve this change here -- it may share a paragraph with one of "
+"your tracked changes or another agent change. Resolve it from Edit > Track "
+"Changes > Manage."
+msgstr ""
+
+#: plugin/writer/inline_review.py
+msgid "No agent changes to review in this document."
+msgstr ""
+
+#: plugin/writer/inline_review.py
+msgid ""
+"None could be resolved here -- each overlaps with another tracked change. "
+"Resolve them from Edit > Track Changes > Manage."
+msgstr ""
+
+#: plugin/writer/inline_review.py
+#, python-format
+msgid ""
+"Resolved %(resolved)d of %(total)d. The rest overlap with another tracked "
+"change -- resolve those from Edit > Track Changes > Manage."
+msgstr ""
+
+#: plugin/writer/inline_review.py
+msgid "Put the cursor on a highlighted agent change first."
+msgstr ""
+
+#: plugin/writer/inline_review.py
+msgid "Review agent changes"
+msgstr ""
+
+#: plugin/writer/review_click_popup.py
+msgid "Accept this change"
+msgstr ""
+
+#: plugin/writer/review_click_popup.py
+msgid "Reject this change"
+msgstr ""
+
+#: plugin/writer/structural.py
+msgid ""
+"The cloned block was inserted directly and is not tracked (Ctrl+Z undoes "
+"it). Tell the user."
+msgstr ""
+
+#: plugin/writer/structural.py
 #, python-brace-format
 msgid ""
-"Image '{name}' not found. Use image_list or leave image_name empty and "
-"select the graphic."
+"The source block holds pending tracked insertions by {authors}. Nothing "
+"recorded the clone, so the copy holds that text as ordinary text that stays "
+"even if those insertions are rejected; struck text was left out. Tell the "
+"user. To get a copy that follows the review, ask the user to accept or "
+"reject the pending changes first, or to turn on Track Changes so the clone "
+"is recorded."
 msgstr ""
 
-#: plugin/doc/undo.py
-msgid "Resolve agent changes"
+#: plugin/writer/images/image_tools.py
+msgid "Could not decode the preview image."
 msgstr ""
 
-#: plugin/doc/specialized_base.py
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image"
+msgstr ""
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Insert image in header/footer"
+msgstr ""
+
+#: plugin/writer/images/image_tools.py
+msgid "WriterAgent: Replace image"
+msgstr ""
+
+#: plugin/writer/images/images.py
 msgid ""
-"Local OCR requires Settings → Python venv with Docling or PaddleOCR "
-"(Settings → Python → Test for install hints)."
+"LibreOffice cannot record replacing a picture in place as a tracked change, "
+"so it was replaced directly and cannot be rejected (Ctrl+Z undoes it). Tell "
+"the user."
 msgstr ""
 
-#: plugin/doc/specialized_base.py
-msgid "Running local OCR on selected image(s)..."
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Set image properties"
 msgstr ""
 
-#: plugin/doc/compound_undo.py
+#: plugin/writer/images/images.py
+msgid "WriterAgent: Crop and highlight image"
+msgstr ""
+
+#: plugin/writer/edit_review.py
+#, python-format
 msgid ""
-"LibreOffice is not recording undo for this document, so nothing was changed."
-" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
-"LibreOffice's Expert Configuration to at least 1."
+"LibreOffice cannot record deleting a %s as a tracked change, so it was "
+"deleted directly and cannot be rejected (Ctrl+Z undoes it). Tell the user."
 msgstr ""
 
-#: plugin/doc/agent_undo.py
-msgid "There is no agent edit to undo."
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection contains tracked changes. Accept or reject them first. The "
+"selection was not modified."
 msgstr ""
 
-#: plugin/doc/agent_undo.py
-msgid "The document was edited since the last agent edit."
+#: plugin/writer/edit_review.py
+msgid ""
+"This selection includes a table. Edit Selection and Extend Selection work on"
+" text only: select text outside the table or inside one cell. The selection "
+"was not modified."
 msgstr ""
 
-#: plugin/doc/agent_undo.py
-msgid "Could not undo the last agent edit."
+#: plugin/writer/edit_review.py
+msgid ""
+"This document contains a table. Whole-document rewrite works on text "
+"documents without tables."
 msgstr ""
 
-#: plugin/doc/agent_undo.py
+#: plugin/writer/edit_review.py
 #, python-brace-format
-msgid "Undid the last agent edit ({0} steps)"
+msgid "Failed to write streamed text to the document: {0}"
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py
+#: plugin/writer/edit_review.py
 #, python-brace-format
-msgid "Deep research round {round}/{rounds}, query {started}/{max}"
+msgid "Links to a renamed or deleted heading could not all be updated: {0}"
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Edit selection"
+msgstr ""
+
+#: plugin/writer/edit_review.py
 #, python-brace-format
-msgid "Research notes (automatic synthesis failed) for: {query}"
+msgid ""
+"Failed to finalize the tracked edit and preserve the generated text: {0}"
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py
-msgid "Sources consulted:"
+#: plugin/writer/edit_review.py
+msgid ""
+"Failed to collapse the streamed edit into a single tracked change. The "
+"generated text was kept, but it may still appear as multiple tracked "
+"changes."
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py
+#: plugin/writer/edit_review.py
+msgid "WriterAgent: Extend selection"
+msgstr ""
+
+#: plugin/writer/edit_review.py
 #, python-brace-format
-msgid "Planning {count} research queries..."
+msgid ""
+"Failed to collapse the streamed continuation into a single tracked change: "
+"{0}"
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py
-msgid "Deep research: assessing coverage..."
+#: plugin/writer/edit_review.py
+msgid ""
+"Failed to collapse the streamed continuation into a single tracked change. "
+"The text was kept, but may not be reviewable."
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py
-msgid "Web research collected no usable evidence."
+#: plugin/writer/editselection.py
+msgid "Select text first"
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py
-msgid "Deep research: synthesizing report..."
+#: plugin/writer/editselection.py
+msgid "WriterAgent: Extend Selection"
 msgstr ""
 
-#: plugin/chatbot/web_research_deep.py plugin/chatbot/web_research.py
-msgid "Web research completed."
+#: plugin/writer/editselection.py
+msgid "The document is empty."
 msgstr ""
 
-#: plugin/chatbot/web_research_chat.py plugin/chatbot/dialogs.py
+#: plugin/writer/editselection.py
+msgid "WriterAgent: Edit Selection"
+msgstr ""
+
+#: plugin/writer/page.py
+msgid ""
+"Turning on the header or footer or its auto height cleared the document's "
+"undo history (LibreOffice does that on every page style change), so Ctrl+Z "
+"cannot undo this change or earlier edits. Tell the user."
+msgstr ""
+
+#: plugin/writer/locale/grammar_proofread_text.py
+msgid "No automatic replacement is available."
+msgstr ""
+
+#: plugin/writer/locale/grammar_proofread_text.py
+msgid ""
+"Suggested fix: delete the highlighted text (the blank replacement below)."
+msgstr ""
+
+#: plugin/writer/locale/grammar_proofread_text.py
+msgid "Suggested fix: replace with one space (the blank replacement below)."
+msgstr ""
+
+#: plugin/writer/locale/grammar_proofread_text.py
+msgid "Choose a replacement below."
+msgstr ""
+
+#: plugin/writer/locale/ai_grammar_proofreader.py
+msgid "AI Grammar"
+msgstr ""
+
+#: plugin/writer/styles.py
+msgid "WriterAgent: Clone style"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "Update"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py plugin/scripting/editor_ui_strings.py
+#: plugin/xdl_strings.py
+msgid "Insert"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "Could not open the LaTeX input dialog."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "Edit LaTeX Math"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "Select a single formula to update. Multiple formulas are selected."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid ""
+"Could not identify the selected formula. Click in the text, then insert a "
+"new formula."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "Could not convert formula to LaTeX. Enter formula manually."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "Unknown conversion error"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+#, python-brace-format
+msgid ""
+"Failed to convert LaTeX to StarMath:\n"
+"\n"
+"{0}"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "The selected formula is no longer in the document."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "Formula updated."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py plugin/scripting/editor_ui_strings.py
+msgid "Formula inserted."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "This command is only available in Writer documents."
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "LaTeX Math Editor"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py plugin/scripting/editor_ui_strings.py
+#: plugin/xdl_strings.py
+msgid "Insert as display block (centered paragraph)"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py plugin/scripting/editor_ui_strings.py
+#: plugin/scripting/python_runner.py plugin/xdl_strings.py
+msgid "Close"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "LaTeX Conversion Error"
+msgstr ""
+
+#: plugin/writer/math/latex_dialog.py
+msgid "An unexpected error occurred during LaTeX insertion."
+msgstr ""
+
+#: plugin/writer/math/math_mml_convert.py
+msgid "WriterAgent: Insert formula"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "about"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "aim"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "any"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "best"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "brief"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "can"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "choices"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "compile"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "concise"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "description"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "detail"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "details"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "display"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "each"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "find"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "get"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "give"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "how"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "identify"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "include"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "info"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "information"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "key"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "least"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "limit"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "list"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "me"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "overall"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "plain"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py plugin/chatbot/settings_fields.py
+msgid "plain text"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "please"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "preferences"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "provide"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "query"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "question"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "recommendation"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "report"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "research"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "search"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "short"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "show"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "source"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "sources"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "such"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "suitable"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "summary"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "tell"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "text"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "their"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "top"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "types"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "what"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "when"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "where"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "who"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "why"
+msgstr ""
+
+#: plugin/chatbot/research_cache_fluff.py
+msgid "you"
+msgstr ""
+
+#: plugin/chatbot/module_config_dialog.py
+#: plugin/scripting/editor_ui_strings.py
+msgid "Running…"
+msgstr ""
+
+#: plugin/chatbot/module_config_dialog.py
+msgid "Cancelled."
+msgstr ""
+
+#: plugin/chatbot/module_config_dialog.py
+#, python-brace-format
+msgid "Preview failed: {error}"
+msgstr ""
+
+#: plugin/chatbot/module_config_dialog.py
+#, python-brace-format
+msgid "Run failed: {error}"
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+msgid "Endpoint URL cannot be empty."
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+msgid "Invalid endpoint URL."
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+msgid "Authentication setup failed. Check the API key."
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+#, python-brace-format
+msgid "✓ Connected successfully! ({0}ms, {1} models available)"
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+#, python-brace-format
+msgid "Server returned HTTP {0}."
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+msgid "Authentication failed (401 Unauthorized). Please check your API key."
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+msgid "Models endpoint not found (404). Check the endpoint URL."
+msgstr ""
+
+#: plugin/chatbot/quick_setup.py
+#, python-brace-format
+msgid "Connection failed: {0}"
+msgstr ""
+
+#: plugin/chatbot/dialogs.py
+msgid "Agent requests approval"
+msgstr ""
+
+#: plugin/chatbot/dialogs.py
+msgid "Proceed with this action?"
+msgstr ""
+
+#: plugin/chatbot/dialogs.py plugin/chatbot/web_research_chat.py
 #, python-format
 msgid "Tool: %s"
 msgstr ""
 
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "This search query '%s' will be sent to the search engine."
+#: plugin/chatbot/dialogs.py
+msgid "this editor"
 msgstr ""
 
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid ""
-"Research cache hit (fuzzy, %(pct)s%% match: %(lang_bit)s%(cache_key)s → "
-"%(matched)s)"
-msgstr ""
-
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid ""
-"Research cache hit (embedding, %(pct)s%% match: %(lang_bit)s%(cache_key)s → "
-"%(matched)s)"
-msgstr ""
-
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Research cache hit (key: %s)"
-msgstr ""
-
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Research cache saved (key: %s)"
-msgstr ""
-
-#: plugin/chatbot/web_research_chat.py
-#, python-format
-msgid "Opening '%s' for read-only access."
-msgstr ""
-
-#: plugin/chatbot/web_research.py
-msgid "all fetched pages"
-msgstr ""
-
-#: plugin/chatbot/web_research.py
+#: plugin/chatbot/dialogs.py
 #, python-brace-format
 msgid ""
-"Warning: the model's context window ({0} tokens) is small for web research, "
-"so the answer may be incomplete. Use a model or setting with at least {1} "
-"tokens for better results.\n"
+"Save changes to {0}?\n"
+"\n"
+"Yes saves them before switching. No discards them. Cancel keeps the current editor."
 msgstr ""
 
-#: plugin/chatbot/web_research.py
-#, python-brace-format
-msgid ""
-"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
-"deploying from source). Falling back to static HTTP.\n"
+#: plugin/chatbot/dialogs.py
+msgid "Copied!"
 msgstr ""
 
-#: plugin/chatbot/tool_loop_state.py
-msgid "Reached the maximum number of tool rounds."
+#: plugin/chatbot/dialogs.py plugin/xdl_strings.py
+msgid "Copy URL"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Extend Selection"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Edit Selection"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py
+msgid "MCP Server (Running)"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py
+msgid "MCP Server (Stopped)"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Run format tests"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Run calc tests"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Run draw tests"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr ""
+
+#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
+msgid "Debug"
 msgstr ""
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
@@ -3114,6 +2014,10 @@ msgstr ""
 
 #: plugin/chatbot/slash_undo_formula.py
 msgid "Wait for the current operation to finish before /undo."
+msgstr ""
+
+#: plugin/chatbot/slash_undo_formula.py plugin/scripting/document_scripts.py
+msgid "No document is open."
 msgstr ""
 
 #: plugin/chatbot/slash_undo_formula.py
@@ -3171,6 +2075,119 @@ msgstr ""
 
 #: plugin/chatbot/slash_undo_formula.py
 msgid "Formula generation failed."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
+msgid "Chat"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py plugin/xdl_strings.py
+msgid "Image"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Web Research"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid ""
+"AI: I can do web research to answer any question, or summarize a web page, "
+"without seeing or changing your document. Let's chat."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Unknown research error."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Deep Research"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid ""
+"AI: Deep Research mode runs a multi-step web investigation (planning, "
+"several searches, synthesis) and can insert a formatted report into your "
+"document. It takes longer but produces more thorough results."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Unknown deep research error."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Brainstorming"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid ""
+"AI: Let's explore and design your idea together. I'll ask questions, suggest"
+" approaches, and help you build an approved spec in your document when "
+"you're ready."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Unknown brainstorming error."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Brainstorming complete."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Writing Plan"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid ""
+"AI: Let's draft your document section-by-section. I'll help you create a "
+"writing plan outline, and then implement it incrementally with your "
+"approval."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Unknown writing plan error."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Writing plan complete."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py plugin/chatbot/dialog_views.py
+msgid "PPT-Master"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid ""
+"AI: PPT-Master mode — I'll run the ppt-master workflow in your configured "
+"Python venv (scripts + export to Impress). Describe your topic or point me "
+"at a project folder."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Unknown PPT-Master error."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "PPT-Master session complete."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Librarian"
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid ""
+"AI: I'm the WriterAgent Librarian — a host who can learn your name, favorite"
+" colors, and give a short tour. Pick Chat in the dropdown whenever you want "
+"to work on the document."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Unknown librarian error."
+msgstr ""
+
+#: plugin/chatbot/chat_sidebar_mode.py
+msgid "Perfect! I'm switching you to the main assistant now."
 msgstr ""
 
 #: plugin/chatbot/slash_commands.py
@@ -3442,21 +2459,60 @@ msgstr ""
 msgid "Compaction cancelled."
 msgstr ""
 
+#: plugin/chatbot/panel.py
+#, python-brace-format
+msgid "[Agent backend error: {0}]"
+msgstr ""
+
+#: plugin/chatbot/panel.py
+msgid "[No compatible LibreOffice document found.]"
+msgstr ""
+
+#: plugin/chatbot/panel.py
+msgid "Only in Calc"
+msgstr ""
+
+#: plugin/chatbot/panel.py
+msgid "Getting document..."
+msgstr ""
+
+#: plugin/chatbot/panel.py
+msgid ""
+"[No compatible LibreOffice document (Writer, Calc, or Draw) found in the "
+"active window.]"
+msgstr ""
+
+#: plugin/chatbot/panel.py
+msgid "[Audio error: recording stopped without a sound file.]"
+msgstr ""
+
+#: plugin/chatbot/panel.py
+msgid "Starting..."
+msgstr ""
+
+#: plugin/chatbot/panel.py
+msgid "[Peer send requires Chat mode on this sidebar.]"
+msgstr ""
+
 #: plugin/chatbot/sidebar_test_hooks.py
 msgid "Stop Rec"
 msgstr ""
 
-#: plugin/chatbot/settings_fields.py
-msgid "system keyring"
+#: plugin/chatbot/record_gesture.py
+msgid "Hands-free recording..."
 msgstr ""
 
-#: plugin/chatbot/settings_fields.py plugin/chatbot/research_cache_fluff.py
-msgid "plain text"
+#: plugin/chatbot/record_gesture.py
+#, python-format
+msgid "Hands-free… (%d ms silence)"
 msgstr ""
 
-#: plugin/chatbot/settings_fields.py
-#, python-brace-format
-msgid "Stored in: {where}"
+#: plugin/chatbot/tool_loop_state.py
+msgid "Reached the maximum number of tool rounds."
+msgstr ""
+
+#: plugin/chatbot/settings_dialog.py plugin/xdl_strings.py
+msgid "Square"
 msgstr ""
 
 #: plugin/chatbot/settings_dialog.py
@@ -3478,6 +2534,111 @@ msgstr ""
 #: plugin/chatbot/settings_dialog.py
 #, python-brace-format
 msgid "Failed to save settings: {0}"
+msgstr ""
+
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "This search query '%s' will be sent to the search engine."
+msgstr ""
+
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid ""
+"Research cache hit (fuzzy, %(pct)s%% match: %(lang_bit)s%(cache_key)s → "
+"%(matched)s)"
+msgstr ""
+
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid ""
+"Research cache hit (embedding, %(pct)s%% match: %(lang_bit)s%(cache_key)s → "
+"%(matched)s)"
+msgstr ""
+
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Research cache hit (key: %s)"
+msgstr ""
+
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Research cache saved (key: %s)"
+msgstr ""
+
+#: plugin/chatbot/web_research_chat.py
+#, python-format
+msgid "Opening '%s' for read-only access."
+msgstr ""
+
+#: plugin/chatbot/web_research.py
+msgid "all fetched pages"
+msgstr ""
+
+#: plugin/chatbot/web_research.py plugin/chatbot/web_research_deep.py
+msgid "Web research completed."
+msgstr ""
+
+#: plugin/chatbot/web_research.py
+#, python-brace-format
+msgid ""
+"Warning: the model's context window ({0} tokens) is small for web research, "
+"so the answer may be incomplete. Use a model or setting with at least {1} "
+"tokens for better results.\n"
+msgstr ""
+
+#: plugin/chatbot/web_research.py
+#, python-brace-format
+msgid ""
+"Warning: Firefox web research unavailable ({0}; run `make vendor` if "
+"deploying from source). Falling back to static HTTP.\n"
+msgstr ""
+
+#: plugin/chatbot/external_editor.py
+#, python-brace-format
+msgid "Could not create config file: {0}"
+msgstr ""
+
+#: plugin/chatbot/external_editor.py
+#, python-brace-format
+msgid ""
+"Could not open an editor. Path:\n"
+"{0}"
+msgstr ""
+
+#: plugin/chatbot/external_editor.py
+#, python-brace-format
+msgid ""
+"No editor found (install Kate or Gedit, or set EDITOR). Path:\n"
+"{0}"
+msgstr ""
+
+#: plugin/chatbot/external_editor.py
+#, python-brace-format
+msgid "Could not start editor: {0}"
+msgstr ""
+
+#: plugin/chatbot/panel_events.py
+msgid "Accept"
+msgstr ""
+
+#: plugin/chatbot/panel_events.py
+msgid "Change"
+msgstr ""
+
+#: plugin/chatbot/panel_events.py
+msgid "Reject"
+msgstr ""
+
+#: plugin/chatbot/panel_events.py
+msgid "Waiting for approval…"
+msgstr ""
+
+#: plugin/chatbot/panel_events.py
+msgid "MCP server started"
+msgstr ""
+
+#: plugin/chatbot/panel_events.py
+msgid "MCP server stopped"
 msgstr ""
 
 #: plugin/chatbot/send_handlers.py
@@ -3502,8 +2663,47 @@ msgstr ""
 msgid "[{0} error: {1}]"
 msgstr ""
 
+#: plugin/chatbot/web_research_deep.py
+#, python-brace-format
+msgid "Deep research round {round}/{rounds}, query {started}/{max}"
+msgstr ""
+
+#: plugin/chatbot/web_research_deep.py
+#, python-brace-format
+msgid "Research notes (automatic synthesis failed) for: {query}"
+msgstr ""
+
+#: plugin/chatbot/web_research_deep.py
+msgid "Sources consulted:"
+msgstr ""
+
+#: plugin/chatbot/web_research_deep.py
+#, python-brace-format
+msgid "Planning {count} research queries..."
+msgstr ""
+
+#: plugin/chatbot/web_research_deep.py
+msgid "Deep research: assessing coverage..."
+msgstr ""
+
+#: plugin/chatbot/web_research_deep.py
+msgid "Web research collected no usable evidence."
+msgstr ""
+
+#: plugin/chatbot/web_research_deep.py
+msgid "Deep research: synthesizing report..."
+msgstr ""
+
+#: plugin/chatbot/rich_text_paste.py plugin/chatbot/rich_text.py
+msgid "Assistant:"
+msgstr ""
+
 #: plugin/chatbot/selection.py
 msgid "Please enter edit instructions!"
+msgstr ""
+
+#: plugin/chatbot/selection.py plugin/xdl_strings.py
+msgid "Input"
 msgstr ""
 
 #: plugin/chatbot/selection.py
@@ -3523,276 +2723,71 @@ msgstr ""
 msgid "No document open"
 msgstr ""
 
-#: plugin/chatbot/rich_text_paste.py plugin/chatbot/rich_text.py
-msgid "Assistant:"
+#: plugin/chatbot/extension_update_check.py
+msgid "Update available"
 msgstr ""
 
-#: plugin/chatbot/research_cache_fluff.py
-msgid "about"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "aim"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "any"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "best"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "brief"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "can"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "choices"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "compile"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "concise"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "description"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "detail"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "details"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "display"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "each"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "find"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "get"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "give"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "how"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "identify"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "include"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "info"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "information"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "key"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "least"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "limit"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "list"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "me"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "overall"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "plain"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "please"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "preferences"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "provide"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "query"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "question"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "recommendation"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "report"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "research"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "search"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "short"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "show"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "source"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "sources"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "such"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "suitable"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "summary"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "tell"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "text"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "their"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "top"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "types"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "what"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "when"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "where"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "who"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "why"
-msgstr ""
-
-#: plugin/chatbot/research_cache_fluff.py
-msgid "you"
-msgstr ""
-
-#: plugin/chatbot/record_gesture.py
-msgid "Hands-free recording..."
-msgstr ""
-
-#: plugin/chatbot/record_gesture.py
+#: plugin/chatbot/extension_update_check.py
 #, python-format
-msgid "Hands-free… (%d ms silence)"
+msgid ""
+"A newer %(name)s (%(version)s) is available. Use Tools → Extension Manager "
+"to check for updates and install the latest extension."
 msgstr ""
 
-#: plugin/chatbot/quick_setup.py
-msgid "Endpoint URL cannot be empty."
+#: plugin/chatbot/chat_session.py
+msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr ""
 
-#: plugin/chatbot/quick_setup.py
-msgid "Invalid endpoint URL."
-msgstr ""
-
-#: plugin/chatbot/quick_setup.py
-msgid "Authentication setup failed. Check the API key."
-msgstr ""
-
-#: plugin/chatbot/quick_setup.py
+#: plugin/chatbot/dialog_views.py
 #, python-brace-format
-msgid "✓ Connected successfully! ({0}ms, {1} models available)"
+msgid "Failed to open Settings: {0}"
 msgstr ""
 
-#: plugin/chatbot/quick_setup.py
+#: plugin/chatbot/dialog_views.py
+msgid "Testing connection..."
+msgstr ""
+
+#: plugin/chatbot/dialog_views.py
+msgid "Speech"
+msgstr ""
+
+#: plugin/chatbot/dialog_views.py
+msgid "Could not play the voice sample."
+msgstr ""
+
+#: plugin/chatbot/dialog_views.py
+msgid ""
+"Speech output is off. Turn on Enable Speech Output (TTS) to hear this voice."
+msgstr ""
+
+#: plugin/chatbot/dialog_views.py
 #, python-brace-format
-msgid "Server returned HTTP {0}."
+msgid "API Key ({where}):"
 msgstr ""
 
-#: plugin/chatbot/quick_setup.py
-msgid "Authentication failed (401 Unauthorized). Please check your API key."
+#: plugin/chatbot/dialog_views.py
+msgid "Audio Library Download"
 msgstr ""
 
-#: plugin/chatbot/quick_setup.py
-msgid "Models endpoint not found (404). Check the endpoint URL."
+#: plugin/chatbot/config_ui_helpers.py
+msgid "(Enter API Key to load models)"
 msgstr ""
 
-#: plugin/chatbot/quick_setup.py
+#: plugin/chatbot/config_ui_helpers.py
+msgid "(No image models on this endpoint)"
+msgstr ""
+
+#: plugin/chatbot/config_ui_helpers.py
+msgid "(Connection failed)"
+msgstr ""
+
+#: plugin/chatbot/settings_fields.py
+msgid "system keyring"
+msgstr ""
+
+#: plugin/chatbot/settings_fields.py
 #, python-brace-format
-msgid "Connection failed: {0}"
+msgid "Stored in: {where}"
 msgstr ""
 
 #: plugin/chatbot/panel_voice.py
@@ -3848,691 +2843,1683 @@ msgstr ""
 msgid "Speak responses aloud (TTS)"
 msgstr ""
 
-#: plugin/chatbot/panel_events.py
-msgid "Accept"
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/xdl_strings.py
+msgid "New Python Script"
 msgstr ""
 
-#: plugin/chatbot/panel_events.py
-msgid "Change"
+#: plugin/scripting/script_dialogs.py plugin/scripting/editor_ui_strings.py
+#: plugin/xdl_strings.py
+msgid "Script name:"
 msgstr ""
 
-#: plugin/chatbot/panel_events.py
-msgid "Reject"
+#: plugin/scripting/editor_ui_strings.py
+msgid "Editor loader missing."
 msgstr ""
 
-#: plugin/chatbot/panel_events.py
-msgid "Waiting for approval…"
+#: plugin/scripting/editor_ui_strings.py
+msgid "Install jedi in the Python venv for completions."
 msgstr ""
 
-#: plugin/chatbot/panel_events.py
-msgid "MCP server started"
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
+#: plugin/xdl_strings.py
+msgid "Run"
 msgstr ""
 
-#: plugin/chatbot/panel_events.py
-msgid "MCP server stopped"
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "Cancel"
 msgstr ""
 
-#: plugin/chatbot/panel.py
-#, python-brace-format
-msgid "[Agent backend error: {0}]"
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "Data:"
 msgstr ""
 
-#: plugin/chatbot/panel.py
-msgid "[No compatible LibreOffice document found.]"
+#: plugin/scripting/editor_ui_strings.py
+msgid "A1:C1  or  A1:C1, C1:C5"
 msgstr ""
 
-#: plugin/chatbot/panel.py
-msgid "Only in Calc"
+#: plugin/scripting/editor_ui_strings.py
+msgid "Attach to this document (no document is open)"
 msgstr ""
 
-#: plugin/chatbot/panel.py
-msgid "Getting document..."
+#: plugin/scripting/editor_ui_strings.py
+msgid "Attach to this document (this document is read-only)"
 msgstr ""
 
-#: plugin/chatbot/panel.py
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "New"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "Attach to this document"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py
+msgid "Attach to this document (this document changed)"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py
+msgid "Create"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
+msgid "Script name cannot be empty."
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "Script:"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "Save As..."
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "Save Script As"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/xdl_strings.py
+msgid "Delete"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py
+msgid "Scripts"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
+msgid "My Scripts"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/document_scripts.py
 msgid ""
-"[No compatible LibreOffice document (Writer, Calc, or Draw) found in the "
-"active window.]"
+"Document changed — close and reopen Run Python Script to edit document "
+"scripts."
 msgstr ""
 
-#: plugin/chatbot/panel.py
-msgid "[Audio error: recording stopped without a sound file.]"
-msgstr ""
-
-#: plugin/chatbot/panel.py
-msgid "Starting..."
-msgstr ""
-
-#: plugin/chatbot/panel.py
-msgid "[Peer send requires Chat mode on this sidebar.]"
-msgstr ""
-
-#: plugin/chatbot/module_config_dialog.py
-msgid "Cancelled."
-msgstr ""
-
-#: plugin/chatbot/module_config_dialog.py
+#: plugin/scripting/editor_ui_strings.py
 #, python-brace-format
-msgid "Preview failed: {error}"
+msgid "Loaded script '{0}'."
 msgstr ""
 
-#: plugin/chatbot/module_config_dialog.py
+#: plugin/scripting/editor_ui_strings.py
 #, python-brace-format
-msgid "Run failed: {error}"
+msgid "Saving script '{0}'..."
 msgstr ""
 
-#: plugin/chatbot/hamburger_menu.py
-msgid "MCP Server (Running)"
-msgstr ""
-
-#: plugin/chatbot/hamburger_menu.py
-msgid "MCP Server (Stopped)"
-msgstr ""
-
-#: plugin/chatbot/external_editor.py
+#: plugin/scripting/editor_ui_strings.py
 #, python-brace-format
-msgid "Could not create config file: {0}"
+msgid "Deleting script '{0}'..."
 msgstr ""
 
-#: plugin/chatbot/external_editor.py
+#: plugin/scripting/editor_ui_strings.py
+msgid "Built-in helpers cannot be deleted."
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+#, python-brace-format
+msgid "A script named '{0}' already exists in this document. Overwrite?"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+#, python-brace-format
+msgid "A script named '{0}' already exists in My Scripts. Overwrite?"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py
+#, python-brace-format
+msgid "Are you sure you want to delete script '{0}'?"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py
+msgid "this script"
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner_ui.py
+msgid "No script is selected to save. Use Save As or choose Don't save."
+msgstr ""
+
+#: plugin/scripting/editor_ui_strings.py plugin/scripting/python_runner.py
+msgid "Select data range or enter A1 address (injected as data)."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+msgid "Stored document scripts are unreadable, so they were left unchanged."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+msgid "Document is read-only or properties cannot be written."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
 #, python-brace-format
 msgid ""
-"Could not open an editor. Path:\n"
-"{0}"
+"Stored document scripts are in an unsupported format (version {0}), so they "
+"were left unchanged."
 msgstr ""
 
-#: plugin/chatbot/external_editor.py
+#: plugin/scripting/document_scripts.py
+msgid "No document is open to save scripts."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+#, python-brace-format
+msgid "Document scripts are too large to store in the document ({0} bytes)."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Document properties cannot be written (missing or unwriteable "
+"UserDefinedProperties)."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+#, python-brace-format
+msgid "'{0}' starts with a reserved prefix."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+#, python-brace-format
+msgid "'{0}' is reserved for the workbook init script."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+#, python-brace-format
+msgid "Script '{0}' does not exist in this document."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+msgid "This Document"
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+msgid ""
+"Built-in helpers are read-only. Use Save As to copy one into My Scripts."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+#, python-brace-format
+msgid "Script '{0}' does not exist in My Scripts."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py plugin/scripting/python_runner_ui.py
+#, python-format
+msgid "Script '%s' saved to this document."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
+#, python-format
+msgid "Script '%s' saved successfully."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py
 #, python-brace-format
 msgid ""
-"No editor found (install Kate or Gedit, or set EDITOR). Path:\n"
-"{0}"
+"Script '{0}' is not in My Scripts or this document, so it was not saved."
 msgstr ""
 
-#: plugin/chatbot/external_editor.py
+#: plugin/scripting/document_scripts.py plugin/scripting/python_runner_ui.py
+#, python-format
+msgid "Script '%s' deleted."
+msgstr ""
+
+#: plugin/scripting/document_scripts.py plugin/scripting/text_analytics_ui.py
+msgid "The document was closed."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+msgid "The document is no longer open."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+msgid "PythonScriptDialog could not be loaded from the extension."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Running..."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+#, python-format
+msgid "Script '%s' saved to My Scripts."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+#, python-format
+msgid "Are you sure you want to delete script '%s'?"
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Delete Script"
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+msgid "New Script"
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+#, python-format
+msgid "Script '%s' created in this document."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+#, python-format
+msgid "Script '%s' created in My Scripts."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Execution Error"
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py plugin/scripting/python_runner.py
+msgid "Script executed successfully."
+msgstr ""
+
+#: plugin/scripting/python_runner_ui.py
+msgid "Output"
+msgstr ""
+
+#: plugin/scripting/venv_probe_ui.py plugin/xdl_strings.py
+msgid "Python Test"
+msgstr ""
+
+#: plugin/scripting/venv_probe_ui.py
+msgid "Could not open the Python test progress dialog."
+msgstr ""
+
+#: plugin/scripting/venv_probe_ui.py plugin/xdl_strings.py
+msgid "Testing Python environment..."
+msgstr ""
+
+#: plugin/scripting/venv_probe_ui.py
+msgid "Done"
+msgstr ""
+
+#: plugin/scripting/venv_probe_ui.py
+msgid "Failed"
+msgstr ""
+
+#: plugin/scripting/venv_probe_ui.py
+msgid "Venv OK"
+msgstr ""
+
+#: plugin/scripting/venv_probe_ui.py
+msgid "Venv check failed"
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid ""
+"Set the Python venv path in Settings → Python (same venv where you ran 'uv "
+"pip install pywebview'). LibreOffice's built-in Python cannot run the "
+"editor."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
 #, python-brace-format
-msgid "Could not start editor: {0}"
+msgid ""
+"No python executable found under configured venv: {0} (expected bin/python, "
+"Scripts/python.exe, or env-root python.exe)."
 msgstr ""
 
-#: plugin/chatbot/extension_update_check.py
-msgid "Update available"
+#: plugin/scripting/editor_host.py
+msgid "The script list update timed out."
 msgstr ""
 
-#: plugin/chatbot/extension_update_check.py
+#: plugin/scripting/editor_host.py
+msgid "The script list update failed."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "Script execution failed."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "Saving the script timed out."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "Saving the script failed."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "the initialization script"
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "the LaTeX formula"
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "Could not start the Python editor."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "The Python editor window did not start."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "The Python editor exited before it could load your code."
+msgstr ""
+
+#: plugin/scripting/editor_host.py
+msgid "Could not talk to the Python editor."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid ""
+"On Linux also install the system PortAudio package from your distribution "
+"(sounddevice needs it; the package name differs)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Audio probe timed out (sounddevice import failed or hung)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Audio probe failed (see writeragent_debug.log)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "UI / Editor probe timed out."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "UI / Editor probe failed (see writeragent_debug.log)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid ""
+"Text/NLP probe timed out (spaCy or transformers cold import can take 10–30s "
+"on first check)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Text/NLP probe failed (see writeragent_debug.log)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid ""
+"Vision probe timed out (Docling import can take 10–30s on first check)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Vision probe failed (see writeragent_debug.log)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid ""
+"Vector Search probe timed out (sentence-transformers import can take 10–30s "
+"on first check)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Vector Search probe failed (see writeragent_debug.log)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "DuckDB probe timed out."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "DuckDB probe failed (see writeragent_debug.log)."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "OCR engine:"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "This OCR engine is not known to WriterAgent."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "none"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "languages:"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "{0} is installed but does not work: {1}"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Nemotron OCR cannot start in this venv:"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "No microphone input devices detected."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Local TTS engines (optional):"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Local Whisper (optional):"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "To install remaining packages:"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "version {0} is older than the required {1}"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Starting Python worker..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Reading Python version..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Audio & Speech: checking sounddevice, TTS, and local Whisper..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Audio Recording & Speech"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "UI / Editor Libraries: checking outside the script worker..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Text / NLP Libraries: loading (first run may take a while)..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Text / NLP Libraries"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Vision Libraries: loading (first run may take a while)..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Vision Libraries"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Vector Search Libraries: loading (first run may take a while)..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Vector Search Libraries"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Using LibreOffice process Python..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid ""
+"No process interpreter: sys.executable is missing, not a file, or not "
+"executable. Set a venv path in Settings → Python, or fix the LibreOffice "
+"install."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Resolving venv Python..."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "Not a Python executable: {0}"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid ""
+"No python found. Use the venv root (folder containing bin/ or Scripts/), the"
+" bin/ or Scripts/ folder, env-root python.exe (conda/pyenv-win), or the full"
+" path to the interpreter."
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+#, python-brace-format
+msgid "Path not found: {0}"
+msgstr ""
+
+#: plugin/scripting/venv_diagnostics.py
+msgid "Using"
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py plugin/xdl_strings.py
+msgid "Text Analytics"
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Could not load the analytics dialog."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Could not read the scope checkbox."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Checking spaCy / textdescriptives / transformers installation..."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Open a Writer document to analyze."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Nothing is selected."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Not enough text in the chosen scope."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Analyzing..."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+#, python-brace-format
+msgid ""
+"Error from the Text Analytics worker:\n"
+"{err}"
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
 #, python-format
 msgid ""
-"A newer %(name)s (%(version)s) is available. Use Tools → Extension Manager "
-"to check for updates and install the latest extension."
-msgstr ""
-
-#: plugin/chatbot/dialogs.py
-msgid "Agent requests approval"
-msgstr ""
-
-#: plugin/chatbot/dialogs.py
-msgid "Proceed with this action?"
-msgstr ""
-
-#: plugin/chatbot/dialogs.py
-msgid "this editor"
-msgstr ""
-
-#: plugin/chatbot/dialogs.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
+"Error: %s\n"
 "\n"
-"Yes saves them before switching. No discards them. Cancel keeps the current editor."
+"Required packages may be missing in your configured venv (Settings → Python). Click Check Venv in this dialog or use the full Test in Settings → Python for details on spacy, textdescriptives, transformers, torch etc."
 msgstr ""
 
-#: plugin/chatbot/dialogs.py
-msgid "Copied!"
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py
-#, python-brace-format
-msgid "Failed to open Settings: {0}"
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py
-msgid "Testing connection..."
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py plugin/chatbot/chat_sidebar_mode.py
-msgid "PPT-Master"
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py
-msgid "Speech"
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py
-msgid "Could not play the voice sample."
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py
-msgid ""
-"Speech output is off. Turn on Enable Speech Output (TTS) to hear this voice."
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py
-#, python-brace-format
-msgid "API Key ({where}):"
-msgstr ""
-
-#: plugin/chatbot/dialog_views.py
-msgid "Audio Library Download"
-msgstr ""
-
-#: plugin/chatbot/config_ui_helpers.py
-msgid "(Enter API Key to load models)"
-msgstr ""
-
-#: plugin/chatbot/config_ui_helpers.py
-msgid "(No image models on this endpoint)"
-msgstr ""
-
-#: plugin/chatbot/config_ui_helpers.py
-msgid "(Connection failed)"
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Web Research"
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid ""
-"AI: I can do web research to answer any question, or summarize a web page, "
-"without seeing or changing your document. Let's chat."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Unknown research error."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Deep Research"
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid ""
-"AI: Deep Research mode runs a multi-step web investigation (planning, "
-"several searches, synthesis) and can insert a formatted report into your "
-"document. It takes longer but produces more thorough results."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Unknown deep research error."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Brainstorming"
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid ""
-"AI: Let's explore and design your idea together. I'll ask questions, suggest"
-" approaches, and help you build an approved spec in your document when "
-"you're ready."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Unknown brainstorming error."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Brainstorming complete."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Writing Plan"
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid ""
-"AI: Let's draft your document section-by-section. I'll help you create a "
-"writing plan outline, and then implement it incrementally with your "
-"approval."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Unknown writing plan error."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Writing plan complete."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid ""
-"AI: PPT-Master mode — I'll run the ppt-master workflow in your configured "
-"Python venv (scripts + export to Impress). Describe your topic or point me "
-"at a project folder."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Unknown PPT-Master error."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "PPT-Master session complete."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Librarian"
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid ""
-"AI: I'm the WriterAgent Librarian — a host who can learn your name, favorite"
-" colors, and give a short tour. Pick Chat in the dropdown whenever you want "
-"to work on the document."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Unknown librarian error."
-msgstr ""
-
-#: plugin/chatbot/chat_sidebar_mode.py
-msgid "Perfect! I'm switching you to the main assistant now."
-msgstr ""
-
-#: plugin/chatbot/chat_session.py
-msgid "Chat history could not be opened. This conversation will not be saved."
-msgstr ""
-
-#: plugin/calc/vision_egress.py
-msgid "Anchor the image to a cell, select it, then Run again."
-msgstr ""
-
-#: plugin/calc/vision_egress.py
-msgid "No structured tables or text blocks to insert."
-msgstr ""
-
-#: plugin/calc/vision_egress.py
-msgid "WriterAgent: Insert extracted tables"
-msgstr ""
-
-#: plugin/calc/spreadsheet_import/import_dialog.py
-msgid "Conversion finished with mismatches"
-msgstr ""
-
-#: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid ""
-"{0} cell(s) did not verify (original formula kept).\n"
-"First: {1}: {2}\n"
-"\n"
-"{3}"
-msgstr ""
-
-#: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid ""
-"Conversion completed successfully!\n"
-"\n"
-"{0}"
-msgstr ""
-
-#: plugin/calc/spreadsheet_import/import_dialog.py
-msgid "Active document is not a spreadsheet."
-msgstr ""
-
-#: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Conversion failed: {0}"
-msgstr ""
-
-#: plugin/calc/spreadsheet_import/import_dialog.py
-#, python-brace-format
-msgid "Failed to open import dialog: {0}"
-msgstr ""
-
-#: plugin/calc/rich_html.py
-msgid "WriterAgent: Insert HTML"
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Edit Initialization Script"
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Open a Calc spreadsheet first."
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid ""
-"The Python editor window is disabled by "
-"\"scripting.force_internal_script_editor\" in writeragent.json."
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Configure a Python venv path in Settings → Python."
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The Python editor check is still running. Open this again in a moment."
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Cannot import webview (pywebview) in the configured venv."
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid "The spreadsheet is no longer open. Reopen it and try again."
-msgstr ""
-
-#: plugin/calc/python/init_script_editor.py
-msgid "Save initialization script"
-msgstr ""
-
-#: plugin/calc/python/image_egress.py
-msgid "WriterAgent: Insert plot"
-msgstr ""
-
-#: plugin/calc/python/geometric_recalc.py
+#: plugin/scripting/text_analytics_ui.py
 #, python-format
+msgid "Error: %s"
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "No Writer document to insert into."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
+msgid "Nothing to insert. Run an analysis first."
+msgstr ""
+
+#: plugin/scripting/text_analytics_ui.py
 msgid ""
-"Geometric Recalc Order skipped sheet '%(sheet)s': found %(cap)s or more "
-"Python cells (discovery cap). The sheet was left unchained so a partial list"
-" is not treated as complete."
+"Switch back to the document that was analyzed, or run the analysis again."
 msgstr ""
 
-#: plugin/calc/python/function.py
-msgid "Image inserted"
-msgstr ""
-
-#: plugin/calc/python/function.py
-msgid "Images inserted"
-msgstr ""
-
-#: plugin/calc/python/editor.py
-msgid "this cell"
-msgstr ""
-
-#: plugin/calc/python/editor.py
-#, python-brace-format
-msgid ""
-"Save changes to {0}?\n"
-"\n"
-"Yes saves. No discards and opens the new cell. Cancel keeps editing {0}."
-msgstr ""
-
-#: plugin/calc/python/editor.py
+#: plugin/scripting/text_analytics_ui.py
 #, python-format
-msgid "Could not rewrite xl() range literals into =PY data arguments: %s"
+msgid "Insert failed: %s"
 msgstr ""
 
-#: plugin/calc/python/editor.py
+#: plugin/scripting/text_analytics_ui.py
+msgid "Inserted after selection/caret."
+msgstr ""
+
+#: plugin/scripting/symbolic.py
+msgid "Symbolic helper failed."
+msgstr ""
+
+#: plugin/scripting/symbolic.py
+msgid "Symbolic helper returned no LaTeX."
+msgstr ""
+
+#: plugin/scripting/symbolic.py
 #, python-brace-format
-msgid "Saved code in {0}."
+msgid "Failed to convert LaTeX to Writer Math: {error}"
 msgstr ""
 
-#: plugin/calc/python/editor.py
-msgid "WriterAgent: Save Python cell"
+#: plugin/scripting/symbolic.py
+msgid "No active document view."
 msgstr ""
 
-#: plugin/calc/python/editor.py
-msgid "Saved without =PY()."
+#: plugin/scripting/symbolic.py
+msgid "Unsupported document type for symbolic insertion."
 msgstr ""
 
-#: plugin/calc/python/editor.py
-msgid "The Python editor failed unexpectedly."
+#: plugin/scripting/viz.py
+msgid "Unsupported document type for plot insertion."
 msgstr ""
 
-#: plugin/calc/python/editor.py
-msgid "Select a cell in a Calc spreadsheet to edit Python."
+#: plugin/scripting/viz.py
+msgid "Viz helper failed."
 msgstr ""
 
-#: plugin/calc/python/editor.py
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
 #, python-brace-format
-msgid "Could not open the code cell {0}."
+msgid "Vision '{helper}' completed. No text detected. (took {time})"
 msgstr ""
 
-#: plugin/calc/python/editor.py
-msgid "Could not open the built-in Python cell editor."
-msgstr ""
-
-#: plugin/calc/python/cell_editor_ui.py
-msgid "Could not save the cell."
-msgstr ""
-
-#: plugin/calc/python/cell_editor_ui.py
-msgid "PythonCellEditorDialog could not be loaded from the extension."
-msgstr ""
-
-#: plugin/calc/python/addin_values.py
-msgid ""
-"Error: Python venv not found. Open Settings → Python, set the venv path, "
-"then Test."
-msgstr ""
-
-#: plugin/calc/python/addin_values.py
-msgid ""
-"Error: Python timed out. Open Settings → Python to raise the timeout, or "
-"Test the venv."
-msgstr ""
-
-#: plugin/calc/python/addin_values.py
-#, python-brace-format
-msgid "Error: Main-thread execution timed out ({0})"
-msgstr ""
-
-#: plugin/calc/pivot.py
-msgid "WriterAgent: Create pivot table"
-msgstr ""
-
-#: plugin/calc/named_ranges.py
-msgid "WriterAgent: Edit named range"
-msgstr ""
-
-#: plugin/calc/manipulator.py
-msgid "WriterAgent: Delete rows or columns"
-msgstr ""
-
-#: plugin/calc/excel_py_convert/auto_open.py
+#: plugin/scripting/domain_registry.py
 #, python-brace-format
 msgid ""
-"Could not write Microsoft Excel Python package parts for:\n"
-"{0}\n"
+"Vision '{helper}' completed. Inserted HTML ({blocks} blocks, {tables} "
+"tables). (took {time})"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Vision '{helper}' completed. Inserted formatted HTML. (took {time})"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+#, python-brace-format
+msgid "{domain} '{helper}' completed. Wrote {rows} rows. (took {time})"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+#, python-brace-format
+msgid "{domain} '{helper}' completed. (took {time})"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Vision Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Math Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Units Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Analysis Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "SQL Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Viz Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Quant Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Optimize Helpers"
+msgstr ""
+
+#: plugin/scripting/domain_registry.py
+msgid "Forecast Helpers"
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid ""
+"This Writer document has no imported notebook registry. File → Open a "
+"Jupyter notebook (.ipynb) first."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid ""
+"This notebook has no Python worker session yet. The execution counter was "
+"reset."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "Could not reset Python session."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "Notebook Python session reset for this document."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "This spreadsheet has no Python worker session yet."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "Could not restore the initialization script."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "Python session reset for this workbook."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid ""
+"Initialization script and any in-memory init state were reset for this "
+"workbook. Cell variables were already isolated per cell."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid ""
+"Python session mode is Isolated (each =PY() cell uses its own variables). "
+"There is no shared cell session to reset. Add an initialization script if "
+"you need to clear expensive one-time workbook setup."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "This document has no Python worker session yet."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "Python session reset for this document."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid ""
+"Several Calc spreadsheets are open and none is focused. Switch to the "
+"spreadsheet to reset and try again."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid ""
+"Several Writer documents are open and none is focused. Switch to the "
+"document to reset and try again."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid ""
+"Several Draw documents are open and none is focused. Switch to the document "
+"to reset and try again."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "Reset Python Session applies to Writer, Calc, and Draw documents."
+msgstr ""
+
+#: plugin/scripting/session_manager.py
+msgid "Open a Writer, Calc, or Draw document and try again."
+msgstr ""
+
+#: plugin/scripting/units.py
+msgid "Units helper failed."
+msgstr ""
+
+#: plugin/scripting/units.py
+msgid "Units helper returned no formatted text."
+msgstr ""
+
+#: plugin/scripting/units.py
+msgid "Unsupported document type for units insertion."
+msgstr ""
+
+#: plugin/scripting/helper_domain.py
+#, python-brace-format
+msgid "Failed to insert result: {error} (took {time})"
+msgstr ""
+
+#: plugin/scripting/helper_domain.py
+#, python-brace-format
+msgid "{domain} '{helper}' completed. Inserted: {preview} (took {time})"
+msgstr ""
+
+#: plugin/scripting/helper_domain.py
+#, python-brace-format
+msgid "Plot inserted ({title}). (took {time})"
+msgstr ""
+
+#: plugin/scripting/helper_domain.py
+#, python-brace-format
+msgid "Viz '{helper}' completed. {msg}"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
+msgstr ""
+
+#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
+msgid "Vision helper failed."
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
+"Vision '{helper}' completed. Inserted formatted HTML for {count} images. "
+"(took {time})"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
+"Vision '{helper}' completed for {count} images. Text returned only (not "
+"inserted). (took {time})"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
+"Vision '{helper}' completed for {count} images. No text detected. (took "
+"{time})"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
+"Vision '{helper}' completed. Text returned only (not inserted). (took "
+"{time})"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid ""
+"Script executed successfully, but returned no result and produced no output."
+" (took {time})"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "Info"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "Result insertion into Draw/Impress is not yet supported. PRs welcome!"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "Unsupported document type for result insertion."
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "Script executed successfully. (took {time})"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+#, python-brace-format
+msgid "{status} ({count} line(s) printed.)"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "Script saved."
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "A script is already running."
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "No script is selected. Use New or Save As to keep this code."
+msgstr ""
+
+#: plugin/scripting/python_runner.py plugin/xdl_strings.py
+msgid "Run Python Script"
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "Run Python Script failed to open the editor."
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "Could not open the built-in script dialog."
+msgstr ""
+
+#: plugin/scripting/python_runner.py
+msgid "An unexpected error occurred while opening Run Python Script."
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "Check writeragent_debug.log in your LibreOffice user config folder"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "MCP server failed to start"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "Stop MCP Server"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "Start MCP Server"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "MCP server is not running"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py plugin/xdl_strings.py
+msgid "MCP server running"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+#, python-brace-format
+msgid "Routes: {0}"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+#, python-brace-format
+msgid "Local URL: {0}"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+#, python-brace-format
+msgid "Public URL: {0}"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py plugin/xdl_strings.py
+msgid "Local Endpoint:"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+#, python-brace-format
+msgid "Public Tunnel ({0}):"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "Status: Active (connected)"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+#, python-brace-format
+msgid "Status: Reconnecting — {0}"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "retrying…"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+msgid "Status: Starting tunnel…"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+#, python-brace-format
+msgid "Status: Failed — {0}"
+msgstr ""
+
+#: plugin/mcp_server/__init__.py
+#, python-brace-format
+msgid "Status: Not running (is {0} binary installed?)"
+msgstr ""
+
+#: plugin/mcp_server/mcp_ui.py
+msgid "✓ Copied!"
+msgstr ""
+
+#: plugin/mcp_server/mcp_ui.py
+msgid "Testing…"
+msgstr ""
+
+#: plugin/mcp_server/mcp_ui.py
+msgid "Test Tunnel"
+msgstr ""
+
+#: plugin/mcp_server/mcp_ui.py
+msgid "MCP Tunnel Test"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+msgid ""
+"the tunnel token could not be read (keyring locked?). Unlock it, then stop "
+"and start the MCP server."
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Public tunnel via {0} (no auth)"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Public tunnel via {0}: {1}"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+msgid "reconnecting…"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Public tunnel via {0} failed: {1}"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Public tunnel via {0} starting…"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Public tunnel via {0} not running (is the provider binary installed?)"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Tunnel test mode: {0} provider simulated successfully."
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Unknown tunnel provider: {0}"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid ""
+"Binary '{0}' for {1} not found on PATH.\n"
 "\n"
-"The file was saved with LibreOffice =PY formulas. Excel will not see pythonScripts.xml / _xlws.PY until export succeeds.\n"
+"Install from: {2}"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid "Failed to execute {0} binary ({1}): {2}"
+msgstr ""
+
+#: plugin/mcp_server/tunnel.py
+#, python-brace-format
+msgid ""
+"{0} tunnel is running and responsive!\n"
 "\n"
-"{1}"
+"Public endpoint:\n"
+"{1}\n"
+"\n"
+"Health check: OK (200)"
 msgstr ""
 
-#: plugin/calc/editselection.py
-msgid "WriterAgent: Edit Selection (Calc)"
-msgstr ""
-
-#: plugin/calc/editselection.py
-msgid "WriterAgent: Extend Selection (Calc)"
-msgstr ""
-
-#: plugin/calc/editselection.py
-msgid "Select one or more non-empty cells."
-msgstr ""
-
-#: plugin/calc/editselection.py
-msgid "Formula cells are skipped."
-msgstr ""
-
-#: plugin/calc/charts.py
-msgid "WriterAgent: Insert chart"
-msgstr ""
-
-#: plugin/calc/charts.py
-msgid ""
-"This chart was inserted directly and is not tracked (Ctrl+Z undoes it). Tell"
-" the user."
-msgstr ""
-
-#: plugin/calc/cells.py
-msgid "WriterAgent: Copy range"
-msgstr ""
-
-#: plugin/calc/cells.py
-msgid "WriterAgent: Write formulas"
-msgstr ""
-
-#: plugin/calc/cells.py
-msgid "WriterAgent: Set style"
-msgstr ""
-
-#: plugin/calc/cells.py
-msgid "WriterAgent: Merge cells"
-msgstr ""
-
-#: plugin/calc/cells.py
-msgid "WriterAgent: Sort range"
-msgstr ""
-
-#: plugin/audio/tts_voices.py
-msgid "Hello, I'm your LibreOffice WriterAgent."
-msgstr ""
-
-#: plugin/audio/tts_service.py
-msgid "Kokoro used English phonemes for non-English voice"
-msgstr ""
-
-#: plugin/audio/tts_service.py
-msgid "Misaki not found; Kokoro used English phonemes"
-msgstr ""
-
-#: plugin/audio/tts_service.py
-msgid "Could not save speech audio."
-msgstr ""
-
-#: plugin/audio/tts_models.py
-#, python-brace-format
-msgid "Downloading… {0}%"
-msgstr ""
-
-#: plugin/audio/tts_models.py
-msgid "Not enough disk space to download the voice model."
-msgstr ""
-
-#: plugin/audio/tts_models.py
-msgid "Downloading Kokoro voice model…"
-msgstr ""
-
-#: plugin/audio/tts_models.py
-msgid "Couldn't download Kokoro; using OS speech"
-msgstr ""
-
-#: plugin/audio/tts_models.py
-#, python-brace-format
-msgid "Downloading Piper voice {0}…"
-msgstr ""
-
-#: plugin/audio/tts_models.py
-#, python-brace-format
-msgid "Couldn't download {0}; using Lessac"
-msgstr ""
-
-#: plugin/audio/tts_models.py
-#, python-brace-format
-msgid "Couldn't download {0}; using OS speech"
-msgstr ""
-
-#: plugin/audio/tts_endpoint.py
-#, python-brace-format
-msgid "Speech request failed ({0}): {1}"
-msgstr ""
-
-#: plugin/audio/tts_endpoint.py
-#, python-brace-format
-msgid "Speech request failed: {0}"
-msgstr ""
-
-#: plugin/audio/tts_endpoint.py
-#, python-brace-format
-msgid "Speech request failed ({0})."
-msgstr ""
-
-#: plugin/audio/tts_endpoint.py
-msgid "Speech request failed."
-msgstr ""
-
-#: plugin/audio/tts_endpoint.py
-msgid "Speech endpoint returned no audio."
-msgstr ""
-
-#: plugin/audio/stt_service.py
-#, python-brace-format
-msgid "Transcribing with local Whisper ({0})…"
-msgstr ""
-
-#: plugin/audio/stt_service.py
+#: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid ""
-"Transcribing with local Whisper ({0})… The first run downloads the model."
+"{0} tunnel is active!\n"
+"\n"
+"Public endpoint:\n"
+"{1}\n"
+"\n"
+"(Public URL acquired from active tunnel session.)"
 msgstr ""
 
-#: plugin/audio/stt_service.py
-msgid "Transcribing audio..."
-msgstr ""
-
-#: plugin/audio/stt_service.py
-#, python-brace-format
-msgid "Local Whisper failed: {0}"
-msgstr ""
-
-#: plugin/audio/stt_service.py
-msgid "Local Whisper did not return a transcript."
-msgstr ""
-
-#: plugin/audio/stt_service.py
-msgid ""
-"Local Whisper timed out. Try again, or pick a smaller Local Model in "
-"Settings → Speech."
-msgstr ""
-
-#: plugin/audio/stt_service.py
-msgid ""
-"Local Whisper timed out. The first run downloads model weights; try again, "
-"or pick a smaller Local Model in Settings → Speech."
-msgstr ""
-
-#: plugin/audio/stt_service.py
+#: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid ""
-"Local Whisper runs in the Settings → Python venv, not LibreOffice's Python. "
-"Set the venv, then install with: {0}"
+"{0} binary '{1}' is verified ({2}).\n"
+"\n"
+"(Note: An active {3} tunnel is currently running at {4}.)"
 msgstr ""
 
-#: plugin/audio/stt_service.py
-msgid "Local Whisper script is missing from the extension."
-msgstr ""
-
-#: plugin/audio/stt_service.py
-#, python-brace-format
-msgid "Local Whisper could not start ({0})."
-msgstr ""
-
-#: plugin/audio/stt_service.py
+#: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid ""
-"faster-whisper is not installed in the Settings → Python venv. Install with:"
-" {0}. Settings → Python Test lists it under Audio optional packages."
+"{0} binary '{1}' is installed and verified ({2}).\n"
+"\n"
+"MCP server is running locally on port {3}.\n"
+"Check 'Expose via public tunnel' and click OK to activate public routing."
 msgstr ""
 
-#: plugin/audio/stt_service.py
-msgid "No language-model client is available for endpoint speech-to-text."
-msgstr ""
-
-#: plugin/audio/kokoro_g2p.py
-msgid "Installing Kokoro phonemizer…"
-msgstr ""
-
-#: plugin/audio/kokoro_g2p.py
-msgid "Downloading Japanese phonemizer dictionary…"
-msgstr ""
-
-#: plugin/audio/kokoro_g2p.py
+#: plugin/mcp_server/tunnel.py
 #, python-brace-format
 msgid ""
-"Couldn't install the Kokoro phonemizer; this language may be misread. "
-"Install with: {0}"
+"{0} binary '{1}' is installed and verified ({2}).\n"
+"\n"
+"Note: MCP server is not currently running on port {3}."
+msgstr ""
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "MCP Server Status"
+msgstr ""
+
+#: plugin/_manifest.py
+msgid "◀ Prev"
+msgstr ""
+
+#: plugin/_manifest.py
+msgid "Next ▶"
+msgstr ""
+
+#: plugin/_manifest.py
+msgid "Accept all"
+msgstr ""
+
+#: plugin/_manifest.py
+msgid "Reject all"
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid "Loading models…"
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid "Recognizing text…"
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid "No text detected."
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid "Rendering preview…"
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+#, python-brace-format
+msgid "Done: {count} characters."
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid ""
+"Vision OCR insert requires a Writer or Calc document; use Preview for "
+"Draw/Impress."
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid "Inserting…"
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+#, python-brace-format
+msgid "Inserted {count} images."
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+#, python-brace-format
+msgid "Inserted: {count} characters."
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid "Could not create the preview document."
+msgstr ""
+
+#: plugin/vision/vision_preview.py
+msgid "Could not render the preview page."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported: {error}"
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Could not export the selected image: {error}"
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Image '{name}' could not be exported."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid ""
+"Image is too large to send to the vision worker ({size} bytes; limit "
+"{limit})."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+msgid "Cancelled by user."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid ""
+"OCR failed for {failed} ({error}); {count} of {total} images completed."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "Stopped after {count} of {total} images."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR complete ({count} images)."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+msgid "OCR complete."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+msgid "OCR complete. No text detected."
+msgstr ""
+
+#: plugin/vision/vision_runner.py
+msgid "OCR complete (text returned only; not inserted)."
+msgstr ""
+
+#: plugin/vision/vision_tools.py
+msgid "Vision OCR requires a Writer, Calc, Draw, or Impress document."
+msgstr ""
+
+#: plugin/vision/vision_tools.py
+msgid ""
+"Draw and Impress return vision text only; omit insert_into_document or set "
+"it to false."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+#, python-brace-format
+msgid "Source images deleted: {count}."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+msgid ""
+"Image kept because LibreOffice cannot record deleting it as a tracked "
+"change."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+msgid "Writer document has no controller."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+msgid "Could not resolve the image anchor for insert."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+#, python-format
+msgid "Could not position insert after the image: %s"
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+msgid "The image was removed while preparing OCR insert."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+msgid "Cannot delete an unnamed image after OCR insert."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+msgid "The image was removed during OCR insert."
+msgstr ""
+
+#: plugin/vision/vision_egress.py
+msgid "WriterAgent: Insert OCR"
+msgstr ""
+
+#: plugin/main.py
+msgid ""
+"This WriterAgent build was packaged without the optional `plugin.tests` test"
+" modules."
+msgstr ""
+
+#: plugin/main.py
+#, python-brace-format
+msgid "{0}: {1} passed, {2} failed."
+msgstr ""
+
+#: plugin/main.py
+#, python-brace-format
+msgid "Tests failed to run: {0}"
+msgstr ""
+
+#: plugin/main.py
+msgid "Dispatch Error"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "-1"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "AI Model:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "API Key:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Active Sheet"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Additional Instructions (History):"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Additional Instructions:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "All"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Ask / instruct:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Aspect Ratio:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Auto Gallery"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Base Size:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Base:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Cache Status: Checking..."
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Calc"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Categories:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Check Venv"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Clear"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Convert Sheet to Python"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Copy"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Diagnostics:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Draw"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Edit Cell"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Edit Init Script"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Edit config (JSON)…"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Edit extra tokens:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Edit search query"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Endpoint URL (/v1 added):"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Endpoint URL:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Enter LaTeX math code to convert and insert as formula:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid ""
+"Enter Python code to execute in the user virtual environment.\n"
+"Assign the result to the 'result' variable."
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Entities"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Extend max tokens:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Extra tokens beyond original text length. 0 = same length as original."
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Filter:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "General"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Get API Key:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Hugging Face"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Image Model:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "In-place replacement"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Input:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Insert Frame"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Insert LaTeX Math"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Insert report here"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Key Phrases"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Max Tokens:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Message"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Models to Test:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Multimodal"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "NVIDIA NIM"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "New Sheet (PythonImport)"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Number of Responses:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "OK"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "OpenRouter"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Options"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Output Mode"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Please enter edit instructions:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Preserve number formats"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Public Tunnel:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Python Settings…"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Python cells (active sheet):"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Python:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Readability"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Rebuild"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Refresh"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Reset Session"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Results:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Run Benchmark"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Run Script"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Scope"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Search Query:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Search query:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Seed:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Selection"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Send"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Sentiment"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Status: Ready"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Steps:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Temperature:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Test Connection"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Text/Chat Model:"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Timeout (s):"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Together AI"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Topics"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Vectorize columns when safe"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Verify recalc (oracle diff)"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Whole Document"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "Writer"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "WriterAgent Evaluation Dashboard"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "√x"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "☰"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "⚙"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "🔊"
+msgstr ""
+
+#: plugin/xdl_strings.py
+msgid "🔍"
 msgstr ""
 
 msgid "Agent Communication Protocol"
@@ -5237,24 +5224,40 @@ msgstr ""
 msgid "Vision / OCR"
 msgstr ""
 
+msgid "Image scale"
+msgstr ""
+
+msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
+msgstr ""
+
+msgid "Document timeout (s)"
+msgstr ""
+
+msgid ""
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
+msgstr ""
+
 msgid "OCR engine"
 msgstr ""
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
-"the Python venv; Settings → Python → Test lists the installed ones."
+"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
+"installed in the Python venv; Settings → Python → Test lists the installed "
+"ones."
 msgstr ""
 
-msgid "RapidOCR (default)"
+msgid "RapidOCR (ONNX, default)"
 msgstr ""
 
-msgid "RapidOCR on OpenVINO"
+msgid "RapidOCR (OpenVINO)"
 msgstr ""
 
-msgid "RapidOCR on PaddlePaddle"
+msgid "RapidOCR (PaddlePaddle)"
 msgstr ""
 
-msgid "RapidOCR on PyTorch"
+msgid "RapidOCR (PyTorch)"
 msgstr ""
 
 msgid "EasyOCR"
@@ -5273,43 +5276,29 @@ msgid "OCR language"
 msgstr ""
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. RapidOCR reads only"
-" the first code; EasyOCR, Tesseract and Apple Vision read all of them. Empty"
-" uses the language of the image or of LibreOffice."
+"Language codes such as en, de or zh-TW, comma separated. Docling engines "
+"read every code; the Paddle engine reads the first. Empty uses the language "
+"of the image or of LibreOffice."
 msgstr ""
 
-msgid "Quality"
-msgstr ""
-
-msgid ""
-"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
-" model (some languages have one model size); Apple Vision uses its fast or "
-"accurate mode. Other engines ignore it."
-msgstr ""
-
-msgid "Fast"
-msgstr ""
-
-msgid "Balanced"
-msgstr ""
-
-msgid "Accurate"
-msgstr ""
-
-msgid "Fix rotated text"
+msgid "Device"
 msgstr ""
 
 msgid ""
-"Reads a sideways or upside-down region again the right way up. RapidOCR "
-"only; Tesseract always does this, and the other engines cannot. Can be "
-"slower on images that read badly."
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works."
 msgstr ""
 
-msgid "Delete image after OCR"
+msgid "Auto"
 msgstr ""
 
-msgid ""
-"Remove the source image from the document after OCR inserts its content."
+msgid "CPU"
+msgstr ""
+
+msgid "CUDA"
+msgstr ""
+
+msgid "MPS"
 msgstr ""
 
 msgid "OCR confidence threshold"
@@ -5326,20 +5315,27 @@ msgstr ""
 msgid "Accurate (default)"
 msgstr ""
 
+msgid "Fast"
+msgstr ""
+
 msgid "Table cell matching"
 msgstr ""
 
-msgid ""
-"Snap detected table cells to the text found by OCR. Turn off if cell text "
-"lands in the wrong column."
+msgid "Align detected table cells with content (extract_structure)."
+msgstr ""
+
+msgid "Keep orphan text clusters"
+msgstr ""
+
+msgid "Group unassigned text into clusters for messy layouts."
 msgstr ""
 
 msgid "Document insert mode"
 msgstr ""
 
 msgid ""
-"Standard HTML imports Docling's HTML. Structured places text by position in "
-"Writer and fills real cells in Calc."
+"html = Docling HTML import (default). structured = bbox column layout in "
+"Writer; native Calc cells for extract_structure tables."
 msgstr ""
 
 msgid "Standard HTML"
@@ -5348,33 +5344,11 @@ msgstr ""
 msgid "Structured (layout / cell grid)"
 msgstr ""
 
-msgid "Document timeout (s)"
+msgid "Delete image after OCR"
 msgstr ""
 
 msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-
-msgid "Device"
-msgstr ""
-
-msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
-msgstr ""
-
-msgid "Auto"
-msgstr ""
-
-msgid "CPU"
-msgstr ""
-
-msgid "CUDA"
-msgstr ""
-
-msgid "MPS"
+"Remove the source image from the document after OCR inserts its content."
 msgstr ""
 
 msgid "Layout model"
@@ -5386,14 +5360,6 @@ msgstr ""
 msgid "Egret large (slower, complex docs)"
 msgstr ""
 
-msgid "Keep orphan text clusters"
-msgstr ""
-
-msgid ""
-"Keep text the layout model did not assign to any block. Turn off to drop "
-"stray marks and page furniture."
-msgstr ""
-
 msgid "Extract formulas (LaTeX)"
 msgstr ""
 
@@ -5403,7 +5369,39 @@ msgstr ""
 msgid "Code block enrichment"
 msgstr ""
 
+msgid "Specialized OCR for code/terminal screenshots."
+msgstr ""
+
+msgid "RapidOCR model size"
+msgstr ""
+
 msgid ""
-"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
-"models on first use and is slower."
+"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
+"is fastest and has no Japanese model; medium is the most accurate."
+msgstr ""
+
+msgid "Tiny"
+msgstr ""
+
+msgid "Small (default)"
+msgstr ""
+
+msgid "Medium"
+msgstr ""
+
+msgid "Fix rotated text (RapidOCR)"
+msgstr ""
+
+msgid ""
+"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
+"read confidently. Fixes sideways scans; costs time only on poor reads. "
+"Applies to the RapidOCR engines."
+msgstr ""
+
+msgid "Apple Vision recognition"
+msgstr ""
+
+msgid ""
+"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
+" languages."
 msgstr ""
