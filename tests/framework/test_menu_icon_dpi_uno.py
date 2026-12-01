@@ -8,6 +8,7 @@ from plugin.framework.menu_icon_dpi import (
     _DECK_ICONS,
     _DECK_LIST_PATH,
     STOCK_ICON_MATH,
+    STOCK_ICON_PLAY,
     STOCK_ICON_SEARCH,
     STOCK_ICON_SETTINGS,
     apply_deck_icons,
@@ -38,7 +39,7 @@ def test_ladder_pngs_load_at_exact_size(ctx):
 def test_stock_icons_load_with_origin_url(ctx):
     """Each STOCK_ICON_* loads at the device's stock scale and preserves its OriginURL."""
     reset_menu_icon_dpi_cache()
-    for url in (STOCK_ICON_SETTINGS, STOCK_ICON_SEARCH, STOCK_ICON_MATH):
+    for url in (STOCK_ICON_SETTINGS, STOCK_ICON_SEARCH, STOCK_ICON_MATH, STOCK_ICON_PLAY):
         g = load_menu_graphic(ctx, url)
         assert g is not None, f"Failed to load {url}"
         assert g.OriginURL == url
@@ -50,12 +51,16 @@ def test_stock_icons_load_with_origin_url(ctx):
 
 @native_test
 def test_button_model_keeps_stock_origin_url(ctx):
-    """UnoControlButtonModel with stock ImageURL exposes Graphic.OriginURL."""
+    """Button and checkbox models with a stock ImageURL expose Graphic.OriginURL."""
     smgr = ctx.getServiceManager()
-    btn_model = smgr.createInstanceWithContext("com.sun.star.awt.UnoControlButtonModel", ctx)
-    btn_model.ImageURL = menu_icon_asset_url("vnd.sun.star.extension://x", STOCK_ICON_SETTINGS)
-    assert btn_model.Graphic is not None
-    assert btn_model.Graphic.OriginURL == STOCK_ICON_SETTINGS
+    for service, stock_url in (
+        ("com.sun.star.awt.UnoControlButtonModel", STOCK_ICON_SETTINGS),
+        ("com.sun.star.awt.UnoControlCheckBoxModel", STOCK_ICON_PLAY),
+    ):
+        ctrl_model = smgr.createInstanceWithContext(service, ctx)
+        ctrl_model.ImageURL = menu_icon_asset_url("vnd.sun.star.extension://x", stock_url)
+        assert ctrl_model.Graphic is not None
+        assert ctrl_model.Graphic.OriginURL == stock_url
 
 
 @native_test

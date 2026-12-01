@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Word-style .docx and flat ODF documents for the Writer corpus UNO suite.
+"""Word-style .docx and flat ODF documents for the Writer corpus and identity UNO suites.
 
 Plain text generation, no UNO and no python-docx (LibreOffice's bundled Python does not have
 it): each builder writes WordprocessingML modelled on what Word writes for that feature (not
@@ -153,10 +153,19 @@ _NUMBERING = (
 )
 
 
-def write_docx(path: Path, body: str, *, header: str = "", footer: str = "", notes: dict[str, str] | None = None) -> None:
+def write_docx(
+    path: Path,
+    body: str,
+    *,
+    header: str = "",
+    footer: str = "",
+    notes: dict[str, str] | None = None,
+    styles: str = _STYLES,
+    numbering: str = _NUMBERING,
+) -> None:
     """Write a .docx. *notes* maps ``footnotes`` / ``endnotes`` / ``comments`` to that part's content."""
     # part name -> (root element, content)
-    xml_parts = {"styles": ("styles", _STYLES), "numbering": ("numbering", _NUMBERING), "settings": ("settings", "")}
+    xml_parts = {"styles": ("styles", styles), "numbering": ("numbering", numbering), "settings": ("settings", "")}
     xml_parts.update({name: (name, content) for name, content in (notes or {}).items()})
     references = ""
     for name, root, content in (("header", "hdr", header), ("footer", "ftr", footer)):
@@ -288,6 +297,42 @@ _SECTIONS = (
 def _write_sections(path: Path) -> None:
     """One protected and one hidden section."""
     path.write_text(_SECTIONS, encoding="utf-8")
+
+
+_WORD_LIST_STYLES = (
+    '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults>'
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/>'
+    '<w:pPr><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style>'
+)
+_WORD_LIST_NUMBERING = (
+    '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>'
+    '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>'
+    '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2."/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>'
+    '<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>'
+    '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="(%1)"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>'
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>'
+)
+
+
+def _word_list_para(text: str, num: int | None = None, lvl: int = 0, style: str = "ListParagraph") -> str:
+    numpr = f'<w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="{num}"/></w:numPr>' if num else ""
+    return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{numpr}</w:pPr>{run(text)}</w:p>'
+
+
+def write_word_lists(path: Path) -> None:
+    """Write a .docx with List Paragraph style, nested decimal/letter list, and lower-roman list."""
+    body = (
+        _word_list_para("Intro", style="Normal")
+        + _word_list_para("First", 1)
+        + _word_list_para("Sub a", 1, 1)
+        + _word_list_para("Second", 1)
+        + _word_list_para("Roman one", 2)
+        + _word_list_para("Roman two", 2)
+        + _word_list_para("Closing", style="Normal")
+    )
+    write_docx(path, body, styles=_WORD_LIST_STYLES, numbering=_WORD_LIST_NUMBERING)
 
 
 CONTRACT = CorpusDoc(

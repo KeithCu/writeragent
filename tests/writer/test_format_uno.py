@@ -23,6 +23,7 @@ from plugin.writer.html_import import (
 )
 from plugin.writer.search import find_text_ranges
 from tests.writer.doc_builders import body_paragraphs
+from tests.writer.roundtrip import roundtrip
 
 def _move_cursor_by_offset(cursor, offset, expand=False):
     """Move cursor by offset in chunks to handle UNO's short (16-bit) limitation."""
@@ -404,6 +405,7 @@ def test_cross_paragraph_same_length_replacement_preserves_colors(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_same_length_replacement_preserves_colors(ctx, doc):
     old_chars = "ABCDE"
     rng = _create_colored_text(doc, old_chars)
