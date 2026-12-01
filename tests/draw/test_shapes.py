@@ -2126,3 +2126,141 @@ def test_live_shape_refetches_detached_proxy():
     with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock:
         assert _live_shape(page, detached, "S1") is fresh
         find_mock.assert_called_once_with(page, name="S1")
+
+
+def test_controller_lock_unlocks_on_error_and_respects_outer_lock():
+    from plugin.draw.shapes import _ControllerLock
+
+    doc = MagicMock()
+    doc.hasControllersLocked.return_value = False
+    with pytest.raises(RuntimeError, match="boom"):
+        with _ControllerLock(doc):
+            raise RuntimeError("boom")
+    doc.lockControllers.assert_called_once()
+    doc.unlockControllers.assert_called_once()
+
+    locked_doc = MagicMock()
+    locked_doc.hasControllersLocked.return_value = True
+    with _ControllerLock(locked_doc):
+        pass
+    locked_doc.lockControllers.assert_not_called()
+    locked_doc.unlockControllers.assert_not_called()
+
+
+def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
+    from plugin.draw.shapes import UpsertShapesMany
+
+    events: list[str] = []
+    shapes_on_page: list[MagicMock] = []
+    page = MagicMock()
+    page.getCount.side_effect = lambda: len(shapes_on_page)
+    page.getByIndex.side_effect = lambda i: shapes_on_page[i]
+
+    def _add(shape):
+        shapes_on_page.append(shape)
+
+    page.add.side_effect = _add
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
+    doc.hasControllersLocked.return_value = False
+    doc.lockControllers.side_effect = lambda: events.append("lock")
+    doc.unlockControllers.side_effect = lambda: events.append("unlock")
+
+    def _make_shape(_uno_type):
+        s = MagicMock()
+        s.Name = ""
+        s.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+        s.getPosition.return_value = _Pos(100, 100)
+        s.getSize.return_value = _Size(200, 200)
+        s.getPropertyValue.side_effect = lambda prop: (
+            (SimpleNamespace(Name="ViewBox", Value=object()),)
+            if prop == "CustomShapeGeometry"
+            else 0
+        )
+        return s
+
+    doc.createInstance.side_effect = _make_shape
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._try_writer_invalidate_and_pump", side_effect=lambda _d: events.append("invalidate")),
+        patch("plugin.draw.shapes.flag_untracked"),
+        patch("plugin.draw.shapes.page_size", return_value=None),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShapesMany().execute(
+            ctx,
+            shapes=[
+                {"action": "create", "shape_type": "rectangle", "name": "s1", "x": 100, "y": 100, "width": 200, "height": 200},
+                {"action": "create", "shape_type": "rectangle", "name": "s2", "x": 400, "y": 100, "width": 200, "height": 200},
+                {"action": "create", "shape_type": "rectangle", "name": "s3", "x": 700, "y": 100, "width": 200, "height": 200},
+            ],
+        )
+
+    assert res["status"] == "ok", res
+    assert [s["name"] for s in res["shapes"]] == ["s1", "s2", "s3"]
+    assert [s["index"] for s in res["shapes"]] == [0, 1, 2]
+    assert events == ["lock", "unlock", "invalidate"]
+
+
+def test_resolve_top_level_name_refs_rewrites_unique_names_and_preserves_other_refs():
+    from plugin.draw.shapes import DeleteShapesMany, _resolve_top_level_name_refs
+
+    def _shape(name: str, x: int = 0) -> MagicMock:
+        s = MagicMock()
+        s.Name = name
+        s.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+        s.getPosition.return_value = _Pos(x, 0)
+        s.getSize.return_value = _Size(100, 100)
+        s.getPropertyValue.return_value = 0
+        return s
+
+    unnamed = _shape("")
+    s_a = _shape("Alpha", x=0)
+    s_dup1 = _shape("Dup", x=200)
+    s_dup2 = _shape("Dup", x=400)
+    s_digit = _shape("0", x=600)
+    s_b = _shape("Beta", x=800)
+    s_c = _shape("Gamma", x=1200)
+    page_shapes = [unnamed, s_a, s_dup1, s_dup2, s_digit, s_b, s_c]
+
+    page = MagicMock()
+    page.getCount.side_effect = lambda: len(page_shapes)
+    page.getByIndex.side_effect = lambda i: page_shapes[i]
+
+    rewritten = _resolve_top_level_name_refs(page, ["Alpha", " Beta ", 0, "0", "2.0", "Dup", "Missing", ""])
+    assert rewritten == [1, 5, 0, "0", "2.0", "Dup", "Missing", ""]
+
+    ctx = MagicMock()
+    ctx.doc = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.UndoStepOrRollback"),
+        patch("plugin.draw.shapes.flag_untracked"),
+        patch("plugin.draw.shapes.page_size", return_value=None),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+
+        # Duplicate and missing Names still surface _lookup_ref's errors in delete_many / align / distribute.
+        dup_err = DeleteShapesMany().execute(ctx, indices=["Alpha", "Dup"])
+        assert dup_err["status"] == "error" and "Several shapes named" in dup_err["message"]
+
+        miss_err = AlignShapes().execute(ctx, indices=["Alpha", "Missing"], alignment="left")
+        assert miss_err["status"] == "error" and "No shape named" in miss_err["message"]
+        assert "Alpha" in miss_err["details"]["available"]
+
+        dist_ok = DistributeShapes().execute(ctx, indices=["Alpha", "Beta", "Gamma"], axis="horizontal")
+        assert dist_ok["status"] == "ok", dist_ok
+        assert dist_ok["indices"] == [1, 5, 6]
+
+        del_ok = DeleteShapesMany().execute(ctx, indices=["Alpha", "Beta"])
+        assert del_ok["status"] == "ok" and del_ok["deleted"] == 2
+        assert page.remove.call_count == 2

@@ -1115,7 +1115,13 @@ class UpsertShape(_AnyDocumentShapeTool):
         return _execute_upsert_shape(ctx, **kwargs)
 
 
-def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+def _execute_upsert_shape(
+    ctx: ToolContext,
+    *,
+    taken_names: set[str] | None = None,
+    invalidate: bool = True,
+    **kwargs: Any,
+) -> dict[str, Any]:
     action = kwargs["action"]
     bridge = DrawBridge(ctx.doc)
     page, actual_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
@@ -1134,7 +1140,7 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         # Without this check, an explicit duplicate name would undo the
         # page-unique Name guarantee that auto-naming relies on.
         wanted_name = _wanted_name(kwargs)
-        if wanted_name and wanted_name in page_shape_names(page):
+        if wanted_name and wanted_name in (taken_names if taken_names is not None else page_shape_names(page)):
             return _name_taken_error(wanted_name)
 
         type_map = {"text": "TextShape", "line": "LineShape", "connector": "ConnectorShape"}
@@ -1213,6 +1219,8 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape)
+            if taken_names is not None:
+                taken_names.add(shape_name)
             # setString can still resize Writer AT_PAGE custom shapes; points already place a
             # polygon exactly (_write_points), so the box is not re-applied.
             if writer and points is None:
@@ -1223,7 +1231,7 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
                 # endpoints must go through PolyPolygon instead.
                 _write_points(shape, ((x, y), (x + width, y + height)))
             _apply_rotation(shape, kwargs, failed_props)
-            if writer:
+            if writer and invalidate:
                 _try_writer_invalidate_and_pump(ctx.doc)
             shape_count_after = page.getCount()
             shape_index = _apply_z(shape, page, kwargs["z"]) if "z" in kwargs else shape_count_after - 1
@@ -1281,8 +1289,9 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
 
         # Without this check, renaming by index to an existing name would
         # create a duplicate on the page.
+        old_name = str(shape.Name or "").strip()
         new_name = _wanted_name(kwargs)
-        if "index" in kwargs and new_name and new_name != str(shape.Name or "").strip() and new_name in page_shape_names(page):
+        if "index" in kwargs and new_name and new_name != old_name and new_name in (taken_names if taken_names is not None else page_shape_names(page)):
             return _name_taken_error(new_name)
 
         has_pos = "x" in kwargs or "y" in kwargs
@@ -1339,6 +1348,9 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             shape.setPosition(Point(box_x, box_y))
 
         failed_props = _apply_shape_properties(shape, kwargs)
+        if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
+            taken_names.discard(old_name)
+            taken_names.add(new_name)
         if "text" in kwargs and has_size:
             if is_line:
                 _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)))
@@ -1524,6 +1536,7 @@ class GroupShapes(_AnyDocumentShapeTool):
             refs.extend(addr for addr in _matching_addresses(page, kwargs["match"]) if isinstance(addr, int))
         if len(refs) < 2:
             return self._tool_error("At least two shape indices are required to group.")
+        refs = _resolve_top_level_name_refs(page, refs)
 
         shape_collection = _create_shape_collection(ctx.ctx)
         resolved_shapes: list[Any] = []
@@ -1616,7 +1629,7 @@ def _layout_on_page(ctx: ToolContext, indices: list[Any], layout_arg: str, *, mi
     page, actual_idx = DrawBridge(ctx.doc).resolve_page(page_kwargs.get("page"), active_page_index=ctx.active_page_index)
     shapes: list[Any] = []
     resolved_indices: list[int | str] = []
-    for ref in indices:
+    for ref in _resolve_top_level_name_refs(page, indices):
         addr, shape, _parent, err_res = _lookup_ref(page, ref)
         if err_res is not None:
             return err_res
@@ -1774,7 +1787,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
 
         for node, box in zip(nodes, boxes):
             x, y, w, h = box
-            create_kwargs = {"action": "create", "page": actual_idx, "shape_type": node.get("shape_type") or "rectangle", "x": x, "y": y, "width": w, "height": h, "text": node.get("text") or ""}
+            create_kwargs: dict[str, Any] = {"action": "create", "page": actual_idx, "shape_type": node.get("shape_type") or "rectangle", "x": x, "y": y, "width": w, "height": h, "text": node.get("text") or ""}
             if node.get("fill_color") not in (None, ""):
                 create_kwargs["fill_color"] = node["fill_color"]
             result = _execute_upsert_shape(ctx, **create_kwargs)
@@ -1947,6 +1960,49 @@ def _live_shape(page: Any, shape: Any, name: str) -> Any:
     return shape
 
 
+class _ControllerLock:
+    """Defer layout and repaint across a batch via ``XModel.lockControllers``.
+
+    Leaves an already-locked model alone because Draw/Impress stores the lock as
+    a single boolean (``SdXImpressDocument::lockControllers``,
+    ``sd/source/ui/unoidl/unomodel.cxx:2177-2198``) rather than a counter, so an
+    unconditional unlock would clear an outer caller's lock. Class rather than
+    ``@contextmanager`` because pyuno wraps exceptions re-raised from a
+    generator context manager in ``RuntimeException``.
+    """
+
+    _doc: Any
+    _locked: bool
+
+    def __init__(self, doc: Any) -> None:
+        self._doc = doc
+        self._locked = False
+
+    def __enter__(self) -> _ControllerLock:
+        if self._doc.hasControllersLocked() is True:
+            return self
+        self._doc.lockControllers()
+        self._locked = True
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: Any,
+    ) -> Literal[False]:
+        if not self._locked:
+            return False
+        self._locked = False
+        try:
+            self._doc.unlockControllers()
+        except Exception as unlock_exc:
+            if exc_type is None and is_disposal(unlock_exc):
+                raise
+            log.warning("unlockControllers failed", exc_info=True)
+        return False
+
+
 class UpsertShapesMany(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert_many"
     description: str = (
@@ -1994,11 +2050,13 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         items_out: list[dict[str, Any]] = []
         tracked_entries: list[tuple[dict[str, Any], Any]] = []
         warnings: list[str] = []
+        # One page walk for the batch; a per-item walk makes the batch quadratic.
+        taken_names = set(page_shape_names(page))
 
-        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
+        with _ControllerLock(ctx.doc), WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
             for idx_item, item in enumerate(kwargs["shapes"]):
                 try:
-                    res = _execute_upsert_shape(ctx, **item, page=actual_idx)
+                    res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False)
                 except Exception as exc:
                     if not is_disposal(exc):
                         _remove_shapes(page, created_shapes, doc=ctx.doc)
@@ -2039,9 +2097,18 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                 if res.get("warning") and res["warning"] not in warnings:
                     warnings.append(res["warning"])
 
-        for entry, shape_obj in tracked_entries:
-            live = _live_shape(page, shape_obj, entry["name"])
-            entry["index"] = int(live.getPropertyValue("ZOrder"))
+        # Invalidate once after unlock so Writer paints the whole batch in one pass.
+        if created_shapes and is_writer(ctx.doc):
+            _try_writer_invalidate_and_pump(ctx.doc)
+
+        if tracked_entries:
+            # Read every final slot in one page walk instead of a ZOrder read plus a name search per shape.
+            slot_of = _top_level_slots(page)
+            for entry, shape_obj in tracked_entries:
+                slot = slot_of.get(entry["name"])
+                if slot is None:
+                    slot = int(_live_shape(page, shape_obj, entry["name"]).getPropertyValue("ZOrder"))
+                entry["index"] = slot
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
         if warnings:
@@ -2056,6 +2123,46 @@ def _is_writer_graphic(shape: Any) -> bool:
 
 def _child_name(shape: Any) -> str:
     return str(uno_read(lambda: shape.Name, "") or "")
+
+
+def _top_level_slots(page: Any) -> dict[str, int | None]:
+    """Page slot for each top-level shape Name in one walk; None marks a Name used twice."""
+    slots: dict[str, int | None] = {}
+    for slot, child in iter_children(page):
+        name = _child_name(child)
+        if not name:
+            continue
+        slots[name] = None if name in slots else slot
+    return slots
+
+
+def _is_name_ref(ref: Any) -> bool:
+    """True when *ref* is a non-empty string that is not an index or dotted index path."""
+    if not isinstance(ref, str):
+        return False
+    stripped = ref.strip()
+    return bool(stripped) and not all(part.isdigit() for part in stripped.split("."))
+
+
+def _resolve_top_level_name_refs(page: Any, refs: list[Any]) -> list[Any]:
+    """Rewrite unique top-level Name refs to page slots in one walk.
+
+    Indices, dotted paths, all-digit strings, missing names, nested names, and
+    duplicate top-level names are left untouched so ``_lookup_ref`` handles
+    their resolution and error messages unchanged.
+    """
+    if not any(_is_name_ref(ref) for ref in refs):
+        return refs
+    slots = _top_level_slots(page)
+    out: list[Any] = []
+    for ref in refs:
+        if _is_name_ref(ref):
+            slot = slots.get(ref.strip())
+            if slot is not None:
+                out.append(slot)
+                continue
+        out.append(ref)
+    return out
 
 
 def _has_ancestor_address(addr: int | str, addr_set: set[int | str]) -> bool:
@@ -2102,7 +2209,7 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
 
         resolved: list[tuple[int | str, Any, Any]] = []
         addresses: list[int | str] = []
-        for ref in refs:
+        for ref in _resolve_top_level_name_refs(page, refs):
             addr, shape, parent, err_res = _lookup_ref(page, ref)
             if err_res is not None:
                 return err_res
