@@ -61,6 +61,7 @@ from plugin.mcp_server.server import (
     read_json_body,
     write_http_empty,
     write_http_json,
+    write_http_json_and_close,
 )
 from plugin.mcp_server import wire_types
 
@@ -393,7 +394,8 @@ class MCPProtocolHandler:
         version_error = _validate_http_protocol_version(handler)
         if version_error is not None:
             status, response = version_error
-            self._send_json(handler, status, response)
+            # Drain unread POST bytes and close cleanly so Windows does not RST before the 400 is read.
+            write_http_json_and_close(handler, status, response, extra_headers=self._mcp_session_headers)
             return
         body = read_json_body(handler, reply=self._send_json)
         if body is None:

@@ -6,12 +6,12 @@ from io import BytesIO
 from typing import Any
 
 from plugin.mcp_server.mcp_protocol import MCPProtocolHandler
-from plugin.mcp_server.server import read_json_body
+from plugin.mcp_server.server import drain_request_body, read_json_body, write_http_json_and_close
 from tests.harness.strip_bundle import skip_if_release_build
 from tests.mcp_server.conftest import MockHandler
 
-def test_handle_mcp_post_unsupported_protocol_sets_content_length():
-    """400 protocol-version rejection must frame the JSON body (Darwin urllib RST)."""
+def test_handle_mcp_post_unsupported_protocol_drains_and_closes():
+    """400 protocol-version rejection must drain the body, close cleanly, and frame the JSON."""
     services = MagicMock()
     mcp_protocol = MCPProtocolHandler(services)
     handler = MockHandler({"Mcp-Protocol-Version": "2099-01-01", "Content-Length": "2"}, b"{}")
@@ -19,11 +19,82 @@ def test_handle_mcp_post_unsupported_protocol_sets_content_length():
     mcp_protocol.handle_mcp_post(handler)
 
     assert 400 in handler.sent_responses
+    assert handler.rfile.read() == b""
+    assert handler.close_connection is True
     body = handler.wfile.getvalue()
     headers_dict = dict(handler.sent_headers)
     assert headers_dict.get("Content-Length") == str(len(body))
+    assert headers_dict.get("Connection") == "close"
     data = json.loads(body.decode("utf-8"))
     assert data.get("error", {}).get("code") == -32600
+
+
+def test_drain_request_body_reads_up_to_content_length():
+    handler = MockHandler({"Content-Length": "11"}, b"hello world")
+    drain_request_body(handler)
+    assert handler.rfile.read() == b""
+
+    # 100 KiB body is drained (> 64 KiB cap, <= MCP_HTTP_MAX_BODY_BYTES).
+    large_handler = MockHandler({"Content-Length": "102400"}, b"x" * 102400)
+    drain_request_body(large_handler)
+    assert large_handler.rfile.read() == b""
+
+
+def test_drain_request_body_swallows_valueerror_and_oserror():
+    class _BadLength:
+        headers = {"Content-Length": "nope"}
+        rfile = None
+
+    drain_request_body(_BadLength())
+
+    class _Reset:
+        headers = {"Content-Length": "4"}
+
+        class _R:
+            def read(self, n):
+                raise OSError("reset")
+
+        rfile = _R()
+
+    drain_request_body(_Reset())
+
+
+def test_drain_request_body_other_error_propagates():
+    class _Bug:
+        headers = {"Content-Length": "4"}
+
+        class _R:
+            def read(self, n):
+                raise RuntimeError("bug")
+
+        rfile = _R()
+
+    with pytest.raises(RuntimeError, match="bug"):
+        drain_request_body(_Bug())
+
+
+def test_write_http_json_and_close_drains_and_sends_connection_close():
+    handler = MockHandler({"Content-Length": "5"}, b"hello")
+    write_http_json_and_close(
+        handler,
+        400,
+        {"error": "bad"},
+        extra_headers=lambda h: h.send_header("X-Test", "1"),
+    )
+    assert handler.sent_responses == [400]
+    assert handler.rfile.read() == b""
+    assert handler.close_connection is True
+    headers = dict(handler.sent_headers)
+    assert headers.get("X-Test") == "1"
+    assert headers.get("Connection") == "close"
+    assert json.loads(handler.wfile.getvalue().decode("utf-8")) == {"error": "bad"}
+
+    # drain=False leaves rfile untouched (used when the body was already parsed).
+    parsed_handler = MockHandler({"Content-Length": "5"}, b"hello")
+    write_http_json_and_close(parsed_handler, 404, {"error": "gone"}, drain=False)
+    assert parsed_handler.rfile.read() == b"hello"
+    assert parsed_handler.close_connection is True
+    assert dict(parsed_handler.sent_headers).get("Connection") == "close"
 
 
 def test_write_http_json_sets_content_length_and_flushes():

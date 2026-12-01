@@ -212,30 +212,12 @@ def origin_is_forbidden(handler: Any) -> bool:
     return not is_safe_origin(origin)
 
 
-def drain_request_body(handler: Any) -> None:
-    """Drain any pending request body so unread bytes do not cause a TCP RST on close.
-
-    On Windows (Winsock), closing a socket with unread incoming data in the
-    receive buffer sends an immediate abortive TCP RST instead of a graceful
-    FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
-    can read the 403 response line. Draining the declared Content-Length
-    (capped at MCP_HTTP_MAX_BODY_BYTES) ensures a clean TCP shutdown.
-    """
-    try:
-        from plugin.mcp_server.server import MCP_HTTP_MAX_BODY_BYTES
-
-        raw_length = handler.headers.get("Content-Length", 0)
-        content_length = int(raw_length)
-        if 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
-            handler.rfile.read(content_length)
-    except (ValueError, OSError):
-        # Bad Content-Length is ValueError. A client socket read is OSError.
-        # Other exceptions are bugs.
-        pass
-
-
 def _write_forbidden(handler: Any) -> None:
-    """Write the empty 403 shared by the Host and Origin rejections."""
+    """Drain any unread body and write the empty 403 shared by Host and Origin rejections."""
+    # Named cycle: server.py imports cors.py at module top level.
+    from plugin.mcp_server.server import drain_request_body
+
+    drain_request_body(handler)
     handler.mark_response_started()
     handler.send_response(403)
     handler.send_header("Content-Length", "0")
@@ -255,7 +237,6 @@ def reject_forbidden_origin(handler: Any) -> bool:
     from plugin.mcp_server.http_trace import log_forbidden_origin
 
     log_forbidden_origin(handler)
-    drain_request_body(handler)
     # No Access-Control-* — a reflected ACAO would let the browser read the 403.
     _write_forbidden(handler)
     return True
@@ -323,7 +304,6 @@ def reject_forbidden_host(handler: Any) -> bool:
     if is_safe_host(host_header, bind_host=getattr(getattr(handler, "server", None), "bind_host", None)):
         return False
     log.warning("Rejecting request with forbidden Host header: %r", host_header)
-    drain_request_body(handler)
     _write_forbidden(handler)
     return True
 

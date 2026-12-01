@@ -28,8 +28,8 @@ from typing import Any
 import uuid
 
 from plugin.mcp_server import wire_types
-from plugin.mcp_server.cors import drain_request_body, send_cors_headers
-from plugin.mcp_server.server import write_http_json
+from plugin.mcp_server.cors import send_cors_headers
+from plugin.mcp_server.server import write_http_json_and_close
 
 log = logging.getLogger(__name__)
 
@@ -139,20 +139,12 @@ def reject_stale_session(handler: Any, msg: Any = None) -> bool:
         return False
     req_id = msg.get("id") if isinstance(msg, dict) else None
     log.info("[MCP] stale session id %r (current=%r) — 404", incoming, current)
-    # Drain unread body and send Connection: close so the kernel does
-    # not emit TCP RST on close, which manifests as Errno 104 on the client.
-    if msg is None:
-        drain_request_body(handler)
-    handler.close_connection = True
-
-    def _headers(h: Any) -> None:
-        send_mcp_response_headers(h)
-        h.send_header("Connection", "close")
-
-    write_http_json(
+    # Drain any unread body (when msg was not parsed yet) and close cleanly.
+    write_http_json_and_close(
         handler,
         404,
         wire_types.jsonrpc_failure(req_id, wire_types.INVALID_REQUEST, _SESSION_EXPIRED_MSG),
-        extra_headers=_headers,
+        extra_headers=send_mcp_response_headers,
+        drain=msg is None,
     )
     return True

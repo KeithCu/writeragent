@@ -7,7 +7,9 @@
 # (at your option) any later version.
 
 import json
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from unittest.mock import patch
 
@@ -591,10 +593,45 @@ def test_post_unsupported_protocol_version(mcp_server):
         urllib.request.urlopen(req, timeout=5)
     err = exc_info.value
     assert err.code == 400
-    raw = read_http_error_body(err)
-    if raw:
-        body = json.loads(raw.decode("utf-8"))
-        assert body.get("error", {}).get("code") == -32600
+    assert err.headers.get("Connection") == "close"
+    raw = err.read()
+    assert raw
+    body = json.loads(raw.decode("utf-8"))
+    assert body.get("error", {}).get("code") == -32600
+
+
+def test_post_unsupported_protocol_version_drains_body_without_tcp_rst(mcp_server):
+    """Rejecting Mcp-Protocol-Version drains the unread POST body so close() sends FIN, not RST."""
+    parsed = urllib.parse.urlparse(mcp_server)
+    assert parsed.hostname and parsed.port
+    # Large enough (512 KiB, under MCP_HTTP_MAX_BODY_BYTES) to exceed socket
+    # buffers so unread bytes trigger a TCP RST unless the server drains them.
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "pad": "x" * 524288}).encode("utf-8")
+    headers = (
+        f"POST /mcp HTTP/1.1\r\n"
+        f"Host: {parsed.hostname}:{parsed.port}\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        f"Mcp-Protocol-Version: 2099-01-01\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("ascii")
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=5) as sock:
+        sock.sendall(headers)
+        sock.sendall(body)
+        chunks = []
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        # A peer RST normally surfaces as ConnectionResetError / ConnectionAbortedError
+        # during sendall/recv; SO_ERROR == 0 also catches a late RST on Linux after buffered
+        # response bytes are read.
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0
+    raw = b"".join(chunks)
+    head, _sep, response_body = raw.partition(b"\r\n\r\n")
+    assert head.split(b" ", 2)[1] == b"400"
+    assert json.loads(response_body.decode("utf-8"))["error"]["code"] == -32600
 
 
 def test_dns_rebinding_protection_rejects_untrusted_host_header(mcp_server):
@@ -679,25 +716,6 @@ def test_get_configured_tunnel_host_reads_shared_tunnel_public_url(monkeypatch):
     assert get_configured_tunnel_host() is None
 
 
-def test_drain_request_body_reads_up_to_content_length():
-    from io import BytesIO
-    from plugin.mcp_server.cors import drain_request_body
-
-    class _FakeHandler:
-        def __init__(self, content: bytes):
-            self.headers = {"Content-Length": str(len(content))}
-            self.rfile = BytesIO(content)
-
-    handler = _FakeHandler(b"hello world")
-    drain_request_body(handler)
-    assert handler.rfile.read() == b""
-
-    # 100 KiB body is drained (> 64 KiB cap, <= MCP_HTTP_MAX_BODY_BYTES).
-    large_handler = _FakeHandler(b"x" * 102400)
-    drain_request_body(large_handler)
-    assert large_handler.rfile.read() == b""
-
-
 def test_reload_cors_config_failure_propagates():
     set_allow_private_origins(True)
     set_extra_allowed_origins(["https://evil.example"])
@@ -712,43 +730,6 @@ def test_reload_cors_missing_private_key_stays_on():
     with patch("plugin.framework.config.get_config", return_value=None):
         reload_cors_policy_from_config()
         assert get_allow_private_origins() is True
-
-
-def test_drain_request_body_swallows_valueerror_and_oserror():
-    from plugin.mcp_server.cors import drain_request_body
-
-    class _BadLength:
-        headers = {"Content-Length": "nope"}
-        rfile = None
-
-    drain_request_body(_BadLength())
-
-    class _Reset:
-        headers = {"Content-Length": "4"}
-
-        class _R:
-            def read(self, n):
-                raise OSError("reset")
-
-        rfile = _R()
-
-    drain_request_body(_Reset())
-
-
-def test_drain_request_body_other_error_propagates():
-    from plugin.mcp_server.cors import drain_request_body
-
-    class _Bug:
-        headers = {"Content-Length": "4"}
-
-        class _R:
-            def read(self, n):
-                raise RuntimeError("bug")
-
-        rfile = _R()
-
-    with pytest.raises(RuntimeError, match="bug"):
-        drain_request_body(_Bug())
 
 
 def test_tunnel_host_lookup_does_not_swallow(monkeypatch):
