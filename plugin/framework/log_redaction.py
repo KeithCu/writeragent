@@ -308,11 +308,15 @@ def redact_known_secrets_in_text(text: str) -> str:
     return redact_secrets(text, snapshot, min_len=_MIN_KNOWN_SECRET_LEN)
 
 
+def redact_log_text(text: str) -> str:
+    """Mask secret key/value pairs, URL credentials/queries, and known secrets in *text*."""
+    text = redact_secret_pairs_in_text(text)
+    text = redact_url_credentials_in_text(text)
+    return redact_known_secrets_in_text(text)
+
+
 class RedactingFormatter(logging.Formatter):
-    """Masks secret key/value pairs, URL credentials/queries, and known secrets in the finished line."""
+    """Masks secrets in the finished line (``redact_log_text``)."""
 
     def format(self, record: logging.LogRecord) -> str:
-        text = super().format(record)
-        text = redact_secret_pairs_in_text(text)
-        text = redact_url_credentials_in_text(text)
-        return redact_known_secrets_in_text(text)
+        return redact_log_text(super().format(record))

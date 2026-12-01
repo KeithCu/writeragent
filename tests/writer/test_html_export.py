@@ -1381,7 +1381,7 @@ def test_full_read_with_pending_deletions_reads_a_hidden_copy():
     copy_a = MagicMock()
     read_docs: list[object] = []
 
-    def fake_export(doc, _ctx, deletions):
+    def fake_export(doc, _ctx, deletions, _live_doc=None):
         read_docs.append(doc)
         assert deletions is True
         return "<p>Copy</p>", False
@@ -1421,6 +1421,69 @@ def test_full_read_without_deletions_exports_the_model_itself():
     store_copy.assert_not_called()
     assert exp.call_args.args[0] is model
     assert exp.call_args.args[2] is False
+
+
+def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
+    from plugin.writer.html_export import _list_paragraph_ids
+
+    def _body_para(num_style, list_id):
+        p = MagicMock()
+        p.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
+        p.getPropertyValues.return_value = (num_style, list_id)
+        return p
+
+    table = MagicMock()
+    table.supportsService.return_value = False
+
+    rules = MagicMock()
+    rules.getPropertyValue.side_effect = lambda name: "listDefault" if name == "DefaultListId" else None
+    num_style_obj = MagicMock()
+    num_style_obj.getPropertyValue.side_effect = lambda name: rules if name == "NumberingRules" else None
+    num_styles = MagicMock()
+    num_styles.hasByName.side_effect = lambda name: name == "WWNum1"
+    num_styles.getByName.side_effect = lambda name: num_style_obj
+
+    families = MagicMock()
+    families.getByName.side_effect = lambda name: num_styles if name == "NumberingStyles" else None
+    text = MagicMock()
+    text.createEnumeration.return_value = FakeUnoEnum([
+        _body_para("", ""),
+        _body_para("Outline", "outlineList"),
+        table,
+        _body_para("WWNum1", "listDefault"),
+        _body_para("WWNum1", "listCustom"),
+    ])
+    model = MagicMock()
+    model.getText.return_value = text
+    model.getStyleFamilies.return_value = families
+
+    assert _list_paragraph_ids(model) == [
+        ("WWNum1", None),
+        ("WWNum1", "listCustom"),
+    ]
+
+
+def test_export_semantic_skips_list_walk_for_marker_only_list_styles():
+    from plugin.writer import html_export as hx
+
+    maps = hx._AutostyleMaps(list_styles={"P1": ""})
+    live_doc = MagicMock()
+    with (
+        patch.object(hx, "_export_xhtml", return_value="<html><body><ul><li><p>Item</p></li></ul></body></html>"),
+        patch.object(hx, "_autostyle_maps", return_value=maps),
+        patch.object(hx, "_list_paragraph_ids") as list_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<ul><li>Item</li></ul>") as post,
+    ):
+        out, has_ruby = hx._export_semantic(
+            MagicMock(),
+            read_ruby=False,
+            live_doc=live_doc,
+        )
+
+    assert out == "<ul><li>Item</li></ul>"
+    assert has_ruby is None
+    list_walk.assert_not_called()
+    assert post.call_args.kwargs["list_paragraphs"] is None
 
 
 def test_flat_odf_copy_failure_raises_and_restores_set_modified():

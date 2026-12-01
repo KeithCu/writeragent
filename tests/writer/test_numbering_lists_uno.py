@@ -29,6 +29,9 @@ import re
 import uno  # noqa: F401
 from com.sun.star.beans import PropertyValue
 
+# com.sun.star.style.ParagraphAdjust.BLOCK
+_PARA_ADJUST_BLOCK = 2
+
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
@@ -106,6 +109,7 @@ def _iter_paras(doc):
         yield {
             "text": text,
             "ParaStyleName": str(el.getPropertyValue("ParaStyleName") or ""),
+            "ParaAdjust": int(el.getPropertyValue("ParaAdjust") or 0),
             "NumberingStyleName": str(el.getPropertyValue("NumberingStyleName") or ""),
             "NumberingLevel": int(level),
             "ListId": str(el.getPropertyValue("ListId") or ""),
@@ -386,8 +390,8 @@ def test_read_then_write_native_numbered_list_keeps_label_out_of_text_uno(ctx, d
     paras = list(_iter_paras(doc))
     assert len(paras) == 2, paras
     one, two = paras
-    assert one["text"].rstrip("\xa0") == "Item one", one
-    assert two["text"].rstrip("\xa0") == "Item two", two
+    assert one["text"] == "Item one", one
+    assert two["text"] == "Item two", two
     _assert_list_item(
         one, level=0, label="1.", style="Numbering 123", numbering_type=_NUMBERING_ARABIC
     )
@@ -498,7 +502,7 @@ def test_read_then_write_custom_list_styles_and_bullets_uno(ctx, doc):
         finally:
             doc.setPropertyValue("RecordChanges", False)
 
-        by_text = {p["text"].rstrip("\xa0"): p for p in _iter_paras(doc)}
+        by_text = {p["text"]: p for p in _iter_paras(doc)}
         _assert_list_item(by_text["Alpha one"], level=0, label="(a)", style="WWNum1", numbering_type=1)
         _assert_list_item(by_text["Alpha two"], level=0, label="(b)", style="WWNum1", numbering_type=1)
         _assert_list_item(by_text["Alpha continues"], level=0, label="(c)", style="WWNum1", numbering_type=1)
@@ -553,3 +557,246 @@ def test_read_back_list_markup_matches_old_content_dry_run_and_anchors_uno(ctx, 
     assert anc.get("status") == "ok", anc
     texts = [p["text"] for p in _iter_paras(doc)]
     assert texts == ["Clause ALPHA", "Clause merged"], texts
+
+
+def _seed_separate_lists_fixture(doc):
+    """Build case 1b (two Numbering 123 lists) and case 2 (WWNum2 sharing WWNum1's ListId)."""
+    doc.setPropertyValue("RecordChanges", False)
+    _create_custom_numbering_style(doc, "WWNum1", _NUMBERING_ARABIC, "%1%.")
+    _create_custom_numbering_style(doc, "WWNum2", _NUMBERING_ARABIC, "%1%.")
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    if not para_styles.hasByName("List Paragraph"):
+        para_styles.insertByName("List Paragraph", doc.createInstance("com.sun.star.style.ParagraphStyle"))
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+
+    def _add_para(body, *, para_style="Standard", num_style="", list_id="", restart=False, adjust=None):
+        if text.getString():
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("ParaStyleName", para_style)
+        if adjust is not None:
+            cur.setPropertyValue("ParaAdjust", adjust)
+        if list_id and num_style:
+            cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, num_style))
+        else:
+            cur.setPropertyValue("NumberingStyleName", num_style)
+        if restart:
+            cur.setPropertyValue("ParaIsNumberingRestart", True)
+        text.insertString(cur, body, False)
+
+    for body in ("Alpha one", "Alpha two", "Alpha three"):
+        _add_para(body, num_style="Numbering 123")
+    _add_para("Between 1b")
+    for idx, body in enumerate(("Beta one", "Beta two", "Beta three", "Beta four", "Beta five")):
+        _add_para(body, num_style="Numbering 123", list_id="listBetaFixture", restart=(idx == 0))
+    _add_para("Before case 2")
+    for body in ("X one", "X two", "X three"):
+        _add_para(body, num_style="WWNum1")
+
+    x_id = _para(doc, "X one")["ListId"]
+    _add_para("Between case 2")
+    for idx, body in enumerate(("Y one", "Y two", "Y three", "Y four", "Y five")):
+        _add_para(
+            body,
+            para_style="List Paragraph",
+            num_style="WWNum2",
+            list_id=x_id,
+            restart=(idx == 0),
+            adjust=_PARA_ADJUST_BLOCK,
+        )
+    return _para(doc, "Alpha one")["ListId"], "listBetaFixture", x_id
+
+
+@native_test
+@with_native_doc("writer")
+def test_subrange_rewrite_keeps_items_in_their_own_list_uno(ctx, doc):
+    """Lifting items 2-4 from a full read and rewriting via search keeps ListId, style, and no NBSP."""
+    from tests.writer.doc_builders import accept_all_changes
+
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    for record in (False, True):
+        _alpha_id, beta_id, x_id = _seed_separate_lists_fixture(doc)
+        read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+        assert read_res.get("status") == "ok", read_res
+        xhtml = read_res.get("content") or ""
+
+        lis = re.findall(r"<li\b[^>]*>.*?</li>", xhtml, re.DOTALL)
+        by_needle = {n: next(li for li in lis if n in li) for n in ("Alpha one", "Beta two", "X one", "Y two")}
+        assert "data-lo-list-id" not in by_needle["Alpha one"], by_needle["Alpha one"]
+        assert "data-lo-list-id" not in by_needle["X one"], by_needle["X one"]
+        assert f'data-lo-list-id="{beta_id}"' in by_needle["Beta two"], by_needle["Beta two"]
+        assert f'data-lo-list-id="{x_id}"' in by_needle["Y two"], by_needle["Y two"]
+
+        beta_slice = "".join(li for li in lis if any(k in li for k in ("Beta two", "Beta three", "Beta four")))
+        y_slice = "".join(li for li in lis if any(k in li for k in ("Y two", "Y three", "Y four")))
+
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            res_b = ApplyDocumentContent().execute(
+                tool_ctx,
+                target="search",
+                old_content=f"<ol>{beta_slice}</ol>",
+                content=f"<ol>{beta_slice.replace('Beta three', 'Beta three edited')}</ol>",
+            )
+            assert res_b.get("status") == "ok", res_b
+            res_y = ApplyDocumentContent().execute(
+                tool_ctx,
+                target="search",
+                old_content=f"<ol>{y_slice}</ol>",
+                content=f"<ol>{y_slice.replace('Y three', 'Y three edited')}</ol>",
+            )
+            assert res_y.get("status") == "ok", res_y
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        by_text = {p["text"]: p for p in _iter_paras(doc)}
+        for idx, name in enumerate(("Alpha one", "Alpha two", "Alpha three"), start=1):
+            assert by_text[name]["ListLabelString"] == f"{idx}.", by_text[name]
+        for idx, name in enumerate(("Beta one", "Beta two", "Beta three edited", "Beta four", "Beta five"), start=1):
+            snap = by_text[name]
+            assert snap["ListLabelString"] == f"{idx}.", snap
+            assert snap["ListId"] == beta_id, snap
+            assert snap["ParaStyleName"] == "Standard", snap
+        for idx, name in enumerate(("X one", "X two", "X three"), start=1):
+            assert by_text[name]["ListLabelString"] == f"{idx}.", by_text[name]
+            assert by_text[name]["ListId"] == x_id, by_text[name]
+        for idx, name in enumerate(("Y one", "Y two", "Y three edited", "Y four", "Y five"), start=1):
+            snap = by_text[name]
+            assert snap["ListLabelString"] == f"{idx}.", snap
+            assert snap["ListId"] == x_id, snap
+            assert snap["ParaStyleName"] == "List Paragraph", snap
+            assert snap["ParaAdjust"] == _PARA_ADJUST_BLOCK, snap
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_roundtrip_keeps_separate_lists_uno(ctx, doc):
+    """Full-document read-then-write preserves separate ListIds, restarts, styles, and exact text."""
+    _seed_separate_lists_fixture(doc)
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_res.get("status") == "ok", read_res
+    write_res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=read_res["content"])
+    assert write_res.get("status") == "ok", write_res
+
+    by_text = {p["text"]: p for p in _iter_paras(doc)}
+    alpha_id = by_text["Alpha one"]["ListId"]
+    beta_id = by_text["Beta one"]["ListId"]
+    x_id = by_text["X one"]["ListId"]
+    assert alpha_id != beta_id
+    for idx, name in enumerate(("Alpha one", "Alpha two", "Alpha three"), start=1):
+        assert by_text[name]["ListLabelString"] == f"{idx}.", by_text[name]
+        assert by_text[name]["ListId"] == alpha_id, by_text[name]
+    for idx, name in enumerate(("Beta one", "Beta two", "Beta three", "Beta four", "Beta five"), start=1):
+        snap = by_text[name]
+        assert snap["ListLabelString"] == f"{idx}.", snap
+        assert snap["ListId"] == beta_id, snap
+        assert snap["ParaStyleName"] == "Standard", snap
+    for idx, name in enumerate(("X one", "X two", "X three"), start=1):
+        assert by_text[name]["ListLabelString"] == f"{idx}.", by_text[name]
+        assert by_text[name]["ListId"] == x_id, by_text[name]
+    for idx, name in enumerate(("Y one", "Y two", "Y three", "Y four", "Y five"), start=1):
+        snap = by_text[name]
+        assert snap["ListLabelString"] == f"{idx}.", snap
+        assert snap["ListId"] == x_id, snap
+        assert snap["ParaStyleName"] == "List Paragraph", snap
+        assert snap["ParaAdjust"] == int(_PARA_ADJUST_BLOCK), snap
+
+
+@native_test
+@with_native_doc("writer")
+def test_unknown_list_id_starts_its_own_list_uno(ctx, doc):
+    """Writing an unknown data-lo-list-id starts a new list with that ListId instead of joining A."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+    for idx, body in enumerate(("Alpha one", "Alpha two")):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, body, False)
+
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    res = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="end",
+        content='<ol><li><p data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listFromElsewhere">Fresh</p></li></ol>',
+    )
+    assert res.get("status") == "ok", res
+
+    by_text = {p["text"]: p for p in _iter_paras(doc)}
+    assert by_text["Alpha one"]["ListLabelString"] == "1."
+    assert by_text["Alpha two"]["ListLabelString"] == "2."
+    assert by_text["Fresh"]["ListLabelString"] == "1."
+    assert by_text["Fresh"]["ListId"] == "listFromElsewhere"
+    assert by_text["Fresh"]["ListId"] != by_text["Alpha one"]["ListId"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_list_item_with_inline_image_preserves_other_list_ids_uno(ctx, doc):
+    """An inline image in one list item exports as a <div> that must still count toward list IDs."""
+    import base64
+    import os
+    import tempfile
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        f.write(png)
+        img_path = f.name
+
+    try:
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+        text.insertString(cur, "Alpha one", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Alpha two", False)
+
+        graphic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        graphic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        graphic.setPropertyValue(
+            "AnchorType", uno.Enum("com.sun.star.text.TextContentAnchorType", "AS_CHARACTER")
+        )
+        text.insertTextContent(cur, graphic, False)
+
+        text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("NumberingStyleName", "")
+        text.insertString(cur, "Separator", False)
+
+        for idx, body in enumerate(("Beta one", "Beta two")):
+            text.insertControlCharacter(cur, 0, False)
+            cur.setPropertyValues(("ListId", "NumberingStyleName"), ("listBetaImage", "Numbering 123"))
+            if idx == 0:
+                cur.setPropertyValue("ParaIsNumberingRestart", True)
+            text.insertString(cur, body, False)
+
+        tool_ctx = native_writer_tool_context(doc, ctx)
+        read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+        assert read_res.get("status") == "ok", read_res
+        xhtml = read_res.get("content") or ""
+        assert 'data-lo-list-id="listBetaImage"' in xhtml, xhtml
+
+        write_res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=xhtml)
+        assert write_res.get("status") == "ok", write_res
+
+        by_text = {p["text"]: p for p in _iter_paras(doc)}
+        alpha_id = by_text["Alpha one"]["ListId"]
+        beta_id = by_text["Beta one"]["ListId"]
+        assert alpha_id and beta_id and alpha_id != beta_id
+        assert by_text["Alpha two"]["ListId"] == alpha_id
+        assert by_text["Beta two"]["ListId"] == beta_id
+        assert by_text["Alpha one"]["ListLabelString"] == "1."
+        assert by_text["Alpha two"]["ListLabelString"] == "2."
+        assert by_text["Beta one"]["ListLabelString"] == "1."
+        assert by_text["Beta two"]["ListLabelString"] == "2."
+    finally:
+        if os.path.exists(img_path):
+            os.unlink(img_path)
