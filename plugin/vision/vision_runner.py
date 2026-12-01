@@ -257,7 +257,7 @@ def _draw_nearby_locale(graphic_obj: Any) -> str | None:
     if parent is None:
         return None
     for idx in range(uno_read(lambda: int(parent.getCount()), 0)):
-        shape = uno_read(lambda s_idx=idx: parent.getByIndex(s_idx), None)
+        shape = uno_read(lambda: parent.getByIndex(idx), None)
         if shape is None or shape == graphic_obj:
             continue
         text = _uno_text(shape)
