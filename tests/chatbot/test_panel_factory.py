@@ -1112,7 +1112,7 @@ def test_settings_and_search_icons_match_menubar_hamburger_and_header() -> None:
 
 
 def test_wire_buttons_sets_stock_play_icon_on_voice_checkbox() -> None:
-    """chk_voice uses the stock play graphic with an empty text label even without ext_url."""
+    """chk_voice uses the stock play graphic, an empty label, and a peer accessible name."""
     from unittest.mock import MagicMock, patch
 
     from plugin.framework.menu_icon_dpi import STOCK_ICON_PLAY
@@ -1134,6 +1134,7 @@ def test_wire_buttons_sets_stock_play_icon_on_voice_checkbox() -> None:
     assert chk_model.Label == ""
     assert chk_model.ImageURL == STOCK_ICON_PLAY
     assert chk_model.HelpText == "Speak responses aloud (TTS)"
+    chk_voice.getPeer.return_value.setProperty.assert_any_call("AccessibleName", "Speak responses aloud (TTS)")
 
 
 def test_setup_sessions_save_as_existing_target_preserves_destination_chat(tmp_path):
