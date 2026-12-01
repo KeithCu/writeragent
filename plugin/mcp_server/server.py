@@ -100,6 +100,55 @@ def write_http_json(handler: Any, status: int, data: Any, extra_headers: Any = N
         pass
 
 
+def drain_request_body(handler: Any) -> None:
+    """Drain any pending request body so unread bytes do not cause a TCP RST on close.
+
+    On Windows (Winsock), closing a socket with unread incoming data in the
+    receive buffer sends an immediate abortive TCP RST instead of a graceful
+    FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
+    can read the refusal response (403 Host/Origin, 404 stale session, 400
+    unsupported protocol version). Draining the declared Content-Length (capped
+    at MCP_HTTP_MAX_BODY_BYTES) ensures a clean TCP shutdown.
+    """
+    try:
+        raw_length = handler.headers.get("Content-Length", 0)
+        content_length = int(raw_length)
+        if 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
+            handler.rfile.read(content_length)
+    except (ValueError, OSError):
+        # Bad Content-Length is ValueError. A client socket read is OSError.
+        # Other exceptions are bugs.
+        pass
+
+
+def write_http_json_and_close(
+    handler: Any,
+    status: int,
+    data: Any,
+    extra_headers: Any = None,
+    *,
+    drain: bool = True,
+    indent: int | None = None,
+) -> None:
+    """Send a JSON refusal and close the connection cleanly.
+
+    Drains unread request bytes first (when ``drain`` is True) so closing the
+    socket does not emit a TCP RST (WinError 10053 on Windows / Errno 104 on
+    Linux) before the client reads the refusal. Sets ``close_connection`` and
+    sends ``Connection: close`` so the socket still closes cleanly if HTTP/1.1
+    keep-alive is ever enabled on the handler.
+    """
+    if drain:
+        drain_request_body(handler)
+    handler.close_connection = True
+
+    def _headers(h: Any) -> None:
+        (extra_headers or send_cors_headers)(h)
+        h.send_header("Connection", "close")
+
+    write_http_json(handler, status, data, extra_headers=_headers, indent=indent)
+
+
 def read_json_body(handler: Any, reply: Callable[..., Any] = write_http_json) -> Any:
     """Parse a JSON object body, or return None after calling reply(handler, status, error_payload) when refused.
 
