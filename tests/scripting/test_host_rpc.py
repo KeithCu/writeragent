@@ -924,3 +924,52 @@ def test_image_get_array_in_help_and_catalog():
     assert "wa.image.get_array(" in catalog
     filtered = format_script_api_help(allowed_tools=frozenset({"document_list_open"}))
     assert "get_array" not in filtered
+
+
+def test_wa_help_shape_upsert_documents_polygon_origin_return_and_line_style():
+    import plugin.scripting.writeragent_api as api
+
+    upsert_help = api.help("shape.upsert")
+    assert "`name`" in upsert_help
+    assert "shape_type='polygon'" in upsert_help
+    assert "points=" in upsert_help
+    assert "origin='page'" in upsert_help
+    assert "line_style='none'" in upsert_help
+    assert "LineStyle=NONE" in upsert_help
+    assert "same origin as x/y" in upsert_help
+    assert "wa.page.get_info()" in upsert_help
+
+    shape_help = api.help("shape")
+    assert "wa.page.get_info()" in shape_help
+
+
+def test_wa_help_prepends_live_page_canvas_header_when_doc_available(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import plugin.doc.specialized_shapes_context as shapes_ctx
+    import plugin.scripting.host_rpc as host_rpc
+
+    fake_doc = object()
+    monkeypatch.setattr(host_rpc, "get_ctx", lambda: object())
+    monkeypatch.setattr(host_rpc, "_script_target_doc", lambda _ctx, _sid: fake_doc)
+    monkeypatch.setattr(
+        shapes_ctx,
+        "format_shapes_canvas_context",
+        MagicMock(
+            return_value=(
+                " Document canvas (Writer): page style 'Letter'; paper 21590 x 27940 (portrait); "
+                "margins L/R/T/B 2540/2540/2540/2540 (1/100 mm); printable area 16510 x 22860 (1/100 mm)."
+            )
+        ),
+    )
+
+    for help_arg in (None, "shape", "shape.upsert"):
+        res = host_rpc.execute_tool("writeragent_help", {"name": help_arg} if help_arg else {})
+        assert res.startswith("Document canvas (Writer): page style 'Letter';")
+        assert "21590 x 27940" in res
+        assert "2540/2540/2540/2540" in res
+        assert "printable area 16510 x 22860" in res
+
+    calc_res = host_rpc.execute_tool("writeragent_help", {"name": "calc.read_range"})
+    assert calc_res.startswith("wa.calc.read_range(")
+    assert "Document canvas" not in calc_res

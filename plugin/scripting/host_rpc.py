@@ -266,10 +266,44 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
     return "\n".join(blocks).rstrip() + "\n"
 
 
+def _wants_shape_help_header(name: str | None) -> bool:
+    if name is None or not name.strip():
+        return True
+    target = name.strip()
+    if target.startswith("wa."):
+        target = target[3:]
+    elif target.startswith("writeragent."):
+        target = target[12:]
+    return target in ("shape", "page") or target.startswith(("shape.", "page.", "shape_", "page_"))
+
+
+def _live_shape_help_header(script_session_id: str | None) -> str:
+    """Return live page size, margins, and printable area for ``wa.help()``, or ``''``."""
+    if in_sync_host_dispatch() and not main.is_current():
+        return ""
+
+    def _read() -> str:
+        try:
+            # Lazy: cross-domain — LibrePy builds omit doc/specialized_shapes_context.
+            from plugin.doc.specialized_shapes_context import format_shapes_canvas_context
+        except ImportError:
+            return ""
+        uno_ctx = get_ctx()
+        if uno_ctx is None:
+            return ""
+        doc = _script_target_doc(uno_ctx, script_session_id)
+        if doc is None:
+            return ""
+        return format_shapes_canvas_context(doc).strip()
+
+    return main.call(_read)
+
+
 def format_script_api_help(
     name: str | None = None,
     *,
     allowed_tools: frozenset[str] | None = None,
+    shape_header: str = "",
 ) -> str:
     """Return generated signature/docstring help for ``wa.help()``.
 
@@ -314,7 +348,10 @@ def format_script_api_help(
         ]
         for ns in sorted(ns_methods):
             lines.append(f"{ns}: {', '.join(sorted(ns_methods[ns]))}")
-        return "\n".join(lines)
+        body = "\n".join(lines)
+        if shape_header and ("shape" in ns_methods or "page" in ns_methods):
+            return f"{shape_header}\n\n{body}"
+        return body
 
     target = name.strip()
     if target.startswith("wa."):
@@ -322,15 +359,20 @@ def format_script_api_help(
     elif target.startswith("writeragent."):
         target = target[12:]
 
-    if target in by_qualified:
-        ns, method = by_qualified[target]
-        return _format_proxy_entry(ns, method)
-    if target in by_tool:
-        ns, method = by_tool[target]
-        return _format_proxy_entry(ns, method)
+    if target in by_qualified or target in by_tool:
+        ns, method = by_qualified[target] if target in by_qualified else by_tool[target]
+        entry = _format_proxy_entry(ns, method)
+        if shape_header and ns in ("shape", "page"):
+            return f"{shape_header}\n\n{entry}"
+        return entry
     if target in ns_methods:
         method_list = ", ".join(sorted(ns_methods[target]))
-        return f"{target}: {method_list}\nCall wa.help('{target}.<method>') for signature and arguments."
+        body = f"{target}: {method_list}\nCall wa.help('{target}.<method>') for signature and arguments."
+        if target in ("shape", "page"):
+            if shape_header:
+                return f"{shape_header}\n\n{body}"
+            return f"{body}\nCall wa.page.get_info() for live page size, margins, and printable area."
+        return body
 
     candidates = sorted(set(by_qualified) | set(ns_methods))
     close = difflib.get_close_matches(target, candidates, n=5, cutoff=0.4)
@@ -395,9 +437,12 @@ def execute_tool(
     payload = args or {}
     if tool_name == WRITERAGENT_HELP_TOOL:
         raw_name = payload.get("name")
+        help_name = raw_name if isinstance(raw_name, str) else None
+        shape_header = _live_shape_help_header(script_session_id) if _wants_shape_help_header(help_name) else ""
         return format_script_api_help(
-            raw_name if isinstance(raw_name, str) else None,
+            help_name,
             allowed_tools=allowed_tools,
+            shape_header=shape_header,
         )
     if tool_name in _NAMED_SCRIPT_TOOLS:
         # Inside a synchronous host dispatch off the main thread, the main thread

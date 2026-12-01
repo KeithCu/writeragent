@@ -38,11 +38,14 @@ def _format_writer_canvas(doc: Any) -> str:
         return ""
     paper = info["paper"]
     m = info["margins"]
+    pw = max(0, paper["width"] - m["left"] - m["right"])
+    ph = max(0, paper["height"] - m["top"] - m["bottom"])
     orient = "landscape" if info["landscape"] else "portrait"
     return (
         " Document canvas (Writer): "
         f"page style '{info['style']}'; paper {paper['width']} x {paper['height']} ({orient}); "
-        f"margins L/R/T/B {m['left']}/{m['right']}/{m['top']}/{m['bottom']} (1/100 mm). "
+        f"margins L/R/T/B {m['left']}/{m['right']}/{m['top']}/{m['bottom']} (1/100 mm); "
+        f"printable area {pw} x {ph} (1/100 mm). "
         "For page-anchored shapes, (0,0) is relative to the printable page area (inside margins), not the paper edge. "
         "Pass origin='page' to shape_upsert to measure from the paper edge."
     )
@@ -106,7 +109,8 @@ def format_shapes_canvas_context(doc: Any) -> str:
     if doc is None:
         return ""
     for service, handler in _SHAPES_CANVAS_DISPATCH:
-        if doc.supportsService(service):
+        # Require bool True so unconfigured mock UNO proxies do not match every service.
+        if doc.supportsService(service) is True:
             return handler(doc)
     return ""
 
