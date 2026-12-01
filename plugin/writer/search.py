@@ -26,7 +26,6 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal, cast
 
 import uno
-from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 from plugin.doc.text_helpers import (
     FAILED,
     TrackedDeletions,
@@ -41,7 +40,7 @@ from plugin.doc.text_helpers import (
     visible_point_in_paragraph,
     with_view_cursor_left_body_locked,
 )
-from plugin.draw.tree import is_group, iter_shape_addresses
+from plugin.draw.tree import is_group, iter_shape_addresses, shape_is_as_character
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.tool import ToolBase, ToolBaseDummy
@@ -1341,13 +1340,6 @@ def iter_draw_shapes(container: Any) -> Iterator[Any]:
             yield from iter_draw_shapes(shape)
         else:
             yield shape
-
-
-def shape_is_as_character(shape: Any) -> bool:
-    def anchored() -> bool:
-        return shape.getPropertyValue("AnchorType") == AS_CHARACTER
-
-    return uno_read(anchored, False)
 
 
 def shape_is_text_box(shape: Any) -> bool:

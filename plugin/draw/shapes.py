@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import logging
+import math
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import uno
@@ -38,7 +39,7 @@ from plugin.framework.errors import ToolExecutionError, WriterAgentException, av
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.edit_review import flag_tracked, flag_untracked, record_write
-from plugin.writer.search import shape_is_as_character, shape_text_boxes
+from plugin.writer.search import shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.styles import para_adjust_to_uno
 from . import layout
@@ -57,6 +58,7 @@ from .tree import (
     resolve_shape_ref,
     shape_bbox,
     shape_geometry,
+    shape_is_as_character,
 )
 
 if TYPE_CHECKING:
@@ -257,6 +259,7 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         "Returns a summary of shapes on the active or specified page. "
         'Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. '
         "Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. "
+        "For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. "
         "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). "
         "Writer pictures, frames and embedded objects are listed without x, y, width or height; "
         "image_get_info and frame_get_info give their size."
@@ -380,6 +383,71 @@ def _apply_z(shape: Any, parent: Any, z: str | int) -> int:
         target = int(z)
     shape.setPropertyValue("ZOrder", target)
     return int(shape.getPropertyValue("ZOrder"))
+
+
+def _turn(dx: float, dy: float, degrees: float) -> tuple[float, float]:
+    rad = math.radians(degrees)
+    c, s = math.cos(rad), math.sin(rad)
+    return c * dx + s * dy, -s * dx + c * dy
+
+
+def _shift(shape: Any, dx: float, dy: float) -> None:
+    # setPosition moves a rotated shape by the exact delta in both Draw and Writer.
+    pos = shape.getPosition()
+    shape.setPosition(Point(round(pos.X + dx), round(pos.Y + dy)))
+
+
+def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, ...]) -> None:
+    """Set ``RotateAngle`` on *shape*, shifting position to keep *origin* fixed.
+
+    ``SvxShape::setPropertyValueImpl`` (``SDRATTR_ROTATEANGLE`` in
+    ``svx/source/unodraw/unoshape.cxx``) turns about the snap-rectangle centre by
+    ``nAngle - GetRotateAngle()``. Writer's ``Transformation`` setter is not used
+    because its getter and setter use different coordinate frames.
+    """
+    new = int(angle * 100)
+    if origin == "center":
+        shape.setPropertyValue("RotateAngle", new)
+        return
+    g = shape_geometry(shape)
+    if g is None:
+        shape.setPropertyValue("RotateAngle", new)
+        return
+    cx = g["x"] + g["width"] / 2
+    cy = g["y"] + g["height"] / 2
+    if origin == "top_left":
+        o = _turn(-g["width"] / 2, -g["height"] / 2, g.get("rotation_angle", 0))
+    else:
+        o = (float(origin[0]) - cx, float(origin[1]) - cy)
+    delta = (new - int(shape.getPropertyValue("RotateAngle"))) / 100
+    t = _turn(o[0], o[1], delta)
+    shape.setPropertyValue("RotateAngle", new)
+    _shift(shape, o[0] - t[0], o[1] - t[1])
+
+
+def _apply_rotation(shape: Any, kwargs: dict[str, Any], failed_props: list[str]) -> None:
+    if kwargs.get("rotation_angle") is not None and hasattr(shape, "RotateAngle"):
+        origin = kwargs.get("rotation_origin", "center")
+        _try(failed_props, "rotation_angle", lambda: _rotate(shape, kwargs["rotation_angle"], origin))
+
+
+def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str | None) -> dict[str, Any] | None:
+    if kwargs.get("rotation_origin", "center") == "center":
+        return None
+    if _x_follows_text(addr, shape):
+        return make_tool_error(
+            f"Shape {addr} is anchored as a character, so its x follows the text; use rotation_origin='center'.",
+            code="INVALID_PARAM",
+            parameter="rotation_origin",
+        )
+    geom = custom_shape_geometry(shape)
+    if kwargs.get("flip_h", geom.get("MirroredX") is True) or kwargs.get("flip_v", geom.get("MirroredY") is True):
+        return make_tool_error(
+            "Flipped custom shapes mirror their stored angle in LibreOffice; use rotation_origin='center'.",
+            code="INVALID_PARAM",
+            parameter="rotation_origin",
+        )
+    return None
 
 
 def _matching_addresses(page: Any, pattern: str) -> list[int | str]:
@@ -776,11 +844,6 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     if kwargs.get("corner_radius") is not None:
         _try(failed_props, "corner_radius", lambda: _apply_corner_radius(shape, int(kwargs["corner_radius"])))
 
-    # Rotation
-    if kwargs.get("rotation_angle") is not None and hasattr(shape, "RotateAngle"):
-        # Angle is in 100ths of a degree
-        _try(failed_props, "rotation_angle", lambda: shape.setPropertyValue("RotateAngle", int(kwargs["rotation_angle"] * 100)))
-
     # Flips (CustomShapeGeometry MirroredX / MirroredY)
     def _apply_flip(key: str, val: bool) -> None:
         geom_props = [p for p in (shape.getPropertyValue("CustomShapeGeometry") or ()) if p.Name != key]
@@ -953,7 +1016,16 @@ class UpsertShape(_AnyDocumentShapeTool):
                 "description": "Wrap text at the shape width (on by default). Text boxes (text) always wrap.",
             },
             "corner_radius": {"type": "integer", "description": "Corner radius, 1/100 mm. Only for rectangle and round-rectangle."},
-            "rotation_angle": {"type": "number", "description": "Rotation angle in degrees"},
+            "rotation_angle": {"type": "number", "description": "Rotation in degrees, counter-clockwise on screen, about rotation_origin."},
+            "rotation_origin": {
+                "type": ["string", "array"],
+                "items": {"type": "number"},
+                "description": (
+                    "Point the shape turns about: 'center' (default), 'top_left' (the shape's own top-left corner), "
+                    "or an [x, y] point in the same coordinates as x and y. "
+                    "Must be 'center' on a flipped preset or on a shape anchored as a character."
+                ),
+            },
         },
         "required": ["action"],
     }
@@ -1023,6 +1095,18 @@ class UpsertShape(_AnyDocumentShapeTool):
                 return False, "Cannot combine 'gradient' with fill_style='none' or 'transparent'"
         elif "gradient_angle" in kwargs:
             return False, "Parameter 'gradient_angle' requires 'gradient'"
+
+        if "rotation_origin" in kwargs:
+            if "rotation_angle" not in kwargs:
+                return False, "Parameter 'rotation_origin' requires 'rotation_angle'."
+            ro = kwargs["rotation_origin"]
+            if isinstance(ro, str):
+                if ro not in ("center", "top_left"):
+                    return False, "Parameter 'rotation_origin' must be 'center', 'top_left' or an [x, y] pair"
+            elif not isinstance(ro, (list, tuple)) or len(ro) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in ro):
+                return False, "Parameter 'rotation_origin' must be 'center', 'top_left' or an [x, y] pair"
+            if action == "create" and ro != "center" and (kwargs.get("flip_h") or kwargs.get("flip_v")):
+                return False, "Non-'center' rotation_origin cannot be combined with flip_h or flip_v."
 
         return True, None
 
@@ -1128,8 +1212,8 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape)
-            # setString can still resize Writer AT_PAGE custom shapes; skip when points were
-            # given because reapplying the unrotated box rescales a rotated polygon.
+            # setString can still resize Writer AT_PAGE custom shapes; points already place a
+            # polygon exactly (_write_points), so the box is not re-applied.
             if writer and points is None:
                 _try_writer_reapply_position_after_anchor(shape, position, size)
             if points is None and _is_line_shape_type(uno_type) and (width < 0 or height < 0):
@@ -1137,6 +1221,7 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
                 # relative to its existing box (and Writer ignores negative direction), so
                 # endpoints must go through PolyPolygon instead.
                 _write_points(shape, ((x, y), (x + width, y + height)))
+            _apply_rotation(shape, kwargs, failed_props)
             if writer:
                 _try_writer_invalidate_and_pump(ctx.doc)
             shape_count_after = page.getCount()
@@ -1213,7 +1298,12 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         is_line = _is_line_shape_type(shape.getShapeType())
 
         cur_pos = shape.getPosition() if (has_pos or has_size) else None
-        new_x = "x" in kwargs and cur_pos is not None and kwargs["x"] != cur_pos.X
+        turned = shape_geometry(shape) if cur_pos is not None else None
+        if turned is not None and "rotation_angle" not in turned:
+            turned = None
+        cur_x = turned["x"] if turned is not None else (cur_pos.X if cur_pos is not None else 0)
+        cur_y = turned["y"] if turned is not None else (cur_pos.Y if cur_pos is not None else 0)
+        new_x = "x" in kwargs and cur_pos is not None and kwargs["x"] != cur_x
         # A negative width shifts a box's x left (normalize_negative_span); a line only changes direction.
         negative_width = not is_line and kwargs.get("width", 0) < 0
         if (new_x or negative_width) and _x_follows_text(shape_idx, shape):
@@ -1224,22 +1314,28 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
                 code="INVALID_PARAM",
                 parameter="x" if new_x else "width",
             )
+        err = _rotation_origin_error(shape, kwargs, shape_idx)
+        if err is not None:
+            return err
         cur_size = shape.getSize() if has_size else None
-        target_x = kwargs.get("x", cur_pos.X) if cur_pos is not None else 0
-        target_y = kwargs.get("y", cur_pos.Y) if cur_pos is not None else 0
+        target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
+        target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
         target_w = kwargs.get("width", cur_size.Width) if cur_size is not None else 0
         target_h = kwargs.get("height", cur_size.Height) if cur_size is not None else 0
+        if has_size and not is_line:
+            box_x, box_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
+        else:
+            box_x, box_y = target_x, target_y
 
         if has_size:
             if is_line:
                 _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)))
             else:
-                norm_x, norm_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
-                if has_pos or norm_x != target_x or norm_y != target_y:
-                    shape.setPosition(Point(norm_x, norm_y))
+                if has_pos or box_x != target_x or box_y != target_y:
+                    shape.setPosition(Point(box_x, box_y))
                 shape.setSize(Size(target_w, target_h))
         elif has_pos:
-            shape.setPosition(Point(target_x, target_y))
+            shape.setPosition(Point(box_x, box_y))
 
         failed_props = _apply_shape_properties(shape, kwargs)
         if "text" in kwargs and has_size:
@@ -1247,6 +1343,11 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
                 _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)))
             else:
                 shape.setSize(Size(target_w, target_h))
+        if turned is not None:
+            g = shape_geometry(shape)
+            if g is not None:
+                _shift(shape, box_x - g["x"], box_y - g["y"])
+        _apply_rotation(shape, kwargs, failed_props)
 
         if "z" in kwargs:
             new_slot = _apply_z(shape, parent, kwargs["z"])

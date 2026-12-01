@@ -907,3 +907,20 @@ def test_color_namespace_in_help_catalog_and_api():
     catalog = format_script_api_catalog(["shapes"])
     assert "wa.color.lerp(" in catalog
     assert api.color.lerp("red", "blue", 0.5) == "#800080"
+
+
+def test_image_get_array_in_help_and_catalog():
+    import plugin.scripting.writeragent_api as api
+    from plugin.scripting.host_rpc import (
+        _format_script_api_catalog_cached,
+        format_script_api_catalog,
+        format_script_api_help,
+    )
+
+    _format_script_api_catalog_cached.cache_clear()
+    help_text = api.help("image.get_array")
+    assert "wa.image.get_array(" in help_text
+    catalog = format_script_api_catalog(["core"])
+    assert "wa.image.get_array(" in catalog
+    filtered = format_script_api_help(allowed_tools=frozenset({"document_list_open"}))
+    assert "get_array" not in filtered

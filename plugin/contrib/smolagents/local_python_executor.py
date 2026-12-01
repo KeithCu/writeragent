@@ -1439,17 +1439,14 @@ def evaluate_boolop(
     custom_tools: dict[str, Callable],
     authorized_imports: list[str],
 ) -> Any:
-    # Determine which value should trigger short-circuit based on operation type:
-    # - 'and' returns the first falsy value encountered (or the last value if all are truthy)
-    # - 'or' returns the first truthy value encountered (or the last value if all are falsy)
+    # WriterAgent local patch: 'and' stops at the first falsy operand, 'or' at the first truthy one;
+    # the last operand is returned untested, as in CPython.
     is_short_circuit_value = (lambda x: not x) if isinstance(node.op, ast.And) else (lambda x: bool(x))
-    for value in node.values:
+    for value in node.values[:-1]:
         result = evaluate_ast(value, state, static_tools, custom_tools, authorized_imports)
-        # Short-circuit: return immediately if the condition is met
         if is_short_circuit_value(result):
             return result
-    # If no short-circuit occurred, return the last evaluated value
-    return result
+    return evaluate_ast(node.values[-1], state, static_tools, custom_tools, authorized_imports)
 
 
 def evaluate_binop(
@@ -1861,14 +1858,17 @@ def evaluate_condition(
 ) -> bool | object:
     result: bool | object = True
     left = evaluate_ast(condition.left, state, static_tools, custom_tools, authorized_imports)
-    for op_node, comparator in zip(condition.ops, condition.comparators):
+    last = len(condition.ops) - 1
+    for i, (op_node, comparator) in enumerate(zip(condition.ops, condition.comparators)):
         op_type = type(op_node)
         op_func = COMPARE_OPERATORS.get(op_type)
         if op_func is None:
             raise InterpreterError(f"Unsupported comparison operator: {op_type.__name__}")
         right = evaluate_ast(comparator, state, static_tools, custom_tools, authorized_imports)
         result = op_func(left, right)
-        if not result:
+        # WriterAgent local patch: like CPython, only a link that has a successor is truth-tested,
+        # so a numpy comparison returns its element-wise array.
+        if i < last and not result:
             return result
         left = right
     return result

@@ -64,7 +64,7 @@ Core tools use `verb_noun`; specialized tools use `domain_verb` across all apps 
 |------|--------|--------|---------|---------|
 | `shape_get_summary` | `shapes` | `draw/shapes.py` | Summary of shapes on page (`bbox`, `match`, `fields`) | `com.sun.star.text.TextDocument`, `com.sun.star.sheet.SpreadsheetDocument`, `com.sun.star.drawing.DrawingDocument`, `com.sun.star.presentation.PresentationDocument` |
 | `shape_count` | `shapes` | `draw/shapes.py` | Count top-level shapes or `match` at any depth | same four document services |
-| `shape_upsert` | `shapes` | `draw/shapes.py` | Create or edit shapes (1/100mm); edit by **name** or index; `points`/`polygon`, `origin`, `z`, `flip_h`/`flip_v`, `gradient`, `transparency`, `line_style`, bold/italic, h_align/v_align, wrap_text, corner_radius. `line` may have a zero width or height | same four document services |
+| `shape_upsert` | `shapes` | `draw/shapes.py` | Create or edit shapes (1/100mm); edit by **name** or index; `points`/`polygon`, `origin`, `rotation_origin`, `z`, `flip_h`/`flip_v`, `gradient`, `transparency`, `line_style`, bold/italic, h_align/v_align, wrap_text, corner_radius. `line` may have a zero width or height | same four document services |
 | `shape_upsert_many` | `shapes` | `draw/shapes.py` | Batch create or edit shapes | same four document services |
 | `shape_fill_fields` | `shapes` | `draw/field_fill.py` | Batch-fill paper-form blanks / ControlShape values by name, index, path_index, or `label_hint` | `com.sun.star.drawing.DrawingDocument`, `com.sun.star.presentation.PresentationDocument` |
 | `shape_delete` | `shapes` | `draw/shapes.py` | Delete a shape by page index, dotted path, or **Name** | same four document services |

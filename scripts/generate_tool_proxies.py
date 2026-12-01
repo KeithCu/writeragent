@@ -423,6 +423,8 @@ _PREAMBLE_LINES: tuple[str, ...] = (
     'generator if the file is too large; do not slim the generated module by hand.',
     '"""',
     'from __future__ import annotations',
+    'import base64',
+    'import io',
     'from typing import Any, Callable, NoReturn, TYPE_CHECKING',
     'from plugin.framework.constants import WORKFLOW_TASK_PREFIXES as _WORKFLOW_TASK_PREFIXES',
     '',
@@ -586,11 +588,19 @@ _PREAMBLE_LINES: tuple[str, ...] = (
     '    return str(call_host_tool("writeragent_help", name=name))',
     '',
     '',
+    'def _png_array(item: _Item) -> Any:',
+    '    """Decode an image_get result into a writable RGBA uint8 numpy array."""',
+    '    import numpy as np  # weight: optional venv packages, loaded only by get_array',
+    '    from PIL import Image  # weight: optional venv packages, loaded only by get_array',
+    '    with Image.open(io.BytesIO(base64.b64decode(item["_mcp_image"]["data"]))) as img:',
+    '        return np.array(img.convert("RGBA"))',
+    '',
+    '',
 )
 
 # Names set on writeragent_api at run time by named_scripts.attach_named_script_libraries,
 # plus the module-level tables emitted after the preamble.
-_RUNTIME_AND_TABLE_NAMES = frozenset({"scripts", "doc", "DOMAIN_TOOLS", "TOOL_METHODS", "__all__"})
+_RUNTIME_AND_TABLE_NAMES = frozenset({"scripts", "doc", "DOMAIN_TOOLS", "TOOL_METHODS", "ARRAY_METHODS", "__all__"})
 
 
 def _collect_stmt_names(stmts: list[ast.stmt], out: set[str]) -> None:
@@ -972,6 +982,9 @@ def _paged_iter_lines(ns: str, list_tool: "ToolBase", start: ParamRecord) -> lis
     return lines
 
 
+ARRAY_METHODS: dict[str, str] = {"image_get": "get_array"}
+
+
 def generate_module(tools: list["ToolBase"]) -> str:
     """Generate the complete writeragent_api.py module."""
     check_api_domains(API_DOMAINS | APP_NAMESPACES)
@@ -990,6 +1003,7 @@ def generate_module(tools: list["ToolBase"]) -> str:
 
     domain_tools_map = domain_tools(tools)
     tool_methods_map = {}
+    array_methods_map: dict[str, tuple[str, str]] = {}
     seen_methods: dict[tuple[str, str], str] = {}
     seen_tools: dict[str, "ToolBase"] = {}
     for ns, tool_list in sorted(groups.items()):
@@ -1014,6 +1028,8 @@ def generate_module(tools: list["ToolBase"]) -> str:
             seen_tools[tool_name] = t
             mapped_method = (plan.dunder(t) if plan is not None else None) or method
             tool_methods_map[tool_name] = (ns, mapped_method)
+            if tool_name in ARRAY_METHODS:
+                array_methods_map[tool_name] = (ns, ARRAY_METHODS[tool_name])
 
     pretty_map = pprint.pformat(domain_tools_map, indent=4, width=120)
     lines.append(f"DOMAIN_TOOLS = {pretty_map}")
@@ -1021,9 +1037,13 @@ def generate_module(tools: list["ToolBase"]) -> str:
     pretty_methods = pprint.pformat(tool_methods_map, indent=4, width=120)
     lines.append(f"TOOL_METHODS = {pretty_methods}")
     lines.append("")
+    pretty_array_methods = pprint.pformat(array_methods_map, indent=4, width=120)
+    lines.append(f"ARRAY_METHODS = {pretty_array_methods}")
+    lines.append("")
     all_exports = sorted(
         set(groups)
         | {
+            "ARRAY_METHODS",
             "DOMAIN_TOOLS",
             "TOOL_METHODS",
             "WORKFLOW_TASK_PREFIXES",
@@ -1089,6 +1109,19 @@ def generate_module(tools: list["ToolBase"]) -> str:
             _append_docstring(lines, doc_lines)
             lines.append(f'        return _result(call_host_tool("{tool.name}"{kwargs_body}))')
             lines.append("")
+            if tool.name in ARRAY_METHODS:
+                arr_method = ARRAY_METHODS[tool.name]
+                arr_kwargs = ", ".join(f"{p.py_name}={p.py_name}" for p in params)
+                lines.append(f"    def {arr_method}({all_params}) -> Any:")
+                _append_docstring(
+                    lines,
+                    [
+                        "Same arguments as get; returns the picture as a writable numpy uint8 array",
+                        "of shape (height, width, 4) in RGBA order. Needs numpy and Pillow in the Python venv.",
+                    ],
+                )
+                lines.append(f"        return _png_array(self.{method}({arr_kwargs}))")
+                lines.append("")
 
         if plan is not None:
             lines.extend(_collection_lines(namespace, plan))

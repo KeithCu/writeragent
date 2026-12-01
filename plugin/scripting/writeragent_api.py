@@ -20,6 +20,8 @@ per-tool classes are the public script API (IDE jump and types). Change this
 generator if the file is too large; do not slim the generated module by hand.
 """
 from __future__ import annotations
+import base64
+import io
 from typing import Any, Callable, NoReturn, TYPE_CHECKING
 from plugin.framework.constants import WORKFLOW_TASK_PREFIXES as _WORKFLOW_TASK_PREFIXES
 
@@ -181,6 +183,14 @@ def get_active_document_type() -> str:
 def help(name: str | None = None) -> str:
     """Return signature and docstring help for a wa.<namespace>.<method> API, or list namespaces."""
     return str(call_host_tool("writeragent_help", name=name))
+
+
+def _png_array(item: _Item) -> Any:
+    """Decode an image_get result into a writable RGBA uint8 numpy array."""
+    import numpy as np  # weight: optional venv packages, loaded only by get_array
+    from PIL import Image  # weight: optional venv packages, loaded only by get_array
+    with Image.open(io.BytesIO(base64.b64decode(item["_mcp_image"]["data"]))) as img:
+        return np.array(img.convert("RGBA"))
 
 
 DOMAIN_TOOLS = {   'bookmarks': [   'bookmark_cleanup',
@@ -598,7 +608,10 @@ TOOL_METHODS = {   'apply_content': ('writer', 'apply_content'),
     'web_research': ('web', 'research'),
     'write_range': ('calc', 'write_range')}
 
-__all__ = [   'DOMAIN_TOOLS',
+ARRAY_METHODS = {'image_get': ('image', 'get_array')}
+
+__all__ = [   'ARRAY_METHODS',
+    'DOMAIN_TOOLS',
     'TOOL_METHODS',
     'WORKFLOW_TASK_PREFIXES',
     'bookmark',
@@ -1531,6 +1544,12 @@ class _ImageProxy:
         """
         return _result(call_host_tool("image_get", image=image, selection=selection, page=page, sheet_index=sheet_index))
 
+    def get_array(self, *, image: str | None = None, selection: bool | None = None, page: int | None = None, sheet_index: int | None = None) -> Any:
+        """Same arguments as get; returns the picture as a writable numpy uint8 array
+        of shape (height, width, 4) in RGBA order. Needs numpy and Pillow in the Python venv.
+        """
+        return _png_array(self.get(image=image, selection=selection, page=page, sheet_index=sheet_index))
+
     def get_info(self, name: str, *, sheet_index: int | None = None) -> _Item:
         """Get detailed info about a specific image: URL, dimensions (mm, and width_px/height_px of the picture itself), anchor type, orientation, crop (crop_mm, mm trimmed per edge), hyperlink_url (the image link, including an internal target), and paragraph index.
 
@@ -2439,7 +2458,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_fill_fields", page=page, fields=fields))
 
     def get_summary(self, *, page: int | None = None, match: str | None = None, fields: list[str] | None = None) -> _Item:
-        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
+        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
@@ -2477,7 +2496,7 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_ungroup", index=index, name=name, page=page))
 
-    def upsert(self, action: str, *, index: int | str | None = None, name: str | None = None, page: int | None = None, shape_type: str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, points: list[list[float]] | None = None, closed: bool | None = None, origin: str | None = None, z: str | int | None = None, flip_h: bool | None = None, flip_v: bool | None = None, text: str | None = None, fill_color: str | int | None = None, fill_style: str | None = None, gradient: list[str | int] | None = None, gradient_angle: float | None = None, transparency: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_style: str | None = None, line_transparency: int | None = None, line_start: str | None = None, line_end: str | None = None, text_color: str | int | None = None, font_size: float | None = None, font_name: str | None = None, bold: bool | None = None, italic: bool | None = None, h_align: str | None = None, v_align: str | None = None, wrap_text: bool | None = None, corner_radius: int | None = None, rotation_angle: float | None = None) -> _Item:
+    def upsert(self, action: str, *, index: int | str | None = None, name: str | None = None, page: int | None = None, shape_type: str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, points: list[list[float]] | None = None, closed: bool | None = None, origin: str | None = None, z: str | int | None = None, flip_h: bool | None = None, flip_v: bool | None = None, text: str | None = None, fill_color: str | int | None = None, fill_style: str | None = None, gradient: list[str | int] | None = None, gradient_angle: float | None = None, transparency: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_style: str | None = None, line_transparency: int | None = None, line_start: str | None = None, line_end: str | None = None, text_color: str | int | None = None, font_size: float | None = None, font_name: str | None = None, bold: bool | None = None, italic: bool | None = None, h_align: str | None = None, v_align: str | None = None, wrap_text: bool | None = None, corner_radius: int | None = None, rotation_angle: float | None = None, rotation_origin: str | list[float] | None = None) -> _Item:
         """Create or edit a shape on a page. When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when other shapes sit between fields.
 
         Args:
@@ -2517,9 +2536,10 @@ class _ShapeProxy:
             v_align (optional): Vertical text alignment inside the shape. Custom shapes, rectangle and ellipse default to center. One of: top, center, bottom.
             wrap_text (optional): Wrap text at the shape width (on by default). Text boxes (text) always wrap.
             corner_radius (optional): Corner radius, 1/100 mm. Only for rectangle and round-rectangle.
-            rotation_angle (optional): Rotation angle in degrees.
+            rotation_angle (optional): Rotation in degrees, counter-clockwise on screen, about rotation_origin.
+            rotation_origin (optional): Point the shape turns about: 'center' (default), 'top_left' (the shape's own top-left corner), or an [x, y] point in the same coordinates as x and y. Must be 'center' on a flipped preset or on a shape anchored as a character.
         """
-        return _result(call_host_tool("shape_upsert", action=action, index=index, name=name, page=page, shape_type=shape_type, x=x, y=y, width=width, height=height, points=points, closed=closed, origin=origin, z=z, flip_h=flip_h, flip_v=flip_v, text=text, fill_color=fill_color, fill_style=fill_style, gradient=gradient, gradient_angle=gradient_angle, transparency=transparency, line_color=line_color, line_width=line_width, line_style=line_style, line_transparency=line_transparency, line_start=line_start, line_end=line_end, text_color=text_color, font_size=font_size, font_name=font_name, bold=bold, italic=italic, h_align=h_align, v_align=v_align, wrap_text=wrap_text, corner_radius=corner_radius, rotation_angle=rotation_angle))
+        return _result(call_host_tool("shape_upsert", action=action, index=index, name=name, page=page, shape_type=shape_type, x=x, y=y, width=width, height=height, points=points, closed=closed, origin=origin, z=z, flip_h=flip_h, flip_v=flip_v, text=text, fill_color=fill_color, fill_style=fill_style, gradient=gradient, gradient_angle=gradient_angle, transparency=transparency, line_color=line_color, line_width=line_width, line_style=line_style, line_transparency=line_transparency, line_start=line_start, line_end=line_end, text_color=text_color, font_size=font_size, font_name=font_name, bold=bold, italic=italic, h_align=h_align, v_align=v_align, wrap_text=wrap_text, corner_radius=corner_radius, rotation_angle=rotation_angle, rotation_origin=rotation_origin))
 
     def upsert_many(self, shapes: list[dict[str, Any]], *, page: int | None = None) -> _Item:
         """Create or edit several shapes in one call; each item takes shape_upsert's arguments except page. In Writer one Ctrl+Z removes the whole batch. If an item fails, the shapes this call created are removed; edits before it stay.

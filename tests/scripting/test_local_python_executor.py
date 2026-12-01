@@ -3351,3 +3351,34 @@ def test_with_inner_exit_error_reaches_outer_manager() -> None:
         executor(code.replace("Outer(suppress=True)", "Outer(suppress=False)"))
     assert exc_info.value.user_traceback.splitlines()[-1] == "ValueError: boom"
     assert executor.state["seen"] == [ValueError]
+
+
+@pytest.mark.parametrize(
+    ("expr", "expected"),
+    [
+        pytest.param("({'m': a > 0})['m'].tolist()", [False, True, True, False], id="dict-compare"),
+        pytest.param("(a > 0).tolist()", [False, True, True, False], id="plain-compare"),
+        pytest.param("a[a > 0].tolist()", [1, 2], id="mask"),
+        pytest.param("np.where(a > 0, a, 0).tolist()", [0, 1, 2, 0], id="np-where"),
+        pytest.param("np.logical_and(a > 0, a < 3).tolist()", [False, True, True, False], id="np-logical-and"),
+        pytest.param("((a > 0) & (a < 3)).tolist()", [False, True, True, False], id="bitwise-and"),
+        pytest.param("(True and (a > 0)).tolist()", [False, True, True, False], id="true-and-compare"),
+        pytest.param("(None or a).tolist()", [-1, 1, 2, 0], id="none-or-array"),
+    ],
+)
+def test_numpy_compare_and_boolop_return_array(expr: str, expected: list[Any]) -> None:
+    pytest.importorskip("numpy")
+    executor = LocalPythonExecutor(additional_authorized_imports=["numpy"])
+    code = f"import numpy as np\na = np.array([-1, 1, 2, 0])\nresult = {expr}"
+    assert executor(code).output == expected
+
+
+def test_numpy_chained_compare_and_short_circuit_match_cpython() -> None:
+    pytest.importorskip("numpy")
+    executor = LocalPythonExecutor(additional_authorized_imports=["numpy"])
+    with pytest.raises(InterpreterError, match="truth value"):
+        executor("import numpy as np\na = np.array([-1, 1, 2, 0])\nresult = 0 < a < 5")
+
+    assert executor("result = 0 and 1/0").output == 0
+    assert executor("result = 1 or 1/0").output == 1
+    assert executor("result = 3 < 2 < (1/0)").output is False

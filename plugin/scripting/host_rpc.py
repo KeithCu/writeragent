@@ -161,6 +161,14 @@ def _proxy_methods_by_tool(api: ModuleType) -> dict[str, tuple[str, Any]]:
     }
 
 
+def _array_methods(api: ModuleType) -> dict[str, tuple[str, Any]]:
+    """Map each ``ARRAY_METHODS`` base tool name to ``(wa_namespace, proxy_method)``."""
+    return {
+        tool_name: (namespace, getattr(getattr(api, namespace), method_name))
+        for tool_name, (namespace, method_name) in getattr(api, "ARRAY_METHODS", {}).items()
+    }
+
+
 # Dunder proxy methods in COLLECTION_NAMESPACES are displayed as Python container
 # syntax in the script catalog and wa.help() instead of wa.<ns>.__iter__().
 _CONTAINER_FORMS: dict[str, str] = {
@@ -226,6 +234,7 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
         return ""
     tools: dict[str, list[str]] = api.DOMAIN_TOOLS
     methods = _proxy_methods_by_tool(api)
+    array_methods = _array_methods(api)
     domains = [n for n in dict.fromkeys(("core", *domains_tuple)) if n in tools]
     blocks: list[str] = []
     for domain in domains:
@@ -238,6 +247,9 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
                 log.warning("script API catalog: no proxy method for %s", tool_name)
                 continue
             entries.append(_format_proxy_entry(*entry))
+            arr_entry = array_methods.get(tool_name)
+            if arr_entry is not None:
+                entries.append(_format_proxy_entry(*arr_entry))
         if entries:
             blocks.append(f"{domain}:")
             blocks.append("\n\n".join(entries))
@@ -266,6 +278,7 @@ def format_script_api_help(
     """
     api = _api_module()
     methods = _proxy_methods_by_tool(api) if api is not None else {}
+    array_methods = _array_methods(api) if api is not None else {}
     if not methods:
         return "writeragent API proxies are not available in this build."
 
@@ -283,6 +296,11 @@ def format_script_api_help(
         else:
             by_qualified[f"{ns}.{method.__name__}"] = (ns, method)
             ns_methods.setdefault(ns, []).append(method.__name__)
+        arr_entry = array_methods.get(tool_name)
+        if arr_entry is not None:
+            arr_ns, arr_method = arr_entry
+            by_qualified[f"{arr_ns}.{arr_method.__name__}"] = (arr_ns, arr_method)
+            ns_methods.setdefault(arr_ns, []).append(arr_method.__name__)
     for fn_name, fn in _color_proxy_methods(api):
         by_qualified[f"color.{fn_name}"] = ("color", fn)
         ns_methods.setdefault("color", []).append(fn_name)

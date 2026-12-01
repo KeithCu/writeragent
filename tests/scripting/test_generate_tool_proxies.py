@@ -1274,3 +1274,42 @@ def test_generated_writeragent_api_exposes_color():
 
     assert hasattr(api, "color")
     assert callable(api.color.lerp)
+
+
+def test_image_get_array_decodes_png(monkeypatch):
+    import base64
+    import io
+    np = pytest.importorskip("numpy")
+    from PIL import Image
+    import plugin.scripting.writeragent_api as api
+
+    buf = io.BytesIO()
+    Image.new("RGB", (3, 2), (255, 0, 0)).save(buf, format="PNG")
+    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    seen_kwargs: list[dict[str, object]] = []
+
+    def _fake_call(tool_name: str, **kwargs: object):
+        assert tool_name == "image_get"
+        seen_kwargs.append(kwargs)
+        return {"status": "ok", "_mcp_image": {"data": encoded, "mime_type": "image/png"}}
+
+    monkeypatch.setattr(api, "call_host_tool", _fake_call)
+    arr = api.image.get_array(page=1)
+    assert arr.shape == (2, 3, 4)
+    assert arr.dtype == np.uint8
+    assert arr[0, 0].tolist() == [255, 0, 0, 255]
+    arr[0, 0, 0] = 1
+    assert arr[0, 0, 0] == 1
+    assert seen_kwargs == [{"image": None, "selection": None, "page": 1, "sheet_index": None}]
+
+
+def test_image_get_array_raises_on_error(monkeypatch):
+    import plugin.scripting.writeragent_api as api
+
+    monkeypatch.setattr(
+        api,
+        "call_host_tool",
+        lambda _tool, **_kw: {"status": "error", "code": "NOT_FOUND", "message": "missing"},
+    )
+    with pytest.raises(RuntimeError, match="missing"):
+        api.image.get_array(page=0)

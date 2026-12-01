@@ -471,6 +471,48 @@ def test_shape_tools_propagate_resolve_page_errors(tool_cls, kwargs, is_disposed
             (),
             id="create-valid",
         ),
+        pytest.param(
+            {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_origin": "top_left"},
+            False,
+            ("rotation_angle",),
+            id="rotation-origin-without-angle",
+        ),
+        pytest.param(
+            {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_angle": 45, "rotation_origin": "corner"},
+            False,
+            ("rotation_origin",),
+            id="rotation-origin-bad-str",
+        ),
+        pytest.param(
+            {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_angle": 45, "rotation_origin": [1, 2, 3]},
+            False,
+            ("rotation_origin",),
+            id="rotation-origin-bad-len",
+        ),
+        pytest.param(
+            {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_angle": 45, "rotation_origin": [True, 1]},
+            False,
+            ("rotation_origin",),
+            id="rotation-origin-bool",
+        ),
+        pytest.param(
+            {"action": "create", "shape_type": "right-triangle", "x": 0, "y": 0, "width": 10, "height": 10, "flip_h": True, "rotation_angle": 45, "rotation_origin": "top_left"},
+            False,
+            ("rotation_origin", "flip_h"),
+            id="rotation-origin-with-flip",
+        ),
+        pytest.param(
+            {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_angle": 45, "rotation_origin": "top_left"},
+            True,
+            (),
+            id="rotation-origin-top-left",
+        ),
+        pytest.param(
+            {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_angle": 45, "rotation_origin": [100.5, 200]},
+            True,
+            (),
+            id="rotation-origin-point",
+        ),
     ],
 )
 def test_shape_upsert_validate(kwargs, expected_ok, err_substrings):
@@ -1643,6 +1685,34 @@ def test_shape_upsert_edit_refuses_x_on_as_character_page_shape():
         assert out_both["details"]["parameter"] == "x"
         shape.setPosition.assert_not_called()
         shape.setSize.assert_not_called()
+
+
+def test_shape_upsert_edit_refuses_non_center_rotation_origin_on_as_character_page_shape():
+    from types import SimpleNamespace
+
+    shape = MagicMock()
+    shape.Name = "InlineBox"
+    shape.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    shape.getPosition.return_value = SimpleNamespace(X=0, Y=200)
+    shape.getSize.return_value = SimpleNamespace(Width=500, Height=600)
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = shape
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, patch(
+        "plugin.draw.shapes.shape_is_as_character", return_value=True
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        out = UpsertShape().execute(
+            ctx, action="edit", index=0, rotation_angle=45, rotation_origin="top_left"
+        )
+
+        assert out["status"] == "error"
+        assert out["code"] == "INVALID_PARAM"
+        assert out["details"]["parameter"] == "rotation_origin"
+        shape.setPosition.assert_not_called()
 
 
 def test_shape_align_and_distribute_refuse_inline_page_shapes():

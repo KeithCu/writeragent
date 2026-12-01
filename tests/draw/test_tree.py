@@ -25,6 +25,7 @@ from plugin.draw.tree import (
     nearest_label_hint,
     normalize_negative_span,
     shape_bbox,
+    shape_geometry,
     shape_kind,
     shape_path,
     shape_summary_line,
@@ -645,3 +646,51 @@ def test_shape_bbox_writer_draw_and_empty():
 
     zero_s = _BoundShape(_Rect(0, 0, 0, 0))
     assert shape_bbox(zero_s, writer=False) is None
+
+
+def test_shape_geometry_rotation_cases():
+    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+
+    # 90-degree CCW turn of (1000, 1000, 4000x2000) about centre (3000, 2000):
+    # Transformation maps (0,0)->(2000, 4000), (1,0)->(2000, 0), (0,1)->(4000, 4000).
+    matrix = SimpleNamespace(
+        Line1=SimpleNamespace(Column1=0.0, Column2=2000.0, Column3=2000.0),
+        Line2=SimpleNamespace(Column1=-4000.0, Column2=0.0, Column3=4000.0),
+    )
+    turned = _Shape(
+        "com.sun.star.drawing.CustomShape",
+        position=_Pos(2000, 0),
+        size=_Size(4000, 2000),
+        props={"RotateAngle": 9000, "Transformation": matrix},
+    )
+    assert shape_geometry(turned) == {
+        "x": 1000,
+        "y": 1000,
+        "width": 4000,
+        "height": 2000,
+        "rotation_angle": 90.0,
+    }
+
+    poly = _Shape(
+        "com.sun.star.drawing.PolyPolygonShape",
+        position=_Pos(2000, 0),
+        size=_Size(2000, 4000),
+        props={"RotateAngle": 9000, "Transformation": matrix},
+    )
+    assert shape_geometry(poly) == {"x": 2000, "y": 0, "width": 2000, "height": 4000}
+
+    inline = _Shape(
+        "com.sun.star.drawing.CustomShape",
+        position=_Pos(0, 500),
+        size=_Size(4000, 2000),
+        props={"RotateAngle": 9000, "AnchorType": AS_CHARACTER, "Transformation": matrix},
+    )
+    assert shape_geometry(inline) == {"x": 0, "y": 500, "width": 4000, "height": 2000}
+
+    plain = _Shape(
+        "com.sun.star.drawing.CustomShape",
+        position=_Pos(100, 200),
+        size=_Size(300, 400),
+        props={"RotateAngle": 0},
+    )
+    assert shape_geometry(plain) == {"x": 100, "y": 200, "width": 300, "height": 400}
