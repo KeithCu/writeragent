@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
@@ -29,7 +30,7 @@ from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
-from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
@@ -391,39 +392,21 @@ def _matching_addresses(page: Any, pattern: str) -> list[int | str]:
     return out
 
 
-def _remove_shapes(page: Any, shapes: list[Any], *, doc: Any = None) -> None:
+def _remove_shapes(page: Any, shapes: list[Any], *, doc: Any) -> None:
     """Best-effort reverse removal of *shapes* from *page*, propagating disposal.
 
     In Draw/Impress, ``SvxDrawPage::add`` records no undo step while
     ``SvxDrawPage::remove`` records ``CreateUndoDeleteObject``
-    (``svx/source/unodraw/unopage.cxx:278-291``). Locking the undo manager
-    disables undo (``SdrModel::IsUndoEnabled``, ``svx/source/svdraw/svdmodel.cxx:559``)
-    so failed creates do not leave an undo step that restores the removed shape.
+    (``svx/source/unodraw/unopage.cxx:278-291``). ``UndoLock`` keeps failed
+    creates off the undo stack without re-enabling undo when it is already off.
     """
     if not shapes:
         return
-    um: Any = None
-    locked = False
-    if doc is not None and not is_writer(doc):
-        um = uno_read(lambda: doc.getUndoManager(), None)
-        if um is not None:
-            try:
-                um.lock()
-                locked = True
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-    try:
+    guard = contextlib.nullcontext() if is_writer(doc) else UndoLock(doc)
+    with guard:
         for shape in reversed(shapes):
             try:
                 page.remove(shape)
-            except Exception as exc:
-                if is_disposal(exc):
-                    raise
-    finally:
-        if locked and um is not None:
-            try:
-                um.unlock()
             except Exception as exc:
                 if is_disposal(exc):
                     raise
@@ -1140,15 +1123,16 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
                 # Left on, the first text written later resizes the box to the text.
                 _clamp_shape_text_autogrow(shape, apply_autofit=False)
 
+            if points is not None:
+                _write_points(shape, points)
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape)
-            # setString can still resize Writer AT_PAGE custom shapes.
-            if writer:
+            # setString can still resize Writer AT_PAGE custom shapes; skip when points were
+            # given because reapplying the unrotated box rescales a rotated polygon.
+            if writer and points is None:
                 _try_writer_reapply_position_after_anchor(shape, position, size)
-            if points is not None:
-                _write_points(shape, points)
-            elif _is_line_shape_type(uno_type) and (width < 0 or height < 0):
+            if points is None and _is_line_shape_type(uno_type) and (width < 0 or height < 0):
                 # Once a LineShape is on the page, setSize with a negative span rescales/flips
                 # relative to its existing box (and Writer ignores negative direction), so
                 # endpoints must go through PolyPolygon instead.
@@ -1406,7 +1390,7 @@ class GroupShapes(_AnyDocumentShapeTool):
             },
             "match": {
                 "type": "string",
-                "description": "match groups every shape whose Name fits the pattern; name sets the group's Name.",
+                "description": "match groups every top-level shape whose Name fits the pattern; name sets the group's Name.",
             },
             "name": {
                 "type": "string",
@@ -1435,7 +1419,7 @@ class GroupShapes(_AnyDocumentShapeTool):
 
         refs: list[Any] = list(kwargs.get("indices") or ())
         if kwargs.get("match") is not None:
-            refs.extend(_matching_addresses(page, kwargs["match"]))
+            refs.extend(addr for addr in _matching_addresses(page, kwargs["match"]) if isinstance(addr, int))
         if len(refs) < 2:
             return self._tool_error("At least two shape indices are required to group.")
 
@@ -1725,17 +1709,22 @@ class CreateDiagram(_AnyDocumentShapeTool):
         return out
 
 
-def _remove_with_text_boxes(ctx: ToolContext, addr: int | str, shape: Any, parent: Any) -> dict[str, Any] | None:
+def _grouped_text_box_refusal(ctx: ToolContext, addr: int | str, shape: Any) -> dict[str, Any] | None:
+    """Return a refusal error when *addr* is a Writer group member holding a text box."""
+    if isinstance(addr, str) and is_writer(ctx.doc):
+        page_index = int(addr.split(".")[0])
+        if next(shape_text_boxes(page_index, shape), None) is not None:
+            return grouped_text_box_error(addr)
+    return None
+
+
+def _remove_with_text_boxes(ctx: ToolContext, addr: int | str, shape: Any, parent: Any) -> None:
     """Remove a non-picture shape, disposing any grouped text-box frames in one undo step."""
     boxes: list[Any] = []
-    if is_writer(ctx.doc):
+    # SwFmDrawPage::remove (sw/source/core/unocore/unodraw.cxx) already disposes a single top-level box's frame.
+    if is_writer(ctx.doc) and is_group(shape):
         page_index = int(str(addr).split(".")[0])
         boxes = [frame for _a, _s, frame in shape_text_boxes(page_index, shape)]
-        if boxes and isinstance(addr, str):
-            return grouped_text_box_error(addr)
-        # SwFmDrawPage::remove (sw/source/core/unocore/unodraw.cxx) already disposes a single top-level box's frame.
-        if not is_group(shape):
-            boxes = []
     if boxes:
         # SwUndoFlyBase::DelFly clears the group's shared text-box node; collect and
         # dispose every hidden frame before removing the group in one undo step.
@@ -1745,7 +1734,6 @@ def _remove_with_text_boxes(ctx: ToolContext, addr: int | str, shape: Any, paren
             parent.remove(shape)
     else:
         parent.remove(shape)
-    return None
 
 
 class DeleteShape(_AnyDocumentShapeTool):
@@ -1792,9 +1780,10 @@ class DeleteShape(_AnyDocumentShapeTool):
                     )[0]
                 )
             else:
-                err = _remove_with_text_boxes(ctx, addr, shape, parent)
+                err = _grouped_text_box_refusal(ctx, addr, shape)
                 if err is not None:
                     return err
+                _remove_with_text_boxes(ctx, addr, shape, parent)
         except ToolExecutionError as exc:
             return self._tool_error(str(exc), code=exc.code)
         except Exception as exc:
@@ -1884,6 +1873,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         created_shapes: list[Any] = []
         applied_edits: list[Any] = []
         items_out: list[dict[str, Any]] = []
+        tracked_entries: list[tuple[dict[str, Any], Any]] = []
         warnings: list[str] = []
 
         with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
@@ -1895,11 +1885,23 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         _remove_shapes(page, created_shapes, doc=ctx.doc)
                     raise
                 if res.get("status") != "ok":
-                    _remove_shapes(page, created_shapes, doc=ctx.doc)
+                    # Over URP, async ~SvxShape release from _execute_upsert_shape can detach a
+                    # freshly fetched proxy; re-fetch any detached shape by name before removal.
+                    live_created = []
+                    for entry, s_obj in zip(
+                        (e for e in items_out if e["action"] == "create"),
+                        created_shapes,
+                    ):
+                        if uno_read(lambda s=s_obj: s.getPropertyValue("ZOrder"), None) is None and entry["name"]:
+                            _idx, fresh, _parent, _err = find_shape_on_page(page, name=entry["name"])
+                            if fresh is not None:
+                                s_obj = fresh
+                        live_created.append(s_obj)
+                    _remove_shapes(page, live_created, doc=ctx.doc)
                     details = dict(res.get("details") or {})
                     details["item"] = idx_item
                     details["applied_edits"] = applied_edits
-                    msg = f"Item {idx_item} failed: {res.get('error', 'unknown error')}"
+                    msg = f"Item {idx_item} failed: {res['message']}"
                     notes: list[str] = []
                     if created_shapes:
                         notes.append("shapes created in this batch were removed")
@@ -1907,13 +1909,17 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         notes.append("earlier edits remain")
                     if notes:
                         msg += f" ({'; '.join(notes)})"
-                    return make_tool_error(msg, code=res.get("code", "INVALID_PARAM"), details=details)
+                    return make_tool_error(msg, code=res["code"], **details)
 
+                idx_val = res["index"]
+                shape_obj = page.getByIndex(idx_val) if isinstance(idx_val, int) else None
                 if res.get("action") == "create":
-                    created_shapes.append(page.getByIndex(res["index"]))
+                    created_shapes.append(shape_obj)
                 else:
-                    applied_edits.append(res.get("name") or res.get("index"))
-                entry: dict[str, Any] = {"action": res["action"], "index": res["index"], "name": res["name"]}
+                    applied_edits.append(res.get("name") or idx_val)
+                entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
+                if shape_obj is not None:
+                    tracked_entries.append((entry, shape_obj))
                 if "bbox" in res:
                     entry["bbox"] = res["bbox"]
                 items_out.append(entry)
@@ -1922,6 +1928,15 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         warnings.append(w)
                 if res.get("warning") and res["warning"] not in warnings:
                     warnings.append(res["warning"])
+
+        for entry, shape_obj in tracked_entries:
+            z = shape_obj.getPropertyValue("ZOrder")
+            if z is None and entry["name"]:
+                _idx, fresh, _parent, _err = find_shape_on_page(page, name=entry["name"])
+                if fresh is not None:
+                    z = fresh.getPropertyValue("ZOrder")
+            if z is not None:
+                entry["index"] = int(z)
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
         if warnings:
@@ -1936,6 +1951,16 @@ def _is_writer_graphic(shape: Any) -> bool:
 
 def _child_name(shape: Any) -> str:
     return str(uno_read(lambda: shape.Name, "") or "")
+
+
+def _has_ancestor_address(addr: int | str, addr_set: set[int | str]) -> bool:
+    """Return True when a dotted *addr* has a containing group address in *addr_set*."""
+    if isinstance(addr, int):
+        return False
+    parts = addr.split(".")
+    if int(parts[0]) in addr_set:
+        return True
+    return any(".".join(parts[:k]) in addr_set for k in range(2, len(parts)))
 
 
 class DeleteShapesMany(_AnyDocumentShapeTool):
@@ -1968,7 +1993,7 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
         refs: list[Any] = list(kwargs.get("indices") or ())
         if kwargs.get("match") is not None:
-            refs.extend(_matching_addresses(page, kwargs["match"]))
+            refs.extend(addr for addr in _matching_addresses(page, kwargs["match"]) if isinstance(addr, int))
 
         resolved: list[tuple[int | str, Any, Any]] = []
         addresses: list[int | str] = []
@@ -1986,27 +2011,28 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
         if not resolved:
             return self._tool_error("No shapes matched to delete.", code="INVALID_PARAM")
 
+        addr_set = set(addresses)
+        resolved = [(addr, shape, parent) for addr, shape, parent in resolved if not _has_ancestor_address(addr, addr_set)]
+
         if is_writer(ctx.doc):
-            for _addr, shape, _parent in resolved:
+            for addr, shape, _parent in resolved:
                 if _is_writer_graphic(shape):
                     return self._tool_error(
                         "Writer pictures cannot be deleted with shape_delete_many; use shape_delete.",
                         code="INVALID_PARAM",
                     )
+                err = _grouped_text_box_refusal(ctx, addr, shape)
+                if err is not None:
+                    return err
 
         # Delete children before their group: removing the group first disposes its
         # children, so a later remove on a child would fail.
         resolved.sort(key=lambda item: tuple(int(p) for p in str(item[0]).split(".")), reverse=True)
         has_group_member = any(isinstance(addr, str) for addr, _s, _p in resolved)
 
-        try:
-            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shapes"), what="these shape deletions"):
-                for addr, shape, parent in resolved:
-                    err = _remove_with_text_boxes(ctx, addr, shape, parent)
-                    if err is not None:
-                        raise ToolExecutionError(err["error"], code=err.get("code", "INVALID_PARAM"))
-        except ToolExecutionError as exc:
-            return self._tool_error(str(exc), code=exc.code)
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shapes"), what="these shape deletions"):
+            for addr, shape, parent in resolved:
+                _remove_with_text_boxes(ctx, addr, shape, parent)
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "deleted": len(resolved)}
         if has_group_member:

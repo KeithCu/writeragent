@@ -14,6 +14,7 @@ import pytest
 
 
 from plugin.framework.config import save
+from plugin.framework.errors import make_tool_error
 from plugin.draw.shapes import (
     AlignShapes,
     ConnectShapes,
@@ -1813,7 +1814,7 @@ def test_upsert_many_error_clauses_match_created_and_edited():
             "plugin.draw.shapes._execute_upsert_shape",
             side_effect=[
                 {"status": "ok", "action": "create", "index": 0, "name": "S1"},
-                {"status": "error", "code": "INVALID_PARAM", "error": "bad"},
+                make_tool_error("bad", code="INVALID_PARAM"),
             ],
         ),
     ):
@@ -1836,7 +1837,7 @@ def test_upsert_many_error_clauses_match_created_and_edited():
             "plugin.draw.shapes._execute_upsert_shape",
             side_effect=[
                 {"status": "ok", "action": "edit", "index": 0, "name": "S1"},
-                {"status": "error", "code": "INVALID_PARAM", "error": "bad"},
+                make_tool_error("bad", code="INVALID_PARAM"),
             ],
         ),
     ):
@@ -1850,6 +1851,10 @@ def test_upsert_many_error_clauses_match_created_and_edited():
         )
     assert "earlier edits remain" in res_edit_fail["message"]
     assert "shapes created in this batch were removed" not in res_edit_fail["message"]
+    assert "bad" in res_edit_fail["message"]
+    assert res_edit_fail["details"]["item"] == 1
+    assert res_edit_fail["details"]["applied_edits"] == ["S1"]
+    assert "details" not in res_edit_fail["details"]
 
 
 def test_upsert_many_validate():
@@ -1947,3 +1952,20 @@ def test_get_summary_match_fields_and_shape_count():
 
         assert ShapeCount().execute(ctx)["count"] == 2
         assert ShapeCount().execute(ctx, match="sky_*")["count"] == 1
+
+
+def test_remove_shapes_skips_already_locked_undo_manager():
+    from plugin.draw.shapes import _remove_shapes
+
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    um = doc.getUndoManager.return_value
+    um.isLocked.return_value = True
+    page = MagicMock()
+    s = MagicMock()
+
+    _remove_shapes(page, [s], doc=doc)
+
+    page.remove.assert_called_once_with(s)
+    um.lock.assert_not_called()
+    um.unlock.assert_not_called()

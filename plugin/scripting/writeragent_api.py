@@ -2461,7 +2461,7 @@ class _ShapeProxy:
 
         Args:
             indices (optional): List of shape indices or Names to group.
-            match (optional): match groups every shape whose Name fits the pattern; name sets the group's Name.
+            match (optional): match groups every top-level shape whose Name fits the pattern; name sets the group's Name.
             name (optional): Optional unique Name for the resulting group.
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
         """

@@ -110,7 +110,7 @@ Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (creat
 ## Groups, `match`, and `ungroup`
 - `shape_get_summary(match=..., fields=...)` filters rows at every depth with a case-sensitive `fnmatch` glob on `Name` and keeps only the requested keys (`index` is always kept).
 - `shape_count(match=...)` counts top-level shapes without `match` (a group counts once), or every matching shape at any depth with `match`.
-- `shape_group(indices=..., match=..., name=...)` accepts `match` (or `indices`) and an optional unique `name`. Nested groups work via dotted indices, though DOCX export drops nested group names.
+- `shape_group(indices=..., match=..., name=...)` accepts `match` (top-level shapes) or `indices` and an optional unique `name`. Nested groups work via dotted indices, though DOCX export drops nested group names.
 - `shape_ungroup(index=..., name=...)` splits a top-level group back into its shapes and returns their `names`.
 
 ## Batch Calls and Undo

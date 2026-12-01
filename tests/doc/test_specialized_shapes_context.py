@@ -10,7 +10,7 @@ import pytest
 
 from plugin.doc.specialized_catalog import InnerToolCall
 from plugin.doc.specialized_shapes_context import format_shapes_canvas_context, summarize_shape_calls
-from plugin.framework.errors import DocumentDisposedError
+from plugin.framework.errors import DocumentDisposedError, make_tool_error
 from plugin.tests.testing_utils import DisposedException
 
 
@@ -495,3 +495,16 @@ def test_summarize_shape_calls_batch_upsert_and_delete_many():
     assert summary["shapes_deleted"] == 2
     assert summary["created_names"] == ["Tri1", "Tri2"]
     assert summary["changed_names"] == ["Tri1"]
+
+
+def test_summarize_shape_calls_failed_upsert_many_counts_applied_edits():
+    calls = [
+        InnerToolCall(
+            "shape_upsert_many",
+            make_tool_error("Item 1 failed: bad", code="INVALID_PARAM", item=1, applied_edits=["Title"]),
+            True,
+        ),
+    ]
+    summary = summarize_shape_calls(calls)
+    assert summary["shapes_changed"] == 1
+    assert summary["changed_names"] == ["Title"]
