@@ -19,10 +19,12 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import accept_all_changes, body_shape, list_redline_types, reject_all_changes
+from tests.writer.roundtrip import roundtrip
 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_export_keeps_bold_inside_odd_para_uno(ctx: Any, doc: Any) -> None:
     """Range export preserves emphasis even when the source paragraph carries unusual Para* values."""
     text = doc.getText()
