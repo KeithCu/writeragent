@@ -193,7 +193,7 @@ def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name:
         api.call_host_tool = orig_call
 
 
-@native_test
+@native_test(timeout=180)
 @with_native_doc("draw", reuse=False)
 def test_sample_sunset_draw_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
@@ -226,14 +226,14 @@ def test_sample_sunset_draw_uno(ctx, doc):
         api.call_host_tool = orig_call
 
 
-@native_test
+@native_test(timeout=90)
 @with_native_doc("draw", reuse=False)
 def test_sample_penguin_draw_uno(ctx, doc):
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
     _run_sample_twice_in_sandbox(ctx, doc, "draw", penguin_code, "PenguinFoldingEBike")
 
 
-@native_test
+@native_test(timeout=180)
 @with_native_doc("writer", reuse=False)
 def test_sample_sunset_writer_uno(ctx, doc):
     sunset_code = get_sample_script_templates()["LowPolySunset"]
@@ -246,7 +246,7 @@ def test_sample_sunset_writer_uno(ctx, doc):
         assert summary["pieces_created"] == 188, summary
 
 
-@native_test
+@native_test(timeout=90)
 @with_native_doc("writer", reuse=False)
 def test_sample_penguin_writer_uno(ctx, doc):
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
