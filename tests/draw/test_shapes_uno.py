@@ -579,6 +579,16 @@ def test_shape_upsert_fill_and_line_style_enums(ctx, doc):
     assert edit_res.get("status") == "ok", edit_res
     assert "warnings" not in edit_res, edit_res
     assert rect.getPropertyValue("FillStyle") == uno.Enum("com.sun.star.drawing.FillStyle", "NONE")
+    # With LineStyle SOLID and line_width=100, BoundRect includes the stroke (~+100).
+    assert edit_res["bbox"]["width"] >= 3090, edit_res["bbox"]
+
+    # Clearing line_style to 'none' removes the outline and drops stroke padding even though LineWidth stays 100.
+    noline_res = upsert.execute(tctx, action="edit", page=0, index=rect_res["index"], line_style="none")
+    assert noline_res.get("status") == "ok", noline_res
+    assert "warnings" not in noline_res, noline_res
+    assert rect.getPropertyValue("LineStyle") == uno.Enum("com.sun.star.drawing.LineStyle", "NONE")
+    assert abs(noline_res["bbox"]["width"] - 3000) <= 3, noline_res["bbox"]
+    assert abs(noline_res["bbox"]["height"] - 2000) <= 3, noline_res["bbox"]
 
     line_res = upsert.execute(
         tctx,
@@ -2055,6 +2065,74 @@ def _assert_polygon_placement(ctx, doc, doc_type):
     assert open_res["status"] == "ok", open_res
     open_row = GetDrawSummary().execute(tctx, match="poly_open")["shapes"][0]
     assert "PolyLineShape" in open_row["type"]
+
+    # Adjacent filled polygons with line_style='none' keep LineStyle NONE (even with line_color/line_width),
+    # do not pad bbox by line_width (only LO's inherent RecalcBoundRect margin: <=3 Draw, <=6 Writer),
+    # and round-trip shared integer vertices (including y=2500 and [3137, 2917]) with zero drift.
+    pts_a = [[1000, 1000], [5000, 1000], [3137, 2500]]
+    pts_b = [[1000, 2500], [3137, 2500], [3137, 2917]]
+    pts_c = [[3137, 2500], [5000, 2500], [3137, 2917]]
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    adj_a = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="polygon",
+        name="adj_a",
+        points=pts_a,
+        fill_color="#FF0000",
+        line_style="none",
+    )
+    adj_b = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="polygon",
+        name="adj_b",
+        points=pts_b,
+        fill_color="#00FF00",
+        line_color="#0000FF",
+        line_width=200,
+        line_style="none",
+    )
+    adj_c = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="polygon",
+        name="adj_c",
+        points=pts_c,
+        fill_color="#0000FF",
+        line_style="none",
+    )
+    for adj_res in (adj_a, adj_b, adj_c):
+        assert adj_res["status"] == "ok", adj_res
+    shape_a = settled_shape(page, adj_a["index"])
+    shape_b = settled_shape(page, adj_b["index"])
+    shape_c = settled_shape(page, adj_c["index"])
+
+    none_style = uno.Enum("com.sun.star.drawing.LineStyle", "NONE")
+    for s_obj in (shape_a, shape_b, shape_c):
+        assert s_obj.getPropertyValue("LineStyle") == none_style
+    assert 'stroke="none"' in _export_shape_svg(ctx, shape_b)
+
+    bbox_tol = 6 if doc_type == "writer" else 3
+    assert abs(adj_b["bbox"]["width"] - 2137) <= bbox_tol, adj_b["bbox"]
+    assert abs(adj_b["bbox"]["height"] - 417) <= bbox_tol, adj_b["bbox"]
+
+    poly_a = [(p.X, p.Y) for p in shape_a.getPropertyValue("PolyPolygon")[0][:3]]
+    poly_b = [(p.X, p.Y) for p in shape_b.getPropertyValue("PolyPolygon")[0][:3]]
+    poly_c = [(p.X, p.Y) for p in shape_c.getPropertyValue("PolyPolygon")[0][:3]]
+    # Shared vertices [3137, 2500] and [3137, 2917] match identically across all touching faces.
+    assert poly_a[2] == poly_b[1] == poly_c[0], (poly_a, poly_b, poly_c)
+    assert poly_b[2] == poly_c[2], (poly_b, poly_c)
+
+    ox, oy = poly_a[0][0] - 1000, poly_a[0][1] - 1000
+    assert [(x - ox, y - oy) for x, y in poly_a] == [tuple(p) for p in pts_a]
+    assert [(x - ox, y - oy) for x, y in poly_b] == [tuple(p) for p in pts_b]
+    assert [(x - ox, y - oy) for x, y in poly_c] == [tuple(p) for p in pts_c]
+    if doc_type == "draw":
+        assert (ox, oy) == (0, 0)
+        assert shape_b.getPosition().Y == 2500
+        row_b = GetDrawSummary().execute(tctx, match="adj_b")["shapes"][0]
+        assert row_b["y"] == 2500, row_b
 
 
 @native_test

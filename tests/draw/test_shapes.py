@@ -2013,6 +2013,7 @@ def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
         FillTransparence = None
         LineStyle = None
         LineColor = None
+        LineWidth = None
         LineTransparence = None
 
         def __init__(self, shape_type: str = "com.sun.star.drawing.RectangleShape") -> None:
@@ -2034,6 +2035,7 @@ def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
             shape,
             {
                 "line_color": "red",
+                "line_width": 100,
                 "line_style": "none",
                 "gradient": ["red", "green", "blue"],
                 "gradient_angle": 90,
@@ -2044,12 +2046,81 @@ def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
         )
     assert "flip_h" in failed
     assert shape.props["LineStyle"].value == "NONE"
+    assert shape.props["LineWidth"] == 100
     assert shape.props["FillStyle"].value == "GRADIENT"
     grad = shape.props["FillGradient"]
     assert grad.Angle == 900
     assert len(grad.ColorStops) == 3
     assert shape.props["FillTransparence"] == 40
     assert shape.props["LineTransparence"] == 70
+
+
+def test_write_points_uses_constant_writer_origin_and_exact_draw_points():
+    from plugin.draw.shapes import _write_points
+
+    class _FakePolyShape:
+        def __init__(self, *, origin=(0, 0), anchor=(0, 0), pos=(0, 0), locked_frame=False) -> None:
+            self._origin = origin
+            self._anchor = anchor
+            self._pos = pos
+            self._frame = (pos[0] + origin[0], pos[1] + origin[1])
+            self._locked_frame = locked_frame
+            self.set_position_calls: list[tuple[int, int]] = []
+            self.written: list[list[tuple[int, int]]] = []
+
+        def setPosition(self, pt) -> None:
+            self.set_position_calls.append((pt.X, pt.Y))
+            self._pos = (pt.X, pt.Y)
+            if not self._locked_frame:
+                self._frame = (pt.X + self._origin[0], pt.Y + self._origin[1])
+
+        def getPosition(self):
+            return SimpleNamespace(X=self._pos[0], Y=self._pos[1])
+
+        def getPropertyValue(self, name: str):
+            if name == "AnchorPosition":
+                return SimpleNamespace(X=self._anchor[0], Y=self._anchor[1])
+            if name == "FrameRect":
+                return SimpleNamespace(X=self._frame[0], Y=self._frame[1], Width=0, Height=0)
+            raise KeyError(name)
+
+    def _fake_invoke(shape, _method, args):
+        prop, val = args
+        assert prop == "PolyPolygon"
+        shape.written.append([(pt.X, pt.Y) for pt in val[0]])
+
+    with (
+        patch("plugin.draw.shapes.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.draw.shapes.uno_any", side_effect=lambda _t, v: v),
+        patch("plugin.draw.shapes.Point", side_effect=lambda x, y: SimpleNamespace(X=x, Y=y)),
+    ):
+        draw_shape = _FakePolyShape()
+        _write_points(draw_shape, [[1000, 2500], [5000, 2500], [3000, 5000]], writer=False)
+        assert draw_shape.set_position_calls == []
+        assert draw_shape.written == [[(1000, 2500), (5000, 2500), (3000, 5000)]]
+
+        # Two Writer polygons with different min_x/min_y share one constant layout origin.
+        w1 = _FakePolyShape(origin=(2501, 2501), anchor=(501, 501), pos=(1000, 1000))
+        w2 = _FakePolyShape(origin=(2501, 2501), anchor=(501, 501), pos=(3137, 2500))
+        _write_points(w1, [[1000, 1000], [5000, 1000], [3137, 2500]], writer=True)
+        _write_points(w2, [[3137, 2500], [5000, 2500], [4000, 4000]], writer=True)
+        assert w1.set_position_calls == [(0, 0)]
+        assert w2.set_position_calls == [(0, 0)]
+        assert w1.written == [[(3501, 3501), (7501, 3501), (5638, 5001)]]
+        assert w2.written == [[(5638, 5001), (7501, 5001), (6501, 6501)]]
+        assert w1.written[0][2] == w2.written[0][0]
+
+        # Fresh Writer shape under lockControllers() has AnchorPosition=(0,0) and writes unshifted.
+        w_new_locked = _FakePolyShape(origin=(0, 0), anchor=(0, 0), pos=(3137, 2500), locked_frame=True)
+        _write_points(w_new_locked, [[3137, 2500], [5000, 2500], [4000, 4000]], writer=True, locked=True)
+        assert w_new_locked.set_position_calls == []
+        assert w_new_locked.written == [[(3137, 2500), (5000, 2500), (4000, 4000)]]
+
+        # Already-positioned Writer shape edited under lockControllers() keeps FrameRect - Position without moving.
+        w_edit_locked = _FakePolyShape(origin=(2501, 2501), anchor=(501, 501), pos=(1000, 1000), locked_frame=True)
+        _write_points(w_edit_locked, [[3137, 2500], [5000, 2500], [4000, 4000]], writer=True, locked=True)
+        assert w_edit_locked.set_position_calls == []
+        assert w_edit_locked.written == [[(5638, 5001), (7501, 5001), (6501, 6501)]]
 
 
 def test_get_summary_match_fields_and_shape_count():

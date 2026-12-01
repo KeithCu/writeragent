@@ -240,13 +240,21 @@ def custom_geometry_is_empty(geom: dict[str, Any]) -> bool:
 def shape_bbox(shape: Any, *, writer: bool) -> dict[str, int] | None:
     """Painted bounding box in the same coordinate frame as ``getPosition()``.
 
-    ``BoundRect`` (``svx/source/unodraw/unoshape.cxx`` ``getPropertyValueImpl``,
-    ``OWN_ATTR_BOUNDRECT``) returns ``GetCurrentBoundRect()`` in layout coordinates.
-    In Writer, layout coordinates include the page offset and ``DOCUMENTBORDER``
-    (``sw/inc/swtypes.hxx:80``), whereas ``getPosition()`` returns
-    ``SwXShape::GetAttrPosition`` (``sw/source/core/unocore/unodraw.cxx``),
-    relative to the orientation frame. Subtracting ``FrameRect.TL - Position``
-    maps ``BoundRect`` back into ``getPosition()``'s frame.
+    ``BoundRect`` (``svx/source/unodraw/unoshape.cxx:2634-2646``,
+    ``OWN_ATTR_BOUNDRECT``) returns ``SdrObject::GetCurrentBoundRect()`` in
+    layout coordinates. ``SdrObject::RecalcBoundRect()``
+    (``svx/source/svdraw/svdobj.cxx:1040-1074``) applies ``floor``/``ceil`` to
+    the primitives' ``B2DRange`` in pool units (1/100 mm in Draw; twips in
+    Writer, where 1 twip ≈ 1.76 × 1/100 mm) and VCL's ``tools::Rectangle``
+    uses inclusive endpoints (``GetWidth() = Right - Left + 1``), so ``bbox``
+    can exceed the set size by 1–3 units in Draw (up to 6 in Writer) even when
+    ``LineStyle`` is ``NONE`` (``LineWidth`` does not pad ``BoundRect`` when
+    ``LineStyle`` is ``NONE``). In Writer, layout coordinates include the page
+    offset and ``DOCUMENTBORDER`` (``sw/inc/swtypes.hxx:80``), whereas
+    ``getPosition()`` returns ``SwXShape::GetAttrPosition``
+    (``sw/source/core/unocore/unodraw.cxx:2425-2463``), relative to the
+    orientation frame. Subtracting ``FrameRect.TL - Position`` maps
+    ``BoundRect`` back into ``getPosition()``'s frame.
     """
     def _read_bound() -> tuple[int, int, int, int]:
         bound = shape.getPropertyValue("BoundRect")

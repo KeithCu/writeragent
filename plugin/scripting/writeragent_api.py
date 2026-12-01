@@ -2458,7 +2458,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_fill_fields", page=page, fields=fields))
 
     def get_summary(self, *, page: int | None = None, match: str | None = None, fields: list[str] | None = None) -> _Item:
-        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
+        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. LibreOffice's BoundRect rounds in its internal units (twips in Writer, 1/100 mm in Draw) with inclusive bounds, so bbox can exceed the set size by 1-3 units in Draw (up to 6 in Writer) even with line_style='none', and Writer x/y/width/height round to twips (±1). For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
@@ -2523,7 +2523,7 @@ class _ShapeProxy:
             transparency (optional): Fill transparency in percent (0 opaque, 100 invisible).
             line_color (optional): Line border color.
             line_width (optional): Line width, 1/100 mm.
-            line_style (optional): 'none' removes the outline even when line_color or line_width is passed. One of: solid, none.
+            line_style (optional): 'none' removes the outline even when line_color or line_width is passed. Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20). One of: solid, none.
             line_transparency (optional): Line transparency in percent (0 opaque, 100 invisible).
             line_start (optional): Arrowhead at the start of a line or connector ('none' clears). One of: none, arrow.
             line_end (optional): Arrowhead at the end of a line or connector ('none' clears). One of: none, arrow.

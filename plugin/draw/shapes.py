@@ -254,6 +254,7 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         "Returns a summary of shapes on the active or specified page. "
         'Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. '
         "Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. "
+        "LibreOffice's BoundRect rounds in its internal units (twips in Writer, 1/100 mm in Draw) with inclusive bounds, so bbox can exceed the set size by 1-3 units in Draw (up to 6 in Writer) even with line_style='none', and Writer x/y/width/height round to twips (±1). "
         "For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. "
         "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). "
         "Writer pictures, frames and embedded objects are listed without x, y, width or height; "
@@ -330,18 +331,34 @@ def _is_line_shape_type(shape_type: str | None) -> bool:
     return name == "LineShape" or name == "line"
 
 
-def _write_points(shape: Any, points: Any) -> None:
+def _write_points(shape: Any, points: Any, *, writer: bool = False, locked: bool = False) -> None:
     """Write ``PolyPolygon`` points in the caller's coordinate frame.
 
-    Writer's ``SwXShape::getPosition`` returns anchor-relative coords while
-    ``PolyPolygon`` is in layout page coords. Writing once, reading
-    ``getPosition()``, and rewriting when ``min(points) - getPosition()`` is
-    non-zero puts both Draw/Calc (delta 0) and Writer at the caller's coords.
+    In Draw/Impress/Calc, ``PolyPolygon`` is already in page coordinates. In
+    Writer, ``PolyPolygon`` is in layout coordinates (offset by page position,
+    ``DOCUMENTBORDER``, and margins when ``origin='margin'``) while
+    ``getPosition()`` returns anchor-relative integer twips
+    (``SwXShape::GetAttrPosition``, ``sw/source/core/unocore/unodraw.cxx:2425-2463``).
+    Reading ``FrameRect - getPosition()`` at ``Point(0, 0)`` yields one
+    constant layout origin for every shape on the page, avoiding per-shape ±1
+    twip-rounding drift between adjacent polygons sharing vertices. Under
+    ``lockControllers()``, newly added shapes still have ``AnchorPosition == (0, 0)``
+    (``unodraw.cxx:2304-2306``) so Writer applies the layout offset on unlock,
+    and already-positioned edits read their existing ``FrameRect - getPosition()``
+    without calling ``setPosition`` (which does not move ``FrameRect`` while locked).
     """
     pairs = [(int(pt[0]), int(pt[1])) for pt in points]
-    min_x = min(px for px, _py in pairs)
-    min_y = min(py for _px, py in pairs)
-    pts = (tuple(Point(px, py) for px, py in pairs),)
+    ox = oy = 0
+    if writer:
+        ap = uno_read(lambda: shape.getPropertyValue("AnchorPosition"), None)
+        if ap is not None and (int(ap.X) != 0 or int(ap.Y) != 0):
+            if not locked:
+                shape.setPosition(Point(0, 0))
+            fr = shape.getPropertyValue("FrameRect")
+            pos = shape.getPosition()
+            ox = int(fr.X) - int(pos.X)
+            oy = int(fr.Y) - int(pos.Y)
+    pts = (tuple(Point(px + ox, py + oy) for px, py in pairs),)
     # Bare tuples raise IllegalArgumentException through pyuno's Any-typed setPropertyValue,
     # and PyUNO rejects uno.Any outside uno.invoke.
     uno.invoke(
@@ -349,16 +366,6 @@ def _write_points(shape: Any, points: Any) -> None:
         "setPropertyValue",
         cast("Any", ("PolyPolygon", uno_any("[][]com.sun.star.awt.Point", pts))),
     )
-    pos = shape.getPosition()
-    dx = min_x - int(pos.X)
-    dy = min_y - int(pos.Y)
-    if dx != 0 or dy != 0:
-        shifted = (tuple(Point(px + dx, py + dy) for px, py in pairs),)
-        uno.invoke(
-            shape,
-            "setPropertyValue",
-            cast("Any", ("PolyPolygon", uno_any("[][]com.sun.star.awt.Point", shifted))),
-        )
 
 
 def _apply_z(shape: Any, parent: Any, z: str | int) -> int:
@@ -997,7 +1004,15 @@ class UpsertShape(_AnyDocumentShapeTool):
             "transparency": {"type": "integer", "description": "Fill transparency in percent (0 opaque, 100 invisible)."},
             "line_color": color_param("Line border color"),
             "line_width": {"type": "integer", "description": "Line width, 1/100 mm"},
-            "line_style": {"type": "string", "enum": ["solid", "none"], "description": "'none' removes the outline even when line_color or line_width is passed."},
+            "line_style": {
+                "type": "string",
+                "enum": ["solid", "none"],
+                "description": (
+                    "'none' removes the outline even when line_color or line_width is passed. "
+                    "Touching fill-only polygons can still show thin anti-aliasing seams in LibreOffice; "
+                    "to close seams between adjacent faces, match line_color to fill_color with a thin line_width (e.g. 15-20)."
+                ),
+            },
             "line_transparency": {"type": "integer", "description": "Line transparency in percent (0 opaque, 100 invisible)."},
             **_ARROWHEAD_PROPERTIES,
             "text_color": color_param("Text character color"),
@@ -1223,8 +1238,9 @@ def _execute_upsert_shape(
                 # Left on, the first text written later resizes the box to the text.
                 _clamp_shape_text_autogrow(shape, apply_autofit=False)
 
+            locked = writer and ctx.doc.hasControllersLocked() is True
             if points is not None:
-                _write_points(shape, points)
+                _write_points(shape, points, writer=writer, locked=locked)
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape, names=taken_names)
@@ -1238,7 +1254,7 @@ def _execute_upsert_shape(
                 # Once a LineShape is on the page, setSize with a negative span rescales/flips
                 # relative to its existing box (and Writer ignores negative direction), so
                 # endpoints must go through PolyPolygon instead.
-                _write_points(shape, ((x, y), (x + width, y + height)))
+                _write_points(shape, ((x, y), (x + width, y + height)), writer=writer, locked=locked)
             _apply_rotation(shape, kwargs, failed_props, is_create=True)
             if writer and invalidate:
                 _try_writer_invalidate_and_pump(ctx.doc)
@@ -1328,6 +1344,8 @@ def _execute_upsert_shape(
         if err is not None:
             return err
 
+        writer = is_writer(ctx.doc)
+        locked = writer and ctx.doc.hasControllersLocked() is True
         if "points" in kwargs:
             if not _is_point_shape(shape.getShapeType()):
                 return make_tool_error(
@@ -1335,7 +1353,7 @@ def _execute_upsert_shape(
                     code="INVALID_PARAM",
                     parameter="points",
                 )
-            _write_points(shape, kwargs["points"])
+            _write_points(shape, kwargs["points"], writer=writer, locked=locked)
         cur_size = shape.getSize() if has_size else None
         target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
         target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0
@@ -1348,7 +1366,7 @@ def _execute_upsert_shape(
 
         if has_size:
             if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)))
+                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), writer=writer, locked=locked)
             else:
                 if has_pos or box_x != target_x or box_y != target_y:
                     shape.setPosition(Point(box_x, box_y))
@@ -1363,7 +1381,7 @@ def _execute_upsert_shape(
             taken_names.add(new_name)
         if "text" in kwargs and has_size:
             if is_line:
-                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)))
+                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)), writer=writer, locked=locked)
             else:
                 shape.setSize(Size(target_w, target_h))
         if turned is not None:
@@ -1377,7 +1395,7 @@ def _execute_upsert_shape(
             shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
 
         result = {"status": "ok", "action": "edit", "message": "Shape updated", "page": actual_idx, "index": shape_idx, "name": shape.Name or ""}
-        bbox = shape_bbox(shape, writer=is_writer(ctx.doc))
+        bbox = shape_bbox(shape, writer=writer)
         if bbox is not None:
             result["bbox"] = bbox
         if failed_props:
