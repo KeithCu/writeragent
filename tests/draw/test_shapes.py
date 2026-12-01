@@ -478,6 +478,12 @@ def test_shape_tools_propagate_resolve_page_errors(tool_cls, kwargs, is_disposed
             id="rotation-origin-without-angle",
         ),
         pytest.param(
+            {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_angle": None, "rotation_origin": "top_left"},
+            False,
+            ("rotation_angle",),
+            id="rotation-origin-with-null-angle",
+        ),
+        pytest.param(
             {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10, "rotation_angle": 45, "rotation_origin": "corner"},
             False,
             ("rotation_origin",),
@@ -1652,6 +1658,7 @@ def test_shape_upsert_edit_refuses_x_on_as_character_page_shape():
     shape.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
     shape.getPosition.return_value = SimpleNamespace(X=100, Y=200)
     shape.getSize.return_value = SimpleNamespace(Width=500, Height=600)
+    shape.getPropertyValue.side_effect = lambda k: 0 if k == "RotateAngle" else None
     page = MagicMock()
     page.getCount.return_value = 1
     page.getByIndex.return_value = shape
@@ -1692,9 +1699,10 @@ def test_shape_upsert_edit_refuses_non_center_rotation_origin_on_as_character_pa
 
     shape = MagicMock()
     shape.Name = "InlineBox"
-    shape.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    shape.getShapeType.return_value = "com.sun.star.drawing.PolyPolygonShape"
     shape.getPosition.return_value = SimpleNamespace(X=0, Y=200)
     shape.getSize.return_value = SimpleNamespace(Width=500, Height=600)
+    shape.getPropertyValue.side_effect = lambda k: 0 if k == "RotateAngle" else None
     page = MagicMock()
     page.getCount.return_value = 1
     page.getByIndex.return_value = shape
@@ -1706,13 +1714,67 @@ def test_shape_upsert_edit_refuses_non_center_rotation_origin_on_as_character_pa
     ):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
         out = UpsertShape().execute(
-            ctx, action="edit", index=0, rotation_angle=45, rotation_origin="top_left"
+            ctx,
+            action="edit",
+            index=0,
+            points=[[0, 0], [100, 0], [100, 100]],
+            rotation_angle=45,
+            rotation_origin="top_left",
         )
 
         assert out["status"] == "error"
         assert out["code"] == "INVALID_PARAM"
         assert out["details"]["parameter"] == "rotation_origin"
         shape.setPosition.assert_not_called()
+        poly_calls = [c for c in shape.setPropertyValue.call_args_list if c.args and c.args[0] == "PolyPolygon"]
+        assert poly_calls == []
+
+
+def test_shape_upsert_edit_refuses_non_center_rotation_origin_when_unflipping():
+    from types import SimpleNamespace
+
+    shape = MagicMock()
+    shape.Name = "FlippedBox"
+    shape.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+    shape.getPosition.return_value = SimpleNamespace(X=100, Y=200)
+    shape.getSize.return_value = SimpleNamespace(Width=500, Height=600)
+    shape.getPropertyValue.side_effect = lambda k: (
+        [SimpleNamespace(Name="MirroredX", Value=True)] if k == "CustomShapeGeometry" else (0 if k == "RotateAngle" else None)
+    )
+    page = MagicMock()
+    page.getCount.return_value = 1
+    page.getByIndex.return_value = shape
+    ctx = MagicMock()
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        out = UpsertShape().execute(
+            ctx,
+            action="edit",
+            index=0,
+            flip_h=False,
+            rotation_angle=30,
+            rotation_origin="top_left",
+        )
+
+        assert out["status"] == "error"
+        assert out["code"] == "INVALID_PARAM"
+        assert out["details"]["parameter"] == "rotation_origin"
+        shape.setPropertyValue.assert_not_called()
+
+
+def test_apply_rotation_records_failure_when_position_unreadable():
+    from plugin.draw.shapes import _apply_rotation
+
+    shape = MagicMock()
+    shape.RotateAngle = 0
+    shape.getPosition.return_value = None
+    shape.getSize.return_value = None
+    failed: list[str] = []
+    _apply_rotation(shape, {"rotation_angle": 45, "rotation_origin": "top_left"}, failed)
+    assert failed == ["rotation_angle"]
+    shape.setPropertyValue.assert_not_called()
 
 
 def test_shape_align_and_distribute_refuse_inline_page_shapes():

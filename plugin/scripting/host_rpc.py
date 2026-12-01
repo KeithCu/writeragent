@@ -165,7 +165,7 @@ def _array_methods(api: ModuleType) -> dict[str, tuple[str, Any]]:
     """Map each ``ARRAY_METHODS`` base tool name to ``(wa_namespace, proxy_method)``."""
     return {
         tool_name: (namespace, getattr(getattr(api, namespace), method_name))
-        for tool_name, (namespace, method_name) in getattr(api, "ARRAY_METHODS", {}).items()
+        for tool_name, (namespace, method_name) in api.ARRAY_METHODS.items()
     }
 
 

@@ -386,6 +386,7 @@ def _apply_z(shape: Any, parent: Any, z: str | int) -> int:
 
 
 def _turn(dx: float, dy: float, degrees: float) -> tuple[float, float]:
+    """Turn (dx, dy) counter-clockwise on screen with y pointing down."""
     rad = math.radians(degrees)
     c, s = math.cos(rad), math.sin(rad)
     return c * dx + s * dy, -s * dx + c * dy
@@ -405,14 +406,14 @@ def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, .
     ``nAngle - GetRotateAngle()``. Writer's ``Transformation`` setter is not used
     because its getter and setter use different coordinate frames.
     """
+    # LibreOffice RotateAngle is in 1/100ths of a degree.
     new = int(angle * 100)
     if origin == "center":
         shape.setPropertyValue("RotateAngle", new)
         return
     g = shape_geometry(shape)
     if g is None:
-        shape.setPropertyValue("RotateAngle", new)
-        return
+        raise ValueError("rotation_origin needs a readable position")
     cx = g["x"] + g["width"] / 2
     cy = g["y"] + g["height"] / 2
     if origin == "top_left":
@@ -427,12 +428,12 @@ def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, .
 
 def _apply_rotation(shape: Any, kwargs: dict[str, Any], failed_props: list[str]) -> None:
     if kwargs.get("rotation_angle") is not None and hasattr(shape, "RotateAngle"):
-        origin = kwargs.get("rotation_origin", "center")
+        origin = kwargs.get("rotation_origin") or "center"
         _try(failed_props, "rotation_angle", lambda: _rotate(shape, kwargs["rotation_angle"], origin))
 
 
 def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str | None) -> dict[str, Any] | None:
-    if kwargs.get("rotation_origin", "center") == "center":
+    if (kwargs.get("rotation_origin") or "center") == "center":
         return None
     if _x_follows_text(addr, shape):
         return make_tool_error(
@@ -441,7 +442,7 @@ def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str |
             parameter="rotation_origin",
         )
     geom = custom_shape_geometry(shape)
-    if kwargs.get("flip_h", geom.get("MirroredX") is True) or kwargs.get("flip_v", geom.get("MirroredY") is True):
+    if kwargs.get("flip_h") or geom.get("MirroredX") is True or kwargs.get("flip_v") or geom.get("MirroredY") is True:
         return make_tool_error(
             "Flipped custom shapes mirror their stored angle in LibreOffice; use rotation_origin='center'.",
             code="INVALID_PARAM",
@@ -1096,10 +1097,10 @@ class UpsertShape(_AnyDocumentShapeTool):
         elif "gradient_angle" in kwargs:
             return False, "Parameter 'gradient_angle' requires 'gradient'"
 
-        if "rotation_origin" in kwargs:
-            if "rotation_angle" not in kwargs:
+        ro = kwargs.get("rotation_origin")
+        if ro is not None:
+            if kwargs.get("rotation_angle") is None:
                 return False, "Parameter 'rotation_origin' requires 'rotation_angle'."
-            ro = kwargs["rotation_origin"]
             if isinstance(ro, str):
                 if ro not in ("center", "top_left"):
                     return False, "Parameter 'rotation_origin' must be 'center', 'top_left' or an [x, y] pair"
@@ -1284,15 +1285,6 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         if "index" in kwargs and new_name and new_name != str(shape.Name or "").strip() and new_name in page_shape_names(page):
             return _name_taken_error(new_name)
 
-        if "points" in kwargs:
-            if not _is_point_shape(shape.getShapeType()):
-                return make_tool_error(
-                    f"Parameter 'points' is only supported on polygon and line shapes, not {shape.getShapeType()!r}.",
-                    code="INVALID_PARAM",
-                    parameter="points",
-                )
-            _write_points(shape, kwargs["points"])
-
         has_pos = "x" in kwargs or "y" in kwargs
         has_size = "width" in kwargs or "height" in kwargs
         is_line = _is_line_shape_type(shape.getShapeType())
@@ -1317,6 +1309,15 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         err = _rotation_origin_error(shape, kwargs, shape_idx)
         if err is not None:
             return err
+
+        if "points" in kwargs:
+            if not _is_point_shape(shape.getShapeType()):
+                return make_tool_error(
+                    f"Parameter 'points' is only supported on polygon and line shapes, not {shape.getShapeType()!r}.",
+                    code="INVALID_PARAM",
+                    parameter="points",
+                )
+            _write_points(shape, kwargs["points"])
         cur_size = shape.getSize() if has_size else None
         target_x = kwargs.get("x", cur_x) if cur_pos is not None else 0
         target_y = kwargs.get("y", cur_y) if cur_pos is not None else 0

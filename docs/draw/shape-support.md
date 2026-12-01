@@ -100,7 +100,7 @@ All coordinates and sizes are in **1/100 mm** (`1000` = 1 cm).
 `rotation_angle` is in degrees, **counter-clockwise** on screen, about `rotation_origin` (matching `RotationDescriptor.idl`).
 - `rotation_origin` accepts `'center'` (default), `'top_left'` (the shape's own top-left corner), or `[x, y]` in the same coordinates as `x` and `y`, on both create and edit.
 - Both **Writer** and **Draw/Impress** turn about the box centre (or the requested `rotation_origin`).
-- Flipped `CustomShape` presets store a mirrored `RotateAngle` in LibreOffice (`36000 - a` for `flip_h`, `18000 - a` for `flip_v`), so non-centre `rotation_origin` is refused on flipped presets and on page-level `AS_CHARACTER` shapes.
+- Flipped `CustomShape` presets store a mirrored `RotateAngle` in LibreOffice (`36000 - a` for `flip_h`, `18000 - a` for `flip_v`), so non-centre `rotation_origin` is refused on flipped presets. Writer ignores x for character-anchored shapes (`SwXShape::GetAttrPosition`), so non-centre `rotation_origin` is also refused on page-level `AS_CHARACTER` shapes.
 
 ## Polygons and Presets
 - `shape_type='triangle'` is an alias for `isosceles-triangle`.
