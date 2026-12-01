@@ -210,20 +210,30 @@ def main() -> dict[str, object]:
 
     t_create_start = time.time()
     scene = SunsetScene()
-    grid_rng = random.Random(7)
-    sun_cx, sun_cy, sun_radius = 10500, HORIZON_Y, 2200
+    grouped = False
+    try:
+        grid_rng = random.Random(7)
+        sun_cx, sun_cy, sun_radius = 10500, HORIZON_Y, 2200
 
-    build_sky(scene, grid_rng)
-    build_sun(scene, sun_cx, sun_cy, sun_radius)
-    build_mountains(scene)
-    build_water(scene, grid_rng, sun_cx)
-    scene.create_pieces()
-    t_create = time.time() - t_create_start
+        build_sky(scene, grid_rng)
+        build_sun(scene, sun_cx, sun_cy, sun_radius)
+        build_mountains(scene)
+        build_water(scene, grid_rng, sun_cx)
+        scene.create_pieces()
+        t_create = time.time() - t_create_start
 
-    if scene.refs:
-        group_result, group_error = group_shapes(scene.refs, GROUP_NAME)
-    else:
-        group_result, group_error = None, None
+        if scene.refs:
+            group_result, group_error = group_shapes(scene.refs, GROUP_NAME)
+            grouped = group_error is None
+        else:
+            group_result, group_error = None, None
+    finally:
+        # Remove any ungrouped pieces left behind if creation or grouping failed.
+        if scene.refs and not grouped:
+            try:
+                wa.shape.delete_many(indices=scene.refs)
+            except Exception as cleanup_exc:
+                print(f"Cleanup failed: {cleanup_exc}")
 
     summary = wa.shape.get_summary()
     top_level = [{k: v for k, v in dict(shape).items() if k != "children"} for shape in summary["shapes"]]
@@ -243,5 +253,6 @@ def main() -> dict[str, object]:
     }
 
 
+# Guard lets tests load this file without drawing; Run Python Script executes it as __main__.
 if __name__ == "__main__":
     print(json.dumps(main(), indent=2))

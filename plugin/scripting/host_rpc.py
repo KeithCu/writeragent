@@ -64,7 +64,7 @@ _NAMED_SCRIPT_TOOLS = frozenset({"get_named_python_script", "list_named_python_s
 WRITERAGENT_HELP_TOOL = "writeragent_help"
 
 
-def _api_module() -> ModuleType | None:
+def writeragent_api_module() -> ModuleType | None:
     """The generated ``writeragent_api`` proxy module, or ``None`` when this build omits it.
 
     LibrePy ships ``host_rpc`` without the proxy. Callers treat ``None`` as
@@ -97,7 +97,7 @@ def domain_proxy_tool_names(python_tool_domain: str) -> frozenset[str] | None:
     ``None`` means ``writeragent_api`` is not in this build (LibrePy). An empty
     set means the name is not a ``DOMAIN_TOOLS`` key.
     """
-    api = _api_module()
+    api = writeragent_api_module()
     return None if api is None else _domain_names(api.DOMAIN_TOOLS, python_tool_domain)
 
 
@@ -141,7 +141,7 @@ def resolve_allowed_tools(python_tool_domain: str | None) -> frozenset[str] | No
     if not parts:
         return frozenset()
 
-    api = _api_module()
+    api = writeragent_api_module()
     if api is None:
         return None
 
@@ -228,7 +228,7 @@ def _color_proxy_methods(api: Any) -> list[tuple[str, Any]]:
 
 @functools.lru_cache(maxsize=16)
 def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
-    api = _api_module()
+    api = writeragent_api_module()
     if api is None:
         # LibrePy: no proxy, so no catalog.
         return ""
@@ -276,7 +276,7 @@ def format_script_api_help(
     Shares ``_format_proxy_entry`` with ``format_script_api_catalog`` so the
     runtime help output cannot drift from the prompt catalog.
     """
-    api = _api_module()
+    api = writeragent_api_module()
     methods = _proxy_methods_by_tool(api) if api is not None else {}
     array_methods = _array_methods(api) if api is not None else {}
     if not methods:

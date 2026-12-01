@@ -6,10 +6,13 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
-import sys
+import json
 
 import plugin.scripting.writeragent_api as api
+from plugin.framework.uno_bootstrap import register_alias_importer
 from plugin.scripting.sample_scripts import get_sample_script_templates
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 
@@ -159,13 +162,11 @@ def test_image_get_array_draw_page_uno(ctx, doc):
         api.call_host_tool = orig
 
 
-@native_test
-@with_native_doc("draw", reuse=False)
-def test_sample_scripts_draw_uno(ctx, doc):
+def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name: str) -> list[dict]:
+    """Run a sample script twice through the Run Python Script sandbox and verify group uniqueness."""
+    register_alias_importer()
     orig_call = api.call_host_tool
-    orig_wa = sys.modules.get("writeragent")
-    api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
-    sys.modules["writeragent"] = api
+    api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type=doc_type)
     try:
         api.shape.upsert(
             "create",
@@ -178,29 +179,75 @@ def test_sample_scripts_draw_uno(ctx, doc):
             height=1000,
             fill_color="#00AA00",
         )
-        templates = get_sample_script_templates()
+        runs: list[dict] = []
+        for _run_idx in range(2):
+            res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=55))
+            assert res["status"] == "ok", res
+            assert res.get("result") is None, res
+            runs.append(res)
+            top_names = [s["name"] for s in api.shape.get_summary()["shapes"] if isinstance(s["index"], int)]
+            assert top_names.count("KeepMe") == 1, top_names
+            assert top_names.count(group_name) == 1, top_names
+        return runs
+    finally:
+        api.call_host_tool = orig_call
 
-        # Run LowPolySunset in batch mode twice; verify 188 polygons, group name, and KeepMe survival.
-        sunset_ns: dict = {"__name__": "low_poly_sunset"}
-        exec(compile(templates["LowPolySunset"], "low_poly_sunset.py", "exec"), sunset_ns)
-        assert "result" not in sunset_ns
-        sunset_ns["BATCH_CREATE"] = True
-        first_run = sunset_ns["main"]()
-        assert first_run["errors"] == [], first_run
-        assert first_run["group_err"] is None, first_run
-        assert first_run["pieces_created"] == 188, first_run
 
-        second_run = sunset_ns["main"]()
-        assert second_run["errors"] == [], second_run
-        assert second_run["group_err"] is None, second_run
-        assert second_run["pieces_created"] == 188, second_run
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_sample_sunset_draw_uno(ctx, doc):
+    sunset_code = get_sample_script_templates()["LowPolySunset"]
+    runs = _run_sample_twice_in_sandbox(ctx, doc, "draw", sunset_code, "LowPolySunset")
+    for run in runs:
+        summary = json.loads(run["stdout"])
+        assert summary["batch"] is False, summary
+        assert summary["errors"] == [], summary
+        assert summary["group_err"] is None, summary
+        assert summary["pieces_created"] == 188, summary
 
+    # Extra case: batch upsert_many path replaces the same group cleanly.
+    batch_code = sunset_code.replace("BATCH_CREATE = False", "BATCH_CREATE = True", 1)
+    register_alias_importer()
+    orig_call = api.call_host_tool
+    api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=batch_code, timeout_sec=55))
+        assert res["status"] == "ok", res
+        assert res.get("result") is None, res
+        summary = json.loads(res["stdout"])
+        assert summary["batch"] is True, summary
+        assert summary["errors"] == [], summary
+        assert summary["group_err"] is None, summary
+        assert summary["pieces_created"] == 188, summary
         top_names = [s["name"] for s in api.shape.get_summary()["shapes"] if isinstance(s["index"], int)]
         assert top_names.count("KeepMe") == 1, top_names
         assert top_names.count("LowPolySunset") == 1, top_names
     finally:
         api.call_host_tool = orig_call
-        if orig_wa is None:
-            sys.modules.pop("writeragent", None)
-        else:
-            sys.modules["writeragent"] = orig_wa
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_sample_penguin_draw_uno(ctx, doc):
+    penguin_code = get_sample_script_templates()["Penguin E-Bike"]
+    _run_sample_twice_in_sandbox(ctx, doc, "draw", penguin_code, "PenguinFoldingEBike")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_sample_sunset_writer_uno(ctx, doc):
+    sunset_code = get_sample_script_templates()["LowPolySunset"]
+    runs = _run_sample_twice_in_sandbox(ctx, doc, "writer", sunset_code, "LowPolySunset")
+    for run in runs:
+        summary = json.loads(run["stdout"])
+        assert summary["batch"] is False, summary
+        assert summary["errors"] == [], summary
+        assert summary["group_err"] is None, summary
+        assert summary["pieces_created"] == 188, summary
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_sample_penguin_writer_uno(ctx, doc):
+    penguin_code = get_sample_script_templates()["Penguin E-Bike"]
+    _run_sample_twice_in_sandbox(ctx, doc, "writer", penguin_code, "PenguinFoldingEBike")

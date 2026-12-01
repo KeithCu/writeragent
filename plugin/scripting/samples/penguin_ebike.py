@@ -162,6 +162,12 @@ SHAPES = [
     ("EyePatchBack",    "ellipse",    9800,  2500,   500,   500, FILL(WHITE, WHITE, 20)),
     ("PupilFront",      "ellipse",   10650,  2650,   200,   200, FILL(BLACK, BLACK, 10)),
     ("PupilBack",       "ellipse",   10000,  2650,   200,   200, FILL(BLACK, BLACK, 10)),
+    # Flipper: angled downward (~22 deg CW) from the penguin's shoulder to the grip
+    ("Flipper",         "round-rectangle", 9950, 5785, 2500, 460,
+     dict(rotation_angle=338, **FILL(BLACK, BLACK, 30))),
+    # Beak: triangle 850 wide x 499 tall, turned 270 degrees so the tip points forward
+    ("Beak",            "isosceles-triangle", 10952, 2850, 850, 499,
+     dict(rotation_angle=270, **FILL(ORANGE, ORANGE, 20))),
 ]
 
 # Remove only a previous drawing of this scene, leaving other shapes intact.
@@ -169,49 +175,27 @@ if wa.shape.count(match=GROUP_NAME)["count"]:
     wa.shape.delete_many(match=GROUP_NAME)
 
 indices = []
-for _label, shape_type, x, y, w, h, style in SHAPES:
-    created = wa.shape.upsert(
-        "create",
-        origin="page",
-        shape_type=shape_type,
-        x=x,
-        y=y,
-        width=w,
-        height=h,
-        **style,
-    )
-    indices.append(int(created["index"]))
-
-# Flipper: angled downward (~22 deg CW) from the penguin's shoulder to the grip
-flipper = wa.shape.upsert(
-    "create",
-    origin="page",
-    shape_type="round-rectangle",
-    x=9950,
-    y=5785,
-    width=2500,
-    height=460,
-    rotation_angle=338,
-    **FILL(BLACK, BLACK, 30),
-)
-indices.append(int(flipper["index"]))
-
-# Beak: a triangle 850 wide x 499 tall, turned 270 degrees so the tip points
-# forward. Centered on (11377, 3100). Falls back to a diamond if unavailable.
-beak = dict(
-    origin="page",
-    x=10952,
-    y=2850,
-    width=850,
-    height=499,
-    rotation_angle=270,
-    **FILL(ORANGE, ORANGE, 20),
-)
 try:
-    created_beak = wa.shape.upsert("create", shape_type="isosceles-triangle", **beak)
-except RuntimeError:
-    created_beak = wa.shape.upsert("create", shape_type="diamond", **beak)
-indices.append(int(created_beak["index"]))
+    for _label, shape_type, x, y, w, h, style in SHAPES:
+        created = wa.shape.upsert(
+            "create",
+            origin="page",
+            shape_type=shape_type,
+            x=x,
+            y=y,
+            width=w,
+            height=h,
+            **style,
+        )
+        indices.append(int(created["index"]))
+    wa.shape.group(indices=indices, name=GROUP_NAME)
+except Exception:
+    # Remove any ungrouped pieces created before the error so reruns do not stack orphans.
+    if indices:
+        try:
+            wa.shape.delete_many(indices=indices)
+        except Exception as cleanup_exc:
+            print(f"Cleanup failed: {cleanup_exc}")
+    raise
 
-wa.shape.group(indices=indices, name=GROUP_NAME)
 print(f"{GROUP_NAME} drawn with {len(indices)} shapes")
