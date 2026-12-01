@@ -71,7 +71,7 @@ Each operation has one `@native_test` (`test_roundtrip_{full,paragraph,list,span
 
 ### Known-failing behaviours on HEAD
 
-- `LIST_ITEMS`: list items are written back with style `Text body` and a trailing `\xa0`.
+- `EMPTY_LIST_ITEM`: an empty list item is written back with a space.
 - `LIST_SELECTION`: a selection of several list items is written back with only the first item numbered.
 - `SPLIT_TAIL`: a selection that ends inside a paragraph splits that paragraph.
 - `HEADING_SPACING`: headings are written back with a different top and bottom margin.
@@ -82,10 +82,7 @@ Each operation has one `@native_test` (`test_roundtrip_{full,paragraph,list,span
 - `SUPERSCRIPT`: superscript is dropped on read.
 - `TAB`: a tab in unformatted text reads back as a no-break space.
 - `PARA_WIDE_CHAR`: formatting over a whole paragraph reads back only in `data-lo-para`, which writes do not apply.
-- `DOT_STYLE`: a style name with `.` reads back as a token that resolves to `Standard`.
-- `ESCAPED_STYLE`: a style name with a character above U+00FF reads back as an `_XXXX_` token that resolves to `Standard`.
 - `NON_ASCII_STYLE`: a style name with non-ASCII letters reads back without `data-lo-style`.
-- `IMAGE_IN_ITEM`: a list item holding an image reads back without `data-lo-list` and is written as a new list.
 - `ADJACENT_IDS`: adjacent lists with separate list ids are written back as one list.
 - `STYLE_NUMBERING`: an item of a numbered paragraph style reads back as a list item without its style.
 - `NUMBERING_OFF`: a paragraph whose numbered style has numbering switched off is written back numbered.

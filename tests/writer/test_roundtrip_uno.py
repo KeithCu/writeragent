@@ -31,7 +31,7 @@ from tests.writer.roundtrip import RoundTripOp, RoundtripMismatchError, assert_r
 
 # --- Known master behaviours (strict xfail reasons) ------------------------
 
-LIST_ITEMS = "list items are written back with style Text body and a trailing no-break space"
+EMPTY_LIST_ITEM = "an empty list item is written back with a space"
 LIST_SELECTION = "a selection of several list items is written back with only the first item numbered"
 SPLIT_TAIL = "a selection that ends inside a paragraph splits that paragraph"
 HEADING_SPACING = "headings are written back with a different top and bottom margin"
@@ -42,10 +42,7 @@ STRIKE = "strikethrough is dropped on read"
 SUPERSCRIPT = "superscript is dropped on read"
 TAB = "a tab in unformatted text reads back as a no-break space"
 PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply"
-DOT_STYLE = "a style name with '.' reads back as a token that resolves to Standard"
-ESCAPED_STYLE = "a style name with a character above U+00FF reads back as an _XXXX_ token that resolves to Standard"
 NON_ASCII_STYLE = "a style name with non-ASCII letters reads back without data-lo-style"
-IMAGE_IN_ITEM = "a list item holding an image reads back without data-lo-list and is written as a new list"
 ADJACENT_IDS = "adjacent lists with separate list ids are written back as one list"
 STYLE_NUMBERING = "an item of a numbered paragraph style reads back as a list item without its style"
 NUMBERING_OFF = "a paragraph whose numbered style has numbering switched off is written back numbered"
@@ -262,7 +259,7 @@ def _build_table(doc: Any) -> None:
     )
 
 
-_LIST_XFAIL: dict[RoundTripOp, str] = {"full": LIST_ITEMS, "list": LIST_SELECTION}
+_LIST_XFAIL: dict[RoundTripOp, str] = {"list": LIST_SELECTION}
 
 CASES: tuple[Case, ...] = (
     Case("body_text", build=_build_body_text),
@@ -272,9 +269,9 @@ CASES: tuple[Case, ...] = (
     Case("superscript", build=_build_superscript, xfail={"full": SUPERSCRIPT, "paragraph": SUPERSCRIPT}),
     Case("tab", build=_build_tab, xfail={"full": TAB, "paragraph": TAB}),
     Case("headings", build=_build_headings, xfail={"full": HEADING_SPACING, "paragraph": HEADING_SPACING}),
-    Case("style_dot", build=_style_case("Clause.1"), xfail={"full": DOT_STYLE, "paragraph": DOT_STYLE}),
+    Case("style_dot", build=_style_case("Clause.1")),
     Case("style_spaces", build=_style_case("My Clause Style")),
-    Case("style_apostrophe", build=_style_case("Client’s Style"), xfail={"full": ESCAPED_STYLE, "paragraph": ESCAPED_STYLE}),
+    Case("style_apostrophe", build=_style_case("Client’s Style")),
     Case("style_non_ascii", build=_style_case("Ünïcode Ştyle"), xfail={"full": NON_ASCII_STYLE, "paragraph": NON_ASCII_STYLE}),
     Case("style_literal_escape", build=_style_case("A_20_B")),
     Case(
@@ -319,7 +316,7 @@ CASES: tuple[Case, ...] = (
                 ("Standard", "L2 two", {**_LIST_PROPS, "ListId": "rt_list_b"}),
             ],
         ),
-        xfail={"full": f"{LIST_ITEMS}; {ADJACENT_IDS}", "list": LIST_SELECTION},
+        xfail={"full": ADJACENT_IDS, "list": LIST_SELECTION},
     ),
     Case(
         "new_list_next_to_existing",
@@ -352,14 +349,14 @@ CASES: tuple[Case, ...] = (
     Case(
         "empty_list_item",
         build=lambda d: _seed(d, [("Standard", "One", _LIST_PROPS), ("Standard", "", _LIST_PROPS), ("Standard", "Three", _LIST_PROPS)]),
-        xfail=_LIST_XFAIL,
+        xfail={"full": EMPTY_LIST_ITEM, "list": LIST_SELECTION},
     ),
     Case("list_paragraph_style", build=_build_list_paragraph_style, xfail=_LIST_XFAIL),
-    Case("numbered_style_pn", build=_build_numbered_style_pn, xfail={"full": STYLE_NUMBERING, "paragraph": STYLE_NUMBERING, "list": STYLE_NUMBERING}),
+    Case("numbered_style_pn", build=_build_numbered_style_pn),
     Case("numbered_style_numbering_off", build=_build_numbered_style_off, xfail={"full": NUMBERING_OFF, "paragraph": STYLE_NUMBERING, "list": STYLE_NUMBERING}),
-    Case("image_in_list_item", build=_build_image_in_list_item, xfail={"full": IMAGE_IN_ITEM, "list": LIST_SELECTION}),
+    Case("image_in_list_item", build=_build_image_in_list_item, xfail=_LIST_XFAIL),
     Case("frame_in_list_item", build=_build_frame_in_list_item, xfail={"full": FRAME_SPLIT, "list": LIST_SELECTION}),
-    Case("link_in_list_item", build=_build_link_in_list_item, xfail={"full": LIST_ITEMS}),
+    Case("link_in_list_item", build=_build_link_in_list_item),
     Case("image_as_char", build=_build_image_as_char, xfail={"full": IMAGE_SPACING}),
     Case("image_at_char", build=_build_image_at_char, xfail={"full": IMAGE_SPACING, "paragraph": AT_CHAR_SPLIT}),
     Case("frame_at_paragraph", build=_build_frame_at_paragraph, xfail={"full": FRAME_SPLIT}),
