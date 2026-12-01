@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Review each PR once, when it opens. Later pushes are not re-reviewed;
+# comment "@coderabbitai review" on a PR to ask for another pass.
+reviews:
+  auto_review:
+    enabled: true
+    auto_incremental_review: false
