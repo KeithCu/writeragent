@@ -834,8 +834,9 @@ class WriteReport:
     data-lo-para property names that were not applied. ``style_skips`` holds one code per
     write whose data-lo-style (and data-lo-para) was skipped because the replaced range was
     not whole paragraphs. ``style_tokens`` is the distinct non-empty data-lo-style tokens in
-    the content, in first-seen order; a skip with no token still explains the data-lo-para
-    skip but names no style. ``math`` is one entry per formula conversion attempt.
+    the content, in first-seen order, and ``list_style_tokens`` is the distinct non-empty
+    data-lo-list tokens; a skip with neither still explains the data-lo-para skip but emits
+    no STYLE_IGNORED_PARTIAL_MATCH. ``math`` is one entry per formula conversion attempt.
     ``snapped_to_paragraph`` is True when a collapsed-caret insert moved to after the caret's
     paragraph because the content was block-level. ``added_content`` is internal (not
     reported): False when the import added nothing (e.g. ``<p></p>``), so
@@ -854,6 +855,7 @@ class WriteReport:
     unapplied_para: list[str] = field(default_factory=list)
     style_skips: list[StyleSkipCode] = field(default_factory=list)
     style_tokens: list[str] = field(default_factory=list)
+    list_style_tokens: list[str] = field(default_factory=list)
     math: list[dict[str, Any]] = field(default_factory=list)
     snapped_to_paragraph: bool = False
     added_content: bool = True
@@ -875,6 +877,7 @@ class WriteReport:
         self.unapplied_para.extend(other.unapplied_para)
         self.style_skips.extend(other.style_skips)
         self.style_tokens = list(dict.fromkeys(self.style_tokens + other.style_tokens))
+        self.list_style_tokens = list(dict.fromkeys(self.list_style_tokens + other.list_style_tokens))
         self.math.extend(other.math)
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
         self.note_formatting(other.formatting)
@@ -909,10 +912,16 @@ def attach_write_report(
 
     diags: list[Diagnostic] = []
 
-    if report.style_skips and report.style_tokens:
+    if report.style_skips and (report.style_tokens or report.list_style_tokens):
         style_tokens = report.style_tokens
+        list_tokens = report.list_style_tokens
         token = style_tokens[0] if len(style_tokens) == 1 else None
-        subject = f"data-lo-style='{token}'" if token else "data-lo-style"
+        if style_tokens:
+            subject = f"data-lo-style='{token}'" if token else "data-lo-style"
+        elif len(list_tokens) == 1:
+            subject = f"data-lo-list='{list_tokens[0]}'"
+        else:
+            subject = "data-lo-list"
 
         partial_count = len(report.style_skips)
         scope_clause = (

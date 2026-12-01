@@ -583,6 +583,32 @@ def test_write_search_partial_match_skips_data_lo_para_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+def test_write_search_partial_match_warns_data_lo_list_only_uno(ctx, doc):
+    """Partial search match with only data-lo-list emits STYLE_IGNORED_PARTIAL_MATCH."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.setPropertyValue("ParaStyleName", "Standard")
+    text.insertString(cur, "MARKER tail", False)
+
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="MARKER",
+        content='<ol><li data-lo-list="Numbering 123">Item</li></ol>',
+    )
+    assert res.get("status") == "ok", res
+    assert "warnings" in res
+    diag = res["warnings"][0]
+    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
+    assert "data-lo-list='Numbering 123'" in diag["message"]
+    assert "data-lo-list='Numbering 123'" in res["message"]
+    assert "suggested_call" not in diag
+
+
+@native_test
+@with_native_doc("writer")
 def test_write_search_whole_paragraph_recording_applies_style_uno(ctx, doc):
     """Whole-paragraph search replace while RecordChanges is True applies data-lo-style and data-lo-para."""
     text = doc.getText()

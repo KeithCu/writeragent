@@ -313,6 +313,50 @@ def test_attach_write_report_skip_without_style_token_only_explains_para() -> No
     assert out["message"] == "Inserted content."
 
 
+def test_attach_write_report_style_skip_with_list_style_only() -> None:
+    """A partial-match skip with only data-lo-list emits STYLE_IGNORED_PARTIAL_MATCH without suggest_style_fix."""
+    cb_called = False
+
+    def fake_suggest(_token: str, _total: int):
+        nonlocal cb_called
+        cb_called = True
+        return None
+
+    single_report = html_import_styles.WriteReport(
+        style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
+        list_style_tokens=["Numbering 123"],
+    )
+    out = html_import_styles.attach_write_report(
+        {"status": "ok", "message": "Replaced 1 occurrence(s)."},
+        single_report,
+        total_matches=1,
+        suggest_style_fix=fake_suggest,
+    )
+    assert not cb_called
+    assert len(out["warnings"]) == 1
+    diag = out["warnings"][0]
+    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
+    assert "data-lo-list='Numbering 123'" in diag["message"]
+    assert "suggested_call" not in diag
+    assert out["message"] == f"Replaced 1 occurrence(s). {diag['message']}"
+
+    multi_report = html_import_styles.WriteReport(
+        style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
+        list_style_tokens=["Numbering 123", "Bullet 1"],
+    )
+    multi_out = html_import_styles.attach_write_report(
+        {"status": "ok", "message": "Replaced 1 occurrence(s)."},
+        multi_report,
+        total_matches=1,
+        suggest_style_fix=fake_suggest,
+    )
+    assert not cb_called
+    multi_diag = multi_out["warnings"][0]
+    assert multi_diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
+    assert "data-lo-list was not applied" in multi_diag["message"]
+    assert "suggested_call" not in multi_diag
+
+
 def test_attach_write_report_links_retargeted_and_stale_links() -> None:
     report = html_import_styles.WriteReport(
         links_retargeted=3,
@@ -335,6 +379,7 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
         unapplied_para=["color", "margin-top"],
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
         style_tokens=["Heading1", "Heading2"],
+        list_style_tokens=["Numbering 123"],
         math=[{"snippet": "a", "ok": True}],
         formatting=html_import_styles.FORMATTING_FLATTENED,
     )
@@ -342,6 +387,7 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
         unapplied_para=["margin-bottom", "color"],
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
         style_tokens=["Heading2", "Heading3", "Heading1"],
+        list_style_tokens=["Numbering 123", "Bullet 1"],
         math=[{"snippet": "b", "ok": False}],
         formatting=html_import_styles.FORMATTING_KEPT,
     )
@@ -349,6 +395,7 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
     assert r1.unapplied_para == ["color", "margin-top", "margin-bottom", "color"]
     assert r1.style_skips == ["STYLE_IGNORED_PARTIAL_MATCH", "STYLE_IGNORED_PARTIAL_MATCH"]
     assert r1.style_tokens == ["Heading1", "Heading2", "Heading3"]
+    assert r1.list_style_tokens == ["Numbering 123", "Bullet 1"]
     assert r1.math == [{"snippet": "a", "ok": True}, {"snippet": "b", "ok": False}]
     assert r1.formatting == html_import_styles.FORMATTING_FLATTENED
 
