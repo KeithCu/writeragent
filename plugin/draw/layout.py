@@ -132,3 +132,28 @@ def diagram_node_boxes(
             boxes.append((pos, cross0, w, h))
             pos += w + gap
     return boxes
+
+
+def fit_box(
+    area: Box,
+    width: int | float,
+    height: int | float,
+    align: str = "center",
+) -> tuple[Box, float]:
+    """Largest box of aspect ratio ``width:height`` inside ``area``, plus scale factor."""
+    if align not in ("center", "top_left"):
+        raise ValueError(f"Unknown align: {align!r}")
+    if width <= 0 or height <= 0:
+        raise ValueError("fit width and height must be positive")
+    ax, ay, aw, ah = area
+    if aw <= 0 or ah <= 0:
+        raise ValueError("area width and height must be positive")
+    scale = min(aw / float(width), ah / float(height))
+    fw = round(width * scale)
+    fh = round(height * scale)
+    if align == "center":
+        fx = ax + (aw - fw) // 2
+        fy = ay + (ah - fh) // 2
+    else:
+        fx, fy = ax, ay
+    return (int(fx), int(fy), int(fw), int(fh)), float(scale)

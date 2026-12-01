@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 
 from plugin.framework.config import save
+from plugin.framework.errors import make_tool_error
 from plugin.draw.shapes import (
     AlignShapes,
     ConnectShapes,
@@ -61,7 +63,10 @@ class _RecordingShape:
         self._props[name] = value
 
     def getPropertyValue(self, name):
-        return self._props.get(name)
+        val = self._props.get(name)
+        if name == "CustomShapeGeometry" and val is not None:
+            return (*val, SimpleNamespace(Name="ViewBox", Value=object()))
+        return val
 
     def getShapeType(self):
         return "com.sun.star.drawing.CustomShape"
@@ -545,6 +550,7 @@ def test_shape_upsert_off_page_adds_warning():
     shape.getPosition.return_value = _Pos(30000, 1000)
     shape.getSize.return_value = _Size(2000, 2000)
     shape.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     pages = MagicMock()
     pages.getCount.return_value = 1
@@ -596,6 +602,7 @@ def _make_name_test_env(existing_names: list[str], created_name: str = ""):
     created.getPosition.return_value = _Pos(100, 100)
     created.getSize.return_value = _Size(200, 200)
     created.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    created.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     doc = MagicMock()
     doc.supportsService.return_value = False
@@ -743,6 +750,7 @@ def test_shape_upsert_within_page_has_no_warning():
     shape.getPosition.return_value = _Pos(1000, 1000)
     shape.getSize.return_value = _Size(2000, 2000)
     shape.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     pages = MagicMock()
     pages.getCount.return_value = 1
@@ -812,6 +820,7 @@ def test_upsert_shape_invalid_fill_color_adds_warning():
     shape = MagicMock()
     shape.getPosition.return_value = MagicMock(X=100, Y=100)
     shape.getSize.return_value = MagicMock(Width=100, Height=100)
+    shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, \
          patch("plugin.draw.shapes.DrawShapes") as ds_cls:
@@ -844,6 +853,7 @@ def test_create_diagram_returns_layout_str():
     shape = MagicMock()
     shape.getPosition.return_value = MagicMock(X=100, Y=100)
     shape.getSize.return_value = MagicMock(Width=100, Height=100)
+    shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls, \
          patch("plugin.draw.shapes.DrawShapes") as ds_cls:
@@ -864,6 +874,7 @@ def test_upsert_shape_edit_text_only_does_not_set_text_fit_to_size():
     shape = MagicMock()
     shape.getPosition.return_value = MagicMock(X=100, Y=100)
     shape.getSize.return_value = MagicMock(Width=100, Height=100)
+    shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
     page.getByIndex.return_value = shape
 
     with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
@@ -886,6 +897,7 @@ def test_upsert_shape_edit_in_record_mode_says_it_is_not_tracked():
     shape = MagicMock()
     shape.getPosition.return_value = MagicMock(X=100, Y=100)
     shape.getSize.return_value = MagicMock(Width=100, Height=100)
+    shape.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
     page.getByIndex.return_value = shape
     save({"doc.agent_edit_review_mode": "record"})
 
@@ -1353,6 +1365,7 @@ def test_shape_upsert_negative_size_create_and_edit() -> None:
     rect.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
     rect.getPosition.return_value = MagicMock(X=1000, Y=2000)
     rect.getSize.return_value = MagicMock(Width=500, Height=600)
+    rect.getPropertyValue.return_value = [SimpleNamespace(Name="ViewBox", Value=object())]
 
     line = MagicMock()
     line.Name = "Shape 2"
@@ -1721,3 +1734,263 @@ def test_delete_shape_grouped_text_boxes_failed_rollback_reports_rollback_failed
     assert res["code"] == "ROLLBACK_FAILED"
     assert "remove boom" in res["message"]
     assert "undo broke" in res["message"]
+
+
+def test_upsert_shape_validate_new_parameters():
+    tool = UpsertShape()
+
+    ok, _ = tool.validate(action="create", shape_type="polygon", points=[[0, 0], [100, 0], [50, 100]], x=0, y=0, width=100, height=100)
+    assert not ok
+
+    ok, _ = tool.validate(action="create", shape_type="polygon")
+    assert not ok
+
+    ok, _ = tool.validate(action="create", shape_type="polygon", points=[[0, 0], [100, 0]])
+    assert not ok
+
+    ok, _ = tool.validate(action="create", shape_type="polygon", closed=False, points=[[0, 0], [100, 0]])
+    assert ok
+
+    ok, _ = tool.validate(action="edit", index=0, origin="page")
+    assert not ok
+
+    ok, _ = tool.validate(action="edit", index=0, closed=True)
+    assert not ok
+
+    ok, _ = tool.validate(action="edit", index=0, z=-1)
+    assert not ok
+
+    ok, _ = tool.validate(action="edit", index=0, z="middle")
+    assert not ok
+
+    ok, _ = tool.validate(action="edit", index=0, transparency=150)
+    assert not ok
+
+    ok, _ = tool.validate(action="edit", index=0, gradient_angle=45)
+    assert not ok
+
+    ok, _ = tool.validate(action="edit", index=0, gradient=["red", "blue"], fill_style="none")
+    assert not ok
+
+
+def test_page_get_info_empty_printable_returns_invalid_param():
+    from plugin.draw.shapes import PageGetInfo
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch(
+            "plugin.draw.shapes.page_box",
+            return_value={
+                "landscape": False,
+                "paper": {"width": 10000, "height": 10000},
+                "margins": {"left": 6000, "right": 6000, "top": 2000, "bottom": 2000},
+            },
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = PageGetInfo().execute(ctx, fit_width=16, fit_height=9)
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+
+
+def test_upsert_many_error_clauses_match_created_and_edited():
+    from plugin.draw.shapes import UpsertShapesMany
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    page.getByIndex.return_value = MagicMock()
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._remove_shapes"),
+        patch(
+            "plugin.draw.shapes._execute_upsert_shape",
+            side_effect=[
+                {"status": "ok", "action": "create", "index": 0, "name": "S1"},
+                make_tool_error("bad", code="INVALID_PARAM"),
+            ],
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res_create_fail = UpsertShapesMany().execute(
+            ctx,
+            shapes=[
+                {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100},
+                {"action": "create", "shape_type": "octogon", "x": 0, "y": 0, "width": 100, "height": 100},
+            ],
+        )
+    assert "shapes created in this batch were removed" in res_create_fail["message"]
+    assert "earlier edits remain" not in res_create_fail["message"]
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._remove_shapes"),
+        patch(
+            "plugin.draw.shapes._execute_upsert_shape",
+            side_effect=[
+                {"status": "ok", "action": "edit", "index": 0, "name": "S1"},
+                make_tool_error("bad", code="INVALID_PARAM"),
+            ],
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res_edit_fail = UpsertShapesMany().execute(
+            ctx,
+            shapes=[
+                {"action": "edit", "index": 0, "text": "ok"},
+                {"action": "edit", "index": 1, "text": "fail"},
+            ],
+        )
+    assert "earlier edits remain" in res_edit_fail["message"]
+    assert "shapes created in this batch were removed" not in res_edit_fail["message"]
+    assert "bad" in res_edit_fail["message"]
+    assert res_edit_fail["details"]["item"] == 1
+    assert res_edit_fail["details"]["applied_edits"] == ["S1"]
+    assert "details" not in res_edit_fail["details"]
+
+
+def test_upsert_many_validate():
+    from plugin.draw.shapes import UpsertShapesMany
+
+    tool = UpsertShapesMany()
+    ok, _ = tool.validate(shapes=[{"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100, "page": 0}])
+    assert not ok
+
+    ok, err = tool.validate(shapes=[{"action": "create", "shape_type": "polygon"}])
+    assert not ok
+    assert "Item 0:" in (err or "")
+
+    ok, _ = tool.validate(shapes=[{"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100}])
+    assert ok
+
+
+def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
+    from plugin.draw.shapes import _apply_shape_properties
+
+    class _FakeShape:
+        FillStyle = None
+        FillGradient = None
+        FillTransparence = None
+        LineStyle = None
+        LineColor = None
+        LineTransparence = None
+
+        def __init__(self, shape_type: str = "com.sun.star.drawing.RectangleShape") -> None:
+            self._type = shape_type
+            self.props: dict[str, object] = {}
+
+        def getShapeType(self) -> str:
+            return self._type
+
+        def setPropertyValue(self, name: str, value: object) -> None:
+            self.props[name] = value
+
+    shape = _FakeShape()
+    with (
+        patch("uno.Enum", side_effect=lambda _name, member: SimpleNamespace(value=member)),
+        patch("uno.createUnoStruct", side_effect=lambda _name, **kw: SimpleNamespace(**kw)),
+    ):
+        failed = _apply_shape_properties(
+            shape,
+            {
+                "line_color": "red",
+                "line_style": "none",
+                "gradient": ["red", "green", "blue"],
+                "gradient_angle": 90,
+                "transparency": 40,
+                "line_transparency": 70,
+                "flip_h": True,
+            },
+        )
+    assert "flip_h" in failed
+    assert shape.props["LineStyle"].value == "NONE"
+    assert shape.props["FillStyle"].value == "GRADIENT"
+    grad = shape.props["FillGradient"]
+    assert grad.Angle == 900
+    assert len(grad.ColorStops) == 3
+    assert shape.props["FillTransparence"] == 40
+    assert shape.props["LineTransparence"] == 70
+
+
+def test_get_summary_match_fields_and_shape_count():
+    from plugin.draw.shapes import ShapeCount
+
+    def _make_shape(name: str, x: int = 10):
+        s = MagicMock()
+        s.Name = name
+        s.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+        s.getPosition.return_value = MagicMock(X=x, Y=20)
+        s.getSize.return_value = MagicMock(Width=100, Height=50)
+        s.getString.return_value = ""
+        s.getPropertyValue.side_effect = KeyError("no prop")
+        return s
+
+    s0 = _make_shape("sky_1", 10)
+    s1 = _make_shape("ground_1", 20)
+    page = MagicMock()
+    page.getCount.return_value = 2
+    page.getByIndex.side_effect = lambda i: [s0, s1][i]
+
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with patch("plugin.draw.shapes.DrawBridge") as bridge_cls:
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = GetDrawSummary().execute(ctx, match="sky_*", fields=["name"])
+        assert res["shapes"] == [{"index": 0, "name": "sky_1"}]
+
+        assert ShapeCount().execute(ctx)["count"] == 2
+        assert ShapeCount().execute(ctx, match="sky_*")["count"] == 1
+
+
+def test_remove_shapes_skips_already_locked_undo_manager():
+    from plugin.draw.shapes import _remove_shapes
+
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    um = doc.getUndoManager.return_value
+    um.isLocked.return_value = True
+    page = MagicMock()
+    s = MagicMock()
+
+    _remove_shapes(page, [s], doc=doc)
+
+    page.remove.assert_called_once_with(s)
+    um.lock.assert_not_called()
+    um.unlock.assert_not_called()
+
+
+def test_has_ancestor_address():
+    from plugin.draw.shapes import _has_ancestor_address
+
+    assert _has_ancestor_address("2.0.1", {2}) is True
+    assert _has_ancestor_address("2.0.1", {"2.0"}) is True
+    assert _has_ancestor_address("2.0.1", {"2.1"}) is False
+    assert _has_ancestor_address(2, {2, "2.0"}) is False
+
+
+def test_live_shape_refetches_detached_proxy():
+    from plugin.draw.shapes import _live_shape
+
+    page = MagicMock()
+    attached = MagicMock()
+    attached.getPropertyValue.return_value = 0
+    assert _live_shape(page, attached, "S1") is attached
+
+    detached = MagicMock()
+    detached.getPropertyValue.return_value = None
+    fresh = MagicMock()
+    with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock:
+        assert _live_shape(page, detached, "S1") is fresh
+        find_mock.assert_called_once_with(page, name="S1")

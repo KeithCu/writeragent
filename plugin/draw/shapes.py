@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import fnmatch
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
@@ -28,17 +30,10 @@ from com.sun.star.drawing import EnhancedCustomShapeAdjustmentValue
 from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
-from plugin.doc.compound_undo import UndoStepOrRollback
-from plugin.doc.visual_helpers import (
-    SHAPE_TOOL_UNO_SERVICES,
-    TRACKED_IMAGE_DELETE_MESSAGE,
-    WRITER_GRAPHIC_SERVICE,
-    apply_character_properties,
-    color_param,
-    delete_graphic,
-    parse_color_to_uno_int,
-)
-from plugin.framework.doc_type import is_writer
+from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic
+from plugin.framework.color import parse_color_to_uno_int
+from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
@@ -47,17 +42,20 @@ from plugin.writer.search import shape_is_as_character, shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.styles import para_adjust_to_uno
 from . import layout
-from .bridge import DrawBridge, page_size
+from .bridge import DrawBridge, page_box, page_size
 from .base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
 from .tree import (
+    custom_geometry_is_empty,
     custom_shape_geometry,
     ensure_shape_name,
     find_shape_on_page,
     is_group,
+    iter_children,
     iter_shape_addresses,
     normalize_negative_span,
     page_shape_names,
     resolve_shape_ref,
+    shape_bbox,
     shape_geometry,
 )
 
@@ -159,7 +157,11 @@ def _try_writer_anchor_shape_before_add(shape: Any) -> None:
         log.warning("shape_upsert writer_anchor: set AnchorType failed: %s: %s", type(ex).__name__, ex)
 
 
-def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0) -> None:
+# offapi/com/sun/star/text/RelOrientation.idl: PAGE_FRAME=7, PAGE_PRINT_AREA=8.
+_ORIGIN_RELATION: dict[str, int] = {"page": 7, "margin": 8}
+
+
+def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0, relation: int = 8) -> None:
     """Writer: ``AT_PAGE`` shapes must set ``AnchorPageNo`` (1-based) and absolute orient or they may not paint.
 
     See ``com.sun.star.text.Shape`` — ``AnchorPageNo`` is only valid for ``AT_PAGE``.
@@ -170,8 +172,8 @@ def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0) -> None:
         shape.setPropertyValue("AnchorPageNo", anchor_no)
         shape.setPropertyValue("HoriOrient", 0)
         shape.setPropertyValue("VertOrient", 0)
-        shape.setPropertyValue("HoriOrientRelation", 8)  # PAGE_PRINT_AREA
-        shape.setPropertyValue("VertOrientRelation", 8)  # PAGE_PRINT_AREA
+        shape.setPropertyValue("HoriOrientRelation", relation)
+        shape.setPropertyValue("VertOrientRelation", relation)
         log.debug("shape_upsert writer_at_page_finalize: AnchorPageNo=%s draw_page_index=%s HoriOrient=0 VertOrient=0", anchor_no, page_idx)
         try:
             log.debug("shape_upsert writer_at_page_finalize: readback AnchorPageNo=%r HoriOrient=%r VertOrient=%r", shape.getPropertyValue("AnchorPageNo"), shape.getPropertyValue("HoriOrient"), shape.getPropertyValue("VertOrient"))
@@ -254,33 +256,72 @@ class GetDrawSummary(_AnyDocumentShapeTool):
     description: str = (
         "Returns a summary of shapes on the active or specified page. "
         'Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. '
+        "Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. "
+        "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). "
         "Writer pictures, frames and embedded objects are listed without x, y, width or height; "
         "image_get_info and frame_get_info give their size."
     )
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"page": DRAW_PAGE_PROPERTY}, "required": []}
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "page": DRAW_PAGE_PROPERTY,
+            "match": {"type": "string", "description": "Case-sensitive fnmatch glob on shape Name, applied at every depth."},
+            "fields": {"type": "array", "items": {"type": "string"}, "description": "Keep only these keys in each row (index always stays)."},
+        },
+        "required": [],
+    }
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+        pattern = kwargs.get("match")
+        fields = kwargs.get("fields")
+        keep = {"index", *fields} if fields is not None else None
+        writer = is_writer(ctx.doc)
 
         shapes = []
         for addr, s, _parent in iter_shape_addresses(page):
+            shape_name = uno_read(lambda: str(s.Name or ""), "")
+            if pattern is not None and not fnmatch.fnmatchcase(shape_name, pattern):
+                continue
             row_index: int | str = int(addr) if "." not in addr else addr
             info: dict[str, Any] = {
                 "index": row_index,
-                "name": s.Name,
+                "name": shape_name,
                 "type": s.getShapeType(),
             }
             # Writer pictures, frames and embedded objects have no draw-page position (SwXFrame::getPosition in
             # sw/source/core/unocore/unoframe.cxx always throws), so their rows carry no geometry, as in shape_get_tree.
             info.update(shape_geometry(s) or {})
-            preset = custom_shape_geometry(s).get("Type")
+            bbox = shape_bbox(s, writer=writer)
+            if bbox is not None:
+                info["bbox"] = bbox
+            geom = custom_shape_geometry(s)
+            preset = geom.get("Type")
             if preset:
                 info["custom_shape_type"] = preset
+            if geom.get("MirroredX") is True:
+                info["flip_h"] = True
+            if geom.get("MirroredY") is True:
+                info["flip_v"] = True
             if hasattr(s, "getString"):
                 info["text"] = s.getString()
+            if keep is not None:
+                info = {k: v for k, v in info.items() if k in keep}
             shapes.append(info)
 
         return {"status": "ok", "page": actual_idx, "shapes": shapes}
+
+
+_POINT_SHAPES = ("LineShape", "PolyPolygonShape", "PolyLineShape")
+_PRESET_ALIASES: dict[str, str] = {"triangle": "isosceles-triangle"}
+
+
+def _is_point_shape(shape_type: str | None) -> bool:
+    """True for UNO point-based shapes (LineShape, PolyPolygonShape, PolyLineShape) or their tool aliases."""
+    if not shape_type:
+        return False
+    name = str(shape_type).rsplit(".", 1)[-1]
+    return name in _POINT_SHAPES or name in ("line", "polygon")
 
 
 def _is_line_shape_type(shape_type: str | None) -> bool:
@@ -291,25 +332,18 @@ def _is_line_shape_type(shape_type: str | None) -> bool:
     return name == "LineShape" or name == "line"
 
 
-def _set_line_endpoints(shape: Any, x: int, y: int, width: int, height: int) -> None:
-    """Set a LineShape's start/end points via PolyPolygon, preserving app layer offset.
+def _write_points(shape: Any, points: Any) -> None:
+    """Write ``PolyPolygon`` points in the caller's coordinate frame.
 
-    Once a LineShape is on the page, setSize with a negative span rescales/flips
-    relative to its existing bounding box (and Writer ignores negative direction),
-    so endpoints must be written through PolyPolygon instead.
+    Writer's ``SwXShape::getPosition`` returns anchor-relative coords while
+    ``PolyPolygon`` is in layout page coords. Writing once, reading
+    ``getPosition()``, and rewriting when ``min(points) - getPosition()`` is
+    non-zero puts both Draw/Calc (delta 0) and Writer at the caller's coords.
     """
-    # Writer's SwXShape::getPosition returns anchor-relative coords while PolyPolygon
-    # is in draw-layer page coords; add the current bbox-to-position delta so both
-    # Draw/Calc (delta 0) and Writer land at the caller's coordinates.
-    dx = dy = 0
-    poly = shape.getPropertyValue("PolyPolygon")
-    flat = [pt for seq in poly for pt in seq] if poly else []
-    if flat:
-        pos = shape.getPosition()
-        dx = min(pt.X for pt in flat) - pos.X
-        dy = min(pt.Y for pt in flat) - pos.Y
-
-    pts = ((Point(x + dx, y + dy), Point(x + width + dx, y + height + dy)),)
+    pairs = [(int(pt[0]), int(pt[1])) for pt in points]
+    min_x = min(px for px, _py in pairs)
+    min_y = min(py for _px, py in pairs)
+    pts = (tuple(Point(px, py) for px, py in pairs),)
     # Bare tuples raise IllegalArgumentException through pyuno's Any-typed setPropertyValue,
     # and PyUNO rejects uno.Any outside uno.invoke.
     uno.invoke(
@@ -317,6 +351,65 @@ def _set_line_endpoints(shape: Any, x: int, y: int, width: int, height: int) -> 
         "setPropertyValue",
         cast("Any", ("PolyPolygon", uno_any("[][]com.sun.star.awt.Point", pts))),
     )
+    pos = shape.getPosition()
+    dx = min_x - int(pos.X)
+    dy = min_y - int(pos.Y)
+    if dx != 0 or dy != 0:
+        shifted = (tuple(Point(px + dx, py + dy) for px, py in pairs),)
+        uno.invoke(
+            shape,
+            "setPropertyValue",
+            cast("Any", ("PolyPolygon", uno_any("[][]com.sun.star.awt.Point", shifted))),
+        )
+
+
+def _apply_z(shape: Any, parent: Any, z: str | int) -> int:
+    """Set ``ZOrder`` on *shape* within *parent* and return the resulting slot.
+
+    ``front`` writes ``0x7FFFFFFF`` so the svx setter clamps to the real end
+    (``svx/source/svdraw/svdpage.cxx:555``) rather than ``parent.getCount() - 1``,
+    which in Writer skips text-box frames (``SwTextBoxHelper::getOrdNum``,
+    ``sw/source/core/unocore/unodraw.cxx:1779-1797``) and would insert before
+    a trailing shape's text box.
+    """
+    if z == "back":
+        target = 0
+    elif z == "front":
+        target = 0x7FFFFFFF
+    else:
+        target = int(z)
+    shape.setPropertyValue("ZOrder", target)
+    return int(shape.getPropertyValue("ZOrder"))
+
+
+def _matching_addresses(page: Any, pattern: str) -> list[int | str]:
+    """Return preorder addresses (int at page level, dotted str in groups) matching *pattern*."""
+    out: list[int | str] = []
+    for addr, shape, _parent in iter_shape_addresses(page):
+        name = uno_read(lambda: str(shape.Name or ""), "")
+        if fnmatch.fnmatchcase(name, pattern):
+            out.append(int(addr) if "." not in addr else addr)
+    return out
+
+
+def _remove_shapes(page: Any, shapes: list[Any], *, doc: Any) -> None:
+    """Best-effort reverse removal of *shapes* from *page*, propagating disposal.
+
+    In Draw/Impress, ``SvxDrawPage::add`` records no undo step while
+    ``SvxDrawPage::remove`` records ``CreateUndoDeleteObject``
+    (``svx/source/unodraw/unopage.cxx:278-291``). ``UndoLock`` keeps failed
+    creates off the undo stack without re-enabling undo when it is already off.
+    """
+    if not shapes:
+        return
+    guard = contextlib.nullcontext() if is_writer(doc) else UndoLock(doc)
+    with guard:
+        for shape in reversed(shapes):
+            try:
+                page.remove(shape)
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
 
 
 def _drawing_enum(enum_name: str, member: str) -> Any:
@@ -337,7 +430,7 @@ class DrawShapes:
         height = size.Height
         if width == 0 and height == 0:
             return False
-        return _is_line_shape_type(shape_type) or (width > 0 and height > 0)
+        return _is_point_shape(shape_type) or (width > 0 and height > 0)
 
     def safe_create_shape(self, doc: Any, page: Any, shape_type: str, position: Any, size: Any, custom_shape_type: str | None = None, *, writer: bool = False) -> tuple[Any, bool | None, str | None]:
         """Safely create shape with error handling.
@@ -552,6 +645,52 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
 
         _try(failed_props, "fill_style", _apply_fill_style)
 
+    # Gradient fill
+    if kwargs.get("gradient") is not None and hasattr(shape, "FillGradient"):
+        raw_stops = kwargs["gradient"]
+        parsed_stops = [parse_color_to_uno_int(c) for c in raw_stops]
+        if len(parsed_stops) < 2 or any(c is None for c in parsed_stops):
+            failed_props.append("gradient")
+        else:
+            rgb_stops = [c for c in parsed_stops if c is not None]
+            angle_deg = float(kwargs.get("gradient_angle") or 0)
+
+            def _apply_gradient() -> None:
+                stops = tuple(
+                    uno.createUnoStruct(
+                        "com.sun.star.awt.ColorStop",
+                        StopOffset=i / (len(rgb_stops) - 1),
+                        StopColor=uno.createUnoStruct(
+                            "com.sun.star.rendering.RGBColor",
+                            Red=((c >> 16) & 0xFF) / 255.0,
+                            Green=((c >> 8) & 0xFF) / 255.0,
+                            Blue=(c & 0xFF) / 255.0,
+                        ),
+                    )
+                    for i, c in enumerate(rgb_stops)
+                )
+                grad = uno.createUnoStruct(
+                    "com.sun.star.awt.Gradient2",
+                    Style=uno.Enum("com.sun.star.awt.GradientStyle", "LINEAR"),
+                    StartColor=rgb_stops[0],
+                    EndColor=rgb_stops[-1],
+                    Angle=int(angle_deg * 10) % 3600,
+                    Border=0,
+                    XOffset=0,
+                    YOffset=0,
+                    StartIntensity=100,
+                    EndIntensity=100,
+                    StepCount=0,
+                    ColorStops=stops,
+                )
+                shape.setPropertyValue("FillGradient", grad)
+                shape.setPropertyValue("FillStyle", _drawing_enum("FillStyle", "GRADIENT"))
+
+            _try(failed_props, "gradient", _apply_gradient)
+
+    if kwargs.get("transparency") is not None and hasattr(shape, "FillTransparence"):
+        _try(failed_props, "transparency", lambda: shape.setPropertyValue("FillTransparence", int(kwargs["transparency"])))
+
     # Line Color
     if kwargs.get("line_color") not in (None, ""):
         color = parse_color_to_uno_int(kwargs["line_color"])
@@ -564,13 +703,18 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
     if kwargs.get("line_width") is not None and hasattr(shape, "LineWidth"):
         _try(failed_props, "line_width", lambda: shape.setPropertyValue("LineWidth", int(kwargs["line_width"])))
 
-    # Line Style (ensure border is visible when colored or sized)
-    if (kwargs.get("line_color") not in (None, "") or kwargs.get("line_width") is not None) and hasattr(shape, "LineStyle"):
+    # Line Style (explicit line_style wins over implicit SOLID from line_color / line_width)
+    explicit_line_style = kwargs.get("line_style")
+    if (explicit_line_style is not None or kwargs.get("line_color") not in (None, "") or kwargs.get("line_width") is not None) and hasattr(shape, "LineStyle"):
+        target_line_style = "NONE" if str(explicit_line_style or "solid").lower() == "none" else "SOLID"
 
         def _apply_line_style() -> None:
-            shape.setPropertyValue("LineStyle", _drawing_enum("LineStyle", "SOLID"))
+            shape.setPropertyValue("LineStyle", _drawing_enum("LineStyle", target_line_style))
 
         _try(failed_props, "line_style", _apply_line_style)
+
+    if kwargs.get("line_transparency") is not None and hasattr(shape, "LineTransparence"):
+        _try(failed_props, "line_transparency", lambda: shape.setPropertyValue("LineTransparence", int(kwargs["line_transparency"])))
 
     # Line Start / End arrowheads
     for param, prefix in (("line_start", "LineStart"), ("line_end", "LineEnd")):
@@ -637,6 +781,23 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
         # Angle is in 100ths of a degree
         _try(failed_props, "rotation_angle", lambda: shape.setPropertyValue("RotateAngle", int(kwargs["rotation_angle"] * 100)))
 
+    # Flips (CustomShapeGeometry MirroredX / MirroredY)
+    def _apply_flip(key: str, val: bool) -> None:
+        geom_props = [p for p in (shape.getPropertyValue("CustomShapeGeometry") or ()) if p.Name != key]
+        geom_props.append(PropertyValue(Name=key, Value=val))
+        prop_seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(geom_props))
+        uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", prop_seq)))
+
+    if "flip_h" in kwargs or "flip_v" in kwargs:
+        if "CustomShape" not in str(shape.getShapeType()):
+            for arg in ("flip_h", "flip_v"):
+                if arg in kwargs:
+                    failed_props.append(arg)
+        else:
+            for key, arg in (("MirroredX", "flip_h"), ("MirroredY", "flip_v")):
+                if arg in kwargs:
+                    _try(failed_props, arg, lambda k=key, v=bool(kwargs[arg]): _apply_flip(k, v))
+
     return failed_props
 
 
@@ -657,6 +818,7 @@ _CUSTOM_SHAPE_TEXT_DEFAULTS: dict[str, Any] = {"h_align": "center", "v_align": "
 _CREATE_SHAPE_SHAPE_TYPE_DESC = (
     "Type of shape. "
     "Basic types: rectangle, round-rectangle, ellipse, text, line, connector. "
+    "triangle is the isosceles-triangle preset; for your own outline pass shape_type='polygon' with points. "
     "Polygons and symbols: octagon, hexagon, diamond, trapezoid, smiley, heart, sun, moon; "
     "stars (star4, star5, star8, star24); "
     "arrows and callouts (names with -arrow, -arrow-callout, line-callout-1, etc.); "
@@ -735,15 +897,41 @@ class UpsertShape(_AnyDocumentShapeTool):
             },
             "page": DRAW_PAGE_PROPERTY,
             "shape_type": {"type": "string", "description": _CREATE_SHAPE_SHAPE_TYPE_DESC + " (required only for action='create')"},
-            "x": {"type": "integer", "description": "X position, 1/100 mm (required only for action='create')"},
-            "y": {"type": "integer", "description": "Y position, 1/100 mm (required only for action='create')"},
-            "width": {"type": "integer", "description": "Width, 1/100 mm (required only for action='create'; negative values are allowed, and for lines x,y is the start point)"},
-            "height": {"type": "integer", "description": "Height, 1/100 mm (required only for action='create'; negative values are allowed, and for lines x,y is the start point)"},
+            "x": {"type": "integer", "description": "X position, 1/100 mm (required for action='create' unless points is passed)"},
+            "y": {"type": "integer", "description": "Y position, 1/100 mm (required for action='create' unless points is passed)"},
+            "width": {"type": "integer", "description": "Width, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point)"},
+            "height": {"type": "integer", "description": "Height, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point)"},
+            "points": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+                "description": "Corner [x, y] pairs in 1/100 mm for polygon shapes; replaces x, y, width and height.",
+            },
+            "closed": {"type": "boolean", "description": "polygon only: true (default) closes the outline, false draws an open line. Create only."},
+            "origin": {
+                "type": "string",
+                "enum": ["margin", "page"],
+                "description": "Writer: 'margin' (default) puts (0,0) inside the page margins, 'page' at the paper corner. Draw and Impress always measure from the paper corner. Create only.",
+            },
+            "z": {
+                "type": ["string", "integer"],
+                "description": "Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift. In Writer, integer slots count hidden text-box frames (the returned index does not); 'front' and 'back' always work.",
+            },
+            "flip_h": {"type": "boolean", "description": "Mirror a preset shape horizontally in place (custom shapes only)."},
+            "flip_v": {"type": "boolean", "description": "Mirror a preset shape vertically in place (custom shapes only)."},
             "text": {"type": "string", "description": "Text content"},
             "fill_color": color_param("Fill color. Hex (#FF0000) or name (red)"),
             "fill_style": {"type": "string", "enum": ["solid", "transparent", "none"], "description": "Fill style"},
+            "gradient": {
+                "type": "array",
+                "items": color_param("Gradient stop color"),
+                "description": "Two or more colours for a linear gradient fill, evenly spaced",
+            },
+            "gradient_angle": {"type": "number", "description": "Gradient direction in degrees."},
+            "transparency": {"type": "integer", "description": "Fill transparency in percent (0 opaque, 100 invisible)."},
             "line_color": color_param("Line border color"),
             "line_width": {"type": "integer", "description": "Line width, 1/100 mm"},
+            "line_style": {"type": "string", "enum": ["solid", "none"], "description": "'none' removes the outline even when line_color or line_width is passed."},
+            "line_transparency": {"type": "integer", "description": "Line transparency in percent (0 opaque, 100 invisible)."},
             **_ARROWHEAD_PROPERTIES,
             "text_color": color_param("Text character color"),
             "font_size": {"type": "number", "description": "Optional. Omit for TextFitToSize AUTOFIT (auto-size to the shape box); that is usually correct. Only set a point size when you need a specific fixed size."},
@@ -772,20 +960,69 @@ class UpsertShape(_AnyDocumentShapeTool):
     is_mutation: bool | None = True
 
     def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
-        # Run ToolBase.validate first for the schema type and enum checks; this override only adds the per-action required parameters.
+        # Run ToolBase.validate first for the schema type and enum checks; this override adds cross-parameter rules.
         ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
         if not ok:
             return False, err or "Invalid arguments"
 
         action = kwargs.get("action")
+        has_points = "points" in kwargs
+        if has_points:
+            if any(k in kwargs for k in ("x", "y", "width", "height")):
+                return False, "Parameter 'points' replaces x, y, width and height; do not pass both."
+            pts = kwargs["points"]
+            if not isinstance(pts, (list, tuple)) or len(pts) < 2:
+                return False, "Parameter 'points' requires at least 2 [x, y] pairs."
+            for pt in pts:
+                if not isinstance(pt, (list, tuple)) or len(pt) != 2 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pt):
+                    return False, "Each entry in 'points' must be a 2-number [x, y] pair."
+
         if action == "create":
-            required = ["shape_type", "x", "y", "width", "height"]
-            for r in required:
-                if r not in kwargs:
-                    return False, f"Parameter '{r}' is required when action is 'create'"
+            if "shape_type" not in kwargs:
+                return False, "Parameter 'shape_type' is required when action is 'create'"
+            shape_type = str(kwargs["shape_type"])
+            short_type = shape_type.rsplit(".", 1)[-1]
+            if "closed" in kwargs and shape_type != "polygon":
+                return False, "Parameter 'closed' is only supported for shape_type='polygon'"
+            if shape_type == "polygon" or short_type in ("PolyPolygonShape", "PolyLineShape"):
+                if not has_points:
+                    return False, f"Parameter 'points' is required for shape_type '{shape_type}'"
+                is_closed = bool(kwargs.get("closed", True)) if shape_type == "polygon" else (short_type == "PolyPolygonShape")
+                if is_closed and len(kwargs["points"]) < 3:
+                    return False, "A closed polygon requires at least 3 [x, y] points."
+            elif has_points:
+                if not _is_point_shape(shape_type):
+                    return False, f"Parameter 'points' is only supported for polygon and line shapes, not '{shape_type}'"
+            else:
+                for r in ("x", "y", "width", "height"):
+                    if r not in kwargs:
+                        return False, f"Parameter '{r}' is required when action is 'create'"
         elif action == "edit":
             if "index" not in kwargs and not _wanted_name(kwargs):
                 return False, "Parameter 'index' or 'name' is required when action is 'edit'"
+            for create_only in ("origin", "closed"):
+                if create_only in kwargs:
+                    return False, f"Parameter '{create_only}' is only supported when action is 'create'"
+
+        if "z" in kwargs:
+            z = kwargs["z"]
+            if isinstance(z, bool) or (isinstance(z, int) and z < 0) or (isinstance(z, str) and z not in ("front", "back")) or not isinstance(z, (int, str)):
+                return False, "Parameter 'z' must be 'front', 'back', or a non-negative integer"
+
+        for t_param in ("transparency", "line_transparency"):
+            if t_param in kwargs:
+                tv = kwargs[t_param]
+                if isinstance(tv, bool) or not isinstance(tv, int) or not (0 <= tv <= 100):
+                    return False, f"Parameter '{t_param}' must be an integer between 0 and 100"
+
+        if "gradient" in kwargs:
+            grad = kwargs["gradient"]
+            if not isinstance(grad, (list, tuple)) or len(grad) < 2:
+                return False, "Parameter 'gradient' requires at least 2 colors"
+            if str(kwargs.get("fill_style") or "").lower() in ("none", "transparent"):
+                return False, "Cannot combine 'gradient' with fill_style='none' or 'transparent'"
+        elif "gradient_angle" in kwargs:
+            return False, "Parameter 'gradient_angle' requires 'gradient'"
 
         return True, None
 
@@ -799,6 +1036,16 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
     page, actual_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
 
     if action == "create":
+        writer = is_writer(ctx.doc)
+        origin = kwargs.get("origin")
+        if origin == "margin" and not writer:
+            return make_tool_error(
+                "origin='margin' is only supported in Writer; Draw, Impress and Calc always use 'page'.",
+                code="INVALID_PARAM",
+                parameter="origin",
+            )
+        relation = _ORIGIN_RELATION[origin or ("margin" if writer else "page")]
+
         # Without this check, an explicit duplicate name would undo the
         # page-unique Name guarantee that auto-naming relies on.
         wanted_name = _wanted_name(kwargs)
@@ -806,10 +1053,13 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             return _name_taken_error(wanted_name)
 
         type_map = {"text": "TextShape", "line": "LineShape", "connector": "ConnectorShape"}
-        shape_type_raw = kwargs["shape_type"]
+        raw_input_type = str(kwargs["shape_type"])
+        shape_type_raw = _PRESET_ALIASES.get(raw_input_type, raw_input_type)
 
         custom_shape_type: str | None = None
-        if shape_type_raw in type_map:
+        if shape_type_raw == "polygon":
+            uno_type = "PolyPolygonShape" if kwargs.get("closed", True) else "PolyLineShape"
+        elif shape_type_raw in type_map:
             uno_type = type_map[shape_type_raw]
         elif "." in shape_type_raw or shape_type_raw.endswith("Shape"):
             uno_type = shape_type_raw
@@ -818,18 +1068,24 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             uno_type = "CustomShape"
             custom_shape_type = shape_type_raw
 
-        x, y, width, height = kwargs["x"], kwargs["y"], kwargs["width"], kwargs["height"]
-        # Non-line shapes normalize negative spans to top-left + positive size.
-        # LineShape keeps the signed size so LibreOffice preserves start->end direction.
-        if not _is_line_shape_type(uno_type):
-            x, y, width, height = normalize_negative_span(x, y, width, height)
+        points = kwargs.get("points")
+        if points is not None:
+            xs = [int(pt[0]) for pt in points]
+            ys = [int(pt[1]) for pt in points]
+            x, y = min(xs), min(ys)
+            width, height = max(xs) - x, max(ys) - y
+        else:
+            x, y, width, height = kwargs["x"], kwargs["y"], kwargs["width"], kwargs["height"]
+            # Non-point shapes normalize negative spans to top-left + positive size.
+            # LineShape keeps the signed size so LibreOffice preserves start->end direction.
+            if not _is_point_shape(uno_type):
+                x, y, width, height = normalize_negative_span(x, y, width, height)
 
         position = Point(x, y)
         size = Size(width, height)
 
         log.debug("shape_upsert (create) branch: raw=%r resolved_uno=%r is_custom_catalog=%s catalog_name=%r", shape_type_raw, uno_type, custom_shape_type is not None, custom_shape_type)
 
-        writer = is_writer(ctx.doc)
         draw_shapes = DrawShapes()
 
         try:
@@ -841,38 +1097,57 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
 
         try:
             if writer:
-                _try_writer_at_page_shape_finalize(shape, actual_idx)
+                _try_writer_at_page_shape_finalize(shape, actual_idx, relation)
                 _try_writer_reapply_position_after_anchor(shape, position, size)
 
             # Post-add write triggers SvxCustomShape::setPropertyValue -> MergeDefaultAttributes()
             # (svx/source/unodraw/unoshap2.cxx:1733-1749) so ViewBox and Path are built and the shape paints.
             if custom_shape_type:
                 geometry_applied, geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
+                if geometry_error or custom_geometry_is_empty(custom_shape_geometry(shape)):
+                    _remove_shapes(page, [shape], doc=ctx.doc)
+                    if geometry_error:
+                        return make_tool_error(
+                            f"Failed to apply shape_type {raw_input_type!r}: {geometry_error}",
+                            code="INVALID_PARAM",
+                            parameter="shape_type",
+                        )
+                    return make_tool_error(
+                        f"Unknown shape_type {raw_input_type!r}; triangle is isosceles-triangle; "
+                        "for your own outline pass shape_type='polygon' with points.",
+                        code="INVALID_PARAM",
+                        parameter="shape_type",
+                    )
 
                 # LibreOffice's own drawing tool turns this off (sd/source/ui/func/fuconcs.cxx: SetAttributes).
                 # Left on, the first text written later resizes the box to the text.
                 _clamp_shape_text_autogrow(shape, apply_autofit=False)
 
+            if points is not None:
+                _write_points(shape, points)
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
             shape_name = ensure_shape_name(page, shape)
-            # setString can still resize Writer AT_PAGE custom shapes.
-            if writer:
+            # setString can still resize Writer AT_PAGE custom shapes; skip when points were
+            # given because reapplying the unrotated box rescales a rotated polygon.
+            if writer and points is None:
                 _try_writer_reapply_position_after_anchor(shape, position, size)
-            if _is_line_shape_type(uno_type) and (width < 0 or height < 0):
-                _set_line_endpoints(shape, x, y, width, height)
+            if points is None and _is_line_shape_type(uno_type) and (width < 0 or height < 0):
+                # Once a LineShape is on the page, setSize with a negative span rescales/flips
+                # relative to its existing box (and Writer ignores negative direction), so
+                # endpoints must go through PolyPolygon instead.
+                _write_points(shape, ((x, y), (x + width, y + height)))
             if writer:
                 _try_writer_invalidate_and_pump(ctx.doc)
+            shape_count_after = page.getCount()
+            shape_index = _apply_z(shape, page, kwargs["z"]) if "z" in kwargs else shape_count_after - 1
         except Exception:
             # Remove the half-built shape; execute_safe reports the error (or disposal).
             try:
-                page.remove(shape)
+                _remove_shapes(page, [shape], doc=ctx.doc)
             except Exception:
                 log.debug("remove half-built shape failed", exc_info=True)
             raise
-
-        shape_count_after = page.getCount()
-        shape_index = shape_count_after - 1
 
         log.debug("shape_upsert (create): page=%s shape=%s shape_type=%s is_custom=%s geometry_applied=%s", actual_idx, shape_index, shape_type_raw, custom_shape_type is not None, geometry_applied)
 
@@ -885,12 +1160,12 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             "name": shape_name,
             "shape_count_after": shape_count_after,
         }
+        bbox = shape_bbox(shape, writer=writer)
+        if bbox is not None:
+            result["bbox"] = bbox
         if custom_shape_type:
             result["custom_shape_engine"] = _ENHANCED_CUSTOM_SHAPE_ENGINE
             result["geometry_applied"] = bool(geometry_applied)
-            if geometry_error:
-                result["geometry_error"] = geometry_error
-                result["warning"] = f"Custom shape geometry failed: {geometry_error}"
         if failed_props:
             result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
         if _outside_page(page, shape):
@@ -904,24 +1179,34 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         # when non-fields sit between boxes. Index wins when both are passed, and then
         # name is the new Name (a rename), not a lookup key.
         if "index" in kwargs:
-            shape_idx, shape, _parent, find_err = find_shape_on_page(page, index=kwargs["index"])
+            shape_idx, shape, parent, find_err = find_shape_on_page(page, index=kwargs["index"])
             if find_err:
                 return make_tool_error(find_err)
-            assert shape is not None
+            assert shape is not None and parent is not None
         else:
             # _lookup_ref is the shared not-found path (also used by shape_delete): an unknown
             # Name returns details.available (the page's shape Names, capped) plus similar, so
             # the model can retry with a real Name instead of guessing.
-            shape_idx, shape, _parent, err_res = _lookup_ref(page, kwargs.get("name") or "", by_name=True)
+            shape_idx, shape, parent, err_res = _lookup_ref(page, kwargs.get("name") or "", by_name=True)
             if err_res is not None:
                 return err_res
-            assert shape is not None
+            assert shape is not None and parent is not None
+        assert shape_idx is not None
 
         # Without this check, renaming by index to an existing name would
         # create a duplicate on the page.
         new_name = _wanted_name(kwargs)
         if "index" in kwargs and new_name and new_name != str(shape.Name or "").strip() and new_name in page_shape_names(page):
             return _name_taken_error(new_name)
+
+        if "points" in kwargs:
+            if not _is_point_shape(shape.getShapeType()):
+                return make_tool_error(
+                    f"Parameter 'points' is only supported on polygon and line shapes, not {shape.getShapeType()!r}.",
+                    code="INVALID_PARAM",
+                    parameter="points",
+                )
+            _write_points(shape, kwargs["points"])
 
         has_pos = "x" in kwargs or "y" in kwargs
         has_size = "width" in kwargs or "height" in kwargs
@@ -947,7 +1232,7 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
 
         if has_size:
             if is_line:
-                _set_line_endpoints(shape, target_x, target_y, target_w, target_h)
+                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)))
             else:
                 norm_x, norm_y, target_w, target_h = normalize_negative_span(target_x, target_y, target_w, target_h)
                 if has_pos or norm_x != target_x or norm_y != target_y:
@@ -959,11 +1244,18 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         failed_props = _apply_shape_properties(shape, kwargs)
         if "text" in kwargs and has_size:
             if is_line:
-                _set_line_endpoints(shape, target_x, target_y, target_w, target_h)
+                _write_points(shape, ((target_x, target_y), (target_x + target_w, target_y + target_h)))
             else:
                 shape.setSize(Size(target_w, target_h))
 
+        if "z" in kwargs:
+            new_slot = _apply_z(shape, parent, kwargs["z"])
+            shape_idx = new_slot if isinstance(shape_idx, int) else f"{shape_idx.rsplit('.', 1)[0]}.{new_slot}"
+
         result = {"status": "ok", "action": "edit", "message": "Shape updated", "page": actual_idx, "index": shape_idx, "name": shape.Name or ""}
+        bbox = shape_bbox(shape, writer=is_writer(ctx.doc))
+        if bbox is not None:
+            result["bbox"] = bbox
         if failed_props:
             result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
         if _outside_page(page, shape):
@@ -1088,20 +1380,53 @@ class GroupShapes(_AnyDocumentShapeTool):
         "The result is one group shape you can move with shape_upsert (action edit)."
         + _DIGIT_REF_SCHEMA_NOTE
     )
-    parameters: dict[str, Any] | None = {"type": "object", "properties": {"indices": {"type": "array", "items": {"type": ["integer", "string"]}, "description": "List of shape indices or Names to group."}, "page": DRAW_PAGE_PROPERTY}, "required": ["indices"]}
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "indices": {
+                "type": "array",
+                "items": {"type": ["integer", "string"]},
+                "description": "List of shape indices or Names to group.",
+            },
+            "match": {
+                "type": "string",
+                "description": "match groups every top-level shape whose Name fits the pattern; name sets the group's Name.",
+            },
+            "name": {
+                "type": "string",
+                "description": "Optional unique Name for the resulting group.",
+            },
+            "page": DRAW_PAGE_PROPERTY,
+        },
+        "required": [],
+    }
     is_mutation: bool | None = True
+
+    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+        if not ok:
+            return False, err or "Invalid arguments"
+        if "indices" not in kwargs and "match" not in kwargs:
+            return False, "Pass indices or match to select shapes to group."
+        return True, None
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
 
-        indices = kwargs["indices"]
-        if len(indices) < 2:
+        wanted = _wanted_name(kwargs)
+        if wanted and wanted in page_shape_names(page):
+            return _name_taken_error(wanted)
+
+        refs: list[Any] = list(kwargs.get("indices") or ())
+        if kwargs.get("match") is not None:
+            refs.extend(addr for addr in _matching_addresses(page, kwargs["match"]) if isinstance(addr, int))
+        if len(refs) < 2:
             return self._tool_error("At least two shape indices are required to group.")
 
         shape_collection = _create_shape_collection(ctx.ctx)
         resolved_shapes: list[Any] = []
         addresses: list[int | str] = []
-        for ref in indices:
+        for ref in refs:
             addr, shape, parent, err_res = _lookup_ref(page, ref)
             if err_res is not None:
                 return err_res
@@ -1137,6 +1462,8 @@ class GroupShapes(_AnyDocumentShapeTool):
         group_name = ""
         warnings: list[str] = []
         try:
+            if wanted:
+                group.Name = wanted
             group_name = ensure_shape_name(page, group)
         except Exception as exc:
             if is_disposal(exc):
@@ -1343,15 +1670,6 @@ class CreateDiagram(_AnyDocumentShapeTool):
         # Every created object in create order (nodes, then connectors). Cleanup removes by object because a create-time index shifts as soon as one shape is removed.
         tracked: list[Any] = []
 
-        def cleanup_shapes() -> None:
-            # Only disposal escapes; one failed removal must not strand the remaining shapes.
-            for shape in reversed(tracked):
-                try:
-                    page.remove(shape)
-                except Exception as exc:
-                    if is_disposal(exc):
-                        raise
-
         for node, box in zip(nodes, boxes):
             x, y, w, h = box
             create_kwargs = {"action": "create", "page": actual_idx, "shape_type": node.get("shape_type") or "rectangle", "x": x, "y": y, "width": w, "height": h, "text": node.get("text") or ""}
@@ -1359,7 +1677,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                 create_kwargs["fill_color"] = node["fill_color"]
             result = _execute_upsert_shape(ctx, **create_kwargs)
             if result.get("status") != "ok":
-                cleanup_shapes()
+                _remove_shapes(page, tracked, doc=ctx.doc)
                 return result
             warnings.extend(result.get("warnings", []))
             idx: int = result["index"]
@@ -1377,7 +1695,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                     conn_kwargs[key] = conn[key]
             result = _execute_connect_shapes(ctx, **conn_kwargs)
             if result.get("status") != "ok":
-                cleanup_shapes()
+                _remove_shapes(page, tracked, doc=ctx.doc)
                 return result
             warnings.extend(result.get("warnings", []))
             conn_index: int = result["index"]
@@ -1389,6 +1707,33 @@ class CreateDiagram(_AnyDocumentShapeTool):
             out["warnings"] = list(dict.fromkeys(warnings))
         flag_untracked(out, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
         return out
+
+
+def _grouped_text_box_refusal(ctx: ToolContext, addr: int | str, shape: Any) -> dict[str, Any] | None:
+    """Return a refusal error when *addr* is a Writer group member holding a text box."""
+    if isinstance(addr, str) and is_writer(ctx.doc):
+        page_index = int(addr.split(".")[0])
+        if next(shape_text_boxes(page_index, shape), None) is not None:
+            return grouped_text_box_error(addr)
+    return None
+
+
+def _remove_with_text_boxes(ctx: ToolContext, addr: int | str, shape: Any, parent: Any) -> None:
+    """Remove a non-picture shape, disposing any grouped text-box frames in one undo step."""
+    boxes: list[Any] = []
+    # SwFmDrawPage::remove (sw/source/core/unocore/unodraw.cxx) already disposes a single top-level box's frame.
+    if is_writer(ctx.doc) and is_group(shape):
+        page_index = int(str(addr).split(".")[0])
+        boxes = [frame for _a, _s, frame in shape_text_boxes(page_index, shape)]
+    if boxes:
+        # SwUndoFlyBase::DelFly clears the group's shared text-box node; collect and
+        # dispose every hidden frame before removing the group in one undo step.
+        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shape")):
+            for frame in boxes:
+                frame.dispose()
+            parent.remove(shape)
+    else:
+        parent.remove(shape)
 
 
 class DeleteShape(_AnyDocumentShapeTool):
@@ -1425,17 +1770,7 @@ class DeleteShape(_AnyDocumentShapeTool):
         if err_res is not None:
             return err_res
         assert addr is not None and parent is not None and shape is not None
-        writer = is_writer(ctx.doc)
-        picture = writer and uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False)
-        boxes: list[Any] = []
-        if writer and not picture:
-            page_index = int(str(addr).split(".")[0])
-            boxes = [frame for _a, _s, frame in shape_text_boxes(page_index, shape)]
-            if boxes and isinstance(addr, str):
-                return grouped_text_box_error(addr)
-            # SwFmDrawPage::remove (sw/source/core/unocore/unodraw.cxx) already disposes a single top-level box's frame.
-            if not is_group(shape):
-                boxes = []
+        picture = is_writer(ctx.doc) and uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False)
         try:
             tracked = False
             if picture:
@@ -1444,15 +1779,11 @@ class DeleteShape(_AnyDocumentShapeTool):
                         ctx.doc, ctx.ctx, lambda: delete_graphic(ctx.ctx, ctx.doc, shape)
                     )[0]
                 )
-            elif boxes:
-                # SwUndoFlyBase::DelFly clears the group's shared text-box node; collect and
-                # dispose every hidden frame before removing the group in one undo step.
-                with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shape")):
-                    for frame in boxes:
-                        frame.dispose()
-                    parent.remove(shape)
             else:
-                parent.remove(shape)
+                err = _grouped_text_box_refusal(ctx, addr, shape)
+                if err is not None:
+                    return err
+                _remove_with_text_boxes(ctx, addr, shape, parent)
         except ToolExecutionError as exc:
             return self._tool_error(str(exc), code=exc.code)
         except Exception as exc:
@@ -1477,3 +1808,377 @@ class DeleteShape(_AnyDocumentShapeTool):
         else:
             flag_untracked(result, ctx.doc, _(_SHAPE_DELETE_UNTRACKED_WARNING))
         return result
+
+
+class ShapeCount(_AnyDocumentShapeTool):
+    name: str | None = "shape_count"
+    description: str = "Without match, top-level shapes (a group counts once); with match, every shape at any depth whose Name fits the pattern."
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "page": DRAW_PAGE_PROPERTY,
+            "match": {"type": "string", "description": "Case-sensitive fnmatch glob on shape Name."},
+        },
+        "required": [],
+    }
+
+    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+        pattern = kwargs.get("match")
+        count = len(_matching_addresses(page, pattern)) if pattern is not None else int(page.getCount())
+        return {"status": "ok", "page": actual_idx, "count": count}
+
+
+def _live_shape(page: Any, shape: Any, name: str) -> Any:
+    """Return *shape* if still attached, or re-fetch by *name* on *page*.
+
+    Over URP, releasing ``_execute_upsert_shape``'s local proxy sends an async
+    one-way release on ``releasehack`` (``binaryurp/source/bridge.cxx``:
+    ``Bridge::makeReleaseCall``); if ``SvxShape::~SvxShape`` runs after
+    ``SdrObject::getUnoShape`` returns a wrapper for ``page.getByIndex``, it
+    detaches that wrapper, leaving ``ZOrder`` void (``None``).
+    """
+    if name and uno_read(lambda: shape.getPropertyValue("ZOrder"), None) is None:
+        _idx, fresh, _parent, _err = find_shape_on_page(page, name=name)
+        if fresh is not None:
+            return fresh
+    return shape
+
+
+class UpsertShapesMany(_AnyDocumentShapeTool):
+    name: str | None = "shape_upsert_many"
+    description: str = (
+        "Create or edit several shapes in one call; each item takes shape_upsert's arguments except page. "
+        "In Writer one Ctrl+Z removes the whole batch. If an item fails, the shapes this call created are removed; "
+        "edits before it stay."
+    )
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "shapes": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "List of shape_upsert argument objects (without page).",
+            },
+            "page": DRAW_PAGE_PROPERTY,
+        },
+        "required": ["shapes"],
+    }
+    is_mutation: bool | None = True
+
+    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+        if not ok:
+            return False, err or "Invalid arguments"
+        items = kwargs.get("shapes")
+        if not isinstance(items, list) or not items:
+            return False, "Parameter 'shapes' must be a non-empty list."
+        upsert_tool = UpsertShape()
+        for idx_item, item in enumerate(items):
+            if not isinstance(item, dict):
+                return False, f"Item {idx_item}: must be an object."
+            if "page" in item:
+                return False, f"Item {idx_item}: 'page' is not allowed inside items; pass 'page' at the top level."
+            ok_item, err_item = upsert_tool.validate(doc_type=doc_type, caller=caller, **item)
+            if not ok_item:
+                return False, f"Item {idx_item}: {err_item}"
+        return True, None
+
+    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+        created_shapes: list[Any] = []
+        created_names: list[str] = []
+        applied_edits: list[Any] = []
+        items_out: list[dict[str, Any]] = []
+        tracked_entries: list[tuple[dict[str, Any], Any]] = []
+        warnings: list[str] = []
+
+        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
+            for idx_item, item in enumerate(kwargs["shapes"]):
+                try:
+                    res = _execute_upsert_shape(ctx, **item, page=actual_idx)
+                except Exception as exc:
+                    if not is_disposal(exc):
+                        _remove_shapes(page, created_shapes, doc=ctx.doc)
+                    raise
+                if res.get("status") != "ok":
+                    live_created = [_live_shape(page, s_obj, name) for s_obj, name in zip(created_shapes, created_names)]
+                    _remove_shapes(page, live_created, doc=ctx.doc)
+                    details = dict(res.get("details") or {})
+                    details["item"] = idx_item
+                    details["applied_edits"] = applied_edits
+                    msg = f"Item {idx_item} failed: {res['message']}"
+                    notes: list[str] = []
+                    if created_shapes:
+                        notes.append("shapes created in this batch were removed")
+                    if applied_edits:
+                        notes.append("earlier edits remain")
+                    if notes:
+                        msg += f" ({'; '.join(notes)})"
+                    return make_tool_error(msg, code=res["code"], **details)
+
+                idx_val = res["index"]
+                if res.get("action") == "create":
+                    shape_obj = page.getByIndex(idx_val)
+                    created_shapes.append(shape_obj)
+                    created_names.append(res["name"])
+                else:
+                    shape_obj = page.getByIndex(idx_val) if isinstance(idx_val, int) else None
+                    applied_edits.append(res.get("name") or idx_val)
+                entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
+                if shape_obj is not None:
+                    tracked_entries.append((entry, shape_obj))
+                if "bbox" in res:
+                    entry["bbox"] = res["bbox"]
+                items_out.append(entry)
+                for w in res.get("warnings") or ():
+                    if w not in warnings:
+                        warnings.append(w)
+                if res.get("warning") and res["warning"] not in warnings:
+                    warnings.append(res["warning"])
+
+        for entry, shape_obj in tracked_entries:
+            live = _live_shape(page, shape_obj, entry["name"])
+            entry["index"] = int(live.getPropertyValue("ZOrder"))
+
+        out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
+        if warnings:
+            out["warnings"] = warnings
+        flag_untracked(out, ctx.doc, _(_UNTRACKED_SHAPE_INSERT_WARNING))
+        return out
+
+
+def _is_writer_graphic(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False))
+
+
+def _child_name(shape: Any) -> str:
+    return str(uno_read(lambda: shape.Name, "") or "")
+
+
+def _has_ancestor_address(addr: int | str, addr_set: set[int | str]) -> bool:
+    """Return True when a dotted *addr* has a containing group address in *addr_set*."""
+    if isinstance(addr, int):
+        return False
+    parts = addr.split(".")
+    if int(parts[0]) in addr_set:
+        return True
+    return any(".".join(parts[:k]) in addr_set for k in range(2, len(parts)))
+
+
+class DeleteShapesMany(_AnyDocumentShapeTool):
+    name: str | None = "shape_delete_many"
+    description: str = "Delete several shapes by index, Name or match pattern as one undo step. Writer pictures are refused; use shape_delete."
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "indices": {
+                "type": "array",
+                "items": {"type": ["integer", "string"]},
+                "description": "List of shape indices, dotted paths, or Names.",
+            },
+            "match": {"type": "string", "description": "Case-sensitive fnmatch glob on shape Name."},
+            "page": DRAW_PAGE_PROPERTY,
+        },
+        "required": [],
+    }
+    is_mutation: bool | None = True
+
+    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+        if not ok:
+            return False, err or "Invalid arguments"
+        if "indices" not in kwargs and "match" not in kwargs:
+            return False, "Pass indices or match to select shapes to delete."
+        return True, None
+
+    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+        refs: list[Any] = list(kwargs.get("indices") or ())
+        if kwargs.get("match") is not None:
+            refs.extend(_matching_addresses(page, kwargs["match"]))
+
+        resolved: list[tuple[int | str, Any, Any]] = []
+        addresses: list[int | str] = []
+        for ref in refs:
+            addr, shape, parent, err_res = _lookup_ref(page, ref)
+            if err_res is not None:
+                return err_res
+            assert addr is not None and shape is not None and parent is not None
+            resolved.append((addr, shape, parent))
+            addresses.append(addr)
+
+        dup_err = _reject_duplicate_shapes(addresses)
+        if dup_err is not None:
+            return dup_err
+        if not resolved:
+            return self._tool_error("No shapes matched to delete.", code="INVALID_PARAM")
+
+        addr_set = set(addresses)
+        resolved = [(addr, shape, parent) for addr, shape, parent in resolved if not _has_ancestor_address(addr, addr_set)]
+
+        if is_writer(ctx.doc):
+            for addr, shape, _parent in resolved:
+                if _is_writer_graphic(shape):
+                    return self._tool_error(
+                        "Writer pictures cannot be deleted with shape_delete_many; use shape_delete.",
+                        code="INVALID_PARAM",
+                    )
+                err = _grouped_text_box_refusal(ctx, addr, shape)
+                if err is not None:
+                    return err
+
+        # Ancestors were already dropped above; sort reverse by path so sibling
+        # indices stay valid as each target is removed.
+        resolved.sort(key=lambda item: tuple(int(p) for p in str(item[0]).split(".")), reverse=True)
+        has_group_member = any(isinstance(addr, str) for addr, _s, _p in resolved)
+
+        try:
+            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shapes"), what="these shape deletions"):
+                for addr, shape, parent in resolved:
+                    _remove_with_text_boxes(ctx, addr, shape, parent)
+        except ToolExecutionError as exc:
+            return self._tool_error(str(exc), code=exc.code)
+
+        out: dict[str, Any] = {"status": "ok", "page": actual_idx, "deleted": len(resolved)}
+        if has_group_member:
+            out["warnings"] = [_(_GROUP_MEMBER_DELETE_WARNING)]
+        flag_untracked(out, ctx.doc, _(_SHAPE_DELETE_UNTRACKED_WARNING))
+        return out
+
+
+class UngroupShape(_AnyDocumentShapeTool):
+    name: str | None = "shape_ungroup"
+    description: str = "Split a top-level group back into its shapes; returns their Names."
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "index": {
+                "type": ["integer", "string"],
+                "description": "0-based index or Name of the group.",
+            },
+            "name": {"type": "string", "description": "Group Name."},
+            "page": DRAW_PAGE_PROPERTY,
+        },
+        "required": [],
+    }
+    is_mutation: bool | None = True
+
+    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+        if not ok:
+            return False, err or "Invalid arguments"
+        if "index" not in kwargs and not _wanted_name(kwargs):
+            return False, "Pass index or name to address the group."
+        return True, None
+
+    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+        if "index" in kwargs:
+            addr, shape, parent, err_res = _lookup_ref(page, kwargs["index"])
+        else:
+            addr, shape, parent, err_res = _lookup_ref(page, kwargs["name"], by_name=True)
+        if err_res is not None:
+            return err_res
+        assert shape is not None and parent is not None
+        if not uno_same(parent, page):
+            return self._tool_error(
+                f"Cannot ungroup {addr}: only top-level groups can be ungrouped.",
+                code="INVALID_PARAM",
+            )
+        if not is_group(shape):
+            return self._tool_error("Target shape is not a group.", code="INVALID_PARAM")
+
+        names = [_child_name(child) for _idx, child in iter_children(shape)]
+        page.ungroup(shape)
+        return {"status": "ok", "page": actual_idx, "names": names}
+
+
+class PageGetInfo(_AnyDocumentShapeTool):
+    name: str | None = "page_get_info"
+    description: str = (
+        "Paper size, margins and printable area in 1/100 mm, in the coordinates shape_upsert uses for origin "
+        "(Writer reads the page style at the cursor). fit_width and fit_height add fit: the largest box of that shape "
+        "inside the printable area."
+    )
+    uno_services: list[str] | None = [TEXT_DOCUMENT_SERVICE, DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE]
+    doc_types: list[str] | None = ["writer", "draw", "impress"]
+    is_mutation: bool | None = False
+    parameters: dict[str, Any] | None = {
+        "type": "object",
+        "properties": {
+            "page": DRAW_PAGE_PROPERTY,
+            "origin": {
+                "type": "string",
+                "enum": ["margin", "page"],
+                "description": "Coordinate origin: 'margin' (Writer default) or 'page' (Draw/Impress).",
+            },
+            "fit_width": {"type": "number", "description": "Target aspect width for fit box calculation."},
+            "fit_height": {"type": "number", "description": "Target aspect height for fit box calculation."},
+            "align": {
+                "type": "string",
+                "enum": ["center", "top_left"],
+                "description": "Alignment of fit box inside printable area (default 'center').",
+            },
+        },
+        "required": [],
+    }
+
+    def validate(self, *, doc_type: str | None = None, caller: str | None = None, **kwargs: Any) -> tuple[Literal[False], str] | tuple[Literal[True], None]:
+        ok, err = super().validate(doc_type=doc_type, caller=caller, **kwargs)
+        if not ok:
+            return False, err or "Invalid arguments"
+        has_fw = "fit_width" in kwargs
+        has_fh = "fit_height" in kwargs
+        if has_fw != has_fh:
+            return False, "Pass both fit_width and fit_height together."
+        if has_fw and (kwargs["fit_width"] <= 0 or kwargs["fit_height"] <= 0):
+            return False, "fit_width and fit_height must be positive."
+        return True, None
+
+    def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
+        writer = is_writer(ctx.doc)
+        origin = kwargs.get("origin") or ("margin" if writer else "page")
+        if origin == "margin" and not writer:
+            return make_tool_error(
+                "origin='margin' is only supported in Writer; Draw and Impress always use 'page'.",
+                code="INVALID_PARAM",
+                parameter="origin",
+            )
+        page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
+        info = page_box(ctx.doc, page)
+        if info is None:
+            return make_tool_error("No page size available.")
+
+        paper = info["paper"]
+        margins = info["margins"]
+        pw = max(0, paper["width"] - margins["left"] - margins["right"])
+        ph = max(0, paper["height"] - margins["top"] - margins["bottom"])
+        px, py = (0, 0) if origin == "margin" else (margins["left"], margins["top"])
+        printable = {"x": px, "y": py, "width": pw, "height": ph}
+
+        out: dict[str, Any] = {
+            "status": "ok",
+            "page": actual_idx,
+            "origin": origin,
+            "landscape": info["landscape"],
+            "paper": paper,
+            "margins": margins,
+            "printable": printable,
+        }
+        if "style" in info:
+            out["style"] = info["style"]
+        if "fit_width" in kwargs and "fit_height" in kwargs:
+            if pw <= 0 or ph <= 0:
+                return make_tool_error(
+                    "Printable area is empty (margins are at least as large as the paper).",
+                    code="INVALID_PARAM",
+                )
+            (fx, fy, fw, fh), scale = layout.fit_box(
+                (px, py, pw, ph),
+                kwargs["fit_width"],
+                kwargs["fit_height"],
+                kwargs.get("align", "center"),
+            )
+            out["fit"] = {"x": fx, "y": fy, "width": fw, "height": fh, "scale": scale}
+        return out

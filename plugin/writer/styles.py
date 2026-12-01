@@ -48,7 +48,8 @@ from plugin.doc.text_helpers import (
     visible_portions,
     writable_char_names,
 )
-from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
+from plugin.framework.color import parse_color_to_uno_int
+from plugin.doc.visual_helpers import color_param
 from plugin.framework.i18n import _
 from plugin.framework.errors import (
     ToolExecutionError,

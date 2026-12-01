@@ -92,3 +92,17 @@ def test_diagram_custom_requires_xy():
 def test_diagram_custom():
     nodes = [{"id": "a", "text": "A", "x": 10, "y": 20, "width": 30, "height": 40}]
     assert diagram_node_boxes(nodes, "custom") == [(10, 20, 30, 40)]
+
+
+def test_fit_box_center_and_top_left():
+    from plugin.draw.layout import fit_box
+
+    # Landscape 16:9 into 16000x12000 -> 16000x9000 centered vertically
+    box, scale = fit_box((1000, 1000, 16000, 12000), 16, 9, "center")
+    assert box == (1000, 2500, 16000, 9000)
+    assert scale == pytest.approx(1000.0)
+
+    # Portrait 9:16 into 16000x16000 -> 9000x16000 top_left
+    box_tl, scale_tl = fit_box((500, 500, 16000, 16000), 9, 16, "top_left")
+    assert box_tl == (500, 500, 9000, 16000)
+    assert scale_tl == pytest.approx(1000.0)

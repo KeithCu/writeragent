@@ -1619,6 +1619,17 @@ def test_sandbox_wa_help_executes_and_returns_signature(fresh_sandbox_sessions) 
     assert "Args:" in res["result"]
 
 
+def test_sandbox_wa_color_executes_through_executor(fresh_sandbox_sessions) -> None:
+    """wa.color runs inside the sandboxed executor without triggering Forbidden access."""
+    res = sandbox_run(
+        "import writeragent as wa\nresult = wa.color.lerp('red', 'blue', 0.5)",
+        session_id="calc:wa-color-exec-test",
+        timeout_sec=5,
+    )
+    assert res["status"] == "ok", res
+    assert res["result"] == "#800080"
+
+
 def test_ensure_mpl_agg_does_not_retry_after_use_failure(monkeypatch):
     from plugin.scripting.venv import optional_import as oi
 

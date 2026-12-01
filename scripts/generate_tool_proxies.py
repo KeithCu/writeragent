@@ -416,6 +416,7 @@ _PREAMBLE_LINES: tuple[str, ...] = (
     'iterate every page lazily: for item in wa.comment.',
     'Method docstrings include the full tool description and an Args section',
     '(schema description, enum values, and required or optional).',
+    'wa.color holds pure-Python colour helpers (lerp, ramp, shade, hsl).',
     '',
     'Skip replacing this with a __getattr__ proxy over DOMAIN_TOOLS: explicit',
     'per-tool classes are the public script API (IDE jump and types). Change this',
@@ -433,6 +434,8 @@ _PREAMBLE_LINES: tuple[str, ...] = (
     'WORKFLOW_TASK_PREFIXES = _WORKFLOW_TASK_PREFIXES',
     '',
     'from plugin.scripting.host_tool_call import call_host_tool',
+    '# wa.color: pure-Python colour helpers that run in the script without a host call.',
+    'from plugin.framework import color  # noqa: F401 — re-exported as wa.color',
     '',
     '',
     'class _Item(dict[str, Any]):',
@@ -1024,6 +1027,7 @@ def generate_module(tools: list["ToolBase"]) -> str:
             "DOMAIN_TOOLS",
             "TOOL_METHODS",
             "WORKFLOW_TASK_PREFIXES",
+            "color",
             "get_active_document_type",
         }
     )

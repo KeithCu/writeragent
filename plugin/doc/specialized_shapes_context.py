@@ -29,59 +29,23 @@ if TYPE_CHECKING:
     from plugin.doc.specialized_catalog import InnerToolCall
 
 
-def _writer_page_style_name_at_cursor(doc: Any) -> str | None:
-    """Best-effort page style name from the paragraph at the view cursor."""
-    def _body() -> str | None:
-        ctrl = doc.getCurrentController()
-        vc = ctrl.getViewCursor()
-        # vc.getText() is the cursor's XText (header, frame, cell)—doc.getText() is body-only.
-        cur = vc.getText().createTextCursorByRange(vc.getStart())
-        cur.gotoStartOfParagraph(False)
-        psi = cur.getPropertySetInfo()
-        for prop in ("PageDescName", "PageStyleName"):
-            if not psi.hasPropertyByName(prop):
-                continue
-            v = cur.getPropertyValue(prop)
-            if v is None:
-                continue
-            s = str(v).strip()
-            if s:
-                return s
-        return None
-
-    return uno_read(_body, None)
-
-
-def _writer_canvas_for_style(doc: Any, style_name: str) -> str | None:
-    def _body() -> str | None:
-        page_styles = doc.getStyleFamilies().getByName("PageStyles")
-        if not page_styles.hasByName(style_name):
-            return None
-        style = page_styles.getByName(style_name)
-        w = int(style.getPropertyValue("Width"))
-        h = int(style.getPropertyValue("Height"))
-        lm = int(style.getPropertyValue("LeftMargin"))
-        rm = int(style.getPropertyValue("RightMargin"))
-        tm = int(style.getPropertyValue("TopMargin"))
-        bm = int(style.getPropertyValue("BottomMargin"))
-        orient = "landscape" if bool(style.getPropertyValue("IsLandscape")) else "portrait"
-        return (
-            " Document canvas (Writer): "
-            f"page style '{style_name}'; paper {w} x {h} ({orient}); "
-            f"margins L/R/T/B {lm}/{rm}/{tm}/{bm} (1/100 mm). "
-            "For page-anchored shapes, (0,0) is relative to the printable page area (inside margins), not the paper edge."
-        )
-
-    return uno_read(_body, None)
-
-
 def _format_writer_canvas(doc: Any) -> str:
-    resolved = _writer_page_style_name_at_cursor(doc)
-    for name in dict.fromkeys(n for n in (resolved, "Standard", "Default Page Style") if n):
-        text = _writer_canvas_for_style(doc, name)
-        if text:
-            return text
-    return ""
+    # Lazy: cross-app — the Draw bridge is only loaded when formatting canvas context.
+    from plugin.draw.bridge import page_box
+
+    info = page_box(doc)
+    if info is None:
+        return ""
+    paper = info["paper"]
+    m = info["margins"]
+    orient = "landscape" if info["landscape"] else "portrait"
+    return (
+        " Document canvas (Writer): "
+        f"page style '{info['style']}'; paper {paper['width']} x {paper['height']} ({orient}); "
+        f"margins L/R/T/B {m['left']}/{m['right']}/{m['top']}/{m['bottom']} (1/100 mm). "
+        "For page-anchored shapes, (0,0) is relative to the printable page area (inside margins), not the paper edge. "
+        "Pass origin='page' to shape_upsert to measure from the paper edge."
+    )
 
 
 def _format_draw_canvas(doc: Any, *, product_label: str) -> str:
@@ -207,6 +171,12 @@ def summarize_shape_calls(calls: Sequence[InnerToolCall]) -> dict[str, Any]:
         res = call.result
         if not isinstance(res, dict):
             continue
+        if call.name == "shape_upsert_many" and res.get("status") == "error":
+            edits = (res.get("details") or {}).get("applied_edits") or ()
+            shapes_changed += len(edits)
+            for edited in edits:
+                _record_name(changed_names, edited)
+            continue
         if res.get("status") not in ("ok", "partial"):
             continue
 
@@ -222,6 +192,14 @@ def summarize_shape_calls(calls: Sequence[InnerToolCall]) -> dict[str, Any]:
         if name == "shape_upsert" and res.get("action") == "create":
             shapes_created += 1
             _record_name(created_names, res.get("name"))
+        elif name == "shape_upsert_many":
+            for entry in res.get("shapes", ()):
+                if entry.get("action") == "create":
+                    shapes_created += 1
+                    _record_name(created_names, entry.get("name"))
+                else:
+                    shapes_changed += 1
+                    _record_name(changed_names, entry.get("name"))
         elif name == "shape_connect":
             connectors_created += 1
         elif name == "shape_create_diagram":
@@ -241,6 +219,8 @@ def summarize_shape_calls(calls: Sequence[InnerToolCall]) -> dict[str, Any]:
                 _add_warning(warnings, f"shape_fill_fields left {fail_count} field(s) unfilled{suffix}")
         elif name == "shape_delete":
             shapes_deleted += 1
+        elif name == "shape_delete_many":
+            shapes_deleted += int(res.get("deleted", 0))
         else:
             shapes_changed += len(res.get("indices") or ()) or 1
             _record_name(changed_names, res.get("name"))

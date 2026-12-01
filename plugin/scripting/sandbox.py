@@ -101,6 +101,7 @@ PUBLIC_PLUGIN_IMPORTS: frozenset[str] = frozenset((
     "plugin.scripting.optimize",
     "plugin.scripting.forecast",
     "plugin.scripting.calc_functions",
+    "plugin.framework.color",  # pure stdlib, no UNO, no host state, so safe to expose as wa.color
     "writeragent.vision",  # ``from writeragent.vision import run_vision`` (not plugin.vision.venv.vision)
     "writeragent.scripting.duckdb_sql",  # SQL templates; ``plugin.scripting.duckdb_sql`` itself stays refused
 ))

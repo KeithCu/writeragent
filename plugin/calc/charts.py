@@ -35,7 +35,8 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterator, Literal, NamedTuple, NoReturn, cast
 
 from plugin.doc.compound_undo import WriterCompoundUndo
-from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
+from plugin.framework.color import parse_color_to_uno_int
+from plugin.doc.visual_helpers import color_param
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext

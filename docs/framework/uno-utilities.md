@@ -218,7 +218,7 @@ Shared across Writer / Calc / Draw / Impress image and shape tools. **Not** inse
 | `get_visual_doc_type` | Label for image/shape helpers; WebDocument first, else `doc_type` (unknown → `"writer"`). |
 | `has_uno_property` / `safe_set_property` / `safe_get_property` | PropertySetInfo probes (never `hasattr` on UNO attrs). |
 | `safe_try_method` | Call a method if present; log and continue. |
-| `parse_color_to_uno_int` | Hex / name / `rgb()` / int / tuple → 24-bit UNO RGB. |
+| `parse_color_to_uno_int` | Moved to [`plugin/framework/color.py`](../../plugin/framework/color.py): hex / name / `rgb()` / int / tuple → 24-bit UNO RGB. |
 | `apply_character_properties` | Batch Char* on a shape/cell/style. Italic sets `CharPosture` to `FontSlant.ITALIC` (IDL value 2). Integer 1 is `OBLIQUE`. |
 | `mm_to_unit` / `mm_to_units` / `px_to_units` / `units_to_px` / `graphic_pixel_size` | 1/100 mm ↔ 96-DPI px (`UNITS_PER_INCH` / `PX_PER_INCH`, rounded both ways). |
 | `px_to_display_units` / `GENERATED_IMAGE_MAX_DISPLAY_MM` | Px → 1/100 mm, then cap longer edge at 135mm (generate resolution ≠ page size). |

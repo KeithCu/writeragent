@@ -22,7 +22,7 @@ import logging
 from typing import Any
 
 
-from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_impress
+from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE, is_calc, is_impress, is_writer
 from plugin.framework.constants import truncate_chat_context
 from plugin.framework.errors import ToolExecutionError, DocumentDisposedError, is_disposal, uno_call, uno_read
 from plugin.framework.thread_guard import main_thread_only
@@ -799,6 +799,84 @@ def page_size(page: Any) -> tuple[int, int] | None:
     if type(w) is not int or type(h) is not int or w <= 0 or h <= 0:
         return None
     return w, h
+
+
+def _writer_page_style_name_at_cursor(doc: Any) -> str | None:
+    """Best-effort page style name from the paragraph at the view cursor."""
+    def _body() -> str | None:
+        ctrl = doc.getCurrentController()
+        vc = ctrl.getViewCursor()
+        # vc.getText() is the cursor's XText (header, frame, cell)—doc.getText() is body-only.
+        cur = vc.getText().createTextCursorByRange(vc.getStart())
+        cur.gotoStartOfParagraph(False)
+        psi = cur.getPropertySetInfo()
+        for prop in ("PageDescName", "PageStyleName"):
+            if not psi.hasPropertyByName(prop):
+                continue
+            v = cur.getPropertyValue(prop)
+            if v is None:
+                continue
+            s = str(v).strip()
+            if s:
+                return s
+        return None
+
+    return uno_read(_body, None)
+
+
+def _writer_page_box_for_style(doc: Any, style_name: str) -> dict[str, Any] | None:
+    def _body() -> dict[str, Any] | None:
+        page_styles = doc.getStyleFamilies().getByName("PageStyles")
+        if not page_styles.hasByName(style_name):
+            return None
+        style = page_styles.getByName(style_name)
+        return {
+            "style": style_name,
+            "landscape": bool(style.getPropertyValue("IsLandscape")),
+            "paper": {
+                "width": int(style.getPropertyValue("Width")),
+                "height": int(style.getPropertyValue("Height")),
+            },
+            "margins": {
+                "left": int(style.getPropertyValue("LeftMargin")),
+                "right": int(style.getPropertyValue("RightMargin")),
+                "top": int(style.getPropertyValue("TopMargin")),
+                "bottom": int(style.getPropertyValue("BottomMargin")),
+            },
+        }
+
+    return uno_read(_body, None)
+
+
+def page_box(doc: Any, page: Any = None) -> dict[str, Any] | None:
+    """Paper size, margins, and orientation in 1/100 mm for Writer, Draw, or Impress."""
+    if is_calc(doc):
+        return None
+    if is_writer(doc):
+        resolved = _writer_page_style_name_at_cursor(doc)
+        for name in dict.fromkeys(n for n in (resolved, "Standard", "Default Page Style") if n):
+            info = _writer_page_box_for_style(doc, name)
+            if info is not None:
+                return info
+        return None
+
+    target = page if page is not None else DrawBridge(doc).get_active_page()
+    if target is None:
+        return None
+    size = page_size(target)
+    if size is None:
+        return None
+    w, h = size
+    return {
+        "landscape": w > h,
+        "paper": {"width": w, "height": h},
+        "margins": {
+            "left": uno_read(lambda: int(target.getPropertyValue("BorderLeft")), 0),
+            "right": uno_read(lambda: int(target.getPropertyValue("BorderRight")), 0),
+            "top": uno_read(lambda: int(target.getPropertyValue("BorderTop")), 0),
+            "bottom": uno_read(lambda: int(target.getPropertyValue("BorderBottom")), 0),
+        },
+    }
 
 
 _NOTES_SHAPE_TYPE = "com.sun.star.presentation.NotesShape"

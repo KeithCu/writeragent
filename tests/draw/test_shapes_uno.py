@@ -16,13 +16,25 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.draw.bridge import DrawBridge
-from plugin.draw.shapes import AlignShapes, DeleteShape, DistributeShapes, GetDrawSummary, GroupShapes, UpsertShape
+from plugin.draw.shapes import (
+    AlignShapes,
+    DeleteShape,
+    DeleteShapesMany,
+    DistributeShapes,
+    GetDrawSummary,
+    GroupShapes,
+    PageGetInfo,
+    ShapeCount,
+    UngroupShape,
+    UpsertShape,
+    UpsertShapesMany,
+)
 from plugin.draw.tree import GetDrawTree, find_shape_on_page
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from tests.draw.draw_tool_helpers import settled_shape
+from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
 from tests.testing_utils import close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
 
 
@@ -2004,3 +2016,493 @@ def test_writer_shape_summary_lists_frames_without_geometry_uno(ctx, doc):
     assert len(rect_rows) == 1, rows
     for key in ("x", "y", "width", "height"):
         assert key in rect_rows[0]
+
+
+def _assert_polygon_placement(ctx, doc, doc_type):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="polygon",
+        name="poly_closed",
+        points=[[1000, 1000], [5000, 1000], [3000, 4000]],
+        line_style="none",
+    )
+    assert res["status"] == "ok", res
+    summary = GetDrawSummary().execute(tctx, match="poly_closed")
+    assert len(summary["shapes"]) == 1
+    row = summary["shapes"][0]
+    assert abs(row["x"] - 1000) <= 1 and abs(row["y"] - 1000) <= 1, row
+    bbox = row["bbox"]
+    assert abs(bbox["x"] - 1000) <= 10 and abs(bbox["y"] - 1000) <= 10, bbox
+    assert abs(bbox["width"] - 4000) <= 10 and abs(bbox["height"] - 3000) <= 10, bbox
+
+    if doc_type == "writer":
+        page = DrawBridge(doc).get_pages().getByIndex(0)
+        shape = settled_shape(page, res["index"])
+        frame = shape.getPropertyValue("FrameRect")
+        lm = PageGetInfo().execute(tctx)["margins"]["left"]
+        assert abs((frame.X - lm) - 1501) <= 2
+
+    open_res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="polygon",
+        closed=False,
+        name="poly_open",
+        points=[[1000, 1000], [3000, 2000], [4000, 1500]],
+    )
+    assert open_res["status"] == "ok", open_res
+    open_row = GetDrawSummary().execute(tctx, match="poly_open")["shapes"][0]
+    assert "PolyLineShape" in open_row["type"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_polygon_placement_writer_uno(ctx, doc):
+    _assert_polygon_placement(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_polygon_placement_draw_uno(ctx, doc):
+    _assert_polygon_placement(ctx, doc, "draw")
+
+
+def _assert_rotated_bbox(ctx, doc, doc_type):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        x=1000,
+        y=1000,
+        width=4000,
+        height=2000,
+        rotation_angle=30,
+    )
+    assert res["status"] == "ok", res
+    bbox = res["bbox"]
+    assert bbox["width"] >= 4465, bbox
+    if doc_type == "draw":
+        assert bbox["y"] < 200, bbox
+    else:
+        assert abs(bbox["x"] - 1000) <= 5, bbox
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_rotated_bbox_writer_uno(ctx, doc):
+    _assert_rotated_bbox(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_rotated_bbox_draw_uno(ctx, doc):
+    _assert_rotated_bbox(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_origin_writer_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    info = PageGetInfo().execute(tctx)
+    lm, tm = info["margins"]["left"], info["margins"]["top"]
+
+    r_margin = UpsertShape().execute(tctx, action="create", shape_type="rectangle", origin="margin", x=0, y=0, width=1000, height=1000)
+    r_page = UpsertShape().execute(tctx, action="create", shape_type="rectangle", origin="page", x=lm, y=tm, width=1000, height=1000)
+    assert r_margin["status"] == "ok" and r_page["status"] == "ok"
+
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    f_margin = settled_shape(page, r_margin["index"]).getPropertyValue("FrameRect")
+    f_page = settled_shape(page, r_page["index"]).getPropertyValue("FrameRect")
+    assert abs(f_margin.X - f_page.X) <= 1 and abs(f_margin.Y - f_page.Y) <= 1
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_origin_draw_refuses_margin_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    before = ShapeCount().execute(tctx)["count"]
+    err = UpsertShape().execute(tctx, action="create", shape_type="rectangle", origin="margin", x=0, y=0, width=1000, height=1000)
+    assert err["status"] == "error" and err["code"] == "INVALID_PARAM"
+    assert ShapeCount().execute(tctx)["count"] == before
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_triangle_alias_and_unknown_preset_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    tri = UpsertShape().execute(tctx, action="create", shape_type="triangle", name="tri", x=1000, y=1000, width=2000, height=2000)
+    assert tri["status"] == "ok", tri
+    row = GetDrawSummary().execute(tctx, match="tri")["shapes"][0]
+    assert row["custom_shape_type"] == "isosceles-triangle"
+    assert row["bbox"]["width"] > 0
+
+    before = ShapeCount().execute(tctx)["count"]
+    bad = UpsertShape().execute(tctx, action="create", shape_type="octogon", x=1000, y=1000, width=2000, height=2000)
+    assert bad["status"] == "error" and bad["code"] == "INVALID_PARAM"
+    assert ShapeCount().execute(tctx)["count"] == before
+
+
+def _assert_z_order(ctx, doc, doc_type):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="z_base", x=1000, y=1000, width=1000, height=1000)
+    back = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="z_back", z="back", x=1200, y=1200, width=1000, height=1000)
+    assert back["index"] == 0
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    assert page.getByIndex(0).Name == "z_back"
+
+    front = UpsertShape().execute(tctx, action="edit", name="z_back", z="front")
+    assert front["index"] == page.getCount() - 1
+    assert page.getByIndex(page.getCount() - 1).Name == "z_back"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_z_order_writer_uno(ctx, doc):
+    _assert_z_order(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_z_order_draw_uno(ctx, doc):
+    _assert_z_order(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_flip_h_right_triangle_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    res = UpsertShape().execute(tctx, action="create", shape_type="right-triangle", name="rt", x=1000, y=1000, width=2000, height=2000)
+    assert res["status"] == "ok", res
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    before_frame = settled_shape(page, res["index"]).getPropertyValue("FrameRect")
+
+    flipped = UpsertShape().execute(tctx, action="edit", name="rt", flip_h=True)
+    assert flipped["status"] == "ok", flipped
+    after_frame = settled_shape(page, flipped["index"]).getPropertyValue("FrameRect")
+    assert abs(before_frame.X - after_frame.X) <= 1 and abs(before_frame.Y - after_frame.Y) <= 1
+
+    row = GetDrawSummary().execute(tctx, match="rt")["shapes"][0]
+    assert row.get("flip_h") is True
+
+
+def _assert_gradient_and_transparency(ctx, doc, doc_type):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="grad_box",
+        x=1000,
+        y=1000,
+        width=3000,
+        height=2000,
+        gradient=["red", "green", "blue"],
+        gradient_angle=45,
+        transparency=40,
+        line_color="black",
+        line_style="none",
+    )
+    assert res["status"] == "ok", res
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shape = settled_shape(page, res["index"])
+    grad = shape.getPropertyValue("FillGradient")
+    assert len(grad.ColorStops) == 3
+    assert grad.Angle == 450
+    assert shape.getPropertyValue("FillTransparence") == 40
+    assert shape.getPropertyValue("LineStyle").value == "NONE"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_gradient_and_transparency_writer_uno(ctx, doc):
+    _assert_gradient_and_transparency(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_gradient_and_transparency_draw_uno(ctx, doc):
+    _assert_gradient_and_transparency(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_upsert_many_writer_undo_and_rollback_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    base = ShapeCount().execute(tctx)["count"]
+    batch = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "rectangle", "name": "b1", "x": 1000, "y": 1000, "width": 1000, "height": 1000},
+            {"action": "create", "shape_type": "rectangle", "name": "b2", "x": 2500, "y": 1000, "width": 1000, "height": 1000},
+            {"action": "create", "shape_type": "rectangle", "name": "b3", "x": 4000, "y": 1000, "width": 1000, "height": 1000},
+        ],
+    )
+    assert batch["status"] == "ok", batch
+    assert ShapeCount().execute(tctx)["count"] == base + 3
+    titles_before_undo = undo_titles(doc)
+    doc.getUndoManager().undo()
+    assert ShapeCount().execute(tctx)["count"] == base, f"before={titles_before_undo} after={undo_titles(doc)}"
+
+    fail_batch = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "rectangle", "name": "f1", "x": 1000, "y": 1000, "width": 1000, "height": 1000},
+            {"action": "create", "shape_type": "rectangle", "name": "f2", "x": 2500, "y": 1000, "width": 1000, "height": 1000},
+            {"action": "create", "shape_type": "octogon", "name": "f3", "x": 4000, "y": 1000, "width": 1000, "height": 1000},
+        ],
+    )
+    assert fail_batch["status"] == "error"
+    assert ShapeCount().execute(tctx)["count"] == base
+
+
+def _assert_delete_many_undo(ctx, doc, doc_type):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="d_1", x=1000, y=1000, width=1000, height=1000)
+    UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="d_2", x=2500, y=1000, width=1000, height=1000)
+    count_before = ShapeCount().execute(tctx)["count"]
+    deleted = DeleteShapesMany().execute(tctx, match="d_*")
+    assert deleted["status"] == "ok" and deleted["deleted"] == 2
+    assert ShapeCount().execute(tctx)["count"] == count_before - 2
+    doc.getUndoManager().undo()
+    assert ShapeCount().execute(tctx)["count"] == count_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_delete_many_writer_uno(ctx, doc):
+    _assert_delete_many_undo(ctx, doc, "writer")
+
+    # Writer pictures are refused by shape_delete_many.
+    path = logo_32_path()
+    assert path is not None
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    graphic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    graphic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(path))
+    graphic.setName("pic_del_refuse")
+    doc.getText().insertTextContent(doc.getText().getStart(), graphic, False)
+    err = DeleteShapesMany().execute(tctx, match="pic_del_refuse")
+    assert err["status"] == "error" and err["code"] == "INVALID_PARAM"
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_delete_many_draw_uno(ctx, doc):
+    _assert_delete_many_undo(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_group_match_name_ungroup_and_nested_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="sky_a", x=1000, y=1000, width=1000, height=1000)
+    UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="sky_b", x=2500, y=1000, width=1000, height=1000)
+    UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="other_c", x=4000, y=1000, width=1000, height=1000)
+
+    taken = GroupShapes().execute(tctx, match="sky_*", name="other_c")
+    assert taken["status"] == "error" and taken["code"] == "INVALID_PARAM"
+
+    grp = GroupShapes().execute(tctx, match="sky_*", name="sky")
+    assert grp["status"] == "ok" and grp["name"] == "sky"
+    assert ShapeCount().execute(tctx, match="sky_*")["count"] == 2
+
+    # Nested group check: group 'sky' with 'other_c', then verify dotted index resolves.
+    outer = GroupShapes().execute(tctx, indices=["sky", "other_c"], name="outer")
+    assert outer["status"] == "ok", outer
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    addr, found, _p, err = find_shape_on_page(page, name="sky_a")
+    assert err is None and isinstance(addr, str) and "." in addr and found is not None
+
+    # Ungroup outer, then ungroup sky.
+    un_outer = UngroupShape().execute(tctx, name="outer")
+    assert un_outer["status"] == "ok" and set(un_outer["names"]) == {"sky", "other_c"}
+    un_sky = UngroupShape().execute(tctx, name="sky")
+    assert un_sky["status"] == "ok" and set(un_sky["names"]) == {"sky_a", "sky_b"}
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_get_info_writer_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    info_m = PageGetInfo().execute(tctx, origin="margin", fit_width=16, fit_height=9)
+    assert info_m["status"] == "ok", info_m
+    p, m = info_m["paper"], info_m["margins"]
+    assert info_m["printable"] == {"x": 0, "y": 0, "width": p["width"] - m["left"] - m["right"], "height": p["height"] - m["top"] - m["bottom"]}
+    fit = info_m["fit"]
+    assert fit["x"] >= 0 and fit["y"] >= 0
+    assert fit["x"] + fit["width"] <= info_m["printable"]["width"]
+    assert fit["y"] + fit["height"] <= info_m["printable"]["height"]
+
+    info_p = PageGetInfo().execute(tctx, origin="page")
+    assert info_p["printable"]["x"] == m["left"] and info_p["printable"]["y"] == m["top"]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_page_get_info_draw_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    info = PageGetInfo().execute(tctx, fit_width=4, fit_height=3)
+    assert info["status"] == "ok", info
+    assert info["origin"] == "page"
+    assert info["fit"]["width"] <= info["printable"]["width"]
+    assert info["fit"]["height"] <= info["printable"]["height"]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_failed_preset_draw_cleanup_leaves_no_undo_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    before = ShapeCount().execute(tctx)["count"]
+    err = UpsertShape().execute(tctx, action="create", shape_type="octogon", x=1000, y=1000, width=2000, height=2000)
+    assert err["status"] == "error" and err["code"] == "INVALID_PARAM"
+    assert ShapeCount().execute(tctx)["count"] == before
+    um = doc.getUndoManager()
+    if um.isUndoPossible():
+        um.undo()
+    assert ShapeCount().execute(tctx)["count"] == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_z_order_front_with_writer_textbox_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    tb = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="tb_box", x=1000, y=1000, width=2000, height=1500)
+    assert tb["status"] == "ok", tb
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    tb_shape = settled_shape(page, tb["index"])
+    tb_shape.setPropertyValue("TextBox", True)
+
+    front = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="front_box", z="front", x=1500, y=1200, width=2000, height=1500)
+    assert front["status"] == "ok", front
+    assert front["index"] == page.getCount() - 1
+    assert page.getByIndex(page.getCount() - 1).Name == "front_box"
+    assert page.getByIndex(0).Name == "tb_box"
+
+
+def _assert_polygon_create_rotation(ctx, doc, doc_type: str) -> None:
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    pts = [[1000, 1000], [6000, 1000], [3000, 4000]]
+    created_rot = UpsertShape().execute(tctx, action="create", shape_type="polygon", points=pts, rotation_angle=90)
+    assert created_rot["status"] == "ok", created_rot
+
+    created_plain = UpsertShape().execute(tctx, action="create", shape_type="polygon", points=pts)
+    assert created_plain["status"] == "ok", created_plain
+    edited_rot = UpsertShape().execute(tctx, action="edit", name=created_plain["name"], rotation_angle=90)
+    assert edited_rot["status"] == "ok", edited_rot
+
+    a_box = created_rot["bbox"]
+    b_box = edited_rot["bbox"]
+    assert abs(a_box["width"] - b_box["width"]) <= 5, f"{doc_type}: a={a_box!r} b={b_box!r}"
+    assert abs(a_box["height"] - b_box["height"]) <= 5, f"{doc_type}: a={a_box!r} b={b_box!r}"
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_polygon_create_rotation_draw_uno(ctx, doc):
+    _assert_polygon_create_rotation(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_polygon_create_rotation_writer_uno(ctx, doc):
+    _assert_polygon_create_rotation(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_writer_delete_many_refuses_grouped_text_box_before_removing_plain_child_uno(ctx, doc):
+    from tests.writer.docx_objects_fixture import build_grouped_text_boxes
+
+    reloaded, docx_path = build_grouped_text_boxes(ctx, doc, anchor_type=AT_PARAGRAPH)
+    page = None
+    group = None
+    rect = None
+    try:
+        tctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
+        page = reloaded.getDrawPage()
+        group = page.getByIndex(0)
+        rect = reloaded.createInstance("com.sun.star.drawing.RectangleShape")
+        rect.setPosition(uno.createUnoStruct("com.sun.star.awt.Point", 1000, 1000))
+        rect.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 1000, 1000))
+        rect.Name = "plain_child"
+        group.add(rect)
+        plain_idx = next(i for i in range(group.getCount()) if group.getByIndex(i).Name == "plain_child")
+
+        res = DeleteShapesMany().execute(tctx, indices=[f"0.{plain_idx}", "0.0"])
+        assert res["status"] == "error", res
+        assert res["code"] == "TEXT_BOX_IN_GROUP", res
+        assert group.getCount() == 3
+        assert any(group.getByIndex(i).Name == "plain_child" for i in range(group.getCount()))
+    finally:
+        rect = None
+        group = None
+        page = None
+        try:
+            close_scratch_document(reloaded)
+        except Exception:
+            pass
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_delete_many_skips_members_when_group_also_matched_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    for name, x in (("icon_a", 1000), ("icon_b", 4000)):
+        r = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name=name, x=x, y=1000, width=1500, height=1500)
+        assert r["status"] == "ok", r
+    grp = GroupShapes().execute(tctx, indices=[0, 1], name="icon_grp")
+    assert grp["status"] == "ok", grp
+    r_c = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="icon_c", x=7000, y=1000, width=1500, height=1500)
+    assert r_c["status"] == "ok", r_c
+
+    del_res = DeleteShapesMany().execute(tctx, match="icon_*")
+    assert del_res["status"] == "ok", del_res
+    assert del_res["deleted"] == 2
+    assert "warnings" not in del_res
+
+    doc.getUndoManager().undo()
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    shapes = settled_shapes(page)
+    assert len(shapes) == 2
+    restored_grp = next(s for s in shapes if s.Name == "icon_grp")
+    assert restored_grp.getCount() == 2
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_upsert_many_updates_indices_after_z_reorder_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "rectangle", "name": "shape_a", "x": 1000, "y": 1000, "width": 2000, "height": 1500},
+            {"action": "create", "shape_type": "rectangle", "name": "shape_b", "x": 2000, "y": 2000, "width": 2000, "height": 1500, "z": "back"},
+        ],
+    )
+    assert res["status"] == "ok", res
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    for entry in res["shapes"]:
+        assert page.getByIndex(entry["index"]).Name == entry["name"]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_group_match_ignores_existing_group_members_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    for name, x in (("icon_a", 1000), ("icon_b", 3000)):
+        r = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name=name, x=x, y=1000, width=1500, height=1500)
+        assert r["status"] == "ok", r
+    grp = GroupShapes().execute(tctx, indices=[0, 1], name="grp")
+    assert grp["status"] == "ok", grp
+    for name, x in (("icon_c", 5000), ("icon_d", 7000)):
+        r = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name=name, x=x, y=1000, width=1500, height=1500)
+        assert r["status"] == "ok", r
+
+    res = GroupShapes().execute(tctx, match="icon_*")
+    assert res["status"] == "ok", res
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    assert page.getByIndex(res["index"]).getCount() == 2
