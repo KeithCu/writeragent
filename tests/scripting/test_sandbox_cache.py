@@ -121,7 +121,17 @@ def test_validate_sandbox_ast_rejects_global() -> None:
     module = ast.parse("global x\nresult = 1")
     err = validate_sandbox_ast(module, list(BASE_BUILTIN_MODULES))
     assert err is not None
-    assert "Global" in err
+    assert "Global is not supported on line 1." == err
+
+    entry = get_hot_entry("y = 1\nglobal x\nresult = 2", list(BASE_BUILTIN_MODULES))
+    assert entry.error is not None
+    assert "Global is not supported on line 2." in entry.error
+    assert "global x" in entry.error
+
+    yield_entry = get_hot_entry("def f():\n    x = 1\n    yield x", list(BASE_BUILTIN_MODULES))
+    assert yield_entry.error is not None
+    assert "Yield is not supported on line 3." in yield_entry.error
+    assert "yield x" in yield_entry.error
 
 
 def test_validate_sandbox_ast_writeragent_star_still_blocks_secrets() -> None:

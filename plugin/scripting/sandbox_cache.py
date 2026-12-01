@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
 import threading
 import functools
 from collections import OrderedDict
@@ -72,8 +73,14 @@ def validate_sandbox_ast(
             node_type = type(node)
             # ExceptHandler is handled inside evaluate_try rather than in evaluate_ast.
             if node_type not in _HANDLERS and node_type is not ast.ExceptHandler:
+                lineno = getattr(node, "lineno", None)
+                if lineno is not None:
+                    return f"{node.__class__.__name__} is not supported on line {lineno}."
                 return f"{node.__class__.__name__} is not supported."
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.decorator_list:
+            lineno = getattr(node.decorator_list[0], "lineno", None) or getattr(node, "lineno", None)
+            if lineno is not None:
+                return f"Decorators are not supported in the sandbox on line {lineno}."
             return "Decorators are not supported in the sandbox"
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -137,6 +144,30 @@ def _cache_key(
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+_LINE_NUMBER_RE = re.compile(r" on line (\d+)\.$")
+
+
+def _format_line_context(header: str, source_line: str, offset: int | None = None) -> str:
+    # crosshair: off
+    line_text = source_line.rstrip("\r\n")
+    if offset is None:
+        return f"{header}\n{line_text}"
+    caret = (" " * (offset - 1) + "^") if offset else "^"
+    return f"{header}\n{line_text}\n{caret}"
+
+
+def _with_source_line(message: str, code: str) -> str:
+    # crosshair: off
+    match = _LINE_NUMBER_RE.search(message)
+    if not match:
+        return message
+    lineno = int(match.group(1))
+    lines = code.splitlines()
+    if 1 <= lineno <= len(lines):
+        return _format_line_context(message, lines[lineno - 1])
+    return message
+
+
 def _format_syntax_error(exc: SyntaxError) -> str:
     # crosshair: off
     # offset is 1-based. Spacing by offset puts the caret one column to the
@@ -145,13 +176,8 @@ def _format_syntax_error(exc: SyntaxError) -> str:
     # None; "line None" and a caret are not a location.
     if exc.lineno is None:
         return f"Code parsing failed due to: {type(exc).__name__}: {exc}"
-    text = exc.text or ""
-    offset = exc.offset or 0
-    caret = (" " * (offset - 1) + "^") if offset else "^"
-    return (
-        f"Code parsing failed on line {exc.lineno} due to: {type(exc).__name__}: {exc}\n"
-        f"{text}{caret}"
-    )
+    header = f"Code parsing failed on line {exc.lineno} due to: {type(exc).__name__}: {exc}"
+    return _format_line_context(header, exc.text or "", exc.offset or 0)
 
 
 def _build_entry(
@@ -173,6 +199,8 @@ def _build_entry(
             )
         compile(module, "<sandbox>", "exec", dont_inherit=True)
         validation_error = validate_sandbox_ast(module, authorized_imports)
+        if validation_error is not None:
+            validation_error = _with_source_line(validation_error, code)
         return HotEntry(module=module, error=validation_error)
     except SyntaxError as exc:
         return HotEntry(module=None, error=_format_syntax_error(exc))

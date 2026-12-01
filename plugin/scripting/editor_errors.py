@@ -87,3 +87,22 @@ def editor_error_markers(message: str, traceback_text: str = "", code: str = "")
     first_line = next((raw.strip() for raw in target_text.splitlines() if raw.strip()), "")
     first_line = re.sub(r"\s*\(took\s+[^)]*\)$", "", first_line).strip()
     return [{"line": line, "message": first_line, "severity": "error"}]
+
+
+def format_sandbox_traceback(
+    filename: str,
+    lineno: int,
+    source_line: str,
+    exc_type: str,
+    message: str,
+) -> str:
+    """Format a CPython-style traceback for a static sandbox rejection."""
+    lines = [
+        "Traceback (most recent call last):",
+        f'  File "{filename}", line {lineno}, in <module>',
+    ]
+    stripped = source_line.strip()
+    if stripped:
+        lines.append(f"    {stripped}")
+    lines.append(f"{exc_type}: {message}" if message else exc_type)
+    return "\n".join(lines)

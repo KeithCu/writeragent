@@ -116,3 +116,12 @@ def test_extra_modules_override_every_blocked_entry() -> None:
         assert import_authorized(e, ()) is False
         assert import_authorized(e, (e,)) is True
         assert import_authorized(e + ".child", (e,)) is True
+
+
+def test_venv_policy_lists_blocked_syntax() -> None:
+    for policy in (
+        format_venv_import_policy_for_prompt(compact=True),
+        format_venv_import_policy_for_prompt(compact=False),
+    ):
+        for token in ("global", "nonlocal", "yield", "async", "await", "match", ":=", "except*", "@decorators"):
+            assert token in policy

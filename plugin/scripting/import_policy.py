@@ -32,6 +32,15 @@ _ALLOW_ALL_NOTE = (
     "All other non-internal imports are allowed. Extra modules in Settings override this list; "
     "each also allows name.*."
 )
+_BLOCKED_SYNTAX_COMPACT = (
+    "Blocked syntax: global, nonlocal, yield / yield from, async / await, match, :=, except*, "
+    "type aliases, and @decorators."
+)
+_BLOCKED_SYNTAX_FULL = (
+    "Blocked Python syntax: global, nonlocal, yield / yield from, "
+    "async / await (async def, async for, async with, await), match, walrus (:=), "
+    "except* (TryStar), type aliases (TypeAlias), and @decorators."
+)
 
 
 def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
@@ -58,6 +67,7 @@ def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
             "Host-escape modules, running programs, networking, and file read/write access are blocked "
             f"unless enabled in Settings; a blocked import's error names the setting. {_ALLOW_ALL_NOTE}"
         )
+        parts.append(_BLOCKED_SYNTAX_COMPACT)
     else:
         host_escape = (
             ", ".join(
@@ -78,6 +88,7 @@ def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
             "open (builtin, io, codecs, _pyio), pathlib reads and mutations, and os file reads (listdir, scandir, stat, walk)."
         )
         parts.append(_ALLOW_ALL_NOTE)
+        parts.append(_BLOCKED_SYNTAX_FULL)
 
     return " ".join(parts)
 

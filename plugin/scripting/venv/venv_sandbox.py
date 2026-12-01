@@ -71,6 +71,7 @@ from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image
 from plugin.scripting.venv import optional_import
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
+from plugin.scripting.editor_errors import format_sandbox_traceback
 from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
 from plugin.scripting.sandbox import (
     FILE_BLOCKED_MODULES,
@@ -1116,6 +1117,18 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
     return f"{message.rstrip('.')} — {hint}", hint
 
 
+def _static_rejection_traceback(message: str, code: str, *, filename: str) -> str:
+    """Build a <sandbox> traceback when pre-execution AST validation rejects *code*."""
+    first_line = message.splitlines()[0] if message else ""
+    match = re.search(r" on line (\d+)\.", first_line)
+    if not match:
+        return ""
+    lineno = int(match.group(1))
+    lines = code.splitlines()
+    source_line = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
+    return format_sandbox_traceback(filename, lineno, source_line, "InterpreterError", first_line)
+
+
 def _fail_cell(
     executor: LocalPythonExecutor,
     prior_result: Any,
@@ -1235,6 +1248,8 @@ def _run_on_executor(
     except InterpreterError as e:
         hinted_message, hint = _with_fix_hint(str(e))
         user_tb = e.user_traceback
+        if not user_tb:
+            user_tb = _static_rejection_traceback(hinted_message, code, filename=filename)
         if user_tb and hint:
             user_tb = f"{user_tb}\nHint: {hint}"
         return _fail_cell(
