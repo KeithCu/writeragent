@@ -392,7 +392,8 @@ def test_librepy_hamburger_and_header_tooltips_use_manifest_and_fallback(monkeyp
         wire_sidebar_header_buttons(ctx, frame, controls, calc_doc=False)
     assert controls["btn_latex"].getModel.return_value.HelpText == "LaTeX 数式を挿入..."
 
-    # Fallback when static lookup fails keeps non-empty readable strings.
+    # Fallback when static lookup fails returns the command id so popups still render.
     with patch("plugin.framework.main_shared.get_static_menu_text", return_value=None):
         fallback_specs = _librepy_hamburger_specs()
-    assert all(isinstance(label, str) and label for label, _a, _i, _w in fallback_specs)
+    assert fallback_specs
+    assert all(label == action for label, action, _i, _w in fallback_specs)

@@ -135,6 +135,7 @@ def show_hamburger_menu(ctx: Any, frame: Any, button_ctrl: Any) -> None:
 
             sub_id = next_id
             next_id += 1
+            # Debug submenu's Addons.xcu node URL is main.NoOp, so its title lives under that command.
             popup.insertItem(sub_id, get_menu_label("main.NoOp"), 0, pos)
             popup.setPopupMenu(sub_id, debug_popup)
             pos += 1

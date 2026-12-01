@@ -438,5 +438,6 @@ def test_hamburger_labels_follow_manifest_translation_and_fallback(monkeypatch):
 
     fallback_labels = [call.args[1] for call in created_menus2[0].insertItem.call_args_list]
     assert all(isinstance(lbl, str) and lbl for lbl in fallback_labels)
-    assert "Settings" in fallback_labels
+    assert "scripting.run_python_dialog" in fallback_labels
+    assert "main.settings" in fallback_labels
     created_menus2[0].execute.assert_called_once()

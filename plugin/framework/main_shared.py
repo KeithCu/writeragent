@@ -112,11 +112,9 @@ def get_static_menu_text(command: str) -> str | None:
 
 
 def get_menu_label(command: str) -> str:
-    """Return the translated display label for *command*, falling back to a readable name."""
-    text = best_effort(lambda: get_static_menu_text(command), f"menu label for {command}")
-    if text:
-        return text
-    return command.rsplit(".", 1)[-1].replace("_", " ").title()
+    """Return the translated display label for *command*, falling back to *command* if lookup fails."""
+    # Popup menus still need a string if _manifest is missing or lookup raises.
+    return best_effort(lambda: get_static_menu_text(command), f"menu label for {command}") or command
 
 
 def _show_error_report(ctx: Any, detail: str, report_title: str, exc: BaseException) -> None:

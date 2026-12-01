@@ -427,14 +427,15 @@ def main():
 
     # 8. Patch version and Addons.xcu en-US menu titles
     menu_titles = collect_menu_titles(sorted_modules)
-    if not args.skip_writeragent_extension:
+    if librepy_flavor:
+        lp_addons = os.path.join(PROJECT_ROOT, "extension-core", "Addons.xcu")
+        if os.path.isfile(lp_addons):
+            patch_addons_xcu_titles(lp_addons, menu_titles, "org.extension.librepy:")
+    else:
         patch_description_xml(os.path.join(PROJECT_ROOT, "extension"))
         wa_addons = os.path.join(PROJECT_ROOT, "extension", "Addons.xcu")
         if os.path.isfile(wa_addons):
             patch_addons_xcu_titles(wa_addons, menu_titles, "org.extension.writeragent:")
-    lp_addons = os.path.join(PROJECT_ROOT, "extension-core", "Addons.xcu")
-    if os.path.isfile(lp_addons):
-        patch_addons_xcu_titles(lp_addons, menu_titles, "org.extension.librepy:")
 
     # 9. Clean stale generated XDLs
     keep_basenames = {"SettingsDialog.xdl"} | {"%s.xdl" % dialog_id for dialog_id in standalone_dialog_ids}

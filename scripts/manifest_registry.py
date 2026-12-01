@@ -389,8 +389,10 @@ def patch_addons_xcu_titles(addons_path: str, menu_titles: dict[str, str], proto
     """Patch en-US ``Title`` values in an Addons.xcu file from *menu_titles*.
 
     Only ``<node>`` elements with a direct child ``URL`` starting with *protocol*
-    whose command is in *menu_titles* are updated. Menubar roots, separators,
-    formatting, indentation, and comments are preserved byte-for-byte.
+    whose command is in *menu_titles* and whose ``Title`` ``<value>`` carries
+    ``xml:lang="en-US"`` are updated (bare ``<value>`` tags without
+    ``xml:lang="en-US"`` are skipped). Menubar roots, separators, formatting,
+    indentation, and comments are preserved byte-for-byte.
     """
     with open(addons_path, "rb") as fh:
         raw = fh.read()
