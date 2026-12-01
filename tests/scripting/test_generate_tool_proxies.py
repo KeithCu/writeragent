@@ -1267,3 +1267,10 @@ def test_check_api_domains_rejects_color_collision():
 
     with pytest.raises(ValueError, match="color"):
         check_api_domains(frozenset({"color"}))
+
+
+def test_generated_writeragent_api_exposes_color():
+    import plugin.scripting.writeragent_api as api
+
+    assert hasattr(api, "color")
+    assert callable(api.color.lerp)

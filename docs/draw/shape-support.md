@@ -105,7 +105,7 @@ All coordinates and sizes are in **1/100 mm** (`1000` = 1 cm).
 - `shape_type='polygon'` (and explicit `PolyPolygonShape`/`PolyLineShape`) requires `points: [[x, y], ...]` and must not pass `x`/`y`/`width`/`height`. `closed=True` (default, ≥3 points) creates a `PolyPolygonShape`; `closed=False` (≥2 points) creates a `PolyLineShape`. `points` is also accepted on edit for polygon and line shapes.
 
 ## Z-order
-Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (create or edit) to set `ZOrder` among siblings in the parent list. Values past the end clamp to the front, and other siblings shift accordingly. In Writer, integer slots count hidden text-box frames; `'front'` and `'back'` always work.
+Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (create or edit) to set `ZOrder` among siblings in the parent list. Values past the end clamp to the front, and other siblings shift accordingly. In Writer, integer slots count hidden text-box frames (the returned `index` does not); `'front'` and `'back'` always work.
 
 ## Groups, `match`, and `ungroup`
 - `shape_get_summary(match=..., fields=...)` filters rows at every depth with a case-sensitive `fnmatch` glob on `Name` and keeps only the requested keys (`index` is always kept).

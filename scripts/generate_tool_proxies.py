@@ -435,7 +435,7 @@ _PREAMBLE_LINES: tuple[str, ...] = (
     '',
     'from plugin.scripting.host_tool_call import call_host_tool',
     '# wa.color: pure-Python colour helpers that run in the script without a host call.',
-    'from plugin.framework import color',
+    'from plugin.framework import color  # noqa: F401 — re-exported as wa.color',
     '',
     '',
     'class _Item(dict[str, Any]):',
@@ -1027,6 +1027,7 @@ def generate_module(tools: list["ToolBase"]) -> str:
             "DOMAIN_TOOLS",
             "TOOL_METHODS",
             "WORKFLOW_TASK_PREFIXES",
+            "color",
             "get_active_document_type",
         }
     )

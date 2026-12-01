@@ -800,16 +800,20 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
 
     # Flips (CustomShapeGeometry MirroredX / MirroredY)
     def _apply_flip(key: str, val: bool) -> None:
-        if "CustomShape" not in str(shape.getShapeType()):
-            raise WriterAgentException("flips require a CustomShape")
         geom_props = [p for p in (shape.getPropertyValue("CustomShapeGeometry") or ()) if p.Name != key]
         geom_props.append(PropertyValue(Name=key, Value=val))
         prop_seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(geom_props))
         uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", prop_seq)))
 
-    for key, arg in (("MirroredX", "flip_h"), ("MirroredY", "flip_v")):
-        if arg in kwargs:
-            _try(failed_props, arg, lambda k=key, v=bool(kwargs[arg]): _apply_flip(k, v))
+    if "flip_h" in kwargs or "flip_v" in kwargs:
+        if "CustomShape" not in str(shape.getShapeType()):
+            for arg in ("flip_h", "flip_v"):
+                if arg in kwargs:
+                    failed_props.append(arg)
+        else:
+            for key, arg in (("MirroredX", "flip_h"), ("MirroredY", "flip_v")):
+                if arg in kwargs:
+                    _try(failed_props, arg, lambda k=key, v=bool(kwargs[arg]): _apply_flip(k, v))
 
     return failed_props
 
@@ -927,7 +931,7 @@ class UpsertShape(_AnyDocumentShapeTool):
             },
             "z": {
                 "type": ["string", "integer"],
-                "description": "Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift. In Writer, integer slots count hidden text-box frames; 'front' and 'back' always work.",
+                "description": "Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift. In Writer, integer slots count hidden text-box frames (the returned index does not); 'front' and 'back' always work.",
             },
             "flip_h": {"type": "boolean", "description": "Mirror a preset shape horizontally in place (custom shapes only)."},
             "flip_v": {"type": "boolean", "description": "Mirror a preset shape vertically in place (custom shapes only)."},
