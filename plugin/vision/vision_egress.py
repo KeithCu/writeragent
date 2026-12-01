@@ -42,6 +42,14 @@ def source_image_note(outcomes: Iterable[Any]) -> str:
     return " ".join(parts)
 
 
+def vision_dialog_error_message(result: dict[str, Any], note: str = "") -> str:
+    """Return the user-facing error message for a failed vision batch result in a dialog."""
+    err_msg = str(result.get("message") or _("Vision helper failed."))
+    if note:
+        err_msg += " " + note
+    return err_msg
+
+
 def is_vision_result(value: Any) -> bool:
     """True when *value* matches the compact vision helper result contract."""
     if not isinstance(value, dict):

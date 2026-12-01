@@ -617,3 +617,34 @@ def test_run_vision_insert_keeps_distinct_same_name_shapes():
 
     assert status == "Inserted 2 images."
     assert inserted_graphics == [shape_a, shape_b]
+
+
+def test_run_vision_insert_undo_unavailable_on_insert_uses_user_message():
+    from plugin.doc.compound_undo import undo_unavailable_error, undo_unavailable_user_message
+
+    ctx = MagicMock()
+    doc = MagicMock()
+    cancel = SendCancellation()
+    res1 = {"status": "ok", "helper": "extract_structure", "html": "<p>1</p>", "full_text": "1", "image_name": "Img1", "discovered_index": 0}
+
+    def fake_selection(_c, _d, *, on_discovered=None, **_kw):
+        on_discovered([("Img1", None)])
+        return {"status": "ok", "images_processed": 1, "full_text": "1", "individual_results": [res1]}
+
+    with (
+        patch("plugin.vision.vision_preview.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        patch("plugin.vision.vision_preview.get_active_document", return_value=doc),
+        patch("plugin.vision.vision_preview.supports_vision_manual", return_value=True),
+        patch("plugin.vision.vision_preview.is_draw", return_value=False),
+        patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
+        patch(
+            "plugin.vision.vision_egress.insert_vision_result",
+            side_effect=undo_unavailable_error("this OCR insert"),
+        ),
+    ):
+        with pytest.raises(ToolExecutionError) as exc_info:
+            run_vision_insert(ctx, {}, cancel, lambda _t: None)
+
+    assert exc_info.value.code == "UNDO_UNAVAILABLE"
+    assert str(exc_info.value) == undo_unavailable_user_message()
+    assert "Do not repeat the call" not in str(exc_info.value)

@@ -660,3 +660,38 @@ def test_rps_prepared_and_finish_keeps_distinct_same_name_shapes():
 
     assert out["ok"] is True
     assert inserted_graphics == [shape_b]
+
+
+def test_rps_finish_vision_undo_unavailable_on_insert_uses_user_message():
+    from plugin.doc.compound_undo import undo_unavailable_error, undo_unavailable_user_message
+    from plugin.scripting.python_runner import _finish_vision_execution
+
+    prepared = pr.PreparedVision(
+        t0=0.0,
+        doc=MagicMock(),
+        ctx=MagicMock(),
+        helper_name="extract_structure",
+        params={},
+    )
+    response = {
+        "vision_selection_result": {
+            "status": "ok",
+            "images_processed": 1,
+            "individual_results": [
+                {"status": "ok", "helper": "extract_structure", "html": "<p>x</p>", "full_text": "x", "image_name": "Img1", "discovered_index": 0}
+            ],
+        },
+        "vision_graphics": [("Img1", None)],
+    }
+    with (
+        patch("plugin.scripting.python_runner.is_draw", return_value=False),
+        patch(
+            "plugin.vision.vision_egress.insert_vision_result",
+            side_effect=undo_unavailable_error("this OCR insert"),
+        ),
+    ):
+        out = _finish_vision_execution(prepared, response)
+
+    assert out["ok"] is False
+    assert undo_unavailable_user_message() in out["message"]
+    assert "Do not repeat the call" not in out["message"]

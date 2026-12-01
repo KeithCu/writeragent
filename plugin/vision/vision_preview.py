@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.chatbot.module_config_dialog import PreviewImage
+from plugin.doc.compound_undo import undo_unavailable_user_message
 from plugin.doc.visual_helpers import no_image_selected_error
 from plugin.framework.doc_type import is_draw
 from plugin.framework.errors import ToolExecutionError, best_effort
@@ -26,6 +27,7 @@ from plugin.vision.vision_egress import (
     insert_vision_item,
     ocr_found_content,
     source_image_note,
+    vision_dialog_error_message,
     vision_html_from_result,
 )
 from plugin.vision.vision_runner import (
@@ -152,15 +154,18 @@ def run_vision_insert(
                     raise SendCancelled("Vision run cancelled")
                 return insert_vision_item(ctx, doc, res, values, found)
 
-            outcomes.append(main.call(_insert_one))
+            try:
+                outcomes.append(main.call(_insert_one))
+            except ToolExecutionError as exc:
+                if exc.code == "UNDO_UNAVAILABLE":
+                    # The dialog shows str(exc); the agent-facing UNDO text carries model instructions.
+                    raise ToolExecutionError(undo_unavailable_user_message(), code="UNDO_UNAVAILABLE") from exc
+                raise
 
     note = source_image_note(outcomes)
     if result.get("status") == "error":
-        err_msg = str(result.get("message") or _("Vision helper failed."))
-        if note:
-            err_msg += " " + note
         raise ToolExecutionError(
-            err_msg,
+            vision_dialog_error_message(result, note),
             code=str(result.get("code") or "VISION_ERROR"),
         )
 
