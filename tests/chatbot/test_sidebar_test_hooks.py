@@ -955,10 +955,10 @@ class _UrpButtonCtrl:
 
 def test_press_stop_rec_urp_does_not_reenter_deck_lookup_after_click(monkeypatch) -> None:
     # Re-walking chat_dialog_controls / SfxUnoPanel::getDialog in post-click _wait_for
-    # races MainThread's _do_send and can wedge the URP call (CI 46615106661).
+    # was the observed hang site in CI 46615106661.
     send = _UrpButtonCtrl("Stop Rec", enabled=True)
     stop = _UrpButtonCtrl("Stop", enabled=True)
-    doc = object()
+    doc = SimpleNamespace(RuntimeUID="writer-1")
     ctx = object()
     deck_lookups = 0
     clicked: list[Any] = []
@@ -1044,7 +1044,7 @@ def test_urp_controls_cache_reuses_live_and_evicts_disposed_or_new_ctx(monkeypat
 def test_wait_idle_urp_reuses_controls_across_polls(monkeypatch) -> None:
     send = _UrpButtonCtrl("Send", enabled=False)
     stop = _UrpButtonCtrl("Stop", enabled=True)
-    doc = object()
+    doc = SimpleNamespace(RuntimeUID="writer-1")
     ctx = object()
     lookups = 0
     polls = 0
