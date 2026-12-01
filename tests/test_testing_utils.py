@@ -4,6 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for shared pytest stubs in testing_utils."""
 
+from unittest.mock import MagicMock
+
 import pytest
 
 from plugin.framework.tool import ToolContext
@@ -14,6 +16,8 @@ from plugin.tests.testing_utils import (
     MockContext,
     TestingFactory,
     WriterDocStub,
+    dispose_uno_dialog,
+    set_uno_dialog_visible,
 )
 
 
@@ -1527,3 +1531,58 @@ def test_forget_office_documents_clears_per_office_flags(monkeypatch):
         tu._clear_windows_math_ole_uids()
         for uid in saved_uids:
             tu._STATE.math_ole_uids.add(uid)
+
+
+def test_set_uno_dialog_visible_drives_peer():
+    """Visibility must go through the peer, not UnoControlContainer::setVisible (Windows URP deadlock)."""
+    peer = MagicMock()
+    dlg = MagicMock()
+    dlg.getPeer.return_value = peer
+
+    set_uno_dialog_visible(dlg, True)
+    set_uno_dialog_visible(dlg, False)
+
+    assert [c.args for c in peer.setVisible.call_args_list] == [(True,), (False,)]
+    dlg.setVisible.assert_not_called()
+
+
+def test_dispose_uno_dialog_disposes_children_before_frame_peer():
+    """Children share the frame's ImplFrameData (vcl/source/window/stacking.cxx) and must dispose before the peer."""
+    events: list[str] = []
+    peer = MagicMock()
+    peer.setVisible.side_effect = lambda vis: events.append(f"peer.setVisible({vis})")
+    peer.dispose.side_effect = lambda: events.append("peer.dispose")
+
+    child1 = MagicMock()
+    child1.dispose.side_effect = lambda: events.append("child1.dispose")
+    child2 = MagicMock()
+    child2.dispose.side_effect = lambda: events.append("child2.dispose")
+
+    dlg = MagicMock()
+    dlg.getPeer.return_value = peer
+    dlg.getControls.return_value = (child1, child2)
+    dlg.dispose.side_effect = lambda: events.append("dlg.dispose")
+
+    dispose_uno_dialog(dlg)
+
+    assert events == [
+        "peer.setVisible(False)",
+        "child1.dispose",
+        "child2.dispose",
+        "peer.dispose",
+        "dlg.dispose",
+    ]
+    dlg.setVisible.assert_not_called()
+
+
+def test_dispose_uno_dialog_handles_unmapped_dialog():
+    """Callers may dispose a dialog that has no peer yet."""
+    child = MagicMock()
+    dlg = MagicMock()
+    dlg.getPeer.return_value = None
+    dlg.getControls.return_value = (child,)
+
+    dispose_uno_dialog(dlg)
+
+    child.dispose.assert_called_once_with()
+    dlg.dispose.assert_called_once_with()

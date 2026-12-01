@@ -3382,3 +3382,19 @@ def test_numpy_chained_compare_and_short_circuit_match_cpython() -> None:
     assert executor("result = 0 and 1/0").output == 0
     assert executor("result = 1 or 1/0").output == 1
     assert executor("result = 3 < 2 < (1/0)").output is False
+
+
+def test_dir_stays_forbidden_and_suggests_wa_help() -> None:
+    executor = LocalPythonExecutor(additional_authorized_imports=[])
+    for code in ("dir()", "dir(1)"):
+        with pytest.raises(InterpreterError, match="Forbidden function evaluation: 'dir'") as exc_info:
+            executor(code)
+        assert "wa.help(" in str(exc_info.value)
+
+    with pytest.raises(InterpreterError, match="name 'dir' is not defined") as name_exc:
+        executor("f = dir")
+    assert "wa.help(" in str(name_exc.value)
+
+    with pytest.raises(InterpreterError, match="Forbidden function evaluation: 'open'") as other_exc:
+        executor("open('x')")
+    assert "wa.help(" not in str(other_exc.value)

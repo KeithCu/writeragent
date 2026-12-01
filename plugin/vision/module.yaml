@@ -17,7 +17,7 @@ config_dialog:
 
 actions:
   open_settings:
-    title: Vision OCR Settings...
+    title: OCR settings...
 
 config:
   ocr_backend:
@@ -39,26 +39,12 @@ config:
       - {value: ocrmac, label: "Apple Vision (macOS)"}
       - {value: nemotron, label: "NVIDIA Nemotron OCR (Linux, CUDA)"}
 
-  lang:
-    type: string
-    default: ""
-    widget: text
-    page: general
-    label: OCR language
-    width: 50
-    # Shares row 2 with quality.
-    inline: true
-    helper: Language codes such as en, de or zh-TW, comma separated. RapidOCR reads only the first code; EasyOCR, Tesseract and Apple Vision read all of them. Empty uses the language of the image or of LibreOffice.
-
   quality:
     type: string
     default: balanced
     widget: select
     page: general
     label: Quality
-    label_x: 188
-    label_width: 100
-    x: 290
     width: 52
     helper: Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger model (some languages have one model size); Apple Vision uses its fast or accurate mode. Other engines ignore it.
     options:

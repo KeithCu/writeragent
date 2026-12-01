@@ -447,27 +447,22 @@ def page_shape_names(page: Any) -> list[str]:
     return names
 
 
-def ensure_shape_name(
-    page: Any,
-    shape: Any,
-    *,
-    existing_names: Iterable[str] | None = None,
-) -> str:
+def ensure_shape_name(page: Any, shape: Any, *, names: Iterable[str] | None = None) -> str:
     """Return *shape*'s Name, assigning ``Shape<n>`` if it is empty.
 
     Writer's ``SwXDrawPage::add`` (``sw/source/core/unocore/unodraw.cxx:SwXDrawPage::add``)
     already assigns a unique Name, whereas Draw, Impress, and Calc leave Name
     empty and prompts tell the model to address shapes by Name.
     Uses one more than the highest existing ``Shape<n>`` number on the page so
-    deleting a shape never hands its old name to a newly created shape. When
-    *existing_names* is given, scans it instead of walking *page*.
+    deleting a shape never hands its old name to a newly created shape.
+    When *names* is given, it is the caller's current page-name set and replaces
+    the page walk.
     """
     current = str(shape.Name or "").strip()
     if current:
         return current
-    names = page_shape_names(page) if existing_names is None else existing_names
     highest = 0
-    for name in names:
+    for name in (page_shape_names(page) if names is None else names):
         if name.startswith("Shape"):
             suffix = name[5:]
             if suffix.isascii() and suffix.isdigit():

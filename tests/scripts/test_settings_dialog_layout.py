@@ -643,3 +643,6 @@ def test_vision_text_score_on_general_and_device_on_advanced() -> None:
     assert by_id["label_text_score"].get(f"{{{_DLG_NS}}}page") == "1"
     assert by_id["device"].get(f"{{{_DLG_NS}}}page") == "3"
     assert by_id["label_device"].get(f"{{{_DLG_NS}}}page") == "3"
+    assert "lang" not in by_id
+    assert by_id["label_quality"].get(f"{{{_DLG_NS}}}left") == by_id["label_ocr_backend"].get(f"{{{_DLG_NS}}}left")
+    assert by_id["quality"].get(f"{{{_DLG_NS}}}left") == by_id["ocr_backend"].get(f"{{{_DLG_NS}}}left")

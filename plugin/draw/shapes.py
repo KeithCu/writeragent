@@ -1227,7 +1227,7 @@ def _execute_upsert_shape(
                 _write_points(shape, points)
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
-            shape_name = ensure_shape_name(page, shape, existing_names=taken_names)
+            shape_name = ensure_shape_name(page, shape, names=taken_names)
             if taken_names is not None:
                 taken_names.add(shape_name)
             # setString can still resize Writer AT_PAGE custom shapes; points already place a
@@ -2110,14 +2110,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         if created_shapes and is_writer(ctx.doc):
             _try_writer_invalidate_and_pump(ctx.doc)
 
-        if tracked_entries:
-            # Read every final slot in one page walk instead of a ZOrder read plus a name search per shape.
-            slot_of = _top_level_slots(page)
-            for entry, shape_obj in tracked_entries:
-                slot = slot_of.get(entry["name"])
-                if slot is None:
-                    slot = int(_live_shape(page, shape_obj, entry["name"]).getPropertyValue("ZOrder"))
-                entry["index"] = slot
+        for entry, shape_obj in tracked_entries:
+            entry["index"] = int(_live_shape(page, shape_obj, entry["name"]).getPropertyValue("ZOrder"))
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
         if warnings:

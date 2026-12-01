@@ -112,7 +112,7 @@ def register_common_handlers() -> None:
     def _open_vision_settings(frame: Any | None = None) -> None:
         from plugin.chatbot.module_config_dialog import show_vision_settings_dialog
 
-        open_dialog_safely(show_vision_settings_dialog, "Failed to open Vision OCR settings")
+        open_dialog_safely(show_vision_settings_dialog, "Failed to open OCR settings")
 
     register_action_handler("vision", "open_settings", _open_vision_settings)
 

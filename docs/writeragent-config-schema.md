@@ -192,7 +192,6 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 | Key | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
 | `ocr_backend` | `string` | `"rapidocr"` |  | OCR engine Docling uses. Every engine except RapidOCR must be installed in the Python venv; Settings → Python → Test lists the installed ones. Options: rapidocr (RapidOCR (default)), rapidocr_openvino (RapidOCR on OpenVINO), rapidocr_paddle (RapidOCR on PaddlePaddle), rapidocr_torch (RapidOCR on PyTorch), easyocr (EasyOCR), tesseract (Tesseract (command line)), ocrmac (Apple Vision (macOS)), nemotron (NVIDIA Nemotron OCR (Linux, CUDA)) |
-| `lang` | `string` | `""` |  | Language codes such as en, de or zh-TW, comma separated. RapidOCR reads only the first code; EasyOCR, Tesseract and Apple Vision read all of them. Empty uses the language of the image or of LibreOffice. |
 | `quality` | `string` | `"balanced"` |  | Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger model (some languages have one model size); Apple Vision uses its fast or accurate mode. Other engines ignore it. Options: fast (Fast), balanced (Balanced), accurate (Accurate) |
 | `rapidocr_detect_orientation` | `boolean` | `true` |  | Reads a sideways or upside-down region again the right way up. RapidOCR only; Tesseract always does this, and the other engines cannot. Can be slower on images that read badly. |
 | `delete_image_after_insert` | `boolean` | `false` |  | Remove the source image from the document after OCR inserts its content. |
