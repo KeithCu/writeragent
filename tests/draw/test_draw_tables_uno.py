@@ -97,6 +97,7 @@ def test_draw_table_rejects_oversized_data(ctx: Any, doc: Any) -> None:
 @native_test
 @with_native_doc("draw")
 def test_draw_table_grows_to_20x10(ctx: Any, doc: Any) -> None:
+    page = doc.getDrawPages().getByIndex(0)
     res = json.loads(
         exec_tool_json(
             doc,
@@ -107,6 +108,10 @@ def test_draw_table_grows_to_20x10(ctx: Any, doc: Any) -> None:
         )
     )
     assert res.get("status") == "ok", res
+    # Hold one TableShape wrapper across table_list and table_get_cells so repeated
+    # page.getByIndex lookups reuse it instead of racing async ~SvxShape releases.
+    table = settled_shape(page, res["index"])
+    assert table.Name == res.get("name", ""), res
 
     res_list = json.loads(exec_tool_json(doc, ctx, "table_list", {}, doc_type="draw"))
     assert res_list.get("status") == "ok", res_list
