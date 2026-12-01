@@ -8,6 +8,7 @@ import json
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from tests.draw.draw_tool_helpers import settled_shapes
 from com.sun.star.awt import Point, Size
 
 
@@ -48,11 +49,7 @@ def test_add_slide_page_zero_shifts_existing_and_reports_zero(ctx, doc):
     assert new_page.Name != "KEEP"
 
     def _has_marker(page) -> bool:
-        for i in range(page.getCount()):
-            shape = page.getByIndex(i)
-            if getattr(shape, "Name", "") == "MARKER":
-                return True
-        return False
+        return any(getattr(shape, "Name", "") == "MARKER" for shape in settled_shapes(page))
 
     assert _has_marker(pages.getByIndex(1)), "existing slide lost its shape during insert at 0"
     assert not _has_marker(new_page), "new slide at 0 took the previous slide's shape"

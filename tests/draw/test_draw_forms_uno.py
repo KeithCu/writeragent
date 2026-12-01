@@ -1,6 +1,7 @@
 # WriterAgent - AI Writing Assistant for LibreOffice
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from tests.draw.draw_tool_helpers import settled_shape
 from com.sun.star.awt import Point, Size
 
 
@@ -98,6 +99,7 @@ def test_fill_draw_fields_happy_and_miss(ctx, doc):
     except Exception:
         page_idx = 0
 
+    page = doc.getDrawPages().getByIndex(page_idx)
     _exec_tool(doc, ctx, "shape_upsert", {
         "action": "create",
         "shape_type": "text",
@@ -106,7 +108,7 @@ def test_fill_draw_fields_happy_and_miss(ctx, doc):
         "name": "lbl_lot",
         "page": page_idx,
     })
-    _exec_tool(doc, ctx, "shape_upsert", {
+    created_lot = _exec_tool(doc, ctx, "shape_upsert", {
         "action": "create",
         "shape_type": "text",
         "x": 4500, "y": 3000, "width": 5000, "height": 800,
@@ -114,6 +116,9 @@ def test_fill_draw_fields_happy_and_miss(ctx, doc):
         "name": "fld_lot",
         "page": page_idx,
     })
+    assert created_lot["status"] == "ok", f"create fld_lot: {created_lot!r}"
+    # Keep the target shape wrapper alive across shape_fill_fields so SdrObject::getUnoShape reuses it.
+    lot_shape = settled_shape(page, created_lot["index"])
 
     res = _exec_tool(doc, ctx, "shape_fill_fields", {
         "page": page_idx,
@@ -128,12 +133,6 @@ def test_fill_draw_fields_happy_and_miss(ctx, doc):
     assert res["results"][0]["ok"] is True
     assert res["results"][1]["ok"] is False
 
-    page = doc.getDrawPages().getByIndex(page_idx)
-    found = None
-    for i in range(page.getCount()):
-        shape = page.getByIndex(i)
-        if getattr(shape, "Name", "") == "fld_lot":
-            found = shape
-            break
-    assert found is not None
-    assert found.getString() == "LOT-42"
+    assert getattr(lot_shape, "Name", "") == "fld_lot", f"lot_shape name: {getattr(lot_shape, 'Name', None)!r}"
+    actual_lot = lot_shape.getString()
+    assert actual_lot == "LOT-42", f"post-fill fld_lot text: got={actual_lot!r}"

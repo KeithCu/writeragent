@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 
 from plugin.testing_runner import native_test
+from tests.draw.draw_tool_helpers import settled_shapes
 try:
     from plugin.tests.testing_utils import TestingFactory, with_native_doc  # ty: ignore[unresolved-import]
 except ImportError:
@@ -107,8 +108,7 @@ def test_apply_design_current_doc_metropolis(ctx, doc):
         except Exception:
             shapes = 0
         assert shapes >= 6, "slide %s master shape_count=%s out=%s" % (i, shapes, out)
-        for j in range(shapes):
-            sh = master.getByIndex(j)
+        for sh in settled_shapes(master):
             st = str(getattr(sh, "ShapeType", "") or "")
             if "GraphicObject" in st:
                 has_graphic = True
@@ -136,9 +136,9 @@ def test_apply_design_current_doc_metropolis(ctx, doc):
     junk_blob = "%s %s %s %s" % (kept0, kept1, kept_body, out)
     for i in range(pages.getCount()):
         page = pages.getByIndex(i)
-        for j in range(int(page.getCount())):
+        for sh in settled_shapes(page):
             try:
-                junk_blob += " " + str(page.getByIndex(j).String or "")
+                junk_blob += " " + str(sh.String or "")
             except Exception:
                 continue
     assert "SPREADSHEET_AUDIT_JUNK" not in junk_blob, junk_blob
@@ -218,8 +218,7 @@ def test_apply_design_clones_shipped_template_chrome(ctx, doc):
         if expected_bg_color is not None and hasattr(master, "Background") and hasattr(master.Background, "FillColor"):
             assert master.Background.FillColor == expected_bg_color
         has_group_with_children = False
-        for j in range(int(master.getCount())):
-            sh = master.getByIndex(j)
+        for sh in settled_shapes(master):
             if "GroupShape" in str(getattr(sh, "ShapeType", "") or ""):
                 if int(sh.getCount()) > 0:
                     has_group_with_children = True
@@ -242,8 +241,7 @@ def test_apply_design_clones_shipped_template_chrome(ctx, doc):
         assert out_bee.get("status") == "ok", out_bee
         master = doc.getDrawPages().getByIndex(0).MasterPage
         has_bee_group = False
-        for j in range(int(master.getCount())):
-            sh = master.getByIndex(j)
+        for sh in settled_shapes(master):
             if "GroupShape" in str(getattr(sh, "ShapeType", "") or ""):
                 # On macOS LibreOffice, some shapes with GroupShape in ShapeType
                 # raise com.sun.star.uno.RuntimeException on getCount() or lack it;
@@ -263,8 +261,7 @@ def test_apply_design_clones_shipped_template_chrome(ctx, doc):
         assert out_vivid.get("status") == "ok", out_vivid
         master = doc.getDrawPages().getByIndex(0).MasterPage
         has_geom = False
-        for j in range(int(master.getCount())):
-            sh = master.getByIndex(j)
+        for sh in settled_shapes(master):
             if "CustomShape" in str(getattr(sh, "ShapeType", "") or ""):
                 geom = getattr(sh, "CustomShapeGeometry", None)
                 if geom:

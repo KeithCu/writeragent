@@ -17,7 +17,7 @@ from plugin.framework.blocking_wait import automatic_gc_suspended
 from plugin.framework.tool import ToolContext
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool_json
+from tests.draw.draw_tool_helpers import exec_tool_json, settled_shape
 
 
 @native_test
@@ -228,14 +228,17 @@ def test_draw_table_insert_is_one_undo_step(ctx: Any, doc: Any) -> None:
 def test_draw_table_insert_names_shape(ctx: Any, doc: Any) -> None:
     page = doc.getDrawPages().getByIndex(0)
     res1 = json.loads(exec_tool_json(doc, ctx, "table_insert", {"rows": 2, "columns": 2}, doc_type="draw"))
+    assert res1.get("status") == "ok", f"insert first table: {res1!r}"
+    # Keep table1 alive across the second insert (ensure_shape_name scans the page).
+    table1 = settled_shape(page, res1["index"])
     res2 = json.loads(exec_tool_json(doc, ctx, "table_insert", {"rows": 2, "columns": 2}, doc_type="draw"))
-    assert res1.get("status") == "ok", res1
-    assert res2.get("status") == "ok", res2
+    assert res2.get("status") == "ok", f"insert second table: {res2!r}"
+    table2 = settled_shape(page, res2["index"])
     name1 = res1.get("name", "")
     name2 = res2.get("name", "")
-    assert name1 and name2 and name1 != name2, (res1, res2)
-    assert page.getByIndex(res1["index"]).Name == name1
-    assert page.getByIndex(res2["index"]).Name == name2
+    assert name1 and name2 and name1 != name2, f"table names: res1={res1!r} res2={res2!r}"
+    assert table1.Name == name1, f"table1 name mismatch: actual={table1.Name!r} expected={name1!r}"
+    assert table2.Name == name2, f"table2 name mismatch: actual={table2.Name!r} expected={name2!r}"
 
 
 @native_test
