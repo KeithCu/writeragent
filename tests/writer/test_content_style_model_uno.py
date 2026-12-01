@@ -930,18 +930,8 @@ def test_plain_round_trip_with_hr_and_nested_list_keeps_styles_uno(ctx, doc):
         target="full_document",
     )
     assert res2["status"] == "ok", res2
-    # XHTML export writes list items as <p class="P2"> without a paragraph- class, so
-    # their style cannot come back on re-import; verify all styles and non-list texts.
     pairs = _para_pairs(doc)
-    assert [s for s, _t in pairs] == [
-        "Heading 1",
-        "Horizontal Line",
-        "Text body",
-        "Text body",
-        "Text body",
-        "Heading 2",
-    ], (pairs, exported)
-    assert (pairs[0][1], pairs[2][1], pairs[5][1]) == ("Title", "Intro", "After"), pairs
+    assert pairs == expected, (pairs, exported)
 
 
 @native_test
