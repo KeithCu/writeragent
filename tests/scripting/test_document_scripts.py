@@ -1636,3 +1636,46 @@ def test_sample_scripts_clean_up_orphans_on_failure():
     assert res["status"] == "error"
     assert created_penguin == [1, 2, 3, 4, 5]
     assert deleted_penguin == [[1, 2, 3, 4, 5]]
+
+
+def test_low_poly_sunset_cleans_up_on_create_error():
+    register_alias_importer()
+    templates = get_sample_script_templates()
+
+    created: list[int] = []
+    group_calls: list[dict[str, Any]] = []
+    deleted: list[list[int]] = []
+    upsert_calls = 0
+
+    def _sunset_fail_mid_loop(tool: str, **kw: Any) -> dict[str, Any]:
+        nonlocal upsert_calls
+        if tool == "shape_count":
+            return {"status": "ok", "count": 0}
+        if tool == "shape_upsert":
+            upsert_calls += 1
+            if upsert_calls == 6:
+                return {"status": "error", "code": "UPSERT_FAIL", "message": "boom"}
+            idx = len(created) + 1
+            created.append(idx)
+            return {"status": "ok", "index": idx, "name": f"s{idx}"}
+        if tool == "shape_group":
+            group_calls.append(dict(kw))
+            return {"status": "ok", "index": 999, "name": kw.get("name", "")}
+        if tool == "shape_delete_many":
+            deleted.append(list(kw.get("indices") or ()))
+            return {"status": "ok", "deleted": len(kw.get("indices") or ())}
+        if tool == "shape_get_summary":
+            return {"status": "ok", "shapes": []}
+        return {"status": "ok"}
+
+    orig = writeragent_api.call_host_tool
+    writeragent_api.call_host_tool = _sunset_fail_mid_loop
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=templates["LowPolySunset"], timeout_sec=30))
+    finally:
+        writeragent_api.call_host_tool = orig
+
+    assert res["status"] == "ok", res
+    assert group_calls == []
+    assert deleted == [created]
+    assert json.loads(res["stdout"])["errors"]

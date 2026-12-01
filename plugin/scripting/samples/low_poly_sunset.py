@@ -222,7 +222,7 @@ def main() -> dict[str, object]:
         scene.create_pieces()
         t_create = time.time() - t_create_start
 
-        if scene.refs:
+        if scene.refs and not scene.errors:
             group_result, group_error = group_shapes(scene.refs, GROUP_NAME)
             grouped = group_error is None
         else:
