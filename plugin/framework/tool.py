@@ -66,6 +66,7 @@ from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.tool_schema import (
     call_properties as call_properties,
     coerce_call_args as coerce_call_args,
+    lone_surrogate_error,
     required_keys,
     to_mcp_schema as to_mcp_schema,
     to_openai_schema as to_openai_schema,
@@ -590,6 +591,19 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     kwargs = without_unknown_kwargs(schema, tool_kwargs)
     ignored: list[str] = sorted(k for k in tool_kwargs if k not in kwargs)
 
+    # Common context for all error details
+    common_details: dict[str, Any] = {"tool_name": tool_name}
+    if caller:
+        common_details["caller"] = caller
+    if doc_type:
+        common_details["doc_type"] = doc_type
+
+    # Reject lone surrogates before coercion/validation (and again after coercion in case
+    # coerce_call_args parsed a JSON-encoded array/object containing \uD800..\uDFFF).
+    surrogate_err = lone_surrogate_error(tool_kwargs, subject="Tool arguments")
+    if surrogate_err is not None:
+        return PreparedToolCall(kwargs, ignored, common_details, make_tool_error(surrogate_err, code="VALIDATION_ERROR", **common_details))
+
     required = required_keys(schema)
     if any(v is None and k not in required for k, v in kwargs.items()):
         # Advertised schemas allow JSON null on optional scalars. Models
@@ -601,12 +615,9 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
 
     kwargs = coerce_call_args(props, kwargs)
 
-    # Common context for all error details
-    common_details: dict[str, Any] = {"tool_name": tool_name}
-    if caller:
-        common_details["caller"] = caller
-    if doc_type:
-        common_details["doc_type"] = doc_type
+    surrogate_err = lone_surrogate_error(kwargs, subject="Tool arguments")
+    if surrogate_err is not None:
+        return PreparedToolCall(kwargs, ignored, common_details, make_tool_error(surrogate_err, code="VALIDATION_ERROR", **common_details))
 
     # Validate parameters
     ok, err = tool.validate(doc_type=doc_type, caller=caller, **kwargs)

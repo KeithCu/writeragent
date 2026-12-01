@@ -46,6 +46,54 @@ _INT_RE = re.compile(r"[+-]?[0-9]+", re.ASCII)
 _NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?", re.ASCII)
 _TRUE_WORDS = frozenset({"true", "yes", "1"})
 _FALSE_WORDS = frozenset({"false", "no", "0"})
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def find_lone_surrogate(value: Any, path: str = "") -> tuple[str, int] | None:
+    """Return ``(field_path, codepoint)`` for the first unpaired UTF-16 surrogate in *value*, else None.
+
+    PyUNO's ``pyString2ustring`` (``pyuno/source/module/pyuno_util.cxx:67-68``) passes
+    ``PyUnicode_AsUTF8AndSize``'s NULL/-1 error result unchecked to ``OUString``, which
+    segfaults LibreOffice on Python 3.13+ if any Python ``str`` carrying U+D800..U+DFFF
+    reaches a UNO call.
+    """
+    if isinstance(value, str):
+        if not value.isascii():
+            match = _LONE_SURROGATE_RE.search(value)
+            if match is not None:
+                return path, ord(match.group(0))
+        return None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                key_hit = find_lone_surrogate(key, path)
+                if key_hit is not None:
+                    return key_hit
+            child_path = f"{path}.{key}" if path else str(key)
+            hit = find_lone_surrogate(item, child_path)
+            if hit is not None:
+                return hit
+        return None
+    if isinstance(value, (list, tuple)):
+        for idx, item in enumerate(value):
+            hit = find_lone_surrogate(item, f"{path}[{idx}]")
+            if hit is not None:
+                return hit
+        return None
+    return None
+
+
+def lone_surrogate_error(value: Any, *, subject: str = "Input") -> str | None:
+    """Return a clear error naming the offending field and code point when *value* has a lone surrogate, else None."""
+    hit = find_lone_surrogate(value)
+    if hit is None:
+        return None
+    path, cp = hit
+    location = f"Parameter '{path}'" if path else subject
+    return (
+        f"{location} contains an unpaired Unicode surrogate (U+{cp:04X}), "
+        "which is not valid UTF-8. Remove or fix the malformed character and retry."
+    )
 
 
 def page_index_param(detail: str = "", *, name: str = "page") -> dict[str, Any]:

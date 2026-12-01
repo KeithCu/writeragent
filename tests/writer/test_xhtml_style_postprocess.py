@@ -1140,3 +1140,41 @@ def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
     assert '<div class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">' in out
     assert '<p data-lo-style="Framecontents">Box</p>' in out
     assert '<p class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">Second item</p>' in out
+
+
+def test_decode_lo_css_class_suffix_joins_surrogate_pairs():
+    decoded = decode_lo_css_class_suffix("A_d83d__de00_B")
+    assert decoded == "A\U0001f600B"
+    assert len(decoded) == 3
+    decoded.encode("utf-8")
+
+    cjk_ext_b = decode_lo_css_class_suffix("A_d840__dc0b_B")
+    assert cjk_ext_b == "A\U0002000bB"
+    assert len(cjk_ext_b) == 3
+
+    pair_run = decode_lo_css_class_suffix("_D83D__DE00__d83d__de01_")
+    assert pair_run == "\U0001f600\U0001f601"
+
+    # An unpaired surrogate escape must not produce a lone surrogate or U+FFFD.
+    unpaired = decode_lo_css_class_suffix("A_d83d_B")
+    assert unpaired == "A_d83d_B"
+    unpaired.encode("utf-8")
+
+
+def test_xhtml_to_semantic_html_astral_style_name_emits_valid_utf8_token():
+    xhtml = (
+        "<html><head><style>"
+        ".paragraph-A_d83d__de00_B{ margin-left:0.5in; }"
+        ".paragraph-A__d83d__de00_B{ margin-left:0.5in; }"
+        ".paragraph-A_d83d_B{ margin-left:0.5in; }"
+        "</style></head><body>"
+        '<p class="paragraph-A_d83d__de00_B">Emoji style.</p>'
+        '<p class="paragraph-A__d83d__de00_B">Dotted emoji style.</p>'
+        '<p class="paragraph-A_d83d_B">Hex lookalike style.</p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml)
+    out.encode("utf-8")
+    assert 'data-lo-style="A\U0001f600B"' in out, out
+    assert 'data-lo-style="A.\U0001f600B"' in out, out
+    assert 'data-lo-style="A.d83d.B"' in out, out

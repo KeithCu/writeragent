@@ -572,6 +572,8 @@ The bridge is a **pure-stdlib** stdio MCP server that forwards JSON-RPC to Libre
 
 **Stale instructions edge case:** `initialize` `instructions` are delivered **once per MCP session**. If the bridge served the placeholder because LO was still starting, the client will **not** automatically receive the real manual when LO comes up — only the tool list refreshes. **Restart the MCP client** (or reconnect) after LibreOffice is running if you need the full `initialize` instructions. Direct HTTP clients that connect after LO is up are unaffected.
 
+**Lone UTF-16 surrogates:** The bridge reads stdin with `surrogateescape` so malformed UTF-8 bytes do not terminate the read loop, and rejects any JSON-RPC request containing an unpaired surrogate (U+D800–U+DFFF, whether from malformed stdin bytes or `\uD800`–`\uDFFF` JSON escapes) with JSON-RPC `-32602` before forwarding to LibreOffice. The server-side tool intake (`prepare_tool_call`) and MCP protocol handler enforce the same rejection so lone surrogates never reach PyUNO.
+
 **Implementation:** [`scripts/mcp_bridge.py`](../scripts/mcp_bridge.py). Tests: [`tests/mcp_server/test_mcp_bridge.py`](../tests/mcp_server/test_mcp_bridge.py).
 
 > **Historical note:** Older docs described a ~30-line REST proxy hitting `GET /tools` / `POST /tools/{name}`. That REST API was never the live transport; use the bridge above for stdio clients.

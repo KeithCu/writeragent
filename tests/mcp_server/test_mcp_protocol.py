@@ -1302,3 +1302,75 @@ def test_get_mcp_stream_announces_new_document_type():
         srv.stop()
         assert _wait_alive(srv._server, False), "SSE keepalive thread still alive after HttpServer.stop"
         mcp_session.reset_tool_catalog_for_tests()
+
+
+def test_process_jsonrpc_rejects_lone_surrogates_without_running_tool():
+    from plugin.framework.tool import ToolBase, ToolRegistry
+    from plugin.mcp_server.wire_types import INVALID_PARAMS
+
+    called = False
+
+    class _ProbeTool(ToolBase):
+        name = "probe_text"
+        description = "Probe."
+        requires_document = False
+        parameters = {
+            "type": "object",
+            "properties": {"content": {"type": "string"}},
+            "required": ["content"],
+        }
+
+        def execute(self, ctx, **kwargs):
+            nonlocal called
+            called = True
+            return {"status": "ok"}
+
+    services = MagicMock()
+    services.document.get_active_document.return_value = None
+    services.document.open_documents.return_value = []
+    reg = ToolRegistry(services)
+    reg.register(_ProbeTool())
+    services.tools = reg
+    services.events = None
+
+    protocol = MCPProtocolHandler(services)
+    protocol.queue_executor = MagicMock()
+    protocol.queue_executor.call.side_effect = lambda fn, *a, **kw: fn(*a, **{k: v for k, v in kw.items() if k not in ("timeout", "bound_scope")})
+
+    # tools/call argument lone surrogate -> VALIDATION_ERROR tool result (isError=True), execute not called.
+    status, resp = protocol._process_jsonrpc(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "probe_text", "arguments": {"content": "Hello \ud83d world"}},
+        }
+    )
+    assert status == 200
+    assert resp["result"]["isError"] is True
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    assert payload["code"] == "VALIDATION_ERROR"
+    assert "U+D83D" in payload["message"]
+    assert called is False
+    json.dumps(resp, ensure_ascii=False).encode("utf-8")
+
+    # tools/call popped document_url and non-tool prompts/get params -> INVALID_PARAMS (-32602).
+    for bad_msg in (
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "probe_text", "arguments": {"document_url": "file:///a\ud83db.odt", "content": "ok"}},
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "prompts/get",
+            "params": {"name": "bad\ud83d"},
+        },
+    ):
+        status, resp = protocol._process_jsonrpc(bad_msg)
+        assert status == 400
+        assert resp["error"]["code"] == INVALID_PARAMS
+        assert "U+D83D" in resp["error"]["message"]
+        json.dumps(resp, ensure_ascii=False).encode("utf-8")

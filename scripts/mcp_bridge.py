@@ -71,7 +71,9 @@ def parse_response(raw: str) -> dict:
 
 def post_to_lo(body: dict, timeout: float = _HTTP_TIMEOUT) -> dict:
     """POST one JSON-RPC message to the LibreOffice MCP server and return the parsed envelope."""
-    data = json.dumps(body).encode("utf-8")
+    # ensure_ascii=False so a lone surrogate raises UnicodeEncodeError here instead of
+    # being escaped as \uD800..\uDFFF and decoded back into a surrogate inside LibreOffice.
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(
         MCP_URL,
         data=data,
@@ -104,6 +106,24 @@ def _error(req_id, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
+def _lone_surrogate_error(obj: object) -> str | None:
+    """Return a clear error when *obj* contains any unpaired UTF-16 surrogate, else None.
+
+    stdin uses ``surrogateescape`` so malformed UTF-8 bytes do not crash the read loop, and
+    ``json.loads`` accepts lone ``\\uD800``..``\\uDFFF`` escapes. Reject them before HTTP
+    forwarding because PyUNO segfaults on lone surrogates (Python 3.13+).
+    """
+    try:
+        json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        bad = exc.object[exc.start]
+        return (
+            f"Request contains an unpaired Unicode surrogate (U+{ord(bad):04X}), "
+            "which is not valid UTF-8. Remove or fix the malformed character and retry."
+        )
+    return None
+
+
 def handle_request(msg: dict, poster=post_to_lo) -> dict | None:
     """Route one client->bridge JSON-RPC message. Returns the envelope to send back, or None for
     notifications (no response). ``poster`` does the HTTP call (injected in tests).
@@ -114,6 +134,13 @@ def handle_request(msg: dict, poster=post_to_lo) -> dict | None:
     method = msg.get("method")
     req_id = msg.get("id")
     is_notification = "id" not in msg
+
+    surrogate_err = _lone_surrogate_error(msg)
+    if surrogate_err is not None:
+        if is_notification:
+            return None
+        safe_id = None if _lone_surrogate_error(req_id) is not None else req_id
+        return _error(safe_id, -32602, surrogate_err)
 
     if is_notification:
         # Client notifications (e.g. notifications/initialized) need no response and nothing

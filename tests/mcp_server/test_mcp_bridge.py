@@ -229,3 +229,71 @@ def test_watch_lo_relays_catalog_generation_and_down_to_up(monkeypatch):
         {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"},
         {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"},
     ]
+
+
+# ---- lone-surrogate intake gate ----
+
+def test_handle_request_rejects_lone_surrogate_escape():
+    posted = []
+    msg = json.loads(
+        '{"jsonrpc":"2.0","id":7,"method":"tools/call",'
+        '"params":{"name":"apply_content","arguments":{"content":"Hello \\ud83d world"}}}'
+    )
+    out = bridge.handle_request(msg, poster=posted.append)
+    assert posted == []
+    assert out is not None
+    assert out["id"] == 7
+    assert out["error"]["code"] == -32602
+    assert "U+D83D" in out["error"]["message"]
+    assert "\ufffd" not in out["error"]["message"]
+    json.dumps(out, ensure_ascii=False).encode("utf-8")
+
+
+def test_handle_request_rejects_surrogateescape_from_malformed_utf8_stdin(monkeypatch):
+    posted = []
+    raw_line = (
+        b'{"jsonrpc":"2.0","id":8,"method":"tools/call",'
+        b'"params":{"name":"apply_content","arguments":{"content":"bad \x80 byte"}}}\n'
+    )
+    stdin = _cp1252_stream(raw_line)
+    monkeypatch.setattr(bridge.sys, "stdin", stdin)
+    bridge._force_utf8_stdio()
+
+    msg = json.loads(bridge.sys.stdin.readline())
+    out = bridge.handle_request(msg, poster=posted.append)
+    assert posted == []
+    assert out is not None
+    assert out["id"] == 8
+    assert out["error"]["code"] == -32602
+    assert "U+DC80" in out["error"]["message"]
+
+
+def test_handle_request_drops_notification_and_sanitizes_surrogate_id():
+    posted = []
+    notif = {"jsonrpc": "2.0", "method": "notifications/progress", "params": {"text": "\ud83d"}}
+    assert bridge.handle_request(notif, poster=posted.append) is None
+    assert posted == []
+
+    bad_id = {"jsonrpc": "2.0", "id": "\ud83d", "method": "ping"}
+    out = bridge.handle_request(bad_id, poster=posted.append)
+    assert posted == []
+    assert out is not None
+    assert out["id"] is None
+    assert out["error"]["code"] == -32602
+    json.dumps(out, ensure_ascii=False).encode("utf-8")
+
+
+def test_handle_request_allows_valid_astral_unicode():
+    msg = {
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {"name": "apply_content", "arguments": {"content": "A\U0001f600B \U0002000b"}},
+    }
+    out = bridge.handle_request(msg, poster=_up)
+    assert out["result"]["echo"] == "tools/call"
+
+
+def test_post_to_lo_refuses_lone_surrogate():
+    with pytest.raises(UnicodeEncodeError):
+        bridge.post_to_lo({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"t": "\ud83d"}})
