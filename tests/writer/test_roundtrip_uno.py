@@ -26,8 +26,8 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path, with_native_doc
 from tests.writer.corpus_fixture import LETTER, write_word_lists
-from tests.writer.doc_builders import body_paragraphs, seed_styled_body
-from tests.writer.roundtrip import RoundTripOp, assert_roundtrip, body_elements, roundtrip
+from tests.writer.doc_builders import body_elements, body_paragraphs, insert_named_table, seed_styled_body
+from tests.writer.roundtrip import RoundTripOp, RoundtripMismatchError, assert_roundtrip, roundtrip
 
 # --- Known master behaviours (strict xfail reasons) ------------------------
 
@@ -72,7 +72,7 @@ class Case:
     name: str
     build: Callable[[Any], None] | None = None
     write: Callable[[Path], None] | None = None
-    xfail: dict[str, str] = field(default_factory=dict)
+    xfail: dict[RoundTripOp, str] = field(default_factory=dict)
 
 
 # --- Small builders --------------------------------------------------------
@@ -81,16 +81,12 @@ class Case:
 def _seed(doc: Any, rows: Sequence[tuple[str, str] | tuple[str, str, dict[str, Any]]]) -> list[Any]:
     seed_styled_body(doc, [(row[0], row[1]) for row in rows])
     paras = body_paragraphs(doc.getText())
-    text = doc.getText()
     for para, row in zip(paras, rows):
         props = row[2] if len(row) > 2 else {}
         for key in _PARA_PROPS:
+            # Set only explicitly provided properties; defaulting NumberingStyleName="" overrides style-level numbering.
             if key in props:
                 para.setPropertyValue(key, props[key])
-        if "bold" in props:
-            cursor = text.createTextCursorByRange(para.getStart())
-            cursor.goRight(props["bold"], True)
-            cursor.setPropertyValue("CharWeight", 150.0)
     return paras
 
 
@@ -132,14 +128,15 @@ def _format(doc: Any, para: Any, start: int, length: int, prop: str, value: Any)
 
 
 def _build_body_text(doc: Any) -> None:
-    _seed(
+    paras = _seed(
         doc,
         [
-            ("Standard", "Body bold here", {"bold": 4}),
+            ("Standard", "Body bold here"),
             ("Text body", "Justified", {"ParaAdjust": 2}),
             ("Standard", "Closing"),
         ],
     )
+    _format(doc, paras[0], 0, 4, "CharWeight", 150.0)
 
 
 def _build_whole_paragraph_format(doc: Any) -> None:
@@ -255,15 +252,17 @@ def _build_frame_at_paragraph(doc: Any) -> None:
 
 def _build_table(doc: Any) -> None:
     _seed(doc, [("Standard", "Before"), ("Standard", "After")])
-    tbl = doc.createInstance("com.sun.star.text.TextTable")
-    tbl.initialize(2, 2)
-    doc.getText().insertTextContent(body_elements(doc)[0].getEnd(), tbl, False)
-    tbl.setName("RTTable")
-    for cell_name, value in (("A1", "a"), ("B1", "b"), ("A2", "c"), ("B2", "d")):
-        tbl.getCellByName(cell_name).setString(value)
+    insert_named_table(
+        doc,
+        "RTTable",
+        2,
+        2,
+        {"A1": "a", "B1": "b", "A2": "c", "B2": "d"},
+        at=body_elements(doc.getText())[0].getEnd(),
+    )
 
 
-_LIST_XFAIL = {"full": LIST_ITEMS, "list": LIST_SELECTION}
+_LIST_XFAIL: dict[RoundTripOp, str] = {"full": LIST_ITEMS, "list": LIST_SELECTION}
 
 CASES: tuple[Case, ...] = (
     Case("body_text", build=_build_body_text),
@@ -372,6 +371,7 @@ CASES: tuple[Case, ...] = (
 
 @contextlib.contextmanager
 def _case_doc(ctx: Any, case: Case) -> Iterator[Any]:
+    # Fresh document per case: pooled wipes retain custom styles and leaked numbering.
     if case.write is not None:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
             path = Path(folder) / f"{case.name}.docx"
@@ -392,12 +392,17 @@ def _run(ctx: Any, op: RoundTripOp) -> None:
         with _case_doc(ctx, case) as doc:
             try:
                 writes = assert_roundtrip(ctx, doc, op)
-            except AssertionError as exc:
+            except RoundtripMismatchError as exc:
                 if expected:
-                    print(f"[{op}] {case.name}: XFAIL ({expected})")
+                    summary = " | ".join(str(exc).splitlines()[:2])
+                    print(f"[{op}] {case.name}: XFAIL ({expected}) — {summary}")
                 else:
                     problems.append(f"{case.name}: {exc}")
                     print(f"[{op}] {case.name}: FAIL")
+                continue
+            except Exception as exc:
+                problems.append(f"{case.name}: {type(exc).__name__}: {exc}")
+                print(f"[{op}] {case.name}: ERROR ({type(exc).__name__})")
                 continue
         if writes == 0:
             print(f"[{op}] {case.name}: n/a")

@@ -30,9 +30,14 @@ import uno
 from plugin.app import get_tools
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
+from tests.writer.doc_builders import body_elements
 
 RoundTripOp = Literal["full", "paragraph", "list", "span"]
 OPS: tuple[RoundTripOp, ...] = ("full", "paragraph", "list", "span")
+
+
+class RoundtripMismatchError(AssertionError):
+    """Raised when a read-then-write cycle changes the document snapshot."""
 
 _CHAR = (
     "CharWeight",
@@ -117,20 +122,11 @@ def _paragraph(para: Any, lists: dict[str, int]) -> dict[str, Any]:
     }
 
 
-def body_elements(doc: Any) -> list[Any]:
-    """Return every top-level paragraph and table in *doc*'s body."""
-    out: list[Any] = []
-    items = doc.getText().createEnumeration()
-    while enum_has_more(items):
-        out.append(items.nextElement())
-    return out
-
-
 def snapshot(doc: Any) -> dict[str, Any]:
     """Return a normalised structural snapshot of *doc*'s body and redline count."""
     lists: dict[str, int] = {}
     body: list[dict[str, Any]] = []
-    for item in body_elements(doc):
+    for item in body_elements(doc.getText()):
         if item.supportsService(_TABLE):
             body.append({"table": [(name, item.getCellByName(name).getString()) for name in item.getCellNames()]})
         else:
@@ -144,17 +140,20 @@ def _differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     old, new = before["body"], after["body"]
     if len(old) != len(new):
         return [f"{len(old)} -> {len(new)} body elements: {[e.get('text') for e in new]}"]
-    return [
-        f"[{i}] {key}: {a[key]!r} -> {b[key]!r}"
-        for i, (a, b) in enumerate(zip(old, new))
-        for key in a
-        if a[key] != b[key]
-    ]
+    diffs: list[str] = []
+    for i, (a, b) in enumerate(zip(old, new)):
+        if ("table" in a) != ("table" in b):
+            diffs.append(f"[{i}] kind: {'table' if 'table' in a else 'paragraph'} -> {'table' if 'table' in b else 'paragraph'}")
+            continue
+        for key in a:
+            if a[key] != b[key]:
+                diffs.append(f"[{i}] {key}: {a[key]!r} -> {b[key]!r}")
+    return diffs
 
 
 def _select(doc: Any, first: int, last: int, inset: int = 0) -> None:
-    elements = body_elements(doc)
     text = doc.getText()
+    elements = body_elements(text)
     cursor = text.createTextCursorByRange(elements[first].getStart())
     cursor.goRight(inset, False)
     end = text.createTextCursorByRange(elements[last].getEnd())
@@ -165,12 +164,14 @@ def _select(doc: Any, first: int, last: int, inset: int = 0) -> None:
 
 def _ranges(op: RoundTripOp, before: dict[str, Any]) -> list[tuple[int, int, int]]:
     body = before["body"]
+    # Skip empty paragraphs: a collapsed selection reads "", which apply_content refuses with INVALID_PARAM.
     paras = [i for i, e in enumerate(body) if "table" not in e and e["text"]]
     if op == "paragraph":
         return [(i, i, 0) for i in paras]
     if op == "list":
         groups: dict[int, list[int]] = {}
         for i in paras:
+            # Skip chapter Outline numbering; it is controlled by heading levels rather than a list block.
             if body[i]["list"] is not None and body[i]["NumberingStyleName"] != "Outline":
                 groups.setdefault(body[i]["list"], []).append(i)
         return [(g[0], g[-1], 0) for g in groups.values()]
@@ -201,11 +202,12 @@ def assert_roundtrip(ctx: Any, doc: Any, op: RoundTripOp = "full") -> int:
     for selected in targets:
         html = _write_back(ctx, doc, selected)
         changed = _differences(before, snapshot(doc))
-        assert not changed, (
-            f"{op} write-back of {selected or 'the document'} changed it:\n"
-            + "\n".join(changed)
-            + f"\nread: {html[:600]}"
-        )
+        if changed:
+            raise RoundtripMismatchError(
+                f"{op} write-back of {selected or 'the document'} changed it:\n"
+                + "\n".join(changed)
+                + f"\nread: {html[:600]}"
+            )
     return len(targets)
 
 
