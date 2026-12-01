@@ -161,7 +161,7 @@ def test_main_scales_timeout_honours_env_and_reports_124(
 
     monkeypatch.setenv("FAKE_PROBE_RC", "75")
     assert tbu.main([], repo_root=tmp_path) == 75
-    assert "UNO tests failed (exit 75)" in capsys.readouterr().err
+    assert "worker 1/1 failed (exit 75)" in capsys.readouterr().err
 
     monkeypatch.setenv("UNO_PROBE_TIMEOUT", "900")
     monkeypatch.setenv("WRITERAGENT_UNO_TEST_TIMEOUT", "240")
@@ -233,7 +233,7 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
     assert file_counts == [2, 3, 3]
     seen_files = sorted(arg for row in rows for arg in row["args"][2:])
     assert seen_files == sorted(str(tmp_path / rel) for rel in files)
-    assert "all 3 workers passed" in capsys.readouterr().out
+    assert "all 3 worker(s) passed" in capsys.readouterr().out
 
     # Failure in any one worker fails the whole run and keeps its log file.
     for path in sync_dir.glob("*.json"):

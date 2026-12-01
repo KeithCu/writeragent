@@ -913,6 +913,12 @@ _USER_PROFILE_ONLY_UNO = frozenset(
 # Demo UNO modules skip without WRITERAGENT_DEMO=1—that skip must not count as failure.
 _DEMO_ONLY_UNO = frozenset({"test_demo_video_uno.py"})
 
+# uno-probe.sh copies throwaway probes into tests/_wa_probe_<tag>/ during a run
+# and refuses to run them directly (uno-probe.sh:71-72). Shared with
+# scripts/test_incremental.py so neither test-bot nor full-suite discovery sweeps
+# up a sibling probe's temporary copy unless a CLI filter explicitly names it.
+PROBE_DIR_PREFIX = "_wa_probe_"
+
 
 def _parse_cli_args(argv: Sequence[str]) -> list[str]:
     """Split runner flags from suite filters.
@@ -2017,8 +2023,16 @@ def run_all_tests(ctx: Any) -> str:
             has_scripts = os.path.isdir(os.path.join(repo_root, "scripts"))
 
             for root, dirs, files in os.walk(tests_root):
-                if not has_scripts and root == tests_root and "scripts" in dirs:
-                    dirs.remove("scripts")
+                if root == tests_root:
+                    if not has_scripts and "scripts" in dirs:
+                        dirs.remove("scripts")
+                    # Skip sibling uno-probe.sh throwaway copies unless explicitly targeted by filter.
+                    dirs[:] = [
+                        d
+                        for d in dirs
+                        if not d.startswith(PROBE_DIR_PREFIX)
+                        or any(d in token.replace("\\", "/") for token in options.filters)
+                    ]
                 for filename in files:
                     if not (filename.startswith("test_") and filename.endswith("_uno.py")):
                         continue

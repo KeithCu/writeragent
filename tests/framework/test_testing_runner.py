@@ -736,6 +736,54 @@ def test_shard_option_limits_discovery_to_its_files(monkeypatch, tmp_path) -> No
     assert {entry["name"] for entry in summary["suites"]} == {"writer.test_zz_shard_three_uno"}
 
 
+def test_run_all_tests_skips_wa_probe_dirs_unless_explicitly_filtered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Full/shard discovery skips uno-probe throwaway dirs; explicit probe filters still run."""
+    plugin_dir = tmp_path / "plugin"
+    plugin_dir.mkdir()
+    probe_ok = tmp_path / "tests" / f"{tr.PROBE_DIR_PREFIX}111" / "test_probe_one_uno.py"
+    probe_other = tmp_path / "tests" / f"{tr.PROBE_DIR_PREFIX}222" / "test_probe_two_uno.py"
+    normal = tmp_path / "tests" / "writer" / "test_normal_uno.py"
+    for path in (probe_ok, probe_other, normal):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "from plugin.testing_runner import native_test\n@native_test\ndef test_ok(ctx=None):\n    pass\n",
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(tr.current_office().options, "use_user_profile", False)
+    monkeypatch.setattr(tr.current_office().options, "soak_repeat", 1)
+    monkeypatch.setattr(tr.current_office().options, "shard", 0)
+    monkeypatch.setattr("plugin.framework.constants.get_plugin_dir", lambda: str(plugin_dir))
+    monkeypatch.setattr("plugin.framework.uno_context.set_fallback_ctx", lambda _ctx: None)
+    monkeypatch.setattr("plugin.framework.config.init_config", lambda _ctx=None: "")
+    monkeypatch.setattr("plugin.app.bootstrap", lambda ctx=None: None)
+    monkeypatch.setattr("plugin.framework.uno_context.get_desktop", lambda ctx=None: None)
+
+    ctx = types.SimpleNamespace(getServiceManager=lambda: object())
+    mod_names = (
+        f"plugin.tests.{tr.PROBE_DIR_PREFIX}111.test_probe_one_uno",
+        f"plugin.tests.{tr.PROBE_DIR_PREFIX}222.test_probe_two_uno",
+        "plugin.tests.writer.test_normal_uno",
+    )
+    saved = (config_mod.get_config, config_mod.save, config_mod.get_config_dict)
+    try:
+        monkeypatch.setattr(tr.current_office().options, "filters", [])
+        unfiltered = json.loads(tr.run_all_tests(ctx))
+        assert {entry["name"] for entry in unfiltered["suites"]} == {"writer.test_normal_uno"}
+
+        monkeypatch.setattr(tr.current_office().options, "filters", [str(probe_ok)])
+        targeted = json.loads(tr.run_all_tests(ctx))
+        assert {entry["name"] for entry in targeted["suites"]} == {
+            f"{tr.PROBE_DIR_PREFIX}111.test_probe_one_uno"
+        }
+    finally:
+        config_mod.get_config, config_mod.save, config_mod.get_config_dict = saved
+        for name in mod_names:
+            sys.modules.pop(name, None)
+
+
 def test_parse_cli_args_shard(monkeypatch) -> None:
     monkeypatch.setattr(tr.current_office().options, "shard", 0)
     assert tr._parse_cli_args(["--shard", "2", "test_cells_uno"]) == ["test_cells_uno"]

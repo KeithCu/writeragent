@@ -9,8 +9,10 @@ Shares ``UNO_SHARD_COUNT`` and duration-balanced packing (``pack_uno_subset``)
 with ``plugin/testing_runner.py``. Full runs (``--all``) launch ``--shard 1..N``
 so suite discovery stays in the runner. Each worker gets its own temporary
 directory (``TMPDIR``/``TEMP``/``TMP``), throwaway LibreOffice profile, and
-random UNO pipe name; worker output goes to log files outside ``worker_tmp`` so
-logs survive worker cleanup and interrupts.
+random UNO pipe name; parallel workers write output to log files under a
+separate ``writeragent-<label>-logs-*`` directory outside ``worker_tmp``. Clean
+runs delete the log directory; failed or interrupted runs intentionally leave it
+on disk for the user to inspect.
 """
 
 from __future__ import annotations
@@ -259,7 +261,11 @@ def report_worker_results(
     label: str = "uno-parallel",
     log_dir: Path | None = None,
 ) -> int:
-    """Print grouped per-worker logs and return 0 only when every worker succeeded."""
+    """Print grouped per-worker logs and return 0 only when every worker succeeded.
+
+    Clean passes remove *log_dir* after printing; failures leave it on disk for
+    the user to inspect.
+    """
     ordered = list(results)
     total_workers = len(ordered)
 
@@ -281,32 +287,27 @@ def report_worker_results(
 
     failed = [res for res in ordered if res.returncode != 0]
     if not failed:
-        if total_workers == 1:
-            print(f"{label}: UNO tests passed", flush=True)
-        else:
-            total_files = sum(len(res.files) for res in ordered)
-            scope = f" ({total_files} UNO file(s))" if total_files else ""
-            print(f"{label}: all {total_workers} workers passed{scope}", flush=True)
+        total_files = sum(len(res.files) for res in ordered)
+        scope = f" ({total_files} UNO file(s))" if total_files else ""
+        print(f"{label}: all {total_workers} worker(s) passed{scope}", flush=True)
         if log_dir is not None:
             shutil.rmtree(log_dir, ignore_errors=True)
         return 0
 
     for res in failed:
-        who = f"worker {res.index}/{total_workers}" if total_workers > 1 else "UNO tests"
+        worker_tag = f"worker {res.index}/{total_workers}"
         if res.returncode == 124 and res.timeout_label:
-            subject = f"worker {res.index}/{total_workers}" if total_workers > 1 else "UNO probe"
             print(
-                f"{label}: {subject} timed out after {res.timeout_label} (exit 124)",
+                f"{label}: {worker_tag} timed out after {res.timeout_label} (exit 124)",
                 file=sys.stderr,
                 flush=True,
             )
         else:
-            print(f"{label}: {who} failed (exit {res.returncode})", file=sys.stderr, flush=True)
+            print(f"{label}: {worker_tag} failed (exit {res.returncode})", file=sys.stderr, flush=True)
         if res.log_path is not None:
-            print(f"{label}: worker {res.index}/{total_workers} log: {res.log_path}", file=sys.stderr, flush=True)
+            print(f"{label}: {worker_tag} log: {res.log_path}", file=sys.stderr, flush=True)
         if res.files:
-            header = f"{label}: worker {res.index}/{total_workers} files:" if total_workers > 1 else f"{label}: UNO files in this run:"
-            print(header, file=sys.stderr, flush=True)
+            print(f"{label}: {worker_tag} files:", file=sys.stderr, flush=True)
             for rel in res.files:
                 print(f"  {rel}", file=sys.stderr, flush=True)
     return int(failed[0].returncode) or 1

@@ -43,6 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from plugin.testing_runner import PROBE_DIR_PREFIX  # noqa: E402
 from scripts.plugin_import_graph import (  # noqa: E402
     direct_importers,
     dotted_module_name,
@@ -86,7 +87,7 @@ def _is_eligible_uno_file(rel: str) -> bool:
     # uno-probe.sh copies throwaway probes into tests/_wa_probe_<tag>/ during a run
     # and refuses to run them directly (uno-probe.sh:71-72); selecting a sibling
     # probe's untracked copy would make test-bot exit 2.
-    if rel.startswith("tests/semgrep/") or rel.startswith("tests/_wa_probe_"):
+    if rel.startswith("tests/semgrep/") or rel.startswith(f"tests/{PROBE_DIR_PREFIX}"):
         return False
     name = Path(rel).name
     if name in _EXCLUDED_UNO_FILES:

@@ -127,7 +127,7 @@ def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     assert "worker 1/3" in out
     assert "worker 2/3" in out
     assert "worker 3/3" in out
-    assert "all 3 workers passed" in out
+    assert "all 3 worker(s) passed" in out
 
 
 def test_run_lo_uno_files_aggregates_failure_keeps_logs_and_cleans_only_own_office(
@@ -204,7 +204,7 @@ def test_main_all_launches_runner_shards_without_file_list(
 
 
 def test_run_workers_dumps_surviving_logs_and_stops_children_on_interrupt(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     cleaned: list[int] = []
     ready_dir = tmp_path / "ready"
@@ -243,15 +243,17 @@ def test_run_workers_dumps_surviving_logs_and_stops_children_on_interrupt(
             raise KeyboardInterrupt()
         return orig_wait(self, timeout=timeout)
 
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(up.subprocess.Popen, "wait", _interrupt_after_ready)
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            up.run_workers(specs, label="test-int")
-    finally:
-        monkeypatch.undo()
+    with pytest.raises(KeyboardInterrupt):
+        up.run_workers(specs, label="test-int")
 
     assert sorted(cleaned) == [1, 2]
+    child_pids = [int((ready_dir / str(idx)).read_text(encoding="utf-8").strip()) for idx in (1, 2)]
+    if sys.platform != "win32":
+        for pid in child_pids:
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+
     captured = capsys.readouterr()
     assert "worker 1 started before interrupt" in captured.err
     assert "worker 2 started before interrupt" in captured.err
