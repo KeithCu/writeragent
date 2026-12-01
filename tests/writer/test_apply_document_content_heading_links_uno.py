@@ -15,6 +15,7 @@ from typing import Any
 import uno  # noqa: F401
 from com.sun.star.beans import PropertyValue
 
+from plugin.doc.text_helpers import redline_bounds
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
@@ -586,8 +587,9 @@ def test_heading_rename_while_user_records_uno(ctx, doc) -> None:
     held = [redlines.getByIndex(i) for i in range(redlines.getCount())]
     for rl in held:
         author = str(rl.getPropertyValue("RedlineAuthor") or "")
-        cur = rl.getPropertyValue("RedlineStart").getText().createTextCursorByRange(rl.getPropertyValue("RedlineStart"))
-        cur.gotoRange(rl.getPropertyValue("RedlineEnd"), True)
+        text, start, end = redline_bounds(rl)
+        cur = text.createTextCursorByRange(start)
+        cur.gotoRange(end, True)
         rtext = str(cur.getString() or "")
         if rtext in ("whole para link", "to ", "two"):
             link_authors.append(author)
@@ -670,8 +672,9 @@ def test_heading_rename_in_review_mode_uno(ctx, doc) -> None:
     link_comments = []
     held = [redlines.getByIndex(i) for i in range(redlines.getCount())]
     for rl in held:
-        cur = rl.getPropertyValue("RedlineStart").getText().createTextCursorByRange(rl.getPropertyValue("RedlineStart"))
-        cur.gotoRange(rl.getPropertyValue("RedlineEnd"), True)
+        text, start, end = redline_bounds(rl)
+        cur = text.createTextCursorByRange(start)
+        cur.gotoRange(end, True)
         if str(cur.getString() or "") == "here":
             link_comments.append(str(rl.getPropertyValue("RedlineComment") or ""))
     assert len(link_comments) >= 2 and all(c.startswith("wa-review:") for c in link_comments), link_comments

@@ -1875,6 +1875,7 @@ def agent_changes(model: Any) -> list[dict[str, Any]]:
 
     Primarily a preview helper for tests.
     """
+    from plugin.doc.text_helpers import redline_bounds
     from plugin.writer import review_scan as _review_scan
 
     grouped: dict[str, dict[str, Any]] = {}
@@ -1887,13 +1888,9 @@ def agent_changes(model: Any) -> list[dict[str, Any]]:
         if token is None:
             return True
         entry = grouped.setdefault(token, {"token": token, "old": "", "new": ""})
-        start = rl.getPropertyValue("RedlineStart")
-        end = rl.getPropertyValue("RedlineEnd")
-        if start is None or end is None:
-            return True
         try:
-            t = start.getText()
-            if t is None:
+            t, start, end = redline_bounds(rl)
+            if t is None or start is None or end is None:
                 return True
             span = t.createTextCursorByRange(start)
             span.gotoRange(end, True)
