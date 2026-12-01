@@ -73,7 +73,13 @@ from plugin.scripting.helper_domain import (
     rps_ok_outcome,
 )
 from plugin.vision.vision_common import merge_vision_params
-from plugin.vision.vision_egress import VisionInsertOutcome, insert_vision_item, ocr_found_content, source_image_note
+from plugin.vision.vision_egress import (
+    VisionInsertOutcome,
+    insert_vision_item,
+    ocr_found_content,
+    source_image_note,
+    vision_dialog_error_message,
+)
 from plugin.vision.vision_runner import run_and_insert_vision_for_selection, supports_vision_manual
 
 log = logging.getLogger("writeragent.scripting")
@@ -402,16 +408,17 @@ def _finish_vision_execution(prepared: PreparedVision, response: dict[str, Any])
         # Perform UNO document mutations on main thread
         indiv_results = result.get("individual_results", [])
         graphics = response["vision_graphics"]
-        outcomes = [insert_vision_item(prepared.ctx, prepared.doc, indiv_res, prepared.params, graphics) for indiv_res in indiv_results]
+        try:
+            outcomes = [insert_vision_item(prepared.ctx, prepared.doc, indiv_res, prepared.params, graphics) for indiv_res in indiv_results]
+        except Exception as e:
+            reraise_if_disposed(e)
+            return rps_insert_failed_outcome(e, t0=t0)
 
     note = source_image_note(outcomes)
 
     # A multi-image vision run that fails on image N must still insert results 1..N-1.
     if result.get("status") == "error":
-        err_msg = str(result.get("message") or _("Vision helper failed."))
-        if note:
-            err_msg += " " + note
-        return rps_error_outcome(err_msg, t0=t0)
+        return rps_error_outcome(vision_dialog_error_message(result, note), t0=t0)
 
     helper_name = prepared.helper_name
     formatted_time = format_elapsed_time(time.perf_counter() - t0)

@@ -10,7 +10,7 @@ import logging
 from typing import Any, Iterable, Literal, Sequence
 
 from plugin.doc import visual_helpers
-from plugin.doc.compound_undo import UndoStepOrRollback
+from plugin.doc.compound_undo import UndoStepOrRollback, undo_unavailable_user_message
 from plugin.framework import doc_type
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed
 from plugin.framework.i18n import _
@@ -40,6 +40,17 @@ def source_image_note(outcomes: Iterable[Any]) -> str:
     if kept:
         parts.append(_("Image kept because LibreOffice cannot record deleting it as a tracked change."))
     return " ".join(parts)
+
+
+def vision_dialog_error_message(result: dict[str, Any], note: str = "") -> str:
+    """Return the user-facing error message for a failed vision batch result in a dialog."""
+    if result.get("code") == "UNDO_UNAVAILABLE":
+        err_msg = undo_unavailable_user_message()
+    else:
+        err_msg = str(result.get("message") or _("Vision helper failed."))
+    if note:
+        err_msg += " " + note
+    return err_msg
 
 
 def is_vision_result(value: Any) -> bool:
