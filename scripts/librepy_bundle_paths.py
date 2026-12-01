@@ -37,6 +37,8 @@ LIBREPY_PLUGIN_DIRS: dict[str, tuple[str, ...]] = {
         "audio_silence_detector.py",
         "audio_recorder_service.py",
         "writeragent_api.py",
+        # Samples import `writeragent`, which LibrePy omits.
+        "samples/",
     ),
     "plugin/vision/": ("vision_tools.py",),
     "plugin/contrib/scripting/assets/editor/": (),
@@ -271,7 +273,10 @@ def _is_excluded(rel: str, excludes: tuple[str, ...]) -> bool:
     rel = _norm(rel)
     for pat in excludes:
         pat = _norm(pat)
-        if rel == pat or rel.endswith("/" + pat):
+        if pat.endswith("/"):
+            if rel.startswith(pat) or ("/" + pat) in rel:
+                return True
+        elif rel == pat or rel.endswith("/" + pat):
             return True
     return False
 

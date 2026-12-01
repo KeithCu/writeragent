@@ -250,7 +250,11 @@ def test_try_rps_post_venv_vision_inserted_reports_inserted_message():
 def test_picker_supports_matches_post_venv_calc_only():
     by_id = {w.id: w for w in WIRING_TABLE}
     for row in PICKER_WIRING:
-        assert row.origin in by_id
+        if row.origin not in by_id:
+            # Picker-only sections (such as samples) supply their own templates_ref and are not post-venv domains.
+            assert row.templates_ref is not None
+            assert row.supports_ref.count(":") == 1
+            continue
         if by_id[row.origin].post_venv_calc_only:
             assert row.supports_ref == "plugin.framework.doc_type:is_calc"
         else:
@@ -274,9 +278,9 @@ def test_units_format_ok_joins_formatted_list():
 
 
 def test_picker_rows_without_templates_ref_use_their_wiring_row():
-    # Only vision and SQL retain external template builders; all other picker rows
+    # Vision, SQL, and Samples supply external template builders; all other picker rows
     # resolve templates directly from their WIRING_TABLE row via get_domain_wiring.
-    assert {row.origin for row in PICKER_WIRING if row.templates_ref is not None} == {"vision", "sql"}
+    assert {row.origin for row in PICKER_WIRING if row.templates_ref is not None} == {"vision", "sql", "samples"}
     for row in PICKER_WIRING:
         if row.templates_ref is None:
             templates = row.templates()

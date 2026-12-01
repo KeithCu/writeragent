@@ -6,11 +6,16 @@
 
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from scripts.librepy_bundle_paths import collect_librepy_plugin_paths
+from scripts.strip_code import should_skip_strip
 
 
 from plugin.scripting.document_scripts import (
@@ -34,6 +39,7 @@ from plugin.scripting.document_scripts import (
     get_user_scripts,
     handle_editor_script_message,
     new_script_name_error,
+    read_only_helper_message,
     resolve_run_script_selection,
     resolve_script_picker_entry,
     save_script_to_origin,
@@ -43,11 +49,20 @@ from plugin.scripting.document_scripts import (
     set_document_scripts,
 )
 from plugin.framework.i18n import _
+from plugin.framework.uno_bootstrap import register_alias_importer
+import plugin.scripting.writeragent_api as writeragent_api
 from plugin.scripting.domain_registry import (
     SCRIPT_ORIGIN_DOCUMENT,
     SCRIPT_ORIGIN_USER,
     parse_picker_display_name,
 )
+from plugin.scripting.sample_scripts import (
+    SAMPLE_FILES,
+    get_sample_script_templates,
+    supports_samples_manual,
+)
+from plugin.scripting.venv.sandbox_request import SandboxRequest
+from plugin.scripting.venv.venv_sandbox import run_sandboxed_code
 from tests.writer.test_document_helpers import _DocWithUserDefinedProperties, _UserDefinedProperties
 
 
@@ -1462,3 +1477,205 @@ def test_save_selected_script_builtin_skips_closed_document():
         assert save_selected_script(doc, "[Vision] extract_text", "x", allow_builtin_skip=False) == read_only_helper_message()
         with pytest.raises(DocumentDisposedError):
             save_selected_script(doc, "[Doc] Report", "x")
+
+
+def _mock_doc_for_service(service_name: str) -> MagicMock:
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda svc: svc == service_name
+    doc.getURL.return_value = ""
+    return doc
+
+
+@pytest.mark.parametrize(
+    "service_name",
+    [
+        "com.sun.star.text.TextDocument",
+        "com.sun.star.drawing.DrawingDocument",
+        "com.sun.star.presentation.PresentationDocument",
+    ],
+)
+def test_build_scripts_list_includes_samples_section_and_matches_disk(service_name: str):
+    repo_root = Path(__file__).resolve().parents[2]
+    samples_dir = repo_root / "plugin" / "scripting" / "samples"
+    expected_bodies = {
+        f"[Samples] {display_name}": (samples_dir / filename).read_text(encoding="utf-8")
+        for display_name, filename in SAMPLE_FILES
+    }
+
+    doc = _mock_doc_for_service(service_name)
+    with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
+        "plugin.framework.config.save"
+    ):
+        msg = build_scripts_list_message(session_doc=doc, session_doc_url=None)
+        items, merged, origin_map = build_xdl_script_picker_state(doc, {})
+
+    samples = next((s for s in msg["sections"] if s["id"] == "samples"), None)
+    assert samples is not None
+    assert samples["scripts"] == expected_bodies
+    for display_name, body in expected_bodies.items():
+        assert display_name in items
+        assert merged[display_name] == body
+        assert origin_map[display_name] == "samples"
+    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
+        first_display = next(iter(expected_bodies))
+        assert save_selected_script(doc, first_display, "x", allow_builtin_skip=False) == read_only_helper_message()
+
+
+def test_samples_section_excluded_for_calc_none_and_librepy():
+    assert supports_samples_manual(None) is False
+
+    calc_doc = _mock_doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
+    with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
+        "plugin.framework.config.save"
+    ):
+        calc_msg = build_scripts_list_message(session_doc=calc_doc, session_doc_url=None)
+    assert all(s["id"] != "samples" for s in calc_msg["sections"])
+
+    for service_name in ("com.sun.star.text.TextDocument", "com.sun.star.drawing.DrawingDocument"):
+        doc = _mock_doc_for_service(service_name)
+        with patch("plugin.scripting.host_rpc.writeragent_api_module", return_value=None), patch(
+            "plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""
+        ), patch("plugin.framework.config.save"):
+            assert supports_samples_manual(doc) is False
+            msg = build_scripts_list_message(session_doc=doc, session_doc_url=None)
+        assert all(s["id"] != "samples" for s in msg["sections"])
+
+
+def test_sample_scripts_compile_and_obey_invariants():
+    repo_root = Path(__file__).resolve().parents[2]
+    samples_dir = repo_root / "plugin" / "scripting" / "samples"
+    sample_paths = sorted(samples_dir.glob("*.py"))
+    assert sample_paths
+    assert {p.name for p in sample_paths} == {filename for _display, filename in SAMPLE_FILES}
+    librepy_paths = set(collect_librepy_plugin_paths(str(repo_root)))
+
+    for path in sample_paths:
+        source = path.read_text(encoding="utf-8")
+        compile(source, str(path), "exec")
+        tree = ast.parse(source, filename=str(path))
+        # Drawing samples must not assign top-level `result` (Run Python Script inserts `result`).
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                assert all(not (isinstance(t, ast.Name) and t.id == "result") for t in node.targets), path.name
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                assert not (isinstance(node.target, ast.Name) and node.target.id == "result"), path.name
+        # Samples must run without the optional scientific venv (stdlib + writeragent only).
+        imported = {
+            alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        } | {
+            node.module.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module
+        }
+        assert "numpy" not in imported, path.name
+        rel = f"plugin/scripting/samples/{path.name}"
+        assert rel not in librepy_paths
+        assert should_skip_strip(rel) is True
+
+
+def test_sample_scripts_clean_up_orphans_on_failure():
+    register_alias_importer()
+    templates = get_sample_script_templates()
+
+    # Sunset: if grouping fails, every created shape is deleted via delete_many.
+    created_sunset: list[int] = []
+    deleted_sunset: list[list[int]] = []
+
+    def _sunset_fail_group(tool: str, **kw: Any) -> dict[str, Any]:
+        if tool == "shape_count":
+            return {"status": "ok", "count": 0}
+        if tool == "shape_upsert":
+            idx = len(created_sunset) + 1
+            created_sunset.append(idx)
+            return {"status": "ok", "index": idx, "name": f"s{idx}"}
+        if tool == "shape_group":
+            return {"status": "error", "code": "GROUP_FAIL", "message": "cannot group"}
+        if tool == "shape_delete_many":
+            deleted_sunset.append(list(kw.get("indices") or ()))
+            return {"status": "ok", "deleted": len(kw.get("indices") or ())}
+        if tool == "shape_get_summary":
+            return {"status": "ok", "shapes": []}
+        return {"status": "ok"}
+
+    orig = writeragent_api.call_host_tool
+    writeragent_api.call_host_tool = _sunset_fail_group
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=templates["LowPolySunset"], timeout_sec=30))
+    finally:
+        writeragent_api.call_host_tool = orig
+    assert res["status"] == "ok", res
+    assert len(created_sunset) == 188
+    assert deleted_sunset == [created_sunset]
+
+    # Penguin: if a mid-loop create raises, prior shapes are deleted before re-raising.
+    created_penguin: list[int] = []
+    deleted_penguin: list[list[int]] = []
+
+    def _penguin_fail_mid_loop(tool: str, **kw: Any) -> dict[str, Any]:
+        if tool == "shape_count":
+            return {"status": "ok", "count": 0}
+        if tool == "shape_upsert":
+            if len(created_penguin) == 5:
+                return {"status": "error", "code": "UPSERT_FAIL", "message": "boom"}
+            idx = len(created_penguin) + 1
+            created_penguin.append(idx)
+            return {"status": "ok", "index": idx, "name": f"p{idx}"}
+        if tool == "shape_delete_many":
+            deleted_penguin.append(list(kw.get("indices") or ()))
+            return {"status": "ok", "deleted": len(kw.get("indices") or ())}
+        return {"status": "ok"}
+
+    writeragent_api.call_host_tool = _penguin_fail_mid_loop
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=templates["Penguin E-Bike"], timeout_sec=30))
+    finally:
+        writeragent_api.call_host_tool = orig
+    assert res["status"] == "error"
+    assert created_penguin == [1, 2, 3, 4, 5]
+    assert deleted_penguin == [[1, 2, 3, 4, 5]]
+
+
+def test_low_poly_sunset_cleans_up_on_create_error():
+    register_alias_importer()
+    templates = get_sample_script_templates()
+
+    created: list[int] = []
+    group_calls: list[dict[str, Any]] = []
+    deleted: list[list[int]] = []
+    upsert_calls = 0
+
+    def _sunset_fail_mid_loop(tool: str, **kw: Any) -> dict[str, Any]:
+        nonlocal upsert_calls
+        if tool == "shape_count":
+            return {"status": "ok", "count": 0}
+        if tool == "shape_upsert":
+            upsert_calls += 1
+            if upsert_calls == 6:
+                return {"status": "error", "code": "UPSERT_FAIL", "message": "boom"}
+            idx = len(created) + 1
+            created.append(idx)
+            return {"status": "ok", "index": idx, "name": f"s{idx}"}
+        if tool == "shape_group":
+            group_calls.append(dict(kw))
+            return {"status": "ok", "index": 999, "name": kw.get("name", "")}
+        if tool == "shape_delete_many":
+            deleted.append(list(kw.get("indices") or ()))
+            return {"status": "ok", "deleted": len(kw.get("indices") or ())}
+        if tool == "shape_get_summary":
+            return {"status": "ok", "shapes": []}
+        return {"status": "ok"}
+
+    orig = writeragent_api.call_host_tool
+    writeragent_api.call_host_tool = _sunset_fail_mid_loop
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=templates["LowPolySunset"], timeout_sec=30))
+    finally:
+        writeragent_api.call_host_tool = orig
+
+    assert res["status"] == "ok", res
+    assert group_calls == []
+    assert deleted == [created]
+    assert json.loads(res["stdout"])["errors"]

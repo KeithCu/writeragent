@@ -396,8 +396,9 @@ def get_post_venv_domains() -> tuple[DomainWiring, ...]:
 class PickerWiring:
     """Declarative picker section.
 
-    `origin` is the WIRING_TABLE id whose `templates()` fills the section unless `templates_ref`
-    names a `module:attr` function (vision and sql keep their own template builders).
+    `origin` names the WIRING_TABLE id whose `templates()` fills the section unless
+    `templates_ref` names a `module:attr` function (used by vision, sql, and
+    picker-only sections such as samples).
     """
 
     origin: str
@@ -479,6 +480,13 @@ PICKER_WIRING: tuple[PickerWiring, ...] = (
         display_prefix="[Forecast] ",
         title=N_("Forecast Helpers"),
         supports_ref="plugin.framework.doc_type:is_calc",
+    ),
+    PickerWiring(
+        origin="samples",
+        display_prefix="[Samples] ",
+        title=N_("Samples"),
+        supports_ref="plugin.scripting.sample_scripts:supports_samples_manual",
+        templates_ref="plugin.scripting.sample_scripts:get_sample_script_templates",
     ),
 )
 

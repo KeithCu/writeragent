@@ -60,6 +60,7 @@ Aligned with [../enabling_numpy_in_libreoffice.md](../enabling_numpy_in_libreoff
 - Spreadsheet import — `plugin/calc/spreadsheet_import/` (proposed), `calc.convert_spreadsheet_to_python`
 - Calc-parity `xl` helpers — **not in LibrePy today**; see [Calc-parity `xl` helpers (deferred)](#calc-parity-xl-helpers-deferred-from-librepy) below.
 - Unbundled prototype / CLI helpers — `plugin/calc/viz_auto_plot.py`, `plugin/calc/forecast_auto_plot.py` (only importers are unbundled prototype tools), `plugin/calc/error_detector.py` (only importers are unbundled `errors.py`, `formulas.py`, `spreadsheet_import/`), and `plugin/calc/excel_py_convert/cli.py` + `__main__.py` (CLI converter is WriterAgent-only).
+- Drawing sample scripts — `plugin/scripting/samples/` (`[Samples]` picker section in `plugin/scripting/sample_scripts.py`; requires `wa.shape` / `writeragent_api`, Writer/Draw/Impress only).
 
 #### Calc-parity `xl` helpers (deferred from LibrePy) {#calc-parity-xl-helpers-deferred-from-librepy}
 
