@@ -955,6 +955,7 @@ def _insert_mixed_or_plain_html(
     return html_import_styles.WriteReport(
         unapplied_para=failures,
         style_tokens=list(dict.fromkeys(s for s in block_styles if s)),
+        list_style_tokens=list(dict.fromkeys(s for s in block_list_styles if s)),
         math=math_entries,
         added_content=added_content,
         tables_added=tables_added,
@@ -2522,6 +2523,7 @@ def replace_xtext_with_html(
     report = html_import_styles.WriteReport(
         unapplied_para=html_import_styles.declared_para_names(skipped_paras),
         style_tokens=list(dict.fromkeys(s for s in block_styles if s)),
+        list_style_tokens=list(dict.fromkeys(s for s in block_list_styles if s)),
     )
     # Imported at call time: edit_review imports this module at its top, so a module-level
     # import is a cycle. LibrePy does not ship edit_review, and only page.py's header/footer

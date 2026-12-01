@@ -313,6 +313,67 @@ def test_attach_write_report_skip_without_style_token_only_explains_para() -> No
     assert out["message"] == "Inserted content."
 
 
+@pytest.mark.parametrize(
+    ("list_tokens", "expected_subject"),
+    [
+        (["Numbering 123"], "data-lo-list='Numbering 123' was not applied"),
+        (["Numbering 123", "Bullet 1"], "data-lo-list was not applied"),
+    ],
+)
+def test_attach_write_report_style_skip_with_list_style_only(
+    list_tokens: list[str], expected_subject: str
+) -> None:
+    """A partial-match skip with only data-lo-list emits STYLE_IGNORED_PARTIAL_MATCH for style_format_text."""
+    cb_called = False
+
+    def fake_suggest(_token: str, _total: int):
+        nonlocal cb_called
+        cb_called = True
+        return None
+
+    report = html_import_styles.WriteReport(
+        style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
+        list_style_tokens=list_tokens,
+    )
+    out = html_import_styles.attach_write_report(
+        {"status": "ok", "message": "Replaced 1 occurrence(s)."},
+        report,
+        total_matches=1,
+        suggest_style_fix=fake_suggest,
+    )
+    assert not cb_called
+    assert len(out["warnings"]) == 1
+    diag = out["warnings"][0]
+    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
+    assert expected_subject in diag["message"]
+    assert "style_format_text" in diag["message"]
+    assert "NumberingStyleName" in diag["message"]
+    assert "apply_style" not in diag["message"]
+    assert "suggested_call" not in diag
+    assert out["message"] == f"Replaced 1 occurrence(s). {diag['message']}"
+
+
+def test_attach_write_report_style_skip_with_both_style_and_list_tokens() -> None:
+    """When both data-lo-style and data-lo-list are dropped, both attributes are named."""
+    from plugin.framework.errors import suggest_call
+
+    report = html_import_styles.WriteReport(
+        style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
+        style_tokens=["Heading2"],
+        list_style_tokens=["Numbering 123"],
+    )
+    out = html_import_styles.attach_write_report(
+        {"status": "ok", "message": "Replaced 1 occurrence(s)."},
+        report,
+        total_matches=1,
+        suggest_style_fix=lambda token, _total: suggest_call("apply_style", style=token),
+    )
+    diag = out["warnings"][0]
+    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
+    assert "data-lo-style='Heading2' and data-lo-list='Numbering 123' were not applied" in diag["message"]
+    assert diag["suggested_call"] == suggest_call("apply_style", style="Heading2")
+
+
 def test_attach_write_report_links_retargeted_and_stale_links() -> None:
     report = html_import_styles.WriteReport(
         links_retargeted=3,
@@ -335,6 +396,7 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
         unapplied_para=["color", "margin-top"],
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
         style_tokens=["Heading1", "Heading2"],
+        list_style_tokens=["Numbering 123"],
         math=[{"snippet": "a", "ok": True}],
         formatting=html_import_styles.FORMATTING_FLATTENED,
     )
@@ -342,6 +404,7 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
         unapplied_para=["margin-bottom", "color"],
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
         style_tokens=["Heading2", "Heading3", "Heading1"],
+        list_style_tokens=["Numbering 123", "Bullet 1"],
         math=[{"snippet": "b", "ok": False}],
         formatting=html_import_styles.FORMATTING_KEPT,
     )
@@ -349,6 +412,7 @@ def test_write_report_extend_preserves_order_and_unions_tokens() -> None:
     assert r1.unapplied_para == ["color", "margin-top", "margin-bottom", "color"]
     assert r1.style_skips == ["STYLE_IGNORED_PARTIAL_MATCH", "STYLE_IGNORED_PARTIAL_MATCH"]
     assert r1.style_tokens == ["Heading1", "Heading2", "Heading3"]
+    assert r1.list_style_tokens == ["Numbering 123", "Bullet 1"]
     assert r1.math == [{"snippet": "a", "ok": True}, {"snippet": "b", "ok": False}]
     assert r1.formatting == html_import_styles.FORMATTING_FLATTENED
 
