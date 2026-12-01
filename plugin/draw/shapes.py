@@ -1930,6 +1930,14 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         return out
 
 
+def _is_writer_graphic(shape: Any) -> bool:
+    return bool(uno_read(lambda: shape.supportsService(WRITER_GRAPHIC_SERVICE), False))
+
+
+def _child_name(shape: Any) -> str:
+    return str(uno_read(lambda: shape.Name, "") or "")
+
+
 class DeleteShapesMany(_AnyDocumentShapeTool):
     name: str | None = "shape_delete_many"
     description: str = "Delete several shapes by index, Name or match pattern as one undo step. Writer pictures are refused; use shape_delete."
@@ -1980,7 +1988,7 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
 
         if is_writer(ctx.doc):
             for _addr, shape, _parent in resolved:
-                if uno_read(lambda s=shape: s.supportsService(WRITER_GRAPHIC_SERVICE), False):
+                if _is_writer_graphic(shape):
                     return self._tool_error(
                         "Writer pictures cannot be deleted with shape_delete_many; use shape_delete.",
                         code="INVALID_PARAM",
@@ -2049,7 +2057,7 @@ class UngroupShape(_AnyDocumentShapeTool):
         if not is_group(shape):
             return self._tool_error("Target shape is not a group.", code="INVALID_PARAM")
 
-        names = [str(uno_read(lambda c=child: c.Name, "") or "") for _idx, child in iter_children(shape)]
+        names = [_child_name(child) for _idx, child in iter_children(shape)]
         page.ungroup(shape)
         return {"status": "ok", "page": actual_idx, "names": names}
 
