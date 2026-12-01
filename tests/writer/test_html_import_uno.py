@@ -31,7 +31,7 @@ from tests.writer.doc_builders import (
     reset_body,
     seed_styled_body,
 )
-from tests.writer.roundtrip import roundtrip
+from tests.writer.roundtrip import assert_roundtrip, roundtrip
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -393,6 +393,9 @@ def test_html_import_live_roundtrip_ruby_and_prose_angles_uno(ctx: Any, doc: Any
     from plugin.writer.html_ruby import _iter_ruby_spans_in_paragraph
 
     tool_ctx, plain4, _rh4 = _apply_and_read(ctx, doc, "<p>漢字\\n<ruby>漢字<rt>かんじ</rt></ruby></p>")
+    # The decorator only sees the prose fixture loaded below, so the ruby fixture is
+    # round-tripped here and the span checks then read the written-back paragraph.
+    assert_roundtrip(ctx, doc)
     para4 = doc.getText().createEnumeration().nextElement()
     spans4 = list(_iter_ruby_spans_in_paragraph(para4))
     assert len(spans4) == 1, spans4
