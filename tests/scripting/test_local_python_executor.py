@@ -3391,6 +3391,10 @@ def test_dir_stays_forbidden_and_suggests_wa_help() -> None:
             executor(code)
         assert "wa.help(" in str(exc_info.value)
 
+    with pytest.raises(InterpreterError, match="name 'dir' is not defined") as name_exc:
+        executor("f = dir")
+    assert "wa.help(" in str(name_exc.value)
+
     with pytest.raises(InterpreterError, match="Forbidden function evaluation: 'open'") as other_exc:
         executor("open('x')")
     assert "wa.help(" not in str(other_exc.value)

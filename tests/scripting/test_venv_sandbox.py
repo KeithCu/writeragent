@@ -1605,6 +1605,7 @@ def test_blocked_introspection_suggests_wa_help(fresh_sandbox_sessions, code: st
     assert res["status"] == "error", res
     assert "Forbidden function evaluation: 'dir'" in res["message"]
     assert "wa.help(" in res["message"]
+    assert " — " not in res["message"]
 
 
 def test_sandbox_wa_help_executes_and_returns_signature(fresh_sandbox_sessions) -> None:
@@ -2272,6 +2273,7 @@ def test_dir_refusal_keeps_fix_hint_in_user_traceback() -> None:
     assert res["status"] == "error"
     assert "Forbidden function evaluation: 'dir'" in res.get("message", "")
     assert "wa.help(" in res.get("message", "")
+    assert " — " not in res.get("message", "")
     assert "wa.help(" in res.get("user_traceback", "")
 
 
