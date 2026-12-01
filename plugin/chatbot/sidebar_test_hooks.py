@@ -42,6 +42,7 @@ from plugin.doc.text_helpers import held_redlines, redline_endpoints
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.doc_type import CALC_DOCUMENT_SERVICE
 from plugin.framework.errors import best_effort, uno_read, user_stopped_payload
+from plugin.framework.uno_context import get_runtime_uid
 from plugin.framework.worker_pool import run_in_background
 
 if TYPE_CHECKING:
@@ -67,6 +68,9 @@ _HOOK_CTX: Any = None
 _HOOK_DOC: Any = None
 # Out-of-process mock-sidebar: controller bound to the live XDL ListBox over URP.
 _URP_SLASH_POPUP: Any = None
+# Cached URP sidebar controls keyed by document RuntimeUID: uid -> (ctx, controls).
+# Entries for closed docs are evicted on lookup when disposed, or on a new ctx.
+_URP_CONTROLS_CACHE: dict[str, tuple[Any, dict[str, Any]]] = {}
 
 # Packet G recorder stub flags table
 _STUB_RECORDER_FLAGS: WeakKeyDictionary[Any, dict[str, Any]] = WeakKeyDictionary()
@@ -1385,8 +1389,6 @@ def execute_debug_sidebar_op(op: str, *, ctx: Any = None, doc: Any = None) -> di
     frame = _doc_frame(doc)
     if frame is None:
         raise RuntimeError("debug_sidebar: no frame for executeDispatch")
-    from plugin.framework.uno_context import get_runtime_uid
-
     uid = get_runtime_uid(doc) or ""
     smgr = uno_ctx.getServiceManager()
     helper = smgr.createInstanceWithContext("com.sun.star.frame.DispatchHelper", uno_ctx)
@@ -1406,6 +1408,55 @@ def execute_debug_sidebar_op(op: str, *, ctx: Any = None, doc: Any = None) -> di
     return _read_debug_snapshot()
 
 
+def _control_live(control: Any) -> bool:
+    """True when a URP control still has its model and VCL peer (not disposed).
+
+    ``UnoControl::dispose`` (toolkit/source/controls/unocontrol.cxx) clears both
+    the peer and the model; checking both drops stale handles after a deck closes.
+    """
+    if control is None:
+        return False
+    return bool(
+        uno_read(
+            lambda: control.getModel() is not None and control.getPeer() is not None,
+            False,
+        )
+    )
+
+
+def _cache_urp_controls(ctx: Any, doc: Any, controls: dict[str, Any] | None) -> None:
+    """Store *controls* under *doc*'s RuntimeUID only when ``send`` is live."""
+    if not controls or doc is None or not _control_live(controls.get("send")):
+        return
+    uid = get_runtime_uid(doc)
+    if uid:
+        _URP_CONTROLS_CACHE[uid] = (ctx, controls)
+
+
+def _urp_controls_for_doc(ctx: Any, doc: Any) -> dict[str, Any] | None:
+    """Return cached sidebar controls for *doc*, walking the deck only on miss or disposal.
+
+    Walking ``XSidebarProvider -> getDecks -> getPanels -> getDialog`` runs
+    ``SidebarController::CreateDeck``, ``Deck::ResetPanels``, ``getHeightForWidth``,
+    and ``SfxUnoPanel::getDialog`` under SolarMutex on the URP thread. Reusing the
+    live controls avoids racing the VCL main thread during Stop Rec and streaming.
+    """
+    if doc is None:
+        return None
+    uid = get_runtime_uid(doc)
+    if uid:
+        entry = _URP_CONTROLS_CACHE.get(uid)
+        if entry is not None:
+            cached_ctx, cached_controls = entry
+            # A recycled soffice hands out a new ctx; old proxies are dead.
+            if cached_ctx is ctx and _control_live(cached_controls.get("send")):
+                return cached_controls
+            _URP_CONTROLS_CACHE.pop(uid, None)
+    controls = chat_dialog_controls(ctx, doc)
+    _cache_urp_controls(ctx, doc, controls)
+    return controls
+
+
 def _urp_target_controls() -> dict[str, Any]:
     """Chat controls of the current doc, else of the last doc a test focused.
 
@@ -1415,18 +1466,18 @@ def _urp_target_controls() -> dict[str, Any]:
     ctx = _HOOK_CTX
     if ctx is None:
         return {}
-    controls = chat_dialog_controls(ctx, current_component(ctx))
+    controls = _urp_controls_for_doc(ctx, current_component(ctx))
     if controls:
         return controls
     doc = _HOOK_DOC
     if doc is not None:
-        return chat_dialog_controls(ctx, doc) or {}
+        return _urp_controls_for_doc(ctx, doc) or {}
     return {}
 
 
 def _urp_target_doc(ctx: Any) -> Any:
     doc = current_component(ctx)
-    if _HOOK_DOC is not None and not chat_dialog_controls(ctx, doc) and chat_dialog_controls(ctx, _HOOK_DOC):
+    if _HOOK_DOC is not None and not _urp_controls_for_doc(ctx, doc) and _urp_controls_for_doc(ctx, _HOOK_DOC):
         return _HOOK_DOC
     return doc
 
@@ -2070,6 +2121,7 @@ def wait_for_chat_dialog_controls(
             show_writeragent_chat_deck(ctx, target)
             last = chat_dialog_controls(ctx, target)
             if last is not None:
+                _cache_urp_controls(ctx, target, last)
                 return last
         except Exception:
             log.debug("wait_for_chat_dialog_controls attempt failed", exc_info=True)
@@ -2123,7 +2175,6 @@ def send_listener_for_uid(uid: str) -> Any:
 
     if not main.is_current():
         return None
-    from plugin.framework.uno_context import get_runtime_uid
 
     for sl in iter_send_listeners():
         frame = getattr(sl, "frame", None)
