@@ -1267,21 +1267,24 @@ def test_native_doc_replaces_dirty_or_failed_pool_doc(
         tu._set_windows_leftover_open(saved_leftover)
 
 
-def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch):
+def test_close_draw_family_doc_windows_raw_close_skips_gc_and_settles(monkeypatch):
     from unittest.mock import MagicMock
 
+    import plugin.tests.testing_utils as tu
     from plugin.tests.testing_utils import close_draw_family_doc
 
     order = []
+    sleep_args = []
 
     def _check_gc():
         assert "close" in order, "Windows raw close must not gc.collect before close"
 
-    def _fail_sleep(_seconds):
-        raise AssertionError("Windows raw close must not sleep before close")
+    def _record_sleep(seconds):
+        order.append("sleep")
+        sleep_args.append(seconds)
 
     monkeypatch.setattr("gc.collect", _check_gc)
-    monkeypatch.setattr("time.sleep", _fail_sleep)
+    monkeypatch.setattr("time.sleep", _record_sleep)
     monkeypatch.setattr(
         "plugin.tests.testing_utils._draw_family_raw_close",
         lambda: True,
@@ -1292,7 +1295,8 @@ def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch)
     doc.setModified.side_effect = lambda _modified: order.append("setModified")
     doc.close.side_effect = lambda _save: order.append("close")
     close_draw_family_doc(doc)
-    assert order == ["close"]
+    assert order == ["sleep", "close"]
+    assert sleep_args == [tu._DRAW_FAMILY_PRE_CLOSE_SETTLE_S]
     doc.setModified.assert_not_called()
     doc.close.assert_called_once_with(True)
     doc.dispose.assert_not_called()
@@ -1300,7 +1304,7 @@ def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch)
 
 @pytest.mark.parametrize("raw_close", [True, False], ids=["windows_raw", "posix"])
 def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw_close):
-    """Pausing automatic GC avoids mid-close URP release aborts (run 46250357427) without mangling UNO exceptions."""
+    """Pausing automatic GC across pre-close settle and close avoids mid-close URP release aborts (run 46250357427) without mangling UNO exceptions."""
     import gc
     from unittest.mock import MagicMock
 
@@ -1314,16 +1318,17 @@ def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw
 
     was_enabled = gc.isenabled()
     gc.enable()
-    gc_states = []
+    sleep_gc_states = []
+    close_gc_states = []
     logged = []
     try:
         monkeypatch.setattr("gc.collect", lambda: None)
-        monkeypatch.setattr("time.sleep", lambda _seconds: None)
+        monkeypatch.setattr("time.sleep", lambda _seconds: sleep_gc_states.append(gc.isenabled()))
         monkeypatch.setattr(tu, "_draw_family_raw_close", lambda: raw_close)
         monkeypatch.setattr(tu, "_log_close_doc_failure", logged.append)
 
         def _close(_save):
-            gc_states.append(gc.isenabled())
+            close_gc_states.append(gc.isenabled())
             raise _FakeUnoDisposed("Binary URP bridge disposed during call")
 
         doc = MagicMock()
@@ -1333,7 +1338,8 @@ def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw
 
         tu.close_draw_family_doc(doc)
 
-        assert gc_states == [False]
+        assert sleep_gc_states == [False]
+        assert close_gc_states == [False]
         assert gc.isenabled() is True
         assert len(logged) == 1
         assert isinstance(logged[0], _FakeUnoDisposed)

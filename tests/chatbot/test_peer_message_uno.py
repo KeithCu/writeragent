@@ -168,7 +168,9 @@ def _reactivate_writer_after_impress(ctx, writer):
 def _teardown_peer_pair(writer, impress, ctx=None):
     """Close the Writer+Impress peer pair without poisoning the next load.
 
-    On Windows, close Impress with a bare ``close(True)`` while Writer stays
+    On Windows, close Impress via ``close_draw_family_doc`` (no
+    ``setModified`` / ``gc.collect``; GC-paused
+    ``_DRAW_FAMILY_PRE_CLOSE_SETTLE_S`` then ``close(True)``) while Writer stays
     open, drop the proxy, post-close settle, and re-activate Writer. Do **not**
     ``close_doc`` the sibling Writer afterward—leftover Impress, not the keeper
     Writer, wedges the next factory load. ``_close`` skips Writer/Calc

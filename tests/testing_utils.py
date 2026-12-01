@@ -16,10 +16,12 @@
 import _thread
 from collections.abc import Callable
 import contextlib
+import gc
 import os
 import struct
 import sys
 import threading
+import time
 import zlib
 from typing import Any
 from unittest.mock import MagicMock
@@ -502,15 +504,24 @@ def _default_native_doc_reuse(doc_type: str) -> bool:
 # the SfxItemPool path. Measured 0/80 on the killer; post-close wait did not help.
 _CLOSE_DOC_URP_SETTLE_S = 0.05
 
-# Post-close and POSIX pre-close URP settle durations for Draw/Impress teardown.
-# Without this settle, the next factory load hangs; keep it out of close_doc so
-# Writer/Calc closes are not taxed, and keep the longer budget on Windows.
+# Post-close and pre-close URP settle durations for Draw/Impress teardown.
+# Without post-close settle, the next factory load hangs; without pre-close
+# settle, already-queued async URP releases on TID "releasehack"
+# (binaryurp/source/bridge.cxx:Bridge::makeReleaseCall) race close(True)'s
+# SdrModel/SfxItemPool teardown (svx/source/unodraw/unoshape.cxx:~SvxShape).
+# 0.15 s (POSIX) / 0.25 s (Windows, ~20 s total across Windows Draw/Impress
+# tests) passed 30/30 Linux MALLOC_PERTURB_=170 200-cell backlog closes vs
+# aborting at iter 4/15 with 0 s (GHA 46596170499), and passed all 3 Windows
+# UNO shards (draw_tables 8/8, peer_message 6/6) in GHA 46603582519. Windows
+# stays below the 0.75 s #716 value that was paired with setModified +
+# gc.collect and hung peer Impress. Keep these out of close_doc so Writer/Calc
+# closes are not taxed.
 _DRAW_FAMILY_POST_CLOSE_SETTLE_S = 0.75 if sys.platform == "win32" else 0.15
-_DRAW_FAMILY_PRE_CLOSE_SETTLE_S = _DRAW_FAMILY_POST_CLOSE_SETTLE_S
+_DRAW_FAMILY_PRE_CLOSE_SETTLE_S = 0.25 if sys.platform == "win32" else 0.15
 
 
 def _draw_family_raw_close() -> bool:
-    """True on Windows where Impress/Draw must close via bare ``close(True)`` because pre-close GC/sleep hangs."""
+    """True on Windows where Impress/Draw skips pre-close ``setModified`` and ``gc.collect`` because those hang close."""
     return sys.platform == "win32"
 
 
@@ -618,14 +629,14 @@ def _windows_should_skip_draw_family_close() -> bool:
 def close_draw_family_doc(doc):
     """Harness-only Impress/Draw close. Does **not** go through ``close_doc``.
 
-    On Windows, pre-close GC/sleep in ``close_doc`` blocks the UI thread;
-    Draw-family teardown uses a bare ``close(True)`` with no setModified /
-    GC / sleep in front of it, then callers drop the proxy and
-    ``settle_after_draw_family_close``. Leftover Impress with Writer still
-    open poisons later Writer factory loads if closed through the heavy path.
-    POSIX still marks unmodified, GC, pre-close settle, then ``close(True)``.
-    Automatic GC is paused for the close call on both platforms, and no
-    collect or sleep is added before the Windows close.
+    On Windows, pre-close ``setModified`` and ``gc.collect`` hang close/dispose,
+    so Draw-family teardown skips both, pauses automatic GC, waits
+    ``_DRAW_FAMILY_PRE_CLOSE_SETTLE_S`` so already-queued async URP releases on
+    TID ``releasehack`` finish ``~SvxShape`` / ``~SdrObject`` before
+    ``close(True)`` destroys ``SdrModel``'s ``SfxItemPool``, then calls
+    ``close(True)``. Callers drop the proxy and run
+    ``settle_after_draw_family_close``. POSIX still marks unmodified and runs
+    ``gc.collect()`` before the same GC-paused settle and ``close(True)``.
     Peer tests keep Writer open across the Windows raw close and re-activate
     it before closing Writer. Logs svc/uid and each step. Harness-only; not a
     product fix.
@@ -642,7 +653,7 @@ def close_draw_family_doc(doc):
         uid = "?"
     _progress_verbose("close_draw_family: start svc=%s uid=%s" % (svc, uid))
     if _draw_family_raw_close():
-        # Do not GC or sleep here — that is the hung close/dispose path.
+        # Skip setModified and gc.collect — those hang Windows peer Impress close/dispose.
         step = "raw close"
     else:
         try:
@@ -654,22 +665,22 @@ def close_draw_family_doc(doc):
                 "close_draw_family: setModified skipped svc=%s uid=%s err=%s"
                 % (svc, uid, type(exc).__name__)
             )
-        import gc
-        import time
-
         gc.collect()
-        _progress_verbose(
-            "close_draw_family: gc done; sleep %.2fs svc=%s uid=%s"
-            % (_DRAW_FAMILY_PRE_CLOSE_SETTLE_S, svc, uid)
-        )
-        time.sleep(_DRAW_FAMILY_PRE_CLOSE_SETTLE_S)
         step = "close"
-    _progress_verbose("close_draw_family: %s(True) start svc=%s uid=%s" % (step, svc, uid))
-    # uno.py:_uno_import keeps ImportError in py_import_exc, leaving a frame cycle that
-    # holds page, shape, and model proxies from function-level UNO imports; see
-    # close_scratch_document for why automatic GC must stay paused during close(True).
-    # The try is inside the with so a close failure is logged before GC is restored and collected.
+    _progress_verbose(
+        "close_draw_family: settle %.2fs then %s(True) start svc=%s uid=%s"
+        % (_DRAW_FAMILY_PRE_CLOSE_SETTLE_S, step, svc, uid)
+    )
+    # Pause automatic GC across both the pre-close settle and close(True):
+    # - The settle lets refcount-dropped proxies already queued on URP TID "releasehack"
+    #   (binaryurp/source/bridge.cxx:Bridge::makeReleaseCall) finish ~SvxShape / ~SdrObject
+    #   before close(True) tears down SdrModel's SfxItemPool (svx/source/unodraw/unoshape.cxx).
+    # - Pausing automatic GC stops other runner threads from dispatching fresh cyclic-GC
+    #   releases while sleeping or while PyUNO drops the GIL inside close(True); see
+    #   close_scratch_document for the frame-cycle details.
+    # The try stays inside the with so a close failure is logged before GC is restored and collected.
     with automatic_gc_suspended():
+        time.sleep(_DRAW_FAMILY_PRE_CLOSE_SETTLE_S)
         try:
             if hasattr(doc, "close"):
                 doc.close(True)
@@ -691,9 +702,6 @@ def settle_after_draw_family_close() -> None:
     Call after ``close_draw_family_doc`` and after dropping the local reference,
     because the next factory load hangs if the proxy is still held or skipped.
     """
-    import gc
-    import time
-
     gc.collect()
     time.sleep(_DRAW_FAMILY_POST_CLOSE_SETTLE_S)
 
@@ -1455,9 +1463,6 @@ class TestingFactory:
                 del _NATIVE_DOC_POOL[key]
         _NATIVE_DOC_POOL.mark_clean(doc, False)
         try:
-            import gc
-            import time
-
             # Release PyUNO sequences before Calc tears down the document.
             # Large getDataArray results held across close can abort soffice (glibc double-free).
             gc.collect()
