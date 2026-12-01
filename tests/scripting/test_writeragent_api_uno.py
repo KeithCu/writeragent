@@ -125,7 +125,13 @@ def test_writer_comments_pythonic_uno(ctx, doc):
 @native_test
 @with_native_doc("draw", reuse=False)
 def test_image_get_array_draw_page_uno(ctx, doc):
-    import numpy as np
+    import unittest
+
+    try:
+        import numpy as np
+        from PIL import Image  # noqa: F401
+    except ModuleNotFoundError as exc:
+        raise unittest.SkipTest(f"{exc.name} unavailable in headless LibreOffice python") from exc
 
     orig = api.call_host_tool
     api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")

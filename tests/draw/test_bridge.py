@@ -17,6 +17,7 @@ def _text_shape(text="Hello", x=10, y=20, w=100, h=50, shape_type="com.sun.star.
     shape.getPosition.return_value = MagicMock(X=x, Y=y)
     shape.getSize.return_value = MagicMock(Width=w, Height=h)
     shape.getString.return_value = text
+    shape.getPropertyValue.side_effect = lambda k: 0 if k == "RotateAngle" else None
     return shape
 
 
