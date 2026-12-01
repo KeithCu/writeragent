@@ -598,9 +598,12 @@ def test_p3_writer_busy_queues_calc_reply(ctx):
     assert _session is not None
     _session.config.scenario = "none"
     _session.config.peer_wait_after_accepted = False
-    # SSE ramble (200 chunks) stays Stop-enabled at 40ms/chunk while finishing
-    # in time for Calc's lane-serialized reply; nested Calc POSTs (stream=False)
-    # need sync_delay or they finish in milliseconds after Writer wrapup.
+    # 200 chunks at 40ms/chunk keeps Stop enabled and mid-stream text painted.
+    # The LLM lane is process-wide, so Calc's reply round cannot start until
+    # the ramble ends; the queue itself is pinned by
+    # test_peer_message.test_p3_execute_queues_reply_while_writer_busy.
+    # Nested Calc POSTs (stream=False) need sync_delay or they finish in
+    # milliseconds after Writer wrapup.
     _session.config.delay_ms = 40
     _session.config.sync_delay_ms = 3500
     _quiesce_dual(ctx)
@@ -650,6 +653,7 @@ def test_p3_writer_busy_queues_calc_reply(ctx):
     busy_txt = _transcript("writer")
     _kick_pending_in_soffice(ctx)
 
+    # Calc's reply rounds (sync_delay_ms each) wait for the process-wide LLM lane until the ramble ends; 90s covers both on slow CI.
     deadline = time.monotonic() + 90.0
     calc_replied = False
     injected_mid = False
