@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, cast
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCall
 from plugin.contrib.smolagents.models import ChatMessage, Model, TokenUsage, remove_content_after_stop_sequences
-from plugin.contrib.smolagents.monitoring import LogLevel
+from plugin.contrib.smolagents.monitoring import AgentLogger, LogLevel
 from plugin.contrib.smolagents.tools import Tool as SmolTool
 from plugin.contrib.smolagents.utils import AgentToolExecutionError
 from plugin.chatbot import smol_examples
@@ -36,6 +36,7 @@ from plugin.framework.errors import (
 )
 from plugin.framework.client.llm_client import LlmClient
 from plugin.framework.logging import format_tool_args_for_thinking
+from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
 from plugin.doc.specialized_catalog import InnerToolCall
 
@@ -478,13 +479,31 @@ class WriterAgentToolCallingAgent(ToolCallingAgent):
         return call_tool_unvalidated(self, tool, tool_name, arguments)
 
 
+class StepConsoleLogger(AgentLogger):
+    """Prints the sub-agent task and each step to stdout at INFO, with secrets redacted."""
+
+    def __init__(self) -> None:
+        super().__init__(level=LogLevel.INFO)
+
+    def log(self, *args: Any, level: int | str | LogLevel = LogLevel.INFO, **kwargs: Any) -> None:
+        lines = [redact_log_text(str(a)) for a in args]
+        super().log(*lines, level=level, **kwargs)
+
+    def log_task(self, content: str, subtitle: str, title: str | None = None, level: LogLevel = LogLevel.INFO) -> None:
+        # AgentLogger.log_task escapes "[...]" before log() runs, which would hide a
+        # registered secret containing brackets from the exact-match masker.
+        super().log_task(redact_log_text(content), subtitle, title, level)
+
+    def log_error(self, error_message: str) -> None:
+        # AgentLogger.log_error escapes "[...]" before log() runs (every AgentError calls it,
+        # and tool errors quote the arguments); redact first so the exact-match masker still sees the secret.
+        super().log_error(redact_log_text(error_message))
+
+
 def build_toolcalling_agent(ctx: ToolContext, tools: Sequence[SmolTool], *, instructions: str, final_answer_tool_name: str, examples_block: str) -> WriterAgentToolCallingAgent:
     """Shared construction for smolagents runs (same config as main chat: model, max_tokens, max_steps)."""
     max_steps = get_config("chatbot.max_tool_rounds")
     smol_model = create_smol_model(ctx)
-    # AgentLogger prints to stdout, outside the redacting log formatter. OFF, not ERROR:
-    # tool error messages quote the arguments, which can hold passwords. The debug log
-    # already has the same steps, redacted.
     return WriterAgentToolCallingAgent(
         tools=list(tools),
         model=smol_model,
@@ -492,7 +511,7 @@ def build_toolcalling_agent(ctx: ToolContext, tools: Sequence[SmolTool], *, inst
         instructions=instructions,
         final_answer_tool_name=final_answer_tool_name,
         system_prompt_examples=examples_block,
-        verbosity_level=LogLevel.OFF,
+        logger=StepConsoleLogger(),
     )
 
 
