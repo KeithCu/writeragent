@@ -24,4 +24,4 @@ def test_optional_page_params_share_draw_page_property() -> None:
             assert props["page"] is DRAW_PAGE_PROPERTY, f"{tool.name} does not use DRAW_PAGE_PROPERTY"
             matched.append(tool.name or "")
 
-    assert len(matched) == 24
+    assert len(matched) == 29
