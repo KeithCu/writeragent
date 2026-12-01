@@ -16,7 +16,7 @@
 import contextlib
 
 from plugin.doc.compound_undo import undo_titles
-from plugin.doc.text_helpers import normalize_linebreaks
+from plugin.doc.text_helpers import normalize_linebreaks, redline_bounds
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -448,9 +448,8 @@ def _redline_snapshot(doc):
     e = doc.getRedlines().createEnumeration()
     while enum_has_more(e):
         rl = e.nextElement()
-        start = rl.getPropertyValue("RedlineStart")
-        end = rl.getPropertyValue("RedlineEnd")
-        cur = end.getText().createTextCursorByRange(start)
+        text, start, end = redline_bounds(rl)
+        cur = text.createTextCursorByRange(start)
         cur.gotoRange(end, True)
         succ = rl.getPropertyValue("RedlineSuccessorData")
         succ_dict = {pv.Name: pv.Value for pv in succ} if succ else {}
