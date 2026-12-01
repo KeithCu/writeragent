@@ -135,7 +135,8 @@ def _locale_prop_for_text(text: str) -> str:
     (CharLocaleComplex) locales independently on every paragraph and cell; a CJK or
     CTL paragraph still carries the default Western CharLocale alongside its real script locale.
     Uses a local Unicode-range scan rather than ``com.sun.star.i18n.BreakIterator.getScriptType``
-    to avoid creating a UNO service and making per-character bridge calls on the main thread.
+    to avoid creating a UNO service and making per-character bridge calls on the main thread;
+    the ranges follow LibreOffice's ``i18nutil/source/utility/scriptclass.cxx`` ``scriptList``.
     """
     western = asian = complex_cnt = 0
     for ch in text:
@@ -154,10 +155,10 @@ def _locale_prop_for_text(text: str) -> str:
         ):
             asian += 1
         elif (
-            0x0590 <= cp <= 0x07FF
-            or 0x08A0 <= cp <= 0x0E7F
+            0x0590 <= cp <= 0x0EFF
             or 0x0F00 <= cp <= 0x109F
-            or 0x1780 <= cp <= 0x17FF
+            or 0x1200 <= cp <= 0x139F
+            or 0x1780 <= cp <= 0x18AF
             or 0xFB1D <= cp <= 0xFDFF
             or 0xFE70 <= cp <= 0xFEFF
         ):
@@ -390,6 +391,14 @@ def run_trusted_vision(
     return result
 
 
+def result_notes(results: list[dict[str, Any]]) -> str:
+    """Distinct non-empty per-image ``message`` values (the OCR language-fallback note), space-joined."""
+    notes = dict.fromkeys(
+        note.strip() for r in results if isinstance(note := r.get("message"), str) and note.strip()
+    )
+    return " ".join(notes)
+
+
 @dataclass
 class VisionBatch:
     """Accumulates and formats batch multi-image OCR results."""
@@ -472,11 +481,9 @@ class VisionBatch:
         else:
             message = _("OCR complete (text returned only; not inserted).")
 
-        fallback_notes = list(dict.fromkeys(
-            note.strip() for r in self.results if isinstance(note := r.get("message"), str) and note.strip()
-        ))
-        if fallback_notes:
-            message = f"{message} {' '.join(fallback_notes)}"
+        notes = result_notes(self.results)
+        if notes:
+            message = f"{message} {notes}"
 
         res_out: dict[str, Any] = {
             "status": "ok",

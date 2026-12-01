@@ -600,6 +600,22 @@ def test_writer_complex_script_and_mixed_locale_paragraph():
     assert _resolved_locale(MagicMock(), doc_mixed, graphic_mixed) == "fr-FR"
 
 
+@pytest.mark.parametrize(
+    ("text", "complex_locale", "expected"),
+    [
+        ("ສະບາຍດີ", _locale("lo", "LA"), "lo-LA"),
+        ("ሰላም ልዑል", _locale("am", "ET"), "am-ET"),
+        ("ᠮᠣᠩᠭᠣᠯ", _locale("mn", "CN"), "mn-CN"),
+    ],
+)
+def test_writer_lao_ethiopic_mongolian_select_char_locale_complex(text, complex_locale, expected):
+    doc, graphic = _writer_graphic_at(
+        [_FakeParagraph(text, {"CharLocale": _locale("en", "US"), "CharLocaleComplex": complex_locale})],
+        anchor_idx=0,
+    )
+    assert _resolved_locale(MagicMock(), doc, graphic) == expected
+
+
 def test_calc_anchor_cell_locale_beats_graphic_locale():
     doc = _doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
     cell = MagicMock()
