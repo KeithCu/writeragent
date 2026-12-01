@@ -32,6 +32,7 @@ from plugin.vision.vision_egress import (
 )
 from plugin.vision.vision_runner import (
     discover_vision_images,
+    result_notes,
     run_and_insert_vision_for_selection,
     run_trusted_vision,
     supports_vision_manual,
@@ -106,6 +107,9 @@ def run_vision_preview(
     html = vision_html_from_result(result)  # raises ToolExecutionError for error/empty results
     report(_("Rendering preview…"))
     summary = _("Done: {count} characters.").format(count=len(str(result.get("full_text") or "")))
+    notes = result_notes([result])
+    if notes:
+        summary += " " + notes
     return main.call(render_preview_page, ctx, html, summary)
 
 
@@ -178,6 +182,9 @@ def run_vision_insert(
         summary = _("Inserted: {count} characters.").format(count=len(str(result.get("full_text") or "")))
     if note:
         summary += " " + note
+    notes = result_notes(indiv_results)
+    if notes:
+        summary += " " + notes
     return summary
 
 

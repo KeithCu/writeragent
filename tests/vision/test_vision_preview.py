@@ -43,6 +43,30 @@ def test_preview_uses_first_selected_image_and_dialog_values():
     mock_render.assert_called_once_with(ctx, "<p>hello</p>", "Done: 5 characters.")
 
 
+def test_preview_appends_language_fallback_note_to_summary():
+    ctx = MagicMock()
+    doc = MagicMock()
+    cancel = SendCancellation()
+    note = "OCR engine does not support ka-GE; used en instead."
+    expected = PreviewImage(MagicMock(), 1600, 2000, f"Done: 5 characters. {note}")
+
+    with (
+        patch("plugin.vision.vision_preview.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        patch("plugin.vision.vision_preview.get_active_document", return_value=doc),
+        patch("plugin.vision.vision_preview.supports_vision_manual", return_value=True),
+        patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[("Image1", MagicMock())]),
+        patch(
+            "plugin.vision.vision_preview.run_trusted_vision",
+            return_value={"status": "ok", "helper": "extract_structure", "html": "<p>hello</p>", "full_text": "hello", "message": note},
+        ),
+        patch("plugin.vision.vision_preview.render_preview_page", return_value=expected) as mock_render,
+    ):
+        out = run_vision_preview(ctx, {}, cancel, lambda _t: None)
+
+    assert out is expected
+    assert note in mock_render.call_args.args[2]
+
+
 def test_preview_error_result_raises_tool_error():
     ctx = MagicMock()
     doc = MagicMock()
@@ -164,14 +188,46 @@ def test_run_vision_insert_inserts_all_images_and_warms_models_once():
         patch("plugin.vision.vision_preview.run_vision", return_value={"status": "ok"}) as mock_rpc,
         patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
     ):
-        summary = run_vision_insert(ctx, {"delete_image_after_insert": True, "lang": "en"}, cancel, reports.append)
+        summary = run_vision_insert(ctx, {"delete_image_after_insert": True, "quality": "fast"}, cancel, reports.append)
 
     assert summary == "Inserted 2 images."
     assert mock_rpc.call_count == 1
     assert reports == ["Loading models…", "Recognizing text…", "Recognizing text…", "Inserting…"]
     assert mock_insert.call_count == 2
-    assert mock_insert.call_args_list[0].kwargs["params"] == {"delete_image_after_insert": True, "lang": "en", "image_name": "Img1"}
-    assert mock_insert.call_args_list[1].kwargs["params"] == {"delete_image_after_insert": True, "lang": "en", "image_name": "Img2"}
+    assert mock_insert.call_args_list[0].kwargs["params"] == {"delete_image_after_insert": True, "quality": "fast", "image_name": "Img1"}
+    assert mock_insert.call_args_list[1].kwargs["params"] == {"delete_image_after_insert": True, "quality": "fast", "image_name": "Img2"}
+
+
+def test_run_vision_insert_appends_language_fallback_note_to_summary():
+    ctx = MagicMock()
+    doc = MagicMock()
+    cancel = SendCancellation()
+    note = "OCR engine does not support ka-GE; used en instead."
+    res1 = {
+        "status": "ok",
+        "helper": "extract_structure",
+        "html": "<p>one</p>",
+        "full_text": "one",
+        "image_name": "Img1",
+        "discovered_index": 0,
+        "message": note,
+    }
+
+    def fake_selection(c, d, *, helper, params=None, insert_into_document=True, cancel=None, on_exported=None, on_discovered=None):
+        on_discovered([("Img1", None)])
+        return {"status": "ok", "images_processed": 1, "full_text": "one", "individual_results": [res1]}
+
+    with (
+        patch("plugin.vision.vision_preview.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+        patch("plugin.vision.vision_preview.get_active_document", return_value=doc),
+        patch("plugin.vision.vision_preview.supports_vision_manual", return_value=True),
+        patch("plugin.vision.vision_preview.is_draw", return_value=False),
+        patch("plugin.vision.vision_preview.run_and_insert_vision_for_selection", side_effect=fake_selection),
+        patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)),
+    ):
+        summary = run_vision_insert(ctx, {}, cancel, lambda _t: None)
+
+    assert note in summary
 
 
 def test_run_vision_insert_fails_fast_on_draw():

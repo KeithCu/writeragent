@@ -29,7 +29,7 @@ from plugin.draw.shapes import (
     UpsertShape,
     UpsertShapesMany,
 )
-from plugin.draw.tree import GetDrawTree, find_shape_on_page
+from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
@@ -2506,6 +2506,52 @@ def test_upsert_many_updates_indices_after_z_reorder_uno(ctx, doc):
         ],
     )
     assert res["status"] == "ok", res
+    assert not doc.hasControllersLocked()
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    for entry in res["shapes"]:
+        assert page.getByIndex(entry["index"]).Name == entry["name"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_upsert_many_duplicate_name_rename_reports_tracked_index_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    for x in (1000, 3000):
+        r = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=x, y=1000, width=1500, height=1500)
+        assert r["status"] == "ok", r
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    page.getByIndex(0).Name = "Dup"
+    page.getByIndex(1).Name = "Dup"
+
+    res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "edit", "index": 1, "x": 4500},
+            {"action": "edit", "index": 1, "name": "Renamed"},
+        ],
+    )
+    assert res["status"] == "ok", res
+    assert res["shapes"][0]["index"] == 1
+    assert page.getByIndex(res["shapes"][0]["index"]).Name == "Renamed"
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_upsert_many_auto_name_uses_batch_cache_after_rename_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    r = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=1000, y=1000, width=1000, height=1000)
+    assert r["status"] == "ok", r
+    assert r["name"] == "Shape1"
+
+    res = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "edit", "index": 0, "name": "Renamed"},
+            {"action": "create", "shape_type": "rectangle", "x": 4000, "y": 1000, "width": 1000, "height": 1000},
+        ],
+    )
+    assert res["status"] == "ok", res
+    assert res["shapes"][1]["name"] == "Shape2"
     page = DrawBridge(doc).get_pages().getByIndex(0)
     for entry in res["shapes"]:
         assert page.getByIndex(entry["index"]).Name == entry["name"]
@@ -2651,3 +2697,72 @@ def test_rotated_summary_and_edit_writer_uno(ctx, doc):
 @with_native_doc("draw", reuse=False)
 def test_rotated_summary_and_edit_draw_uno(ctx, doc):
     _assert_rotated_summary_and_edit(ctx, doc, "draw")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_upsert_many_batch_and_group_by_name_writer_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    base = ShapeCount().execute(tctx)["count"]
+
+    items = [
+        {
+            "action": "create",
+            "shape_type": "right-triangle",
+            "name": f"tri_{i}",
+            "x": 1000 + (i % 5) * 1600,
+            "y": 1000 + (i // 5) * 1600,
+            "width": 1400,
+            "height": 1400,
+            **({"text": "Label"} if i == 2 else {}),
+            **({"rotation_angle": 30} if i == 4 else {}),
+            **({"z": "back"} if i == 7 else {}),
+        }
+        for i in range(10)
+    ]
+    batch = UpsertShapesMany().execute(tctx, shapes=items)
+    assert batch["status"] == "ok", batch
+    assert not doc.hasControllersLocked()
+    names = [entry["name"] for entry in batch["shapes"]]
+    assert len(set(names)) == 10
+
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    for entry in batch["shapes"]:
+        live = page.getByIndex(entry["index"])
+        assert live.Name == entry["name"]
+        assert entry["bbox"] == shape_bbox(live, writer=True), (entry["name"], entry["bbox"], shape_bbox(live, writer=True))
+
+    # Duplicate explicit Name inside the same batch fails via the name cache, rolls back, and unlocks.
+    dup_batch = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "rectangle", "name": "dup_in_batch", "x": 1000, "y": 5000, "width": 1000, "height": 1000},
+            {"action": "create", "shape_type": "rectangle", "name": "dup_in_batch", "x": 2500, "y": 5000, "width": 1000, "height": 1000},
+        ],
+    )
+    assert dup_batch["status"] == "error", dup_batch
+    assert not doc.hasControllersLocked()
+    assert ShapeCount().execute(tctx)["count"] == base + 10
+
+    # Align and distribute by Name, then group the whole batch by Name.
+    align_res = AlignShapes().execute(tctx, indices=names[:3], alignment="top")
+    assert align_res["status"] == "ok", align_res
+    dist_res = DistributeShapes().execute(tctx, indices=names[:4], axis="horizontal")
+    assert dist_res["status"] == "ok", dist_res
+
+    grp = GroupShapes().execute(tctx, indices=names, name="tri_group")
+    assert grp["status"] == "ok" and grp["name"] == "tri_group", grp
+    assert page.getByIndex(grp["index"]).getCount() == 10
+
+    # Delete a small batch by Name.
+    extra = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "rectangle", "name": "del_a", "x": 1000, "y": 7000, "width": 1000, "height": 1000},
+            {"action": "create", "shape_type": "rectangle", "name": "del_b", "x": 2500, "y": 7000, "width": 1000, "height": 1000},
+        ],
+    )
+    assert extra["status"] == "ok", extra
+    del_res = DeleteShapesMany().execute(tctx, indices=["del_a", "del_b"])
+    assert del_res["status"] == "ok" and del_res["deleted"] == 2, del_res
+    assert ShapeCount().execute(tctx)["count"] == base + 1

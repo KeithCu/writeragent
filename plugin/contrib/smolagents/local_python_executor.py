@@ -106,6 +106,8 @@ _EARLIER_CELL_FILE = "<earlier cell>"
 # WriterAgent local patch (2026-11): CPython's chained-exception connector lines.
 _CAUSE_SEPARATOR = "\n\nThe above exception was the direct cause of the following exception:\n\n"
 _CONTEXT_SEPARATOR = "\n\nDuring handling of the above exception, another exception occurred:\n\n"
+# dir is blocked on purpose; the model only sees this message, so name the supported way to list the wa API.
+_DIR_HELP_HINT = "Use wa.help() to list the API, or wa.help('namespace.method') for one signature."
 
 
 def _child_frame(parent: tuple[str, str, str] | None, name: str) -> tuple[str, str, str] | None:
@@ -1714,9 +1716,12 @@ def evaluate_call(
         elif func_name == "super":
             func = "super"
         else:
-            raise InterpreterError(
+            msg = (
                 f"Forbidden function evaluation: '{call.func.id}' is not among the explicitly allowed tools or defined/imported in the preceding code"
             )
+            if func_name == "dir":
+                msg = f"{msg}. {_DIR_HELP_HINT}"
+            raise InterpreterError(msg)
     elif isinstance(call.func, ast.Attribute):
         obj = evaluate_ast(call.func.value, state, static_tools, custom_tools, authorized_imports)
         func_name = call.func.attr
@@ -1830,7 +1835,10 @@ def evaluate_name(
         return custom_tools[name.id]
     elif name.id in ERRORS:
         return ERRORS[name.id]
-    hint = _close_match_hint(name.id, list(state.keys()), label="variables")
+    if name.id == "dir":
+        hint = f". {_DIR_HELP_HINT}"
+    else:
+        hint = _close_match_hint(name.id, list(state.keys()), label="variables")
     # Missing names raise NameError so user `except NameError` works; uncaught names still become InterpreterError upstream.
     raise NameError(f"name '{name.id}' is not defined{hint}")
 
