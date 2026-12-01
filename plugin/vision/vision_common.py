@@ -52,11 +52,7 @@ DEFAULT_VISION_INSERT_MODE = "html"
 
 
 def merge_vision_params(template_params: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Apply persisted vision.* settings defaults; template params win on conflict.
-
-    Any leftover ``lang`` key is dropped so the host always infers the OCR language
-    from document text near the image.
-    """
+    """Apply persisted vision.* settings defaults; template params win on conflict."""
     merged: dict[str, Any] = {}
     try:
         from plugin.framework.config import get_config
@@ -69,7 +65,6 @@ def merge_vision_params(template_params: dict[str, Any] | None = None) -> dict[s
         log.exception("Failed to load vision.* configuration settings")
     if template_params is not None:
         merged.update(template_params)
-    merged.pop("lang", None)
     return merged
 
 

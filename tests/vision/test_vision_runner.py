@@ -18,7 +18,7 @@ from plugin.doc.visual_helpers import AmbiguousGraphicNameError
 from plugin.framework import config_schema
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.vision.vision_runner import (
-    _resolve_locale_language,
+    _resolve_locale_candidates,
     resolve_vision_image,
     run_and_insert_vision_for_selection,
     run_trusted_vision,
@@ -92,7 +92,7 @@ def test_image_export_reraises_disposed_document(image_name, exc_factory):
 
 
 
-@patch("plugin.vision.vision_runner._resolve_locale_language", return_value="en")
+@patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"])
 @patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {}))
 @patch("plugin.vision.vision_runner.run_vision")
 @patch("plugin.vision.vision_runner.resolve_vision_image")
@@ -117,7 +117,7 @@ def test_run_trusted_vision_rejects_unknown_helper():
     assert exc.value.code == "VISION_ERROR"
 
 
-@patch("plugin.vision.vision_runner._resolve_locale_language", return_value="en")
+@patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"])
 @patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {}))
 @patch("plugin.vision.vision_runner.run_vision")
 @patch("plugin.vision.vision_runner.resolve_vision_image")
@@ -340,7 +340,7 @@ def test_cancel_reaches_run_vision(_mock_pairs, _mock_resolve, mock_run_vision, 
     ctx = MagicMock(spec=[])  # a UNO component context has no send_cancellation attribute
     scope = SendCancellation()
     with patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **k: fn(*a)), \
-            patch("plugin.vision.vision_runner._resolve_locale_language", return_value="en"), \
+            patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"]), \
             patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)):
         run_and_insert_vision_for_selection(ctx, MagicMock(), helper="extract_text", cancel=scope)
     assert mock_run_vision.call_args.kwargs["cancel"] is scope
@@ -447,13 +447,17 @@ def _writer_graphic_at(
     return doc, graphic
 
 
+def _resolved_locale(ctx: Any, doc: Any, graphic: Any) -> str:
+    return _resolve_locale_candidates(ctx, doc, graphic)[0]
+
+
 def test_resolve_locale_reraises_disposed_graphic():
     doc = _doc_for_service("com.sun.star.text.TextDocument")
     graphic = MagicMock()
     graphic.getAnchor.return_value = None
     graphic.getPropertyValue.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
-        _resolve_locale_language(MagicMock(), doc, graphic)
+        _resolved_locale(MagicMock(), doc, graphic)
 
 
 def test_resolve_locale_reraises_disposed_anchor():
@@ -461,7 +465,7 @@ def test_resolve_locale_reraises_disposed_anchor():
     graphic = MagicMock()
     graphic.getAnchor.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
-        _resolve_locale_language(MagicMock(), doc, graphic)
+        _resolved_locale(MagicMock(), doc, graphic)
 
 
 def test_resolve_locale_runtime_exception_graphic_falls_back_to_ui_locale():
@@ -473,7 +477,7 @@ def test_resolve_locale_runtime_exception_graphic_falls_back_to_ui_locale():
     graphic.getAnchor.return_value = None
     graphic.getPropertyValue.side_effect = RuntimeException("unexpected error")
     with patch("plugin.vision.vision_runner.get_lo_locale", return_value="en_US"):
-        res = _resolve_locale_language(MagicMock(), doc, graphic)
+        res = _resolved_locale(MagicMock(), doc, graphic)
     assert res == "en-US"
 
 
@@ -536,7 +540,7 @@ def test_resolve_locale_keeps_region_and_fallbacks(char_locale, lo_locale, expec
     graphic.getAnchor.return_value = None
     graphic.getPropertyValue.return_value = char_locale
     with patch("plugin.vision.vision_runner.get_lo_locale", return_value=lo_locale):
-        assert _resolve_locale_language(MagicMock(), doc, graphic) == expected
+        assert _resolved_locale(MagicMock(), doc, graphic) == expected
 
 
 def test_writer_anchor_paragraph_locale_beats_graphic_and_stale_params_lang():
@@ -567,7 +571,7 @@ def test_writer_empty_anchor_paragraph_uses_prev_then_next_paragraph():
         anchor_idx=1,
         graphic_locale=_locale("en", "US"),
     )
-    assert _resolve_locale_language(MagicMock(), doc, graphic) == "de-AT"
+    assert _resolved_locale(MagicMock(), doc, graphic) == "de-AT"
 
     # When anchor and previous paragraphs are empty or unknown, next paragraph is used.
     doc2, graphic2 = _writer_graphic_at(
@@ -579,7 +583,7 @@ def test_writer_empty_anchor_paragraph_uses_prev_then_next_paragraph():
         anchor_idx=1,
         graphic_locale=_locale("en", "US"),
     )
-    assert _resolve_locale_language(MagicMock(), doc2, graphic2) == "zh-TW"
+    assert _resolved_locale(MagicMock(), doc2, graphic2) == "zh-TW"
 
 
 def test_writer_complex_script_and_mixed_locale_paragraph():
@@ -587,13 +591,13 @@ def test_writer_complex_script_and_mixed_locale_paragraph():
         [_FakeParagraph("مرحبا بالعالم", {"CharLocale": _locale("en", "US"), "CharLocaleComplex": _locale("ar", "SA")})],
         anchor_idx=0,
     )
-    assert _resolve_locale_language(MagicMock(), doc_ar, graphic_ar) == "ar-SA"
+    assert _resolved_locale(MagicMock(), doc_ar, graphic_ar) == "ar-SA"
 
     doc_mixed, graphic_mixed = _writer_graphic_at(
         [_FakeParagraph("Bonjour Hello", {"CharLocale": None}, start_props={"CharLocale": _locale("fr", "FR")})],
         anchor_idx=0,
     )
-    assert _resolve_locale_language(MagicMock(), doc_mixed, graphic_mixed) == "fr-FR"
+    assert _resolved_locale(MagicMock(), doc_mixed, graphic_mixed) == "fr-FR"
 
 
 def test_calc_anchor_cell_locale_beats_graphic_locale():
@@ -607,7 +611,18 @@ def test_calc_anchor_cell_locale_beats_graphic_locale():
     graphic.getPropertyValue.side_effect = lambda prop: (
         cell if prop == "Anchor" else _locale("en", "US") if prop == "CharLocale" else None
     )
-    assert _resolve_locale_language(MagicMock(), doc, graphic) == "zh-TW"
+    assert _resolved_locale(MagicMock(), doc, graphic) == "zh-TW"
+
+
+def test_calc_empty_anchor_cell_falls_through_to_ui_locale():
+    doc = _doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
+    empty_cell = MagicMock()
+    empty_cell.getString.return_value = ""
+    empty_cell.getPropertyValue.side_effect = lambda prop: _locale("en", "US") if prop == "CharLocale" else None
+    graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda prop: empty_cell if prop == "Anchor" else None
+    with patch("plugin.vision.vision_runner.get_lo_locale", return_value="zh_TW"):
+        assert _resolved_locale(MagicMock(), doc, graphic) == "zh-TW"
 
 
 def test_draw_nearby_shape_cursor_locale_beats_graphic_locale():
@@ -628,9 +643,66 @@ def test_draw_nearby_shape_cursor_locale_beats_graphic_locale():
     shapes = [graphic, text_shape]
     page.getCount.return_value = len(shapes)
     page.getByIndex.side_effect = lambda idx: shapes[idx]
+    graphic.getParent.return_value = page
 
-    with patch("plugin.doc.visual_helpers.get_active_draw_page", return_value=page):
-        assert _resolve_locale_language(MagicMock(), doc, graphic) == "es-ES"
+    assert _resolved_locale(MagicMock(), doc, graphic) == "es-ES"
+
+
+def test_run_trusted_vision_steps_down_on_unsupported_language():
+    ctx = MagicMock()
+    doc, graphic = _writer_graphic_at(
+        [_FakeParagraph("ქართული ტექსტი", {"CharLocale": _locale("ka", "GE")})],
+        anchor_idx=0,
+    )
+    seen_langs: list[str] = []
+
+    def fake_run_vision(_ctx, spec, _png, **_kwargs):
+        lang = spec["params"]["lang"]
+        seen_langs.append(lang)
+        if lang == "ka-GE":
+            return {"status": "error", "code": "OCR_LANGUAGE_UNSUPPORTED", "message": "unsupported ka-GE"}
+        return {"status": "ok", "helper": "extract_text", "full_text": "Hello", "warnings": []}
+
+    with (
+        patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})),
+        patch("plugin.vision.vision_runner.resolve_vision_image", return_value=(graphic, b"png")),
+        patch("plugin.vision.vision_runner.get_lo_locale", return_value=""),
+        patch("plugin.vision.vision_runner.run_vision", side_effect=fake_run_vision),
+    ):
+        result = run_trusted_vision(ctx, doc, helper="extract_text")
+
+    assert seen_langs == ["ka-GE", "en"]
+    assert result["status"] == "ok"
+    assert "ka-GE" in result["message"] and "en" in result["message"]
+    assert any("ka-GE" in str(w) and "en" in str(w) for w in result["warnings"])
+
+
+def test_run_trusted_vision_steps_down_to_ui_locale_then_en():
+    ctx = MagicMock()
+    doc, graphic = _writer_graphic_at(
+        [_FakeParagraph("ქართული ტექსტი", {"CharLocale": _locale("ka", "GE")})],
+        anchor_idx=0,
+    )
+    seen_langs: list[str] = []
+
+    def fake_run_vision(_ctx, spec, _png, **_kwargs):
+        lang = spec["params"]["lang"]
+        seen_langs.append(lang)
+        if lang in ("ka-GE", "hy-AM"):
+            return {"status": "error", "code": "OCR_LANGUAGE_UNSUPPORTED", "message": f"unsupported {lang}"}
+        return {"status": "ok", "helper": "extract_text", "full_text": "Hello"}
+
+    with (
+        patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})),
+        patch("plugin.vision.vision_runner.resolve_vision_image", return_value=(graphic, b"png")),
+        patch("plugin.vision.vision_runner.get_lo_locale", return_value="hy_AM"),
+        patch("plugin.vision.vision_runner.run_vision", side_effect=fake_run_vision),
+    ):
+        result = run_trusted_vision(ctx, doc, helper="extract_text")
+
+    assert seen_langs == ["ka-GE", "hy-AM", "en"]
+    assert result["status"] == "ok"
+    assert "ka-GE, hy-AM" in result["message"] and "en" in result["message"]
 
 
 def test_run_trusted_vision_rejects_oversized_image_before_rpc():
@@ -796,7 +868,7 @@ def test_run_trusted_vision_calls_on_exported_with_sent_params():
     with (
         patch("plugin.vision.vision_runner.merge_vision_params", return_value={"image_name": "Img1", "quality": "fast"}),
         patch("plugin.vision.vision_runner.resolve_vision_image", return_value=(MagicMock(), b"png-data")),
-        patch("plugin.vision.vision_runner._resolve_locale_language", return_value="fr"),
+        patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["fr"]),
         patch("plugin.vision.vision_runner.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
         patch("plugin.vision.vision_runner.run_vision", side_effect=fake_run_vision),
     ):
@@ -1063,7 +1135,7 @@ def test_run_and_insert_disposed_during_export_ends_the_run():
         patch("plugin.doc.visual_helpers.graphic_objects_in_selection", return_value=[(n, graphics[n]) for n in names]),
         patch("plugin.doc.visual_helpers.get_graphic_object_by_name", side_effect=lambda _doc, name: graphics[name]),
         patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda p=None: dict(p or {})),
-        patch("plugin.vision.vision_runner._resolve_locale_language", return_value="en"),
+        patch("plugin.vision.vision_runner._resolve_locale_candidates", return_value=["en"]),
         patch("plugin.vision.vision_runner.export_graphic_object_to_bytes", side_effect=_export),
         patch("plugin.vision.vision_runner.run_vision", return_value={"status": "ok", "helper": "extract_structure", "full_text": "ok", "html": "<p>ok</p>"}),
     ):

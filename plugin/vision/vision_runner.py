@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from dataclasses import dataclass, field
 
-from plugin.framework.doc_type import doc_type_family_label, get_document_type, is_calc, is_draw, is_writer
+from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.doc import visual_helpers
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, user_stopped_payload
 from plugin.framework.i18n import _, get_lo_locale
@@ -107,7 +107,9 @@ _UNKNOWN_LOCALE_CODES = frozenset({"zxx", "und", "mul"})
 
 def _format_uno_locale(locale: Any) -> str | None:
     """Format a UNO Locale as ``Language`` or ``Language-Country``, preserving region tags like ``zh-TW``."""
-    language = getattr(locale, "Language", None)
+    if locale is None:
+        return None
+    language = locale.Language
     if not isinstance(language, str):
         return None
     language = language.strip()
@@ -118,10 +120,10 @@ def _format_uno_locale(locale: Any) -> str | None:
         return None
     # LibreOffice stores full BCP-47 tags with script subtags (e.g. zh-Hant-TW) in Variant under Language="qlt".
     if low == "qlt":
-        variant = getattr(locale, "Variant", None)
+        variant = locale.Variant
         variant_str = variant.strip() if isinstance(variant, str) else ""
         return variant_str if variant_str and variant_str.lower() not in _UNKNOWN_LOCALE_CODES else None
-    country = getattr(locale, "Country", None)
+    country = locale.Country
     country_str = country.strip() if isinstance(country, str) else ""
     return f"{language}-{country_str}" if country_str else language
 
@@ -132,6 +134,8 @@ def _locale_prop_for_text(text: str) -> str:
     LibreOffice keeps Western (CharLocale), Asian (CharLocaleAsian), and Complex
     (CharLocaleComplex) locales independently on every paragraph and cell; a CJK or
     CTL paragraph still carries the default Western CharLocale alongside its real script locale.
+    Uses a local Unicode-range scan rather than ``com.sun.star.i18n.BreakIterator.getScriptType``
+    to avoid creating a UNO service and making per-character bridge calls on the main thread.
     """
     western = asian = complex_cnt = 0
     for ch in text:
@@ -139,21 +143,23 @@ def _locale_prop_for_text(text: str) -> str:
             continue
         cp = ord(ch)
         if (
-            0x3040 <= cp <= 0x30FF
-            or 0x3100 <= cp <= 0x312F
+            0x1100 <= cp <= 0x11FF
+            or 0x3040 <= cp <= 0x318F
             or 0x3400 <= cp <= 0x4DBF
             or 0x4E00 <= cp <= 0x9FFF
             or 0xAC00 <= cp <= 0xD7AF
-            or 0x1100 <= cp <= 0x11FF
             or 0xF900 <= cp <= 0xFAFF
+            or 0xFF00 <= cp <= 0xFFEF
             or 0x20000 <= cp <= 0x2FA1F
         ):
             asian += 1
         elif (
             0x0590 <= cp <= 0x07FF
-            or 0x0900 <= cp <= 0x0E7F
+            or 0x08A0 <= cp <= 0x0E7F
             or 0x0F00 <= cp <= 0x109F
             or 0x1780 <= cp <= 0x17FF
+            or 0xFB1D <= cp <= 0xFDFF
+            or 0xFE70 <= cp <= 0xFEFF
         ):
             complex_cnt += 1
         else:
@@ -229,41 +235,29 @@ def _writer_nearby_locale(graphic_obj: Any) -> str | None:
 
 def _calc_nearby_locale(graphic_obj: Any) -> str | None:
     try:
+        # Calc's Anchor is an XCell (cell-anchored) or XSpreadsheet (page-anchored;
+        # sc/source/ui/unoobj/shapeuno.cxx ScShapeObj::getPropertyValue).
         anchor = graphic_obj.getPropertyValue("Anchor")
     except Exception as exc:
         reraise_if_disposed(exc)
         return None
     if anchor is None:
         return None
-    return _read_uno_locale(anchor, _locale_prop_for_text(_uno_text(anchor)))
-
-
-def _page_contains_shape(page: Any, target: Any) -> bool:
-    for idx in range(uno_read(lambda: int(page.getCount()), 0)):
-        if uno_read(lambda s_idx=idx: page.getByIndex(s_idx) == target, False):
-            return True
-    return False
-
-
-def _draw_page_for_graphic(doc: Any, graphic_obj: Any) -> Any | None:
-    active = visual_helpers.get_active_draw_page(doc, "draw")
-    if active is not None and _page_contains_shape(active, graphic_obj):
-        return active
-    pages = uno_read(lambda: doc.getDrawPages(), None)
-    if pages is not None:
-        for idx in range(uno_read(lambda: int(pages.getCount()), 0)):
-            page = uno_read(lambda p_idx=idx: pages.getByIndex(p_idx), None)
-            if page is not None and page != active and _page_contains_shape(page, graphic_obj):
-                return page
-    return None
-
-
-def _draw_nearby_locale(doc: Any, graphic_obj: Any) -> str | None:
-    page = _draw_page_for_graphic(doc, graphic_obj)
-    if page is None:
+    # Empty cells (and sheets, which have no getString) fall through so a default Western
+    # cell locale never shadows the UI locale on a CJK spreadsheet.
+    text = _uno_text(anchor)
+    if not text:
         return None
-    for idx in range(uno_read(lambda: int(page.getCount()), 0)):
-        shape = uno_read(lambda s_idx=idx: page.getByIndex(s_idx), None)
+    return _read_uno_locale(anchor, _locale_prop_for_text(text))
+
+
+def _draw_nearby_locale(graphic_obj: Any) -> str | None:
+    # SvxShape::getParent() (svx/source/unodraw/unoshape.cxx:3667) returns the draw page or enclosing group.
+    parent = uno_read(lambda: graphic_obj.getParent(), None)
+    if parent is None:
+        return None
+    for idx in range(uno_read(lambda: int(parent.getCount()), 0)):
+        shape = uno_read(lambda s_idx=idx: parent.getByIndex(s_idx), None)
         if shape is None or shape == graphic_obj:
             continue
         text = _uno_text(shape)
@@ -284,34 +278,39 @@ def _draw_nearby_locale(doc: Any, graphic_obj: Any) -> str | None:
 
 
 def _nearby_locale(doc: Any, graphic_obj: Any) -> str | None:
-    family = doc_type_family_label(get_document_type(doc))
-    if family == "writer":
+    if is_writer(doc):
         return _writer_nearby_locale(graphic_obj)
-    if family == "calc":
+    if is_calc(doc):
         return _calc_nearby_locale(graphic_obj)
-    if family == "draw":
-        return _draw_nearby_locale(doc, graphic_obj)
+    if is_draw(doc):
+        return _draw_nearby_locale(graphic_obj)
     return None
 
 
-def _resolve_locale_language(ctx: Any, doc: Any, graphic_obj: Any) -> str:
-    # Keep the region so zh-TW reaches Docling and Paddle as Traditional Chinese.
-    # 1. CharLocale of text around the image (anchor / adjacent paragraph, anchor cell, or slide text)
-    nearby = _nearby_locale(doc, graphic_obj)
-    if nearby:
-        return nearby
+def _resolve_locale_candidates(ctx: Any, doc: Any, graphic_obj: Any) -> list[str]:
+    """Ordered, deduplicated OCR language candidates: nearby text -> graphic -> UI locale -> ``en``.
 
-    # 2. CharLocale from the target graphic
-    graphic_locale = _read_uno_locale(graphic_obj)
-    if graphic_locale:
-        return graphic_locale
-
-    # 3. LibreOffice UI locale
+    Keeps the region (e.g. ``zh-TW``) so Traditional Chinese reaches Docling and Paddle.
+    """
+    raw_candidates: list[str | None] = [
+        _nearby_locale(doc, graphic_obj),
+        _read_uno_locale(graphic_obj),
+    ]
     lo_locale = get_lo_locale(ctx)
     if lo_locale:
-        return lo_locale.replace("_", "-")
+        raw_candidates.append(lo_locale.replace("_", "-"))
+    raw_candidates.append("en")
 
-    return "en"
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for tag in raw_candidates:
+        if not tag:
+            continue
+        key = tag.lower()
+        if key not in seen:
+            seen.add(key)
+            candidates.append(tag)
+    return candidates
 
 
 def run_trusted_vision(
@@ -335,16 +334,17 @@ def run_trusted_vision(
     name = _validate_helper(helper)
     params_dict = merge_vision_params(params)
 
-    def _export_on_main_thread() -> tuple[bytes, dict[str, Any], dict[str, Any]]:
+    def _export_on_main_thread() -> tuple[bytes, dict[str, Any], list[str], dict[str, Any]]:
         # Graphic lookup, PNG export, and locale are UNO. OCR itself is not.
         image_name = str(params_dict.get("image_name") or "").strip()
         graphic_obj, png_bytes = resolve_vision_image(ctx, doc, image_name, graphic)
-        params_dict["lang"] = _resolve_locale_language(ctx, doc, graphic_obj)
+        # Always inferred on the host so stale config or caller params.lang cannot override it.
+        lang_candidates = _resolve_locale_candidates(ctx, doc, graphic_obj)
         context: dict[str, Any] = {"source": "graphic_name", "image_name": image_name} if image_name else {"source": "selection"}
-        return png_bytes, params_dict, context
+        return png_bytes, params_dict, lang_candidates, context
 
     try:
-        png_bytes, params_out, context = main.call(_export_on_main_thread)
+        png_bytes, params_out, lang_candidates, context = main.call(_export_on_main_thread)
     except Exception as exc:
         # list_graphic_objects raises LibreOffice's own DisposedException for a closed Writer
         # document (sw/source/uibase/uno/unotxdoc.cxx:SwXTextDocument::ThrowIfInvalid).
@@ -358,11 +358,36 @@ def run_trusted_vision(
             code="IMAGE_TOO_LARGE",
             details={"size": len(png_bytes), "limit": VISION_IMAGE_MAX_BYTES},
         )
-    spec: dict[str, Any] = {"helper": name, "params": {k: v for k, v in params_out.items() if k != "image_name"}}
-    if on_exported is not None:
-        on_exported(spec["params"], png_bytes)
-    # venv OCR (can take minutes; client._resolve_vision_timeout_sec sets the limit) stays on this thread.
-    return run_vision(ctx, spec, png_bytes, context=context, cancel=cancel)
+    base_params = {k: v for k, v in params_out.items() if k != "image_name"}
+    dropped_langs: list[str] = []
+    used_lang = lang_candidates[0]
+    result: dict[str, Any] = {}
+    for lang in lang_candidates:
+        used_lang = lang
+        spec_params = {**base_params, "lang": lang}
+        spec: dict[str, Any] = {"helper": name, "params": spec_params}
+        if on_exported is not None:
+            on_exported(spec["params"], png_bytes)
+        # venv OCR (can take minutes; client._resolve_vision_timeout_sec sets the limit) stays on this thread.
+        result = run_vision(ctx, spec, png_bytes, context=context, cancel=cancel)
+        if result.get("status") != "error" or result.get("code") != "OCR_LANGUAGE_UNSUPPORTED":
+            break
+        if is_cancelled(cancel):
+            break
+        dropped_langs.append(lang)
+    if dropped_langs and result.get("status") == "ok":
+        result = dict(result)
+        note = _("OCR engine does not support {unsupported}; used {used} instead.").format(
+            unsupported=", ".join(dropped_langs),
+            used=used_lang,
+        )
+        existing_warnings = result.get("warnings")
+        warnings = list(existing_warnings) if isinstance(existing_warnings, list) else []
+        warnings.append(note)
+        result["warnings"] = warnings
+        existing_msg = str(result.get("message") or "").strip()
+        result["message"] = f"{existing_msg} {note}" if existing_msg else note
+    return result
 
 
 @dataclass
@@ -446,6 +471,12 @@ class VisionBatch:
             message = _("OCR complete. No text detected.")
         else:
             message = _("OCR complete (text returned only; not inserted).")
+
+        fallback_notes = list(dict.fromkeys(
+            note.strip() for r in self.results if isinstance(note := r.get("message"), str) and note.strip()
+        ))
+        if fallback_notes:
+            message = f"{message} {' '.join(fallback_notes)}"
 
         res_out: dict[str, Any] = {
             "status": "ok",

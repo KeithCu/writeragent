@@ -155,7 +155,7 @@ def test_merge_vision_params_reads_ocr_engine_settings():
             "device": "cpu",
             "rapidocr_detect_orientation": True,
         }
-        overridden = merge_vision_params({"lang": "fr", "rapidocr_model_size": "tiny"})
+        overridden = merge_vision_params({"rapidocr_model_size": "tiny"})
         assert overridden == {
             "ocr_backend": "tesseract",
             "quality": "accurate",
