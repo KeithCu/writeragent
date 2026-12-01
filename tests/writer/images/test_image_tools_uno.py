@@ -217,13 +217,22 @@ def test_calc_insert_image_anchors_to_selection_top_left_uno(ctx, doc):
         c5_e7 = sheet0.getCellRangeByPosition(2, 4, 4, 6)
         controller.select(c5_e7)
         before = draw_page0.getCount()
-        insert_image_at_locator(ctx, doc, tmp_png, width_mm=30, height_mm=20)
-        assert draw_page0.getCount() == before + 1
-        shape = draw_page0.getByIndex(before)
+        # Hold the returned shape wrapper instead of re-fetching via draw_page.getByIndex;
+        # dropping it queues an async URP ~SvxShape release (unoshape.cxx) that can detach
+        # a new wrapper and make ScShapeObj::getPropertyValue("Anchor") (shapeuno.cxx) return None.
+        shape = insert_image_at_locator(ctx, doc, tmp_png, width_mm=30, height_mm=20)
+        assert shape is not None, "sheet0 embedded insert_image_at_locator returned None"
+        assert draw_page0.getCount() == before + 1, (
+            f"sheet0 draw_page count after insert: expected {before + 1}, got {draw_page0.getCount()}"
+        )
 
         c5 = sheet0.getCellByPosition(2, 4)
-        anchor = shape.getPropertyValue("Anchor").getCellAddress()
-        assert (anchor.Column, anchor.Row) == (2, 4)
+        anchor_obj = shape.getPropertyValue("Anchor")
+        assert anchor_obj is not None, f"sheet0 embedded shape Anchor is None (name={shape.getName()!r})"
+        anchor = anchor_obj.getCellAddress()
+        assert (anchor.Column, anchor.Row) == (2, 4), (
+            f"sheet0 embedded shape anchor: expected (2, 4), got ({anchor.Column}, {anchor.Row})"
+        )
         assert (shape.getPosition().X, shape.getPosition().Y) == (c5.Position.X, c5.Position.Y)
         assert (shape.getSize().Width, shape.getSize().Height) == (3000, 2000)
         assert shape.getPropertyValue("ResizeWithCell") is False
@@ -239,11 +248,17 @@ def test_calc_insert_image_anchors_to_selection_top_left_uno(ctx, doc):
         added_sheet = True
         sheet1 = doc.getSheets().getByIndex(1)
         draw_page1 = sheet1.getDrawPage()
-        insert_image_at_locator(ctx, doc, tmp_png, width_mm=30, height_mm=20, page_index=1)
-        assert draw_page1.getCount() == 1
-        shape1 = draw_page1.getByIndex(0)
-        anchor1 = shape1.getPropertyValue("Anchor").getCellAddress()
-        assert (anchor1.Sheet, anchor1.Column, anchor1.Row) == (1, 0, 0)
+        shape1 = insert_image_at_locator(ctx, doc, tmp_png, width_mm=30, height_mm=20, page_index=1)
+        assert shape1 is not None, "SecondSheet embedded insert_image_at_locator returned None"
+        assert draw_page1.getCount() == 1, (
+            f"SecondSheet draw_page count after insert: expected 1, got {draw_page1.getCount()}"
+        )
+        anchor1_obj = shape1.getPropertyValue("Anchor")
+        assert anchor1_obj is not None, f"SecondSheet embedded shape Anchor is None (name={shape1.getName()!r})"
+        anchor1 = anchor1_obj.getCellAddress()
+        assert (anchor1.Sheet, anchor1.Column, anchor1.Row) == (1, 0, 0), (
+            f"SecondSheet embedded shape anchor: expected (1, 0, 0), got ({anchor1.Sheet}, {anchor1.Column}, {anchor1.Row})"
+        )
         assert shape1.getName().startswith("Picture ")
         assert shape1.getName() != shape.getName()
     finally:
@@ -273,11 +288,17 @@ def test_calc_insert_linked_image_is_one_anchored_picture_uno(ctx, doc):
 
     before = draw_page.getCount()
     try:
-        insert_image_at_locator(ctx, doc, linked_logo, width_mm=30, height_mm=20)
-        assert draw_page.getCount() == before + 1
-        shape = draw_page.getByIndex(before)
-        anchor = shape.getPropertyValue("Anchor").getCellAddress()
-        assert (anchor.Column, anchor.Row) == (2, 4)
+        shape = insert_image_at_locator(ctx, doc, linked_logo, width_mm=30, height_mm=20)
+        assert shape is not None, "linked Calc insert_image_at_locator returned None"
+        assert draw_page.getCount() == before + 1, (
+            f"linked Calc draw_page count after insert: expected {before + 1}, got {draw_page.getCount()}"
+        )
+        anchor_obj = shape.getPropertyValue("Anchor")
+        assert anchor_obj is not None, f"linked Calc shape Anchor is None (name={shape.getName()!r})"
+        anchor = anchor_obj.getCellAddress()
+        assert (anchor.Column, anchor.Row) == (2, 4), (
+            f"linked Calc shape anchor: expected (2, 4), got ({anchor.Column}, {anchor.Row})"
+        )
         assert (shape.getSize().Width, shape.getSize().Height) == (3000, 2000)
         expected_url = uno.systemPathToFileUrl(os.path.abspath(linked_logo))
         assert shape.getPropertyValue("Graphic").OriginURL == expected_url
@@ -306,12 +327,16 @@ def test_calc_insert_image_rtl_right_edge_on_cell_uno(ctx, doc):
         sheet.TableLayout = 1
         c5 = sheet.getCellByPosition(2, 4)
         controller.select(c5)
-        insert_image_at_locator(ctx, doc, tmp_png, width_mm=30, height_mm=20)
-        assert draw_page.getCount() == before + 1
-        shape = draw_page.getByIndex(before)
+        shape = insert_image_at_locator(ctx, doc, tmp_png, width_mm=30, height_mm=20)
+        assert shape is not None, "RTL Calc insert_image_at_locator returned None"
+        assert draw_page.getCount() == before + 1, (
+            f"RTL Calc draw_page count after insert: expected {before + 1}, got {draw_page.getCount()}"
+        )
         pos = shape.getPosition()
         width = shape.getSize().Width
-        assert pos.X + width == c5.Position.X + c5.Size.Width
+        assert pos.X + width == c5.Position.X + c5.Size.Width, (
+            f"RTL right edge mismatch: shape right={pos.X + width}, cell right={c5.Position.X + c5.Size.Width}"
+        )
     finally:
         sheet.TableLayout = orig_layout
         while draw_page.getCount() > before:
