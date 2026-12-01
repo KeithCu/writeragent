@@ -56,6 +56,7 @@ ensure_plugin_on_path(__file__, levels_up=3, also_add_contrib=True)
 from plugin.framework.logging import start_watchdog_thread, init_logging
 from plugin.framework.menu_icon_dpi import (
     apply_deck_icons,
+    STOCK_ICON_PLAY,
     STOCK_ICON_SEARCH,
     STOCK_ICON_SETTINGS,
     menu_icon_asset_url,
@@ -1285,8 +1286,20 @@ class ChatPanelElement(unohelper.Base, XUIElement):
             is_voice = get_config("audio.tts_enabled")
             if hasattr(chk_ctrl, "setState"):
                 chk_ctrl.setState(1 if is_voice else 0)
-            if hasattr(chk_ctrl, "getModel") and hasattr(chk_ctrl.getModel(), "HelpText"):
-                chk_ctrl.getModel().HelpText = _("Speak responses aloud (TTS)")
+            chk_m = chk_ctrl.getModel()
+            if chk_m:
+                tip = _("Speak responses aloud (TTS)")
+                chk_m.HelpText = tip
+                # Stock play graphic renders reliably across OSes (avoiding macOS
+                # CoreText/Skia color-emoji fallback artifacts) and follows the
+                # active icon theme and HiDPI scale.
+                chk_m.Label = ""
+                chk_m.ImageURL = menu_icon_asset_url(ext_url, STOCK_ICON_PLAY)
+                # VCL checkboxes take their accessible name only from their text
+                # (Window::getDefaultAccessibleName in vcl/source/window/accessibility.cxx),
+                # unlike buttons which fall back to the tooltip. UnoControlCheckBoxModel
+                # has no AccessibleName property, so set it on the peer.
+                chk_ctrl.getPeer().setProperty("AccessibleName", tip)
 
             def _sync_voice() -> None:
                 val = chk_ctrl.getState() == 1
