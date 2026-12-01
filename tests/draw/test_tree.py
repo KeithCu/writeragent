@@ -599,6 +599,14 @@ def test_ensure_shape_name_uses_highest_number_plus_one():
     assert named.Name == "Custom"
 
 
+def test_ensure_shape_name_uses_caller_names_instead_of_page_walk():
+    unnamed = _Shape("RectangleShape", name="")
+    page = _Shapes([_Shape("RectangleShape", name="Shape7"), unnamed])
+
+    assert ensure_shape_name(page, unnamed, names=["Shape2"]) == "Shape3"
+    assert unnamed.Name == "Shape3"
+
+
 def test_normalize_negative_span():
     assert normalize_negative_span(6000, 4000, -2000, -1000) == (4000, 3000, 2000, 1000)
     assert normalize_negative_span(100, 200, 300, 400) == (100, 200, 300, 400)
