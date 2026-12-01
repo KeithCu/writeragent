@@ -382,25 +382,25 @@ def _case_doc(ctx: Any, case: Case) -> Iterator[Any]:
         yield doc
 
 
-def _run(ctx: Any, op: RoundTripOp) -> None:
+def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
     problems: list[str] = []
-    for case in CASES:
+    for case in cases:
         expected = case.xfail.get(op) or _OP_XFAIL.get(op)
-        with _case_doc(ctx, case) as doc:
-            try:
+        try:
+            with _case_doc(ctx, case) as doc:
                 writes = assert_roundtrip(ctx, doc, op)
-            except RoundtripMismatchError as exc:
-                if expected:
-                    summary = " | ".join(str(exc).splitlines()[:2])
-                    print(f"[{op}] {case.name}: XFAIL ({expected}) — {summary}")
-                else:
-                    problems.append(f"{case.name}: {exc}")
-                    print(f"[{op}] {case.name}: FAIL")
-                continue
-            except Exception as exc:
-                problems.append(f"{case.name}: {type(exc).__name__}: {exc}")
-                print(f"[{op}] {case.name}: ERROR ({type(exc).__name__})")
-                continue
+        except RoundtripMismatchError as exc:
+            if expected:
+                summary = " | ".join(str(exc).splitlines()[:2])
+                print(f"[{op}] {case.name}: XFAIL ({expected}) — {summary}")
+            else:
+                problems.append(f"{case.name}: {exc}")
+                print(f"[{op}] {case.name}: FAIL")
+            continue
+        except Exception as exc:
+            problems.append(f"{case.name}: {type(exc).__name__}: {exc}")
+            print(f"[{op}] {case.name}: ERROR ({type(exc).__name__})")
+            continue
         if writes == 0:
             print(f"[{op}] {case.name}: n/a")
         elif expected:
@@ -442,3 +442,21 @@ def test_roundtrip_after_search_edit_uno(ctx: Any, doc: Any) -> None:
         doc, ctx, "apply_content", {"target": "search", "old_content": "Closing", "content": "Final"}, doc_type="writer"
     )
     assert res.get("status") == "ok", res
+
+
+def _raise_on_write(path: Path) -> None:
+    raise RuntimeError(f"cannot write {path.name}")
+
+
+@native_test
+def test_roundtrip_reports_setup_errors_per_case_uno(ctx: Any) -> None:
+    """A case that fails while building its document is reported, and later cases still run."""
+    cases = (Case("setup_boom_a", write=_raise_on_write), Case("setup_boom_b", write=_raise_on_write))
+    try:
+        _run(ctx, "full", cases)
+    except AssertionError as exc:
+        message = str(exc)
+    else:
+        raise AssertionError("_run did not report the setup errors")
+    assert "setup_boom_a: RuntimeError" in message, message
+    assert "setup_boom_b: RuntimeError" in message, message

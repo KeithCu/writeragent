@@ -33,7 +33,6 @@ from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_contex
 from tests.writer.doc_builders import body_elements
 
 RoundTripOp = Literal["full", "paragraph", "list", "span"]
-OPS: tuple[RoundTripOp, ...] = ("full", "paragraph", "list", "span")
 
 
 class RoundtripMismatchError(AssertionError):
