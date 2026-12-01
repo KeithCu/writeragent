@@ -2721,3 +2721,116 @@ def test_upsert_many_batch_and_group_by_name_writer_uno(ctx, doc):
     del_res = DeleteShapesMany().execute(tctx, indices=["del_a", "del_b"])
     assert del_res["status"] == "ok" and del_res["deleted"] == 2, del_res
     assert ShapeCount().execute(tctx)["count"] == base + 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_single_upsert_create_index_names_and_zero_rotation_writer_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    base = ShapeCount().execute(tctx)["count"]
+
+    # Unnamed single creates report the new end slot and unique Writer-assigned Names.
+    first = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        x=1000,
+        y=1000,
+        width=1500,
+        height=1000,
+    )
+    assert first["status"] == "ok", first
+    assert first["index"] == base
+    assert first["shape_count_after"] == base + 1
+    assert first["name"]
+    live_first = settled_shape(page, first["index"])
+    assert live_first.Name == first["name"]
+
+    second = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="ellipse",
+        x=3000,
+        y=1000,
+        width=1500,
+        height=1000,
+        rotation_angle=0,
+    )
+    assert second["status"] == "ok", second
+    assert second["index"] == base + 1
+    assert second["shape_count_after"] == base + 2
+    assert second["name"] and second["name"] != first["name"]
+    live_second = settled_shape(page, second["index"])
+    assert live_second.Name == second["name"]
+    assert live_second.getPropertyValue("RotateAngle") == 0
+
+    # Explicit unique Name succeeds; duplicate explicit Name is rejected.
+    named = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="single_explicit",
+        x=5000,
+        y=1000,
+        width=1500,
+        height=1000,
+        rotation_angle=45,
+    )
+    assert named["status"] == "ok", named
+    assert named["index"] == base + 2
+    assert named["shape_count_after"] == base + 3
+    assert named["name"] == "single_explicit"
+    live_named = settled_shape(page, named["index"])
+    assert live_named.Name == "single_explicit"
+
+    dup = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="single_explicit",
+        x=7000,
+        y=1000,
+        width=1500,
+        height=1000,
+    )
+    assert dup["status"] == "error" and dup["code"] == "INVALID_PARAM", dup
+    assert ShapeCount().execute(tctx)["count"] == base + 3
+
+    # Editing a rotated shape to rotation_angle=0 still clears the rotation.
+    cleared = UpsertShape().execute(tctx, action="edit", name="single_explicit", rotation_angle=0)
+    assert cleared["status"] == "ok", cleared
+    assert live_named.getPropertyValue("RotateAngle") == 0
+
+    # Create with explicit z='back' lands at slot 0; a following create without z appends at the end.
+    back = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="single_back",
+        x=1000,
+        y=3000,
+        width=1500,
+        height=1000,
+        z="back",
+    )
+    assert back["status"] == "ok", back
+    assert back["index"] == 0
+    assert back["shape_count_after"] == base + 4
+    live_back = settled_shape(page, 0)
+    assert live_back.Name == "single_back"
+
+    tail = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        x=3000,
+        y=3000,
+        width=1500,
+        height=1000,
+    )
+    assert tail["status"] == "ok", tail
+    assert tail["index"] == base + 4
+    assert tail["shape_count_after"] == base + 5
+    live_tail = settled_shape(page, tail["index"])
+    assert live_tail.Name == tail["name"]

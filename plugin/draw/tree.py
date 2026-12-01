@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 
@@ -447,20 +447,27 @@ def page_shape_names(page: Any) -> list[str]:
     return names
 
 
-def ensure_shape_name(page: Any, shape: Any) -> str:
+def ensure_shape_name(
+    page: Any,
+    shape: Any,
+    *,
+    existing_names: Iterable[str] | None = None,
+) -> str:
     """Return *shape*'s Name, assigning ``Shape<n>`` if it is empty.
 
     Writer's ``SwXDrawPage::add`` (``sw/source/core/unocore/unodraw.cxx:SwXDrawPage::add``)
     already assigns a unique Name, whereas Draw, Impress, and Calc leave Name
     empty and prompts tell the model to address shapes by Name.
     Uses one more than the highest existing ``Shape<n>`` number on the page so
-    deleting a shape never hands its old name to a newly created shape.
+    deleting a shape never hands its old name to a newly created shape. When
+    *existing_names* is given, scans it instead of walking *page*.
     """
     current = str(shape.Name or "").strip()
     if current:
         return current
+    names = page_shape_names(page) if existing_names is None else existing_names
     highest = 0
-    for name in page_shape_names(page):
+    for name in names:
         if name.startswith("Shape"):
             suffix = name[5:]
             if suffix.isascii() and suffix.isdigit():

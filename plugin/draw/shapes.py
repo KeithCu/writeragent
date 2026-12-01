@@ -178,12 +178,6 @@ def _try_writer_at_page_shape_finalize(shape: Any, page_idx: int = 0, relation: 
         shape.setPropertyValue("HoriOrientRelation", relation)
         shape.setPropertyValue("VertOrientRelation", relation)
         log.debug("shape_upsert writer_at_page_finalize: AnchorPageNo=%s draw_page_index=%s HoriOrient=0 VertOrient=0", anchor_no, page_idx)
-        try:
-            log.debug("shape_upsert writer_at_page_finalize: readback AnchorPageNo=%r HoriOrient=%r VertOrient=%r", shape.getPropertyValue("AnchorPageNo"), shape.getPropertyValue("HoriOrient"), shape.getPropertyValue("VertOrient"))
-        except Exception as ex:
-            if is_disposal(ex):
-                raise
-            log.debug("shape_upsert writer_at_page_finalize: readback failed: %s", ex)
     except Exception as ex:
         if is_disposal(ex):
             raise
@@ -427,10 +421,21 @@ def _rotate(shape: Any, angle: float, origin: str | list[float] | tuple[float, .
     _shift(shape, o[0] - t[0], o[1] - t[1])
 
 
-def _apply_rotation(shape: Any, kwargs: dict[str, Any], failed_props: list[str]) -> None:
-    if kwargs.get("rotation_angle") is not None and hasattr(shape, "RotateAngle"):
+def _apply_rotation(
+    shape: Any,
+    kwargs: dict[str, Any],
+    failed_props: list[str],
+    *,
+    is_create: bool = False,
+) -> None:
+    angle = kwargs.get("rotation_angle")
+    # Fresh shapes start at RotateAngle 0, so a zero angle on create is a no-op;
+    # edits still write 0 so callers can clear an existing rotation.
+    if angle is None or (is_create and angle == 0):
+        return
+    if hasattr(shape, "RotateAngle"):
         origin = kwargs.get("rotation_origin") or "center"
-        _try(failed_props, "rotation_angle", lambda: _rotate(shape, kwargs["rotation_angle"], origin))
+        _try(failed_props, "rotation_angle", lambda: _rotate(shape, angle, origin))
 
 
 def _rotation_origin_error(shape: Any, kwargs: dict[str, Any], addr: int | str | None) -> dict[str, Any] | None:
@@ -544,10 +549,7 @@ class DrawShapes:
                 _try_writer_anchor_shape_before_add(shape)
 
             page.add(shape)
-
-            # getCount after a successful add does not fail on a live page.
-            n_after = page.getCount()
-            log.debug("shape_upsert safe_create: added uno=%s page_shape_count=%s", full_type, n_after)
+            log.debug("shape_upsert safe_create: added uno=%s", full_type)
 
             return shape, geometry_applied, geometry_error
 
@@ -1225,7 +1227,7 @@ def _execute_upsert_shape(
                 _write_points(shape, points)
             props = {**_CUSTOM_SHAPE_TEXT_DEFAULTS, **kwargs} if custom_shape_type else kwargs
             failed_props = _apply_shape_properties(shape, props)
-            shape_name = ensure_shape_name(page, shape)
+            shape_name = ensure_shape_name(page, shape, existing_names=taken_names)
             if taken_names is not None:
                 taken_names.add(shape_name)
             # setString can still resize Writer AT_PAGE custom shapes; points already place a
@@ -1237,7 +1239,7 @@ def _execute_upsert_shape(
                 # relative to its existing box (and Writer ignores negative direction), so
                 # endpoints must go through PolyPolygon instead.
                 _write_points(shape, ((x, y), (x + width, y + height)))
-            _apply_rotation(shape, kwargs, failed_props)
+            _apply_rotation(shape, kwargs, failed_props, is_create=True)
             if writer and invalidate:
                 _try_writer_invalidate_and_pump(ctx.doc)
             shape_count_after = page.getCount()
