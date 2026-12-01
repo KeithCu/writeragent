@@ -190,26 +190,40 @@ def test_writeragent_toolbar_has_no_notebook_run_actions():
 
 
 def test_static_menu_titles_cover_addons_commands():
+    import sys
+
+    scripts_dir = str(_REPO_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+    from generate_manifest import load_sorted_modules
+    from manifest_registry import collect_menu_titles
     from plugin._manifest import MENU_TITLES, MODULES
 
-    action_titles: dict[str, str] = {}
+    yaml_titles = collect_menu_titles(load_sorted_modules())
+    manifest_titles: dict[str, str] = dict(MENU_TITLES)
     for mod in MODULES:
         mod_name = mod.get("name", "")
         for act, title in mod.get("action_titles", {}).items():
-            action_titles[f"{mod_name}.{act}"] = title
+            manifest_titles[f"{mod_name}.{act}"] = title
 
     root = ET.parse(_ADDONS_XCU).getroot()
-    urls: set[str] = set()
+    assert _prop_text(_find_menubar(root), "Title") == "WriterAgent"
+
+    prefix = "org.extension.writeragent:"
+    seen_cmds: set[str] = set()
     for root_node in root.iter("node"):
         node_name = root_node.get(_OOR_NAME)
         if node_name in ("org.extension.writeragent.menubar", "org.extension.writeragent.toolbar"):
             for item in root_node.iter("node"):
                 url = _prop_text(item, "URL")
-                if url and url != "private:separator":
-                    urls.add(url)
-
-    prefix = "org.extension.writeragent:"
-    for url in urls:
-        if url.startswith(prefix):
-            cmd = url[len(prefix) :]
-            assert cmd in action_titles or cmd in MENU_TITLES, f"Missing static menu title for {cmd}"
+                if not url or url == "private:separator" or not url.startswith(prefix):
+                    continue
+                cmd = url[len(prefix) :]
+                seen_cmds.add(cmd)
+                assert cmd in yaml_titles, f"Missing module.yaml menu title for {cmd}"
+                assert cmd in manifest_titles, f"Missing static menu title in _manifest.py for {cmd}"
+                xcu_title = _prop_text(item, "Title")
+                assert xcu_title == yaml_titles[cmd], f"{cmd}: Addons.xcu Title {xcu_title!r} != yaml {yaml_titles[cmd]!r}"
+                assert xcu_title == manifest_titles[cmd], f"{cmd}: Addons.xcu Title {xcu_title!r} != manifest {manifest_titles[cmd]!r}"
+    assert seen_cmds

@@ -1079,6 +1079,15 @@ def test_menu_text_translates_vision_ocr_and_debug(monkeypatch) -> None:
     monkeypatch.setattr("plugin.framework.i18n._", fake_gettext)
     assert app.get_menu_text("vision.open_settings") == "OCR 設定..."
     assert app.get_menu_text("main.NoOp") == "デバッグ"
+    assert app.get_menu_text("unknown.missing_command") is None
+    assert app.get_menu_text("nodot") is None
+
+    from plugin.framework.main_shared import get_static_menu_text
+
+    assert get_static_menu_text("vision.open_settings") == "OCR 設定..."
+    assert get_static_menu_text("main.NoOp") == "デバッグ"
+    assert get_static_menu_text("unknown.missing_command") is None
+    assert get_static_menu_text("nodot") is None
 
 
 def test_run_test_suite_unavailable_does_not_print_or_import() -> None:

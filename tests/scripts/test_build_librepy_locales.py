@@ -72,6 +72,10 @@ def test_librepy_pot_excludes_writeragent_only_string(librepy_pot_msgids: set[st
 @pytest.mark.integration
 def test_librepy_pot_includes_core_string(librepy_pot_msgids: set[str]) -> None:
     assert "Python Settings" in librepy_pot_msgids
+    assert "OCR settings..." in librepy_pot_msgids
+    assert "Run Python Script..." in librepy_pot_msgids
+    assert "Run All" in librepy_pot_msgids
+    assert "Report bug..." in librepy_pot_msgids
 
 
 @pytest.mark.integration

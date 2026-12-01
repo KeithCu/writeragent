@@ -286,7 +286,7 @@ def generate_manifest_py(modules, output_path, *, librepy_flavor=False):
 
     menu_titles: dict[str, str] = {}
     for m in modules:
-        raw_titles = m.pop("menu_titles", None)
+        raw_titles = m.get("menu_titles")
         if isinstance(raw_titles, dict):
             menu_titles.update(raw_titles)
 
@@ -351,8 +351,10 @@ from manifest_xdl import (
     update_dialog_xlb,
 )
 from manifest_registry import (
-    generate_settings_dialog_tabs,
+    collect_menu_titles,
     generate_manifest_xml,
+    generate_settings_dialog_tabs,
+    patch_addons_xcu_titles,
     patch_description_xml,
 )
 
@@ -423,9 +425,16 @@ def main():
         librepy_flavor=librepy_flavor,
     )
 
-    # 8. Patch version
+    # 8. Patch version and Addons.xcu en-US menu titles
+    menu_titles = collect_menu_titles(sorted_modules)
     if not args.skip_writeragent_extension:
         patch_description_xml(os.path.join(PROJECT_ROOT, "extension"))
+        wa_addons = os.path.join(PROJECT_ROOT, "extension", "Addons.xcu")
+        if os.path.isfile(wa_addons):
+            patch_addons_xcu_titles(wa_addons, menu_titles, "org.extension.writeragent:")
+    lp_addons = os.path.join(PROJECT_ROOT, "extension-core", "Addons.xcu")
+    if os.path.isfile(lp_addons):
+        patch_addons_xcu_titles(lp_addons, menu_titles, "org.extension.librepy:")
 
     # 9. Clean stale generated XDLs
     keep_basenames = {"SettingsDialog.xdl"} | {"%s.xdl" % dialog_id for dialog_id in standalone_dialog_ids}

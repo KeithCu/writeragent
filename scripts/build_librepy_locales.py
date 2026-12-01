@@ -27,7 +27,7 @@ if PROJECT_ROOT not in sys.path:
 
 import polib
 
-from scripts.build_librepy_oxt import LIBREPY_DIALOG_FILES, LIBREPY_GENERATED_DIALOG_FILES
+from scripts.build_librepy_oxt import LIBREPY_DIALOG_FILES, LIBREPY_GENERATED_DIALOG_FILES, LIBREPY_MANIFEST
 from scripts.generate_manifest import _filter_librepy_config
 from scripts.librepy_bundle_paths import collect_librepy_plugin_paths
 
@@ -244,6 +244,9 @@ def build_librepy_locales() -> int:
         for rel in collect_librepy_plugin_paths(PROJECT_ROOT)
         if rel.endswith(".py")
     ]
+    manifest_py = os.path.join(PROJECT_ROOT, LIBREPY_MANIFEST)
+    if os.path.isfile(manifest_py):
+        py_files.append(manifest_py)
     xdl_strings = _extract_xdl_strings(_xdl_paths())
     py_msgids = _extract_python_msgids(py_files)
     _write_pot(py_msgids | xdl_strings, LIBREPY_POT)

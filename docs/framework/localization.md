@@ -73,7 +73,7 @@ This is a productivity aid, not a substitute for human review of tone and termin
 
 LibreOffice supports localized properties with `<value xml:lang="...">`. The project’s `.xcu` files use this shape but **mostly only define `en-US` / `en` today**.
 
-WriterAgent menubar titles are not left to that `en-US` string. [`get_menu_text`](../../plugin/main.py) returns a `_("…")` literal and [`addStatusListener`](../../plugin/main.py) pushes it with `FeatureStateEvent.State`. A command missing from that map (or returned as a raw English literal) keeps the Addons.xcu English title even when the `.po` has a msgstr. Hamburger items call `_()` at popup build time and do not use this map.
+WriterAgent menubar titles are not left to that `en-US` string. [`get_menu_text`](../../plugin/app.py) checks dynamic module overrides first, then falls back to [`get_static_menu_text`](../../plugin/framework/main_shared.py) (which translates `action_titles` / `MENU_TITLES` from the generated `plugin/_manifest.py`), and [`MenuStatusPublisher.add`](../../plugin/menu_state.py) pushes the result with `FeatureStateEvent.State`. A command missing from that map keeps the Addons.xcu English title even when the `.po` has a msgstr. Both sidebar hamburger menus resolve static labels through [`get_menu_label`](../../plugin/framework/main_shared.py) at popup build time, and `scripts/generate_manifest.py` keeps the `en-US` `Title` values in `extension/Addons.xcu` and `extension-core/Addons.xcu` in sync with `module.yaml`.
 
 ## LLM prompts vs UI language
 

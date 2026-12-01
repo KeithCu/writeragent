@@ -394,3 +394,49 @@ def test_static_menu_titles_match_hamburger_and_addons_xcu():
         assert label == manifest_titles[action]
         if action not in ("notebook.run_all", "notebook.run_from_here", "notebook.stop"):
             assert label == addons_titles[action]
+
+
+def test_hamburger_labels_follow_manifest_translation_and_fallback(monkeypatch):
+    ctx, button_ctrl, created_menus = _make_hamburger_mocks()
+
+    class _FakeTranslation:
+        def gettext(self, msg: str) -> str:
+            return {
+                "OCR settings...": "OCR 設定...",
+                "Debug": "デバッグ",
+                "MCP Server (Stopped)": "MCP サーバー (停止)",
+            }.get(msg, msg)
+
+    monkeypatch.setattr("plugin.framework.i18n._translation", _FakeTranslation())
+    with (
+        patch("plugin.chatbot.hamburger_menu.is_writer", return_value=True),
+        patch("plugin.chatbot.hamburger_menu.is_calc", return_value=False),
+        patch("plugin.chatbot.hamburger_menu.is_draw", return_value=False),
+        patch("plugin.app.tests_bundled", return_value=True),
+        patch("plugin.app.get_menu_text", return_value="Toggle MCP Server"),
+        patch("plugin.app.get_menu_icon", return_value="stopped"),
+    ):
+        show_hamburger_menu(ctx, MagicMock(), button_ctrl)
+
+    popup_labels = [call.args[1] for call in created_menus[0].insertItem.call_args_list]
+    assert "OCR 設定..." in popup_labels
+    assert "デバッグ" in popup_labels
+    assert "MCP サーバー (停止)" in popup_labels
+
+    # When static lookup fails, menu still renders non-empty fallback labels without crashing.
+    ctx2, button_ctrl2, created_menus2 = _make_hamburger_mocks()
+    with (
+        patch("plugin.framework.main_shared.get_static_menu_text", side_effect=RuntimeError("manifest boom")),
+        patch("plugin.chatbot.hamburger_menu.is_writer", return_value=True),
+        patch("plugin.chatbot.hamburger_menu.is_calc", return_value=False),
+        patch("plugin.chatbot.hamburger_menu.is_draw", return_value=False),
+        patch("plugin.app.tests_bundled", return_value=False),
+        patch("plugin.app.get_menu_text", return_value=None),
+        patch("plugin.app.get_menu_icon", return_value="stopped"),
+    ):
+        show_hamburger_menu(ctx2, MagicMock(), button_ctrl2)
+
+    fallback_labels = [call.args[1] for call in created_menus2[0].insertItem.call_args_list]
+    assert all(isinstance(lbl, str) and lbl for lbl in fallback_labels)
+    assert "Settings" in fallback_labels
+    created_menus2[0].execute.assert_called_once()

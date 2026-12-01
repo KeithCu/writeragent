@@ -16,7 +16,7 @@ from typing import Any
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
-from plugin.framework.main_shared import get_action_handler
+from plugin.framework.main_shared import get_action_handler, get_menu_label
 from plugin.framework.menu_icon_dpi import (
     STOCK_ICON_MATH,
     STOCK_ICON_SEARCH,
@@ -53,11 +53,11 @@ def show_hamburger_menu(ctx: Any, frame: Any, button_ctrl: Any) -> None:
         next_id = 1
         pos = 0
 
-        def add_item(menu: Any, label: str, action: str, pos: int, icon: str | None = None) -> int:
+        def add_item(menu: Any, action: str, pos: int, icon: str | None = None, *, label: str | None = None) -> int:
             nonlocal next_id
             n_id = next_id
             next_id += 1
-            menu.insertItem(n_id, label, 0, pos)
+            menu.insertItem(n_id, label if label is not None else get_menu_label(action), 0, pos)
             item_actions[n_id] = action
             menu.setCommand(n_id, "org.extension.writeragent:" + action)
             if icon:
@@ -71,51 +71,51 @@ def show_hamburger_menu(ctx: Any, frame: Any, button_ctrl: Any) -> None:
             return pos + 1
 
         # Edit / Extend selection
-        pos = add_item(popup, _("Extend Selection"), "chatbot.extend_selection", pos)
-        pos = add_item(popup, _("Edit Selection"), "chatbot.edit_selection", pos)
+        pos = add_item(popup, "chatbot.extend_selection", pos)
+        pos = add_item(popup, "chatbot.edit_selection", pos)
 
         pos = add_separator(popup, pos)
 
         # Main feature actions
-        pos = add_item(popup, _("Run Python Script..."), "scripting.run_python_dialog", pos, menu_icon_filename("python", ctx=ctx))
+        pos = add_item(popup, "scripting.run_python_dialog", pos, menu_icon_filename("python", ctx=ctx))
 
         if is_calc_doc:
-            pos = add_item(popup, _("Edit Python in Cell..."), "scripting.edit_python_cell", pos, menu_icon_filename("python_cell", ctx=ctx))
-            pos = add_item(popup, _("Convert Sheet to Python..."), "calc.convert_spreadsheet_to_python", pos)
+            pos = add_item(popup, "scripting.edit_python_cell", pos, menu_icon_filename("python_cell", ctx=ctx))
+            pos = add_item(popup, "calc.convert_spreadsheet_to_python", pos)
 
-        pos = add_item(popup, _("Search Nearby Files..."), "embeddings.search_dialog", pos, STOCK_ICON_SEARCH)
+        pos = add_item(popup, "embeddings.search_dialog", pos, STOCK_ICON_SEARCH)
 
         if is_writer_doc:
-            pos = add_item(popup, _("Insert LaTeX Math..."), "writer.insert_latex_dialog", pos, STOCK_ICON_MATH)
-            pos = add_item(popup, _("Text Analytics..."), "textanalytics.open_dialog", pos)
+            pos = add_item(popup, "writer.insert_latex_dialog", pos, STOCK_ICON_MATH)
+            pos = add_item(popup, "textanalytics.open_dialog", pos)
 
         pos = add_separator(popup, pos)
 
         # Settings & Servers with Dynamic MCP Status
-        pos = add_item(popup, _("Settings"), "main.settings", pos, STOCK_ICON_SETTINGS)
-        pos = add_item(popup, _("OCR settings..."), "vision.open_settings", pos)
+        pos = add_item(popup, "main.settings", pos, STOCK_ICON_SETTINGS)
+        pos = add_item(popup, "vision.open_settings", pos)
 
         from plugin.app import get_menu_icon, get_menu_text, tests_bundled
 
-        mcp_toggle_text = best_effort(lambda: get_menu_text("mcp.toggle_server"), "mcp toggle menu text") or _("Toggle MCP Server")
-        pos = add_item(popup, mcp_toggle_text, "mcp.toggle_server", pos)
+        mcp_toggle_text = best_effort(lambda: get_menu_text("mcp.toggle_server"), "mcp toggle menu text") or get_menu_label("mcp.toggle_server")
+        pos = add_item(popup, "mcp.toggle_server", pos, label=mcp_toggle_text)
 
         mcp_running = best_effort(lambda: get_menu_icon("mcp.server_status"), "mcp status menu icon") == "running"
         mcp_status_icon = menu_icon_filename(
             "running" if mcp_running else "stopped", ctx=ctx
         )
         mcp_status_text = _("MCP Server (Running)") if mcp_running else _("MCP Server (Stopped)")
-        pos = add_item(popup, mcp_status_text, "mcp.server_status", pos, mcp_status_icon)
+        pos = add_item(popup, "mcp.server_status", pos, mcp_status_icon, label=mcp_status_text)
 
-        pos = add_item(popup, _("Reset Python Session"), "scripting.reset_python_session", pos)
+        pos = add_item(popup, "scripting.reset_python_session", pos)
         # Not every Writer file: only an imported notebook that still has code cells.
         # Addons.xcu cannot express that, so these stay hamburger-only.
         from plugin.librepy.sidebar_menus import document_has_notebook_registry
 
         if is_writer_doc and document_has_notebook_registry(model):
-            pos = add_item(popup, _("Run All"), "notebook.run_all", pos)
-            pos = add_item(popup, _("Run From Here"), "notebook.run_from_here", pos)
-            pos = add_item(popup, _("Stop"), "notebook.stop", pos)
+            pos = add_item(popup, "notebook.run_all", pos)
+            pos = add_item(popup, "notebook.run_from_here", pos)
+            pos = add_item(popup, "notebook.stop", pos)
 
         # Release builds strip Debug from Addons.xcu; omit commands when tests are unbundled.
         if tests_bundled():
@@ -125,22 +125,22 @@ def show_hamburger_menu(ctx: Any, frame: Any, button_ctrl: Any) -> None:
             debug_popup = smgr.createInstanceWithContext("com.sun.star.awt.PopupMenu", ctx)
             d_pos = 0
             if is_writer_doc:
-                d_pos = add_item(debug_popup, _("Run format tests"), "main.RunFormatTests", d_pos)
+                d_pos = add_item(debug_popup, "main.RunFormatTests", d_pos)
             if is_calc_doc:
-                d_pos = add_item(debug_popup, _("Run calc tests"), "main.RunCalcTests", d_pos)
-                d_pos = add_item(debug_popup, _("Run Calc API integration tests"), "main.RunCalcIntegrationTests", d_pos)
+                d_pos = add_item(debug_popup, "main.RunCalcTests", d_pos)
+                d_pos = add_item(debug_popup, "main.RunCalcIntegrationTests", d_pos)
             if is_draw_doc:
-                d_pos = add_item(debug_popup, _("Run draw tests"), "main.RunDrawTests", d_pos)
-            d_pos = add_item(debug_popup, _("Evaluation Dashboard"), "main.EvaluationDashboard", d_pos)
+                d_pos = add_item(debug_popup, "main.RunDrawTests", d_pos)
+            d_pos = add_item(debug_popup, "main.EvaluationDashboard", d_pos)
 
             sub_id = next_id
             next_id += 1
-            popup.insertItem(sub_id, _("Debug"), 0, pos)
+            popup.insertItem(sub_id, get_menu_label("main.NoOp"), 0, pos)
             popup.setPopupMenu(sub_id, debug_popup)
             pos += 1
 
         # Report bug
-        pos = add_item(popup, _("Report bug..."), "main.report_bug", pos)
+        pos = add_item(popup, "main.report_bug", pos)
 
         from plugin.librepy.sidebar_menus import execute_popup_under_button, invoke_action_handler
 

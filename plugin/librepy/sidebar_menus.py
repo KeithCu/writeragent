@@ -17,7 +17,7 @@ from com.sun.star.awt import Rectangle
 from plugin.framework.doc_type import is_calc, is_writer
 from plugin.framework.errors import best_effort
 from plugin.framework.i18n import _
-from plugin.framework.main_shared import get_action_handler
+from plugin.framework.main_shared import get_action_handler, get_menu_label
 from plugin.framework.menu_icon_dpi import (
     STOCK_ICON_MATH,
     STOCK_ICON_SETTINGS,
@@ -35,21 +35,22 @@ HEADER_BUTTON_IDS = ("btn_hdr_settings", "btn_python", "btn_latex", "btn_hamburg
 
 
 def _librepy_hamburger_specs() -> tuple[tuple[str, str, str | None, str], ...]:
-    # Labels at call time so gettext sees the current locale.
+    # Labels resolve from plugin._manifest at call time so gettext sees the current locale.
     # Icon field is what load_menu_graphic loads: a DPI-picked asset name or a LibreOffice stock URL; None for no icon.
-    return (
-        (_("Run Python Script..."), "scripting.run_python_dialog", menu_icon_filename("python"), "always"),
-        (_("Edit Python in Cell..."), "scripting.edit_python_cell", menu_icon_filename("python_cell"), "calc"),
-        (_("Insert LaTeX Math..."), "writer.insert_latex_dialog", STOCK_ICON_MATH, "writer"),
-        (_("Text Analytics..."), "textanalytics.open_dialog", None, "writer"),
-        (_("Settings"), "main.settings", STOCK_ICON_SETTINGS, "always"),
-        (_("OCR settings..."), "vision.open_settings", None, "always"),
-        (_("Reset Python Session"), "scripting.reset_python_session", None, "always"),
-        (_("Run All"), "notebook.run_all", None, "notebook"),
-        (_("Run From Here"), "notebook.run_from_here", None, "notebook"),
-        (_("Stop"), "notebook.stop", None, "notebook"),
-        (_("Report bug..."), "main.report_bug", None, "always"),
+    specs: tuple[tuple[str, str | None, str], ...] = (
+        ("scripting.run_python_dialog", menu_icon_filename("python"), "always"),
+        ("scripting.edit_python_cell", menu_icon_filename("python_cell"), "calc"),
+        ("writer.insert_latex_dialog", STOCK_ICON_MATH, "writer"),
+        ("textanalytics.open_dialog", None, "writer"),
+        ("main.settings", STOCK_ICON_SETTINGS, "always"),
+        ("vision.open_settings", None, "always"),
+        ("scripting.reset_python_session", None, "always"),
+        ("notebook.run_all", None, "notebook"),
+        ("notebook.run_from_here", None, "notebook"),
+        ("notebook.stop", None, "notebook"),
+        ("main.report_bug", None, "always"),
     )
+    return tuple((get_menu_label(action), action, icon, scope) for action, icon, scope in specs)
 
 
 def invoke_action_handler(handler: Callable[..., Any] | None, frame: Any = None, *, command: str) -> None:
@@ -210,14 +211,14 @@ def wire_sidebar_header_buttons(ctx: Any, frame: Any, controls: dict[str, Any], 
 
     latex_btn: tuple[str, str, str | None, str | None, BaseActionListener]
     if calc_doc:
-        latex_btn = ("btn_latex", _("Edit Python in Cell..."), menu_icon_filename("python_cell", ctx=ctx), "", _DispatchActionListener("scripting.edit_python_cell", frame))
+        latex_btn = ("btn_latex", get_menu_label("scripting.edit_python_cell"), menu_icon_filename("python_cell", ctx=ctx), "", _DispatchActionListener("scripting.edit_python_cell", frame))
     else:
         # Keep √x glyph (not an emoji asset); only PNG buttons use the DPI resolver.
-        latex_btn = ("btn_latex", _("Insert LaTeX Math..."), None, "√x", _DispatchActionListener("writer.insert_latex_dialog", frame))
+        latex_btn = ("btn_latex", get_menu_label("writer.insert_latex_dialog"), None, "√x", _DispatchActionListener("writer.insert_latex_dialog", frame))
 
     specs: list[tuple[str, str, str | None, str | None, BaseActionListener]] = [
-        ("btn_hdr_settings", _("Settings"), STOCK_ICON_SETTINGS, "", _DispatchActionListener("main.settings", frame)),
-        ("btn_python", _("Run Python Script..."), menu_icon_filename("python", ctx=ctx), "", _DispatchActionListener("scripting.run_python_dialog", frame)),
+        ("btn_hdr_settings", get_menu_label("main.settings"), STOCK_ICON_SETTINGS, "", _DispatchActionListener("main.settings", frame)),
+        ("btn_python", get_menu_label("scripting.run_python_dialog"), menu_icon_filename("python", ctx=ctx), "", _DispatchActionListener("scripting.run_python_dialog", frame)),
         latex_btn,
         ("btn_hamburger", _("More actions..."), None, None, _HamburgerListener(ctx, frame)),
     ]
