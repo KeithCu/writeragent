@@ -1111,6 +1111,32 @@ def test_settings_and_search_icons_match_menubar_hamburger_and_header() -> None:
     assert controls["btn_python"].getModel.return_value.ImageURL == "file:///ext/assets/python_16.png"
 
 
+def test_wire_buttons_sets_stock_play_icon_on_voice_checkbox() -> None:
+    """chk_voice uses the stock play graphic, an empty label, and a peer accessible name."""
+    from unittest.mock import MagicMock, patch
+
+    from plugin.framework.menu_icon_dpi import STOCK_ICON_PLAY
+
+    chk_voice = MagicMock()
+    chk_model = MagicMock()
+    chk_voice.getModel.return_value = chk_model
+    el, controls, _send, _stop = _wire_buttons_setup(
+        chat_mode_selector=MagicMock(),
+        chk_voice=chk_voice,
+    )
+
+    with (
+        _wire_buttons_patches(send_listener=MagicMock(), ext_url=""),
+        patch("plugin.chatbot.panel_factory.get_config", return_value=False),
+    ):
+        el._wire_buttons(controls, MagicMock(), "chat", None)
+
+    assert chk_model.Label == ""
+    assert chk_model.ImageURL == STOCK_ICON_PLAY
+    assert chk_model.HelpText == "Speak responses aloud (TTS)"
+    chk_voice.getPeer.return_value.setProperty.assert_any_call("AccessibleName", "Speak responses aloud (TTS)")
+
+
 def test_setup_sessions_save_as_existing_target_preserves_destination_chat(tmp_path):
     """Save As over an existing file with its own history must not overwrite that history."""
     import hashlib

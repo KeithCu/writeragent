@@ -53,6 +53,9 @@ _STOCK_URL_PREFIX = "private:graphicrepository/"
 STOCK_ICON_SETTINGS = _STOCK_URL_PREFIX + "cmd/sc_optionstreedialog.png"
 STOCK_ICON_SEARCH = _STOCK_URL_PREFIX + "cmd/sc_recsearch.png"
 STOCK_ICON_MATH = _STOCK_URL_PREFIX + "cmd/sc_insertmath.png"
+# Media-play icon from LibreOffice's media player UI (svx/uiconfig/ui/mediawindow.ui);
+# linked in every shipped icon theme.
+STOCK_ICON_PLAY = _STOCK_URL_PREFIX + "avmedia/res/av02049.png"
 
 # Actions shown in the menubar and in the sidebar hamburger/header that use a
 # LibreOffice stock icon. Addons.xcu cannot name a stock icon
