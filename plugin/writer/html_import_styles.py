@@ -917,13 +917,13 @@ def attach_write_report(
         style_tokens = report.style_tokens
         list_tokens = report.list_style_tokens
         token = style_tokens[0] if len(style_tokens) == 1 else None
-        parts = [
+        subject_parts = [
             f"{attr}='{tokens[0]}'" if len(tokens) == 1 else attr
             for attr, tokens in (("data-lo-style", style_tokens), ("data-lo-list", list_tokens))
             if tokens
         ]
-        subject = " and ".join(parts)
-        verb = "were" if len(parts) > 1 else "was"
+        subject = " and ".join(subject_parts)
+        verb = "were" if len(subject_parts) > 1 else "was"
 
         partial_count = len(report.style_skips)
         scope_clause = (
