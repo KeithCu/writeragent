@@ -47,7 +47,6 @@ from plugin.framework.constants import BIDI_BROWSER_TYPE, CDP_BROWSER_TYPES
 from plugin.framework.url_utils import get_url_domain
 from plugin.contrib.cdp import browser_cdp_tool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
-from plugin.contrib.smolagents.monitoring import LogLevel
 from plugin.contrib.smolagents.tools import Tool
 from plugin.chatbot import web_research_firefox
 from plugin.chatbot.tool_loop_state import as_dict
@@ -501,7 +500,7 @@ def _run_web_agent(
     research_goal: str | None = None,
 ) -> str | dict[str, Any]:
     """Run one shallow ReAct web-research sub-agent; returns report text or error payload dict."""
-    from plugin.chatbot.smol_agent import SmolAgentExecutor
+    from plugin.chatbot.smol_agent import SmolAgentExecutor, StepConsoleLogger
     from plugin.chatbot.smol_examples import get_examples_block
     from plugin.contrib.smolagents.default_tools import DuckDuckGoSearchTool, VisitWebpageTool
 
@@ -547,7 +546,6 @@ def _run_web_agent(
         )
     )
     visit_tool = PagedVisitTool(visit_inner, params.pages, stop_checker=stop_checker)
-    # See build_toolcalling_agent: the agent console is not redacted.
     agent = WebResearchToolCallingAgent(
         tools=[
             DuckDuckGoSearchTool(
@@ -564,7 +562,7 @@ def _run_web_agent(
         max_steps=max_steps,
         instructions=instructions,
         system_prompt_examples=get_examples_block("web_research"),
-        verbosity_level=LogLevel.OFF,
+        logger=StepConsoleLogger(),
     )
 
     task = f"### CONVERSATION HISTORY:\n{history_text or 'None'}\n\n### CURRENT QUERY:\n{query}"

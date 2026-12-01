@@ -1438,7 +1438,7 @@ def test_inner_call_recorder_cancelled_call_keeps_no_edit_note_on_stop():
     assert out["note"] == NO_EDIT_TOOL_NOTE
 
 
-def test_build_toolcalling_agent_prints_nothing_when_tool_with_password_fails(capsys):
+def test_build_toolcalling_agent_prints_redacted_steps_when_tool_with_password_fails(capsys):
     from plugin.contrib.smolagents.models import (
         ChatMessage,
         ChatMessageToolCall,
@@ -1502,11 +1502,16 @@ def test_build_toolcalling_agent_prints_nothing_when_tool_with_password_fails(ca
             final_answer_tool_name="reply_to_user",
             examples_block="e",
         )
-        result = agent.run("t")
+        task = 'history {"password": "hunter2"} ' + "x" * 5000
+        result = agent.run(task)
 
     assert result == "done"
     assert mock_model.generate.call_count == 2
-    assert capsys.readouterr().out == ""
+    out = capsys.readouterr().out
+    assert "Step 1" in out
+    assert "Calling tool: 'sec'" in out
+    assert 'history {"password": "<redacted>"} ' + "x" * 5000 in out
+    assert "hunter2" not in out
 
 
 def _assistant_tool_calls_msg(*calls: tuple[str, dict, str]):

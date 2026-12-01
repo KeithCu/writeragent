@@ -1859,7 +1859,7 @@ def test_web_research_prompt_overhead_fits_within_recommended_window():
     assert 1_000 < overhead_tokens < RECOMMENDED_CONTEXT_TOKENS // 3
 
 
-def test_run_web_agent_prints_nothing(capsys):
+def test_run_web_agent_prints_redacted_task_and_steps(capsys):
     from plugin.chatbot.web_research import WebAgentRunParams, _run_web_agent
     from plugin.contrib.smolagents.models import (
         ChatMessage,
@@ -1898,9 +1898,14 @@ def test_run_web_agent_prints_nothing(capsys):
     ctx = MagicMock()
     ctx.send_cancellation = None
 
-    result = _run_web_agent(ctx, "secret-query", None, params)
+    query = 'secret-query {"api_key": "hunter2"} ' + "q" * 5000
+    result = _run_web_agent(ctx, query, None, params)
     assert result == "web-answer"
-    assert capsys.readouterr().out == ""
+    out = capsys.readouterr().out
+    assert 'secret-query {"api_key": "<redacted>"} ' + "q" * 5000 in out
+    assert "Step 1" in out
+    assert "web-answer" in out
+    assert "hunter2" not in out
 
 
 def test_web_research_agent_keeps_partial_observations_and_step_budget():
