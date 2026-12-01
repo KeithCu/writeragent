@@ -105,7 +105,7 @@ All coordinates and sizes are in **1/100 mm** (`1000` = 1 cm).
 - `shape_type='polygon'` (and explicit `PolyPolygonShape`/`PolyLineShape`) requires `points: [[x, y], ...]` and must not pass `x`/`y`/`width`/`height`. `closed=True` (default, ≥3 points) creates a `PolyPolygonShape`; `closed=False` (≥2 points) creates a `PolyLineShape`. `points` is also accepted on edit for polygon and line shapes.
 
 ## Z-order
-Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (create or edit) to set `ZOrder` among siblings in the parent list. Values past the end clamp to the front, and other siblings shift accordingly.
+Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (create or edit) to set `ZOrder` among siblings in the parent list. Values past the end clamp to the front, and other siblings shift accordingly. In Writer, integer slots count hidden text-box frames; `'front'` and `'back'` always work.
 
 ## Groups, `match`, and `ungroup`
 - `shape_get_summary(match=..., fields=...)` filters rows at every depth with a case-sensitive `fnmatch` glob on `Name` and keeps only the requested keys (`index` is always kept).
@@ -137,19 +137,19 @@ import writeragent as wa
 
 # 1. Page fit with page.get_info
 info = wa.page.get_info(fit_width=16, fit_height=9, align="center")
-box = info.fit  # {x, y, width, height, scale}
+box = info["fit"]  # {"x": ..., "y": ..., "width": ..., "height": ..., "scale": ...}
 
 # 2. Triangle grid with wa.color.ramp
 colors = wa.color.ramp(["#1D4ED8", "#93C5FD"], 6)
 wa.shape.upsert_many(shapes=[
     {"action": "create", "shape_type": "triangle", "name": f"tri_{i}",
-     "x": box.x + (i % 3) * 3000, "y": box.y + (i // 3) * 3000,
+     "x": box["x"] + (i % 3) * 3000, "y": box["y"] + (i // 3) * 3000,
      "width": 2500, "height": 2500, "fill_color": colors[i], "line_style": "none"}
     for i in range(6)
 ])
 
 # 3. Triangle fan using polygon points
-cx, cy, r = box.x + box.width // 2, box.y + box.height // 2, 3000
+cx, cy, r = box["x"] + box["width"] // 2, box["y"] + box["height"] // 2, 3000
 fan = []
 for k in range(6):
     a0, a1 = math.radians(k * 60), math.radians((k + 1) * 60)

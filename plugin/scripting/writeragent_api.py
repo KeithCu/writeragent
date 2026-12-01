@@ -32,7 +32,6 @@ WORKFLOW_TASK_PREFIXES = _WORKFLOW_TASK_PREFIXES
 
 from plugin.scripting.host_tool_call import call_host_tool
 # wa.color: pure-Python colour helpers that run in the script without a host call.
-from plugin.framework import color
 
 
 class _Item(dict[str, Any]):
@@ -2492,7 +2491,7 @@ class _ShapeProxy:
             points (optional): Corner [x, y] pairs in 1/100 mm for polygon shapes; replaces x, y, width and height.
             closed (optional): polygon only: true (default) closes the outline, false draws an open line. Create only.
             origin (optional): Writer: 'margin' (default) puts (0,0) inside the page margins, 'page' at the paper corner. Draw and Impress always measure from the paper corner. Create only. One of: margin, page.
-            z (optional): Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift.
+            z (optional): Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift. In Writer, integer slots count hidden text-box frames; 'front' and 'back' always work.
             flip_h (optional): Mirror a preset shape horizontally in place (custom shapes only).
             flip_v (optional): Mirror a preset shape vertically in place (custom shapes only).
             text (optional): Text content.

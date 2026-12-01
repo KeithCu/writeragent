@@ -214,9 +214,7 @@ def _catalog_lead(domains: list[str]) -> str:
 
 
 def _color_proxy_methods(api: Any) -> list[tuple[str, Any]]:
-    color_mod = getattr(api, "color", None)
-    if color_mod is None:
-        return []
+    color_mod = api.color
     return [(fn, getattr(color_mod, fn)) for fn in color_mod.SCRIPT_HELPERS]
 
 

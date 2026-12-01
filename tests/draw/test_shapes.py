@@ -1768,6 +1768,89 @@ def test_upsert_shape_validate_new_parameters():
     ok, _ = tool.validate(action="edit", index=0, gradient_angle=45)
     assert not ok
 
+    ok, _ = tool.validate(action="edit", index=0, gradient=["red", "blue"], fill_style="none")
+    assert not ok
+
+
+def test_page_get_info_empty_printable_returns_invalid_param():
+    from plugin.draw.shapes import PageGetInfo
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch(
+            "plugin.draw.shapes.page_box",
+            return_value={
+                "landscape": False,
+                "paper": {"width": 10000, "height": 10000},
+                "margins": {"left": 6000, "right": 6000, "top": 2000, "bottom": 2000},
+            },
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = PageGetInfo().execute(ctx, fit_width=16, fit_height=9)
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+
+
+def test_upsert_many_error_clauses_match_created_and_edited():
+    from plugin.draw.shapes import UpsertShapesMany
+
+    ctx = MagicMock()
+    ctx.doc.supportsService.return_value = False
+    ctx.active_page_index = 0
+    page = MagicMock()
+    page.getByIndex.return_value = MagicMock()
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._remove_shapes"),
+        patch(
+            "plugin.draw.shapes._execute_upsert_shape",
+            side_effect=[
+                {"status": "ok", "action": "create", "index": 0, "name": "S1"},
+                {"status": "error", "code": "INVALID_PARAM", "error": "bad"},
+            ],
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res_create_fail = UpsertShapesMany().execute(
+            ctx,
+            shapes=[
+                {"action": "create", "shape_type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 100},
+                {"action": "create", "shape_type": "octogon", "x": 0, "y": 0, "width": 100, "height": 100},
+            ],
+        )
+    assert "shapes created in this batch were removed" in res_create_fail["message"]
+    assert "earlier edits remain" not in res_create_fail["message"]
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes._remove_shapes"),
+        patch(
+            "plugin.draw.shapes._execute_upsert_shape",
+            side_effect=[
+                {"status": "ok", "action": "edit", "index": 0, "name": "S1"},
+                {"status": "error", "code": "INVALID_PARAM", "error": "bad"},
+            ],
+        ),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res_edit_fail = UpsertShapesMany().execute(
+            ctx,
+            shapes=[
+                {"action": "edit", "index": 0, "text": "ok"},
+                {"action": "edit", "index": 1, "text": "fail"},
+            ],
+        )
+    assert "earlier edits remain" in res_edit_fail["message"]
+    assert "shapes created in this batch were removed" not in res_edit_fail["message"]
+
 
 def test_upsert_many_validate():
     from plugin.draw.shapes import UpsertShapesMany

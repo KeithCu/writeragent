@@ -30,8 +30,8 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo
-from plugin.framework.color import parse_color_to_uno_int
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic
+from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
 from plugin.framework.errors import ToolExecutionError, WriterAgentException, available_miss_details, is_disposal, make_tool_error, uno_read, uno_write
 from plugin.framework.i18n import N_, _
@@ -363,11 +363,18 @@ def _write_points(shape: Any, points: Any) -> None:
 
 
 def _apply_z(shape: Any, parent: Any, z: str | int) -> int:
-    """Set ``ZOrder`` on *shape* within *parent* and return the resulting slot."""
+    """Set ``ZOrder`` on *shape* within *parent* and return the resulting slot.
+
+    ``front`` writes ``0x7FFFFFFF`` so the svx setter clamps to the real end
+    (``svx/source/svdraw/svdpage.cxx:555``) rather than ``parent.getCount() - 1``,
+    which in Writer skips text-box frames (``SwTextBoxHelper::getOrdNum``,
+    ``sw/source/core/unocore/unodraw.cxx:1779-1797``) and would insert before
+    a trailing shape's text box.
+    """
     if z == "back":
         target = 0
     elif z == "front":
-        target = max(0, int(parent.getCount()) - 1)
+        target = 0x7FFFFFFF
     else:
         target = int(z)
     shape.setPropertyValue("ZOrder", target)
@@ -384,14 +391,42 @@ def _matching_addresses(page: Any, pattern: str) -> list[int | str]:
     return out
 
 
-def _remove_shapes(page: Any, shapes: list[Any]) -> None:
-    """Best-effort reverse removal of *shapes* from *page*, propagating disposal."""
-    for shape in reversed(shapes):
-        try:
-            page.remove(shape)
-        except Exception as exc:
-            if is_disposal(exc):
-                raise
+def _remove_shapes(page: Any, shapes: list[Any], *, doc: Any = None) -> None:
+    """Best-effort reverse removal of *shapes* from *page*, propagating disposal.
+
+    In Draw/Impress, ``SvxDrawPage::add`` records no undo step while
+    ``SvxDrawPage::remove`` records ``CreateUndoDeleteObject``
+    (``svx/source/unodraw/unopage.cxx:278-291``). Locking the undo manager
+    disables undo (``SdrModel::IsUndoEnabled``, ``svx/source/svdraw/svdmodel.cxx:559``)
+    so failed creates do not leave an undo step that restores the removed shape.
+    """
+    if not shapes:
+        return
+    um: Any = None
+    locked = False
+    if doc is not None and not is_writer(doc):
+        um = uno_read(lambda: doc.getUndoManager(), None)
+        if um is not None:
+            try:
+                um.lock()
+                locked = True
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
+    try:
+        for shape in reversed(shapes):
+            try:
+                page.remove(shape)
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
+    finally:
+        if locked and um is not None:
+            try:
+                um.unlock()
+            except Exception as exc:
+                if is_disposal(exc):
+                    raise
 
 
 def _drawing_enum(enum_name: str, member: str) -> Any:
@@ -764,30 +799,17 @@ def _apply_shape_properties(shape: Any, kwargs: dict[str, Any]) -> list[str]:
         _try(failed_props, "rotation_angle", lambda: shape.setPropertyValue("RotateAngle", int(kwargs["rotation_angle"] * 100)))
 
     # Flips (CustomShapeGeometry MirroredX / MirroredY)
-    if "flip_h" in kwargs or "flip_v" in kwargs:
+    def _apply_flip(key: str, val: bool) -> None:
         if "CustomShape" not in str(shape.getShapeType()):
-            if "flip_h" in kwargs:
-                failed_props.append("flip_h")
-            if "flip_v" in kwargs:
-                failed_props.append("flip_v")
-        else:
+            raise WriterAgentException("flips require a CustomShape")
+        geom_props = [p for p in (shape.getPropertyValue("CustomShapeGeometry") or ()) if p.Name != key]
+        geom_props.append(PropertyValue(Name=key, Value=val))
+        prop_seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(geom_props))
+        uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", prop_seq)))
 
-            def _apply_flips() -> None:
-                geom_props = [p for p in (shape.getPropertyValue("CustomShapeGeometry") or ()) if p.Name not in ("MirroredX", "MirroredY")]
-                existing = custom_shape_geometry(shape)
-                for key, arg in (("MirroredX", "flip_h"), ("MirroredY", "flip_v")):
-                    if arg in kwargs:
-                        geom_props.append(PropertyValue(Name=key, Value=bool(kwargs[arg])))
-                    elif key in existing:
-                        geom_props.append(PropertyValue(Name=key, Value=bool(existing[key])))
-                prop_seq = uno_any("[]com.sun.star.beans.PropertyValue", tuple(geom_props))
-                uno.invoke(shape, "setPropertyValue", cast("Any", ("CustomShapeGeometry", prop_seq)))
-
-            if not uno_write(_apply_flips):
-                if "flip_h" in kwargs:
-                    failed_props.append("flip_h")
-                if "flip_v" in kwargs:
-                    failed_props.append("flip_v")
+    for key, arg in (("MirroredX", "flip_h"), ("MirroredY", "flip_v")):
+        if arg in kwargs:
+            _try(failed_props, arg, lambda k=key, v=bool(kwargs[arg]): _apply_flip(k, v))
 
     return failed_props
 
@@ -905,7 +927,7 @@ class UpsertShape(_AnyDocumentShapeTool):
             },
             "z": {
                 "type": ["string", "integer"],
-                "description": "Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift.",
+                "description": "Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift. In Writer, integer slots count hidden text-box frames; 'front' and 'back' always work.",
             },
             "flip_h": {"type": "boolean", "description": "Mirror a preset shape horizontally in place (custom shapes only)."},
             "flip_v": {"type": "boolean", "description": "Mirror a preset shape vertically in place (custom shapes only)."},
@@ -1010,6 +1032,8 @@ class UpsertShape(_AnyDocumentShapeTool):
             grad = kwargs["gradient"]
             if not isinstance(grad, (list, tuple)) or len(grad) < 2:
                 return False, "Parameter 'gradient' requires at least 2 colors"
+            if str(kwargs.get("fill_style") or "").lower() in ("none", "transparent"):
+                return False, "Cannot combine 'gradient' with fill_style='none' or 'transparent'"
         elif "gradient_angle" in kwargs:
             return False, "Parameter 'gradient_angle' requires 'gradient'"
 
@@ -1094,7 +1118,7 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             if custom_shape_type:
                 geometry_applied, geometry_error = _apply_enhanced_custom_shape_type(shape, custom_shape_type)
                 if geometry_error or custom_geometry_is_empty(custom_shape_geometry(shape)):
-                    _remove_shapes(page, [shape])
+                    _remove_shapes(page, [shape], doc=ctx.doc)
                     if geometry_error:
                         return make_tool_error(
                             f"Failed to apply shape_type {raw_input_type!r}: {geometry_error}",
@@ -1121,6 +1145,9 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
             if points is not None:
                 _write_points(shape, points)
             elif _is_line_shape_type(uno_type) and (width < 0 or height < 0):
+                # Once a LineShape is on the page, setSize with a negative span rescales/flips
+                # relative to its existing box (and Writer ignores negative direction), so
+                # endpoints must go through PolyPolygon instead.
                 _write_points(shape, ((x, y), (x + width, y + height)))
             if writer:
                 _try_writer_invalidate_and_pump(ctx.doc)
@@ -1129,7 +1156,7 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         except Exception:
             # Remove the half-built shape; execute_safe reports the error (or disposal).
             try:
-                page.remove(shape)
+                _remove_shapes(page, [shape], doc=ctx.doc)
             except Exception:
                 log.debug("remove half-built shape failed", exc_info=True)
             raise
@@ -1151,9 +1178,6 @@ def _execute_upsert_shape(ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         if custom_shape_type:
             result["custom_shape_engine"] = _ENHANCED_CUSTOM_SHAPE_ENGINE
             result["geometry_applied"] = bool(geometry_applied)
-            if geometry_error:
-                result["geometry_error"] = geometry_error
-                result["warning"] = f"Custom shape geometry failed: {geometry_error}"
         if failed_props:
             result["warnings"] = [f"Failed to apply properties: {', '.join(failed_props)}"]
         if _outside_page(page, shape):
@@ -1665,7 +1689,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                 create_kwargs["fill_color"] = node["fill_color"]
             result = _execute_upsert_shape(ctx, **create_kwargs)
             if result.get("status") != "ok":
-                _remove_shapes(page, tracked)
+                _remove_shapes(page, tracked, doc=ctx.doc)
                 return result
             warnings.extend(result.get("warnings", []))
             idx: int = result["index"]
@@ -1683,7 +1707,7 @@ class CreateDiagram(_AnyDocumentShapeTool):
                     conn_kwargs[key] = conn[key]
             result = _execute_connect_shapes(ctx, **conn_kwargs)
             if result.get("status") != "ok":
-                _remove_shapes(page, tracked)
+                _remove_shapes(page, tracked, doc=ctx.doc)
                 return result
             warnings.extend(result.get("warnings", []))
             conn_index: int = result["index"]
@@ -1864,16 +1888,21 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                     res = _execute_upsert_shape(ctx, **item, page=actual_idx)
                 except Exception as exc:
                     if not is_disposal(exc):
-                        _remove_shapes(page, created_shapes)
+                        _remove_shapes(page, created_shapes, doc=ctx.doc)
                     raise
                 if res.get("status") != "ok":
-                    _remove_shapes(page, created_shapes)
+                    _remove_shapes(page, created_shapes, doc=ctx.doc)
                     details = dict(res.get("details") or {})
                     details["item"] = idx_item
                     details["applied_edits"] = applied_edits
                     msg = f"Item {idx_item} failed: {res.get('error', 'unknown error')}"
+                    notes: list[str] = []
+                    if created_shapes:
+                        notes.append("shapes created in this batch were removed")
                     if applied_edits:
-                        msg += " (shapes created in this batch were removed; earlier edits remain)"
+                        notes.append("earlier edits remain")
+                    if notes:
+                        msg += f" ({'; '.join(notes)})"
                     return make_tool_error(msg, code=res.get("code", "INVALID_PARAM"), details=details)
 
                 if res.get("action") == "create":
@@ -1953,7 +1982,8 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
                         code="INVALID_PARAM",
                     )
 
-        # Delete deepest/highest indices first so earlier indices do not shift.
+        # Delete children before their group: removing the group first disposes its
+        # children, so a later remove on a child would fail.
         resolved.sort(key=lambda item: tuple(int(p) for p in str(item[0]).split(".")), reverse=True)
         has_group_member = any(isinstance(addr, str) for addr, _s, _p in resolved)
 
@@ -2095,6 +2125,11 @@ class PageGetInfo(_AnyDocumentShapeTool):
         if "style" in info:
             out["style"] = info["style"]
         if "fit_width" in kwargs and "fit_height" in kwargs:
+            if pw <= 0 or ph <= 0:
+                return make_tool_error(
+                    "Printable area is empty (margins are at least as large as the paper).",
+                    code="INVALID_PARAM",
+                )
             (fx, fy, fw, fh), scale = layout.fit_box(
                 (px, py, pw, ph),
                 kwargs["fit_width"],

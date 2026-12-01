@@ -2348,3 +2348,34 @@ def test_page_get_info_draw_uno(ctx, doc):
     assert info["origin"] == "page"
     assert info["fit"]["width"] <= info["printable"]["width"]
     assert info["fit"]["height"] <= info["printable"]["height"]
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_failed_preset_draw_cleanup_leaves_no_undo_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    before = ShapeCount().execute(tctx)["count"]
+    err = UpsertShape().execute(tctx, action="create", shape_type="octogon", x=1000, y=1000, width=2000, height=2000)
+    assert err["status"] == "error" and err["code"] == "INVALID_PARAM"
+    assert ShapeCount().execute(tctx)["count"] == before
+    um = doc.getUndoManager()
+    if um.isUndoPossible():
+        um.undo()
+    assert ShapeCount().execute(tctx)["count"] == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_z_order_front_with_writer_textbox_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    tb = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="tb_box", x=1000, y=1000, width=2000, height=1500)
+    assert tb["status"] == "ok", tb
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    tb_shape = settled_shape(page, tb["index"])
+    tb_shape.setPropertyValue("TextBox", True)
+
+    front = UpsertShape().execute(tctx, action="create", shape_type="rectangle", name="front_box", z="front", x=1500, y=1200, width=2000, height=1500)
+    assert front["status"] == "ok", front
+    assert front["index"] == page.getCount() - 1
+    assert page.getByIndex(page.getCount() - 1).Name == "front_box"
+    assert page.getByIndex(0).Name == "tb_box"
