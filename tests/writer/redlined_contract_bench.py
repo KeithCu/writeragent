@@ -83,6 +83,7 @@ def _tool_runner(ctx: Any) -> tuple[Any, Any]:
 
 
 def _run_case(ctx: Any, tools: Any, services: Any, case: dict[str, Any]) -> dict[str, Any]:
+    from plugin.framework.scratch_writer import close_scratch_document  # in-function: only valid after _use_checkout_plugin
     from plugin.framework.tool import ToolContext  # in-function: only valid after _use_checkout_plugin
 
     desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
@@ -123,7 +124,7 @@ def _run_case(ctx: Any, tools: Any, services: Any, case: dict[str, Any]) -> dict
             )
         return out
     finally:
-        doc.close(True)
+        close_scratch_document(doc)
 
 
 class _MainThreadCall(unohelper.Base, XCallback):

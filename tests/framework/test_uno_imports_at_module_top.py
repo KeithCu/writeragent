@@ -1,4 +1,5 @@
-"""``from com.sun.star…`` imports in plugin/ must live at module top.
+"""``from com.sun.star…`` imports in plugin/ and tests/*_uno.py must live at module top,
+and tests/ must not call bare doc.close(True).
 
 PyUNO's ``_uno_import`` (``pyuno/source/module/uno.py:_uno_import``) keeps the
 caught ``ImportError`` in ``py_import_exc``, so every function-level
@@ -40,11 +41,12 @@ ALLOWED_UNO_MODULE: set[str] = {
 }
 
 
-ALLOWED_UNO_TEST_IMPORTS: set[str] = {
-    # test_shapes_uno.py is not yet swept.
-    "tests/draw/test_shapes_uno.py::test_writer_inline_shape_align_distribute_uno",
-    "tests/draw/test_shapes_uno.py::test_writer_inline_shape_upsert_x_refused_uno",
-    "tests/draw/test_shapes_uno.py::test_writer_delete_grouped_text_boxes_uno",
+ALLOWED_BARE_CLOSE: set[str] = {
+    # The close helpers themselves: every other test closes UNO docs through these.
+    "tests/testing_utils.py::close_draw_family_doc",
+    "tests/testing_utils.py::TestingFactory.close_doc",
+    # Test stub class, not a UNO document.
+    "tests/doc_stubs.py::CalcDocStub.dispose",
 }
 
 
@@ -92,24 +94,39 @@ def test_uno_imports_at_module_top() -> None:
 
 def test_uno_tests_css_imports_at_module_top() -> None:
     css_found, _mod_found = _find_function_level_uno_imports(ROOT / "tests", "*_uno.py")
-    assert css_found - ALLOWED_UNO_TEST_IMPORTS == set()
+    assert css_found == set()
+
+
+def _find_bare_close(
+    node: ast.AST,
+    rel: str,
+    scope: list[str],
+    found: list[str],
+) -> None:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            _find_bare_close(child, rel, [*scope, child.name], found)
+        else:
+            if (
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Attribute)
+                and child.func.attr == "close"
+                and len(child.args) == 1
+                and not child.keywords
+                and isinstance(child.args[0], ast.Constant)
+                and child.args[0].value is True
+            ):
+                qual = f"{rel}::{'.'.join(scope)}" if scope else rel
+                if qual not in ALLOWED_BARE_CLOSE:
+                    found.append(f"{rel}:{child.lineno}")
+            _find_bare_close(child, rel, scope, found)
 
 
 def test_uno_tests_no_bare_close() -> None:
-    """Extra docs in *_uno.py must close through TestingFactory.close_doc or close_scratch_document."""
+    """Extra UNO docs in tests/ must close through TestingFactory.close_doc or close_scratch_document (both pause automatic GC around close(True); see close_scratch_document)."""
     bare: list[str] = []
-    for path in sorted((ROOT / "tests").rglob("*_uno.py")):
+    for path in sorted((ROOT / "tests").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "close"
-                and len(node.args) == 1
-                and not node.keywords
-                and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value is True
-            ):
-                bare.append(f"{rel}:{node.lineno}")
+        _find_bare_close(tree, rel, [], bare)
     assert bare == []

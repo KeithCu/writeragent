@@ -12,7 +12,9 @@ import tempfile
 import time
 
 import uno
+from com.sun.star.awt import Size
 from com.sun.star.beans import PropertyValue
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.doc.compound_undo import undo_titles
 from plugin.draw.bridge import DrawBridge
@@ -1509,7 +1511,6 @@ def test_writer_group_of_text_frames_is_an_error(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_delete_grouped_text_boxes_uno(ctx, doc):
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
     from tests.writer.docx_objects_fixture import build_grouped_text_boxes
 
     for anchor in (AT_PARAGRAPH, AS_CHARACTER):
@@ -1599,8 +1600,6 @@ def test_writer_group_frame_rejected_and_hidden_shape_warning_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_inline_shape_upsert_x_refused_uno(ctx, doc):
-    from com.sun.star.awt import Size
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
     from tests.writer.docx_objects_fixture import build_grouped_text_boxes
 
     text = doc.getText()
@@ -1837,9 +1836,6 @@ def test_writer_delete_group_member_while_recording_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_writer_inline_shape_align_distribute_uno(ctx, doc):
-    from com.sun.star.awt import Size
-    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
-
     text = doc.getText()
     text.setString("Hello world ")
     inline_shapes = []
