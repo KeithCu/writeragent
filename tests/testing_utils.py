@@ -401,6 +401,36 @@ def skip_windows_awt_top_dialog(reason: str) -> None:
     )
 
 
+def set_uno_dialog_visible(dlg: Any, visible: bool) -> None:
+    """Show or hide a ``UnoControlDialog`` via its peer without holding ``UnoControlContainer::GetMutex()``.
+
+    Avoids the Windows URP ``GetMutex`` / ``SendMessageW`` deadlock; see
+    ``docs/framework/uno-test-lifecycle.md`` (Windows URP ``UnoControlDialog.setVisible`` /
+    ``dispose`` deadlock).
+    """
+    dlg.getPeer().setVisible(visible)
+
+
+def dispose_uno_dialog(dlg: Any) -> None:
+    """Tear down a ``UnoControlDialog`` over URP without deadlocking or freeing ``ImplFrameData`` early.
+
+    Child controls share the dialog frame's ``ImplFrameData`` (``vcl/source/window/stacking.cxx``)
+    and read or clear it during ``Window::dispose`` (``vcl/source/window/window.cxx``), so children
+    must be disposed before the top-level peer. Disposing the peer before ``dlg.dispose()`` keeps
+    ``WinSalInstance::DestroyFrame`` out from under ``UnoControlContainer::dispose``'s
+    ``GetMutex()`` guard.
+    """
+    # Shared helper: callers may dispose a dialog that was never mapped or already lost its peer.
+    peer = dlg.getPeer()
+    if peer is not None:
+        peer.setVisible(False)
+    for ctrl in dlg.getControls():
+        ctrl.dispose()
+    if peer is not None:
+        peer.dispose()
+    dlg.dispose()
+
+
 def note_windows_hidden_open_bitmap(err: str | None) -> None:
     """Record a Windows Hidden bitmap so later sibling opens skip."""
     if not windows_hidden_open_bitmap_err(err):
