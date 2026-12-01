@@ -6,11 +6,17 @@
 
 from __future__ import annotations
 
+import ast
+import importlib.util
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from scripts.librepy_bundle_paths import collect_librepy_plugin_paths
+from scripts.strip_code import should_skip_strip
 
 
 from plugin.scripting.document_scripts import (
@@ -34,6 +40,7 @@ from plugin.scripting.document_scripts import (
     get_user_scripts,
     handle_editor_script_message,
     new_script_name_error,
+    read_only_helper_message,
     resolve_run_script_selection,
     resolve_script_picker_entry,
     save_script_to_origin,
@@ -48,6 +55,7 @@ from plugin.scripting.domain_registry import (
     SCRIPT_ORIGIN_USER,
     parse_picker_display_name,
 )
+from plugin.scripting.sample_scripts import supports_samples_manual
 from tests.writer.test_document_helpers import _DocWithUserDefinedProperties, _UserDefinedProperties
 
 
@@ -1462,3 +1470,103 @@ def test_save_selected_script_builtin_skips_closed_document():
         assert save_selected_script(doc, "[Vision] extract_text", "x", allow_builtin_skip=False) == read_only_helper_message()
         with pytest.raises(DocumentDisposedError):
             save_selected_script(doc, "[Doc] Report", "x")
+
+
+def _mock_doc_for_service(service_name: str) -> MagicMock:
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda svc: svc == service_name
+    doc.getURL.return_value = ""
+    return doc
+
+
+@pytest.mark.parametrize(
+    "service_name",
+    [
+        "com.sun.star.text.TextDocument",
+        "com.sun.star.drawing.DrawingDocument",
+        "com.sun.star.presentation.PresentationDocument",
+    ],
+)
+def test_build_scripts_list_includes_samples_section_and_matches_disk(service_name: str):
+    repo_root = Path(__file__).resolve().parents[2]
+    samples_dir = repo_root / "plugin" / "scripting" / "samples"
+    expected_bodies = {
+        "[Samples] LowPolySunset": (samples_dir / "low_poly_sunset.py").read_text(encoding="utf-8"),
+        "[Samples] Penguin E-Bike": (samples_dir / "penguin_ebike.py").read_text(encoding="utf-8"),
+    }
+
+    doc = _mock_doc_for_service(service_name)
+    with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
+        "plugin.framework.config.save"
+    ):
+        msg = build_scripts_list_message(session_doc=doc, session_doc_url=None)
+        items, merged, origin_map = build_xdl_script_picker_state(doc, {})
+
+    samples = next((s for s in msg["sections"] if s["id"] == "samples"), None)
+    assert samples is not None
+    assert samples["scripts"] == expected_bodies
+    for display_name, body in expected_bodies.items():
+        assert display_name in items
+        assert merged[display_name] == body
+        assert origin_map[display_name] == "samples"
+    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
+        assert save_selected_script(doc, "[Samples] LowPolySunset", "x", allow_builtin_skip=False) == read_only_helper_message()
+
+
+def test_samples_section_excluded_for_calc_none_and_librepy():
+    assert supports_samples_manual(None) is False
+
+    calc_doc = _mock_doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
+    with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
+        "plugin.framework.config.save"
+    ):
+        calc_msg = build_scripts_list_message(session_doc=calc_doc, session_doc_url=None)
+    assert all(s["id"] != "samples" for s in calc_msg["sections"])
+
+    real_find_spec = importlib.util.find_spec
+
+    def _without_api(name: str, package=None):
+        if name == "plugin.scripting.writeragent_api":
+            return None
+        return real_find_spec(name, package)
+
+    for service_name in ("com.sun.star.text.TextDocument", "com.sun.star.drawing.DrawingDocument"):
+        doc = _mock_doc_for_service(service_name)
+        with patch("importlib.util.find_spec", side_effect=_without_api), patch(
+            "plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""
+        ), patch("plugin.framework.config.save"):
+            assert supports_samples_manual(doc) is False
+            msg = build_scripts_list_message(session_doc=doc, session_doc_url=None)
+        assert all(s["id"] != "samples" for s in msg["sections"])
+
+
+def test_sample_scripts_compile_and_obey_invariants():
+    repo_root = Path(__file__).resolve().parents[2]
+    samples_dir = repo_root / "plugin" / "scripting" / "samples"
+    librepy_paths = set(collect_librepy_plugin_paths(str(repo_root)))
+
+    for filename in ("low_poly_sunset.py", "penguin_ebike.py"):
+        path = samples_dir / filename
+        source = path.read_text(encoding="utf-8")
+        compile(source, str(path), "exec")
+        tree = ast.parse(source, filename=str(path))
+        # Drawing samples must not assign top-level `result` (Run Python Script inserts `result`).
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                assert all(not (isinstance(t, ast.Name) and t.id == "result") for t in node.targets), filename
+        rel = f"plugin/scripting/samples/{filename}"
+        assert rel not in librepy_paths
+        assert should_skip_strip(rel) is True
+
+    sunset_tree = ast.parse((samples_dir / "low_poly_sunset.py").read_text(encoding="utf-8"))
+    imported = {
+        alias.name
+        for node in ast.walk(sunset_tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {
+        node.module
+        for node in ast.walk(sunset_tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    assert "numpy" not in imported

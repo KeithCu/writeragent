@@ -6,7 +6,10 @@
 # the Free Software Foundation, either version 3 of the License, or
 # (at your option) any later version.
 
+import sys
+
 import plugin.scripting.writeragent_api as api
+from plugin.scripting.sample_scripts import get_sample_script_templates
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 
@@ -154,3 +157,50 @@ def test_image_get_array_draw_page_uno(ctx, doc):
         assert bool(red.any()), "Expected red pixels from rendered rectangle"
     finally:
         api.call_host_tool = orig
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_sample_scripts_draw_uno(ctx, doc):
+    orig_call = api.call_host_tool
+    orig_wa = sys.modules.get("writeragent")
+    api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
+    sys.modules["writeragent"] = api
+    try:
+        api.shape.upsert(
+            "create",
+            shape_type="rectangle",
+            name="KeepMe",
+            origin="page",
+            x=1000,
+            y=1000,
+            width=1500,
+            height=1000,
+            fill_color="#00AA00",
+        )
+        templates = get_sample_script_templates()
+
+        # Run LowPolySunset in batch mode twice; verify 188 polygons, group name, and KeepMe survival.
+        sunset_ns: dict = {"__name__": "low_poly_sunset"}
+        exec(compile(templates["LowPolySunset"], "low_poly_sunset.py", "exec"), sunset_ns)
+        assert "result" not in sunset_ns
+        sunset_ns["BATCH_CREATE"] = True
+        first_run = sunset_ns["main"]()
+        assert first_run["errors"] == [], first_run
+        assert first_run["group_err"] is None, first_run
+        assert first_run["pieces_created"] == 188, first_run
+
+        second_run = sunset_ns["main"]()
+        assert second_run["errors"] == [], second_run
+        assert second_run["group_err"] is None, second_run
+        assert second_run["pieces_created"] == 188, second_run
+
+        top_names = [s["name"] for s in api.shape.get_summary()["shapes"] if isinstance(s["index"], int)]
+        assert top_names.count("KeepMe") == 1, top_names
+        assert top_names.count("LowPolySunset") == 1, top_names
+    finally:
+        api.call_host_tool = orig_call
+        if orig_wa is None:
+            sys.modules.pop("writeragent", None)
+        else:
+            sys.modules["writeragent"] = orig_wa

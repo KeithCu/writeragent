@@ -37,6 +37,8 @@ LIBREPY_PLUGIN_DIRS: dict[str, tuple[str, ...]] = {
         "audio_silence_detector.py",
         "audio_recorder_service.py",
         "writeragent_api.py",
+        "samples/low_poly_sunset.py",
+        "samples/penguin_ebike.py",
     ),
     "plugin/vision/": ("vision_tools.py",),
     "plugin/contrib/scripting/assets/editor/": (),

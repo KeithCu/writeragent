@@ -65,6 +65,7 @@ LOGGER_STRIP_ATTRS: frozenset[str] = frozenset({"debug", "info"})
 
 EXCLUDED_STRIP_PATTERNS: list[str] = [
     "plugin/lib/",
+    "plugin/scripting/samples/",
     "plugin/testing_runner.py",
     "plugin/tests/",
     "tests/",
