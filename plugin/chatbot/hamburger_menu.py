@@ -93,7 +93,7 @@ def show_hamburger_menu(ctx: Any, frame: Any, button_ctrl: Any) -> None:
 
         # Settings & Servers with Dynamic MCP Status
         pos = add_item(popup, _("Settings"), "main.settings", pos, STOCK_ICON_SETTINGS)
-        pos = add_item(popup, _("Vision OCR Settings..."), "vision.open_settings", pos)
+        pos = add_item(popup, _("OCR settings..."), "vision.open_settings", pos)
 
         from plugin.app import get_menu_icon, get_menu_text, tests_bundled
 

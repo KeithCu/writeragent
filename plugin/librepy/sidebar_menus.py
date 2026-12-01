@@ -43,7 +43,7 @@ def _librepy_hamburger_specs() -> tuple[tuple[str, str, str | None, str], ...]:
         (_("Insert LaTeX Math..."), "writer.insert_latex_dialog", STOCK_ICON_MATH, "writer"),
         (_("Text Analytics..."), "textanalytics.open_dialog", None, "writer"),
         (_("Settings"), "main.settings", STOCK_ICON_SETTINGS, "always"),
-        (_("Vision OCR Settings..."), "vision.open_settings", None, "always"),
+        (_("OCR settings..."), "vision.open_settings", None, "always"),
         (_("Reset Python Session"), "scripting.reset_python_session", None, "always"),
         (_("Run All"), "notebook.run_all", None, "notebook"),
         (_("Run From Here"), "notebook.run_from_here", None, "notebook"),

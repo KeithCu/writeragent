@@ -91,7 +91,7 @@
           </node>
           <node oor:name="M07" oor:op="replace">
             <prop oor:name="Title">
-              <value xml:lang="en-US">Vision OCR Settings...</value>
+              <value xml:lang="en-US">OCR settings...</value>
             </prop>
             <prop oor:name="URL">
               <value>org.extension.librepy:vision.open_settings</value>
