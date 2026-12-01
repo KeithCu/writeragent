@@ -183,6 +183,7 @@ def _redline_upper_bound(
         if bounds is None:
             break
         start = bounds[1]
+        # SwXTextRange pairs use the node-order fast path; guard with same_text if a cursor is ever passed.
         cmp = uno_read(lambda: text.compareRegionStarts(start, target_end), None, object_type="TextRange")
         if cmp is None:
             break
@@ -273,6 +274,8 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
         if not strict:
             return bounds_cover(bounds, text_range)
         text, start, end = bounds
+        if not same_text(text, text_range):
+            return False
         return uno_read(
             lambda: text.compareRegionStarts(start, text_range) > 0 and text.compareRegionEnds(text_range, end) > 0,
             False,
@@ -302,6 +305,7 @@ def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[se
         author: str | None = None
         for idx, (r_start, r_end) in enumerate(bounds):
             # compareRegionStarts(a, b): 1 when a starts before b.
+            # SwXTextRange pairs use the node-order fast path; guard with same_text if a cursor is ever passed.
             if uno_read(
                 lambda: text.compareRegionStarts(start, r_end) > 0 and text.compareRegionStarts(r_start, end) > 0,
                 False,
