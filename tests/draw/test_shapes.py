@@ -2315,10 +2315,10 @@ def test_single_create_skips_extra_walks_and_zero_rotation():
         s.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
         s.getPosition.return_value = _Pos(100, 100)
         s.getSize.return_value = _Size(200, 200)
-        s.getPropertyValue.side_effect = lambda prop: (
+        s.getPropertyValue.side_effect = lambda prop, _s=s: (
             (SimpleNamespace(Name="ViewBox", Value=object()),)
             if prop == "CustomShapeGeometry"
-            else 0
+            else (shapes_on_page.index(_s) if prop == "ZOrder" else 0)
         )
         created_mocks.append(s)
         return s
@@ -2419,10 +2419,10 @@ def test_upsert_many_unnamed_draw_reuses_name_cache_without_per_item_walks():
         s.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
         s.getPosition.return_value = _Pos(100, 100)
         s.getSize.return_value = _Size(200, 200)
-        s.getPropertyValue.side_effect = lambda prop: (
+        s.getPropertyValue.side_effect = lambda prop, _s=s: (
             (SimpleNamespace(Name="ViewBox", Value=object()),)
             if prop == "CustomShapeGeometry"
-            else 0
+            else (shapes_on_page.index(_s) if prop == "ZOrder" else 0)
         )
         return s
 

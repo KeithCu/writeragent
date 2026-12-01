@@ -598,17 +598,6 @@ def test_ensure_shape_name_uses_highest_number_plus_one():
     assert ensure_shape_name(page, named) == "Custom"
     assert named.Name == "Custom"
 
-    # Passing existing_names avoids walking the page (including an empty cache).
-    class _NoWalkPage:
-        def getCount(self) -> int:
-            raise AssertionError("should not walk page when existing_names is provided")
-
-    no_walk_page = _NoWalkPage()
-    first = _Shape("RectangleShape", name="")
-    assert ensure_shape_name(no_walk_page, first, existing_names=set()) == "Shape1"
-    second = _Shape("RectangleShape", name="")
-    assert ensure_shape_name(no_walk_page, second, existing_names={"Shape1", "Shape9"}) == "Shape10"
-
 
 def test_ensure_shape_name_uses_caller_names_instead_of_page_walk():
     unnamed = _Shape("RectangleShape", name="")
@@ -616,6 +605,17 @@ def test_ensure_shape_name_uses_caller_names_instead_of_page_walk():
 
     assert ensure_shape_name(page, unnamed, names=["Shape2"]) == "Shape3"
     assert unnamed.Name == "Shape3"
+
+    # An empty names cache still skips walking the page.
+    class _NoWalkPage:
+        def getCount(self) -> int:
+            raise AssertionError("should not walk page when names is provided")
+
+    no_walk_page = _NoWalkPage()
+    first = _Shape("RectangleShape", name="")
+    assert ensure_shape_name(no_walk_page, first, names=set()) == "Shape1"
+    second = _Shape("RectangleShape", name="")
+    assert ensure_shape_name(no_walk_page, second, names={"Shape1", "Shape9"}) == "Shape10"
 
 
 def test_normalize_negative_span():
