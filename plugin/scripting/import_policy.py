@@ -32,15 +32,30 @@ _ALLOW_ALL_NOTE = (
     "All other non-internal imports are allowed. Extra modules in Settings override this list; "
     "each also allows name.*."
 )
-_BLOCKED_SYNTAX_COMPACT = (
-    "Blocked syntax: global, nonlocal, yield / yield from, async / await, match, :=, except*, "
-    "type aliases, and @decorators."
-)
-_BLOCKED_SYNTAX_FULL = (
-    "Blocked Python syntax: global, nonlocal, yield / yield from, "
-    "async / await (async def, async for, async with, await), match, walrus (:=), "
-    "except* (TryStar), type aliases (TypeAlias), and @decorators."
-)
+# Maps every AST stmt/expr node type absent from local_python_executor._HANDLERS
+# to (compact_label, full_label). Tested against AST subclasses in test_import_policy.
+BLOCKED_SYNTAX_LABELS: dict[str, tuple[str, str]] = {
+    "Global": ("global", "global"),
+    "Nonlocal": ("nonlocal", "nonlocal"),
+    "Yield": ("yield", "yield"),
+    "YieldFrom": ("yield from", "yield from"),
+    "AsyncFunctionDef": ("async/await", "async / await (async def, async for, async with, await)"),
+    "AsyncFor": ("async/await", "async / await (async def, async for, async with, await)"),
+    "AsyncWith": ("async/await", "async / await (async def, async for, async with, await)"),
+    "Await": ("async/await", "async / await (async def, async for, async with, await)"),
+    "Match": ("match", "match"),
+    "NamedExpr": (":=", "walrus (:=)"),
+    "TryStar": ("except*", "except* (TryStar)"),
+    "TypeAlias": ("type aliases", "type aliases (TypeAlias)"),
+}
+
+
+def _format_blocked_syntax(*, compact: bool) -> str:
+    idx = 0 if compact else 1
+    items = list(dict.fromkeys(pair[idx] for pair in BLOCKED_SYNTAX_LABELS.values()))
+    items.append("@decorators")
+    prefix = "Blocked syntax" if compact else "Blocked Python syntax"
+    return f"{prefix}: {', '.join(items[:-1])}, and {items[-1]}."
 
 
 def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
@@ -67,7 +82,7 @@ def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
             "Host-escape modules, running programs, networking, and file read/write access are blocked "
             f"unless enabled in Settings; a blocked import's error names the setting. {_ALLOW_ALL_NOTE}"
         )
-        parts.append(_BLOCKED_SYNTAX_COMPACT)
+        parts.append(_format_blocked_syntax(compact=True))
     else:
         host_escape = (
             ", ".join(
@@ -88,7 +103,7 @@ def format_venv_import_policy_for_prompt(*, compact: bool = False) -> str:
             "open (builtin, io, codecs, _pyio), pathlib reads and mutations, and os file reads (listdir, scandir, stat, walk)."
         )
         parts.append(_ALLOW_ALL_NOTE)
-        parts.append(_BLOCKED_SYNTAX_FULL)
+        parts.append(_format_blocked_syntax(compact=False))
 
     return " ".join(parts)
 

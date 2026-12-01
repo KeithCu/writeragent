@@ -1364,15 +1364,14 @@ def test_venv_worker_blocked_statements_include_line_and_traceback():
         res_global = mgr.execute(ExecRequest(code='y = 1\nglobal x\nresult = 2', timeout_sec=10))
         assert res_global['status'] == 'error'
         assert res_global.get('code') == 'VENV_EXEC_ERROR'
-        assert 'Global is not supported on line 2.' in res_global.get('message', '')
-        assert 'global x' in res_global.get('message', '')
+        assert res_global.get('message') == 'Global is not supported on line 2.'
         assert 'File "<sandbox>", line 2, in <module>' in res_global.get('traceback', '')
         assert 'global x' in res_global.get('traceback', '')
 
         res_dec = mgr.execute(ExecRequest(code='x = 1\n@dec\ndef f():\n    return 1', timeout_sec=10))
         assert res_dec['status'] == 'error'
         assert res_dec.get('code') == 'VENV_EXEC_ERROR'
-        assert 'Decorators are not supported in the sandbox on line 2.' in res_dec.get('message', '')
+        assert res_dec.get('message') == 'Decorators are not supported in the sandbox on line 2.'
         assert 'File "<sandbox>", line 2, in <module>' in res_dec.get('traceback', '')
         assert '@dec' in res_dec.get('traceback', '')
     finally:

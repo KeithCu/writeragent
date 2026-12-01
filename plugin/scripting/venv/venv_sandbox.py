@@ -71,7 +71,7 @@ from plugin.scripting.venv.to_wire import UnsupportedResultTypeError, plot_image
 from plugin.scripting.venv import optional_import
 from plugin.framework.ipc import UserStopped
 from plugin.framework.constants import auto_imports
-from plugin.scripting.editor_errors import format_sandbox_traceback
+from plugin.scripting.sandbox_cache import rejection_lineno
 from plugin.scripting.venv.results import DEFER_TIMEOUT_FINALIZE, error_result
 from plugin.scripting.sandbox import (
     FILE_BLOCKED_MODULES,
@@ -1118,15 +1118,27 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
 
 
 def _static_rejection_traceback(message: str, code: str, *, filename: str) -> str:
-    """Build a <sandbox> traceback when pre-execution AST validation rejects *code*."""
-    first_line = message.splitlines()[0] if message else ""
-    match = re.search(r" on line (\d+)\.", first_line)
-    if not match:
+    """Build a <sandbox> traceback when pre-execution AST validation rejects *code*.
+
+    The pre-check fails before evaluation, so there are no live user frames for
+    ``local_python_executor._format_user_frames``; ``evaluate_python_code``
+    (in contrib) raises ``InterpreterError(hot.error)`` as a plain string, so we
+    recover the line number via ``rejection_lineno``.
+    """
+    lineno = rejection_lineno(message)
+    if lineno is None:
         return ""
-    lineno = int(match.group(1))
+    first_line = message.splitlines()[0] if message else ""
     lines = code.splitlines()
-    source_line = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
-    return format_sandbox_traceback(filename, lineno, source_line, "InterpreterError", first_line)
+    source_line = lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
+    tb_lines = [
+        "Traceback (most recent call last):",
+        f'  File "{filename}", line {lineno}, in <module>',
+    ]
+    if source_line:
+        tb_lines.append(f"    {source_line}")
+    tb_lines.append(f"InterpreterError: {first_line}" if first_line else "InterpreterError")
+    return "\n".join(tb_lines)
 
 
 def _fail_cell(
@@ -1250,6 +1262,9 @@ def _run_on_executor(
         user_tb = e.user_traceback
         if not user_tb:
             user_tb = _static_rejection_traceback(hinted_message, code, filename=filename)
+            if user_tb:
+                # Keep the message to the single header line since user_tb already carries the source line.
+                hinted_message = hinted_message.splitlines()[0]
         if user_tb and hint:
             user_tb = f"{user_tb}\nHint: {hint}"
         return _fail_cell(

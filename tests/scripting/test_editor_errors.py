@@ -234,12 +234,12 @@ def test_editor_error_markers_use_final_exception_of_chain():
     assert markers[0]["line"] == 4
 
 
-def test_format_sandbox_traceback_and_markers() -> None:
-    from plugin.scripting.editor_errors import format_sandbox_traceback
-
-    tb = format_sandbox_traceback("<sandbox>", 2, "  global x", "InterpreterError", "Global is not supported on line 2.")
-    assert 'File "<sandbox>", line 2, in <module>' in tb
-    assert "    global x" in tb
-    assert tb.endswith("InterpreterError: Global is not supported on line 2.")
-    markers = editor_error_markers("Global is not supported on line 2.\nglobal x", tb, "x = 1\nglobal x\nresult = 2")
+def test_editor_error_markers_blocked_statement_traceback() -> None:
+    tb = (
+        "Traceback (most recent call last):\n"
+        '  File "<sandbox>", line 2, in <module>\n'
+        "    global x\n"
+        "InterpreterError: Global is not supported on line 2."
+    )
+    markers = editor_error_markers("Global is not supported on line 2.", tb, "x = 1\nglobal x\nresult = 2")
     assert markers == [{"line": 2, "message": "Global is not supported on line 2.", "severity": "error"}]

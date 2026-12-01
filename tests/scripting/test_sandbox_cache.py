@@ -215,6 +215,13 @@ def test_syntax_error_caret_is_under_offset() -> None:
     assert "line None" not in entry.error
 
 
+def test_syntax_error_last_line_without_newline() -> None:
+    entry = get_hot_entry("x = 1\ny = (", list(BASE_BUILTIN_MODULES))
+    assert entry.error is not None
+    assert entry.error.startswith("Code parsing failed on line 2 due to: SyntaxError:")
+    assert entry.error.endswith("y = (\n" + (" " * 4) + "^")
+
+
 def test_null_byte_source_is_parse_error() -> None:
     build = getattr(hot_cache._build_entry, "__wrapped__", hot_cache._build_entry)
     source = "result = 1\0"
@@ -316,6 +323,7 @@ def test_all_ast_stmt_and_expr_subclasses_covered() -> None:
         if node_cls in _HANDLERS or node_cls is ast.ExceptHandler or issubclass(node_cls, ast.Constant):
             continue
         instance = node_cls.__new__(node_cls)
+        instance.lineno = 1
         mod = ast.Module(body=[cast("ast.stmt", instance)], type_ignores=[])
         err = validate_sandbox_ast(mod, imports)
         assert err is not None and f"{node_cls.__name__} is not supported" in err
