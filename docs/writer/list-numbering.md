@@ -65,7 +65,8 @@ project does not turn it on for these tests.
   items not seen by the body walk (such as lists in text frames or footnotes),
   `data-lo-list-id` is omitted for the whole read. On write, `ListId` and
   `NumberingStyleName` are set together so items stay in their list; an unknown
-  `data-lo-list-id` starts a new list with that id.
+  `data-lo-list-id` on every item of a list is how to start a new list with that id
+  (omitting `data-lo-list-id` joins the numbering style's default list).
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

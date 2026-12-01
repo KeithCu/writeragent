@@ -58,6 +58,7 @@ def test_decode_lo_css_class_suffix():
     assert decode_lo_css_class_suffix("Table_20_Contents") == "Table Contents"
     assert decode_lo_css_class_suffix("Caption") == "Caption"
     assert decode_lo_css_class_suffix("Standard") == "Standard"
+    assert decode_lo_css_class_suffix("Note_2019_s") == "Note\u2019s"
     assert decode_lo_css_class_suffix(b"") == ""
     assert decode_lo_css_class_suffix(None) == ""
 
@@ -1048,3 +1049,67 @@ def test_list_item_paragraph_gets_style_and_para_tokens():
     assert '<p class="P2" data-lo-style="ListParagraph" data-lo-para="text-align:justify">Autostyle item</p>' in out
     assert '<p class="Clause_20_Num" data-lo-style="ClauseNum">Named item</p>' in out
     assert '<p class="P2">Table item</p>' in out
+
+
+def test_css_class_suffix_dot_and_unicode_escapes():
+    xhtml = (
+        "<html><head><style>"
+        ".paragraph-Heading_20_1{ font-weight:bold; }"
+        ".paragraph-Clause_Num{ margin-left:1cm; }"
+        ".paragraph-Note_2019_s{ font-style:italic; }"
+        ".paragraph-A_5f_B{ color:#111111; }"
+        "</style></head><body>"
+        '<h1 class="paragraph-Heading_20_1">Title</h1>'
+        '<p class="paragraph-Clause_Num">Dotted</p>'
+        '<ol><li><p class="Clause_Num">List dotted</p></li></ol>'
+        '<p class="paragraph-Note_2019_s">Curly</p>'
+        '<p class="paragraph-A_5f_B">Underscore</p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml)
+    assert '<h1 data-lo-style="Heading1">Title</h1>' in out
+    assert '<p data-lo-style="Clause.Num">Dotted</p>' in out
+    assert '<p class="Clause_Num" data-lo-style="Clause.Num">List dotted</p>' in out
+    assert '<p data-lo-style="Note\u2019s">Curly</p>' in out
+    assert '<p data-lo-style="A_B">Underscore</p>' in out
+
+
+def test_autostyle_list_paragraph_inherits_parent_list_style():
+    xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1">Inherited</p></li></ol>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P1": "Clause_2e_Num"},
+        autostyle_list_styles={"Clause_2e_Num": "Numbering 123"},
+        list_paragraphs=[("Numbering 123", "listA")],
+    )
+    assert 'data-lo-style="Clause.Num"' in out
+    assert 'data-lo-list="Numbering 123"' in out
+    assert 'data-lo-list-id="listA"' in out
+
+
+def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
+    xhtml = (
+        "<html><head><style>"
+        ".paragraph-Framecontents{ font-size:10pt; }"
+        "</style></head><body>"
+        "<ol>"
+        '<li><div class="P2"><div class="graphic-fr1">'
+        '<div class="box"><p class="paragraph-Framecontents">Box</p></div>'
+        "</div>Item with image</div></li>"
+        '<li><p class="P2">Second item</p></li>'
+        "</ol>"
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P2": "Standard"},
+        autostyle_list_styles={"P2": "Numbering 123"},
+        list_paragraphs=[("Numbering 123", "listA"), ("Numbering 123", "listA")],
+    )
+    assert '<div class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">' in out
+    assert '<p data-lo-style="Framecontents">Box</p>' in out
+    assert '<p class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">Second item</p>' in out

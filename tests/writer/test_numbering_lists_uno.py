@@ -734,3 +734,69 @@ def test_unknown_list_id_starts_its_own_list_uno(ctx, doc):
     assert by_text["Fresh"]["ListLabelString"] == "1."
     assert by_text["Fresh"]["ListId"] == "listFromElsewhere"
     assert by_text["Fresh"]["ListId"] != by_text["Alpha one"]["ListId"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_list_item_with_inline_image_preserves_other_list_ids_uno(ctx, doc):
+    """An inline image in one list item exports as a <div> that must still count toward list IDs."""
+    import base64
+    import os
+    import tempfile
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+        f.write(png)
+        img_path = f.name
+
+    try:
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+        text.insertString(cur, "Alpha one", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Alpha two", False)
+
+        graphic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        graphic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        graphic.setPropertyValue(
+            "AnchorType", uno.Enum("com.sun.star.text.TextContentAnchorType", "AS_CHARACTER")
+        )
+        text.insertTextContent(cur, graphic, False)
+
+        text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("NumberingStyleName", "")
+        text.insertString(cur, "Separator", False)
+
+        for idx, body in enumerate(("Beta one", "Beta two")):
+            text.insertControlCharacter(cur, 0, False)
+            cur.setPropertyValues(("ListId", "NumberingStyleName"), ("listBetaImage", "Numbering 123"))
+            if idx == 0:
+                cur.setPropertyValue("ParaIsNumberingRestart", True)
+            text.insertString(cur, body, False)
+
+        tool_ctx = native_writer_tool_context(doc, ctx)
+        read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+        assert read_res.get("status") == "ok", read_res
+        xhtml = read_res.get("content") or ""
+        assert 'data-lo-list-id="listBetaImage"' in xhtml, xhtml
+
+        write_res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=xhtml)
+        assert write_res.get("status") == "ok", write_res
+
+        by_text = {p["text"]: p for p in _iter_paras(doc)}
+        alpha_id = by_text["Alpha one"]["ListId"]
+        beta_id = by_text["Beta one"]["ListId"]
+        assert alpha_id and beta_id and alpha_id != beta_id
+        assert by_text["Alpha two"]["ListId"] == alpha_id
+        assert by_text["Beta two"]["ListId"] == beta_id
+        assert by_text["Alpha one"]["ListLabelString"] == "1."
+        assert by_text["Alpha two"]["ListLabelString"] == "2."
+        assert by_text["Beta one"]["ListLabelString"] == "1."
+        assert by_text["Beta two"]["ListLabelString"] == "2."
+    finally:
+        if os.path.exists(img_path):
+            os.unlink(img_path)

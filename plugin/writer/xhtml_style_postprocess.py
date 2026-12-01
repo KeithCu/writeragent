@@ -60,13 +60,27 @@ _BODY_AUTOSTYLE_RE = re.compile(r"\bparagraph-P\d+(?![A-Za-z0-9_\-])")
 
 @deal.post(lambda result: isinstance(result, str))
 def decode_lo_css_class_suffix(suffix: str) -> str:
-    """Reverse ODF URL-style encoding in a CSS class suffix (``Heading_20_1`` -> ``Heading 1``)."""
+    """Reverse ODF URL-style encoding in a style name (``Heading_20_1`` -> ``Heading 1``)."""
     # re.sub on unbounded suffix hangs deep check.
     # crosshair: off
     # Plain str only — CrossHair LazyIntSymbolicStr is isinstance(str) but breaks re.sub.
     if type(suffix) is not str:
         return ""
-    return re.sub(r"_([0-9a-fA-F]{2})_", lambda m: chr(int(m.group(1), 16)), suffix)
+    return re.sub(r"_([0-9a-fA-F]{1,4})_", lambda m: chr(int(m.group(1), 16)), suffix)
+
+
+def _decode_css_class_suffix(suffix: str) -> str:
+    """Decode a CSS class suffix, also reversing ``odf2xhtml``'s ``.`` -> ``_`` translate."""
+    # crosshair: off
+    if type(suffix) is not str:
+        return ""
+    # body.xsl translates '.' to '_' after encodeStyleName has already _<hex>_-escaped literal '_',
+    # so any '_' not part of a _<hex>_ escape was originally '.'.
+    return re.sub(
+        r"_([0-9a-fA-F]{1,4})_|_",
+        lambda m: chr(int(m.group(1), 16)) if m.group(1) else ".",
+        suffix,
+    )
 
 
 @deal.post(lambda result: isinstance(result, str) and " " not in result)
@@ -458,7 +472,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             suffix = cls[len("paragraph-"):]
             if _AUTOSTYLE_RE.match(suffix):
                 continue
-            name = decode_lo_css_class_suffix(suffix)
+            name = _decode_css_class_suffix(suffix)
             token = compact_lo_style_name(name)
             self._named_fingerprint.setdefault(norm, []).append(token)
             token_names.setdefault(token, set()).add(name)
@@ -495,7 +509,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if matches and len(matches) == 1 and matches[0] not in self._colliding_tokens:
                 return matches[0]
             return None  # not uniquely resolvable -> omit (write treats absence as body)
-        token = compact_lo_style_name(decode_lo_css_class_suffix(suffix))
+        token = compact_lo_style_name(_decode_css_class_suffix(suffix))
         if token in self._colliding_tokens:
             return None  # ambiguous compact token -> omit
         return token
@@ -505,17 +519,22 @@ class _SemanticTransformer(HtmlPassthroughParser):
         """True when every list paragraph in the export matched the live body walk."""
         return self._list_ids_ok and self._list_para_index == len(self._list_paragraphs)
 
-    def _rewrite_block(self, tag: str, raw: str, attrs: list[tuple[str, str | None]]) -> str:
+    def _rewrite_block(
+        self,
+        raw: str,
+        attrs: list[tuple[str, str | None]],
+        *,
+        in_list: bool = False,
+    ) -> str:
         # crosshair: off
         classes = _attr_value(attrs, "class")
         para_classes = _PARA_CLASS_RE.findall(classes)
-        in_list = self._table_depth == 0 and any(b.tag in ("ul", "ol") for b in self._block_stack)
         token = None
         para_css = ""
         suffix = None
         if para_classes and self._table_depth == 0:
             suffix = para_classes[0][len("paragraph-"):]
-        elif in_list and tag != "li":
+        elif in_list:
             # odf2xhtml body.xsl:2806 (create-list-style) writes a list paragraph's
             # style name as a bare class instead of paragraph-*.
             first_cls = classes.split(None, 1)[0] if classes.strip() else ""
@@ -532,12 +551,14 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if self._list_styles and in_list:
             for cls in classes.split():
                 key = cls[len("paragraph-"):] if cls.startswith("paragraph-") else cls
-                found = self._list_styles.get(key)
+                found = self._list_styles.get(key) or self._list_styles.get(
+                    self._autostyle_parents.get(key, "")
+                )
                 if found:
                     list_style = found
                     break
         list_id = None
-        if in_list and tag != "li":
+        if in_list:
             idx = self._list_para_index
             self._list_para_index += 1
             if list_style and self._list_paragraphs:
@@ -632,10 +653,20 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._box_next = False
         if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "br", "hr", "ul", "ol"):
             self._prev_char = ""
+        # A list paragraph is a direct child of <li> outside tables; odf2xhtml emits it as
+        # <p> or, when it holds a frame (e.g. an image), as a bare-class <div>. Frame
+        # wrappers and paragraphs inside text frames sit deeper and are not list paragraphs.
+        in_list_item = (
+            self._table_depth == 0
+            and bool(self._block_stack)
+            and self._block_stack[-1].tag == "li"
+        )
         if t == "table":
             self._table_depth += 1
             self._out.append(raw)
-        elif t in BLOCK_TAGS or (t == "div" and _PARA_CLASS_RE.search(_attr_value(attrs, "class"))):
+        elif t in BLOCK_TAGS or (
+            t == "div" and (in_list_item or _PARA_CLASS_RE.search(_attr_value(attrs, "class")))
+        ):
             # A paragraph that holds a frame (an image) is exported as <div class="paragraph-X">:
             # it is one Writer paragraph, so it gets its data-lo-style like a <p>. Without it the
             # write side's positional styles would skip that paragraph and shift the next ones.
@@ -645,7 +676,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 if start_val is not None:
                     raw = inject_attr(raw, ' data-lo-list-restart="%d"' % start_val)
             self._block_stack.append(_OpenBlock(t, len(self._out)))
-            self._out.append(self._rewrite_block(t, raw, attrs))
+            self._out.append(self._rewrite_block(raw, attrs, in_list=in_list_item))
         elif t in ("ul", "ol"):
             self._block_stack.append(_OpenBlock(t, len(self._out)))
             self._out.append(raw)
