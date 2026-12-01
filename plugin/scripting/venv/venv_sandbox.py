@@ -1258,13 +1258,14 @@ def _run_on_executor(
             user_traceback=e.user_traceback,
         )
     except InterpreterError as e:
-        hinted_message, hint = _with_fix_hint(str(e))
+        raw_message = str(e)
         user_tb = e.user_traceback
         if not user_tb:
-            user_tb = _static_rejection_traceback(hinted_message, code, filename=filename)
+            user_tb = _static_rejection_traceback(raw_message, code, filename=filename)
             if user_tb:
                 # Keep the message to the single header line since user_tb already carries the source line.
-                hinted_message = hinted_message.splitlines()[0]
+                raw_message = raw_message.splitlines()[0]
+        hinted_message, hint = _with_fix_hint(raw_message)
         if user_tb and hint:
             user_tb = f"{user_tb}\nHint: {hint}"
         return _fail_cell(

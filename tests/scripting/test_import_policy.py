@@ -136,6 +136,7 @@ def test_venv_policy_lists_blocked_syntax() -> None:
         if c not in _HANDLERS and c is not ast.ExceptHandler and not issubclass(c, ast.Constant)
     }
     assert blocked_nodes <= set(BLOCKED_SYNTAX_LABELS)
+    assert {n for n in BLOCKED_SYNTAX_LABELS if hasattr(ast, n)} == blocked_nodes
 
     compact = format_venv_import_policy_for_prompt(compact=True)
     full = format_venv_import_policy_for_prompt(compact=False)

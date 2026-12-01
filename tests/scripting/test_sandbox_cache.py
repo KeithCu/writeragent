@@ -68,9 +68,9 @@ def test_blocked_import_cached_error() -> None:
     e1 = get_hot_entry(code, imports)
     assert e1.error is not None
     assert "subprocess" in e1.error
-    with patch("plugin.scripting.sandbox_cache.validate_sandbox_ast") as mock_validate:
+    with patch("ast.parse", wraps=ast.parse) as mock_parse:
         e2 = get_hot_entry(code, imports)
-        mock_validate.assert_not_called()
+        mock_parse.assert_not_called()
     assert e2.error == e1.error
 
 
