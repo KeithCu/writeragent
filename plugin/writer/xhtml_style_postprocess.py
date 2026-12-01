@@ -71,16 +71,18 @@ def decode_lo_css_class_suffix(suffix: str) -> str:
 
 def _decode_css_class_suffix(suffix: str) -> str:
     """Decode a CSS class suffix, also reversing ``odf2xhtml``'s ``.`` -> ``_`` translate."""
-    # crosshair: off
-    if type(suffix) is not str:
-        return ""
     # body.xsl translates '.' to '_' after encodeStyleName has already _<hex>_-escaped literal '_',
-    # so any '_' not part of a _<hex>_ escape was originally '.'.
-    return re.sub(
-        r"_([0-9a-fA-F]{1,4})_|_",
-        lambda m: chr(int(m.group(1), 16)) if m.group(1) else ".",
-        suffix,
-    )
+    # so any '_' not part of a _<hex>_ escape was originally '.'. Control characters (< U+0020)
+    # never appear in style names, so _<hex>_ below 0x20 is treated as two dots around the hex text
+    # (e.g. Heading_20_1_1_1 -> Heading 1.1.1); _20_ and up remain ambiguous (A.20.B -> A B, x.41.y -> xAy).
+    def _replace(m: re.Match[str]) -> str:
+        hex_part = m.group(1)
+        if not hex_part:
+            return "."
+        cp = int(hex_part, 16)
+        return f".{hex_part}." if cp < 0x20 else chr(cp)
+
+    return re.sub(r"_([0-9a-fA-F]{1,4})_|_", _replace, suffix)
 
 
 @deal.post(lambda result: isinstance(result, str) and " " not in result)
@@ -240,10 +242,14 @@ def parse_fodt_list_styles(fodt: str) -> dict[str, str]:
         if not name_m or not list_m:
             continue
         raw_list = _html.unescape(list_m.group(1))
+        style_name = _html.unescape(name_m.group(1))
         if not raw_list or raw_list == "Outline" or raw_list in auto_lists:
+            # Record that this autostyle sets its own list-style-name so _rewrite_block does
+            # not inherit a named list style from its parent style.
+            if _AUTOSTYLE_RE.match(style_name):
+                result[style_name] = ""
             continue
         uno_list = decode_lo_css_class_suffix(raw_list)
-        style_name = _html.unescape(name_m.group(1))
         result[style_name] = uno_list
         translated = style_name.translate(_LIST_CLASS_TRANS)
         if translated != style_name:
@@ -551,9 +557,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if self._list_styles and in_list:
             for cls in classes.split():
                 key = cls[len("paragraph-"):] if cls.startswith("paragraph-") else cls
-                found = self._list_styles.get(key) or self._list_styles.get(
-                    self._autostyle_parents.get(key, "")
-                )
+                if key in self._list_styles:
+                    list_style = self._list_styles[key] or None
+                    break
+                found = self._list_styles.get(self._autostyle_parents.get(key, ""))
                 if found:
                     list_style = found
                     break

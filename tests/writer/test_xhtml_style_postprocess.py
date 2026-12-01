@@ -931,7 +931,7 @@ def test_parse_fodt_list_styles_and_emit_data_lo_list():
         "</office:document>"
     )
     list_map = parse_fodt_list_styles(fodt)
-    assert list_map == {"P1": "WWNum1", "P2": "List 1"}
+    assert list_map == {"P1": "WWNum1", "P2": "List 1", "P3": ""}
 
     xhtml = (
         "<html><body>"
@@ -1055,11 +1055,13 @@ def test_css_class_suffix_dot_and_unicode_escapes():
     xhtml = (
         "<html><head><style>"
         ".paragraph-Heading_20_1{ font-weight:bold; }"
+        ".paragraph-Heading_20_1_1_1{ font-weight:bold; }"
         ".paragraph-Clause_Num{ margin-left:1cm; }"
         ".paragraph-Note_2019_s{ font-style:italic; }"
         ".paragraph-A_5f_B{ color:#111111; }"
         "</style></head><body>"
         '<h1 class="paragraph-Heading_20_1">Title</h1>'
+        '<p class="paragraph-Heading_20_1_1_1">Numeric dots</p>'
         '<p class="paragraph-Clause_Num">Dotted</p>'
         '<ol><li><p class="Clause_Num">List dotted</p></li></ol>'
         '<p class="paragraph-Note_2019_s">Curly</p>'
@@ -1068,6 +1070,7 @@ def test_css_class_suffix_dot_and_unicode_escapes():
     )
     out = xhtml_to_semantic_html(xhtml)
     assert '<h1 data-lo-style="Heading1">Title</h1>' in out
+    assert '<p data-lo-style="Heading1.1.1">Numeric dots</p>' in out
     assert '<p data-lo-style="Clause.Num">Dotted</p>' in out
     assert '<p class="Clause_Num" data-lo-style="Clause.Num">List dotted</p>' in out
     assert '<p data-lo-style="Note\u2019s">Curly</p>' in out
@@ -1082,13 +1085,37 @@ def test_autostyle_list_paragraph_inherits_parent_list_style():
     )
     out = xhtml_to_semantic_html(
         xhtml,
-        autostyle_parents={"P1": "Clause_2e_Num"},
-        autostyle_list_styles={"Clause_2e_Num": "Numbering 123"},
+        autostyle_parents={"P1": "Clause.Num"},
+        autostyle_list_styles={"Clause.Num": "Numbering 123"},
         list_paragraphs=[("Numbering 123", "listA")],
     )
     assert 'data-lo-style="Clause.Num"' in out
     assert 'data-lo-list="Numbering 123"' in out
     assert 'data-lo-list-id="listA"' in out
+
+
+def test_autostyle_with_own_automatic_list_does_not_inherit_parent_list_style():
+    from plugin.writer.xhtml_style_postprocess import parse_fodt_list_styles
+
+    fodt = (
+        "<office:document>"
+        "<office:styles>"
+        '<style:style style:name="Clause.Num" style:family="paragraph" style:list-style-name="Numbering_20_123"/>'
+        "</office:styles>"
+        "<office:automatic-styles>"
+        '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Clause.Num" style:list-style-name="L1"/>'
+        '<text:list-style style:name="L1"/>'
+        "</office:automatic-styles>"
+        "</office:document>"
+    )
+    list_map = parse_fodt_list_styles(fodt)
+    out = xhtml_to_semantic_html(
+        '<html><body><ul><li><p class="P1">Direct bullets</p></li></ul></body></html>',
+        autostyle_parents={"P1": "Clause.Num"},
+        autostyle_list_styles=list_map,
+    )
+    assert 'data-lo-style="Clause.Num"' in out
+    assert "data-lo-list" not in out
 
 
 def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
