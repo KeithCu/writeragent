@@ -37,12 +37,14 @@ from tests.writer.doc_builders import (
     review_mode,
     strike_substring,
 )
+from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt.FontSlant import ITALIC
 from com.sun.star.style.BreakType import PAGE_BEFORE
 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_create_paragraph_style_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
 
@@ -64,6 +66,7 @@ def test_create_paragraph_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_create_conditional_style_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
 
@@ -82,6 +85,7 @@ def test_create_conditional_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_update_style_parent_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
 
@@ -101,6 +105,7 @@ def test_update_style_parent_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_update_style_para_adjust_and_missing_font_uno(ctx, doc):
     """ParaAdjust words write the UNO integer; a missing font is stored with a warning."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -123,6 +128,7 @@ def test_update_style_para_adjust_and_missing_font_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_list_styles_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
 
@@ -146,6 +152,7 @@ def _drop_style(family, name):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_clone_paragraph_style_uno(ctx, doc):
     """Sibling paragraph clone keeps parent, FollowStyle, and a direct override (probe C9)."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -172,6 +179,7 @@ def test_clone_paragraph_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_clone_character_style_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     fam = doc.getStyleFamilies().getByName("CharacterStyles")
@@ -194,6 +202,7 @@ def test_clone_character_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_clone_page_style_uno(ctx, doc):
     """Page clone is an independent style. FollowStyle stays the clone's own name (probe C3)."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -217,6 +226,7 @@ def test_clone_page_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_para_back_color_hex_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     style_name = "AgentBackColorTest"
@@ -241,6 +251,7 @@ def test_para_back_color_hex_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_char_posture_roundtrip_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     style_name = "AgentPostureTest"
@@ -520,6 +531,7 @@ def test_style_format_text_selection_in_table_cell_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_style_format_text_paragraph_props_cover_paragraph_and_reset_in_one_undo_step_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     text = doc.getText()
@@ -573,6 +585,7 @@ def test_style_format_text_paragraph_props_cover_paragraph_and_reset_in_one_undo
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_style_format_text_unknown_name_leaves_document_unchanged_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     text = doc.getText()
@@ -646,6 +659,7 @@ def test_style_format_text_mixed_set_and_reset_including_unrecordable_uno(ctx, d
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_style_format_text_reset_accept_leaves_style_font_also_after_style_edit_uno(ctx, doc):
     from plugin.framework.config import get_config, save
 
@@ -676,6 +690,7 @@ def test_style_format_text_reset_accept_leaves_style_font_also_after_style_edit_
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_style_format_text_para_reset_is_tracked_and_rejectable_uno(ctx, doc):
     from plugin.framework.config import get_config, save
 
@@ -708,6 +723,7 @@ def test_style_format_text_para_reset_is_tracked_and_rejectable_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_style_format_text_reset_para_adjust_uno(ctx, doc):
     """Resetting ParaAdjust reports the resolved paragraph alignment ('left' or 'start')."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -804,6 +820,7 @@ def test_apply_no_character_style_clears_visible_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_style_update_char_color_int_and_minus_one_uno(ctx, doc):
     from plugin.framework.tool import prepare_tool_call
 
@@ -905,6 +922,7 @@ def test_apply_style_single_target_is_one_undo_step_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_style_format_text_para_adjust_start_uno(ctx, doc):
     from plugin.tests.testing_utils import libreoffice_version
 
@@ -931,6 +949,7 @@ def test_style_format_text_para_adjust_start_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_tab_stop_words_reach_the_document_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     text = doc.getText()
@@ -1027,6 +1046,7 @@ def test_style_import_loads_template_styles_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_style_format_text_para_back_color_reaches_tables_persists_and_resets_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
 
@@ -1547,6 +1567,7 @@ def test_style_format_text_full_document_covers_leading_tables_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_style_format_text_full_document_leading_table_tracked_uno(ctx, doc):
     text = doc.getText()
     t1 = _insert_table(doc, text, text.getStart(), rows=1, cols=2)
@@ -1644,6 +1665,7 @@ def test_style_format_text_flags_link_retarget_and_foreign_insertion_uno(ctx, do
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_selection_format_refuses_recorded_format_over_deletion_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
@@ -1762,6 +1784,7 @@ def test_style_format_text_warns_that_list_level_cannot_be_undone_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_format_while_recording_leaves_pending_deletions_uno(ctx, doc):
     """Recorded full_document formatting skips pending deletions (including whole-paragraph, across breaks, and in tables)."""
     reset_body(doc, ctx, "Alpha one DEL1 here.", "Beta two plain DEL2", "DEL3 three.", "Gone para.", "Before table.")
@@ -1954,6 +1977,7 @@ def test_style_tools_refuse_protected_content_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_style_tools_record_mode_change_is_one_tagged_change_uno(ctx, doc):
     from plugin.writer import inline_review
     from plugin.writer.review_scan import is_agent_token
@@ -2015,6 +2039,7 @@ def test_style_tools_record_mode_change_is_one_tagged_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_char_style_over_own_pending_insertion_folds_in_record_mode_uno(ctx, doc):
     reset_body(doc, ctx, "Prefix ")
     office_author = review_authors.office_author(ctx)
@@ -2044,6 +2069,7 @@ def test_char_style_over_own_pending_insertion_folds_in_record_mode_uno(ctx, doc
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_style_tools_mid_batch_failure_rolls_back_in_off_and_record_uno(ctx, doc):
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     office_author = review_authors.office_author(ctx)

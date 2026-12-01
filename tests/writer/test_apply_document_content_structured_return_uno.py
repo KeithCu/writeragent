@@ -19,10 +19,12 @@ from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.math.math_mml_convert import MATH_CLSID
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import set_body_text
+from tests.writer.roundtrip import roundtrip
 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_single_match_reports_replaced_count_uno(ctx, doc):
     set_body_text(doc, "alpha foo beta")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -33,6 +35,7 @@ def test_single_match_reports_replaced_count_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_no_match_reports_zero_and_errors_uno(ctx, doc):
     """The anti silent-failure case: a search that matches nothing must report status=error."""
     set_body_text(doc, "nothing relevant here")
@@ -44,6 +47,7 @@ def test_no_match_reports_zero_and_errors_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_reports_total_count_uno(ctx, doc):
     set_body_text(doc, "x foo y foo z foo w")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -54,6 +58,7 @@ def test_all_matches_reports_total_count_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_no_match_errors_uno(ctx, doc):
     set_body_text(doc, "nothing here")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -66,6 +71,7 @@ def test_all_matches_no_match_errors_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_insert_branch_succeeds_uno(ctx, doc):
     set_body_text(doc, "seed")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -76,6 +82,7 @@ def test_insert_branch_succeeds_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_empty_old_content_is_a_parameter_error_uno(ctx, doc):
     """old_content that normalizes to empty is a parameter error (like old_content=None), not a
     search no-op: status="error" and the search never ran (no replaced_count)."""
@@ -90,6 +97,7 @@ def test_empty_old_content_is_a_parameter_error_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_occurrence_selects_exact_match_uno(ctx, doc):
     """occurrence is 0-based and replaces only the requested Writer text match."""
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -121,6 +129,7 @@ def test_search_occurrence_selects_exact_match_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_occurrence_dry_run_does_not_edit_uno(ctx, doc):
     """dry_run resolves the requested occurrence without mutating the document."""
     set_body_text(doc, "foo | foo")
@@ -147,6 +156,7 @@ def test_search_occurrence_dry_run_does_not_edit_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_occurrence_out_of_range_uno(ctx, doc):
     """OOR names the valid 0-based range and does not edit."""
     set_body_text(doc, "foo | foo")
@@ -167,6 +177,7 @@ def test_search_occurrence_out_of_range_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_caps_at_max_search_replacements_uno(ctx, doc):
     """Verify that all_matches safely truncates replacing past MAX_SEARCH_REPLACEMENTS."""
     from unittest.mock import patch
@@ -190,6 +201,7 @@ def test_all_matches_caps_at_max_search_replacements_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_replace_icu_only_regex_edits_body_uno(ctx, doc):
     set_body_text(doc, "alpha Foo beta")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -208,6 +220,7 @@ def test_search_replace_icu_only_regex_edits_body_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_replace_python_only_regex_is_invalid_regex_uno(ctx, doc):
     set_body_text(doc, "alpha Foo beta")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -221,6 +234,7 @@ def test_search_replace_python_only_regex_is_invalid_regex_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_dry_run_icu_only_regex_counts_uno(ctx, doc):
     set_body_text(doc, "alpha Foo beta")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -264,6 +278,7 @@ def test_end_display_tex_creates_math_object_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_end_invalid_tex_reports_math_import_failed_warning_uno(ctx, doc):
     set_body_text(doc, "Intro.")
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
@@ -290,6 +305,7 @@ def test_end_invalid_tex_reports_math_import_failed_warning_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_caret_block_snaps_after_paragraph_uno(ctx, doc):
     from plugin.framework.uno_context import enum_has_more
 

@@ -13,6 +13,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.page import copy_page_style
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+from tests.writer.roundtrip import roundtrip
 
 
 @native_test
@@ -59,6 +60,7 @@ def test_page_style_clone_with_header_table_keeps_view_cursor_uno(ctx: Any, doc:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_copy_flow_into_xtext_clones_para_table_para_structure_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.range_copy import copy_flow_into_xtext
 
@@ -93,6 +95,7 @@ def test_copy_flow_into_xtext_clones_para_table_para_structure_uno(ctx: Any, doc
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_copy_page_style_drops_multi_para_deletion_and_handles_wholly_struck_uno(ctx: Any, doc: Any) -> None:
     from plugin.tests.testing_utils import strike_across_paragraphs
 
@@ -199,6 +202,7 @@ def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_copy_page_style_preserves_input_field_in_cell_uno(ctx: Any, doc: Any) -> None:
     page_styles = doc.getStyleFamilies().getByName("PageStyles")
     standard = page_styles.getByName("Standard")

@@ -23,10 +23,12 @@ from tests.writer.doc_builders import (
     insert_named_table,
     reject_all_changes,
 )
+from tests.writer.roundtrip import roundtrip
 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_edits_table_cell_uno(ctx, doc):
     """Editing a cell's text via target='search' works; a cursor on the body XText instead of
     the cell's XText would raise RuntimeException."""
@@ -47,6 +49,7 @@ def test_apply_document_content_edits_table_cell_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_refuses_host_cell_with_nested_table_uno(ctx, doc):
     """Rewriting a host cell via apply_content would wipe the nested table."""
     text = doc.getText()
@@ -73,6 +76,7 @@ def test_apply_document_content_refuses_host_cell_with_nested_table_uno(ctx, doc
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_empty_one_cell_leaves_the_table_uno(ctx, doc):
     """Clearing one cell while a sibling still has text is a text edit, not a table delete."""
     table = insert_named_table(doc, "Fee", 2, 2, {"A1": "Custas", "B1": "Honorarios"})
@@ -90,6 +94,7 @@ def test_empty_one_cell_leaves_the_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_empty_replacement_of_the_last_text_deletes_the_table_uno(ctx, doc):
     """Blanking the table's only text deletes the table instead of leaving an empty shell and reporting success."""
     text = doc.getText()
@@ -108,6 +113,7 @@ def test_empty_replacement_of_the_last_text_deletes_the_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_substring_clear_inside_a_cell_keeps_the_table_uno(ctx, doc):
     """Deleting part of a cell is not deleting the table, even when the other cells are empty."""
     table = insert_named_table(doc, "Fee", 1, 1, {"A1": "Custas processuais"})
@@ -125,6 +131,7 @@ def test_substring_clear_inside_a_cell_keeps_the_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_emptying_an_inner_table_deletes_only_the_inner_table_uno(ctx, doc):
     """The inner table's last text deletes that table. The outer table and its other cell stay."""
     outer = insert_named_table(doc, "Outer", 2, 2, {"A1": "KEEP_HOST"})
@@ -147,6 +154,7 @@ def test_emptying_an_inner_table_deletes_only_the_inner_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_emptied_table_stays_until_review_accept_uno(ctx, doc):
     """Under review the delete is a tracked change. removeTextContent would drop the table with no redline."""
     from plugin.framework.config import get_config, save
@@ -174,6 +182,7 @@ def test_emptied_table_stays_until_review_accept_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_emptied_table_user_recording_with_review_off_reports_tracked_uno(ctx, doc):
     """In Off mode while the user records, emptying a table reports tracked/pending_review via the session delta."""
     from plugin.framework.config import get_config, save
@@ -205,6 +214,7 @@ def test_emptied_table_user_recording_with_review_off_reports_tracked_uno(ctx, d
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_rejecting_the_emptied_table_restores_it_uno(ctx, doc):
     """Rejecting the tracked delete puts the table and its text back."""
     from plugin.framework.config import get_config, save
@@ -235,6 +245,7 @@ def _apply_clear(ctx, doc, old_content, **kwargs):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_of_every_remaining_cell_deletes_the_table_uno(ctx, doc):
     """all_matches repeats one string. When that string is every remaining cell, the table goes.
 
@@ -251,6 +262,7 @@ def test_all_matches_of_every_remaining_cell_deletes_the_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_clears_body_text_and_deletes_the_table_uno(ctx, doc):
     """A body hit of the same string is a text edit. The table whose only text is that string is deleted."""
     text = doc.getText()
@@ -268,6 +280,7 @@ def test_all_matches_clears_body_text_and_deletes_the_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_deletes_every_table_whose_only_text_is_that_string_uno(ctx, doc):
     """Two tables, each with only that string, both go. table_deleted is the list of names."""
     insert_named_table(doc, "FeeA", 1, 1, {"A1": "FEE"})
@@ -281,6 +294,7 @@ def test_all_matches_deletes_every_table_whose_only_text_is_that_string_uno(ctx,
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_keeps_the_table_when_one_cell_has_more_text_uno(ctx, doc):
     """One fully covered cell must not condemn a sibling that still has other text."""
     table = insert_named_table(doc, "Fee", 1, 2, {"A1": "FEE", "B1": "FEE extra"})
@@ -296,6 +310,7 @@ def test_all_matches_keeps_the_table_when_one_cell_has_more_text_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_first_match_deletes_only_the_first_table_uno(ctx, doc):
     """The same last-text string in two tables: the default search deletes only the first."""
     insert_named_table(doc, "FeeA", 1, 1, {"A1": "FEE"})
@@ -310,6 +325,7 @@ def test_first_match_deletes_only_the_first_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_occurrence_deletes_only_the_second_table_uno(ctx, doc):
     """occurrence=1 is the second table, not both."""
     insert_named_table(doc, "FeeA", 1, 1, {"A1": "FEE"})
@@ -324,6 +340,7 @@ def test_occurrence_deletes_only_the_second_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_empty_host_caption_refuses_and_keeps_the_nested_table_uno(ctx, doc):
     """The caption is the outer table's only own text, and that cell hosts a nested table.
 
@@ -349,6 +366,7 @@ def test_empty_host_caption_refuses_and_keeps_the_nested_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_empty_replacement_of_a_merged_banner_deletes_the_table_uno(ctx, doc):
     """A merged A1:B1 is one cell. Covered names are absent from getCellNames; the banner is the last text."""
     table = insert_named_table(doc, "Fee", 2, 2, {"A1": "BANNER"})
@@ -372,6 +390,7 @@ def _cell_with_two_paragraphs(cell, first, second):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_clearing_the_first_paragraph_of_a_cell_keeps_the_table_uno(ctx, doc):
     """A match of one paragraph is not the cell's whole text, so the table stays."""
     table = insert_named_table(doc, "Fee", 1, 1, {})
@@ -388,6 +407,7 @@ def test_clearing_the_first_paragraph_of_a_cell_keeps_the_table_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_empty_replacement_of_a_two_paragraph_cell_deletes_the_table_uno(ctx, doc):
     """The cell's own getString is the last text. Search must agree with that string or the shell stays."""
     table = insert_named_table(doc, "Fee", 1, 1, {})
@@ -403,6 +423,7 @@ def test_empty_replacement_of_a_two_paragraph_cell_deletes_the_table_uno(ctx, do
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_table_position_after_uno(ctx, doc):
     """Tip: inserting a table with position='after' must preserve the table, not delete it."""
     text = doc.getText()
@@ -430,6 +451,7 @@ def test_apply_document_content_table_position_after_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_emptying_a_table_with_a_protected_cell_is_refused_uno(ctx, doc):
     table = insert_named_table(doc, "Fee", 1, 2, {"A1": "ONLY_FEE"})
     table.getCellByName("B1").setPropertyValue("IsProtected", True)
@@ -452,6 +474,7 @@ def test_emptying_a_table_with_a_protected_cell_is_refused_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_refused_table_into_cell_keeps_view_cursor_uno(ctx, doc):
     """A table that cannot replace a match inside a cell is refused and the user's caret stays put."""
     text = doc.getText()

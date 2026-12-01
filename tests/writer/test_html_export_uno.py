@@ -59,6 +59,7 @@ def test_range_export_keeps_bold_inside_odd_para_uno(ctx: Any, doc: Any) -> None
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_copy_xtext_keeps_nested_text_table_uno(ctx: Any, doc: Any) -> None:
     """_copy_cell_xtext preserves nested in-cell TextTables in the destination."""
     text = doc.getText()
@@ -109,6 +110,7 @@ def test_copy_xtext_keeps_nested_text_table_uno(ctx: Any, doc: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_copy_table_keeps_merged_banner_d2_uno(ctx: Any, doc: Any) -> None:
     """HTML copy used range(cols); after A1:D1 merge that dropped D2."""
     text = doc.getText()
@@ -159,6 +161,7 @@ def _outline_paragraph(text, chunk, url):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_export_returns_the_outline_entry_uno(ctx: Any, doc: Any) -> None:
     """A selected outline TOC line must export that line, including its href.
 
@@ -216,6 +219,7 @@ def _hrefs(html: str) -> list[str]:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_split_outline_run_does_not_shift_the_next_href_uno(ctx: Any, doc: Any) -> None:
     """A bold split is two portions and one anchor; the next link keeps its own URL."""
     from plugin.framework.tool import ToolContext
@@ -332,6 +336,7 @@ def _assert_semantic_ruby(html: str) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_get_document_content_emits_semantic_ruby_uno(ctx: Any, doc: Any) -> None:
     """Full XHTML export emits semantic <ruby>/<rt> markup instead of concatenating base and reading."""
     from plugin.writer.get_document_content import GetDocumentContent
@@ -347,6 +352,7 @@ def test_full_get_document_content_emits_semantic_ruby_uno(ctx: Any, doc: Any) -
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_get_document_content_preserves_ruby_reading_uno(ctx: Any, doc: Any) -> None:
     """Range copy preserves RubyText so the reading appears in <rt>."""
     from plugin.writer.get_document_content import GetDocumentContent
@@ -366,6 +372,7 @@ def test_range_get_document_content_preserves_ruby_reading_uno(ctx: Any, doc: An
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_get_document_content_preserves_ruby_reading_uno(ctx: Any, doc: Any) -> None:
     from plugin.framework.tool import ToolContext
     from plugin.app import get_services
@@ -384,6 +391,7 @@ def test_selection_get_document_content_preserves_ruby_reading_uno(ctx: Any, doc
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_sees_ruby_base_not_reading_uno(ctx: Any, doc: Any) -> None:
     """Paragraph getString() / LO find are base-only; reading is not searchable text.
 
@@ -403,6 +411,7 @@ def test_search_sees_ruby_base_not_reading_uno(ctx: Any, doc: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_export_table_cell_selection_uno(ctx: Any, doc: Any) -> None:
     """A selection inside a table cell must export correctly instead of returning empty."""
     from plugin.framework.tool import ToolContext
@@ -485,6 +494,7 @@ def test_selection_and_range_export_includes_math_tex_uno(ctx: Any, doc: Any) ->
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_header_math_xtext_to_content_uno(ctx: Any, doc: Any) -> None:
     """A formula in a header must export its TeX through xtext_to_content."""
     from plugin.writer.html_export import xtext_to_content
@@ -506,6 +516,7 @@ def test_header_math_xtext_to_content_uno(ctx: Any, doc: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_and_header_reads_report_line_height_uno(ctx: Any, doc: Any) -> None:
     """Range and header reads must report hand-set line height in data-lo-para."""
     import re
@@ -544,6 +555,7 @@ def test_range_and_header_reads_report_line_height_uno(ctx: Any, doc: Any) -> No
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_export_custom_para_style_keeps_name_uno(ctx: Any, doc: Any) -> None:
     """A custom paragraph style cloned into scratch keeps its name and avoids direct CSS."""
     para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
@@ -576,6 +588,7 @@ def test_range_export_custom_para_style_keeps_name_uno(ctx: Any, doc: Any) -> No
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_export_parent_chain_names_the_child_uno(ctx: Any, doc: Any) -> None:
     """Cloning a child style copies missing parent styles first, preserving inheritance."""
     para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
@@ -637,6 +650,7 @@ def test_range_export_parent_chain_names_the_child_uno(ctx: Any, doc: Any) -> No
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_export_missing_follow_style_keeps_name_uno(ctx: Any, doc: Any) -> None:
     """A custom style whose FollowStyle is missing still exports its data-lo-style token."""
     para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
@@ -783,6 +797,7 @@ def test_range_and_selection_reads_report_paragraph_font_like_full_read_uno(ctx:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_read_after_tables_is_not_shifted_uno(ctx: Any, doc: Any) -> None:
     """_offset_window stays aligned with read_visible_body across tables."""
     import re
@@ -1054,6 +1069,7 @@ def test_range_read_table_cells_uno(ctx: Any, doc: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_para_adjust_start_round_trip_ltr_and_rtl_uno(ctx: Any, doc: Any) -> None:
     import unittest
     from plugin.writer.html_export import document_to_content
@@ -1089,6 +1105,7 @@ def test_para_adjust_start_round_trip_ltr_and_rtl_uno(ctx: Any, doc: Any) -> Non
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_starting_in_table_exports_whole_tables_uno(ctx: Any, doc: Any) -> None:
     from plugin.doc.text_helpers import live_selection_range, selection_cursor_snapshot
     from plugin.framework.errors import uno_read
@@ -1990,6 +2007,7 @@ def _insert_tiny_png(doc: Any, target_text: Any, cursor: Any, anchor_type: Any, 
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_delete_table_omitted_from_full_and_range_reads_uno(ctx: Any, doc: Any) -> None:
     from plugin.doc.text_helpers import get_document_length
     from plugin.framework.uno_context import execute_dispatch
@@ -2219,6 +2237,7 @@ def test_deletion_ending_on_inline_image_omitted_in_full_and_range_uno(ctx: Any,
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_deletion_spanning_at_paragraph_image_omits_image_in_range_and_accept_uno(ctx: Any, doc: Any) -> None:
     import os
     from plugin.doc.text_helpers import get_document_length
@@ -2413,6 +2432,7 @@ def test_full_export_drops_ole_metadata_and_keeps_preview_and_math_uno(ctx, doc)
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_range_export_keeps_picture_and_surrounding_text_links_uno(ctx, doc):
     import os
     from plugin.writer.html_export import document_to_content
@@ -2470,6 +2490,7 @@ def test_range_export_keeps_picture_and_surrounding_text_links_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_outline_picture_link_and_text_outline_link_restore_uno(ctx, doc):
     import os
     from plugin.writer.html_export import document_to_content

@@ -11,10 +11,12 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import reject_all_changes
+from tests.writer.roundtrip import roundtrip
 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_replace_uno(ctx, doc):
     """Replace a span from start_anchor through end_anchor across styled heading paragraphs."""
     text = doc.getText()
@@ -58,6 +60,7 @@ def test_apply_document_content_anchor_range_replace_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_plain_text_uno(ctx, doc):
     """Plain-text content across an anchor range is imported as new paragraphs without format preservation."""
     text = doc.getText()
@@ -123,6 +126,7 @@ def test_apply_document_content_anchor_range_plain_text_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_mid_paragraph_plain_text_uno(ctx, doc):
     """A mid-paragraph single-line plain anchor replace does not split the host paragraph."""
     text = doc.getText()
@@ -156,6 +160,7 @@ def test_apply_document_content_anchor_range_mid_paragraph_plain_text_uno(ctx, d
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_identical_strings_uno(ctx, doc):
     """Identical start and end anchor strings match the next occurrence in document order."""
     text = doc.getText()
@@ -189,6 +194,7 @@ def test_apply_document_content_anchor_range_identical_strings_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_contains_table_refused_uno(ctx, doc):
     """Spans that contain a table between anchors are refused with an actionable error."""
     text = doc.getText()
@@ -222,6 +228,7 @@ def test_apply_document_content_anchor_range_contains_table_refused_uno(ctx, doc
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_missing_end_uno(ctx, doc):
     """Missing end_anchor returns an error and leaves document text unchanged."""
     text = doc.getText()
@@ -254,6 +261,7 @@ def test_apply_document_content_anchor_range_missing_end_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_skips_frame_end_and_finds_body_end_uno(ctx, doc):
     """An end anchor inside an attached text frame is skipped in favor of a same-text body end."""
     text = doc.getText()
@@ -294,6 +302,7 @@ def test_apply_document_content_anchor_range_skips_frame_end_and_finds_body_end_
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_different_text_refused_uno(ctx, doc):
     """When the only matching end anchor is in a table cell, the different-text error is returned."""
     text = doc.getText()
@@ -327,6 +336,7 @@ def test_apply_document_content_anchor_range_different_text_refused_uno(ctx, doc
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_occurrence_uno(ctx, doc):
     """occurrence selects the 0-based matching start anchor landmark."""
     text = doc.getText()
@@ -364,6 +374,7 @@ def test_apply_document_content_anchor_range_occurrence_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_case_sensitive_uno(ctx, doc):
     """case_sensitive=True rejects case mismatch while case_sensitive=False matches it."""
     text = doc.getText()
@@ -402,6 +413,7 @@ def test_apply_document_content_anchor_range_case_sensitive_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_anchor_range_review_record_uno(ctx, doc):
     """Anchor range replacement records tracked changes when review mode is record; reject restores."""
     from plugin.framework.config import get_config, save

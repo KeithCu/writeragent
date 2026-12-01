@@ -10,12 +10,14 @@ import uno  # noqa: F401
 from plugin.testing_runner import native_test
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from tests.writer.roundtrip import roundtrip
 
 _NBSP = chr(0xA0)  # non-breaking space U+00A0 (ASCII-safe in source)
 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_search_matches_nbsp_uno(ctx, doc):
     """Single match: normal space in old_content should match document NBSP."""
     text = doc.getText()
@@ -35,6 +37,7 @@ def test_apply_document_content_search_matches_nbsp_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_all_matches_nbsp_uno(ctx, doc):
     """all_matches: two NBSP occurrences with normal-space old_content."""
     text = doc.getText()
@@ -56,6 +59,7 @@ def test_apply_document_content_all_matches_nbsp_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_all_matches_nbsp_preserving_uno(ctx, doc):
     """all_matches + format-preserving path with NBSP."""
     text = doc.getText()
@@ -77,6 +81,7 @@ def test_apply_document_content_all_matches_nbsp_preserving_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_all_matches_mixed_spaces_uno(ctx, doc):
     """LO regex must match NBSP variant even when a normal-space copy exists elsewhere."""
     text = doc.getText()
