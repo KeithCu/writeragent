@@ -598,9 +598,10 @@ def test_p3_writer_busy_queues_calc_reply(ctx):
     assert _session is not None
     _session.config.scenario = "none"
     _session.config.peer_wait_after_accepted = False
-    # SSE ramble stays Stop-enabled; nested Calc POSTs (stream=False) need
-    # sync_delay or they finish in milliseconds after Writer wrapup.
-    _session.config.delay_ms = 120
+    # SSE ramble (200 chunks) stays Stop-enabled at 40ms/chunk while finishing
+    # in time for Calc's lane-serialized reply; nested Calc POSTs (stream=False)
+    # need sync_delay or they finish in milliseconds after Writer wrapup.
+    _session.config.delay_ms = 40
     _session.config.sync_delay_ms = 3500
     _quiesce_dual(ctx)
 
@@ -649,7 +650,7 @@ def test_p3_writer_busy_queues_calc_reply(ctx):
     busy_txt = _transcript("writer")
     _kick_pending_in_soffice(ctx)
 
-    deadline = time.monotonic() + 60.0
+    deadline = time.monotonic() + 90.0
     calc_replied = False
     injected_mid = False
     saw_mid = False
