@@ -1810,6 +1810,8 @@ def test_bounds_cover():
     bounds = (text, 5, 10)
     assert bounds_cover(bounds, _Range(text, 6, 9)) is True
     assert bounds_cover(bounds, _Range(text, 5, 10)) is True
+    assert bounds_cover(bounds, _Range(text, 6, 9), strict=True) is True
+    assert bounds_cover(bounds, _Range(text, 5, 10), strict=True) is False
     assert bounds_cover(bounds, _Range(text, 4, 10)) is False
     assert bounds_cover(bounds, _Range(text, 5, 11)) is False
     assert bounds_cover(bounds, _Range(text, tag="raise")) is False

@@ -183,6 +183,9 @@ def _redline_upper_bound(
         if bounds is None:
             break
         start = bounds[1]
+        # Compare getEnd()/redline ends (SwXTextRange), never a cursor: SwXText::compareRegionStarts
+        # orders SwXTextRange pairs by node position across texts (sw/source/core/unocore/unotext.cxx),
+        # which this bisection needs; a cursor goes through ComparePositions and throws outside this text.
         cmp = uno_read(lambda: text.compareRegionStarts(start, target_end), None, object_type="TextRange")
         if cmp is None:
             break
@@ -269,17 +272,7 @@ def inside_insertion_by(doc: Any, ranges: list[Any], author: str, *, strict: boo
         and (bounds := _readable_bounds(rl)) is not None
     ]
 
-    def covers(bounds: tuple[Any, Any, Any], text_range: Any) -> bool:
-        if not strict:
-            return bounds_cover(bounds, text_range)
-        text, start, end = bounds
-        return uno_read(
-            lambda: text.compareRegionStarts(start, text_range) > 0 and text.compareRegionEnds(text_range, end) > 0,
-            False,
-            object_type="TextRange",
-        )
-
-    return bool(ranges) and all(any(covers(b, r) for b in insertions) for r in ranges)
+    return bool(ranges) and all(any(bounds_cover(b, r, strict=strict) for b in insertions) for r in ranges)
 
 
 def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[set[str]]:
@@ -293,6 +286,7 @@ def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[se
     per_range: list[set[str]] = [set() for _unused in ranges]
     if not ranges:
         return per_range
+    # Compare the getStart()/getEnd() ranges built here, not the caller's ranges (see docstring).
     bounds = [(r.getStart(), r.getEnd()) for r in ranges]
     for rl in held_redlines(doc.getRedlines()):
         bounds_read = _readable_bounds(rl) if rl.getPropertyValue("RedlineType") == kind else None

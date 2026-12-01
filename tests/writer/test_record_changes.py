@@ -9,6 +9,7 @@ import pytest
 
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.record_changes import (
+    inside_insertion_by,
     insert_recorded_content,
     is_recording_changes,
     overlaps_foreign_insertion,
@@ -613,3 +614,46 @@ def test_tracked_change_scans_hold_every_redline_until_the_scan_ends(scan_fn):
     assert scan_fn(doc, point) is True
     assert seen == [False]
     assert released == [True]
+
+
+def test_inside_insertion_by_respects_strict_and_same_text():
+    class _BoundedText(_FakeText):
+        def __init__(self, lo: int, hi: int):
+            super().__init__()
+            self._lo = lo
+            self._hi = hi
+
+        def createEnumeration(self):
+            return FakeUnoEnum([])
+
+        def getStart(self):
+            return _FakePoint(self._lo, self._lo, text=self)
+
+        def getEnd(self):
+            return _FakePoint(self._hi, self._hi, text=self)
+
+    body = _BoundedText(10, 50)
+    header = _FakeText()
+    doc = _FakeRedlineDoc([
+        _FakeRL("Insert", _FakePoint(15, 15, text=body), _FakePoint(25, 25, text=body), author="WriterAgent"),
+        _FakeRL("Delete", _FakePoint(10, 10, text=body), _FakePoint(40, 40, text=body), author="WriterAgent"),
+        _FakeRL("Insert", _FakePoint(10, 10, text=body), _FakePoint(40, 40, text=body), author="Other"),
+    ])
+
+    # Non-strict includes exact bounds; strict requires the insertion to extend past both ends.
+    assert inside_insertion_by(doc, [_FakeRange(16, 24, text=body)], "WriterAgent", strict=True) is True
+    assert inside_insertion_by(doc, [_FakeRange(15, 25, text=body)], "WriterAgent", strict=False) is True
+    assert inside_insertion_by(doc, [_FakeRange(15, 24, text=body)], "WriterAgent", strict=True) is False
+    assert inside_insertion_by(doc, [_FakeRange(16, 25, text=body)], "WriterAgent", strict=True) is False
+    assert inside_insertion_by(doc, [], "WriterAgent", strict=True) is False
+
+    # Foreign-text range is rejected by same_text's bounds check rather than node-order comparison.
+    foreign = _FakeRange(1, 3, text=header)
+    assert inside_insertion_by(doc, [foreign], "WriterAgent", strict=False) is False
+    assert inside_insertion_by(doc, [foreign], "WriterAgent", strict=True) is False
+
+    # Disposal propagates rather than being swallowed as False.
+    disposed_range = MagicMock()
+    disposed_range.getText.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        inside_insertion_by(doc, [disposed_range], "WriterAgent", strict=True)

@@ -169,8 +169,8 @@ def same_text(text: Any, first: Any, *rest: Any) -> bool:
     return True
 
 
-def bounds_cover(bounds: tuple[Any, Any, Any], text_range: Any) -> bool:
-    """True when the tracked change spans all of *text_range*, edges included.
+def bounds_cover(bounds: tuple[Any, Any, Any], text_range: Any, *, strict: bool = False) -> bool:
+    """True when the tracked change spans all of *text_range* (strictly past both ends when *strict*).
 
     False when the two cannot be compared (another text object). Disposal raises
     ``DocumentDisposedError``.
@@ -178,11 +178,12 @@ def bounds_cover(bounds: tuple[Any, Any, Any], text_range: Any) -> bool:
     text, start, end = bounds
     if not same_text(text, text_range):
         return False
+    min_cmp = 1 if strict else 0
     # compareRegionStarts(a, b): 1 when a starts before b, 0 when equal
     # (SwXText::ComparePositions, sw/source/core/unocore/unotext.cxx).
     return uno_read(
-        lambda: text.compareRegionStarts(start, text_range) >= 0
-        and text.compareRegionEnds(text_range, end) >= 0,
+        lambda: text.compareRegionStarts(start, text_range) >= min_cmp
+        and text.compareRegionEnds(text_range, end) >= min_cmp,
         False,
         object_type="TextRange",
     )
