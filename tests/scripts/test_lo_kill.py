@@ -47,6 +47,30 @@ def test_profile_matches_exact_url_only(monkeypatch: pytest.MonkeyPatch) -> None
     assert lo_kill.office_pids(None) == [10, 11, 12, 13]
 
 
+def test_office_pids_under_matches_only_profiles_inside_parent_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    w1 = tmp_path / "w1"
+    w10 = tmp_path / "w10"
+    w2 = tmp_path / "w2"
+    url_w1_a = lo_paths.profile_url(w1 / "writeragent-lo-test-profile-a")
+    url_w1_b = lo_paths.profile_url(w1 / "writeragent-lo-test-profile-b")
+    url_w10 = lo_paths.profile_url(w10 / "writeragent-lo-test-profile-a")
+    url_w2 = lo_paths.profile_url(w2 / "writeragent-lo-test-profile-a")
+    procs = [
+        (30, "oosplash", ["/lo/oosplash", "--headless", "-env:UserInstallation=" + url_w1_a]),
+        (31, "soffice.bin", ["/lo/soffice.bin", "-env:UserInstallation=" + url_w1_b]),
+        (32, "soffice.bin", ["/lo/soffice.bin", "-env:UserInstallation=" + url_w10]),
+        (33, "soffice.bin", ["/lo/soffice.bin", "-env:UserInstallation=" + url_w2]),
+        (34, "soffice.bin", ["/lo/soffice.bin", "--writer"]),
+        (35, "python3", ["python3", "-env:UserInstallation=" + url_w1_a]),
+    ]
+    _fake(monkeypatch, procs)
+    assert lo_kill.office_pids_under(w1) == [30, 31]
+    assert lo_kill.office_pids_under(w2) == [33]
+    assert lo_kill.office_pids_under(w10) == [32]
+
+
 def test_main_profile_and_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     profile = tmp_path / "p"
     url = lo_paths.profile_url(profile)

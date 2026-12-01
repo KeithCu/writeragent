@@ -265,7 +265,7 @@ jobs:
 
   # The UNO suites run as three parallel jobs per OS, each with its own soffice.
   # plugin/testing_runner.py packs every *_uno.py file into one shard by
-  # recorded duration; the shard list below must match _UNO_SHARD_COUNT
+  # recorded duration; the shard list below must match UNO_SHARD_COUNT
   # (tests/framework/test_testing_runner.py checks this).
   test-uno-shard:
     name: UNO Shard ${{ matrix.shard }}/3 (${{ matrix.os }})
