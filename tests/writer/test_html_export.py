@@ -1463,6 +1463,29 @@ def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
     ]
 
 
+def test_export_semantic_skips_list_walk_for_marker_only_list_styles():
+    from plugin.writer import html_export as hx
+
+    maps = hx._AutostyleMaps(list_styles={"P1": ""})
+    live_doc = MagicMock()
+    with (
+        patch.object(hx, "_export_xhtml", return_value="<html><body><ul><li><p>Item</p></li></ul></body></html>"),
+        patch.object(hx, "_autostyle_maps", return_value=maps),
+        patch.object(hx, "_list_paragraph_ids") as list_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<ul><li>Item</li></ul>") as post,
+    ):
+        out, has_ruby = hx._export_semantic(
+            MagicMock(),
+            read_ruby=False,
+            live_doc=live_doc,
+        )
+
+    assert out == "<ul><li>Item</li></ul>"
+    assert has_ruby is None
+    list_walk.assert_not_called()
+    assert post.call_args.kwargs["list_paragraphs"] is None
+
+
 def test_flat_odf_copy_failure_raises_and_restores_set_modified():
     from plugin.writer import html_export as hx
 

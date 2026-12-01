@@ -332,8 +332,10 @@ def _autostyle_maps(doc: Any, fodt: str | None = None) -> _AutostyleMaps:
     ``parents`` (Pn -> base style name) lets the read path recover an autostyle paragraph's real
     style name when the XHTML CSS fingerprint matches nothing. ``overrides`` (Pn -> CSS text) is
     the paragraph's DIRECT formatting, which the flattened XHTML cannot distinguish from inherited
-    values. ``list_styles`` (style/Pn -> named UNO NumberingStyleName) and ``list_restarts``
-    (body li index -> start value) preserve custom numbering formats and continuation vs restart.
+    values. ``list_styles`` (style/Pn -> named UNO NumberingStyleName; an autostyle whose own list
+    style is automatic, ``Outline``, or empty maps to ``""``, so it does not inherit its parent's)
+    and ``list_restarts`` (body li index -> start value) preserve custom numbering formats and
+    continuation vs restart.
     ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (None on failure so the caller
     walks portions); ``has_tabs`` is True when ``<text:tab`` is present (False lets the read
     side keep 8 leading spaces at paragraph start as spaces).
@@ -896,9 +898,11 @@ def _export_semantic(
         maps = _autostyle_maps(doc, fodt)
     else:
         maps = _AutostyleMaps()
+    # Empty-string entries in list_styles are only markers that block the parent fallback;
+    # only walk live_doc when at least one style maps to a named UNO list style.
     list_paragraphs = (
         _list_paragraph_ids(live_doc)
-        if live_doc is not None and maps.list_styles
+        if live_doc is not None and any(maps.list_styles.values())
         else None
     )
     return (

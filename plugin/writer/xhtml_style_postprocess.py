@@ -229,7 +229,8 @@ def parse_fodt_list_styles(fodt: str) -> dict[str, str]:
 
     Skips automatic list styles declared inside ``<office:automatic-styles>`` (e.g. ``L1``
     from StarWriter HTML import, which are not in ``NumberingStyles``) and ``Outline``
-    (Chapter Numbering).
+    (Chapter Numbering). An autostyle whose own list style is automatic, ``Outline``, or
+    empty maps to ``""``, so it does not inherit its parent's.
     """
     # crosshair: off
     text = fodt if type(fodt) is str else ""
