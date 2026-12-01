@@ -1072,12 +1072,12 @@ def test_menu_text_translates_vision_ocr_and_debug(monkeypatch) -> None:
 
     def fake_gettext(message: str) -> str:
         return {
-            "Vision OCR Settings...": "Vision OCR 設定...",
+            "OCR settings...": "OCR 設定...",
             "Debug": "デバッグ",
         }.get(message, message)
 
     monkeypatch.setattr("plugin.framework.i18n._", fake_gettext)
-    assert app.get_menu_text("vision.open_settings") == "Vision OCR 設定..."
+    assert app.get_menu_text("vision.open_settings") == "OCR 設定..."
     assert app.get_menu_text("main.NoOp") == "デバッグ"
 
 
