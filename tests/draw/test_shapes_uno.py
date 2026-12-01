@@ -29,7 +29,7 @@ from plugin.draw.shapes import (
     UpsertShape,
     UpsertShapesMany,
 )
-from plugin.draw.tree import GetDrawTree, find_shape_on_page
+from plugin.draw.tree import GetDrawTree, find_shape_on_page, shape_bbox
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
@@ -2669,6 +2669,8 @@ def test_upsert_many_batch_and_group_by_name_writer_uno(ctx, doc):
             "y": 1000 + (i // 5) * 1600,
             "width": 1400,
             "height": 1400,
+            **({"text": "Label"} if i == 2 else {}),
+            **({"rotation_angle": 30} if i == 4 else {}),
             **({"z": "back"} if i == 7 else {}),
         }
         for i in range(10)
@@ -2681,7 +2683,9 @@ def test_upsert_many_batch_and_group_by_name_writer_uno(ctx, doc):
 
     page = DrawBridge(doc).get_pages().getByIndex(0)
     for entry in batch["shapes"]:
-        assert page.getByIndex(entry["index"]).Name == entry["name"]
+        live = page.getByIndex(entry["index"])
+        assert live.Name == entry["name"]
+        assert entry["bbox"] == shape_bbox(live, writer=True), (entry["name"], entry["bbox"], shape_bbox(live, writer=True))
 
     # Duplicate explicit Name inside the same batch fails via the name cache, rolls back, and unlocks.
     dup_batch = UpsertShapesMany().execute(

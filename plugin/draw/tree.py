@@ -554,6 +554,12 @@ def find_shape_on_page(
     )
 
 
+def is_index_ref(text: str) -> bool:
+    """True when *text* is a page index ("2") or dotted group path ("2.0.1")."""
+    stripped = text.strip()
+    return bool(stripped) and all(part.isdigit() for part in stripped.split("."))
+
+
 def resolve_shape_ref(
     page: Any,
     ref: Any,
@@ -572,8 +578,7 @@ def resolve_shape_ref(
         stripped = ref.strip()
         if not stripped:
             return None, None, None, "Invalid shape index: %s" % ref
-        parts = stripped.split(".")
-        if all(part.isdigit() for part in parts):
+        if is_index_ref(stripped):
             return find_shape_on_page(page, index=stripped)
         return find_shape_on_page(page, name=stripped)
     return None, None, None, "Invalid shape index: %s" % ref

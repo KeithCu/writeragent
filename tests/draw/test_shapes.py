@@ -2227,14 +2227,24 @@ def test_resolve_top_level_name_refs_rewrites_unique_names_and_preserves_other_r
     s_digit = _shape("0", x=600)
     s_b = _shape("Beta", x=800)
     s_c = _shape("Gamma", x=1200)
-    page_shapes = [unnamed, s_a, s_dup1, s_dup2, s_digit, s_b, s_c]
+    s_shared_top = _shape("Shared", x=1400)
+    s_shared_child = _shape("Shared", x=1600)
+    s_nested_only = _shape("InnerOnly", x=1800)
+    grp = MagicMock()
+    grp.Name = "Grp"
+    grp.getShapeType.return_value = "com.sun.star.drawing.GroupShape"
+    grp.getCount.return_value = 2
+    grp.getByIndex.side_effect = lambda i: [s_shared_child, s_nested_only][i]
+    page_shapes = [unnamed, s_a, s_dup1, s_dup2, s_digit, s_b, s_c, s_shared_top, grp]
 
     page = MagicMock()
     page.getCount.side_effect = lambda: len(page_shapes)
     page.getByIndex.side_effect = lambda i: page_shapes[i]
 
-    rewritten = _resolve_top_level_name_refs(page, ["Alpha", " Beta ", 0, "0", "2.0", "Dup", "Missing", ""])
-    assert rewritten == [1, 5, 0, "0", "2.0", "Dup", "Missing", ""]
+    rewritten = _resolve_top_level_name_refs(
+        page, ["Alpha", " Beta ", 0, "0", "2.0", "Dup", "Shared", "InnerOnly", "Missing", ""]
+    )
+    assert rewritten == [1, 5, 0, "0", "2.0", "Dup", "Shared", "InnerOnly", "Missing", ""]
 
     ctx = MagicMock()
     ctx.doc = MagicMock()
@@ -2249,9 +2259,12 @@ def test_resolve_top_level_name_refs_rewrites_unique_names_and_preserves_other_r
     ):
         bridge_cls.return_value.resolve_page.return_value = (page, 0)
 
-        # Duplicate and missing Names still surface _lookup_ref's errors in delete_many / align / distribute.
+        # Duplicate (top-level or top-level + nested) and missing Names still surface _lookup_ref's errors.
         dup_err = DeleteShapesMany().execute(ctx, indices=["Alpha", "Dup"])
         assert dup_err["status"] == "error" and "Several shapes named" in dup_err["message"]
+
+        nested_dup_err = DeleteShapesMany().execute(ctx, indices=["Alpha", "Shared"])
+        assert nested_dup_err["status"] == "error" and "Several shapes named" in nested_dup_err["message"]
 
         miss_err = AlignShapes().execute(ctx, indices=["Alpha", "Missing"], alignment="left")
         assert miss_err["status"] == "error" and "No shape named" in miss_err["message"]

@@ -51,6 +51,7 @@ from .tree import (
     ensure_shape_name,
     find_shape_on_page,
     is_group,
+    is_index_ref,
     iter_children,
     iter_shape_addresses,
     normalize_negative_span,
@@ -1122,6 +1123,12 @@ def _execute_upsert_shape(
     invalidate: bool = True,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    """Run one create or edit.
+
+    *taken_names* is a caller-owned page-name cache that this function keeps
+    current; ``invalidate=False`` means the caller repaints Writer once after
+    the batch.
+    """
     action = kwargs["action"]
     bridge = DrawBridge(ctx.doc)
     page, actual_idx = bridge.resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
@@ -1348,8 +1355,9 @@ def _execute_upsert_shape(
             shape.setPosition(Point(box_x, box_y))
 
         failed_props = _apply_shape_properties(shape, kwargs)
+        # Keep old_name in taken_names: another shape on a Word-origin page may
+        # still hold it, so discarding could allow a later create to duplicate it.
         if taken_names is not None and "index" in kwargs and new_name and new_name != old_name and "name" not in failed_props:
-            taken_names.discard(old_name)
             taken_names.add(new_name)
         if "text" in kwargs and has_size:
             if is_line:
@@ -1990,9 +1998,9 @@ class _ControllerLock:
         exc_type: type[BaseException] | None,
         exc: BaseException | None,
         tb: Any,
-    ) -> Literal[False]:
+    ) -> None:
         if not self._locked:
-            return False
+            return
         self._locked = False
         try:
             self._doc.unlockControllers()
@@ -2000,7 +2008,6 @@ class _ControllerLock:
             if exc_type is None and is_disposal(unlock_exc):
                 raise
             log.warning("unlockControllers failed", exc_info=True)
-        return False
 
 
 class UpsertShapesMany(_AnyDocumentShapeTool):
@@ -2126,13 +2133,21 @@ def _child_name(shape: Any) -> str:
 
 
 def _top_level_slots(page: Any) -> dict[str, int | None]:
-    """Page slot for each top-level shape Name in one walk; None marks a Name used twice."""
+    """Page slot for each page-unique top-level shape Name in one walk.
+
+    Walks every depth via ``iter_shape_addresses`` so a top-level Name that is
+    also used inside a group maps to ``None`` instead of hiding the duplicate
+    from ``_lookup_ref``.
+    """
     slots: dict[str, int | None] = {}
-    for slot, child in iter_children(page):
-        name = _child_name(child)
+    for addr, shape, _parent in iter_shape_addresses(page):
+        name = _child_name(shape)
         if not name:
             continue
-        slots[name] = None if name in slots else slot
+        if "." in addr or name in slots:
+            slots[name] = None
+        else:
+            slots[name] = int(addr)
     return slots
 
 
@@ -2141,7 +2156,7 @@ def _is_name_ref(ref: Any) -> bool:
     if not isinstance(ref, str):
         return False
     stripped = ref.strip()
-    return bool(stripped) and not all(part.isdigit() for part in stripped.split("."))
+    return bool(stripped) and not is_index_ref(stripped)
 
 
 def _resolve_top_level_name_refs(page: Any, refs: list[Any]) -> list[Any]:
