@@ -128,7 +128,6 @@ def write_http_json_and_close(
     extra_headers: Any = None,
     *,
     drain: bool = True,
-    indent: int | None = None,
 ) -> None:
     """Send a JSON refusal and close the connection cleanly.
 
@@ -146,7 +145,7 @@ def write_http_json_and_close(
         (extra_headers or send_cors_headers)(h)
         h.send_header("Connection", "close")
 
-    write_http_json(handler, status, data, extra_headers=_headers, indent=indent)
+    write_http_json(handler, status, data, extra_headers=_headers)
 
 
 def read_json_body(handler: Any, reply: Callable[..., Any] = write_http_json) -> Any:
