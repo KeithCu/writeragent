@@ -17,6 +17,7 @@ from plugin.writer.images.image_tools import graphic_from_bytes
 from plugin.doc.compound_undo import undo_titles
 from plugin.writer.structural import GetPageObjects, CloneHeadingBlock
 from tests.writer.doc_builders import body_texts, find_first, recording_as, reject_all_changes, reset_body, review_mode
+from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt import Point, Size
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -25,6 +26,7 @@ from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PAGE, AT_PA
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_structural_tools_execution(ctx, doc):
     mock_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
 
@@ -477,6 +479,7 @@ def _heading_blocks_with_alice_changes(doc, ctx):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_clone_heading_block_record_mode_is_one_rejectable_change_uno(ctx, doc):
     """In Record mode the clone, including the copy of Alice's pending insertion, is one tracked
     insertion in one undo step, so Reject All removes it instead of keeping her text as ordinary text."""
@@ -492,6 +495,7 @@ def test_clone_heading_block_record_mode_is_one_rejectable_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_clone_heading_block_unrecorded_copies_pending_insertion_and_warns_uno(ctx, doc):
     """With nothing recording, the clone copies the visible text (Alice's pending insertion in,
     her struck text out) as ordinary text and warns, naming her; Reject All restores the original

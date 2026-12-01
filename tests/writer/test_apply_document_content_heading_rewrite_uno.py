@@ -18,6 +18,7 @@ from plugin.tests.testing_utils import (
     TestingFactory,
     with_native_doc,
 )
+from tests.writer.roundtrip import roundtrip
 
 _HEADING_TEXT = "4.1.1 Engine selection"
 
@@ -51,6 +52,7 @@ def _char_prop_over_paragraph(text, name):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_preserves_heading_level_span_uno(ctx, doc):
     """Replacing heading text with inline <span> must not demote the paragraph."""
     doc, text = _doc_with_heading3(doc)
@@ -68,6 +70,7 @@ def test_apply_document_content_preserves_heading_level_span_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_preserves_heading_level_b_uno(ctx, doc):
     """Replacing heading text with inline <b> must not demote the paragraph."""
     doc, text = _doc_with_heading3(doc)
@@ -85,6 +88,7 @@ def test_apply_document_content_preserves_heading_level_b_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_block_markup_changes_heading_level_uno(ctx, doc):
     """Block-level HTML (e.g. <h2>) must apply its own paragraph style, not preserve Heading 3."""
     doc, text = _doc_with_heading3(doc)

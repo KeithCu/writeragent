@@ -63,6 +63,7 @@ def test_read_named_styles_emit_compact_tokens_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_read_order_survives_table_uno(ctx, doc):
     """A table between two paragraphs must not desync style assignment, and cells must not leak."""
     text = doc.getText()
@@ -173,6 +174,7 @@ def test_write_preserves_inline_override_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_unknown_token_falls_back_to_standard_uno(ctx, doc):
     res = ApplyDocumentContent().execute(
         native_writer_tool_context(doc, ctx), target="full_document",
@@ -223,6 +225,7 @@ def test_write_div_wrapper_does_not_desync_styles_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_ambiguous_token_falls_back_to_standard_uno(ctx, doc):
     """Issue 2: a literal style named 'Heading1' coexisting with built-in 'Heading 1' makes the
     token 'Heading1' ambiguous; the resolver must fail safe to 'Standard', never silently pick
@@ -262,6 +265,7 @@ def test_write_data_lo_style_with_math_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_then_read_recovers_token_via_fodt_uno(ctx, doc):
     """THE round-trip proof: writing a paragraph makes the StarWriter import stamp direct char
     props, so on re-export the paragraph is an autostyle whose XHTML CSS matches no named rule
@@ -335,6 +339,7 @@ def test_write_beginning_styles_new_heading_keeps_existing_body_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_end_styles_new_paras_keeps_existing_body_uno(ctx, doc):
     """target=end: append styled blocks after existing content; neighbor style/text unchanged."""
     text = doc.getText()
@@ -360,6 +365,7 @@ def test_write_end_styles_new_paras_keeps_existing_body_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_search_does_not_restyle_surrounding_text_uno(ctx, doc):
     """target=search: a partial replace leaves neighbor text in the host paragraph, so data-lo-style
     is skipped and the tool warns. Surrounding text stays Standard."""
@@ -407,6 +413,7 @@ def _setup_three_paragraphs(doc, *, select_middle: bool = False):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_search_whole_paragraph_applies_heading2_uno(ctx, doc):
     """Whole-paragraph search replace: Heading 2 applies; neighbor paragraphs stay Standard."""
     _setup_three_paragraphs(doc)
@@ -427,6 +434,7 @@ def test_write_search_whole_paragraph_applies_heading2_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_search_whole_paragraph_applies_data_lo_para_uno(ctx, doc):
     """Whole-paragraph search replace applies data-lo-para properties to the inserted paragraph."""
     _setup_three_paragraphs(doc)
@@ -462,6 +470,7 @@ def test_write_search_whole_paragraph_applies_data_lo_para_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_selection_whole_paragraph_applies_heading2_uno(ctx, doc):
     """Whole-paragraph selection replace: Heading 2 applies; neighbor paragraphs stay Standard."""
     _setup_three_paragraphs(doc, select_middle=True)
@@ -482,6 +491,7 @@ def test_write_selection_whole_paragraph_applies_heading2_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_selection_whole_paragraph_applies_data_lo_para_uno(ctx, doc):
     """Whole-paragraph selection replace applies data-lo-para properties to the inserted paragraph."""
     _setup_three_paragraphs(doc, select_middle=True)
@@ -517,6 +527,7 @@ def test_write_selection_whole_paragraph_applies_data_lo_para_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_selection_partial_paragraph_warns_and_skips_style_uno(ctx, doc):
     """Partial selection replace: style skipped and warning returned; neighbor stays Standard."""
     text = doc.getText()
@@ -547,6 +558,7 @@ def test_write_selection_partial_paragraph_warns_and_skips_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_search_partial_match_skips_data_lo_para_uno(ctx, doc):
     """Partial search match skips data-lo-para, warns all names, and leaves margin 0."""
     text = doc.getText()
@@ -615,6 +627,7 @@ def test_write_search_partial_match_warns_data_lo_list_only_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_search_whole_paragraph_recording_applies_style_uno(ctx, doc):
     """Whole-paragraph search replace while RecordChanges is True applies data-lo-style and data-lo-para."""
     text = doc.getText()
@@ -703,6 +716,7 @@ def test_write_search_whole_paragraph_recording_applies_style_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_search_all_matches_mixed_whole_and_partial_uno(ctx, doc):
     """all_matches with one whole-paragraph and one partial match applies style only to whole."""
     text = doc.getText()
@@ -750,6 +764,7 @@ def test_write_search_all_matches_mixed_whole_and_partial_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_partial_match_suggested_call_replay_uno(ctx, doc):
     """Replaying suggested_call from partial match restyles the host paragraph while neighbors keep styles."""
     from plugin.writer.styles import ApplyStyle
@@ -806,6 +821,7 @@ def test_partial_match_suggested_call_replay_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_partial_match_suggested_call_replay_recorded_uno(ctx, doc):
     """Partial-match suggested_call works while recording and Reject All restores the document."""
     from plugin.writer.styles import ApplyStyle
@@ -855,6 +871,7 @@ def test_partial_match_suggested_call_replay_recorded_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_document_write_with_nbsp_block_keeps_following_styles_uno(ctx, doc):
     html = (
         '<p data-lo-style="Standard">A</p>'
@@ -873,6 +890,7 @@ def test_full_document_write_with_nbsp_block_keeps_following_styles_uno(ctx, doc
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_document_write_with_empty_block_keeps_following_styles_uno(ctx, doc):
     html = (
         '<p data-lo-style="Standard">A</p>'
@@ -939,6 +957,7 @@ def test_plain_round_trip_with_hr_and_nested_list_keeps_styles_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_hr_in_empty_container_and_blockquote_table_keep_styles_uno(ctx, doc):
     """<hr> in an empty block and <table> in a blockquote/list must not shift following styles."""
     html_hr = (

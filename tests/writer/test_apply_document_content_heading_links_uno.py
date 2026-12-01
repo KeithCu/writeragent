@@ -21,6 +21,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt import Point, Size
 
 
@@ -102,6 +103,7 @@ def test_heading_links_full_document_uno(ctx, doc) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_heading_links_target_end_against_existing_headings_uno(ctx, doc) -> None:
     """target='end' resolves bare links against pre-existing document headings."""
     text = doc.getText()
@@ -322,6 +324,7 @@ def _office_author(ctx) -> tuple[str, str]:
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_heading_rename_retargets_links_uno(ctx, doc) -> None:
     tool_ctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -831,6 +834,7 @@ def test_selection_target_heading_rename_retargets_links_uno(ctx, doc) -> None:
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_numbered_and_encoded_outline_urls_retargeted_and_jump_uno(ctx, doc) -> None:
     tool_ctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -908,6 +912,7 @@ def test_unrecorded_rename_undo_restores_heading_and_link_uno(ctx, doc) -> None:
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_streamed_rewrite_and_append_on_heading_retargets_links_uno(ctx, doc) -> None:
     from plugin.writer.edit_review import WriterStreamedAppendSession, WriterStreamedRewriteSession
 
@@ -1009,6 +1014,7 @@ def _read_text_portion_urls(text_obj) -> list[tuple[str, str]]:
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_with_two_retitled_headings_warns_uno(ctx, doc) -> None:
     tool_ctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -1278,6 +1284,7 @@ def test_two_links_in_one_paragraph_while_recording_uno(ctx, doc) -> None:
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_rename_leaves_link_to_kept_numbered_title_uno(ctx, doc) -> None:
     tool_ctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()

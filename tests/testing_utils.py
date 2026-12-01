@@ -1039,7 +1039,16 @@ def _reset_writer_style_families(doc) -> None:
         para_styles = families.getByName("ParagraphStyles")
         if para_styles.hasByName("Standard"):
             std = para_styles.getByName("Standard")
-            for prop in ("CharWeight", "CharHeight", "CharPosture", "CharUnderline", "CharColor"):
+            for prop in (
+                "CharWeight",
+                "CharHeight",
+                "CharPosture",
+                "CharUnderline",
+                "CharColor",
+                "CharFontName",
+                "CharFontNameAsian",
+                "CharFontNameComplex",
+            ):
                 try:
                     std.setPropertyToDefault(prop)
                 except Exception:

@@ -28,6 +28,7 @@ from tests.writer.doc_builders import (
     review_mode,
     tagged_runs,
 )
+from tests.writer.roundtrip import roundtrip
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
@@ -66,6 +67,7 @@ def _select_match(doc, needle: str):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_insert_after_selected_text_keeps_view_selection_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
 
@@ -133,6 +135,7 @@ def test_insert_after_selection_tracked_keeps_view_selection_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_insert_at_end_keeps_view_selection_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     _reset_three_paras(doc)
@@ -148,6 +151,7 @@ def test_insert_at_end_keeps_view_selection_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_insert_after_caret_still_moves_caret_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     _reset_three_paras(doc)
@@ -173,6 +177,7 @@ def test_insert_after_caret_still_moves_caret_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_target_uses_send_time_selection_when_caret_moves_uno(ctx, doc):
     from plugin.writer.get_document_content import GetDocumentContent
 
@@ -229,6 +234,7 @@ def _seed_three_simple_paras(doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_position_before_after_apply_block_styles_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     content = '<p data-lo-style="Heading2">H</p><p data-lo-para="text-align:center">P</p>'
@@ -256,6 +262,7 @@ def test_position_before_after_apply_block_styles_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_position_after_styles_while_recording_stay_insert_only_uno(ctx, doc):
     from plugin.framework.uno_context import enum_has_more
 
@@ -294,6 +301,7 @@ def test_position_after_styles_while_recording_stay_insert_only_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_failed_table_insert_rolls_back_uno(ctx, doc):
     from plugin.framework.config import get_config, save
 
@@ -407,6 +415,7 @@ def _setup_leading_tables(doc, count=1, page_desc="First Page", middle=False):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_document_leading_tables_off_keeps_page_desc_and_undoes_uno(ctx, doc):
     from plugin.framework.config import get_config, save
 
@@ -431,6 +440,7 @@ def test_full_document_leading_tables_off_keeps_page_desc_and_undoes_uno(ctx, do
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_document_leading_tables_record_accept_reject_and_rewrite_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.framework.uno_context import enum_has_more, execute_dispatch
@@ -493,6 +503,7 @@ def test_full_document_leading_tables_record_accept_reject_and_rewrite_uno(ctx, 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_document_leading_table_rolls_back_on_import_failure_uno(ctx, doc):
     from unittest.mock import patch
     from plugin.framework.config import get_config, save
@@ -860,6 +871,7 @@ def test_selection_spans_table_hidden_section_table_verify_and_titled_pic_uno(ct
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_document_bracketed_prose_not_parsed_as_list_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
 
@@ -876,6 +888,7 @@ def test_full_document_bracketed_prose_not_parsed_as_list_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_escaped_markup_stays_text_across_targets_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -1078,6 +1091,7 @@ def test_selection_in_print_preview_refuses_uno(ctx):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_before_after_markup_decodes_html5_entities_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -1376,6 +1390,7 @@ def test_full_document_refuses_protected_section_in_table_cell_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_allows_protected_header_section_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -1400,6 +1415,7 @@ def test_full_document_allows_protected_header_section_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_allows_hidden_footer_section_uno(ctx, doc):
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
@@ -1609,6 +1625,7 @@ def test_full_document_refuses_document_index_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_recorded_trailing_section_is_struck_uno(ctx, doc):
     from plugin.framework.uno_context import execute_dispatch
 
@@ -1740,6 +1757,7 @@ def test_full_document_recorded_table_only_leading_section_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_outline_picture_link_round_trips_full_document_uno(ctx, doc):
     import base64
     import os
@@ -1822,6 +1840,7 @@ def test_linked_picture_inside_text_link_keeps_trailing_link_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_full_document_at_paragraph_surviving_picture_link_uno(ctx, doc):
     import base64
     import os
@@ -2534,6 +2553,7 @@ def test_user_recording_with_review_off_reports_tracked_uno(ctx):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ctx, doc):
     """A recorded whole-paragraph plain replace over bold and plain runs gives the new text one run's look; say so."""
     from plugin.framework.config import get_config, save
@@ -2574,6 +2594,7 @@ def test_recorded_whole_block_replace_does_not_claim_formatting_preserved_uno(ct
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_content_recorded_surgical_keeps_other_author_change_uno(ctx, doc):
     """apply_content with RecordChanges on and another author's change in the block edits surgically and keeps Alice's redlines."""
     from tests.writer.doc_builders import accept_all_changes, list_redlines, recording_as, reject_all_changes, review_mode
@@ -2622,6 +2643,7 @@ def test_apply_content_recorded_surgical_keeps_other_author_change_uno(ctx, doc)
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(ctx, doc):
     """An untracked whole-block replace over several runs remaps boundaries by position and drops '(formatting preserved)'."""
     from plugin.framework.config import get_config, save
@@ -2661,6 +2683,7 @@ def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(c
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_content_untracked_whole_paragraph_keeps_links_uno(ctx, doc):
     """Default untracked apply_content over a formatted clause keeps bold, italic and link boundaries."""
     clause = (
@@ -2810,6 +2833,7 @@ def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx,
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_recorded_full_document_refuses_over_foreign_format_change_uno(ctx, doc):
     """Recorded full_document replace refuses over another author's Format redline; after Reject All, Track Changes off proceeds."""
     reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
@@ -2861,6 +2885,7 @@ def test_recorded_full_document_refuses_over_foreign_format_in_leading_table_uno
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_recorded_selection_replace_refuses_over_foreign_format_change_uno(ctx, doc):
     """Recorded non-collapsed selection replace refuses over another author's pending Format redline."""
     reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
@@ -2969,6 +2994,7 @@ def test_accepted_one_of_two_same_signature_paragraph_style_changes_is_flagged_u
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_apply_content_regex_refuses_crossing_deletion_unless_recorded_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
@@ -3024,6 +3050,7 @@ def test_apply_content_regex_refuses_crossing_deletion_unless_recorded_uno(ctx, 
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_apply_content_selection_refuses_crossing_deletion_unless_recorded_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer import review_authors
@@ -3105,6 +3132,7 @@ def _insert_section_between(doc, head: str, sec_name: str, sec_text: str, tail: 
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_selection_edit_refuses_protected_section_uno(ctx, doc):
     sec = _insert_section_between(doc, "Head", "SelSec", "Locked body", "Tail")
     text = doc.getText()
@@ -3160,6 +3188,7 @@ def test_object_selected_in_protected_section_refuses_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_insert_at_end_and_beginning_refuse_protected_section_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
 
@@ -3204,6 +3233,7 @@ def test_insert_at_end_and_beginning_refuse_protected_section_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_anchors_enclosing_protected_section_refuse_uno(ctx, doc):
     sec = _insert_section_between(doc, "START_ANCHOR", "SpanSec", "Protected middle", "END_ANCHOR")
     try:
@@ -3222,6 +3252,7 @@ def test_anchors_enclosing_protected_section_refuse_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_refuses_protected_table_cell_uno(ctx, doc):
     text = doc.getText()
     text.setString("Intro\n")
@@ -3274,6 +3305,7 @@ def test_full_document_refuses_protected_table_cell_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
     from plugin.doc.compound_undo import undo_unavailable_message
     from plugin.framework.config import get_config, save
@@ -3321,6 +3353,7 @@ def test_apply_content_refuses_while_undo_locked_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
     """With Track Changes off, replacing another author's pending insertion is refused (search, anchors, dry_run, all_matches), while WriterAgent's own insertion and recorded edits work."""
     tctx = native_writer_tool_context(doc, ctx)
@@ -3397,6 +3430,7 @@ def test_unrecorded_replace_refuses_other_authors_insertion_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_apply_content_selection_refuses_other_authors_insertion_unless_recorded_uno(ctx, doc):
     """Non-collapsed selection replace refuses another author's pending insertion with Track Changes off, and succeeds while recording."""
     tctx = native_writer_tool_context(doc, ctx)
@@ -3438,6 +3472,7 @@ def test_apply_content_selection_refuses_other_authors_insertion_unless_recorded
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_write_back_keeps_heading_numbers_and_blank_lines_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.uno_context import supports_service
@@ -3554,6 +3589,7 @@ def test_full_document_warns_when_clause_numbers_are_lost_uno(ctx):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_full_document_refuses_other_authors_pending_leading_table_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.uno_context import supports_service

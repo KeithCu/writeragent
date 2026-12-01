@@ -18,6 +18,7 @@ from plugin.testing_runner import native_test
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
 from tests.writer.doc_builders import accept_all_changes, list_redline_types, reject_all_changes
+from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt.FontWeight import BOLD, NORMAL
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
@@ -200,6 +201,7 @@ def _portion_looks(doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_outline_url_write_keeps_black_and_no_underline_uno(ctx, doc):
     """A customized black / no-underline TOC line must not pick up link chrome.
 
@@ -225,6 +227,7 @@ def test_outline_url_write_keeps_black_and_no_underline_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_replace_rewrites_outline_url_and_keeps_bookmark_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Old title", _OUTLINE)
@@ -245,6 +248,7 @@ def test_search_replace_rewrites_outline_url_and_keeps_bookmark_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_replace_rewrites_the_whole_outline_span_uno(ctx, doc):
     """The title is only part of the link. The number and page number must get the new URL too."""
     text, cursor = _clear(doc)
@@ -275,6 +279,7 @@ def test_html_replace_reapplies_outline_url_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_dry_run_reports_outline_url_without_editing_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Old title", _OUTLINE)
@@ -290,6 +295,7 @@ def test_dry_run_reports_outline_url_without_editing_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_hyperlink_url_override_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Old title", _OUTLINE)
@@ -305,6 +311,7 @@ def test_hyperlink_url_override_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_bookmark_only_replace_does_not_rewrite_the_target_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Old title", _BOOKMARK)
@@ -317,6 +324,7 @@ def test_bookmark_only_replace_does_not_rewrite_the_target_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_shorter_title_does_not_paint_the_following_bookmark_uno(ctx, doc):
     """A shorter replace pushes cursors at the match start onto the next run.
 
@@ -339,6 +347,7 @@ def test_shorter_title_does_not_paint_the_following_bookmark_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_longer_title_rewrites_the_whole_toc_span_uno(ctx, doc):
     """Number, title, and page stay one outline link when the title gets longer.
 
@@ -378,6 +387,7 @@ def test_html_shorter_title_does_not_paint_the_following_bookmark_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_all_matches_updates_each_outline_url_uno(ctx, doc):
     """Two TOC entries replaced together keep their own targets after a longer title."""
     text, cursor = _clear(doc)
@@ -400,6 +410,7 @@ def test_all_matches_updates_each_outline_url_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_unrelated_outline_url_is_put_back_unchanged_uno(ctx, doc):
     """A length change clears HyperLinkURL on the new characters. Put the old target back.
 
@@ -417,6 +428,7 @@ def test_unrelated_outline_url_is_put_back_unchanged_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_outline_replace_is_one_undo_uno(ctx, doc):
     """The text replace and the URL write are one Ctrl+Z."""
     text, cursor = _clear(doc)
@@ -437,6 +449,7 @@ def test_outline_replace_is_one_undo_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_title_word_does_not_rewrite_the_outline_suffix_uno(ctx, doc):
     """'line' is also inside |outline. Only the title copy is replaced."""
     text, cursor = _clear(doc)
@@ -451,6 +464,7 @@ def test_title_word_does_not_rewrite_the_outline_suffix_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_hyperlink_url_with_all_matches_is_rejected_uno(ctx, doc):
     """One explicit URL must not be stamped onto every TOC entry."""
     text, cursor = _clear(doc)
@@ -473,6 +487,7 @@ def test_hyperlink_url_with_all_matches_is_rejected_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_hyperlink_url_on_a_bookmark_span_is_rejected_uno(ctx, doc):
     """The override must not split number / title / page into two targets."""
     text, cursor = _clear(doc)
@@ -492,6 +507,7 @@ def test_hyperlink_url_on_a_bookmark_span_is_rejected_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_hyperlink_url_on_plain_text_is_rejected_uno(ctx, doc):
     text, cursor = _clear(doc)
     text.insertString(cursor, "Old title", False)
@@ -508,6 +524,7 @@ def test_hyperlink_url_on_plain_text_is_rejected_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_deleting_the_whole_outline_link_succeeds_uno(ctx, doc):
     """Clearing the only linked characters succeeds; the delete is not rolled back."""
     text, cursor = _clear(doc)
@@ -522,6 +539,7 @@ def test_deleting_the_whole_outline_link_succeeds_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_dry_run_before_does_not_preview_an_outline_rewrite_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Old title", _OUTLINE)
@@ -540,6 +558,7 @@ def test_dry_run_before_does_not_preview_an_outline_rewrite_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_spanning_two_outline_links_does_not_stamp_the_first_url_uno(ctx, doc):
     """A phrase that crosses two links must not give the second the first target."""
     text, cursor = _clear(doc)
@@ -554,6 +573,7 @@ def test_spanning_two_outline_links_does_not_stamp_the_first_url_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_hyperlink_url_across_two_outline_links_is_rejected_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Left", "#1.Left|outline")
@@ -573,6 +593,7 @@ def test_hyperlink_url_across_two_outline_links_is_rejected_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_identical_replace_sets_outline_url_uno(ctx, doc):
     """The visible title is already current, so the searched text is not in the URL.
 
@@ -659,6 +680,7 @@ def test_outline_rewrite_keeps_inherited_look_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_title_replace_keeps_link_on_accept_and_reject_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -717,6 +739,7 @@ def test_recorded_title_replace_keeps_link_on_accept_and_reject_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_replace_over_two_adjacent_links_keeps_both_on_reject_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -746,6 +769,7 @@ def test_recorded_replace_over_two_adjacent_links_keeps_both_on_reject_uno(ctx, 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_replace_over_partly_linked_text_does_not_spread_the_link_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -805,6 +829,7 @@ def _portion_details(doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_bold_link_keeps_bold_and_link_on_accept_and_reject_uno(ctx, doc):
     from plugin.framework.config import get_config, save
     from plugin.writer.record_changes import record_changes
@@ -877,6 +902,7 @@ def test_recorded_bold_link_keeps_bold_and_link_on_accept_and_reject_uno(ctx, do
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_bold_mixed_single_link_hint_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -925,6 +951,7 @@ def test_recorded_bold_mixed_single_link_hint_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_link_keeps_direct_color_and_no_underline_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -944,6 +971,7 @@ def test_recorded_link_keeps_direct_color_and_no_underline_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_surgical_review_edit_inside_link_stays_linked_on_accept_uno(ctx, doc):
     from plugin.framework.config import get_config, save
 
@@ -970,6 +998,7 @@ def test_surgical_review_edit_inside_link_stays_linked_on_accept_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_unrecorded_partly_linked_match_plain_and_html_uno(ctx, doc):
     text, cursor = _clear(doc)
     text.insertString(cursor, "See ", False)
@@ -994,6 +1023,7 @@ def test_unrecorded_partly_linked_match_plain_and_html_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_unrecorded_two_links_plain_and_html_uno(ctx, doc):
     url_a = "https://a.example.com/"
     url_b = "https://b.example.com/"
@@ -1028,6 +1058,7 @@ def test_unrecorded_mid_paragraph_outline_link_leaves_neighbors_unlinked_uno(ctx
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_all_matches_across_paragraphs_does_not_merge_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -1061,6 +1092,7 @@ def test_recorded_all_matches_across_paragraphs_does_not_merge_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_html_replace_over_two_links_reports_the_dropped_link_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Alpha ", "#1.Alpha Beta|outline")
@@ -1075,6 +1107,7 @@ def test_html_replace_over_two_links_reports_the_dropped_link_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_identical_retarget_undo_restores_the_link_uno(ctx, doc):
     text, cursor = _clear(doc)
     text.insertString(cursor, "See ", False)
@@ -1141,6 +1174,7 @@ def test_unrecorded_replace_keeps_link_name_and_target_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_html_replace_keeps_link_name_and_target_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -1215,6 +1249,7 @@ def test_multiparagraph_html_replace_keeps_unmeasured_links_in_report_uno(ctx, d
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_dry_run_stringified_list_outline_preview_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Old title", _OUTLINE)
@@ -1262,6 +1297,7 @@ def test_recorded_replace_over_two_links_reports_empty_and_partial_keeps_uno(ctx
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_cross_paragraph_deletion_seeds_hyperlink_after_uno(ctx, doc):
     from plugin.framework.uno_context import enum_has_more, execute_dispatch
 
@@ -1368,6 +1404,7 @@ def test_outline_hyperlink_in_and_after_content_control_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_dry_run_preview_url_matches_written_url_uno(ctx, doc):
     for old_content, content in (("Old title", "Old &amp; new"), (" title", " New")):
         text, cursor = _clear(doc)

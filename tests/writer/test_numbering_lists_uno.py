@@ -38,6 +38,7 @@ from plugin.tests.testing_utils import native_writer_tool_context, with_native_d
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.search import SearchInDocument
+from tests.writer.roundtrip import roundtrip
 
 # com.sun.star.style.NumberingType — same constants as rich_text_paste.
 _NUMBERING_ARABIC = 4
@@ -367,6 +368,7 @@ def test_mixed_bullet_nested_number_does_not_leak_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_read_then_write_native_numbered_list_keeps_label_out_of_text_uno(ctx, doc):
     """Read-then-write of a native numbered list keeps '1.'/'2.' as list numbering, not text."""
     text = doc.getText()
@@ -521,6 +523,7 @@ def test_read_then_write_custom_list_styles_and_bullets_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_read_back_list_markup_matches_old_content_dry_run_and_anchors_uno(ctx, doc):
     """Pasting read-back list markup into old_content or anchors matches the item text without its label."""
     text = doc.getText()
@@ -611,6 +614,7 @@ def _seed_separate_lists_fixture(doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_subrange_rewrite_keeps_items_in_their_own_list_uno(ctx, doc):
     """Lifting items 2-4 from a full read and rewriting via search keeps ListId, style, and no NBSP."""
     from tests.writer.doc_builders import accept_all_changes
@@ -674,6 +678,7 @@ def test_subrange_rewrite_keeps_items_in_their_own_list_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_full_document_roundtrip_keeps_separate_lists_uno(ctx, doc):
     """Full-document read-then-write preserves separate ListIds, restarts, styles, and exact text."""
     _seed_separate_lists_fixture(doc)
@@ -738,6 +743,7 @@ def test_unknown_list_id_starts_its_own_list_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_list_item_with_inline_image_preserves_other_list_ids_uno(ctx, doc):
     """An inline image in one list item exports as a <div> that must still count toward list IDs."""
     import base64

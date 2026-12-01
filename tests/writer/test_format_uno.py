@@ -97,6 +97,7 @@ def _read_doc_text(d):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_document_to_content(ctx, doc):
     doc.getText().setString("Hello Writer")
     md = document_to_content(doc, ctx, scope="full")
@@ -105,6 +106,7 @@ def test_document_to_content(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_tool_get_document_content(ctx, doc):
     result = _get_document_content(doc, ctx, {"scope": "full"})
     assert result.get("status") == "ok", f"tool_get_document_content failed: {result}"
@@ -113,6 +115,7 @@ def test_tool_get_document_content(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_get_document_content_returns_document_length(ctx, doc):
     result = _get_document_content(doc, ctx, {"scope": "full"})
     doc_len_actual = len(_read_doc_text(doc))
@@ -122,6 +125,7 @@ def test_get_document_content_returns_document_length(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_at_end_via_insert_content(ctx, doc):
     test_content = "Format test\n\nThis was inserted by the test."
     insert_needle = "Format test"
@@ -133,6 +137,7 @@ def test_apply_at_end_via_insert_content(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_and_replace(ctx, doc):
     marker = "REPLACE_ME_MARKER"
     text = doc.getText()
@@ -154,6 +159,7 @@ def test_search_and_replace(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_get_document_content_scope_range(ctx, doc):
     doc.getText().setString("0123456789abcdef")
     result = _get_document_content(doc, ctx, {"scope": "range", "start": 0, "end": 10})
@@ -164,6 +170,7 @@ def test_get_document_content_scope_range(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_find_text(ctx, doc):
     marker_find = "FIND_ME_UNIQUE_xyz"
     text = doc.getText()
@@ -187,6 +194,7 @@ def test_find_text(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_html_linebreak_preservation(ctx, doc):
     """Plain newlines survive apply_content(target='full_document').
 
@@ -207,6 +215,7 @@ def test_html_linebreak_preservation(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_crlf_normalization(ctx, doc):
     """CRLF in applied content is stored as LF and find_text offsets agree.
 
@@ -425,6 +434,7 @@ def test_same_length_replacement_preserves_colors(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_longer_replacement_inherits_last_color(ctx, doc):
     old_chars = "ABC"
     rng = _create_colored_text(doc, old_chars)
@@ -447,6 +457,7 @@ def test_longer_replacement_inherits_last_color(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_shorter_replacement_leftover_deleted(ctx, doc):
     old_chars = "ABCDE"
     rng = _create_colored_text(doc, old_chars)
@@ -467,6 +478,7 @@ def test_shorter_replacement_leftover_deleted(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_long_replacement_process_events(ctx, doc):
     long_len = 50
     old_chars = "X" * long_len
@@ -495,6 +507,7 @@ def _insert_table_with_cell_text(doc, cell_name, cell_text):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_replace_preserving_format_table_cell_uno(ctx, doc):
     """replace_preserving_format must use the cell's XText, not model.getText() body."""
     tbl = _insert_table_with_cell_text(doc, "A1", "TableCell")
@@ -569,6 +582,7 @@ def _check_colors_at_search(doc, search_str, expected_colors):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_document_content_old_content_preserves_colors(ctx, doc):
     word = "zBertPicklez"   # unique sentinel around the name
     _insert_colored_word(doc, word)
@@ -663,6 +677,7 @@ def _first_para_portions(doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_replace_keeps_run_formatting_uno(ctx, doc):
     """Untracked replace_preserving_format keeps bold, char style, link, plain, and multi-run splits."""
     text = doc.getText()
@@ -767,6 +782,7 @@ def test_replace_keeps_run_formatting_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_replace_is_one_undo_step_uno(ctx, doc):
     """replace_preserving_format groups its UNO writes into one undo step."""
     text = doc.getText()
