@@ -765,11 +765,11 @@ else
 	@uno_filter=$$("$(PYTHON)" $(SCRIPTS)/test_incremental.py --uno --print-filter); \
 	rc=$$?; \
 	if [ $$rc -eq 10 ]; then \
-		$(MAKE) test-uno-full; \
+		$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" --all; \
 	elif [ $$rc -ne 0 ]; then \
 		exit $$rc; \
 	elif [ -n "$$uno_filter" ]; then \
-		$(MAKE) test-uno-full FILTER="$$uno_filter"; \
+		$(NICE) "$(PYTHON)" "$(SCRIPTS)/uno_parallel.py" --lo-python "$(LO_PYTHON)" $$uno_filter; \
 	fi
 endif
 

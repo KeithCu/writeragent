@@ -1125,6 +1125,23 @@ pull_request those names are `UNO Shard 1/3 (ubuntu-26.04)`,
 `UNO Shard 2/3 (ubuntu-26.04)`, and `UNO Shard 3/3 (ubuntu-26.04)`.
 A workflow_dispatch to another OS uses the same pattern with that OS.
 
+## Local parallel UNO workers
+
+When `make test` (`make test-uno` without `FILTER`) or `make test-bot`
+(`scripts/test_bot_uno.py`) selects more than 6 UNO test files,
+`scripts/uno_parallel.py` splits them evenly by file count across 3 parallel
+worker processes. At 6 or fewer files, both keep a single process.
+
+Each worker runs its own LibreOffice instance with an isolated temporary
+directory (`TMPDIR` / `TEMP` / `TMP`), a throwaway `UserInstallation` profile
+inside that directory, and a random UNO pipe name (`testing_runner.py`
+generates `uno<hex>`). `make test-bot` launches parallel `uno-probe.sh`
+processes without locking; `make test-uno` launches parallel `LO_PYTHON -m
+plugin.testing_runner` workers and cleans up only LibreOffice processes and
+temp directories belonging to each worker (`lo_kill.office_pids_under`).
+Per-test timeouts stay unchanged. Output is grouped per worker, and a non-zero
+exit in any worker fails the whole run.
+
 ## 2026-11 Windows skip experiment (TSLOP-WIN)
 
 Stage 1 removed `_windows_should_reuse_writer` (redundant with default

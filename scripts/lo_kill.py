@@ -20,6 +20,10 @@ import os
 import signal
 import subprocess
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
@@ -65,6 +69,23 @@ def office_pids(url: str | None) -> list[int]:
     """PIDs of LibreOffice processes started with ``-env:UserInstallation=<url>``; all of them if *url* is None."""
     wanted = None if url is None else "-env:UserInstallation=" + url
     return [pid for pid, name, args in _processes() if pid != os.getpid() and name in _NAMES and (wanted is None or wanted in args)]
+
+
+def office_pids_under(parent_dir: Path | str) -> list[int]:
+    """PIDs of LibreOffice processes whose ``-env:UserInstallation=`` lives inside *parent_dir*."""
+    prefix = "-env:UserInstallation=" + profile_url(parent_dir).rstrip("/") + "/"
+    if sys.platform == "win32":
+        prefix_lower = prefix.lower()
+        return [
+            pid
+            for pid, name, args in _processes()
+            if pid != os.getpid() and name in _NAMES and any(arg.lower().startswith(prefix_lower) for arg in args)
+        ]
+    return [
+        pid
+        for pid, name, args in _processes()
+        if pid != os.getpid() and name in _NAMES and any(arg.startswith(prefix) for arg in args)
+    ]
 
 
 def kill(pids: list[int]) -> None:

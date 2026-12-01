@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 from scripts import test_bot_uno as tbu
@@ -127,12 +130,15 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     monkeypatch.setattr(
         tbu,
         "list_branch_uno_files",
-        lambda repo_root: [f"tests/writer/test_f{idx}_uno.py" for idx in range(25)],
+        lambda repo_root: [f"tests/writer/test_f{idx}_uno.py" for idx in range(6)],
     )
     probe = tmp_path / "uno-probe.sh"
     probe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     probe.chmod(0o755)
     monkeypatch.setenv("UNO_PROBE", str(probe))
+
+    assert tbu._probe_timeout_seconds(6) == 600
+    assert tbu._probe_timeout_seconds(25) == 625
 
     seen_cmds: list[list[str]] = []
     seen_envs: list[dict[str, str]] = []
@@ -147,9 +153,9 @@ def test_main_scales_timeout_honours_env_and_reports_124(
 
     monkeypatch.setattr(tbu.subprocess, "run", _run(124))
     assert tbu.main([], repo_root=tmp_path) == 124
-    assert seen_cmds[0][:3] == [str(probe), "--timeout", "625"]
+    assert seen_cmds[0][:3] == [str(probe), "--timeout", "600"]
     assert seen_envs[0]["WRITERAGENT_UNO_TEST_TIMEOUT"] == str(tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC)
-    assert "timed out after 625s (exit 124)" in capsys.readouterr().err
+    assert "timed out after 600s (exit 124)" in capsys.readouterr().err
 
     monkeypatch.setattr(tbu.subprocess, "run", _run(75))
     assert tbu.main([], repo_root=tmp_path) == 75
@@ -161,3 +167,74 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     assert tbu.main([], repo_root=tmp_path) == 0
     assert "--timeout" not in seen_cmds[2]
     assert seen_envs[2]["WRITERAGENT_UNO_TEST_TIMEOUT"] == "240"
+
+
+def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    monkeypatch.delenv("SKIP_UNO", raising=False)
+    monkeypatch.delenv("UNO_PROBE_TIMEOUT", raising=False)
+    monkeypatch.delenv("WRITERAGENT_UNO_TEST_TIMEOUT", raising=False)
+    monkeypatch.setattr(tbu, "is_main_checkout", lambda repo_root, main=None: False)
+    files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(8)]
+    monkeypatch.setattr(tbu, "list_branch_uno_files", lambda repo_root: list(files))
+
+    sync_dir = tmp_path / "sync"
+    sync_dir.mkdir()
+    probe = tmp_path / "fake-uno-probe.py"
+    probe.write_text(
+        textwrap.dedent(
+            f"""\
+            #!{sys.executable}
+            import json, os, sys, time
+            from pathlib import Path
+            sync = Path({str(sync_dir)!r})
+            pid = os.getpid()
+            args = sys.argv[1:]
+            (sync / f"{{pid}}.json").write_text(
+                json.dumps({{
+                    "args": args,
+                    "per_test_timeout": os.environ.get("WRITERAGENT_UNO_TEST_TIMEOUT"),
+                }}),
+                encoding="utf-8",
+            )
+            deadline = time.monotonic() + 10.0
+            while len(list(sync.glob("*.json"))) < 3 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if len(list(sync.glob("*.json"))) < 3:
+                print("workers did not overlap", file=sys.stderr)
+                raise SystemExit(2)
+            fail_target = os.environ.get("FAKE_FAIL_FILE", "")
+            if fail_target and any(fail_target in a for a in args):
+                print(f"failing on {{fail_target}}")
+                raise SystemExit(int(os.environ.get("FAKE_FAIL_RC", "1")))
+            print(f"probe ok pid={{pid}}")
+            """
+        ),
+        encoding="utf-8",
+    )
+    probe.chmod(0o755)
+    monkeypatch.setenv("UNO_PROBE", str(probe))
+
+    assert tbu.main([], repo_root=tmp_path) == 0
+    rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(sync_dir.glob("*.json"))]
+    assert len(rows) == 3
+    for row in rows:
+        assert row["args"][:2] == ["--timeout", "600"]
+        assert row["per_test_timeout"] == str(tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC)
+    file_counts = sorted(len(row["args"]) - 2 for row in rows)
+    assert file_counts == [2, 3, 3]
+    seen_files = sorted(arg for row in rows for arg in row["args"][2:])
+    assert seen_files == sorted(str(tmp_path / rel) for rel in files)
+    assert "all 3 workers passed" in capsys.readouterr().out
+
+    # Failure in any one worker fails the whole run and reports that worker's files.
+    for path in sync_dir.glob("*.json"):
+        path.unlink()
+    monkeypatch.setenv("FAKE_FAIL_FILE", "test_f2_uno.py")
+    monkeypatch.setenv("FAKE_FAIL_RC", "124")
+    assert tbu.main([], repo_root=tmp_path) == 124
+    captured = capsys.readouterr()
+    assert "failing on test_f2_uno.py" in captured.out
+    assert "timed out after 600s (exit 124)" in captured.err
+    assert "tests/writer/test_f2_uno.py" in captured.err
