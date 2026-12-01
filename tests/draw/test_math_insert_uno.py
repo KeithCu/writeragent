@@ -7,6 +7,7 @@ import json
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from tests.draw.draw_tool_helpers import settled_shape
 
 
 @native_test
@@ -28,7 +29,7 @@ def test_insert_math_sizes_from_visual_area(ctx, doc):
     data = res if isinstance(res, dict) else json.loads(res)
     assert data.get("status") == "ok", data
 
-    shape = doc.getDrawPages().getByIndex(0).getByIndex(data["index"])
+    shape = settled_shape(doc.getDrawPages().getByIndex(0), data["index"])
     measured = _try_ole_shape_content_size_hmm(shape)
     size = shape.getSize()
     starmath = str(shape.Model.Formula or "")
@@ -55,22 +56,28 @@ def test_insert_math_names_shape(ctx, doc):
     from plugin.tests.testing_utils import mark_windows_math_ole_doc
 
     tctx = ToolContext(doc, ctx, "draw", get_tools().services, "test", active_page_index=0)
+    page = doc.getDrawPages().getByIndex(0)
     res1 = get_tools().execute("math_insert", tctx, formula_type="latex", formula="x + 1", page=0, x=1500, y=1500)
-    res2 = get_tools().execute("math_insert", tctx, formula_type="latex", formula="y + 2", page=0, x=4500, y=1500)
     data1 = res1 if isinstance(res1, dict) else json.loads(res1)
+    assert data1.get("status") == "ok", f"insert first math formula: {data1!r}"
+    # Keep shape1 alive across the second insert (ensure_shape_name scans the page).
+    shape1 = settled_shape(page, data1["index"])
+
+    res2 = get_tools().execute("math_insert", tctx, formula_type="latex", formula="y + 2", page=0, x=4500, y=1500)
     data2 = res2 if isinstance(res2, dict) else json.loads(res2)
-    assert data1.get("status") == "ok", data1
-    assert data2.get("status") == "ok", data2
+    assert data2.get("status") == "ok", f"insert second math formula: {data2!r}"
+    shape2 = settled_shape(page, data2["index"])
 
     name1 = data1.get("name", "")
     name2 = data2.get("name", "")
-    page = doc.getDrawPages().getByIndex(0)
-    actual1 = page.getByIndex(data1["index"]).Name
-    actual2 = page.getByIndex(data2["index"]).Name
+    actual1 = shape1.Name
+    actual2 = shape2.Name
 
     mark_windows_math_ole_doc(doc)
+    shape1 = None
+    shape2 = None
     page = None
 
-    assert name1 and name2 and name1 != name2, (data1, data2)
-    assert actual1 == name1
-    assert actual2 == name2
+    assert name1 and name2 and name1 != name2, f"math shape names: data1={data1!r} data2={data2!r}"
+    assert actual1 == name1, f"first math shape name: actual={actual1!r} expected={name1!r}"
+    assert actual2 == name2, f"second math shape name: actual={actual2!r} expected={name2!r}"

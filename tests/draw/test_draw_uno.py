@@ -15,10 +15,10 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 import json
-import time
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
+from tests.draw.draw_tool_helpers import settled_shape, settled_shapes
 
 
 def _exec_tool(doc, ctx, name, args):
@@ -91,8 +91,9 @@ def test_upsert_and_verify_shape(ctx, doc):
     new_shape_count = active_page.getCount()
     assert new_shape_count == initial_shape_count + 1, "Shape count did not increase after shape_upsert"
 
-    # Query the created shape's Position and Size properties via UNO
-    created_shape = active_page.getByIndex(new_shape_count - 1)
+    # Query the created shape's Position and Size properties via UNO; keep the settled wrapper
+    # alive across summary, edit, and delete so SdrObject::getUnoShape reuses it.
+    created_shape = settled_shape(active_page, new_shape_count - 1)
     pos = created_shape.getPosition()
     size = created_shape.getSize()
     assert pos.X == 1000, f"Expected X=1000, got {pos.X}"
@@ -155,12 +156,12 @@ def test_create_custom_shape_octagon(ctx, doc):
 
     assert active_page.getCount() == initial_shape_count + 1, "Octagon not added to page"
 
-    created = active_page.getByIndex(active_page.getCount() - 1)
+    created = settled_shape(active_page, active_page.getCount() - 1)
     pos = created.getPosition()
     size = created.getSize()
-    assert pos.X == 1000 and pos.Y == 1000, (pos.X, pos.Y)
-    assert size.Width == 5000 and size.Height == 5000, (size.Width, size.Height)
-    assert size.Width > 0 and size.Height > 0, "Shape must have non-zero size"
+    assert pos.X == 1000 and pos.Y == 1000, f"octagon position: ({pos.X}, {pos.Y})"
+    assert size.Width == 5000 and size.Height == 5000, f"octagon size: ({size.Width}, {size.Height})"
+    assert size.Width > 0 and size.Height > 0, f"octagon must have non-zero size: ({size.Width}, {size.Height})"
 
 
 @native_test
@@ -239,20 +240,18 @@ def test_duplicate_rename_move_slide(ctx, doc):
         assert moved.Name == "Copy"
     assert doc.getDrawPages().getCount() == initial + 1
     texts = []
-    for i in range(moved.getCount()):
-        shape = moved.getByIndex(i)
+    for shape in settled_shapes(moved):
         try:
             texts.append(shape.getString())
         except Exception:
             pass
-    assert "move-me" in texts
+    assert "move-me" in texts, f"moved slide texts: {texts!r}"
 
 
 def _page_shape_marks(page):
     texts = []
     group_children = []
-    for i in range(page.getCount()):
-        shape = page.getByIndex(i)
+    for shape in settled_shapes(page):
         try:
             shape_type = shape.getShapeType()
         except Exception:
@@ -321,25 +320,28 @@ def test_align_and_insert_table(ctx, doc):
     page = doc.getCurrentController().getCurrentPage()
     if page is None:
         page = doc.getDrawPages().getByIndex(0)
-    _exec_tool(doc, ctx, "shape_upsert", {
+    first_res = json.loads(_exec_tool(doc, ctx, "shape_upsert", {
         "action": "create", "shape_type": "rectangle",
         "x": 1000, "y": 2000, "width": 2000, "height": 1000, "text": "L",
-    })
-    _exec_tool(doc, ctx, "shape_upsert", {
+    }))
+    assert first_res.get("status") == "ok", f"create left rectangle: {first_res!r}"
+    # Keep both settled wrappers alive across shape_align so SdrObject::getUnoShape reuses them.
+    shape_a = settled_shape(page, first_res["index"])
+    second_res = json.loads(_exec_tool(doc, ctx, "shape_upsert", {
         "action": "create", "shape_type": "rectangle",
         "x": 5000, "y": 4000, "width": 2000, "height": 1000, "text": "R",
-    })
+    }))
+    assert second_res.get("status") == "ok", f"create right rectangle: {second_res!r}"
+    shape_b = settled_shape(page, second_res["index"])
     n = page.getCount()
     result = _exec_tool(doc, ctx, "shape_align", {
         "indices": [n - 2, n - 1], "alignment": "top",
     })
     data = json.loads(result)
-    assert data.get("status") == "ok", result
-    # Let async URP shape releases from shape_align (~SvxShape) finish before re-fetching.
-    time.sleep(0.05)
-    a = page.getByIndex(n - 2).getPosition()
-    b = page.getByIndex(n - 1).getPosition()
-    assert a.Y == b.Y == 2000
+    assert data.get("status") == "ok", f"shape_align top: {result}"
+    a = shape_a.getPosition()
+    b = shape_b.getPosition()
+    assert a.Y == b.Y == 2000, f"aligned top Y mismatch: a.Y={a.Y} b.Y={b.Y}"
 
     result = _exec_tool(doc, ctx, "table_insert", {
         "rows": 2, "columns": 2, "data": [["A", "B"], ["C", "D"]],
@@ -449,6 +451,7 @@ def test_get_draw_tree_marks_blank_and_label_hint(ctx, doc):
 @with_native_doc("draw")
 def test_shape_upsert_edit_by_name(ctx, doc):
     page_idx = _active_draw_page_index(doc)
+    page = doc.getDrawPages().getByIndex(page_idx)
     create = json.loads(_exec_tool(doc, ctx, "shape_upsert", {
         "action": "create",
         "shape_type": "text",
@@ -458,6 +461,8 @@ def test_shape_upsert_edit_by_name(ctx, doc):
         "page": page_idx,
     }))
     assert create.get("status") == "ok", f"create failed: {create}"
+    # Keep the named shape's wrapper alive across the second create and edit by name.
+    target = settled_shape(page, create["index"])
 
     # A later shape would shift a naive "last index" fill; Name stays stable.
     _exec_tool(doc, ctx, "shape_upsert", {
@@ -475,15 +480,9 @@ def test_shape_upsert_edit_by_name(ctx, doc):
     }))
     assert edit.get("status") == "ok", f"edit by name failed: {edit}"
 
-    page = doc.getCurrentController().getCurrentPage()
-    found = None
-    for i in range(page.getCount()):
-        shape = page.getByIndex(i)
-        if getattr(shape, "Name", "") == "fld_stable":
-            found = shape
-            break
-    assert found is not None, "named shape missing after edit"
-    assert found.getString() == "filled-by-name"
+    assert getattr(target, "Name", "") == "fld_stable", f"target shape name changed: {getattr(target, 'Name', None)!r}"
+    actual_text = target.getString()
+    assert actual_text == "filled-by-name", f"post-edit text on fld_stable: got={actual_text!r}"
 
 
 @native_test
@@ -506,7 +505,7 @@ def test_writer_star24_with_text_keeps_explicit_size(ctx, doc):
     assert data.get("status") == "ok", result
     assert data.get("geometry_applied") is True, data
     assert page.getCount() == before + 1
-    shape = page.getByIndex(page.getCount() - 1)
+    shape = settled_shape(page, page.getCount() - 1)
     size = shape.getSize()
     # Allow 1 HMM rounding; reject Arch-style collapse to ~2249x489
     assert abs(size.Width - 4000) <= 2, f"Width collapsed: {size.Width}x{size.Height}"
@@ -590,11 +589,12 @@ def test_move_slide_reports_final_order(ctx, doc):
 
     pages = doc.getDrawPages()
     assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["Body", "End", "Intro"]
-    # Bind every shape proxy once before inspecting it; a late release of a dropped proxy detaches the refetched one (docs/framework/uno-test-lifecycle.md).
+    # Settle after MoveSlide's page-exchange proxy drops and keep every shape proxy alive while
+    # inspecting (docs/framework/uno-test-lifecycle.md).
     moved_page = pages.getByIndex(2)
-    shapes = [moved_page.getByIndex(i) for i in range(moved_page.getCount())]
+    shapes = settled_shapes(moved_page)
     texts = [s.getString() for s in shapes if hasattr(s, "getString")]
-    assert "Intro slide body" in texts
+    assert "Intro slide body" in texts, f"moved slide texts: {texts!r}"
 
 
 @native_test
@@ -626,7 +626,7 @@ def test_insert_math_draw(ctx, doc):
 
     # math_insert used page_index 0 — read shape from that page (current slide may differ after prior tests).
     target_page = doc.getDrawPages().getByIndex(0)
-    shape = target_page.getByIndex(data.get("index"))
+    shape = settled_shape(target_page, data.get("index"))
 
     assert shape.CLSID == "078B7ABA-54FC-457F-8551-6147e776a997"
     sz = shape.getSize()

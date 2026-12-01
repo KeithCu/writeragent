@@ -21,7 +21,7 @@ import unittest
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
-from tests.draw.draw_tool_helpers import exec_tool_json
+from tests.draw.draw_tool_helpers import exec_tool_json, settled_shapes
 
 
 @native_test
@@ -132,8 +132,8 @@ def _collect_shape_marks(shape, texts, groups):
 def _impress_group_children(page):
     texts = []
     groups = []
-    for i in range(page.getCount()):
-        _collect_shape_marks(page.getByIndex(i), texts, groups)
+    for shape in settled_shapes(page):
+        _collect_shape_marks(shape, texts, groups)
     return texts, groups
 
 

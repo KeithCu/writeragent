@@ -4,12 +4,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Live check: shape_group builds ShapeCollection via the service manager."""
 
-import gc
 import os
 import re
 import shutil
 import tempfile
-import time
 
 import uno
 from com.sun.star.awt import Size
@@ -24,14 +22,8 @@ from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.tool import ToolContext
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
+from tests.draw.draw_tool_helpers import settled_shape
 from tests.testing_utils import close_draw_family_doc, logo_32_path, settle_after_draw_family_close, with_native_doc
-
-
-def _settled_shape(page, index: int):
-    # Releasing the tool's shape proxy over URP is asynchronous (Bridge::makeReleaseCall);
-    # let ~SvxShape finish before fetching a fresh wrapper, or it can detach the new one.
-    time.sleep(0.05)
-    return page.getByIndex(index)
 
 
 def _group_two_rectangles(ctx, doc, doc_type):
@@ -40,6 +32,7 @@ def _group_two_rectangles(ctx, doc, doc_type):
     page = DrawBridge(doc).get_pages().getByIndex(0)
     start = page.getCount()
     upsert = UpsertShape()
+    created_shapes = []
     for x in (1000, 5000):
         created = upsert.execute(
             tctx,
@@ -52,15 +45,17 @@ def _group_two_rectangles(ctx, doc, doc_type):
             height=1500,
             fill_color="red",
         )
-        assert created.get("status") == "ok", created
+        assert created.get("status") == "ok", f"{doc_type} create rectangle x={x}: {created!r}"
+        created_shapes.append(settled_shape(page, created["index"]))
     result = GroupShapes().execute(tctx, indices=[start, start + 1], page=0)
-    assert result.get("status") == "ok", result
-    assert "unknown service" not in str(result.get("message", ""))
-    assert page.getCount() == start + 1, page.getCount()
-    grouped = page.getByIndex(start)
+    assert result.get("status") == "ok", f"{doc_type} group [{start}, {start + 1}]: {result!r}"
+    assert "unknown service" not in str(result.get("message", "")), f"{doc_type} group message: {result!r}"
+    count_after = page.getCount()
+    assert count_after == start + 1, f"{doc_type} page count after group: got={count_after} expected={start + 1}"
+    grouped = settled_shape(page, start)
     shape_type = grouped.getShapeType()
-    assert "Group" in shape_type, shape_type
-    assert result.get("name") == grouped.Name != ""
+    assert "Group" in shape_type, f"{doc_type} grouped shape_type={shape_type!r}"
+    assert result.get("name") == grouped.Name != "", f"{doc_type} group name: result={result.get('name')!r} shape={grouped.Name!r}"
     return page, start, grouped
 
 
@@ -123,13 +118,13 @@ def test_writer_octagon_geometry_after_add(ctx, doc):
         width=4000,
         height=4000,
     )
-    assert created.get("status") == "ok", created
+    assert created.get("status") == "ok", f"create writer octagon: {created!r}"
     page = DrawBridge(doc).get_pages().getByIndex(0)
-    shape = page.getByIndex(page.getCount() - 1)
+    shape = settled_shape(page, page.getCount() - 1)
     geom = shape.getPropertyValue("CustomShapeGeometry")
     names = {str(prop.Name) for prop in geom}
-    assert "Type" in names
-    assert "Path" in names or "ViewBox" in names
+    assert "Type" in names, f"writer octagon geometry missing Type: names={names!r}"
+    assert "Path" in names or "ViewBox" in names, f"writer octagon geometry missing Path/ViewBox: names={names!r}"
 
 
 @native_test
@@ -138,6 +133,8 @@ def test_draw_octagon_geometry_after_add(ctx, doc):
     """Draw reapplies CustomShapeGeometry after add so ViewBox and Path expand and shapes paint."""
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
     page = DrawBridge(doc).get_pages().getByIndex(0)
+    # Keep each settled wrapper alive across subsequent creates and GetDrawTree.
+    shapes = []
     for idx, shape_type in enumerate(("octagon", "round-rectangle", "trapezoid")):
         created = UpsertShape().execute(
             tctx,
@@ -150,20 +147,22 @@ def test_draw_octagon_geometry_after_add(ctx, doc):
             height=4000,
             fill_color="#FF0000",
         )
-        assert created.get("status") == "ok", (shape_type, created)
-        shape = page.getByIndex(page.getCount() - 1)
+        assert created.get("status") == "ok", f"create draw {shape_type}: {created!r}"
+        shape = settled_shape(page, page.getCount() - 1)
+        shapes.append(shape)
         geom = {str(prop.Name): prop.Value for prop in shape.getPropertyValue("CustomShapeGeometry")}
-        assert geom.get("Type") == shape_type, (shape_type, geom)
-        assert geom.get("ViewBox") is not None, (shape_type, geom)
-        assert geom.get("Path"), (shape_type, geom)
-        assert getattr(shape.getPropertyValue("FillStyle"), "value", None) == "SOLID"
+        assert geom.get("Type") == shape_type, f"draw {shape_type} geometry Type: geom={geom!r}"
+        assert geom.get("ViewBox") is not None, f"draw {shape_type} missing ViewBox: geom={geom!r}"
+        assert geom.get("Path"), f"draw {shape_type} missing Path: geom={geom!r}"
+        fill_style = getattr(shape.getPropertyValue("FillStyle"), "value", None)
+        assert fill_style == "SOLID", f"draw {shape_type} FillStyle={fill_style!r}"
 
     tree = GetDrawTree().execute(tctx, page=0)["tree"]
-    assert len(tree) == 3
+    assert len(tree) == 3, f"draw custom shape tree length: {tree!r}"
     for node in tree:
-        assert node["style"]["FillStyle"] == "SOLID"
-        assert "LineStyle" in node["style"]
-        assert "custom_geometry_empty" not in node
+        assert node["style"]["FillStyle"] == "SOLID", f"tree FillStyle: {node!r}"
+        assert "LineStyle" in node["style"], f"tree LineStyle missing: {node!r}"
+        assert "custom_geometry_empty" not in node, f"tree custom_geometry_empty: {node!r}"
 
 
 @native_test
@@ -183,13 +182,14 @@ def test_impress_octagon_geometry_after_add(ctx, doc):
         height=4000,
         fill_color="#FF0000",
     )
-    assert created.get("status") == "ok", created
-    shape = page.getByIndex(page.getCount() - 1)
+    assert created.get("status") == "ok", f"create impress octagon: {created!r}"
+    shape = settled_shape(page, page.getCount() - 1)
     geom = {str(prop.Name): prop.Value for prop in shape.getPropertyValue("CustomShapeGeometry")}
-    assert geom.get("Type") == "octagon", geom
-    assert geom.get("ViewBox") is not None, geom
-    assert geom.get("Path"), geom
-    assert getattr(shape.getPropertyValue("FillStyle"), "value", None) == "SOLID"
+    assert geom.get("Type") == "octagon", f"impress octagon geometry Type: geom={geom!r}"
+    assert geom.get("ViewBox") is not None, f"impress octagon missing ViewBox: geom={geom!r}"
+    assert geom.get("Path"), f"impress octagon missing Path: geom={geom!r}"
+    fill_style = getattr(shape.getPropertyValue("FillStyle"), "value", None)
+    assert fill_style == "SOLID", f"impress octagon FillStyle={fill_style!r}"
 
 
 @native_test
@@ -211,7 +211,7 @@ def test_shape_upsert_axis_aligned_line(ctx, doc):
     assert horizontal.get("status") == "ok", f"create horizontal line: {horizontal!r}"
     # Settle each newly created line and keep both wrappers alive through the test so an
     # async URP ~SvxShape release cannot detach a freshly fetched wrapper.
-    h_shape = _settled_shape(page, horizontal["index"])
+    h_shape = settled_shape(page, horizontal["index"])
     h_size = h_shape.getSize()
     assert h_size.Width == 4000, f"create horizontal line: size=({h_size.Width}, {h_size.Height})"
     assert h_size.Height == 0, f"create horizontal line: size=({h_size.Width}, {h_size.Height})"
@@ -229,7 +229,7 @@ def test_shape_upsert_axis_aligned_line(ctx, doc):
         height=2500,
     )
     assert vertical.get("status") == "ok", f"create vertical line: {vertical!r}"
-    v_shape = _settled_shape(page, vertical["index"])
+    v_shape = settled_shape(page, vertical["index"])
     v_size = v_shape.getSize()
     assert v_size.Width == 0, f"create vertical line: size=({v_size.Width}, {v_size.Height})"
     assert v_size.Height == 2500, f"create vertical line: size=({v_size.Width}, {v_size.Height})"
@@ -351,17 +351,20 @@ def test_draw_nested_group_shapes_summary_edit_delete(ctx, doc):
     # Pick a two-dot path (the trailing child so deleting it removes that address from the summary)
     target_path = two_dot_paths[-1]
 
+    # Settle after summary3 and hold the outer group, parent group, and child wrappers across
+    # edit and delete so SdrObject::getUnoShape reuses them.
+    _outer_group = settled_shape(page, int(target_path.split(".")[0]))
+    _addr, child_shape, parent_group, find_err = find_shape_on_page(page, index=target_path)
+    assert find_err is None, f"find {target_path!r}: {find_err!r}"
+    assert child_shape is not None, f"find {target_path!r}: child_shape is None"
+    assert parent_group is not None, f"find {target_path!r}: parent_group is None"
+
     # shape_upsert edit of the two-dot path with text="stripe" returns that path,
     # and the UNO child's getString() is "stripe"
     edit_res = upsert.execute(tctx, action="edit", index=target_path, text="stripe", page=0)
-    assert edit_res.get("status") == "ok", edit_res
-    assert edit_res.get("index") == target_path
-
-    _addr, child_shape, parent_group, find_err = find_shape_on_page(page, index=target_path)
-    assert find_err is None
-    assert child_shape is not None
-    assert parent_group is not None
-    assert child_shape.getString() == "stripe"
+    assert edit_res.get("status") == "ok", f"edit {target_path!r}: {edit_res!r}"
+    assert edit_res.get("index") == target_path, f"edit {target_path!r}: index={edit_res.get('index')!r}"
+    assert child_shape.getString() == "stripe", f"post-edit {target_path!r}: text={child_shape.getString()!r}"
 
     # shape_delete of that path leaves page.getCount() unchanged, drops the inner
     # group's count by 1, and the next summary no longer contains that address.
@@ -369,9 +372,11 @@ def test_draw_nested_group_shapes_summary_edit_delete(ctx, doc):
     inner_count_before = parent_group.getCount()
 
     del_res = delete_tool.execute(tctx, index=target_path, page=0)
-    assert del_res.get("status") == "ok", del_res
-    assert page.getCount() == page_count_before
-    assert parent_group.getCount() == inner_count_before - 1
+    assert del_res.get("status") == "ok", f"delete {target_path!r}: {del_res!r}"
+    assert page.getCount() == page_count_before, f"after delete {target_path!r}: page count={page.getCount()}"
+    assert parent_group.getCount() == inner_count_before - 1, (
+        f"after delete {target_path!r}: inner count={parent_group.getCount()} expected={inner_count_before - 1}"
+    )
 
     summary4 = summary_tool.execute(tctx, page=0)
     summary4_indices = [s["index"] for s in summary4["shapes"]]
@@ -420,21 +425,26 @@ def test_calc_shape_diagram_one_node(ctx, doc):
 @with_native_doc("draw", reuse=False)
 def test_draw_shape_upsert_names_new_shapes(ctx, doc):
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
     upsert = UpsertShape()
     first = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, x=1000, y=1000, width=2000, height=1500)
-    second = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, x=4000, y=1000, width=2000, height=1500)
-    assert first.get("status") == "ok", first
-    assert second.get("status") == "ok", second
+    assert first.get("status") == "ok", f"create first rectangle: {first!r}"
+    # Keep settled wrappers alive across subsequent creates and edits so SdrObject::getUnoShape reuses them.
+    first_shape = settled_shape(page, first["index"])
 
-    page = DrawBridge(doc).get_pages().getByIndex(0)
-    assert first["name"] and second["name"]
-    assert first["name"] != second["name"]
-    assert first["name"] == page.getByIndex(first["index"]).Name
-    assert second["name"] == page.getByIndex(second["index"]).Name
+    second = upsert.execute(tctx, action="create", shape_type="rectangle", page=0, x=4000, y=1000, width=2000, height=1500)
+    assert second.get("status") == "ok", f"create second rectangle: {second!r}"
+    second_shape = settled_shape(page, second["index"])
+
+    assert first["name"] and second["name"], f"created names: first={first!r} second={second!r}"
+    assert first["name"] != second["name"], f"created names collide: first={first['name']!r} second={second['name']!r}"
+    assert first["name"] == first_shape.Name, f"first name mismatch: result={first['name']!r} shape={first_shape.Name!r}"
+    assert second["name"] == second_shape.Name, f"second name mismatch: result={second['name']!r} shape={second_shape.Name!r}"
 
     edited = upsert.execute(tctx, action="edit", page=0, name=first["name"], text="x")
-    assert edited.get("status") == "ok", edited
-    assert page.getByIndex(first["index"]).getString() == "x"
+    assert edited.get("status") == "ok", f"edit {first['name']!r}: {edited!r}"
+    actual_text = first_shape.getString()
+    assert actual_text == "x", f"post-edit text on {first['name']!r}: got={actual_text!r}"
 
     count_before = page.getCount()
     dup = upsert.execute(
@@ -448,9 +458,9 @@ def test_draw_shape_upsert_names_new_shapes(ctx, doc):
         height=1500,
         name=first["name"],
     )
-    assert dup.get("status") == "error"
-    assert dup.get("code") == "INVALID_PARAM"
-    assert page.getCount() == count_before
+    assert dup.get("status") == "error", f"duplicate name create: {dup!r}"
+    assert dup.get("code") == "INVALID_PARAM", f"duplicate name code: {dup!r}"
+    assert page.getCount() == count_before, f"page count after duplicate name: got={page.getCount()} expected={count_before}"
 
 
 @native_test
@@ -476,7 +486,8 @@ def test_shape_results_summarize_to_page_counts_uno(ctx, doc):
         height=1200,
         name="Start",
     )
-    assert r1.get("status") == "ok", r1
+    assert r1.get("status") == "ok", f"create Start rectangle: {r1!r}"
+    r1_shape = settled_shape(page, r1["index"])
     r2 = upsert.execute(
         tctx,
         action="create",
@@ -487,9 +498,10 @@ def test_shape_results_summarize_to_page_counts_uno(ctx, doc):
         width=2000,
         height=1200,
     )
-    assert r2.get("status") == "ok", r2
+    assert r2.get("status") == "ok", f"create second rectangle: {r2!r}"
+    r2_shape = settled_shape(page, r2["index"])
     r3 = ConnectShapes().execute(tctx, start=start_count + 1, end="Start", page=0)
-    assert r3.get("status") == "ok", r3
+    assert r3.get("status") == "ok", f"connect shapes: {r3!r}"
     r4 = CreateDiagram().execute(
         tctx,
         page=0,
@@ -497,7 +509,7 @@ def test_shape_results_summarize_to_page_counts_uno(ctx, doc):
         nodes=[{"id": "a", "text": "A"}, {"id": "b", "text": "B"}],
         connections=[{"from": "a", "to": "b"}],
     )
-    assert r4.get("status") == "ok", r4
+    assert r4.get("status") == "ok", f"create diagram: {r4!r}"
 
     assert UpsertShape.name and ConnectShapes.name and CreateDiagram.name
     summary = summarize_shape_calls([
@@ -506,12 +518,19 @@ def test_shape_results_summarize_to_page_counts_uno(ctx, doc):
         InnerToolCall(ConnectShapes.name, r3, True),
         InnerToolCall(CreateDiagram.name, r4, True),
     ])
-    assert summary["shapes_created"] == 4
-    assert summary["connectors_created"] == 2
-    assert summary["shapes_created"] + summary["connectors_created"] == page.getCount() - start_count
-    assert summary["created_names"] == ["Start", r2["name"]]
-    assert summary["pages"] == [0]
-    assert page.getByIndex(start_count + 1).Name == r2["name"] != ""
+    assert summary["shapes_created"] == 4, f"summary shapes_created: {summary!r}"
+    assert summary["connectors_created"] == 2, f"summary connectors_created: {summary!r}"
+    assert summary["shapes_created"] + summary["connectors_created"] == page.getCount() - start_count, (
+        f"summary total vs page count: summary={summary!r} delta={page.getCount() - start_count}"
+    )
+    assert summary["created_names"] == ["Start", r2["name"]], f"summary created_names: {summary!r}"
+    assert summary["pages"] == [0], f"summary pages: {summary!r}"
+    assert r1_shape.Name == "Start", f"r1 shape name: got={r1_shape.Name!r}"
+    assert r2_shape.Name == r2["name"], f"held r2 shape name: got={r2_shape.Name!r} expected={r2['name']!r}"
+    actual_r2_name = page.getByIndex(start_count + 1).Name
+    assert actual_r2_name == r2["name"] != "", (
+        f"r2 shape name at index {start_count + 1}: got={actual_r2_name!r} expected={r2['name']!r}"
+    )
 
 
 @native_test
@@ -539,7 +558,7 @@ def test_shape_upsert_fill_and_line_style_enums(ctx, doc):
     )
     assert rect_res.get("status") == "ok", rect_res
     assert "warnings" not in rect_res, rect_res
-    rect = _settled_shape(page, rect_res["index"])
+    rect = settled_shape(page, rect_res["index"])
     assert rect.getPropertyValue("FillStyle") == uno.Enum("com.sun.star.drawing.FillStyle", "SOLID")
     assert rect.getPropertyValue("LineStyle") == uno.Enum("com.sun.star.drawing.LineStyle", "SOLID")
     assert rect.getPropertyValue("TextFitToSize") == uno.Enum("com.sun.star.drawing.TextFitToSizeType", "AUTOFIT")
@@ -563,7 +582,7 @@ def test_shape_upsert_fill_and_line_style_enums(ctx, doc):
     )
     assert line_res.get("status") == "ok", line_res
     assert "warnings" not in line_res, line_res
-    line = _settled_shape(page, line_res["index"])
+    line = settled_shape(page, line_res["index"])
     assert line.getPropertyValue("LineStyle") == uno.Enum("com.sun.star.drawing.LineStyle", "SOLID")
 
 
@@ -586,7 +605,7 @@ def test_shape_upsert_negative_size_and_line_direction(ctx, doc):
         height=0,
     )
     assert rtl_res.get("status") == "ok", rtl_res
-    rtl_line = _settled_shape(page, rtl_res["index"])
+    rtl_line = settled_shape(page, rtl_res["index"])
     assert (rtl_line.getPosition().X, rtl_line.getPosition().Y) == (2110, 3000)
     assert (rtl_line.getSize().Width, rtl_line.getSize().Height) == (2890, 0)
     rtl_poly = [[(p.X, p.Y) for p in seq] for seq in rtl_line.getPropertyValue("PolyPolygon")]
@@ -603,7 +622,7 @@ def test_shape_upsert_negative_size_and_line_direction(ctx, doc):
         height=-1000,
     )
     assert diag_res.get("status") == "ok", diag_res
-    diag_line = _settled_shape(page, diag_res["index"])
+    diag_line = settled_shape(page, diag_res["index"])
     assert (diag_line.getPosition().X, diag_line.getPosition().Y) == (3000, 2000)
     assert (diag_line.getSize().Width, diag_line.getSize().Height) == (2000, 1000)
     diag_poly = [[(p.X, p.Y) for p in seq] for seq in diag_line.getPropertyValue("PolyPolygon")]
@@ -620,7 +639,7 @@ def test_shape_upsert_negative_size_and_line_direction(ctx, doc):
         height=-1000,
     )
     assert rect_res.get("status") == "ok", rect_res
-    rect = _settled_shape(page, rect_res["index"])
+    rect = settled_shape(page, rect_res["index"])
     assert (rect.getPosition().X, rect.getPosition().Y) == (3000, 2000)
     assert (rect.getSize().Width, rect.getSize().Height) == (2000, 1000)
 
@@ -668,7 +687,7 @@ def test_writer_shape_upsert_negative_line_direction(ctx, doc):
     # Settle after create and keep this wrapper alive across both follow-up edits so
     # SdrObject::getUnoShape (svx/source/svdraw/svdobj.cxx) reuses it instead of racing with
     # an async URP ~SvxShape release (binaryurp/source/bridge.cxx: Bridge::makeReleaseCall).
-    line = _settled_shape(page, rtl_res["index"])
+    line = settled_shape(page, rtl_res["index"])
     pos1 = line.getPosition()
     size1 = line.getSize()
     assert abs(pos1.X - 2110) <= 2, f"create rtl line: pos=({pos1.X}, {pos1.Y}) size=({size1.Width}, {size1.Height})"
@@ -785,7 +804,7 @@ def test_shape_upsert_text_style_and_alignment(ctx, doc):
     assert res.get("status") == "ok", res
     assert not res.get("warnings"), res
 
-    shape = _settled_shape(page, res["index"])
+    shape = settled_shape(page, res["index"])
     italic_enum = uno.Enum("com.sun.star.awt.FontSlant", "ITALIC")
     items = list(_iter_paragraphs_and_portions(shape))
     assert items
@@ -863,8 +882,11 @@ def test_shape_upsert_round_rectangle_corner_radius(ctx, doc):
         width=4000,
         height=2000,
     )
-    assert default_res.get("status") == "ok", default_res
-    assert not default_res.get("warnings"), default_res
+    assert default_res.get("status") == "ok", f"create default round-rectangle: {default_res!r}"
+    assert not default_res.get("warnings"), f"create default round-rectangle warnings: {default_res!r}"
+    # Settle and hold default_shape across the second create (ensure_shape_name scans the page)
+    # and across SVG export so GraphicExportFilter.setSourceDocument receives a live wrapper.
+    default_shape = settled_shape(page, default_res["index"])
 
     custom_res = upsert.execute(
         tctx,
@@ -877,12 +899,15 @@ def test_shape_upsert_round_rectangle_corner_radius(ctx, doc):
         height=2000,
         corner_radius=300,
     )
-    assert custom_res.get("status") == "ok", custom_res
-    assert not custom_res.get("warnings"), custom_res
+    assert custom_res.get("status") == "ok", f"create custom round-rectangle: {custom_res!r}"
+    assert not custom_res.get("warnings"), f"create custom round-rectangle warnings: {custom_res!r}"
+    custom_shape = settled_shape(page, custom_res["index"])
 
-    default_dist = _svg_corner_distance(ctx, page.getByIndex(default_res["index"]))
-    custom_dist = _svg_corner_distance(ctx, page.getByIndex(custom_res["index"]))
-    assert 0 < custom_dist < default_dist, (custom_dist, default_dist)
+    default_dist = _svg_corner_distance(ctx, default_shape)
+    custom_dist = _svg_corner_distance(ctx, custom_shape)
+    assert 0 < custom_dist < default_dist, (
+        f"round-rectangle corner distance: custom={custom_dist!r} default={default_dist!r}"
+    )
 
 
 def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
@@ -905,7 +930,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
     )
     assert res1.get("status") == "ok", res1
     assert not res1.get("warnings"), res1
-    shape1 = _settled_shape(page, res1["index"])
+    shape1 = settled_shape(page, res1["index"])
     pos1 = _svg_text_positions(ctx, shape1)
     assert len(pos1) == 1, pos1
     assert 3000 < pos1[0][0] < 4500, pos1
@@ -926,7 +951,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         font_size=18,
     )
     assert res2.get("status") == "ok", res2
-    shape2 = _settled_shape(page, res2["index"])
+    shape2 = settled_shape(page, res2["index"])
     pos2 = _svg_text_positions(ctx, shape2)
     assert len({y for _x, y in pos2}) >= 2, pos2
 
@@ -947,7 +972,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         wrap_text=False,
     )
     assert res3.get("status") == "ok", res3
-    shape3 = _settled_shape(page, res3["index"])
+    shape3 = settled_shape(page, res3["index"])
     pos3 = _svg_text_positions(ctx, shape3)
     assert len({y for _x, y in pos3}) == 1, pos3
     assert pos3[0][0] < 1000, pos3
@@ -964,12 +989,13 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         width=8000,
         height=4000,
     )
-    assert res4.get("status") == "ok", res4
-    shape4 = _settled_shape(page, res4["index"])
+    assert res4.get("status") == "ok", f"{doc_type} create empty flowchart-process: {res4!r}"
+    # Keep shape4 alive across the follow-up edit so SdrObject::getUnoShape reuses it.
+    shape4 = settled_shape(page, res4["index"])
     sz4 = shape4.getSize()
-    assert abs(sz4.Width - 8000) <= 2 and abs(sz4.Height - 4000) <= 2, (sz4.Width, sz4.Height)
-    del shape4
-    gc.collect()
+    assert abs(sz4.Width - 8000) <= 2 and abs(sz4.Height - 4000) <= 2, (
+        f"{doc_type} empty flowchart-process size: ({sz4.Width}, {sz4.Height})"
+    )
 
     res4_edit = upsert.execute(
         tctx,
@@ -979,14 +1005,14 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         text="Hi",
         font_size=18,
     )
-    assert res4_edit.get("status") == "ok", res4_edit
-    shape4 = _settled_shape(page, res4["index"])
+    assert res4_edit.get("status") == "ok", f"{doc_type} edit empty flowchart-process: {res4_edit!r}"
     pos4 = _svg_text_positions(ctx, shape4)
-    assert len(pos4) == 1, pos4
-    assert 3000 < pos4[0][0] < 4500, pos4
-    assert 1500 < pos4[0][1] < 3000, pos4
+    assert len(pos4) == 1, f"{doc_type} post-edit text positions: {pos4!r}"
+    assert 3000 < pos4[0][0] < 4500, f"{doc_type} post-edit x not centred: {pos4!r}"
+    assert 1500 < pos4[0][1] < 3000, f"{doc_type} post-edit y not centred: {pos4!r}"
 
     # 5. rectangle and ellipse wrap long labels inside the shape at a fixed font_size.
+    shapes5 = []
     for idx, shape_type in enumerate(("rectangle", "ellipse")):
         res5 = upsert.execute(
             tctx,
@@ -1000,10 +1026,12 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
             text=long_text,
             font_size=18,
         )
-        assert res5.get("status") == "ok", res5
-        pos5 = _svg_text_positions(ctx, _settled_shape(page, res5["index"]))
-        assert len({y for _x, y in pos5}) >= 2, (shape_type, pos5)
-        assert all(x >= 0 for x, _y in pos5), (shape_type, pos5)
+        assert res5.get("status") == "ok", f"{doc_type} create {shape_type}: {res5!r}"
+        shape5 = settled_shape(page, res5["index"])
+        shapes5.append(shape5)
+        pos5 = _svg_text_positions(ctx, shape5)
+        assert len({y for _x, y in pos5}) >= 2, f"{doc_type} {shape_type} did not wrap: {pos5!r}"
+        assert all(x >= 0 for x, _y in pos5), f"{doc_type} {shape_type} negative x: {pos5!r}"
 
     # 6. Empty custom shape keeps its size even after a raw setString("Hi").
     res6 = upsert.execute(
@@ -1017,7 +1045,7 @@ def _check_custom_shape_text_defaults(ctx, doc, doc_type: str) -> None:
         height=4000,
     )
     assert res6.get("status") == "ok", res6
-    shape6 = _settled_shape(page, res6["index"])
+    shape6 = settled_shape(page, res6["index"])
     shape6.setString("Hi")
     sz6 = shape6.getSize()
     assert abs(sz6.Width - 8000) <= 2 and abs(sz6.Height - 4000) <= 2, (sz6.Width, sz6.Height)
@@ -1040,13 +1068,15 @@ def test_fill_draw_fields_keeps_custom_shape_center(ctx, doc):
         width=8000,
         height=4000,
     )
-    assert created.get("status") == "ok", created
+    assert created.get("status") == "ok", f"create flowchart-process: {created!r}"
+    # Settle after create and hold the wrapper across FillDrawFields and SVG export.
+    shape = settled_shape(page, created["index"])
     filled = FillDrawFields().execute(tctx, page=0, fields=[{"name": created["name"], "value": "Hi"}])
-    assert filled.get("status") == "ok", filled
-    pos = _svg_text_positions(ctx, _settled_shape(page, created["index"]))
-    assert len(pos) == 1, pos
-    assert 3000 < pos[0][0] < 4500, pos
-    assert 1500 < pos[0][1] < 3000, pos
+    assert filled.get("status") == "ok", f"fill draw field {created['name']!r}: {filled!r}"
+    pos = _svg_text_positions(ctx, shape)
+    assert len(pos) == 1, f"filled text positions: {pos!r}"
+    assert 3000 < pos[0][0] < 4500, f"filled text x not centred: {pos!r}"
+    assert 1500 < pos[0][1] < 3000, f"filled text y not centred: {pos!r}"
 
 
 @native_test
@@ -1116,6 +1146,8 @@ def test_draw_custom_shape_empty_save_reload_keeps_center(ctx, doc):
 
     tmpdir = tempfile.mkdtemp(prefix="shape_reload_")
     reloaded = None
+    page2 = None
+    reloaded_shape = None
     try:
         out_path = os.path.join(tmpdir, "shape.odg")
         doc.storeToURL(uno.systemPathToFileUrl(out_path), ())
@@ -1127,6 +1159,10 @@ def test_draw_custom_shape_empty_save_reload_keeps_center(ctx, doc):
             (PropertyValue(Name="Hidden", Value=True),),
         )
         tctx2 = ToolContext(doc=reloaded, ctx=ctx, doc_type="draw", services=None, caller="test")
+        # Hold the reloaded shape wrapper across the edit and SVG export so SdrObject::getUnoShape
+        # reuses it instead of racing with an async URP ~SvxShape release.
+        page2 = DrawBridge(reloaded).get_pages().getByIndex(0)
+        reloaded_shape = page2.getByIndex(res["index"])
         res_edit = upsert.execute(
             tctx2,
             action="edit",
@@ -1135,13 +1171,14 @@ def test_draw_custom_shape_empty_save_reload_keeps_center(ctx, doc):
             text="Hi",
             font_size=18,
         )
-        assert res_edit.get("status") == "ok", res_edit
-        page2 = DrawBridge(reloaded).get_pages().getByIndex(0)
-        pos = _svg_text_positions(ctx, page2.getByIndex(res["index"]))
-        assert len(pos) == 1, pos
-        assert 3000 < pos[0][0] < 4500, pos
-        assert 1500 < pos[0][1] < 3000, pos
+        assert res_edit.get("status") == "ok", f"edit reloaded shape index={res['index']}: {res_edit!r}"
+        pos = _svg_text_positions(ctx, reloaded_shape)
+        assert len(pos) == 1, f"reloaded text positions: {pos!r}"
+        assert 3000 < pos[0][0] < 4500, f"reloaded text x not centred: {pos!r}"
+        assert 1500 < pos[0][1] < 3000, f"reloaded text y not centred: {pos!r}"
     finally:
+        reloaded_shape = None
+        page2 = None
         if reloaded is not None:
             close_draw_family_doc(reloaded)
             reloaded = None
@@ -1201,7 +1238,7 @@ def test_shape_upsert_wrap_text_off_draw_custom_shape(ctx, doc):
         wrap_text=False,
     )
     assert res.get("status") == "ok", res
-    shape = _settled_shape(page, res["index"])
+    shape = settled_shape(page, res["index"])
     assert shape.getPropertyValue("TextWordWrap") is False
 
 
@@ -1231,7 +1268,7 @@ def test_shape_upsert_arrowheads_line_and_connector(ctx, doc):
             line_start="none",
         )
         assert created.get("status") == "ok", f"create {shape_type}: {created!r}"
-        shape = _settled_shape(page, created["index"])
+        shape = settled_shape(page, created["index"])
         shapes.append(shape)
 
         line_end_name = shape.getPropertyValue("LineEndName")
@@ -1286,6 +1323,7 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
     page = DrawBridge(doc).get_pages().getByIndex(0)
     upsert = UpsertShape()
+    rect_shapes = []
     for x in (1000, 6000):
         res = upsert.execute(
             tctx,
@@ -1297,16 +1335,17 @@ def test_shape_connect_arrowhead_uno(ctx, doc):
             width=2000,
             height=1000,
         )
-        assert res.get("status") == "ok", res
+        assert res.get("status") == "ok", f"create rectangle x={x}: {res!r}"
+        rect_shapes.append(settled_shape(page, res["index"]))
 
     connect = ConnectShapes()
     prep = prepare_tool_call(connect, tctx, "shape_connect", {"start": 0, "end": 1, "line_end": "arrow"})
     assert prep.error is None, prep.error
     assert not prep.ignored, prep.ignored
     res_conn = connect.execute(tctx, **prep.kwargs)
-    assert res_conn.get("status") == "ok", res_conn
+    assert res_conn.get("status") == "ok", f"connect shapes: {res_conn!r}"
 
-    conn_shape = _settled_shape(page, res_conn["index"])
+    conn_shape = settled_shape(page, res_conn["index"])
     assert conn_shape.getPropertyValue("LineEndName") == "Arrow"
     assert len(conn_shape.getPropertyValue("LineEnd").Coordinates) > 0
     assert conn_shape.getPropertyValue("LineStartName") == ""
@@ -1349,14 +1388,15 @@ def test_shape_create_diagram_arrowheads_uno(ctx, doc):
     out = tool.execute(tctx, **prep.kwargs)
     assert out.get("status") == "ok", out
 
-    arrow_conn = _settled_shape(page, out["connections"][0]["index"])
+    arrow_conn = settled_shape(page, out["connections"][0]["index"])
+    # Both connectors come from the same CreateDiagram call, so the settle above covers plain_conn too.
+    plain_conn = page.getByIndex(out["connections"][1]["index"])
     assert arrow_conn.getPropertyValue("LineEndName") == "Arrow"
     assert len(arrow_conn.getPropertyValue("LineEnd").Coordinates) > 0
     assert arrow_conn.getPropertyValue("LineStartName") == ""
     node_a = out["nodes"][0]
     assert arrow_conn.EndPosition.X > node_a["x"] + node_a["width"]
 
-    plain_conn = _settled_shape(page, out["connections"][1]["index"])
     assert plain_conn.getPropertyValue("LineEndName") == ""
     assert len(plain_conn.getPropertyValue("LineEnd").Coordinates) == 0
 
@@ -1416,7 +1456,7 @@ def test_shape_integer_colors_and_nested_arrowhead_uno(ctx, doc):
     assert prep_shape.error is None, prep_shape.error
     res_shape = upsert.execute(tctx, **prep_shape.kwargs)
     assert res_shape.get("status") == "ok", res_shape
-    shape = _settled_shape(page, res_shape["index"])
+    shape = settled_shape(page, res_shape["index"])
     assert int(shape.getPropertyValue("LineColor")) == 0x0000FF
     assert int(shape.getPropertyValue("FillColor")) == 0
 
@@ -1434,7 +1474,7 @@ def test_shape_integer_colors_and_nested_arrowhead_uno(ctx, doc):
     assert prep_diag.error is None, prep_diag.error
     res_diag = diagram.execute(tctx, **prep_diag.kwargs)
     assert res_diag.get("status") == "ok", res_diag
-    conn = _settled_shape(page, res_diag["connections"][0]["index"])
+    conn = settled_shape(page, res_diag["connections"][0]["index"])
     assert conn.getPropertyValue("LineEndName") == "Arrow"
     assert int(conn.getPropertyValue("LineColor")) == 0x0000FF
 
@@ -1442,11 +1482,14 @@ def test_shape_integer_colors_and_nested_arrowhead_uno(ctx, doc):
 def _check_group_index_and_duplicates(ctx, doc, doc_type):
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
     page = DrawBridge(doc).get_pages().getByIndex(0)
+    # Keep settled wrappers alive across subsequent creates, error checks, GroupShapes, and rename.
+    created_shapes = []
     for i, name in enumerate(("A", "B", "C", "D")):
         created = UpsertShape().execute(
             tctx, action="create", shape_type="rectangle", page=0, name=name, x=1000 + 3000 * i, y=1000, width=2000, height=1500
         )
-        assert created["status"] == "ok", created
+        assert created["status"] == "ok", f"{doc_type} create {name}: {created!r}"
+        created_shapes.append(settled_shape(page, created["index"]))
 
     for refs in ([0, 0], [0, "0"], [0, "A"]):
         rejected = GroupShapes().execute(tctx, indices=refs, page=0)
@@ -1455,22 +1498,25 @@ def _check_group_index_and_duplicates(ctx, doc, doc_type):
     assert aligned["status"] == "error", aligned
     spread = DistributeShapes().execute(tctx, indices=[0, 1, "A"], axis="horizontal", page=0)
     assert spread["status"] == "error", spread
-    assert [page.getByIndex(i).Name for i in range(page.getCount())] == ["A", "B", "C", "D"]
+    names_before = [page.getByIndex(i).Name for i in range(page.getCount())]
+    assert names_before == ["A", "B", "C", "D"], f"{doc_type} names before group: {names_before!r}"
 
     result = GroupShapes().execute(tctx, indices=["C", 0], page=0)
-    assert result["status"] == "ok", result
-    assert result["index"] == 1, result
-    group = _settled_shape(page, result["index"])
-    assert "GroupShape" in group.getShapeType()
+    assert result["status"] == "ok", f"{doc_type} group ['C', 0]: {result!r}"
+    assert result["index"] == 1, f"{doc_type} group index: {result!r}"
+    group = settled_shape(page, result["index"])
+    assert "GroupShape" in group.getShapeType(), f"{doc_type} group shape type: {group.getShapeType()!r}"
     assert group.Name == result["name"], (
         f"group.Name={group.Name!r} != result={result!r}; "
         f"page={[page.getByIndex(i).Name for i in range(page.getCount())]!r}"
     )
-    assert sorted(group.getByIndex(i).Name for i in range(group.getCount())) == ["A", "C"]
+    group_member_names = sorted(group.getByIndex(i).Name for i in range(group.getCount()))
+    assert group_member_names == ["A", "C"], f"{doc_type} group members: {group_member_names!r}"
     # An edit by the returned index must reach the group and leave D, the last shape, alone.
     renamed = UpsertShape().execute(tctx, action="edit", index=result["index"], name="Flag", page=0)
-    assert renamed["status"] == "ok", renamed
-    assert [page.getByIndex(i).Name for i in range(page.getCount())] == ["B", "Flag", "D"]
+    assert renamed["status"] == "ok", f"{doc_type} rename group: {renamed!r}"
+    names_after = [page.getByIndex(i).Name for i in range(page.getCount())]
+    assert names_after == ["B", "Flag", "D"], f"{doc_type} names after rename: {names_after!r}"
 
 
 @native_test
@@ -1496,16 +1542,21 @@ def test_calc_group_index_and_duplicates(ctx, doc):
 def test_writer_group_of_text_frames_is_an_error(ctx, doc):
     """Writer's group() skips text frames and returns None when nothing else was passed."""
     text = doc.getText()
+    frames = []
     for _idx in range(2):
         frame = doc.createInstance("com.sun.star.text.TextFrame")
         frame.setSize(uno.createUnoStruct("com.sun.star.awt.Size", 3000, 2000))
         text.insertTextContent(text.getStart(), frame, False)
+        frames.append(frame)
     page = doc.getDrawPage()
-    before = [page.getByIndex(i).Name for i in range(page.getCount())]
+    # Keep page shape wrappers alive across GroupShapes so the post-tool page walk reuses them.
+    page_shapes = [page.getByIndex(i) for i in range(page.getCount())]
+    before = [s.Name for s in page_shapes]
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
     result = GroupShapes().execute(tctx, indices=[0, 1], page=0)
-    assert result["status"] == "error", result
-    assert [page.getByIndex(i).Name for i in range(page.getCount())] == before
+    assert result["status"] == "error", f"group text frames: {result!r}"
+    after = [page.getByIndex(i).Name for i in range(page.getCount())]
+    assert after == before, f"after failed group: after={after!r} before={before!r}"
 
 
 @native_test
@@ -1519,22 +1570,32 @@ def test_writer_delete_grouped_text_boxes_uno(ctx, doc):
             desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
             scratch = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
         reloaded, docx_path = build_grouped_text_boxes(ctx, scratch, anchor_type=anchor)
+        page = None
+        group = None
+        box0 = None
+        box1 = None
+        restored = None
+        restored0 = None
+        restored1 = None
         try:
             tctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
             page = reloaded.getDrawPage()
+            # Keep group and member wrappers alive across DeleteShape(index="0.0").
             group = page.getByIndex(0)
-            frame0 = group.getByIndex(0).getPropertyValue("TextBoxContent").getName()
-            frame1 = group.getByIndex(1).getPropertyValue("TextBoxContent").getName()
+            box0 = group.getByIndex(0)
+            box1 = group.getByIndex(1)
+            frame0 = box0.getPropertyValue("TextBoxContent").getName()
+            frame1 = box1.getPropertyValue("TextBoxContent").getName()
 
             child_del = DeleteShape().execute(tctx, index="0.0")
             assert child_del["status"] == "error", child_del
             assert child_del["code"] == "TEXT_BOX_IN_GROUP"
             assert page.getCount() == 1
             assert group.getCount() == 2
-            assert group.getByIndex(0).getPropertyValue("TextBox") is True
-            assert group.getByIndex(1).getPropertyValue("TextBox") is True
-            assert "in box 0" in group.getByIndex(0).getString()
-            assert "in box 1" in group.getByIndex(1).getString()
+            assert box0.getPropertyValue("TextBox") is True, f"box0 TextBox={box0.getPropertyValue('TextBox')!r}"
+            assert box1.getPropertyValue("TextBox") is True, f"box1 TextBox={box1.getPropertyValue('TextBox')!r}"
+            assert "in box 0" in box0.getString(), f"box0 string={box0.getString()!r}"
+            assert "in box 1" in box1.getString(), f"box1 string={box1.getString()!r}"
             assert reloaded.getTextFrames().hasByName(frame0)
 
             before_titles = undo_titles(reloaded)
@@ -1550,13 +1611,22 @@ def test_writer_delete_grouped_text_boxes_uno(ctx, doc):
             reloaded.getUndoManager().undo()
             assert page.getCount() == 1
             restored = page.getByIndex(0)
-            assert restored.getByIndex(0).getPropertyValue("TextBox") is True
-            assert restored.getByIndex(1).getPropertyValue("TextBox") is True
+            restored0 = restored.getByIndex(0)
+            restored1 = restored.getByIndex(1)
+            assert restored0.getPropertyValue("TextBox") is True
+            assert restored1.getPropertyValue("TextBox") is True
             assert reloaded.getTextFrames().hasByName(frame0)
             assert reloaded.getTextFrames().hasByName(frame1)
-            assert "in box 0" in restored.getByIndex(0).getString()
-            assert "in box 1" in restored.getByIndex(1).getString()
+            assert "in box 0" in restored0.getString()
+            assert "in box 1" in restored1.getString()
         finally:
+            restored1 = None
+            restored0 = None
+            restored = None
+            box1 = None
+            box0 = None
+            group = None
+            page = None
             try:
                 close_scratch_document(reloaded)
             except Exception:
@@ -1579,22 +1649,26 @@ def test_writer_group_frame_rejected_and_hidden_shape_warning_uno(ctx, doc):
     text.insertTextContent(text.getStart(), frame, False)
 
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
-    r1 = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=1000, y=1000, width=2000, height=1000)
-    r2 = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=4000, y=1000, width=2000, height=1000)
-    assert r1["status"] == "ok" and r2["status"] == "ok"
-
     page = doc.getDrawPage()
+    r1 = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=1000, y=1000, width=2000, height=1000)
+    assert r1["status"] == "ok", f"create first rectangle: {r1!r}"
+    # Held so GroupShapes reuses this wrapper (SdrObject::getUnoShape).
+    _shape1 = settled_shape(page, r1["index"])
+    r2 = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=4000, y=1000, width=2000, height=1000)
+    assert r2["status"] == "ok", f"create second rectangle: {r2!r}"
+    shape2 = settled_shape(page, r2["index"])
+
     before_count = page.getCount()
     rejected = GroupShapes().execute(tctx, indices=[0, r1["index"]], page=0)
-    assert rejected["status"] == "error", rejected
-    assert rejected["code"] == "INVALID_PARAM"
-    assert page.getCount() == before_count
+    assert rejected["status"] == "error", f"group frame + rectangle: {rejected!r}"
+    assert rejected["code"] == "INVALID_PARAM", f"group frame + rectangle code: {rejected!r}"
+    assert page.getCount() == before_count, f"page count after rejected group: {page.getCount()} != {before_count}"
 
-    page.getByIndex(r2["index"]).setPropertyValue("Visible", False)
+    shape2.setPropertyValue("Visible", False)
     grouped = GroupShapes().execute(tctx, indices=[r1["index"], r2["index"]], page=0)
-    assert grouped["status"] == "ok", grouped
-    assert grouped["message"] == "Grouped 1 shapes."
-    assert any("Only 1 of 2 shapes were grouped" in w for w in grouped.get("warnings", []))
+    assert grouped["status"] == "ok", f"group with hidden shape: {grouped!r}"
+    assert grouped["message"] == "Grouped 1 shapes.", f"group message: {grouped!r}"
+    assert any("Only 1 of 2 shapes were grouped" in w for w in grouped.get("warnings", [])), f"warnings: {grouped!r}"
 
 
 @native_test
@@ -1655,26 +1729,38 @@ def test_writer_inline_shape_upsert_x_refused_uno(ctx, doc):
     desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     scratch = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
     reloaded, docx_path = build_grouped_text_boxes(ctx, scratch, anchor_type=AS_CHARACTER)
+    group = None
+    child0 = None
+    child = None
     try:
         gtctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
-        child = reloaded.getDrawPage().getByIndex(0).getByIndex(1)
+        # Hold the group and both child wrappers across the edits and AlignShapes.
+        group = reloaded.getDrawPage().getByIndex(0)
+        child0 = group.getByIndex(0)
+        child = group.getByIndex(1)
         orig_x = child.getPosition().X
         ok_child = UpsertShape().execute(gtctx, action="edit", index="0.1", x=orig_x + 2000)
-        assert ok_child["status"] == "ok", ok_child
-        assert child.getPosition().X != orig_x
+        assert ok_child["status"] == "ok", f"edit group child 0.1 x: {ok_child!r}"
+        assert child.getPosition().X != orig_x, f"child 0.1 x unchanged: {child.getPosition().X}"
 
         x_before_neg_w = child.getPosition().X
         ok_child_neg_w = UpsertShape().execute(gtctx, action="edit", index="0.1", width=-1500)
-        assert ok_child_neg_w["status"] == "ok", ok_child_neg_w
-        assert abs(child.getSize().Width - 1500) <= 2
-        assert abs((x_before_neg_w - child.getPosition().X) - 1500) <= 5
+        assert ok_child_neg_w["status"] == "ok", f"edit group child 0.1 neg width: {ok_child_neg_w!r}"
+        assert abs(child.getSize().Width - 1500) <= 2, f"child 0.1 width: {child.getSize().Width}"
+        assert abs((x_before_neg_w - child.getPosition().X) - 1500) <= 5, (
+            f"child 0.1 x shift: before={x_before_neg_w} after={child.getPosition().X}"
+        )
 
-        child0 = reloaded.getDrawPage().getByIndex(0).getByIndex(0)
         assert child0.getPosition().X != child.getPosition().X
         ok_align = AlignShapes().execute(gtctx, indices=["0.0", "0.1"], alignment="left")
-        assert ok_align["status"] == "ok", ok_align
-        assert child0.getPosition().X == child.getPosition().X
+        assert ok_align["status"] == "ok", f"align group children left: {ok_align!r}"
+        assert child0.getPosition().X == child.getPosition().X, (
+            f"aligned x mismatch: child0={child0.getPosition().X} child1={child.getPosition().X}"
+        )
     finally:
+        child = None
+        child0 = None
+        group = None
         try:
             close_scratch_document(reloaded)
         except Exception:
@@ -1687,14 +1773,14 @@ def test_writer_inline_shape_upsert_x_refused_uno(ctx, doc):
             os.unlink(docx_path)
 
 
-def _assert_delete_group_member_undo_warning(ctx, doc, doc_type):
-    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
-    page = DrawBridge(doc).get_pages().getByIndex(0)
-    start = page.getCount()
+def _create_three_rect_group(tctx, page, doc_type):
+    """Create three rectangles and group them, returning (group_idx, group, created_shapes).
+
+    Callers keep the returned wrappers alive across subsequent tool calls so
+    SdrObject::getUnoShape (svx/source/svdraw/svdobj.cxx) reuses them instead of
+    racing with an async URP ~SvxShape release (binaryurp/source/bridge.cxx: Bridge::makeReleaseCall).
+    """
     created_indices = []
-    # Keep settled member and group wrappers alive across GroupShapes, DeleteShape, and undo
-    # so SdrObject::getUnoShape (svx/source/svdraw/svdobj.cxx) reuses them instead of racing
-    # with an async URP ~SvxShape release (binaryurp/source/bridge.cxx: Bridge::makeReleaseCall).
     created_shapes = []
     for x in (1000, 4000, 7000):
         created = UpsertShape().execute(
@@ -1709,12 +1795,20 @@ def _assert_delete_group_member_undo_warning(ctx, doc, doc_type):
         )
         assert created["status"] == "ok", f"{doc_type} create rectangle x={x}: {created!r}"
         created_indices.append(created["index"])
-        created_shapes.append(_settled_shape(page, created["index"]))
+        created_shapes.append(settled_shape(page, created["index"]))
 
     grouped = GroupShapes().execute(tctx, indices=created_indices, page=0)
     assert grouped["status"] == "ok", f"{doc_type} group {created_indices!r}: {grouped!r}"
     group_idx = grouped["index"]
-    group = _settled_shape(page, group_idx)
+    group = settled_shape(page, group_idx)
+    return group_idx, group, created_shapes
+
+
+def _assert_delete_group_member_undo_warning(ctx, doc, doc_type):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+    start = page.getCount()
+    group_idx, group, _created_shapes = _create_three_rect_group(tctx, page, doc_type)
     group_count = group.getCount()
     assert group_count == 3, f"{doc_type} after group index={group_idx}: getCount()={group_count!r}"
 
@@ -1781,24 +1875,7 @@ def test_calc_delete_group_member_undo_warning_uno(ctx, doc):
 def test_writer_delete_group_member_while_recording_uno(ctx, doc):
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
     page = DrawBridge(doc).get_pages().getByIndex(0)
-    created_indices = []
-    for x in (1000, 4000, 7000):
-        created = UpsertShape().execute(
-            tctx,
-            action="create",
-            shape_type="rectangle",
-            page=0,
-            x=x,
-            y=1000,
-            width=1500,
-            height=1200,
-        )
-        assert created["status"] == "ok", created
-        created_indices.append(created["index"])
-
-    grouped = GroupShapes().execute(tctx, indices=created_indices, page=0)
-    assert grouped["status"] == "ok", grouped
-    group_idx = grouped["index"]
+    group_idx, _group, _created_shapes = _create_three_rect_group(tctx, page, "writer")
 
     solo = UpsertShape().execute(
         tctx,
@@ -1810,25 +1887,31 @@ def test_writer_delete_group_member_while_recording_uno(ctx, doc):
         width=1500,
         height=1200,
     )
-    assert solo["status"] == "ok", solo
+    assert solo["status"] == "ok", f"writer create solo rectangle: {solo!r}"
     solo_idx = solo["index"]
+    # Held so DeleteShape reuses this wrapper (SdrObject::getUnoShape).
+    _solo_shape = settled_shape(page, solo_idx)
 
     was_recording = bool(doc.getPropertyValue("RecordChanges"))
     doc.setPropertyValue("RecordChanges", True)
     try:
         res_member = DeleteShape().execute(tctx, index=f"{group_idx}.1", page=0)
-        assert res_member["status"] == "ok", res_member
-        assert res_member["tracked"] is False
-        assert "Ctrl+Z undoes it" not in res_member["warning"]
+        assert res_member["status"] == "ok", f"writer delete member {group_idx}.1 while recording: {res_member!r}"
+        assert res_member["tracked"] is False, f"writer delete member tracked: {res_member!r}"
+        assert "Ctrl+Z undoes it" not in res_member["warning"], f"writer delete member warning: {res_member!r}"
 
         count_before_solo_delete = page.getCount()
         res_solo = DeleteShape().execute(tctx, index=solo_idx, page=0)
-        assert res_solo["status"] == "ok", res_solo
-        assert res_solo["tracked"] is False
-        assert page.getCount() == count_before_solo_delete - 1
+        assert res_solo["status"] == "ok", f"writer delete solo index={solo_idx} while recording: {res_solo!r}"
+        assert res_solo["tracked"] is False, f"writer delete solo tracked: {res_solo!r}"
+        assert page.getCount() == count_before_solo_delete - 1, (
+            f"writer page count after solo delete: got={page.getCount()} expected={count_before_solo_delete - 1}"
+        )
 
         doc.getUndoManager().undo()
-        assert page.getCount() == count_before_solo_delete
+        assert page.getCount() == count_before_solo_delete, (
+            f"writer page count after undo solo delete: got={page.getCount()} expected={count_before_solo_delete}"
+        )
     finally:
         doc.setPropertyValue("RecordChanges", was_recording)
 
@@ -1857,9 +1940,9 @@ def test_writer_inline_shape_align_distribute_uno(ctx, doc):
         width=2000,
         height=1500,
     )
-    assert rect_res["status"] == "ok", rect_res
+    assert rect_res["status"] == "ok", f"create rectangle: {rect_res!r}"
     page = doc.getDrawPage()
-    rect = page.getByIndex(rect_res["index"])
+    rect = settled_shape(page, rect_res["index"])
     all_shapes = [*inline_shapes, rect]
     orig_positions = [(s.getPosition().X, s.getPosition().Y) for s in all_shapes]
     indices = [0, 1, rect_res["index"]]
