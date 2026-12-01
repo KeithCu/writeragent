@@ -1260,3 +1260,10 @@ def test_paged_iteration_raises_on_later_page_error():
     with pytest.raises(RuntimeError, match="page 2 failed") as exc_info:
         next(it)
     assert getattr(exc_info.value, "code", None) == "LIST_FAIL"
+
+
+def test_check_api_domains_rejects_color_collision():
+    from scripts.generate_tool_proxies import check_api_domains
+
+    with pytest.raises(ValueError, match="color"):
+        check_api_domains(frozenset({"color"}))

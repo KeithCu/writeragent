@@ -1310,3 +1310,48 @@ def test_get_draw_context_for_chat_lists_shape_names():
 
     out = _chat_ctx([("0", shape)])
     assert '"Box"' in out
+
+
+def test_page_box_writer_fallback_and_draw_borders():
+    from plugin.draw.bridge import page_box
+    from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE
+
+    writer_doc = MagicMock()
+    writer_doc.supportsService.side_effect = lambda s: s == TEXT_DOCUMENT_SERVICE
+    vc = MagicMock()
+    cur = MagicMock()
+    cur.getPropertySetInfo.return_value.hasPropertyByName.return_value = True
+    cur.getPropertyValue.return_value = "MissingStyle"
+    vc.getText.return_value.createTextCursorByRange.return_value = cur
+    writer_doc.getCurrentController.return_value.getViewCursor.return_value = vc
+
+    std_style = MagicMock()
+    std_vals = {"IsLandscape": False, "Width": 21000, "Height": 29700, "LeftMargin": 2000, "RightMargin": 2000, "TopMargin": 2000, "BottomMargin": 2000}
+    std_style.getPropertyValue.side_effect = lambda k: std_vals[k]
+    page_styles = MagicMock()
+    page_styles.hasByName.side_effect = lambda n: n == "Standard"
+    page_styles.getByName.return_value = std_style
+    writer_doc.getStyleFamilies.return_value.getByName.return_value = page_styles
+
+    w_info = page_box(writer_doc)
+    assert w_info == {
+        "style": "Standard",
+        "landscape": False,
+        "paper": {"width": 21000, "height": 29700},
+        "margins": {"left": 2000, "right": 2000, "top": 2000, "bottom": 2000},
+    }
+
+    draw_doc = MagicMock()
+    draw_doc.supportsService.side_effect = lambda s: s == DRAW_DOCUMENT_SERVICE
+    page = MagicMock()
+    page.Width = 28000
+    page.Height = 21000
+    page_vals = {"BorderLeft": 1000, "BorderRight": 1000, "BorderTop": 500, "BorderBottom": 500}
+    page.getPropertyValue.side_effect = lambda k: page_vals[k]
+
+    d_info = page_box(draw_doc, page)
+    assert d_info == {
+        "landscape": True,
+        "paper": {"width": 28000, "height": 21000},
+        "margins": {"left": 1000, "right": 1000, "top": 500, "bottom": 500},
+    }

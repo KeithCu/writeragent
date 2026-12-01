@@ -213,6 +213,13 @@ def _catalog_lead(domains: list[str]) -> str:
     )
 
 
+def _color_proxy_methods(api: Any) -> list[tuple[str, Any]]:
+    color_mod = getattr(api, "color", None)
+    if color_mod is None:
+        return []
+    return [(fn, getattr(color_mod, fn)) for fn in color_mod.SCRIPT_HELPERS]
+
+
 @functools.lru_cache(maxsize=16)
 def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
     api = _api_module()
@@ -236,6 +243,12 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
         if entries:
             blocks.append(f"{domain}:")
             blocks.append("\n\n".join(entries))
+            blocks.append("")
+    if "shapes" in domains:
+        color_entries = [_format_proxy_entry("color", fn) for _unused, fn in _color_proxy_methods(api)]
+        if color_entries:
+            blocks.append("color:")
+            blocks.append("\n\n".join(color_entries))
             blocks.append("")
     if not blocks:
         return ""
@@ -272,6 +285,9 @@ def format_script_api_help(
         else:
             by_qualified[f"{ns}.{method.__name__}"] = (ns, method)
             ns_methods.setdefault(ns, []).append(method.__name__)
+    for fn_name, fn in _color_proxy_methods(api):
+        by_qualified[f"color.{fn_name}"] = ("color", fn)
+        ns_methods.setdefault("color", []).append(fn_name)
 
     if name is None or not name.strip():
         if not ns_methods:

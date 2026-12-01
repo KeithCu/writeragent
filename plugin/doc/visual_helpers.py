@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Shared helpers for visual UNO objects across Writer, Calc, Draw, and Impress.
 
-Also covers color parsing (``parse_color_to_uno_int``) and Char* property batching
-(``apply_character_properties``) used by shapes, charts, cells, and styles.
+Also covers ``color_param`` and Char* property batching (``apply_character_properties``)
+used by shapes, charts, cells, and styles; colour parsing lives in ``plugin.framework.color``.
 
 Px ↔ 1/100 mm conversion rounds in both directions (`UNITS_PER_INCH` / `PX_PER_INCH`).
 """
@@ -15,7 +15,6 @@ from __future__ import annotations
 import copy
 from functools import cmp_to_key
 import logging
-import re
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -33,6 +32,7 @@ from plugin.framework.doc_type import (
     is_writer,
 )
 from plugin.doc.text_helpers import FAILED, KeepViewSelection
+from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.errors import ToolExecutionError, is_disposal, reraise_if_disposed, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import execute_dispatch
@@ -196,96 +196,10 @@ def safe_set_property(obj: Any, name: str, value: Any) -> bool:
         return False
 
 
-# CSS / X11 names used by chart and cell color args (flexible spacing/hyphens via normalize below).
-_COLOR_NAMES: dict[str, int] = {
-    "black": 0x000000,
-    "silver": 0xC0C0C0,
-    "gray": 0x808080,
-    "white": 0xFFFFFF,
-    "maroon": 0x800000,
-    "red": 0xFF0000,
-    "purple": 0x800080,
-    "fuchsia": 0xFF00FF,
-    "green": 0x008000,
-    "lime": 0x00FF00,
-    "olive": 0x808000,
-    "yellow": 0xFFFF00,
-    "navy": 0x000080,
-    "blue": 0x0000FF,
-    "teal": 0x008080,
-    "aqua": 0x00FFFF,
-    "cyan": 0x00FFFF,
-    "magenta": 0xFF00FF,
-    "orange": 0xFFA500,
-    "pink": 0xFFC0CB,
-    "gold": 0xFFD700,
-    "brown": 0xA52A2A,
-    "violet": 0xEE82EE,
-    "indigo": 0x4B0082,
-    "turquoise": 0x40E0D0,
-    "lavender": 0xE6E6FA,
-    "beige": 0xF5F5DC,
-    "salmon": 0xFA8072,
-    "olivedrab": 0x6B8E23,
-    "darkgreen": 0x006400,
-    "darkred": 0x8B0000,
-    "darkblue": 0x00008B,
-    "lightblue": 0xADD8E6,
-    "lightgreen": 0x90EE90,
-}
-
-_RGB_RE = re.compile(r"^rgba?\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*[\d.]+\s*)?\)$")
-_HEX_RE = re.compile(r"(?:0x|#*)([0-9a-f]{3}|[0-9a-f]{6})")
-
-
-def _pack_rgb(r: int, g: int, b: int) -> int | None:
-    if 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255:
-        return (r << 16) | (g << 8) | b
-    return None
-
-
 def color_param(description: str) -> dict[str, Any]:
     """JSON-schema colour property. The union keeps an RGB integer an integer:
     coerced to text, 255 would read as the hex shorthand #225555."""
     return {"type": ["string", "integer"], "description": description}
-
-
-def parse_color_to_uno_int(color_val: Any) -> int | None:
-    """Convert hex, named, rgb()/rgba(), non-negative int, or RGB tuple/list to a UNO RGB int.
-
-    Returns ``None`` when *color_val* is None, empty, negative, or unparseable.
-    Non-negative integers are masked to 24-bit RGB. Negatives are not colours;
-    the style tools handle ``-1`` in ``style_color_to_uno``.
-    """
-    if isinstance(color_val, bool):
-        # bool is a subclass of int; never treat True/False as colors.
-        return None
-    if isinstance(color_val, int):
-        return color_val & 0xFFFFFF if color_val >= 0 else None
-    if isinstance(color_val, (tuple, list)) and len(color_val) >= 3:
-        try:
-            r, g, b = int(color_val[0]), int(color_val[1]), int(color_val[2])
-        except (TypeError, ValueError):
-            return None
-        return _pack_rgb(r, g, b)
-    if not isinstance(color_val, str):
-        return None
-
-    color_str = color_val.strip().lower()
-    norm_name = color_str.replace(" ", "").replace("_", "").replace("-", "")
-    if norm_name in _COLOR_NAMES:
-        return _COLOR_NAMES[norm_name]
-
-    rgb_match = _RGB_RE.match(color_str)
-    if rgb_match:
-        return _pack_rgb(int(rgb_match.group(1)), int(rgb_match.group(2)), int(rgb_match.group(3)))
-
-    # int(text, 16) alone accepts signs, underscores and spaces, so "-10000" would be a negative color.
-    hex_match = _HEX_RE.fullmatch(color_str)
-    if hex_match is None:
-        return None
-    digits = hex_match.group(1)
-    return int(digits if len(digits) == 6 else "".join(c * 2 for c in digits), 16)
 
 
 def _font_slant(italic: bool) -> Any:

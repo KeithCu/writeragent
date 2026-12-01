@@ -36,6 +36,7 @@ from com.sun.star.drawing.FillStyle import NONE as FILL_NONE
 from com.sun.star.drawing.LineStyle import NONE as LINE_NONE
 
 from plugin.doc import visual_helpers
+from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.scratch_writer import close_scratch_document, load_scratch_document
 from plugin.framework.uno_context import create_property_value, uno_any
 
@@ -95,7 +96,7 @@ def parse_marks(highlights: Any, units: str, width_px: int, height_px: int, regi
         if x >= rx + rw or y >= ry + rh or x + w <= rx or y + h <= ry:
             raise ValueError("Highlight box %s is outside the kept region %s (pixels)." % (list(box), list(region)))
         color = item.get("color")
-        rgb = visual_helpers.parse_color_to_uno_int(color) if color is not None else None
+        rgb = parse_color_to_uno_int(color) if color is not None else None
         if color is not None and rgb is None:
             raise ValueError("Unknown highlight color %r. Use '#RRGGBB' or a color name." % (color,))
         marks.append((box, style, _COLORS[style] if rgb is None else rgb))

@@ -822,7 +822,8 @@ class TestChartToolsSpecializedTier:
         )
         prefix = "shape_" if domain == "shapes" else "chart_"
         non_domain = {t.name for t in tools if not t.name.startswith(prefix)}
-        assert non_domain == readers
+        expected = readers | ({"page_get_info"} if domain == "shapes" and doc_type != "calc" else set())
+        assert non_domain == expected
 
     def test_required_core_tools_includes_one_specialized_peer(self):
         """A domain may name one specialized tool from another domain."""

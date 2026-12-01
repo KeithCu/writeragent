@@ -179,6 +179,46 @@ def custom_shape_geometry(shape: Any) -> dict[str, Any]:
     return {p.Name: p.Value for p in props or ()}
 
 
+def custom_geometry_is_empty(geom: dict[str, Any]) -> bool:
+    """True when a CustomShapeGeometry dict has neither Path nor ViewBox."""
+    return not any(geom.get(k) not in (None, ()) for k in ("Path", "ViewBox"))
+
+
+def shape_bbox(shape: Any, *, writer: bool) -> dict[str, int] | None:
+    """Painted bounding box in the same coordinate frame as ``getPosition()``.
+
+    ``BoundRect`` (``svx/source/unodraw/unoshape.cxx`` ``getPropertyValueImpl``,
+    ``OWN_ATTR_BOUNDRECT``) returns ``GetCurrentBoundRect()`` in layout coordinates.
+    In Writer, layout coordinates include the page offset and ``DOCUMENTBORDER``
+    (``sw/inc/swtypes.hxx:80``), whereas ``getPosition()`` returns
+    ``SwXShape::GetAttrPosition`` (``sw/source/core/unocore/unodraw.cxx``),
+    relative to the orientation frame. Subtracting ``FrameRect.TL - Position``
+    maps ``BoundRect`` back into ``getPosition()``'s frame.
+    """
+    def _read_bound() -> tuple[int, int, int, int]:
+        bound = shape.getPropertyValue("BoundRect")
+        return int(bound.X), int(bound.Y), int(bound.Width), int(bound.Height)
+
+    rect = uno_read(_read_bound, None)
+    if rect is None:
+        return None
+    bx, by, bw, bh = rect
+    if bw <= 0 and bh <= 0:
+        return None
+    if writer:
+        def _read_offset() -> tuple[int, int]:
+            frame = shape.getPropertyValue("FrameRect")
+            pos = shape.getPosition()
+            return int(frame.X) - int(pos.X), int(frame.Y) - int(pos.Y)
+
+        offset = uno_read(_read_offset, None)
+        if offset is None:
+            return None
+        bx -= offset[0]
+        by -= offset[1]
+    return {"x": bx, "y": by, "width": bw, "height": bh}
+
+
 def shape_kind(shape: Any) -> str:
     """Human-readable shape kind.
 
@@ -566,7 +606,7 @@ def build_shape_tree(xshapes: Any, base_index: str | None = None) -> list[dict[s
         if geom:
             if "Type" in geom:
                 node["custom_shape_type"] = geom["Type"]
-            if not any(geom.get(k) not in (None, ()) for k in ("Path", "ViewBox")):
+            if custom_geometry_is_empty(geom):
                 node["custom_geometry_empty"] = True
         elif "CustomShape" in shape_type:
             node["custom_geometry_empty"] = True

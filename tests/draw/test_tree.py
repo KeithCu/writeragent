@@ -16,6 +16,7 @@ from plugin.draw.tree import (
     build_shape_tree,
     coerce_control_state,
     control_snapshot,
+    custom_geometry_is_empty,
     ensure_shape_name,
     find_shape_on_page,
     is_near_empty_text,
@@ -23,6 +24,7 @@ from plugin.draw.tree import (
     iter_shape_addresses,
     nearest_label_hint,
     normalize_negative_span,
+    shape_bbox,
     shape_kind,
     shape_path,
     shape_summary_line,
@@ -601,3 +603,45 @@ def test_normalize_negative_span():
     assert normalize_negative_span(100, 200, 300, 400) == (100, 200, 300, 400)
     assert normalize_negative_span(500, 200, -100, 400) == (400, 200, 100, 400)
     assert normalize_negative_span(100, 500, 300, -200) == (100, 300, 300, 200)
+
+
+def test_custom_geometry_is_empty():
+    assert custom_geometry_is_empty({}) is True
+    assert custom_geometry_is_empty({"Type": "polygon"}) is True
+    assert custom_geometry_is_empty({"Type": "rectangle", "Path": ()}) is True
+    assert custom_geometry_is_empty({"Type": "rectangle", "ViewBox": object()}) is False
+
+
+def test_shape_bbox_writer_draw_and_empty():
+    class _Rect:
+        def __init__(self, x: int, y: int, w: int, h: int) -> None:
+            self.X, self.Y, self.Width, self.Height = x, y, w, h
+
+    class _BoundShape:
+        def __init__(self, bound, frame=None, pos=None) -> None:
+            self._bound = bound
+            self._frame = frame
+            self._pos = pos
+
+        def getPropertyValue(self, name: str):
+            if name == "BoundRect":
+                return self._bound
+            if name == "FrameRect":
+                return self._frame
+            raise KeyError(name)
+
+        def getPosition(self):
+            return self._pos
+
+    draw_s = _BoundShape(_Rect(715, 80, 4572, 3841))
+    assert shape_bbox(draw_s, writer=False) == {"x": 715, "y": 80, "width": 4572, "height": 3841}
+
+    writer_s = _BoundShape(
+        _Rect(3501, 3501, 4000, 3000),
+        frame=_Rect(3501, 3501, 4000, 3000),
+        pos=_Pos(1000, 1000),
+    )
+    assert shape_bbox(writer_s, writer=True) == {"x": 1000, "y": 1000, "width": 4000, "height": 3000}
+
+    zero_s = _BoundShape(_Rect(0, 0, 0, 0))
+    assert shape_bbox(zero_s, writer=False) is None

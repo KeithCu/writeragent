@@ -13,6 +13,7 @@ raises UserStopped. Paged list namespaces (comment, page_comment, tracking)
 iterate every page lazily: for item in wa.comment.
 Method docstrings include the full tool description and an Args section
 (schema description, enum values, and required or optional).
+wa.color holds pure-Python colour helpers (lerp, ramp, shade, hsl).
 
 Skip replacing this with a __getattr__ proxy over DOMAIN_TOOLS: explicit
 per-tool classes are the public script API (IDE jump and types). Change this
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
 WORKFLOW_TASK_PREFIXES = _WORKFLOW_TASK_PREFIXES
 
 from plugin.scripting.host_tool_call import call_host_tool
+# wa.color: pure-Python colour helpers that run in the script without a host call.
+from plugin.framework import color
 
 
 class _Item(dict[str, Any]):
@@ -315,15 +318,20 @@ DOMAIN_TOOLS = {   'bookmarks': [   'bookmark_cleanup',
                     'section_set_password',
                     'section_set_protection',
                     'section_set_visibility'],
-    'shapes': [   'shape_align',
+    'shapes': [   'page_get_info',
+                  'shape_align',
                   'shape_connect',
+                  'shape_count',
                   'shape_create_diagram',
                   'shape_delete',
+                  'shape_delete_many',
                   'shape_distribute',
                   'shape_fill_fields',
                   'shape_get_summary',
                   'shape_group',
-                  'shape_upsert'],
+                  'shape_ungroup',
+                  'shape_upsert',
+                  'shape_upsert_many'],
     'sheets': [   'sheet_apply_filter',
                   'sheet_clear_filter',
                   'sheet_copy',
@@ -484,6 +492,7 @@ TOOL_METHODS = {   'apply_content': ('writer', 'apply_content'),
     'page_comment_list': ('page_comment', 'list'),
     'page_get_columns': ('page', 'get_columns'),
     'page_get_header_footer_text': ('page', 'get_header_footer_text'),
+    'page_get_info': ('page', 'get_info'),
     'page_get_objects': ('page', 'get_objects'),
     'page_get_style_properties': ('page', 'get_style_properties'),
     'page_get_watermark': ('page', 'get_watermark'),
@@ -519,14 +528,18 @@ TOOL_METHODS = {   'apply_content': ('writer', 'apply_content'),
     'set_style': ('calc', 'set_style'),
     'shape_align': ('shape', 'align'),
     'shape_connect': ('shape', 'connect'),
+    'shape_count': ('shape', 'count'),
     'shape_create_diagram': ('shape', 'create_diagram'),
     'shape_delete': ('shape', 'delete'),
+    'shape_delete_many': ('shape', 'delete_many'),
     'shape_distribute': ('shape', 'distribute'),
     'shape_fill_fields': ('shape', 'fill_fields'),
     'shape_get_summary': ('shape', 'get_summary'),
     'shape_get_tree': ('shape', 'get_tree'),
     'shape_group': ('shape', 'group'),
+    'shape_ungroup': ('shape', 'ungroup'),
     'shape_upsert': ('shape', 'upsert'),
+    'shape_upsert_many': ('shape', 'upsert_many'),
     'sheet_apply_filter': ('sheet', 'apply_filter'),
     'sheet_clear_filter': ('sheet', 'clear_filter'),
     'sheet_copy': ('sheet', 'copy'),
@@ -1947,6 +1960,18 @@ class _PageProxy:
         """
         return _result(call_host_tool("page_get_header_footer_text", style=style, region=region, include_images=include_images))
 
+    def get_info(self, *, page: int | None = None, origin: str | None = None, fit_width: float | None = None, fit_height: float | None = None, align: str | None = None) -> _Item:
+        """Paper size, margins and printable area in 1/100 mm, in the coordinates shape_upsert uses for origin (Writer reads the page style at the cursor). fit_width and fit_height add fit: the largest box of that shape inside the printable area.
+
+        Args:
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
+            origin (optional): Coordinate origin: 'margin' (Writer default) or 'page' (Draw/Impress). One of: margin, page.
+            fit_width (optional): Target aspect width for fit box calculation.
+            fit_height (optional): Target aspect height for fit box calculation.
+            align (optional): Alignment of fit box inside printable area (default 'center'). One of: center, top_left.
+        """
+        return _result(call_host_tool("page_get_info", page=page, origin=origin, fit_width=fit_width, fit_height=fit_height, align=align))
+
     def get_objects(self, *, page: int | None = None, locator: str | None = None, paragraph: int | None = None) -> _Item:
         """Get images, tables, frames, and Draw shapes visible on a specific physical page. Provide page, locator, or paragraph. Shape geometry is in 1/100 mm; x/y are relative to the anchor (position_relative_to='anchor'); for anchor_type AS_CHARACTER, x is always 0 and y is the object top's offset from the text baseline (negative = above).
 
@@ -2353,6 +2378,15 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_connect", start=start, end=end, page=page, line_color=line_color, line_width=line_width, line_start=line_start, line_end=line_end))
 
+    def count(self, *, page: int | None = None, match: str | None = None) -> _Item:
+        """Without match, top-level shapes (a group counts once); with match, every shape at any depth whose Name fits the pattern.
+
+        Args:
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
+            match (optional): Case-sensitive fnmatch glob on shape Name.
+        """
+        return _result(call_host_tool("shape_count", page=page, match=match))
+
     def create_diagram(self, nodes: list[dict[str, Any]], *, page: int | None = None, layout: str = 'horizontal_flow', connections: list[dict[str, Any]] | None = None) -> _Item:
         """Create a flowchart/diagram of multiple nodes and connectors in one turn. Node x/y/width/height: 1/100 mm. Auto layouts: horizontal_flow, vertical_flow, grid; custom requires x/y on each node.
 
@@ -2374,6 +2408,16 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_delete", index=index, name=name, page=page))
 
+    def delete_many(self, *, indices: list[int | str] | None = None, match: str | None = None, page: int | None = None) -> _Item:
+        """Delete several shapes by index, Name or match pattern as one undo step. Writer pictures are refused; use shape_delete.
+
+        Args:
+            indices (optional): List of shape indices, dotted paths, or Names.
+            match (optional): Case-sensitive fnmatch glob on shape Name.
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
+        """
+        return _result(call_host_tool("shape_delete_many", indices=indices, match=match, page=page))
+
     def distribute(self, indices: list[int | str], axis: str, *, page: int | None = None) -> _Item:
         """Evenly distribute three or more shapes between the first and last along an axis. All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
 
@@ -2393,13 +2437,15 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_fill_fields", page=page, fields=fields))
 
-    def get_summary(self, *, page: int | None = None) -> _Item:
-        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
+    def get_summary(self, *, page: int | None = None, match: str | None = None, fields: list[str] | None = None) -> _Item:
+        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
+            match (optional): Case-sensitive fnmatch glob on shape Name, applied at every depth.
+            fields (optional): Keep only these keys in each row (index always stays).
         """
-        return _result(call_host_tool("shape_get_summary", page=page))
+        return _result(call_host_tool("shape_get_summary", page=page, match=match, fields=fields))
 
     def get_tree(self, *, page: int | None = None) -> _Item:
         """Read the page as a shape tree so you can fill blanks and see widgets without a screenshot. Empty or near-empty text boxes are fill targets (fillable=true) with name, geometry, and a label_hint (nearest text to the left or above). ControlShapes include type, name, and current value/state. CustomShapes with custom_geometry_empty=true have no Path/ViewBox and will not paint (recreate them; edit does not re-apply geometry). Address shapes by name from this tree — draw-page index shifts when other shapes sit between fields.
@@ -2409,16 +2455,28 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_get_tree", page=page))
 
-    def group(self, indices: list[int | str], *, page: int | None = None) -> _Item:
+    def group(self, *, indices: list[int | str] | None = None, match: str | None = None, name: str | None = None, page: int | None = None) -> _Item:
         """Group related shapes into one composite object so the user can select and move them together. After you place pieces that belong to the same thing (a flag, logo, diagram, icon), ALWAYS call this before finishing — leaving loose parts is wrong. Pass every related shape index. The result is one group shape you can move with shape_upsert (action edit). All-digit strings are page indices, not Names (only shape_delete accepts name= for digit-only Names).
 
         Args:
-            indices (required): List of shape indices or Names to group.
+            indices (optional): List of shape indices or Names to group.
+            match (optional): match groups every shape whose Name fits the pattern; name sets the group's Name.
+            name (optional): Optional unique Name for the resulting group.
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
         """
-        return _result(call_host_tool("shape_group", indices=indices, page=page))
+        return _result(call_host_tool("shape_group", indices=indices, match=match, name=name, page=page))
 
-    def upsert(self, action: str, *, index: int | str | None = None, name: str | None = None, page: int | None = None, shape_type: str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, text: str | None = None, fill_color: str | int | None = None, fill_style: str | None = None, line_color: str | int | None = None, line_width: int | None = None, line_start: str | None = None, line_end: str | None = None, text_color: str | int | None = None, font_size: float | None = None, font_name: str | None = None, bold: bool | None = None, italic: bool | None = None, h_align: str | None = None, v_align: str | None = None, wrap_text: bool | None = None, corner_radius: int | None = None, rotation_angle: float | None = None) -> _Item:
+    def ungroup(self, *, index: int | str | None = None, name: str | None = None, page: int | None = None) -> _Item:
+        """Split a top-level group back into its shapes; returns their Names.
+
+        Args:
+            index (optional): 0-based index or Name of the group.
+            name (optional): Group Name.
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
+        """
+        return _result(call_host_tool("shape_ungroup", index=index, name=name, page=page))
+
+    def upsert(self, action: str, *, index: int | str | None = None, name: str | None = None, page: int | None = None, shape_type: str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, points: list[list[float]] | None = None, closed: bool | None = None, origin: str | None = None, z: str | int | None = None, flip_h: bool | None = None, flip_v: bool | None = None, text: str | None = None, fill_color: str | int | None = None, fill_style: str | None = None, gradient: list[str | int] | None = None, gradient_angle: float | None = None, transparency: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_style: str | None = None, line_transparency: int | None = None, line_start: str | None = None, line_end: str | None = None, text_color: str | int | None = None, font_size: float | None = None, font_name: str | None = None, bold: bool | None = None, italic: bool | None = None, h_align: str | None = None, v_align: str | None = None, wrap_text: bool | None = None, corner_radius: int | None = None, rotation_angle: float | None = None) -> _Item:
         """Create or edit a shape on a page. When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when other shapes sit between fields.
 
         Args:
@@ -2426,16 +2484,27 @@ class _ShapeProxy:
             index (optional): 0-based index of the shape on the page, or a dotted group path such as "2.0.1" (edit: pass index or name).
             name (optional): Shape Name. Edit: look up by Name when index is omitted; with index, renames (must be unused on the page). Create: optional unique Name; when omitted a unique Name is assigned and returned as `name`.
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
-            shape_type (optional): Type of shape. Basic types: rectangle, round-rectangle, ellipse, text, line, connector. Polygons and symbols: octagon, hexagon, diamond, trapezoid, smiley, heart, sun, moon; stars (star4, star5, star8, star24); arrows and callouts (names with -arrow, -arrow-callout, line-callout-1, etc.); braces and brackets (brace-pair, bracket-pair, left-brace, left-bracket, etc.); other shapes (cube, ring, cloud-callout, lightning, etc.). (required only for action='create').
-            x (optional): X position, 1/100 mm (required only for action='create').
-            y (optional): Y position, 1/100 mm (required only for action='create').
-            width (optional): Width, 1/100 mm (required only for action='create'; negative values are allowed, and for lines x,y is the start point).
-            height (optional): Height, 1/100 mm (required only for action='create'; negative values are allowed, and for lines x,y is the start point).
+            shape_type (optional): Type of shape. Basic types: rectangle, round-rectangle, ellipse, text, line, connector. triangle is the isosceles-triangle preset; for your own outline pass shape_type='polygon' with points. Polygons and symbols: octagon, hexagon, diamond, trapezoid, smiley, heart, sun, moon; stars (star4, star5, star8, star24); arrows and callouts (names with -arrow, -arrow-callout, line-callout-1, etc.); braces and brackets (brace-pair, bracket-pair, left-brace, left-bracket, etc.); other shapes (cube, ring, cloud-callout, lightning, etc.). (required only for action='create').
+            x (optional): X position, 1/100 mm (required for action='create' unless points is passed).
+            y (optional): Y position, 1/100 mm (required for action='create' unless points is passed).
+            width (optional): Width, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point).
+            height (optional): Height, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point).
+            points (optional): Corner [x, y] pairs in 1/100 mm for polygon shapes; replaces x, y, width and height.
+            closed (optional): polygon only: true (default) closes the outline, false draws an open line. Create only.
+            origin (optional): Writer: 'margin' (default) puts (0,0) inside the page margins, 'page' at the paper corner. Draw and Impress always measure from the paper corner. Create only. One of: margin, page.
+            z (optional): Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift.
+            flip_h (optional): Mirror a preset shape horizontally in place (custom shapes only).
+            flip_v (optional): Mirror a preset shape vertically in place (custom shapes only).
             text (optional): Text content.
             fill_color (optional): Fill color. Hex (#FF0000) or name (red).
             fill_style (optional): Fill style. One of: solid, transparent, none.
+            gradient (optional): Two or more colours for a linear gradient fill, evenly spaced.
+            gradient_angle (optional): Gradient direction in degrees.
+            transparency (optional): Fill transparency in percent (0 opaque, 100 invisible).
             line_color (optional): Line border color.
             line_width (optional): Line width, 1/100 mm.
+            line_style (optional): 'none' removes the outline even when line_color or line_width is passed. One of: solid, none.
+            line_transparency (optional): Line transparency in percent (0 opaque, 100 invisible).
             line_start (optional): Arrowhead at the start of a line or connector ('none' clears). One of: none, arrow.
             line_end (optional): Arrowhead at the end of a line or connector ('none' clears). One of: none, arrow.
             text_color (optional): Text character color.
@@ -2449,7 +2518,16 @@ class _ShapeProxy:
             corner_radius (optional): Corner radius, 1/100 mm. Only for rectangle and round-rectangle.
             rotation_angle (optional): Rotation angle in degrees.
         """
-        return _result(call_host_tool("shape_upsert", action=action, index=index, name=name, page=page, shape_type=shape_type, x=x, y=y, width=width, height=height, text=text, fill_color=fill_color, fill_style=fill_style, line_color=line_color, line_width=line_width, line_start=line_start, line_end=line_end, text_color=text_color, font_size=font_size, font_name=font_name, bold=bold, italic=italic, h_align=h_align, v_align=v_align, wrap_text=wrap_text, corner_radius=corner_radius, rotation_angle=rotation_angle))
+        return _result(call_host_tool("shape_upsert", action=action, index=index, name=name, page=page, shape_type=shape_type, x=x, y=y, width=width, height=height, points=points, closed=closed, origin=origin, z=z, flip_h=flip_h, flip_v=flip_v, text=text, fill_color=fill_color, fill_style=fill_style, gradient=gradient, gradient_angle=gradient_angle, transparency=transparency, line_color=line_color, line_width=line_width, line_style=line_style, line_transparency=line_transparency, line_start=line_start, line_end=line_end, text_color=text_color, font_size=font_size, font_name=font_name, bold=bold, italic=italic, h_align=h_align, v_align=v_align, wrap_text=wrap_text, corner_radius=corner_radius, rotation_angle=rotation_angle))
+
+    def upsert_many(self, shapes: list[dict[str, Any]], *, page: int | None = None) -> _Item:
+        """Create or edit several shapes in one call; each item takes shape_upsert's arguments except page. In Writer one Ctrl+Z removes the whole batch. If an item fails, the shapes this call created are removed; edits before it stay.
+
+        Args:
+            shapes (required): List of shape_upsert argument objects (without page).
+            page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
+        """
+        return _result(call_host_tool("shape_upsert_many", shapes=shapes, page=page))
 
 shape = _ShapeProxy()
 

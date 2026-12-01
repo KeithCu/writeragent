@@ -41,7 +41,8 @@ from plugin.calc.calc_utils import range_args
 from plugin.calc.inspector import CellInspector, grid_to_rows
 from plugin.calc.manipulator import WRITE_REPORT_KEYS, CellManipulator, SortKey, parse_then_by
 from plugin.doc.compound_undo import RollbackFailedError, UndoContextLeakError, UndoStepOrRollback
-from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
+from plugin.framework.color import parse_color_to_uno_int
+from plugin.doc.visual_helpers import color_param
 
 # Verbose per-cell dicts for a large range (A1:H500) exceed the chat context and the provider rejects the request (HTTP 400).
 # Inspector.read_range stays uncapped for UNO tests and internal callers.

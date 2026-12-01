@@ -516,7 +516,7 @@ Maintain a `verification_status.json` file tracking which components have been v
 39. **`plugin/writer/xhtml_style_postprocess.py`** — `decode_lo_css_class_suffix`, `compact_lo_style_name`, `parse_fodt_autostyles`, `parse_style_block`
 40. **`plugin/calc/calc_addin_data.py`** — `_unwrap_cell`, `finalize_python_data`, `calc_addin_data_to_python` ([`tests/calc/test_calc_addin_data.py`](../../tests/calc/test_calc_addin_data.py))
 41. **`plugin/scripting/audio_silence_detector.py`** — `pcm_energy_int16` (pytest `@deal` / Hypothesis; CrossHair `# crosshair: off` — deep check-all run 32877875221 hung on the RMS post) ([`tests/scripting/test_audio_silence_detector.py`](../../tests/scripting/test_audio_silence_detector.py))
-42. **`plugin/doc/visual_helpers.py`** — `parse_color_to_uno_int` (the Hypothesis test calls `parse_color_to_uno_int`; the cells wrapper and `@deal.post` are gone) ([`tests/doc/test_visual_helpers.py`](../../tests/doc/test_visual_helpers.py))
+42. **`plugin/framework/color.py`** — `parse_color_to_uno_int` (moved from `plugin/doc/visual_helpers.py`; tested in [`tests/framework/test_color.py`](../../tests/framework/test_color.py))
 43. **`plugin/framework/client/stream_normalizer.py`** — `accumulate_streaming_thinking`, `_merge_reasoning_details`, `_normalize_stream_delta`, `_thinking_text_from_delta`, `normalize_delta` ([`tests/framework/test_stream_normalizer_verification.py`](../../tests/framework/test_stream_normalizer_verification.py))
 44. **`plugin/framework/client/response_normalizers.py`** — `strip_leaked_chat_template_control_tokens`, `extract_and_strip_images_from_message` ([`tests/framework/test_response_normalizers_verification.py`](../../tests/framework/test_response_normalizers_verification.py))
 45. **`plugin/calc/python/formula_edit.py`** — quoted/unquoted `=PY()` parse, sanitize/escape, rebuild, data-range formatters, data-binding display/text helpers ([`tests/calc/python/test_formula_edit.py`](../../tests/calc/python/test_formula_edit.py))
@@ -571,7 +571,7 @@ Snapshot **2026-08-27**: **48 verified / 8 partial** in [`verification_status.js
 
 #### 4. Optional new Tier-0 slice (only after 1–2)
 
-[`plugin/calc/spreadsheet_import/translate.py`](../../plugin/calc/spreadsheet_import/translate.py) is **not** the next slice — spreadsheet import is a low-priority prototype. Secondary if needed: pure color/units in [`plugin/doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) (`parse_color_to_uno_int`, mm/px helpers)—extract if mixed with UNO. Skip vendored `plugin/lib/**`.
+[`plugin/calc/spreadsheet_import/translate.py`](../../plugin/calc/spreadsheet_import/translate.py) is **not** the next slice — spreadsheet import is a low-priority prototype. Secondary if needed: pure mm/px helpers in [`plugin/doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) (`parse_color_to_uno_int` already moved to [`plugin/framework/color.py`](../../plugin/framework/color.py)). Skip vendored `plugin/lib/**`.
 
 #### 5. Tooling (low code, high leverage)
 

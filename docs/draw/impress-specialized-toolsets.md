@@ -62,12 +62,17 @@ Core tools use `verb_noun`; specialized tools use `domain_verb` across all apps 
 
 | Tool | Domain | Module | Purpose | Services |
 |------|--------|--------|---------|---------|
-| `shape_get_summary` | `shapes` | `draw/shapes.py` | Summary of shapes on page | `com.sun.star.text.TextDocument`, `com.sun.star.sheet.SpreadsheetDocument`, `com.sun.star.drawing.DrawingDocument`, `com.sun.star.presentation.PresentationDocument` |
-| `shape_upsert` | `shapes` | `draw/shapes.py` | Create or edit shapes (1/100mm); edit by **name** or index; bold/italic, h_align/v_align, wrap_text, corner_radius. `line` may have a zero width or height | same four document services |
+| `shape_get_summary` | `shapes` | `draw/shapes.py` | Summary of shapes on page (`bbox`, `match`, `fields`) | `com.sun.star.text.TextDocument`, `com.sun.star.sheet.SpreadsheetDocument`, `com.sun.star.drawing.DrawingDocument`, `com.sun.star.presentation.PresentationDocument` |
+| `shape_count` | `shapes` | `draw/shapes.py` | Count top-level shapes or `match` at any depth | same four document services |
+| `shape_upsert` | `shapes` | `draw/shapes.py` | Create or edit shapes (1/100mm); edit by **name** or index; `points`/`polygon`, `origin`, `z`, `flip_h`/`flip_v`, `gradient`, `transparency`, `line_style`, bold/italic, h_align/v_align, wrap_text, corner_radius. `line` may have a zero width or height | same four document services |
+| `shape_upsert_many` | `shapes` | `draw/shapes.py` | Batch create or edit shapes | same four document services |
 | `shape_fill_fields` | `shapes` | `draw/field_fill.py` | Batch-fill paper-form blanks / ControlShape values by name, index, path_index, or `label_hint` | `com.sun.star.drawing.DrawingDocument`, `com.sun.star.presentation.PresentationDocument` |
 | `shape_delete` | `shapes` | `draw/shapes.py` | Delete a shape by page index, dotted path, or **Name** | same four document services |
+| `shape_delete_many` | `shapes` | `draw/shapes.py` | Batch delete shapes by indices or `match` | same four document services |
 | `shape_connect` | `shapes` | `draw/shapes.py` | Connect two shapes with a connector line | same four document services |
-| `shape_group` | `shapes` | `draw/shapes.py` | Group multiple shapes | same four document services |
+| `shape_group` | `shapes` | `draw/shapes.py` | Group multiple shapes by indices or `match` with optional `name` | same four document services |
+| `shape_ungroup` | `shapes` | `draw/shapes.py` | Ungroup a top-level group back into its shapes | same four document services |
+| `page_get_info` | `shapes` | `draw/shapes.py` | Paper size, margins, printable area, and optional `fit` box | Writer, Draw, Impress |
 | `shape_align` | `shapes` | `draw/shapes.py` | Align shapes to an edge or center (Writer/Calc/Draw/Impress) | same four document services |
 | `shape_distribute` | `shapes` | `draw/shapes.py` | Evenly space shapes along an axis (Writer/Calc/Draw/Impress) | same four document services |
 | `shape_create_diagram` | `shapes` | `draw/shapes.py` | Batch nodes + connectors (Writer/Calc/Draw/Impress) | same four document services |
@@ -403,7 +408,7 @@ Use the existing Writer/Calc `image_*` tools (`domain="images"`). On Draw/Impres
 
 | Domain | Tools | Use Case |
 |--------|-------|---------|
-| `shapes` | `shape_upsert`, `shape_fill_fields`, `shape_create_diagram`, `shape_align`, `shape_distribute`, `shape_connect`, `shape_group` | Vector graphics, flowcharts, paper-form fill |
+| `shapes` | `shape_upsert`, `shape_upsert_many`, `shape_delete`, `shape_delete_many`, `shape_get_summary`, `shape_count`, `shape_fill_fields`, `shape_create_diagram`, `shape_align`, `shape_distribute`, `shape_connect`, `shape_group`, `shape_ungroup`, `page_get_info` | Vector graphics, flowcharts, paper-form fill |
 | `images` | `image_insert`, `image_list`, `image_delete`, `image_generate` (`source_image='selection'` edits in place) | Images on slides (millimetres) |
 | `tables` | `table_insert`, `table_delete`, `table_list`, `table_get_cells`, `table_set_cell`, `table_manage_structure` | Slide tables |
 | `animations` | `get_animations`, `set_animations`, `add_animation` | Element entrance/motion builds |

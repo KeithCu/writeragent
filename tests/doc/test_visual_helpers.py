@@ -511,40 +511,6 @@ def test_px_to_display_units_preserves_aspect_and_does_not_upscale():
     assert max(small_w, small_h) < 13500
 
 
-def test_parse_color_to_uno_int_hex_and_int() -> None:
-    assert visual_helpers.parse_color_to_uno_int("#FF0000") == 0xFF0000
-    assert visual_helpers.parse_color_to_uno_int("##ff0000") == 0xFF0000
-    assert visual_helpers.parse_color_to_uno_int("00FF00") == 0x00FF00
-    assert visual_helpers.parse_color_to_uno_int("#0f0") == 0x00FF00
-    assert visual_helpers.parse_color_to_uno_int("#000") == 0x000000
-    assert visual_helpers.parse_color_to_uno_int("0x0000FF") == 0x0000FF
-    assert visual_helpers.parse_color_to_uno_int(0x112233) == 0x112233
-    assert visual_helpers.parse_color_to_uno_int(0x1AABBCC) == 0xAABBCC
-
-
-def test_parse_color_to_uno_int_names_rgb_tuple() -> None:
-    assert visual_helpers.parse_color_to_uno_int("red") == 0xFF0000
-    assert visual_helpers.parse_color_to_uno_int("RED") == 0xFF0000
-    assert visual_helpers.parse_color_to_uno_int("Dark Green") == 0x006400
-    assert visual_helpers.parse_color_to_uno_int("rgb(1, 2, 3)") == 0x010203
-    assert visual_helpers.parse_color_to_uno_int("rgba(10, 20, 30, 0.5)") == 0x0A141E
-    assert visual_helpers.parse_color_to_uno_int((1, 2, 3)) == 0x010203
-    assert visual_helpers.parse_color_to_uno_int([255, 0, 0]) == 0xFF0000
-
-
-def test_parse_color_to_uno_int_invalid() -> None:
-    assert visual_helpers.parse_color_to_uno_int(None) is None
-    assert visual_helpers.parse_color_to_uno_int("") is None
-    assert visual_helpers.parse_color_to_uno_int("not-a-color") is None
-    assert visual_helpers.parse_color_to_uno_int(True) is None
-    assert visual_helpers.parse_color_to_uno_int(-1) is None
-    assert visual_helpers.parse_color_to_uno_int(0x1AABBCC) == 0xAABBCC
-    assert visual_helpers.parse_color_to_uno_int((1, 2)) is None
-    assert visual_helpers.parse_color_to_uno_int("rgb(300, 0, 0)") is None
-    for raw in ("-10000", "#-10000", "+10000", "1_0000", "# 12345", "0x0x1234", "１２３４５６", "１２３"):
-        assert visual_helpers.parse_color_to_uno_int(raw) is None
-
-
 def test_apply_character_properties() -> None:
     target = FakePropertyObject(
         {

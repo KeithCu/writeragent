@@ -892,3 +892,18 @@ def test_format_script_api_catalog_app_domains_use_app_namespaces():
     assert "wa.writer.apply_content(" in catalog
     assert "wa.calc.read_range(" in catalog
     assert "wa.draw.get_deck_info(" in catalog
+
+
+def test_color_namespace_in_help_catalog_and_api():
+    import plugin.scripting.writeragent_api as api
+    from plugin.scripting.host_rpc import _format_script_api_catalog_cached, format_script_api_catalog
+
+    _format_script_api_catalog_cached.cache_clear()
+    lerp_help = api.help("color.lerp")
+    assert "wa.color.lerp(" in lerp_help
+    assert "interpolate" in lerp_help.lower()
+    assert "color:" in api.help()
+
+    catalog = format_script_api_catalog(["shapes"])
+    assert "wa.color.lerp(" in catalog
+    assert api.color.lerp("red", "blue", 0.5) == "#800080"

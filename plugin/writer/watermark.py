@@ -31,7 +31,8 @@ import unohelper
 from com.sun.star.frame import XStatusListener
 
 from plugin.doc.compound_undo import UndoLock
-from plugin.doc.visual_helpers import color_param, parse_color_to_uno_int
+from plugin.framework.color import parse_color_to_uno_int
+from plugin.doc.visual_helpers import color_param
 from plugin.framework.errors import best_effort, is_disposal, uno_read
 from plugin.framework.uno_context import create_property_value, execute_dispatch, resolve_uno_context
 from .edit_review import flag_style_unreviewed
