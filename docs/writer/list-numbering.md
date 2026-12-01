@@ -42,9 +42,15 @@ project does not turn it on for these tests.
   derivation (`html_to_plain_text`, used by `old_content`, anchors, dry-run previews,
   and selection search) strips exported `odf2xhtml` list-label spans
   (`display:block;float:(left|right);min-width:...`, covering `Numbering_20_Symbols`,
-  `Bullet_20_Symbols`, Word-origin `ListLabel_20_*`, and unclassed label spans) and
-  `odfLiEnd` markers so read-then-edit matches item text and write-back keeps labels
-  as list numbering rather than literal paragraph text.
+  `Bullet_20_Symbols`, Word-origin `ListLabel_20_*`, and unclassed label spans),
+  `odfLiEnd` markers, and the trailing NBSP that `body.xsl` emits after `odfLiEnd`
+  (keeping the NBSP only when `odfLiEnd` directly follows a block start tag for an
+  empty item) so read-then-edit matches item text and write-back keeps labels as list
+  numbering without adding trailing spaces.
+- List-item paragraphs in a full read also carry their `data-lo-style` and
+  `data-lo-para` (resolved from the bare paragraph style class `odf2xhtml` emits on
+  list `<p>` elements), so write-back preserves their paragraph style and direct
+  paragraph formatting.
 - Named list styles (such as `Numbering 123`, `Numbering abc`, `List 1`, or
   Word-origin `WWNum*` styles) are carried across read-then-write via `data-lo-list`
   (parsed from the flat-ODF sidecar, skipping automatic `L*` list styles and
@@ -53,6 +59,13 @@ project does not turn it on for these tests.
   while `data-lo-list-restart` (from FODT `text:start-value` or a subsequent
   non-continuing `<text:list>`) sets `ParaIsNumberingRestart` (and
   `NumberingStartValue` when greater than 1).
+- Items in a list other than their numbering style's default list (`DefaultListId`)
+  also carry `data-lo-list-id` from a live body-paragraph walk (the flat-ODF sidecar
+  and scratch copies regenerate `ListId` on import). If the export has extra list
+  items not seen by the body walk (such as lists in text frames or footnotes),
+  `data-lo-list-id` is omitted for the whole read. On write, `ListId` and
+  `NumberingStyleName` are set together so items stay in their list; an unknown
+  `data-lo-list-id` starts a new list with that id.
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

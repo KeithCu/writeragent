@@ -1248,7 +1248,20 @@ def test_strip_export_list_labels():
         (
             '<ol><li><p><span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">1.</span>'
             'Item one<span class="odfLiEnd"/>\xa0</p></li></ol>',
-            "<ol><li><p>Item one\xa0</p></li></ol>",
+            "<ol><li><p>Item one</p></li></ol>",
+        ),
+        (
+            '<ol><li><p><b>Item</b><span class="odfLiEnd"></span>&#160;</p></li></ol>',
+            "<ol><li><p><b>Item</b></p></li></ol>",
+        ),
+        (
+            '<ol><li><p>Item\xa0<span class="odfLiEnd"/>\xa0</p></li></ol>',
+            "<ol><li><p>Item\xa0</p></li></ol>",
+        ),
+        (
+            '<ol><li><p class="P2"><span class="Numbering_20_Symbols" style="display:block;float:left;min-width:0.7cm;">2.</span>'
+            '<span class="odfLiEnd"/>\xa0</p></li></ol>',
+            '<ol><li><p class="P2">\xa0</p></li></ol>',
         ),
         (
             '<ul><li><p><span class="Bullet_20_Symbols" style="display:block;float:left;min-width:0.7cm;">•</span>'
@@ -1324,15 +1337,16 @@ def test_extract_block_lo_styles_collects_and_strips_data_lo_list():
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = (
-        '<ol><li><p data-lo-list="WWNum1">Alpha</p></li>'
+        '<ol><li><p data-lo-list="WWNum1" data-lo-list-id="listB">Alpha</p></li>'
         '<li data-lo-list-restart="1"><p data-lo-list="WWNum1">Beta</p></li></ol>'
         '<p data-lo-style="Standard">Body</p>'
-        '<table><tr><td><ol><li data-lo-list-restart="1"><p data-lo-list="WWNum2">Cell</p></li></ol></td></tr></table>'
+        '<table><tr><td><ol><li data-lo-list-restart="1"><p data-lo-list="WWNum2" data-lo-list-id="listCell">Cell</p></li></ol></td></tr></table>'
     )
     extracted = extract_block_lo_styles(html)
     assert "data-lo-list" not in extracted.html
     assert extracted.list_styles == ["WWNum1", "WWNum1", None]
     assert extracted.list_restarts == [None, 1, None]
+    assert extracted.list_ids == ["listB", None, None]
     assert extracted.styles == [None, None, "Standard"]
 
 

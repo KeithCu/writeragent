@@ -839,14 +839,55 @@ def _copy_window_to_scratch(
     return (copied_ruby, math_records) if added_any else None
 
 
-def _export_semantic(doc: Any, *, read_ruby: bool, fodt: str | None = None) -> tuple[str, bool | None]:
+def _list_paragraph_ids(model: Any) -> list[tuple[str, str | None]]:
+    """Return ``(NumberingStyleName, ListId | None)`` per body paragraph inside a list.
+
+    Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``),
+    which puts a paragraph inside ``text:list`` when its numbering rule is neither empty
+    nor ``"Outline"`` (``sw/source/core/doc/number.cxx:83`` ``SwNumRule::GetOutlineRuleName``).
+    Tables are skipped (table lists do not carry ``data-lo-list-id``). A ``ListId`` matching
+    the style's ``DefaultListId`` is reported as ``None`` because setting the style alone
+    already places the paragraph in that default list.
+    """
+    num_styles: Any = None
+    default_ids: dict[str, str | None] = {}
+    result: list[tuple[str, str | None]] = []
+    for el in iter_elements(model.getText().createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        num_style, list_id = el.getPropertyValues(("NumberingStyleName", "ListId"))
+        if not num_style or num_style == "Outline":
+            continue
+        if num_style not in default_ids:
+            if num_styles is None:
+                num_styles = model.getStyleFamilies().getByName("NumberingStyles")
+            if num_styles.hasByName(num_style):
+                rules = num_styles.getByName(num_style).getPropertyValue("NumberingRules")
+                default_ids[num_style] = rules.getPropertyValue("DefaultListId")
+            else:
+                default_ids[num_style] = None
+        default_id = default_ids[num_style]
+        result.append((num_style, None if not list_id or list_id == default_id else list_id))
+    return result
+
+
+def _export_semantic(
+    doc: Any,
+    *,
+    read_ruby: bool,
+    fodt: str | None = None,
+    live_doc: Any = None,
+) -> tuple[str, bool | None]:
     """Export *doc* as XHTML and convert to semantic HTML using flat-ODF autostyles.
 
     The sidecar is a second full export unless the caller already has *fodt*. It
     runs when there are autostyles to name, or when the caller needs the ruby
     flag (the full read skips a portion walk with it). has_ruby is None when the
-    sidecar did not run, and finish() then walks portions itself. The function
-    raises on export failure, and each caller owns its fallback.
+    sidecar did not run, and finish() then walks portions itself. *live_doc* is
+    the user's document; scratch copies regenerate ``ListId`` on import
+    (``xmloff/source/text/XMLTextListBlockContext.cxx``), so list identity is
+    walked on *live_doc*. The function raises on export failure, and each caller
+    owns its fallback.
     """
     xhtml = _export_xhtml(doc)
     # Named list styles and list-restart markers live only in the flat-ODF sidecar (the XHTML
@@ -855,6 +896,11 @@ def _export_semantic(doc: Any, *, read_ruby: bool, fodt: str | None = None) -> t
         maps = _autostyle_maps(doc, fodt)
     else:
         maps = _AutostyleMaps()
+    list_paragraphs = (
+        _list_paragraph_ids(live_doc)
+        if live_doc is not None and maps.list_styles
+        else None
+    )
     return (
         xhtml_post.xhtml_to_semantic_html(
             xhtml,
@@ -863,6 +909,7 @@ def _export_semantic(doc: Any, *, read_ruby: bool, fodt: str | None = None) -> t
             maps.list_styles,
             list_restarts=maps.list_restarts,
             has_tabs=maps.has_tabs,
+            list_paragraphs=list_paragraphs,
         ),
         maps.has_ruby,
     )
@@ -938,7 +985,9 @@ def _range_to_content_via_temp_doc(
             range_copy.release_scratch_style_holds(temp_doc)
 
 
-def _export_full(model: Any, ctx: Any, deletions: bool) -> tuple[str, bool | None]:
+def _export_full(
+    model: Any, ctx: Any, deletions: bool, live_doc: Any = None
+) -> tuple[str, bool | None]:
     """Export the full document via XHTML, simplifying drawings and expanding deletions/hidden sections first.
 
     ``SwXMLExport::exportDoc`` hides deletions by joining paragraphs across a
@@ -968,7 +1017,7 @@ def _export_full(model: Any, ctx: Any, deletions: bool) -> tuple[str, bool | Non
     if deletions:
         readable = xhtml_post.expand_tracked_deletions(readable) or readable
     if readable == fodt and not struck:
-        return _export_semantic(model, read_ruby=True, fodt=fodt)
+        return _export_semantic(model, read_ruby=True, fodt=fodt, live_doc=live_doc)
     with with_temp_buffer(readable, ext=FODT_EXTENSION) as (_path, url):
         copy = load_scratch_document(get_desktop(ctx), url)
         if copy is None:
@@ -979,7 +1028,7 @@ def _export_full(model: Any, ctx: Any, deletions: bool) -> tuple[str, bool | Non
                 if copy_tables.hasByName(name):  # a nested one goes with its host
                     copy_tables.getByName(name).dispose()
             # The copy numbers its autostyles (P1...) again, so it needs its own sidecar.
-            return _export_semantic(copy, read_ruby=True)
+            return _export_semantic(copy, read_ruby=True, live_doc=live_doc)
         finally:
             best_effort(lambda: close_scratch_document(copy), "_export_full: close copy failed")
 
@@ -1070,7 +1119,7 @@ def document_to_content(
     with (_hidden_copy_showing_changes(model, ctx) if deletions else nullcontext(model)) as source:
         xhtml_error: Exception | None = None
         try:
-            content, fodt_has_ruby = _export_full(source, ctx, deletions)
+            content, fodt_has_ruby = _export_full(source, ctx, deletions, model)
             content = _restore_outline_hrefs(model, content)
             return finish(content, fodt_has_ruby, "the XHTML export came back empty")
         except Exception as e:

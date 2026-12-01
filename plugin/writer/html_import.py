@@ -867,8 +867,9 @@ def _insert_mixed_or_plain_html(
     unescaped_content = field_restore.rewrite_exported_field_spans(unescaped_content, nonce=nonce)
     unescaped_content, formulas = math_placeholders(unescaped_content, nonce)
     unescaped_content, marked_empty = html_import_styles.mark_empty_paragraphs(unescaped_content, nonce)
-    # Strip data-lo-style, data-lo-para, and data-lo-list so StarWriter sees clean markup (it drops
-    # unknown attributes anyway); we re-apply formatting via UNO afterwards only when apply_styles is True.
+    # Strip data-lo-style, data-lo-para, data-lo-list, data-lo-list-restart, and data-lo-list-id
+    # so StarWriter sees clean markup (it drops unknown attributes anyway); we re-apply formatting
+    # via UNO afterwards only when apply_styles is True.
     extracted = html_import_styles.extract_block_lo_styles(unescaped_content)
     clean = extracted.html
     block_styles = extracted.styles
@@ -876,6 +877,8 @@ def _insert_mixed_or_plain_html(
     skipped_paras = extracted.skipped_para
     block_list_styles = extracted.list_styles
     block_list_restarts = extracted.list_restarts
+    block_list_ids = extracted.list_ids
+    block_list_ids = extracted.list_ids
     # Expand literal \n and \t before StarWriter import, then hold inline tabs across import.
     clean = html_import_styles.expand_escapes(clean)
     clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
@@ -927,6 +930,7 @@ def _insert_mixed_or_plain_html(
             paras=block_paras,
             list_styles=block_list_styles,
             list_restarts=block_list_restarts,
+            list_ids=block_list_ids,
         )
         # Parked cursor lives in this range's XText (which may be a cell, frame,
         # header, or footer, not just the body text) and lands right after the
@@ -2517,6 +2521,7 @@ def replace_xtext_with_html(
     skipped_paras = extracted.skipped_para
     block_list_styles = extracted.list_styles
     block_list_restarts = extracted.list_restarts
+    block_list_ids = extracted.list_ids
     prepared = ensure_html_linebreaks(clean)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     report = html_import_styles.WriteReport(
@@ -2556,6 +2561,7 @@ def replace_xtext_with_html(
                 paras=block_paras,
                 list_styles=block_list_styles,
                 list_restarts=block_list_restarts,
+                list_ids=block_list_ids,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         _finish_html_import(

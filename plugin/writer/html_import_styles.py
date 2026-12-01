@@ -41,8 +41,8 @@ log = logging.getLogger("writeragent.writer")
 
 
 def _strip_data_lo_attrs(start_tag: str) -> str:
-    """Remove any data-lo-style, data-lo-para, data-lo-list, or data-lo-list-restart attribute."""
-    return re.sub(r'\s+data-lo-(?:style|para|list-restart|list)=(?:"[^"]*"|\'[^\']*\')', "", start_tag)
+    """Remove any data-lo-style, data-lo-para, data-lo-list, data-lo-list-restart, or data-lo-list-id attribute."""
+    return re.sub(r'\s+data-lo-(?:style|para|list(?:-restart|-id)?)=(?:"[^"]*"|\'[^\']*\')', "", start_tag)
 
 
 def _declaration_names(css: str) -> list[str]:
@@ -244,6 +244,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self.paras: list[str | None] = []
         self.list_styles: list[str | None] = []
         self.list_restarts: list[int | None] = []
+        self.list_ids: list[str | None] = []
         self.filled: list[bool] = []
         self.skipped_para: list[str] = []
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
@@ -272,6 +273,10 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             return None
         return val if val >= 1 else None
 
+    @staticmethod
+    def _list_id_of(attrs: list[tuple[str, str | None]]) -> str | None:
+        return (dict(attrs).get("data-lo-list-id") or "").strip() or None
+
     def _is_block(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
         # A <div> is a transparent container -- except the one the read path gives a
         # data-lo-style or data-lo-para: LibreOffice exports a paragraph holding a frame
@@ -296,6 +301,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         para: str | None,
         list_style: str | None = None,
         list_restart: int | None = None,
+        list_id: str | None = None,
     ) -> int:
         # <blockquote><p> and <li><p> take two slots but make ONE Writer
         # paragraph, so every later style lands one paragraph late ("2. DO
@@ -323,6 +329,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self.list_styles[slot_idx] = list_style
             if list_restart is not None:
                 self.list_restarts[slot_idx] = list_restart
+            if list_id is not None:
+                self.list_ids[slot_idx] = list_id
             self._on_slot_shared(slot_idx, tag, style)
             return slot_idx
         slot_idx = len(self.styles)
@@ -330,6 +338,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self.paras.append(para)
         self.list_styles.append(list_style)
         self.list_restarts.append(list_restart)
+        self.list_ids.append(list_id)
         self.filled.append(False)
         self._on_slot_created(slot_idx, tag, style)
         return slot_idx
@@ -368,6 +377,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._para_of(attrs),
             self._list_of(attrs),
             self._list_restart_of(attrs),
+            self._list_id_of(attrs),
         )
         # StarWriter always creates a Horizontal Line paragraph for <hr>.
         self.filled[slot_idx] = True
@@ -408,6 +418,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._para_of(attrs),
             self._list_of(attrs),
             self._list_restart_of(attrs),
+            self._list_id_of(attrs),
         )
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
@@ -427,6 +438,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self._para_of(attrs),
                 self._list_of(attrs),
                 self._list_restart_of(attrs),
+                self._list_id_of(attrs),
             )
             self._on_block_popped(_OpenBlock(t, False, slot_idx))
             self._out.append(_strip_data_lo_attrs(raw))
@@ -704,21 +716,22 @@ class ExtractedBlockStyles(NamedTuple):
     skipped_para: list[str]
     list_styles: list[str | None]
     list_restarts: list[int | None]
+    list_ids: list[str | None]
 
 
 def extract_block_lo_styles(html: str) -> ExtractedBlockStyles:
-    """Return ``(clean_html, styles, para_css, skipped_para, list_styles, list_restarts)`` per top-level block.
+    """Return ``(clean_html, styles, para_css, skipped_para, list_styles, list_restarts, list_ids)`` per top-level block.
 
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
     Short-circuits when none of ``data-lo-style``, ``data-lo-para``, ``data-lo-list``,
-    or ``data-lo-list-restart`` is present in the markup."""
+    ``data-lo-list-restart``, or ``data-lo-list-id`` is present in the markup."""
     if not html or (
         "data-lo-style" not in html
         and "data-lo-para" not in html
         and "data-lo-list" not in html
     ):
-        return ExtractedBlockStyles(html, [], [], [], [], [])
+        return ExtractedBlockStyles(html, [], [], [], [], [], [])
     ex = _BlockLoStyleExtractor()
     ex.feed(html)
     ex.close()
@@ -735,6 +748,7 @@ def extract_block_lo_styles(html: str) -> ExtractedBlockStyles:
         ex.skipped_para + dropped,
         [ex.list_styles[i] for i in keep_list],
         [ex.list_restarts[i] for i in keep_list],
+        [ex.list_ids[i] for i in keep_list],
     )
 
 
@@ -1068,18 +1082,20 @@ def strip_export_heading_numbers(html: str) -> str:
 
 # odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157) emits
 # list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>
-# plus <span class="odfLiEnd"/>. The span's class is the list level's character style
-# name (Numbering_20_Symbols, Bullet_20_Symbols, Word-import ListLabel_20_1, WW8Num1z0, ...)
-# and a level with no character style has no class at all, so the float/min-width style
-# identifies the exported label regardless of style name. StarWriter imports those spans as
-# literal paragraph text on top of the native <ol>/<ul> numbering, so strip them on import.
+# followed by <span class="odfLiEnd"/>&#160; (body.xsl:2612-2613 and :2683-2684 always
+# write a trailing NBSP after odfLiEnd). StarWriter imports those spans as literal text on
+# top of the native <ol>/<ul> numbering, so strip them and the trailing NBSP on import.
+# When odfLiEnd directly follows a block start tag (an empty list item), the NBSP is kept
+# so mark_empty_paragraphs-era behaviour for empty items does not drop the paragraph.
 _EXPORT_LIST_LABEL_RE = re.compile(
-    r"<span\b(?:"
-    r'(?=[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\'))'
-    r'|(?=[^>]*\bstyle=(?:"[^"]*display:block;float:(?:left|right);min-width:[^"]*"'
-    r'|\'[^\']*display:block;float:(?:left|right);min-width:[^\']*\'))'
-    r")[^>]*?(?:/>|>(?:[^<]|<!--.*?-->)*</span>)",
+    r"<span\b(?=[^>]*\bstyle=(?:\"[^\"]*display:block;float:(?:left|right);min-width:[^\"]*\""
+    r"|\'[^\']*display:block;float:(?:left|right);min-width:[^\']*\'))"
+    r"[^>]*?(?:/>|>(?:[^<]|<!--.*?-->)*</span>)",
     re.DOTALL,
+)
+_ODF_LI_END_RE = re.compile(
+    r"(<(?:p|h[1-6]|li)\b[^>]*>)?<span\b(?=[^>]*\bclass=(?:\"[^\"]*\bodfLiEnd\b[^\"]*\"|\'[^\']*\bodfLiEnd\b[^\']*\'))[^>]*?(?:/>|>\s*</span>)(\xa0|&#160;|&#xa0;|&nbsp;)?",
+    re.IGNORECASE,
 )
 
 
@@ -1087,7 +1103,13 @@ def strip_export_list_labels(html: str) -> str:
     """Remove LibreOffice XHTML export list-label and list-end spans from *html*."""
     if "odfLiEnd" not in html and "display:block;float:" not in html:
         return html
-    return _EXPORT_LIST_LABEL_RE.sub("", html)
+    out = _EXPORT_LIST_LABEL_RE.sub("", html)
+    if "odfLiEnd" not in out:
+        return out
+    return _ODF_LI_END_RE.sub(
+        lambda m: (m.group(1) + (m.group(2) or "")) if m.group(1) else "",
+        out,
+    )
 
 
 # LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
@@ -1377,13 +1399,16 @@ def apply_block_lo_styles(
     paras: list[str | None] | None = None,
     list_styles: list[str | None] | None = None,
     list_restarts: list[int | None] | None = None,
+    list_ids: list[str | None] | None = None,
 ) -> list[str]:
     """Apply each block's data-lo-style, data-lo-list, and data-lo-para to the inserted paragraphs.
 
     Forward cursor walk from the insertion point avoids scanning the whole document.
     Compact tokens (``Heading1``) are resolved to UNO names; unknown styles fall back to
     'Standard' (per the style-model plan). Named list styles (``data-lo-list``) are restored
-    after the paragraph style when present in ``NumberingStyles``; ``data-lo-list-restart``
+    after the paragraph style when present in ``NumberingStyles``; when ``data-lo-list-id``
+    is present, ``ListId`` and ``NumberingStyleName`` are set together so the item stays in
+    that list (or starts a new list with that id when unknown). ``data-lo-list-restart``
     (derived from the flat-ODF sidecar's ``text:start-value`` / non-continuing ``text:list``)
     restarts numbering via ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1),
     while interrupted lists without it continue naturally under the named list style.
@@ -1404,6 +1429,7 @@ def apply_block_lo_styles(
     para_list = paras if paras is not None else [None] * len(styles)
     list_style_list = list_styles if list_styles is not None else [None] * len(styles)
     list_restart_list = list_restarts if list_restarts is not None else [None] * len(styles)
+    list_id_list = list_ids if list_ids is not None else [None] * len(styles)
     num_fam = (
         uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
         if any(list_style_list)
@@ -1422,8 +1448,8 @@ def apply_block_lo_styles(
     style_cache: dict[Any, Any] = {}
     reached_count = 0
 
-    for idx, (style, para_css, list_style, list_restart) in enumerate(
-        zip(styles, para_list, list_style_list, list_restart_list)
+    for idx, (style, para_css, list_style, list_restart, list_id) in enumerate(
+        zip(styles, para_list, list_style_list, list_restart_list, list_id_list)
     ):
         # Stop at the first paragraph that does not start before the parked end cursor.
         try:
@@ -1452,7 +1478,13 @@ def apply_block_lo_styles(
 
         if list_style and num_fam is not None and uno_read(lambda: num_fam.hasByName(list_style), False):
             try:
-                walk_cur.setPropertyValue("NumberingStyleName", list_style)
+                if list_id:
+                    # One call keeps the paragraph out of the style's default list (setting
+                    # NumberingStyleName alone first renumbers that list); an id the document does
+                    # not know creates a new list with that id (sw/source/core/txtnode/ndtxt.cxx FindList).
+                    walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, list_style))
+                else:
+                    walk_cur.setPropertyValue("NumberingStyleName", list_style)
                 if list_restart is not None:
                     walk_cur.setPropertyValue("ParaIsNumberingRestart", True)
                     if list_restart != 1:

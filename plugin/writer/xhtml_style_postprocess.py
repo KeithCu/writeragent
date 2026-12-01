@@ -407,8 +407,11 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
     _list_restarts: dict[int, int]
+    _list_paragraphs: list[tuple[str, str | None]]
     _restore_tabs: bool
     _li_index: int
+    _list_para_index: int
+    _list_ids_ok: bool
     _prev_char: str
     _colliding_tokens: set[str]
     _norm: dict[str, str]
@@ -425,6 +428,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         autostyle_list_styles: dict[str, str] | None = None,
         list_restarts: dict[int, int] | None = None,
         has_tabs: bool | None = None,
+        list_paragraphs: list[tuple[str, str | None]] | None = None,
     ) -> None:
         # crosshair: off
         super().__init__()
@@ -433,8 +437,11 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._autostyle_overrides = autostyle_overrides or {}
         self._list_styles = autostyle_list_styles or {}
         self._list_restarts = list_restarts or {}
+        self._list_paragraphs = list_paragraphs or []
         self._restore_tabs = has_tabs is not False
         self._li_index = 0
+        self._list_para_index = 0
+        self._list_ids_ok = True
         self._prev_char = ""
         self._open = []
         self._box_next = False
@@ -493,14 +500,28 @@ class _SemanticTransformer(HtmlPassthroughParser):
             return None  # ambiguous compact token -> omit
         return token
 
-    def _rewrite_block(self, raw: str, attrs: list[tuple[str, str | None]]) -> str:
+    @property
+    def list_ids_aligned(self) -> bool:
+        """True when every list paragraph in the export matched the live body walk."""
+        return self._list_ids_ok and self._list_para_index == len(self._list_paragraphs)
+
+    def _rewrite_block(self, tag: str, raw: str, attrs: list[tuple[str, str | None]]) -> str:
         # crosshair: off
         classes = _attr_value(attrs, "class")
         para_classes = _PARA_CLASS_RE.findall(classes)
+        in_list = self._table_depth == 0 and any(b.tag in ("ul", "ol") for b in self._block_stack)
         token = None
         para_css = ""
+        suffix = None
         if para_classes and self._table_depth == 0:
             suffix = para_classes[0][len("paragraph-"):]
+        elif in_list and tag != "li":
+            # odf2xhtml create-list-style (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl)
+            # writes a list paragraph's style name as a bare class instead of paragraph-*.
+            first_cls = classes.split(None, 1)[0] if classes.strip() else ""
+            if first_cls:
+                suffix = first_cls
+        if suffix is not None:
             token = self._paragraph_token(suffix)
             # Only an autostyle (Pn) carries direct overrides — a plain named-style class
             # describes the style itself — and only the flat-ODF sidecar can say which values
@@ -508,13 +529,22 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if _AUTOSTYLE_RE.match(suffix):
                 para_css = self._autostyle_overrides.get(suffix, "")
         list_style = None
-        if self._list_styles and self._table_depth == 0 and any(b.tag in ("ul", "ol") for b in self._block_stack):
+        if self._list_styles and in_list:
             for cls in classes.split():
                 key = cls[len("paragraph-"):] if cls.startswith("paragraph-") else cls
                 found = self._list_styles.get(key)
                 if found:
                     list_style = found
                     break
+        list_id = None
+        if in_list and tag != "li":
+            idx = self._list_para_index
+            self._list_para_index += 1
+            if list_style and self._list_paragraphs:
+                if idx >= len(self._list_paragraphs) or self._list_paragraphs[idx][0] != list_style:
+                    self._list_ids_ok = False
+                else:
+                    list_id = self._list_paragraphs[idx][1]
         # Strip every paragraph-* class (top-level or cell) so it never leaks to the agent.
         raw = _strip_class_names(raw)
         if token:
@@ -525,6 +555,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
             raw = inject_attr(raw, ' data-lo-para="%s"' % _html.escape(para_css, quote=True))
         if list_style:
             raw = inject_attr(raw, ' data-lo-list="%s"' % _html.escape(list_style, quote=True))
+        if list_id:
+            raw = inject_attr(raw, ' data-lo-list-id="%s"' % _html.escape(list_id, quote=True))
         return raw
 
     def _rewrite_span(self, raw: str, attrs: list[tuple[str, str | None]]) -> str:
@@ -613,7 +645,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 if start_val is not None:
                     raw = inject_attr(raw, ' data-lo-list-restart="%d"' % start_val)
             self._block_stack.append(_OpenBlock(t, len(self._out)))
-            self._out.append(self._rewrite_block(raw, attrs))
+            self._out.append(self._rewrite_block(t, raw, attrs))
         elif t in ("ul", "ol"):
             self._block_stack.append(_OpenBlock(t, len(self._out)))
             self._out.append(raw)
@@ -751,6 +783,7 @@ def xhtml_to_semantic_html(
     *,
     list_restarts: dict[int, int] | None = None,
     has_tabs: bool | None = None,
+    list_paragraphs: list[tuple[str, str | None]] | None = None,
 ) -> str:
     """Convert raw LO ``XHTML Writer File`` output to the agent-facing semantic HTML.
 
@@ -766,6 +799,9 @@ def xhtml_to_semantic_html(
     list items as ``data-lo-list``, and restarts as ``data-lo-list-restart`` outside tables.
     *has_tabs* is False when the flat-ODF sidecar contains no ``<text:tab``, skipping the
     8-char tab-run mapping so 8 leading spaces at paragraph start stay spaces.
+    *list_paragraphs* — ``[(NumberingStyleName, ListId | None), ...]`` from the live body
+    walk; non-default list ids are emitted as ``data-lo-list-id`` when aligned, or dropped
+    for the whole read if the export has extra list items (e.g. frames or footnotes).
     """
     # crosshair: off
     raw_map, norm_map = parse_style_block(full_xhtml)
@@ -775,17 +811,27 @@ def xhtml_to_semantic_html(
             _drop_image_title_text(m.group(1).strip() if m else (full_xhtml or ""))
         )
     )
-    tr = _SemanticTransformer(
-        raw_map,
-        norm_map,
-        autostyle_parents,
-        autostyle_overrides,
-        autostyle_list_styles,
-        list_restarts=list_restarts,
-        has_tabs=has_tabs,
-    )
-    tr.feed(body)
-    tr.close()
+
+    def run(paragraphs: list[tuple[str, str | None]] | None) -> _SemanticTransformer:
+        tr = _SemanticTransformer(
+            raw_map,
+            norm_map,
+            autostyle_parents,
+            autostyle_overrides,
+            autostyle_list_styles,
+            list_restarts=list_restarts,
+            has_tabs=has_tabs,
+            list_paragraphs=paragraphs,
+        )
+        tr.feed(body)
+        tr.close()
+        return tr
+
+    tr = run(list_paragraphs)
+    # Lists in frames or footnotes add list items that the body walk does not see,
+    # and a misaligned id would move an item into the wrong list.
+    if list_paragraphs and not tr.list_ids_aligned:
+        tr = run(None)
     out = _drop_trailing_empty_paragraphs(tr.result())
     return out.strip()
 

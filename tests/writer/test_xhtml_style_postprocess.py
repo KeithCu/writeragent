@@ -947,3 +947,104 @@ def test_parse_fodt_list_styles_and_emit_data_lo_list():
     assert '<p class="P3" style="margin-left:0cm;">Auto</p>' in out
     assert '<p class="P1">Not in list</p>' in out
     assert '<p class="P1">In table</p>' in out
+
+
+def test_list_paragraph_ids_emit_data_lo_list_id():
+    from plugin.writer.xhtml_style_postprocess import parse_fodt_list_restarts, xhtml_to_semantic_html
+
+    fodt = (
+        "<office:document><office:body><office:text>"
+        '<text:list text:style-name="WWNum1">'
+        "<text:list-item><text:p>A1</text:p></text:list-item>"
+        "</text:list>"
+        "<text:p>Sep</text:p>"
+        '<text:list text:style-name="WWNum1">'
+        "<text:list-item><text:p>B1</text:p><text:p>B1b</text:p></text:list-item>"
+        "<text:list-item><text:p>B2</text:p>"
+        '<text:list><text:list-item><text:p>B2.1</text:p></text:list-item></text:list>'
+        "</text:list-item>"
+        "</text:list>"
+        "</office:text></office:body></office:document>"
+    )
+    restarts = parse_fodt_list_restarts(fodt)
+    xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1">A1</p></li></ol>'
+        "<p>Sep</p>"
+        '<ol>'
+        '<li><p class="P1">B1</p><p class="P1">B1b</p></li>'
+        '<li><p class="P1">B2</p><ol><li><p class="P1">B2.1</p></li></ol></li>'
+        "</ol>"
+        '<table><tr><td><ol><li><p class="P1">Table item</p></li></ol></td></tr></table>'
+        "</body></html>"
+    )
+    list_paragraphs = [
+        ("WWNum1", None),
+        ("WWNum1", "listB"),
+        ("WWNum1", "listB"),
+        ("WWNum1", "listB"),
+        ("WWNum1", "listB"),
+    ]
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_restarts=restarts,
+        list_paragraphs=list_paragraphs,
+    )
+    assert '<ol><li><p class="P1" data-lo-list="WWNum1">A1</p></li></ol>' in out
+    assert (
+        '<ol><li data-lo-list-restart="1">'
+        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B1</p>'
+        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B1b</p></li>'
+    ) in out
+    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B2</p>' in out
+    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B2.1</p>' in out
+    assert '<p class="P1">Table item</p>' in out
+
+
+def test_list_paragraph_ids_dropped_when_misaligned():
+    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+
+    xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1">One</p></li><li><p class="P1">Two</p></li></ol>'
+        "</body></html>"
+    )
+    baseline = xhtml_to_semantic_html(xhtml, autostyle_list_styles={"P1": "WWNum1"})
+    assert "data-lo-list-id" not in baseline
+
+    too_few = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[("WWNum1", "listB")],
+    )
+    assert too_few == baseline
+
+    style_mismatch = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[("WWNum1", "listB"), ("WWNum2", "listB")],
+    )
+    assert style_mismatch == baseline
+
+
+def test_list_item_paragraph_gets_style_and_para_tokens():
+    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+
+    xhtml = (
+        "<html><body>"
+        '<ol>'
+        '<li><p class="P2">Autostyle item</p></li>'
+        '<li><p class="Clause_20_Num">Named item</p></li>'
+        "</ol>"
+        '<table><tr><td><ol><li><p class="P2">Table item</p></li></ol></td></tr></table>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P2": "List_20_Paragraph"},
+        autostyle_overrides={"P2": "text-align:justify"},
+    )
+    assert '<p class="P2" data-lo-style="ListParagraph" data-lo-para="text-align:justify">Autostyle item</p>' in out
+    assert '<p class="Clause_20_Num" data-lo-style="ClauseNum">Named item</p>' in out
+    assert '<p class="P2">Table item</p>' in out
