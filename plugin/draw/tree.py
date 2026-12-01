@@ -36,6 +36,8 @@ import logging
 import re
 from typing import Any, Iterator
 
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+
 from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
 from plugin.draw.base import DRAW_AND_IMPRESS, DRAW_PAGE_PROPERTY
 from plugin.framework.errors import is_disposal, uno_read
@@ -165,12 +167,63 @@ def _shape_text(shape: Any) -> str:
     return uno_read(lambda: shape.getString() or "", "")
 
 
-def shape_geometry(shape: Any) -> dict[str, int] | None:
+# Shape types whose Position and Size are already the snap rectangle (the turn is
+# baked into the outline): svx_needLogicRectHack (svx/source/unodraw/unoshape.cxx)
+# and the UNO name map (svx/source/unodraw/unoprov.cxx).
+SNAP_RECT_SHAPES: frozenset[str] = frozenset({
+    "GroupShape",
+    "LineShape",
+    "PolyPolygonShape",
+    "PolyLineShape",
+    "OpenBezierShape",
+    "ClosedBezierShape",
+    "OpenFreeHandShape",
+    "ClosedFreeHandShape",
+    "PolyPolygonPathShape",
+    "PolyLinePathShape",
+    "ConnectorShape",
+    "MeasureShape",
+})
+
+
+def shape_is_as_character(shape: Any) -> bool:
+    def anchored() -> bool:
+        return shape.getPropertyValue("AnchorType") == AS_CHARACTER
+
+    return uno_read(anchored, False)
+
+
+def shape_geometry(shape: Any) -> dict[str, Any] | None:
+    """Unrotated box ``{x, y, width, height}`` plus ``rotation_angle`` (degrees) when turned.
+
+    In Draw, ``getPosition()`` returns the rotated image of the original top-left
+    (``SvxShape::getPosition``); in Writer, ``SwXShape::GetAttrPosition`` returns the
+    snap rectangle's top-left. Reading the centre from ``Transformation``
+    (``SwXShape::ConvertTransformationToLayoutDir`` in Writer) gives the same
+    unrotated box in both apps. ``SNAP_RECT_SHAPES`` and ``AS_CHARACTER`` shapes keep
+    their plain Position/Size with no ``rotation_angle``.
+    """
     pos: Any = uno_read(lambda: shape.getPosition(), None)
     size: Any = uno_read(lambda: shape.getSize(), None)
     if pos is None or size is None:
         return None
-    return {"x": int(pos.X), "y": int(pos.Y), "width": int(size.Width), "height": int(size.Height)}
+    w, h = int(size.Width), int(size.Height)
+    plain: dict[str, Any] = {"x": int(pos.X), "y": int(pos.Y), "width": w, "height": h}
+    angle = uno_read(lambda: int(shape.getPropertyValue("RotateAngle")), 0)
+    if angle == 0 or short_shape_type(uno_read(lambda: str(shape.getShapeType()), "")) in SNAP_RECT_SHAPES or shape_is_as_character(shape):
+        return plain
+    m: Any = uno_read(lambda: shape.getPropertyValue("Transformation"), None)
+    if m is None:
+        return plain
+    cx = m.Line1.Column3 + (m.Line1.Column1 + m.Line1.Column2) / 2
+    cy = m.Line2.Column3 + (m.Line2.Column1 + m.Line2.Column2) / 2
+    return {
+        "x": round(cx - w / 2),
+        "y": round(cy - h / 2),
+        "width": w,
+        "height": h,
+        "rotation_angle": angle / 100,
+    }
 
 
 def custom_shape_geometry(shape: Any) -> dict[str, Any]:

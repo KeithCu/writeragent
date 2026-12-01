@@ -120,3 +120,37 @@ def test_writer_comments_pythonic_uno(ctx, doc):
         assert getattr(exc, "code", None) == "OLD_CONTENT_NOT_FOUND"
     finally:
         api.call_host_tool = orig
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_image_get_array_draw_page_uno(ctx, doc):
+    import unittest
+
+    try:
+        import numpy as np
+        from PIL import Image  # noqa: F401
+    except ModuleNotFoundError as exc:
+        raise unittest.SkipTest(f"{exc.name} unavailable in headless LibreOffice python") from exc
+
+    orig = api.call_host_tool
+    api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
+    try:
+        api.shape.upsert(
+            "create",
+            shape_type="rectangle",
+            name="red_box",
+            x=2000,
+            y=2000,
+            width=8000,
+            height=6000,
+            fill_color="#FF0000",
+            line_style="none",
+        )
+        rgba = api.image.get_array(page=0)
+        assert rgba.ndim == 3 and rgba.shape[2] == 4, rgba.shape
+        assert rgba.dtype == np.uint8, rgba.dtype
+        red = (rgba[:, :, 0] > 200) & (rgba[:, :, 1] < 60) & (rgba[:, :, 2] < 60)
+        assert bool(red.any()), "Expected red pixels from rendered rectangle"
+    finally:
+        api.call_host_tool = orig

@@ -2084,10 +2084,9 @@ def _assert_rotated_bbox(ctx, doc, doc_type):
     assert res["status"] == "ok", res
     bbox = res["bbox"]
     assert bbox["width"] >= 4465, bbox
-    if doc_type == "draw":
-        assert bbox["y"] < 200, bbox
-    else:
-        assert abs(bbox["x"] - 1000) <= 5, bbox
+    cx = bbox["x"] + bbox["width"] / 2
+    cy = bbox["y"] + bbox["height"] / 2
+    assert abs(cx - 3000) <= 10 and abs(cy - 2000) <= 10, bbox
 
 
 @native_test
@@ -2170,10 +2169,8 @@ def test_z_order_draw_uno(ctx, doc):
     _assert_z_order(ctx, doc, "draw")
 
 
-@native_test
-@with_native_doc("draw", reuse=False)
-def test_flip_h_right_triangle_uno(ctx, doc):
-    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="draw", services=None, caller="test")
+def _assert_flip_in_place(ctx, doc, doc_type: str) -> None:
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
     res = UpsertShape().execute(tctx, action="create", shape_type="right-triangle", name="rt", x=1000, y=1000, width=2000, height=2000)
     assert res["status"] == "ok", res
     page = DrawBridge(doc).get_pages().getByIndex(0)
@@ -2181,11 +2178,32 @@ def test_flip_h_right_triangle_uno(ctx, doc):
 
     flipped = UpsertShape().execute(tctx, action="edit", name="rt", flip_h=True)
     assert flipped["status"] == "ok", flipped
-    after_frame = settled_shape(page, flipped["index"]).getPropertyValue("FrameRect")
+    shape = settled_shape(page, flipped["index"])
+    after_frame = shape.getPropertyValue("FrameRect")
     assert abs(before_frame.X - after_frame.X) <= 1 and abs(before_frame.Y - after_frame.Y) <= 1
+    angle_before = int(shape.getPropertyValue("RotateAngle"))
 
     row = GetDrawSummary().execute(tctx, match="rt")["shapes"][0]
     assert row.get("flip_h") is True
+
+    refused = UpsertShape().execute(tctx, action="edit", name="rt", rotation_angle=30, rotation_origin="top_left")
+    assert refused["status"] == "error" and refused["code"] == "INVALID_PARAM", refused
+    after_refusal = settled_shape(page, flipped["index"])
+    refused_frame = after_refusal.getPropertyValue("FrameRect")
+    assert abs(after_frame.X - refused_frame.X) <= 1 and abs(after_frame.Y - refused_frame.Y) <= 1
+    assert int(after_refusal.getPropertyValue("RotateAngle")) == angle_before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_flip_h_right_triangle_writer_uno(ctx, doc):
+    _assert_flip_in_place(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_flip_h_right_triangle_draw_uno(ctx, doc):
+    _assert_flip_in_place(ctx, doc, "draw")
 
 
 def _assert_gradient_and_transparency(ctx, doc, doc_type):
@@ -2397,6 +2415,10 @@ def _assert_polygon_create_rotation(ctx, doc, doc_type: str) -> None:
     assert abs(a_box["width"] - b_box["width"]) <= 5, f"{doc_type}: a={a_box!r} b={b_box!r}"
     assert abs(a_box["height"] - b_box["height"]) <= 5, f"{doc_type}: a={a_box!r} b={b_box!r}"
 
+    row = GetDrawSummary().execute(tctx, match=created_rot["name"])["shapes"][0]
+    assert "rotation_angle" not in row, row
+    assert abs(row["width"] - 3000) <= 5 and abs(row["height"] - 5000) <= 5, row
+
 
 @native_test
 @with_native_doc("draw", reuse=False)
@@ -2506,3 +2528,126 @@ def test_group_match_ignores_existing_group_members_uno(ctx, doc):
     assert res["status"] == "ok", res
     page = DrawBridge(doc).get_pages().getByIndex(0)
     assert page.getByIndex(res["index"]).getCount() == 2
+
+
+def _assert_rotation_origin(ctx, doc, doc_type: str) -> None:
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    r1 = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="arm",
+        x=6000,
+        y=5000,
+        width=4000,
+        height=2000,
+        rotation_angle=90,
+        rotation_origin="top_left",
+    )
+    assert r1["status"] == "ok", r1
+    b1 = r1["bbox"]
+    assert abs(b1["x"] - 6000) <= 120 and abs(b1["y"] - 1000) <= 120, b1
+    assert abs(b1["width"] - 2000) <= 120 and abs(b1["height"] - 4000) <= 120, b1
+
+    r1_edit = UpsertShape().execute(
+        tctx,
+        action="edit",
+        name="arm",
+        rotation_angle=180,
+        rotation_origin="top_left",
+    )
+    assert r1_edit["status"] == "ok", r1_edit
+    b1e = r1_edit["bbox"]
+    assert abs(b1e["x"] - 2000) <= 120 and abs(b1e["y"] - 3000) <= 120, b1e
+    assert abs(b1e["width"] - 4000) <= 120 and abs(b1e["height"] - 2000) <= 120, b1e
+
+    row = GetDrawSummary().execute(tctx, match="arm")["shapes"][0]
+    assert abs(row["x"] - 2000) <= 5 and abs(row["y"] - 3000) <= 5, row
+    assert abs(row["width"] - 4000) <= 5 and abs(row["height"] - 2000) <= 5, row
+    assert row["rotation_angle"] == 180, row
+
+    r2 = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="pivot_pt",
+        x=12000,
+        y=5000,
+        width=4000,
+        height=2000,
+        rotation_angle=90,
+        rotation_origin=[12000, 7000],
+    )
+    assert r2["status"] == "ok", r2
+    b2 = r2["bbox"]
+    assert abs(b2["x"] - 10000) <= 120 and abs(b2["y"] - 3000) <= 120, b2
+    assert abs(b2["width"] - 2000) <= 120 and abs(b2["height"] - 4000) <= 120, b2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_rotation_origin_writer_uno(ctx, doc):
+    _assert_rotation_origin(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_rotation_origin_draw_uno(ctx, doc):
+    _assert_rotation_origin(ctx, doc, "draw")
+
+
+def _assert_rotated_summary_and_edit(ctx, doc, doc_type: str) -> None:
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type=doc_type, services=None, caller="test")
+    created = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="rot30",
+        x=1000,
+        y=1000,
+        width=4000,
+        height=2000,
+        rotation_angle=30,
+    )
+    assert created["status"] == "ok", created
+    bbox0 = created["bbox"]
+
+    row = GetDrawSummary().execute(tctx, match="rot30")["shapes"][0]
+    assert abs(row["x"] - 1000) <= 3 and abs(row["y"] - 1000) <= 3, row
+    assert abs(row["width"] - 4000) <= 3 and abs(row["height"] - 2000) <= 3, row
+    assert row["rotation_angle"] == 30, row
+
+    rt = UpsertShape().execute(
+        tctx,
+        action="edit",
+        name="rot30",
+        x=row["x"],
+        y=row["y"],
+        width=row["width"],
+        height=row["height"],
+    )
+    assert rt["status"] == "ok", rt
+    assert abs(rt["bbox"]["x"] - bbox0["x"]) <= 3 and abs(rt["bbox"]["y"] - bbox0["y"]) <= 3, (bbox0, rt["bbox"])
+    assert abs(rt["bbox"]["width"] - bbox0["width"]) <= 3 and abs(rt["bbox"]["height"] - bbox0["height"]) <= 3
+
+    moved = UpsertShape().execute(tctx, action="edit", name="rot30", x=2000)
+    assert moved["status"] == "ok", moved
+    assert abs((moved["bbox"]["x"] - bbox0["x"]) - 1000) <= 3, (bbox0, moved["bbox"])
+    assert abs(moved["bbox"]["y"] - bbox0["y"]) <= 3, (bbox0, moved["bbox"])
+
+    resized = UpsertShape().execute(tctx, action="edit", name="rot30", width=5000)
+    assert resized["status"] == "ok", resized
+    row2 = GetDrawSummary().execute(tctx, match="rot30")["shapes"][0]
+    assert abs(row2["x"] - 2000) <= 3 and abs(row2["width"] - 5000) <= 3, row2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_rotated_summary_and_edit_writer_uno(ctx, doc):
+    _assert_rotated_summary_and_edit(ctx, doc, "writer")
+
+
+@native_test
+@with_native_doc("draw", reuse=False)
+def test_rotated_summary_and_edit_draw_uno(ctx, doc):
+    _assert_rotated_summary_and_edit(ctx, doc, "draw")

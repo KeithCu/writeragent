@@ -91,13 +91,16 @@ Cross-document visual-object mechanics live in `plugin/doc/visual_helpers.py`. W
 All coordinates and sizes are in **1/100 mm** (`1000` = 1 cm).
 - **Writer** defaults to `origin='margin'`: `(0, 0)` is the top-left of the printable area inside the page margins (`HoriOrientRelation`/`VertOrientRelation = PAGE_PRINT_AREA`). Pass `origin='page'` on create to measure from the paper corner (`PAGE_FRAME`).
 - **Draw, Impress, and Calc** always measure from the paper corner (`origin='page'`). Passing `origin='margin'` outside Writer is rejected (`INVALID_PARAM`).
+- For rotated box shapes, `shape_get_summary`, `shape_get_tree` (`geometry`), and the Writer chat snapshot (`pos`) report the **unrotated box** (`x, y, width, height`) plus `rotation_angle` (degrees, counter-clockwise about the box centre) in summary/tree. A turn about a non-centre `rotation_origin` reads back as the equivalent box turned about its centre. Shapes in `SNAP_RECT_SHAPES` (groups, lines, polygons, beziers, freehand, connectors, measures) and page-level `AS_CHARACTER` shapes report their outline `Position`/`Size` with no `rotation_angle`.
+- Editing `x`, `y`, `width`, or `height` on a rotated box shape moves or resizes the unrotated box (keeping the unrotated top-left fixed when resizing).
 - `shape_upsert` (create/edit) and `shape_get_summary` include `bbox: {x, y, width, height}` when readable—the painted bounding box after rotation, in the same coordinate frame as `x` and `y` (Writer subtracts `FrameRect.TL - getPosition()`, which accounts for page offset and `DOCUMENTBORDER`). `bbox` is omitted for Writer frames/pictures, empty geometry, or 0×0 bounds. An inline (`AS_CHARACTER`) Writer shape's `bbox.x` follows `getPosition().X == 0`, so it is not a page position.
 - `page_get_info` returns paper size, margins, and `printable` in the requested `origin` frame (Writer reads the page style at the cursor, whereas `shape_upsert` anchors to page 1; these differ only in mixed-style documents). Passing `fit_width` and `fit_height` adds `fit: {x, y, width, height, scale}`, the largest box of that aspect ratio inside `printable`.
 
 ## Rotation
-`rotation_angle` is in degrees, **counter-clockwise** on screen, around the shape's snap-rectangle centre (matching `RotationDescriptor.idl`).
-- In **Draw/Impress**, creating a rotated shape rotates around its centre, shifting `Position` (`x, y`).
-- In **Writer**, `shape_upsert` re-applies `Position` after properties, so the axis-aligned box's top-left stays at `(x, y)` on create.
+`rotation_angle` is in degrees, **counter-clockwise** on screen, about `rotation_origin` (matching `RotationDescriptor.idl`).
+- `rotation_origin` accepts `'center'` (default), `'top_left'` (the shape's own top-left corner), or `[x, y]` in the same coordinates as `x` and `y`, on both create and edit.
+- Both **Writer** and **Draw/Impress** turn about the box centre (or the requested `rotation_origin`).
+- Flipped `CustomShape` presets store a mirrored `RotateAngle` in LibreOffice (`36000 - a` for `flip_h`, `18000 - a` for `flip_v`), so non-centre `rotation_origin` is refused on flipped presets. Writer ignores x for character-anchored shapes (`SwXShape::GetAttrPosition`), so non-centre `rotation_origin` is also refused on page-level `AS_CHARACTER` shapes.
 
 ## Polygons and Presets
 - `shape_type='triangle'` is an alias for `isosceles-triangle`.
@@ -121,7 +124,7 @@ Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (creat
 - `line_style='none'` removes the outline even when `line_color` or `line_width` is passed.
 - `gradient=[c1, c2, ...]` (≥2 colours) and `gradient_angle` (degrees) build a linear `awt.Gradient2` with evenly spaced `ColorStops`.
 - `transparency` and `line_transparency` accept `0..100` percent (`FillTransparence` / `LineTransparence`).
-- `flip_h` / `flip_v` mirror `CustomShape` presets in place via `MirroredX`/`MirroredY` in `CustomShapeGeometry` (non-custom shapes report them in `failed_props`).
+- `flip_h` / `flip_v` mirror `CustomShape` presets in place via `MirroredX`/`MirroredY` in `CustomShapeGeometry` without changing the bounding box in either Writer or Draw (non-custom shapes report them in `failed_props`). Negative `width`/`height` spans are normalized to top-left + positive size on non-line shapes and never mirror.
 
 ## Colour Formats and `wa.color`
 Every colour parameter accepts hex (`#RGB`, `#RRGGBB`, `0xRRGGBB`), CSS/X11 names, `rgb()`/`rgba()`, non-negative 24-bit ints, or 3-element RGB tuples/lists. In Python scripts, `wa.color` provides:
@@ -163,4 +166,11 @@ wa.shape.upsert_many(shapes=fan)
 
 # 4. Group by match
 wa.shape.group(match="fan_*", name="color_wheel")
+
+# 5. Rotate about a point and inspect rendered pixels with wa.image.get_array
+wa.shape.upsert("create", shape_type="rectangle", name="arm", x=6000, y=5000,
+                width=4000, height=2000, rotation_angle=45, rotation_origin="top_left",
+                fill_color="#DC2626")
+rgba = wa.image.get_array(page=0)
+red_mask = (rgba[:, :, 0] > 200) & (rgba[:, :, 1] < 60) & (rgba[:, :, 2] < 60)
 ```
