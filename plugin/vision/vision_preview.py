@@ -158,6 +158,7 @@ def run_vision_insert(
                 outcomes.append(main.call(_insert_one))
             except ToolExecutionError as exc:
                 if exc.code == "UNDO_UNAVAILABLE":
+                    # The dialog shows str(exc); the agent-facing UNDO text carries model instructions.
                     raise ToolExecutionError(undo_unavailable_user_message(), code="UNDO_UNAVAILABLE") from exc
                 raise
 
