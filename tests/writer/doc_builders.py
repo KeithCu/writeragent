@@ -93,9 +93,14 @@ def find_first(doc: Any, needle: str) -> Any:
     return doc.findFirst(sd)
 
 
+def body_elements(text: Any) -> list[Any]:
+    """Return every top-level paragraph and table directly inside *text*."""
+    return list(iter_elements(text.createEnumeration()))
+
+
 def body_paragraphs(text: Any) -> list[Any]:
     """Return the paragraphs directly inside *text* (body, header or cell), skipping tables."""
-    return [el for el in iter_elements(text.createEnumeration()) if el.supportsService(_PARAGRAPH)]
+    return [el for el in body_elements(text) if el.supportsService(_PARAGRAPH)]
 
 
 def body_texts(text: Any) -> list[str]:
@@ -115,13 +120,13 @@ def body_shape(text: Any) -> list[tuple[str, str]]:
 
 
 def insert_named_table(
-    doc: Any, name: str, rows: int, cols: int, cells: dict[str, str] | None = None
+    doc: Any, name: str, rows: int, cols: int, cells: dict[str, str] | None = None, *, at: Any = None
 ) -> Any:
-    """Append a text table to the body and return it. *cells* maps cell name to text."""
+    """Insert a text table at *at* (defaulting to the end of the body) and return it. *cells* maps cell name to text."""
     text = doc.getText()
     table = doc.createInstance("com.sun.star.text.TextTable")
     table.initialize(rows, cols)
-    text.insertTextContent(text.getEnd(), table, False)
+    text.insertTextContent(text.getEnd() if at is None else at, table, False)
     table.setName(name)
     for cell_name, value in (cells or {}).items():
         table.getCellByName(cell_name).setString(value)

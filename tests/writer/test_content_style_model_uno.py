@@ -20,6 +20,7 @@ from plugin.tests.testing_utils import native_writer_tool_context, with_native_d
 from plugin.writer.apply_document_content import ApplyDocumentContent
 import plugin.writer.html_export as fmt
 from tests.writer.doc_builders import accept_all_changes, body_paragraphs, reject_all_changes
+from tests.writer.roundtrip import roundtrip
 
 
 def _para_style_names(doc):
@@ -120,6 +121,7 @@ def test_write_compact_heading1_resolves_to_spaced_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_write_compact_textbody_resolves_to_spaced_uno(ctx, doc):
     """Regression: the compact token 'Textbody' (LO name 'Text body', lowercase b) must resolve
     to the real UNO 'Text body' — NOT fall back to Standard. Guards the prompt/code contract."""
@@ -181,6 +183,7 @@ def test_write_unknown_token_falls_back_to_standard_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_read_write_round_trip_uno(ctx, doc):
     """Read a styled doc -> semantic content (compact tokens) -> write it back -> styles preserved."""
     text = doc.getText()

@@ -31,6 +31,7 @@ from tests.writer.doc_builders import (
     reset_body,
     seed_styled_body,
 )
+from tests.writer.roundtrip import roundtrip
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -473,6 +474,7 @@ def _assert_hanging_paragraph(para: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_apply_data_lo_para_direct_formatting_and_round_trip_uno(ctx: Any, doc: Any) -> None:
     """Paragraph direct formatting (alignment, margins, background) survives named style application."""
     from plugin.tests.testing_utils import TestingFactory
@@ -4555,6 +4557,7 @@ def test_insert_content_at_position_refuses_when_undo_locked_uno(ctx: Any, doc: 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_tab_round_trip_in_span_and_heading_uno(ctx: Any, doc: Any) -> None:
     """Tabs exported via common/body.xsl:69 map back to '\\t' on read and survive HTML/plain write-back."""
     from plugin.writer.apply_document_content import ApplyDocumentContent
