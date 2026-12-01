@@ -1890,7 +1890,7 @@ def agent_changes(model: Any) -> list[dict[str, Any]]:
         entry = grouped.setdefault(token, {"token": token, "old": "", "new": ""})
         try:
             t, start, end = redline_bounds(rl)
-            if t is None or start is None or end is None:
+            if t is None or start is None:
                 return True
             span = t.createTextCursorByRange(start)
             span.gotoRange(end, True)
