@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import json
-import subprocess
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -132,41 +132,48 @@ def test_main_scales_timeout_honours_env_and_reports_124(
         "list_branch_uno_files",
         lambda repo_root: [f"tests/writer/test_f{idx}_uno.py" for idx in range(6)],
     )
-    probe = tmp_path / "uno-probe.sh"
-    probe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    record = tmp_path / "probe-calls.jsonl"
+    probe = tmp_path / "uno-probe.py"
+    probe.write_text(
+        textwrap.dedent(
+            f"""\
+            #!{sys.executable}
+            import json, os, sys
+            with open({str(record)!r}, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({{
+                    "args": sys.argv[1:],
+                    "per_test_timeout": os.environ.get("WRITERAGENT_UNO_TEST_TIMEOUT"),
+                }}) + "\\n")
+            raise SystemExit(int(os.environ["FAKE_PROBE_RC"]))
+            """
+        ),
+        encoding="utf-8",
+    )
     probe.chmod(0o755)
     monkeypatch.setenv("UNO_PROBE", str(probe))
 
     assert tbu._probe_timeout_seconds(6) == 600
     assert tbu._probe_timeout_seconds(25) == 625
 
-    seen_cmds: list[list[str]] = []
-    seen_envs: list[dict[str, str]] = []
-
-    def _run(rc: int):
-        def fake(cmd, env=None, **_):
-            seen_cmds.append(cmd)
-            seen_envs.append(dict(env or {}))
-            return subprocess.CompletedProcess(cmd, rc)
-
-        return fake
-
-    monkeypatch.setattr(tbu.subprocess, "run", _run(124))
+    monkeypatch.setenv("FAKE_PROBE_RC", "124")
     assert tbu.main([], repo_root=tmp_path) == 124
-    assert seen_cmds[0][:3] == [str(probe), "--timeout", "600"]
-    assert seen_envs[0]["WRITERAGENT_UNO_TEST_TIMEOUT"] == str(tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC)
     assert "timed out after 600s (exit 124)" in capsys.readouterr().err
 
-    monkeypatch.setattr(tbu.subprocess, "run", _run(75))
+    monkeypatch.setenv("FAKE_PROBE_RC", "75")
     assert tbu.main([], repo_root=tmp_path) == 75
     assert "UNO tests failed (exit 75)" in capsys.readouterr().err
 
     monkeypatch.setenv("UNO_PROBE_TIMEOUT", "900")
     monkeypatch.setenv("WRITERAGENT_UNO_TEST_TIMEOUT", "240")
-    monkeypatch.setattr(tbu.subprocess, "run", _run(0))
+    monkeypatch.setenv("FAKE_PROBE_RC", "0")
     assert tbu.main([], repo_root=tmp_path) == 0
-    assert "--timeout" not in seen_cmds[2]
-    assert seen_envs[2]["WRITERAGENT_UNO_TEST_TIMEOUT"] == "240"
+
+    rows = [json.loads(line) for line in record.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 3
+    assert rows[0]["args"][:2] == ["--timeout", "600"]
+    assert rows[0]["per_test_timeout"] == str(tbu._TEST_BOT_UNO_TEST_TIMEOUT_SEC)
+    assert "--timeout" not in rows[2]["args"]
+    assert rows[2]["per_test_timeout"] == "240"
 
 
 def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
@@ -228,7 +235,7 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
     assert seen_files == sorted(str(tmp_path / rel) for rel in files)
     assert "all 3 workers passed" in capsys.readouterr().out
 
-    # Failure in any one worker fails the whole run and reports that worker's files.
+    # Failure in any one worker fails the whole run and keeps its log file.
     for path in sync_dir.glob("*.json"):
         path.unlink()
     monkeypatch.setenv("FAKE_FAIL_FILE", "test_f2_uno.py")
@@ -238,3 +245,10 @@ def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
     assert "failing on test_f2_uno.py" in captured.out
     assert "timed out after 600s (exit 124)" in captured.err
     assert "tests/writer/test_f2_uno.py" in captured.err
+    log_lines = [line for line in captured.err.splitlines() if " log: " in line]
+    assert len(log_lines) == 1
+    log_path = Path(log_lines[0].split(" log: ", 1)[1].strip())
+    try:
+        assert log_path.is_file()
+    finally:
+        shutil.rmtree(log_path.parent, ignore_errors=True)

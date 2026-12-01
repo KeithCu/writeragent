@@ -1107,7 +1107,7 @@ that run the same files (one shard took 193 s of suite time in one run and
 job's speed relative to the other jobs, and do not chase differences of 10% or
 less.
 
-Changing `_UNO_SHARD_COUNT` also needs a matching `shard` matrix and `N/3` in
+Changing `UNO_SHARD_COUNT` also needs a matching `shard` matrix and `N/3` in
 the job name; `test_pr_ci_shard_matrix_runs_every_shard` fails until the
 matrix matches, `test_uno_shards_cover_every_suite_file` checks that every
 discovered file lands in exactly one non-empty shard,
@@ -1129,18 +1129,23 @@ A workflow_dispatch to another OS uses the same pattern with that OS.
 
 When `make test` (`make test-uno` without `FILTER`) or `make test-bot`
 (`scripts/test_bot_uno.py`) selects more than 6 UNO test files,
-`scripts/uno_parallel.py` splits them evenly by file count across 3 parallel
-worker processes. At 6 or fewer files, both keep a single process.
+`scripts/uno_parallel.py` runs `UNO_SHARD_COUNT` (3) parallel worker processes
+sharing the runner's `uno_shard_durations.json` weights. Full-suite fallbacks
+(`--all`) launch `plugin.testing_runner --shard 1..3` so suite discovery stays
+in the runner; explicit subsets use `pack_uno_subset` so every worker gets at
+least one file. At 6 or fewer files, both keep a single streaming process.
 
 Each worker runs its own LibreOffice instance with an isolated temporary
 directory (`TMPDIR` / `TEMP` / `TMP`), a throwaway `UserInstallation` profile
 inside that directory, and a random UNO pipe name (`testing_runner.py`
-generates `uno<hex>`). `make test-bot` launches parallel `uno-probe.sh`
-processes without locking; `make test-uno` launches parallel `LO_PYTHON -m
-plugin.testing_runner` workers and cleans up only LibreOffice processes and
-temp directories belonging to each worker (`lo_kill.office_pids_under`).
-Per-test timeouts stay unchanged. Output is grouped per worker, and a non-zero
-exit in any worker fails the whole run.
+generates `uno<hex>`). Parallel workers write output to log files in a run log
+directory outside each worker's temp dir (printed at startup, kept on failure
+or interrupt, and dumped on Ctrl-C / `SIGTERM`). `make test-bot` launches
+parallel `uno-probe.sh` processes without locking; `make test-uno` launches
+parallel `LO_PYTHON -m plugin.testing_runner` workers, reaps stale dead-PID
+worker dirs at startup, and cleans up only LibreOffice processes and temp
+directories belonging to each worker (`lo_kill.office_pids_under`). Per-test
+timeouts stay unchanged, and a non-zero exit in any worker fails the whole run.
 
 ## 2026-11 Windows skip experiment (TSLOP-WIN)
 

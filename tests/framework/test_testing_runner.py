@@ -630,14 +630,14 @@ def test_uno_shards_cover_every_suite_file() -> None:
     paths = sorted(p.relative_to(repo_root).as_posix() for p in (repo_root / "tests").rglob("test_*_uno.py"))
     assigned = tr._uno_shards_for(paths)
     assert set(assigned) == set(paths)
-    assert set(assigned.values()) == set(range(1, tr._UNO_SHARD_COUNT + 1))
+    assert set(assigned.values()) == set(range(1, tr.UNO_SHARD_COUNT + 1))
 
 
 def test_uno_shard_durations_pack_nearly_even() -> None:
     """Recorded durations should pack into nearly equal shards; refresh the file when they drift."""
     durations = tr._load_uno_shard_durations()
     assigned = tr._uno_shards_for(list(durations))
-    totals = [0.0] * tr._UNO_SHARD_COUNT
+    totals = [0.0] * tr.UNO_SHARD_COUNT
     for path, seconds in durations.items():
         totals[assigned[path] - 1] += seconds
     assert max(totals) - min(totals) <= 1.0
@@ -651,7 +651,38 @@ def test_new_suite_file_does_not_move_recorded_files() -> None:
     before = tr._uno_shards_for(list(durations))
     after = tr._uno_shards_for([*durations, *new_paths])
     assert {path: after[path] for path in durations} == before
-    assert all(after[path] in range(1, tr._UNO_SHARD_COUNT + 1) for path in new_paths)
+    assert all(after[path] in range(1, tr.UNO_SHARD_COUNT + 1) for path in new_paths)
+
+
+def test_pack_uno_subset_balances_durations_and_fills_every_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Subset packing balances known durations and keeps every worker non-empty."""
+    assert tr.pack_uno_subset([]) == []
+    fake_durations = {
+        "tests/a/test_slow_uno.py": 40.0,
+        "tests/a/test_med1_uno.py": 20.0,
+        "tests/a/test_med2_uno.py": 20.0,
+        "tests/a/test_fast1_uno.py": 10.0,
+        "tests/a/test_fast2_uno.py": 10.0,
+        "tests/a/test_fast3_uno.py": 10.0,
+        "tests/a/test_fast4_uno.py": 10.0,
+    }
+    monkeypatch.setattr(tr, "_load_uno_shard_durations", lambda: fake_durations)
+    groups = tr.pack_uno_subset(list(fake_durations), workers=3)
+    assert len(groups) == 3
+    assert all(groups)
+    flat = [item for group in groups for item in group]
+    assert sorted(flat) == sorted(fake_durations)
+    totals = [sum(fake_durations[path] for path in group) for group in groups]
+    assert sorted(totals) == [40.0, 40.0, 40.0]
+
+    # Unknown paths all take the median duration and split evenly by count.
+    unknown = [f"tests/x/test_unknown_{idx}_uno.py" for idx in range(7)]
+    unknown_groups = tr.pack_uno_subset(unknown, workers=3)
+    assert sorted(len(group) for group in unknown_groups) == [2, 2, 3]
+    assert sorted(item for group in unknown_groups for item in group) == sorted(unknown)
+
+    with pytest.raises(ValueError):
+        tr.pack_uno_subset(["tests/a/test_slow_uno.py"], workers=0)
 
 
 def test_deleted_suite_file_does_not_move_the_rest() -> None:
@@ -668,7 +699,7 @@ def test_pr_ci_shard_matrix_runs_every_shard() -> None:
     yaml = pytest.importorskip("yaml")
     workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-ci.yml"
     jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
-    assert jobs["test-uno-shard"]["strategy"]["matrix"]["shard"] == list(range(1, tr._UNO_SHARD_COUNT + 1))
+    assert jobs["test-uno-shard"]["strategy"]["matrix"]["shard"] == list(range(1, tr.UNO_SHARD_COUNT + 1))
     assert "test-uno" not in jobs
 
 
@@ -710,7 +741,7 @@ def test_parse_cli_args_shard(monkeypatch) -> None:
     assert tr._parse_cli_args(["--shard", "2", "test_cells_uno"]) == ["test_cells_uno"]
     assert tr.current_office().options.shard == 2
     with pytest.raises(SystemExit):
-        tr._parse_cli_args(["--shard", str(tr._UNO_SHARD_COUNT + 1)])
+        tr._parse_cli_args(["--shard", str(tr.UNO_SHARD_COUNT + 1)])
 
 
 def test_parse_cli_args_visible_and_filters(monkeypatch) -> None:

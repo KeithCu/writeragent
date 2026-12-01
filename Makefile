@@ -245,7 +245,7 @@ help:
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
 	@echo "  make mock-llm               Fake OpenAI chat server on :18766 (sidebar soak: scroll, tools, Stop, errors)"
-	@echo "  make test-uno               Incremental UNO tests via testing_runner (changed *_uno / module-matched; full on config/helper)"
+	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full shards on config/helper)"
 	@echo "  make test-uno FILTER=…      Same; explicit FILTER=path or test_* name skips incremental selection"
 	@echo "  make test-uno-full          Full UNO suite via testing_runner (serial live soffice)"
 	@echo "  make test-uno-soak          Repeat Draw UNO (or FILTER=/PAIR=) in one soffice; REPEAT=20"
@@ -762,6 +762,7 @@ test-uno: proxy-stubs _check-lo-python
 ifneq ($(strip $(FILTER)),)
 	@$(MAKE) test-uno-full FILTER="$(FILTER)"
 else
+	@# No lo-kill: workers own isolated profiles; lo-kill would kill the user's LibreOffice.
 	@uno_filter=$$("$(PYTHON)" $(SCRIPTS)/test_incremental.py --uno --print-filter); \
 	rc=$$?; \
 	if [ $$rc -eq 10 ]; then \

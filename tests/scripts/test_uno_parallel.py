@@ -7,12 +7,16 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 import textwrap
+import time
 
 import pytest
 
+from plugin.testing_runner import UNO_SHARD_COUNT
 from scripts import lo_kill
 from scripts import uno_parallel as up
 
@@ -23,22 +27,6 @@ def _write_fake_runner(root: Path, body: str) -> None:
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "testing_runner.py").write_text(textwrap.dedent(body), encoding="utf-8")
-
-
-def test_split_files_evenly_balances_counts_and_covers_all_files() -> None:
-    assert up.split_files_evenly([]) == []
-    for total in (1, 2, 3, 7, 8, 9, 10, 40):
-        files = [f"tests/test_{idx}_uno.py" for idx in range(total)]
-        chunks = up.split_files_evenly(files, 3)
-        assert len(chunks) == min(3, total)
-        sizes = [len(chunk) for chunk in chunks]
-        assert max(sizes) - min(sizes) <= 1
-        flat = [item for chunk in chunks for item in chunk]
-        assert sorted(flat) == sorted(files)
-        assert len(flat) == len(set(flat))
-
-    with pytest.raises(ValueError):
-        up.split_files_evenly(["a.py"], 0)
 
 
 def test_run_lo_uno_files_uses_single_process_at_threshold_and_cleans_up(
@@ -64,6 +52,7 @@ def test_run_lo_uno_files_uses_single_process_at_threshold_and_cleans_up(
     )
 
     killed_under: list[Path] = []
+    monkeypatch.setattr(up, "reap_stale_worker_dirs", lambda: None)
     monkeypatch.setattr(lo_kill, "office_pids_under", lambda path: (killed_under.append(Path(path)), [])[1])
 
     files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(up.UNO_PARALLEL_THRESHOLD)]
@@ -114,6 +103,7 @@ def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     )
 
     killed_under: list[Path] = []
+    monkeypatch.setattr(up, "reap_stale_worker_dirs", lambda: None)
     monkeypatch.setattr(lo_kill, "office_pids_under", lambda path: (killed_under.append(Path(path)), [])[1])
 
     files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(up.UNO_PARALLEL_THRESHOLD + 1)]
@@ -121,9 +111,9 @@ def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     assert rc == 0
 
     rows = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(sync_dir.glob("*.json"))]
-    assert len(rows) == 3
+    assert len(rows) == UNO_SHARD_COUNT
     tmpdirs = [Path(row["tmpdir"]) for row in rows]
-    assert len(set(tmpdirs)) == 3
+    assert len(set(tmpdirs)) == UNO_SHARD_COUNT
     assert all(not path.exists() for path in tmpdirs)
     assert set(killed_under) == set(tmpdirs)
     assert unrelated_dir.is_dir()
@@ -140,7 +130,7 @@ def test_run_lo_uno_files_runs_three_parallel_workers_above_threshold(
     assert "all 3 workers passed" in out
 
 
-def test_run_lo_uno_files_aggregates_worker_failure_and_cleans_only_own_office(
+def test_run_lo_uno_files_aggregates_failure_keeps_logs_and_cleans_only_own_office(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _write_fake_runner(
@@ -162,13 +152,14 @@ def test_run_lo_uno_files_aggregates_worker_failure_and_cleans_only_own_office(
         killed_under.append(Path(path))
         return [4200 + len(killed_under)]
 
+    monkeypatch.setattr(up, "reap_stale_worker_dirs", lambda: None)
     monkeypatch.setattr(lo_kill, "office_pids_under", _fake_pids)
     monkeypatch.setattr(lo_kill, "kill", killed_pids.extend)
 
     files = [f"tests/writer/test_f{idx}_uno.py" for idx in range(8)]
     rc = up.run_lo_uno_files(files, lo_python=sys.executable, repo_root=tmp_path)
     assert rc == 7
-    assert len(killed_under) == 3
+    assert len(killed_under) == UNO_SHARD_COUNT
     assert all(not path.exists() for path in killed_under)
     assert killed_pids == [4201, 4202, 4203]
 
@@ -177,29 +168,118 @@ def test_run_lo_uno_files_aggregates_worker_failure_and_cleans_only_own_office(
     assert "failed (exit 7)" in captured.err
     assert "tests/writer/test_f1_uno.py" in captured.err
 
+    # Worker log files live outside worker_tmp and survive failure for inspection.
+    log_lines = [line for line in captured.err.splitlines() if " log: " in line]
+    assert len(log_lines) == 1
+    log_path = Path(log_lines[0].split(" log: ", 1)[1].strip())
+    try:
+        assert log_path.is_file()
+        assert "boom in worker for test_f1_uno.py" in log_path.read_text(encoding="utf-8")
+    finally:
+        shutil.rmtree(log_path.parent, ignore_errors=True)
 
-def test_main_all_discovers_uno_files_and_skips_probe_dirs(
+
+def test_main_all_launches_runner_shards_without_file_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for rel in (
-        "tests/writer/test_a_uno.py",
-        "tests/writer/test_b_uno.py",
-        "tests/_wa_probe_1234/test_temp_uno.py",
-        "tests/demo/test_demo_video_uno.py",
-        "tests/writer/test_unit.py",
-    ):
-        path = tmp_path / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x = 1\n", encoding="utf-8")
+    sync_dir = tmp_path / "sync"
+    sync_dir.mkdir()
+    _write_fake_runner(
+        tmp_path,
+        f"""\
+        import json, os, sys
+        from pathlib import Path
+        (Path({str(sync_dir)!r}) / f"{{os.getpid()}}.json").write_text(
+            json.dumps({{"args": sys.argv[1:]}}),
+            encoding="utf-8",
+        )
+        """,
+    )
+    monkeypatch.setattr(up, "reap_stale_worker_dirs", lambda: None)
+    monkeypatch.setattr(lo_kill, "office_pids_under", lambda _path: [])
 
-    seen: list[list[str]] = []
-
-    def _fake_run(files: list[str], *, lo_python: str, repo_root: Path) -> int:
-        seen.append(list(files))
-        assert lo_python == sys.executable
-        assert repo_root == tmp_path
-        return 0
-
-    monkeypatch.setattr(up, "run_lo_uno_files", _fake_run)
     assert up.main(["--lo-python", sys.executable, "--all"], repo_root=tmp_path) == 0
-    assert seen == [["tests/writer/test_a_uno.py", "tests/writer/test_b_uno.py"]]
+    seen_args = sorted(json.loads(p.read_text(encoding="utf-8"))["args"] for p in sync_dir.glob("*.json"))
+    assert seen_args == [["--shard", str(idx)] for idx in range(1, UNO_SHARD_COUNT + 1)]
+
+
+def test_run_workers_dumps_surviving_logs_and_stops_children_on_interrupt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cleaned: list[int] = []
+    ready_dir = tmp_path / "ready"
+    ready_dir.mkdir()
+
+    worker_script = textwrap.dedent(
+        f"""\
+        import os, sys, time
+        from pathlib import Path
+        idx = sys.argv[1]
+        print(f"worker {{idx}} started before interrupt", flush=True)
+        (Path({str(ready_dir)!r}) / idx).write_text(str(os.getpid()), encoding="utf-8")
+        time.sleep(30)
+        """
+    )
+
+    specs = [
+        up.WorkerSpec(
+            index=idx,
+            files=[f"tests/test_{idx}_uno.py"],
+            cmd=[sys.executable, "-u", "-c", worker_script, str(idx)],
+            env=os.environ.copy(),
+            cwd=tmp_path,
+            cleanup=lambda i=idx: cleaned.append(i),
+        )
+        for idx in (1, 2)
+    ]
+
+    orig_wait = up.subprocess.Popen.wait
+
+    def _interrupt_after_ready(self, timeout=None):  # type: ignore[no-untyped-def]
+        if timeout is None:
+            deadline = time.monotonic() + 10.0
+            while len(list(ready_dir.iterdir())) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            raise KeyboardInterrupt()
+        return orig_wait(self, timeout=timeout)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(up.subprocess.Popen, "wait", _interrupt_after_ready)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            up.run_workers(specs, label="test-int")
+    finally:
+        monkeypatch.undo()
+
+    assert sorted(cleaned) == [1, 2]
+    captured = capsys.readouterr()
+    assert "worker 1 started before interrupt" in captured.err
+    assert "worker 2 started before interrupt" in captured.err
+    log_dir_line = next(line for line in captured.out.splitlines() if "(logs: " in line)
+    log_dir = Path(log_dir_line.split("(logs: ", 1)[1].rstrip(")"))
+    try:
+        assert (log_dir / "worker-1.log").is_file()
+        assert (log_dir / "worker-2.log").is_file()
+    finally:
+        shutil.rmtree(log_dir, ignore_errors=True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX PID liveness check")
+def test_reap_stale_worker_dirs_removes_dead_pid_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stale = tmp_path / "writeragent-uno-worker-99999999-1-abc"
+    live = tmp_path / f"writeragent-uno-worker-{os.getpid()}-1-def"
+    unrelated = tmp_path / "other-profile-dir"
+    for path in (stale, live, unrelated):
+        path.mkdir()
+
+    killed_under: list[Path] = []
+    monkeypatch.setattr(up, "_pid_is_dead", lambda pid: pid == 99999999)
+    monkeypatch.setattr(lo_kill, "office_pids_under", lambda path: (killed_under.append(Path(path)), [])[1])
+
+    up.reap_stale_worker_dirs(tmp_path)
+    assert not stale.exists()
+    assert killed_under == [stale]
+    assert live.is_dir()
+    assert unrelated.is_dir()

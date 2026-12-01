@@ -83,6 +83,9 @@ def _is_eligible_uno_file(rel: str) -> bool:
     """Return True if ``rel`` is a standard UNO test file under ``tests/``."""
     if not rel.startswith("tests/") or not rel.endswith(".py"):
         return False
+    # uno-probe.sh copies throwaway probes into tests/_wa_probe_<tag>/ during a run
+    # and refuses to run them directly (uno-probe.sh:71-72); selecting a sibling
+    # probe's untracked copy would make test-bot exit 2.
     if rel.startswith("tests/semgrep/") or rel.startswith("tests/_wa_probe_"):
         return False
     name = Path(rel).name
@@ -136,7 +139,7 @@ def _collect_pytest_files(repo_root: Path) -> list[str]:
     return _collect_test_files(repo_root, "test_*.py", _is_eligible_pytest_file)
 
 
-def collect_uno_files(repo_root: Path) -> list[str]:
+def _collect_uno_files(repo_root: Path) -> list[str]:
     """Return sorted repo-relative paths of all standard UNO test files under ``tests/``."""
     return _collect_test_files(repo_root, "test_*_uno.py", _is_eligible_uno_file)
 
@@ -382,7 +385,7 @@ def select_uno_files(
     return _select_test_files(
         changed,
         repo_root,
-        collect_uno_files(repo_root),
+        _collect_uno_files(repo_root),
         _is_eligible_uno_file,
         _matches_uno_stem,
         include_importers=include_importers,

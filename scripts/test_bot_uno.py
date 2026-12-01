@@ -12,18 +12,17 @@ and untracked) and selects matching ``tests/**/test_*_uno.py`` files via
 naming changed modules, and transitive importers), excluding user-profile and
 demo-only suites. Invokes ``UNO_PROBE`` (default
 ``~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh``) in one process when 6 or
-fewer UNO files are selected, or splits the files evenly by count across 3
-parallel ``UNO_PROBE`` workers when more than 6 files are selected. Skips
-(exit 0) when the probe is not installed, when ``SKIP_UNO=1``, or when run in
-the main WriterAgent checkout. Fails the process if any worker reports a test
-failure.
+fewer UNO files are selected, or packs them across ``UNO_SHARD_COUNT`` (3)
+parallel ``UNO_PROBE`` workers using the checked-in suite durations when more
+than 6 files are selected. Skips (exit 0) when the probe is not installed, when
+``SKIP_UNO=1``, or when run in the main WriterAgent checkout. Fails the process
+if any worker reports a test failure.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -31,17 +30,19 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from plugin.testing_runner import (  # noqa: E402
+    UNO_SHARD_COUNT,
+    pack_uno_subset,
+)
 from scripts.test_incremental import (  # noqa: E402
     get_branch_changed_files,
     select_uno_files,
 )
 from scripts.uno_parallel import (  # noqa: E402
     UNO_PARALLEL_THRESHOLD,
-    UNO_PARALLEL_WORKERS,
     WorkerSpec,
     report_worker_results,
-    run_workers_parallel,
-    split_files_evenly,
+    run_workers,
 )
 
 DEFAULT_PROBE = Path.home() / "Desktop/Python/wa-pipeline-scripts/uno-probe.sh"
@@ -96,12 +97,12 @@ def _probe_timeout_seconds(file_count: int) -> int:
     return max(_PROBE_BASE_TIMEOUT, file_count * _PROBE_SECONDS_PER_FILE)
 
 
-def _probe_timeout_for(file_count: int, user_timeout: str | None) -> tuple[list[str], str, str]:
-    """Return ``(cli_args, banner_label, message_duration)`` for one uno-probe invocation."""
+def _probe_timeout_for(file_count: int, user_timeout: str | None) -> tuple[list[str], str]:
+    """Return ``(cli_args, duration_label)`` for one uno-probe invocation."""
     if user_timeout:
-        return [], f"UNO_PROBE_TIMEOUT={user_timeout}s", f"{user_timeout}s"
+        return [], f"{user_timeout}s"
     timeout_sec = _probe_timeout_seconds(file_count)
-    return ["--timeout", str(timeout_sec)], f"timeout {timeout_sec}s", f"{timeout_sec}s"
+    return ["--timeout", str(timeout_sec)], f"{timeout_sec}s"
 
 
 def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
@@ -150,34 +151,10 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     env = os.environ.copy()
     env.setdefault("WRITERAGENT_UNO_TEST_TIMEOUT", str(_TEST_BOT_UNO_TEST_TIMEOUT_SEC))
 
-    if len(files) <= UNO_PARALLEL_THRESHOLD:
-        timeout_args, timeout_label, timeout_sec_msg = _probe_timeout_for(len(files), user_timeout)
-        print(
-            f"test-bot: running {len(files)} UNO file(s) via {probe} ({timeout_label}): {', '.join(files)}",
-            flush=True,
-        )
-        cmd = [str(probe), *timeout_args, *[str(repo_root / rel) for rel in files]]
-        proc = subprocess.run(cmd, cwd=repo_root, env=env, check=False)
-        if proc.returncode != 0:
-            if proc.returncode == 124:
-                print(
-                    f"test-bot: UNO probe timed out after {timeout_sec_msg} (exit 124)",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            else:
-                print(f"test-bot: UNO tests failed (exit {proc.returncode})", file=sys.stderr, flush=True)
-            print("test-bot: UNO files in this run:", file=sys.stderr, flush=True)
-            for rel in files:
-                print(f"  {rel}", file=sys.stderr, flush=True)
-            return int(proc.returncode) or 1
-        print("test-bot: UNO tests passed", flush=True)
-        return 0
-
-    chunks = split_files_evenly(files, UNO_PARALLEL_WORKERS)
+    chunks = [files] if len(files) <= UNO_PARALLEL_THRESHOLD else pack_uno_subset(files, UNO_SHARD_COUNT)
     specs: list[WorkerSpec] = []
     for idx, chunk in enumerate(chunks, start=1):
-        timeout_args, _timeout_label, timeout_sec_msg = _probe_timeout_for(len(chunk), user_timeout)
+        timeout_args, timeout_sec_msg = _probe_timeout_for(len(chunk), user_timeout)
         cmd = [str(probe), *timeout_args, *[str(repo_root / rel) for rel in chunk]]
         specs.append(
             WorkerSpec(
@@ -189,8 +166,8 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
                 timeout_label=timeout_sec_msg,
             )
         )
-    results = run_workers_parallel(specs, label="test-bot")
-    return report_worker_results(results, label="test-bot")
+    results, log_dir = run_workers(specs, label="test-bot")
+    return report_worker_results(results, label="test-bot", log_dir=log_dir)
 
 
 if __name__ == "__main__":
