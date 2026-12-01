@@ -249,6 +249,8 @@ class TestVisionPoolSupervisor:
         with patch("plugin.vision.venv.vision.run_vision", return_value=boom):
             out3 = _handle_request({"id": "vision-err", "helper": "extract_text", "image_bytes": b"x"})
         assert out3.get("code") == "VISION_ERROR"
+        assert out3.get("error") == "boom"
+        assert "message" not in out3
 
         with patch("plugin.vision.venv.vision.run_vision", side_effect=RuntimeError("boom")):
             out4 = _handle_request({"id": "worker-boom", "helper": "extract_text", "image_bytes": b"x"})
