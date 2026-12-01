@@ -11,7 +11,7 @@ from tests.harness.strip_bundle import skip_if_release_build
 from tests.mcp_server.conftest import MockHandler
 
 def test_handle_mcp_post_unsupported_protocol_sets_content_length():
-    """400 protocol-version rejection must frame the JSON body (Darwin urllib RST)."""
+    """400 protocol-version rejection must drain the body, close cleanly, and frame the JSON."""
     services = MagicMock()
     mcp_protocol = MCPProtocolHandler(services)
     handler = MockHandler({"Mcp-Protocol-Version": "2099-01-01", "Content-Length": "2"}, b"{}")
@@ -19,9 +19,12 @@ def test_handle_mcp_post_unsupported_protocol_sets_content_length():
     mcp_protocol.handle_mcp_post(handler)
 
     assert 400 in handler.sent_responses
+    assert handler.rfile.read() == b""
+    assert handler.close_connection is True
     body = handler.wfile.getvalue()
     headers_dict = dict(handler.sent_headers)
     assert headers_dict.get("Content-Length") == str(len(body))
+    assert headers_dict.get("Connection") == "close"
     data = json.loads(body.decode("utf-8"))
     assert data.get("error", {}).get("code") == -32600
 

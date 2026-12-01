@@ -55,6 +55,7 @@ from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.errors import resolve_exception_message, format_error_payload, make_tool_error, user_stopped_payload
 import plugin.mcp_server.document_mutation_gate as document_mutation_gate
 import plugin.mcp_server.mcp_session as mcp_session
+from plugin.mcp_server.cors import drain_request_body
 from plugin.mcp_server.http_trace import log_mcp_transport_entry, log_unsupported_protocol_version
 from plugin.mcp_server.server import (
     SseRegistry,
@@ -393,7 +394,17 @@ class MCPProtocolHandler:
         version_error = _validate_http_protocol_version(handler)
         if version_error is not None:
             status, response = version_error
-            self._send_json(handler, status, response)
+            # Drain unread POST bytes and close explicitly so closing the socket
+            # does not emit a TCP RST (WinError 10053 on Windows) before the
+            # client finishes reading the 400 response.
+            drain_request_body(handler)
+            handler.close_connection = True
+
+            def _headers(h: Any) -> None:
+                self._mcp_session_headers(h)
+                h.send_header("Connection", "close")
+
+            write_http_json(handler, status, response, extra_headers=_headers)
             return
         body = read_json_body(handler, reply=self._send_json)
         if body is None:
