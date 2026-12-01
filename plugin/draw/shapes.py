@@ -255,7 +255,7 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         'Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. '
         "Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. "
         "For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. "
-        "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays); top_level_only=true skips group children. "
+        "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays); top_level_only=true skips group children; lines and polygons omit text when empty. "
         "Writer pictures, frames and embedded objects are listed without x, y, width or height; "
         "image_get_info and frame_get_info give their size."
     )
@@ -311,6 +311,7 @@ class GetDrawSummary(_AnyDocumentShapeTool):
                 info["flip_v"] = True
             if hasattr(s, "getString"):
                 text = s.getString()
+                # Keep empty text on box/text shapes as fill targets, but omit it on point shapes to avoid noise.
                 if text or not _is_point_shape(shape_type):
                     info["text"] = text
             if keep is not None:
