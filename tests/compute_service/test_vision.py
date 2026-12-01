@@ -23,6 +23,7 @@ from compute_service.server import WSGIDualStackServer, create_wsgi_app
 from plugin.framework.child_runtime import Deadline
 from compute_service.vision import VisionProcessPool, _handle_request, get_vision_pool, shutdown_vision_pool
 from compute_service.config import COMPUTE_MAX_PAYLOAD_BYTES
+from plugin.vision.vision_common import error_result
 from tests.compute_service.multipart_encode import encode_multipart_vision
 
 
@@ -239,16 +240,18 @@ class TestVisionPoolSupervisor:
 
     def test_worker_missing_ocr_backend_module(self) -> None:
         docling = "plugin.vision.venv.vision_docling"
-        swallowed = {"status": "error", "code": "VISION_ERROR", "message": f"No module named '{docling}'", "helper": "extract_text", "details": {"missing_module": docling}}
+        swallowed = error_result("VISION_ERROR", f"No module named '{docling}'", helper="extract_text", details={"missing_module": docling})
         with patch("plugin.vision.venv.vision.run_vision", return_value=swallowed):
             out2 = _handle_request({"id": "miss-dict", "helper": "extract_text", "image_bytes": b"x"})
         assert out2.get("code") == "VISION_BACKEND_MISSING"
         assert docling in str(out2.get("error"))
 
-        boom = {"status": "error", "code": "VISION_ERROR", "message": "boom", "helper": "extract_text"}
+        boom = error_result("VISION_ERROR", "boom", helper="extract_text")
         with patch("plugin.vision.venv.vision.run_vision", return_value=boom):
             out3 = _handle_request({"id": "vision-err", "helper": "extract_text", "image_bytes": b"x"})
         assert out3.get("code") == "VISION_ERROR"
+        assert out3.get("error") == "boom"
+        assert "message" not in out3
 
         with patch("plugin.vision.venv.vision.run_vision", side_effect=RuntimeError("boom")):
             out4 = _handle_request({"id": "worker-boom", "helper": "extract_text", "image_bytes": b"x"})

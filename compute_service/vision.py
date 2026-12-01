@@ -153,6 +153,9 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any]:
                     _ocr_backend_missing_message(backend),
                     req_id=req_id,
                 )
+        if res.get("status") == "error":
+            # run_vision returns error_result() with "message"; compute_service HTTP wire uses "error".
+            res["error"] = str(res.pop("message", "") or "Vision helper failed.")
         if req_id is not None:
             res["id"] = req_id
         return res
