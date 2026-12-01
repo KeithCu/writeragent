@@ -1,4 +1,5 @@
-"""``from com.sun.star…`` imports in plugin/ must live at module top.
+"""``from com.sun.star…`` imports in plugin/ and tests/*_uno.py must live at module top,
+and tests/ must not call bare doc.close(True).
 
 PyUNO's ``_uno_import`` (``pyuno/source/module/uno.py:_uno_import``) keeps the
 caught ``ImportError`` in ``py_import_exc``, so every function-level
@@ -41,8 +42,11 @@ ALLOWED_UNO_MODULE: set[str] = {
 
 
 ALLOWED_BARE_CLOSE: set[str] = {
+    # The close helpers themselves: every other test closes UNO docs through these.
     "tests/testing_utils.py::close_draw_family_doc",
     "tests/testing_utils.py::TestingFactory.close_doc",
+    # Test stub class, not a UNO document.
+    "tests/doc_stubs.py::CalcDocStub.dispose",
 }
 
 
@@ -119,12 +123,10 @@ def _find_bare_close(
 
 
 def test_uno_tests_no_bare_close() -> None:
-    """Extra UNO docs in tests/ must close through TestingFactory.close_doc or close_scratch_document."""
+    """Extra UNO docs in tests/ must close through TestingFactory.close_doc or close_scratch_document (both pause automatic GC around close(True); see close_scratch_document)."""
     bare: list[str] = []
     for path in sorted((ROOT / "tests").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
-        if rel == "tests/doc_stubs.py":
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
         _find_bare_close(tree, rel, [], bare)
     assert bare == []
