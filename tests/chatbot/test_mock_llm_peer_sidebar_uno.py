@@ -590,7 +590,9 @@ def test_p2_wait_after_accepted_deadlocks_peer(ctx):
         time.sleep(0.3)
 
 
-@native_test
+# The body's bounded waits (quiesce, first ask, ramble, 90 s reply, drain, idle)
+# add up to about 240 s; the watchdog must not cut them short.
+@native_test(timeout=240)
 def test_p3_writer_busy_queues_calc_reply(ctx):
     """Writer ramble before Calc reply: reply queues, then starts after Ready."""
     _skip_without_dual()
