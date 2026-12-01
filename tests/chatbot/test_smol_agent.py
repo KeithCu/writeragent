@@ -27,6 +27,8 @@ from plugin.contrib.smolagents.memory import ActionStep, FinalAnswerStep, ToolCa
 from plugin.contrib.smolagents.models import ChatMessage, MessageRole
 from plugin.contrib.smolagents.monitoring import Timing
 from plugin.contrib.smolagents.tools import Tool
+from plugin.contrib.smolagents.utils import AgentToolExecutionError
+from plugin.framework.log_redaction import register_known_secret
 from plugin.framework.tool import ToolBase
 from tests.harness.smol_messages import flatten_messages
 
@@ -1822,10 +1824,16 @@ def test_document_open_tool_handler_thinking_echo_redacts_url_credentials() -> N
 
 
 def test_step_console_logger_masks_bracketed_known_secret_in_task(capsys):
-    from plugin.framework.log_redaction import register_known_secret
-
     register_known_secret("s3cr[et]42xx")
     StepConsoleLogger().log_task("key s3cr[et]42xx here", subtitle="m")
     out = capsys.readouterr().out
     assert "key <redacted> here" in out
+    assert "s3cr" not in out
+
+
+def test_step_console_logger_masks_bracketed_known_secret_in_error(capsys):
+    register_known_secret("s3cr[et]42xx")
+    AgentToolExecutionError("with arguments {'k': 's3cr[et]42xx'}", StepConsoleLogger())
+    out = capsys.readouterr().out
+    assert "with arguments {'k': '<redacted>'}" in out
     assert "s3cr" not in out
