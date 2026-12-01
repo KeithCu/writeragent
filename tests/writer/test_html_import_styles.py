@@ -313,8 +313,17 @@ def test_attach_write_report_skip_without_style_token_only_explains_para() -> No
     assert out["message"] == "Inserted content."
 
 
-def test_attach_write_report_style_skip_with_list_style_only() -> None:
-    """A partial-match skip with only data-lo-list emits STYLE_IGNORED_PARTIAL_MATCH without suggest_style_fix."""
+@pytest.mark.parametrize(
+    ("list_tokens", "expected_subject"),
+    [
+        (["Numbering 123"], "data-lo-list='Numbering 123' was not applied"),
+        (["Numbering 123", "Bullet 1"], "data-lo-list was not applied"),
+    ],
+)
+def test_attach_write_report_style_skip_with_list_style_only(
+    list_tokens: list[str], expected_subject: str
+) -> None:
+    """A partial-match skip with only data-lo-list emits STYLE_IGNORED_PARTIAL_MATCH for style_format_text."""
     cb_called = False
 
     def fake_suggest(_token: str, _total: int):
@@ -322,13 +331,13 @@ def test_attach_write_report_style_skip_with_list_style_only() -> None:
         cb_called = True
         return None
 
-    single_report = html_import_styles.WriteReport(
+    report = html_import_styles.WriteReport(
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
-        list_style_tokens=["Numbering 123"],
+        list_style_tokens=list_tokens,
     )
     out = html_import_styles.attach_write_report(
         {"status": "ok", "message": "Replaced 1 occurrence(s)."},
-        single_report,
+        report,
         total_matches=1,
         suggest_style_fix=fake_suggest,
     )
@@ -336,25 +345,33 @@ def test_attach_write_report_style_skip_with_list_style_only() -> None:
     assert len(out["warnings"]) == 1
     diag = out["warnings"][0]
     assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
-    assert "data-lo-list='Numbering 123'" in diag["message"]
+    assert expected_subject in diag["message"]
+    assert "style_format_text" in diag["message"]
+    assert "NumberingStyleName" in diag["message"]
+    assert "apply_style" not in diag["message"]
     assert "suggested_call" not in diag
     assert out["message"] == f"Replaced 1 occurrence(s). {diag['message']}"
 
-    multi_report = html_import_styles.WriteReport(
+
+def test_attach_write_report_style_skip_with_both_style_and_list_tokens() -> None:
+    """When both data-lo-style and data-lo-list are dropped, both attributes are named."""
+    from plugin.framework.errors import suggest_call
+
+    report = html_import_styles.WriteReport(
         style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
-        list_style_tokens=["Numbering 123", "Bullet 1"],
+        style_tokens=["Heading2"],
+        list_style_tokens=["Numbering 123"],
     )
-    multi_out = html_import_styles.attach_write_report(
+    out = html_import_styles.attach_write_report(
         {"status": "ok", "message": "Replaced 1 occurrence(s)."},
-        multi_report,
+        report,
         total_matches=1,
-        suggest_style_fix=fake_suggest,
+        suggest_style_fix=lambda token, _total: suggest_call("apply_style", style=token),
     )
-    assert not cb_called
-    multi_diag = multi_out["warnings"][0]
-    assert multi_diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
-    assert "data-lo-list was not applied" in multi_diag["message"]
-    assert "suggested_call" not in multi_diag
+    diag = out["warnings"][0]
+    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
+    assert "data-lo-style='Heading2' and data-lo-list='Numbering 123' were not applied" in diag["message"]
+    assert diag["suggested_call"] == suggest_call("apply_style", style="Heading2")
 
 
 def test_attach_write_report_links_retargeted_and_stale_links() -> None:

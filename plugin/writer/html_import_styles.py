@@ -833,10 +833,10 @@ class WriteReport:
     Every write function in ``html_import`` returns one. ``unapplied_para`` holds the
     data-lo-para property names that were not applied. ``style_skips`` holds one code per
     write whose data-lo-style (and data-lo-para) was skipped because the replaced range was
-    not whole paragraphs. ``style_tokens`` is the distinct non-empty data-lo-style tokens in
-    the content, in first-seen order, and ``list_style_tokens`` is the distinct non-empty
-    data-lo-list tokens; a skip with neither still explains the data-lo-para skip but emits
-    no STYLE_IGNORED_PARTIAL_MATCH. ``math`` is one entry per formula conversion attempt.
+    not whole paragraphs. ``style_tokens`` and ``list_style_tokens`` are the distinct
+    non-empty ``data-lo-style`` and ``data-lo-list`` tokens in the content, each in
+    first-seen order; a skip with neither still explains the ``data-lo-para`` skip but
+    emits no ``STYLE_IGNORED_PARTIAL_MATCH``. ``math`` is one entry per formula conversion attempt.
     ``snapped_to_paragraph`` is True when a collapsed-caret insert moved to after the caret's
     paragraph because the content was block-level. ``added_content`` is internal (not
     reported): False when the import added nothing (e.g. ``<p></p>``), so
@@ -893,10 +893,11 @@ def attach_write_report(
     """Turn one WriteReport into warnings (and math_objects) on a successful edit result.
 
     Every write tool that takes formatted HTML reports through here, so the model sees one
-    message shape. Order: STYLE_IGNORED_* (also appended to message), PARA_* (deduped names,
+    message shape. Order: STYLE_IGNORED_* (emitted when ``style_skips`` has ``style_tokens``
+    or ``list_style_tokens``, and also appended to message), PARA_* (deduped names,
     reason from the first style skip), then math_objects + MATH_IMPORT_FAILED.
     suggest_style_fix(token, total_matches) is called only for a partial-match skip with
-    exactly one style token.
+    exactly one data-lo-style token.
 
     math_objects is only published when the edit succeeded (``status == "ok"``) and attempted
     at least one formula conversion. Empty attempts or error results are returned unchanged
@@ -916,12 +917,13 @@ def attach_write_report(
         style_tokens = report.style_tokens
         list_tokens = report.list_style_tokens
         token = style_tokens[0] if len(style_tokens) == 1 else None
-        if style_tokens:
-            subject = f"data-lo-style='{token}'" if token else "data-lo-style"
-        elif len(list_tokens) == 1:
-            subject = f"data-lo-list='{list_tokens[0]}'"
-        else:
-            subject = "data-lo-list"
+        parts = [
+            f"{attr}='{tokens[0]}'" if len(tokens) == 1 else attr
+            for attr, tokens in (("data-lo-style", style_tokens), ("data-lo-list", list_tokens))
+            if tokens
+        ]
+        subject = " and ".join(parts)
+        verb = "were" if len(parts) > 1 else "was"
 
         partial_count = len(report.style_skips)
         scope_clause = (
@@ -929,11 +931,20 @@ def attach_write_report(
             if total_matches > 1
             else " because the replaced range does not cover a whole paragraph"
         )
+        if style_tokens:
+            remedy = (
+                "apply_style restyles the whole paragraph containing the match. "
+                "Restyle with apply_style(target='search', old_content=...)."
+            )
+        else:
+            remedy = (
+                "Set it with style_format_text("
+                "target='search', old_content=..., properties={'NumberingStyleName': ...})."
+            )
         msg = (
-            f"{subject} was not applied{scope_clause}; "
+            f"{subject} {verb} not applied{scope_clause}; "
             "applying it would restyle neighboring text in the host paragraph. "
-            "apply_style restyles the whole paragraph containing the match. "
-            "Restyle with apply_style(target='search', old_content=...)."
+            f"{remedy}"
         )
         partial_diag: Diagnostic = {
             "code": "STYLE_IGNORED_PARTIAL_MATCH",

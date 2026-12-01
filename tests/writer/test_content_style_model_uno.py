@@ -603,6 +603,9 @@ def test_write_search_partial_match_warns_data_lo_list_only_uno(ctx, doc):
     diag = res["warnings"][0]
     assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
     assert "data-lo-list='Numbering 123'" in diag["message"]
+    assert "style_format_text" in diag["message"]
+    assert "NumberingStyleName" in diag["message"]
+    assert "apply_style" not in diag["message"]
     assert "data-lo-list='Numbering 123'" in res["message"]
     assert "suggested_call" not in diag
 
