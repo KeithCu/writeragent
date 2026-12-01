@@ -676,10 +676,18 @@ def test_spill_plot_stands_past_spill_row_and_xlsx_uno(ctx, doc):
             shape = draw_page.getByIndex(0)
             pos = shape.getPosition()
             size = shape.getSize()
+            spill_row = sheet.getCellRangeByPosition(1, 2, 3, 2)
+            diag = (
+                f"rtl={rtl} pos=({pos.X},{pos.Y}) size.W={size.Width} "
+                f"d3=({d3.Position.X},{d3.Size.Width}) "
+                f"b3=({b3.Position.X},{b3.Size.Width},merged={b3.IsMerged},"
+                f"err={b3.getError()},str={b3.getString()!r}) "
+                f"spill=({spill_row.Position.X},{spill_row.Size.Width})"
+            )
             if rtl:
-                assert abs((pos.X + size.Width) - (d3.Position.X + _PLOT_EDGE_INSET)) <= 2
+                assert abs((pos.X + size.Width) - (d3.Position.X + _PLOT_EDGE_INSET)) <= 2, diag
             else:
-                assert abs(pos.X - (d3.Position.X + d3.Size.Width - _PLOT_EDGE_INSET)) <= 2
+                assert abs(pos.X - (d3.Position.X + d3.Size.Width - _PLOT_EDGE_INSET)) <= 2, diag
             _insert_image_result_on_sheet_impl(payload, code=code, doc=doc, image_index=0, image_count=1, spill_cols=3)
             assert draw_page.getCount() == 1
 
