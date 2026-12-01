@@ -30,7 +30,10 @@ def settled_shape(page: Any, index: int) -> Any:
 
 
 def settled_shapes(page: Any) -> list[Any]:
-    """Wait for async URP ~SvxShape releases, then fetch and hold every shape on *page*."""
+    """Wait for async URP ~SvxShape releases, then fetch and hold every shape on *page*.
+
+    See ``settled_shape`` for the URP release-race details.
+    """
     time.sleep(0.05)
     return [page.getByIndex(i) for i in range(int(page.getCount()))]
 

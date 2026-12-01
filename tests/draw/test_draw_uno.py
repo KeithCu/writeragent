@@ -320,41 +320,17 @@ def test_align_and_insert_table(ctx, doc):
     page = doc.getCurrentController().getCurrentPage()
     if page is None:
         page = doc.getDrawPages().getByIndex(0)
-    first_res = json.loads(
-        _exec_tool(
-            doc,
-            ctx,
-            "shape_upsert",
-            {
-                "action": "create",
-                "shape_type": "rectangle",
-                "x": 1000,
-                "y": 2000,
-                "width": 2000,
-                "height": 1000,
-                "text": "L",
-            },
-        )
-    )
+    first_res = json.loads(_exec_tool(doc, ctx, "shape_upsert", {
+        "action": "create", "shape_type": "rectangle",
+        "x": 1000, "y": 2000, "width": 2000, "height": 1000, "text": "L",
+    }))
     assert first_res.get("status") == "ok", f"create left rectangle: {first_res!r}"
     # Keep both settled wrappers alive across shape_align so SdrObject::getUnoShape reuses them.
     shape_a = settled_shape(page, first_res["index"])
-    second_res = json.loads(
-        _exec_tool(
-            doc,
-            ctx,
-            "shape_upsert",
-            {
-                "action": "create",
-                "shape_type": "rectangle",
-                "x": 5000,
-                "y": 4000,
-                "width": 2000,
-                "height": 1000,
-                "text": "R",
-            },
-        )
-    )
+    second_res = json.loads(_exec_tool(doc, ctx, "shape_upsert", {
+        "action": "create", "shape_type": "rectangle",
+        "x": 5000, "y": 4000, "width": 2000, "height": 1000, "text": "R",
+    }))
     assert second_res.get("status") == "ok", f"create right rectangle: {second_res!r}"
     shape_b = settled_shape(page, second_res["index"])
     n = page.getCount()
@@ -613,7 +589,8 @@ def test_move_slide_reports_final_order(ctx, doc):
 
     pages = doc.getDrawPages()
     assert [pages.getByIndex(i).Name for i in range(pages.getCount())] == ["Body", "End", "Intro"]
-    # Settle after MoveSlide's page-exchange proxy drops and keep every shape proxy alive while inspecting.
+    # Settle after MoveSlide's page-exchange proxy drops and keep every shape proxy alive while
+    # inspecting (docs/framework/uno-test-lifecycle.md).
     moved_page = pages.getByIndex(2)
     shapes = settled_shapes(moved_page)
     texts = [s.getString() for s in shapes if hasattr(s, "getString")]

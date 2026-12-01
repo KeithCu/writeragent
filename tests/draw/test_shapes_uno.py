@@ -524,8 +524,11 @@ def test_shape_results_summarize_to_page_counts_uno(ctx, doc):
     assert summary["created_names"] == ["Start", r2["name"]], f"summary created_names: {summary!r}"
     assert summary["pages"] == [0], f"summary pages: {summary!r}"
     assert r1_shape.Name == "Start", f"r1 shape name: got={r1_shape.Name!r}"
-    actual_r2_name = r2_shape.Name
-    assert actual_r2_name == r2["name"] != "", f"r2 shape name: got={actual_r2_name!r} expected={r2['name']!r}"
+    assert r2_shape.Name == r2["name"], f"held r2 shape name: got={r2_shape.Name!r} expected={r2['name']!r}"
+    actual_r2_name = page.getByIndex(start_count + 1).Name
+    assert actual_r2_name == r2["name"] != "", (
+        f"r2 shape name at index {start_count + 1}: got={actual_r2_name!r} expected={r2['name']!r}"
+    )
 
 
 @native_test
@@ -1384,6 +1387,7 @@ def test_shape_create_diagram_arrowheads_uno(ctx, doc):
     assert out.get("status") == "ok", out
 
     arrow_conn = settled_shape(page, out["connections"][0]["index"])
+    # Both connectors come from the same CreateDiagram call, so the settle above covers plain_conn too.
     plain_conn = page.getByIndex(out["connections"][1]["index"])
     assert arrow_conn.getPropertyValue("LineEndName") == "Arrow"
     assert len(arrow_conn.getPropertyValue("LineEnd").Coordinates) > 0
@@ -1492,7 +1496,7 @@ def _check_group_index_and_duplicates(ctx, doc, doc_type):
     assert aligned["status"] == "error", aligned
     spread = DistributeShapes().execute(tctx, indices=[0, 1, "A"], axis="horizontal", page=0)
     assert spread["status"] == "error", spread
-    names_before = [s.Name for s in created_shapes]
+    names_before = [page.getByIndex(i).Name for i in range(page.getCount())]
     assert names_before == ["A", "B", "C", "D"], f"{doc_type} names before group: {names_before!r}"
 
     result = GroupShapes().execute(tctx, indices=["C", 0], page=0)
@@ -1543,13 +1547,14 @@ def test_writer_group_of_text_frames_is_an_error(ctx, doc):
         text.insertTextContent(text.getStart(), frame, False)
         frames.append(frame)
     page = doc.getDrawPage()
+    # Keep page shape wrappers alive across GroupShapes so the post-tool page walk reuses them.
     page_shapes = [page.getByIndex(i) for i in range(page.getCount())]
     before = [s.Name for s in page_shapes]
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
     result = GroupShapes().execute(tctx, indices=[0, 1], page=0)
     assert result["status"] == "error", f"group text frames: {result!r}"
-    after = [s.Name for s in page_shapes]
-    assert after == before and page.getCount() == len(before), f"after failed group: after={after!r} before={before!r}"
+    after = [page.getByIndex(i).Name for i in range(page.getCount())]
+    assert after == before, f"after failed group: after={after!r} before={before!r}"
 
 
 @native_test
@@ -1564,6 +1569,13 @@ def test_writer_delete_grouped_text_boxes_uno(ctx, doc):
             desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
             scratch = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
         reloaded, docx_path = build_grouped_text_boxes(ctx, scratch, anchor_type=anchor)
+        page = None
+        group = None
+        box0 = None
+        box1 = None
+        restored = None
+        restored0 = None
+        restored1 = None
         try:
             tctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
             page = reloaded.getDrawPage()
@@ -1607,6 +1619,13 @@ def test_writer_delete_grouped_text_boxes_uno(ctx, doc):
             assert "in box 0" in restored0.getString()
             assert "in box 1" in restored1.getString()
         finally:
+            restored1 = None
+            restored0 = None
+            restored = None
+            box1 = None
+            box0 = None
+            group = None
+            page = None
             try:
                 close_scratch_document(reloaded)
             except Exception:
@@ -1632,6 +1651,7 @@ def test_writer_group_frame_rejected_and_hidden_shape_warning_uno(ctx, doc):
     page = doc.getDrawPage()
     r1 = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=1000, y=1000, width=2000, height=1000)
     assert r1["status"] == "ok", f"create first rectangle: {r1!r}"
+    # Held so GroupShapes reuses this wrapper (SdrObject::getUnoShape).
     _shape1 = settled_shape(page, r1["index"])
     r2 = UpsertShape().execute(tctx, action="create", shape_type="rectangle", x=4000, y=1000, width=2000, height=1000)
     assert r2["status"] == "ok", f"create second rectangle: {r2!r}"
@@ -1710,6 +1730,9 @@ def test_writer_inline_shape_upsert_x_refused_uno(ctx, doc):
     desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     scratch = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, ())
     reloaded, docx_path = build_grouped_text_boxes(ctx, scratch, anchor_type=AS_CHARACTER)
+    group = None
+    child0 = None
+    child = None
     try:
         gtctx = ToolContext(doc=reloaded, ctx=ctx, doc_type="writer", services=None, caller="test")
         # Hold the group and both child wrappers across the edits and AlignShapes.
@@ -1736,6 +1759,9 @@ def test_writer_inline_shape_upsert_x_refused_uno(ctx, doc):
             f"aligned x mismatch: child0={child0.getPosition().X} child1={child.getPosition().X}"
         )
     finally:
+        child = None
+        child0 = None
+        group = None
         try:
             close_scratch_document(reloaded)
         except Exception:
@@ -1864,6 +1890,7 @@ def test_writer_delete_group_member_while_recording_uno(ctx, doc):
     )
     assert solo["status"] == "ok", f"writer create solo rectangle: {solo!r}"
     solo_idx = solo["index"]
+    # Held so DeleteShape reuses this wrapper (SdrObject::getUnoShape).
     _solo_shape = settled_shape(page, solo_idx)
 
     was_recording = bool(doc.getPropertyValue("RecordChanges"))
