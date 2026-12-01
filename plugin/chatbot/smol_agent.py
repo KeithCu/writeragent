@@ -489,6 +489,11 @@ class StepConsoleLogger(AgentLogger):
         lines = [redact_log_text(str(a)) for a in args]
         super().log(*lines, level=level, **kwargs)
 
+    def log_task(self, content: str, subtitle: str, title: str | None = None, level: LogLevel = LogLevel.INFO) -> None:
+        # AgentLogger.log_task escapes "[...]" before log() runs, which would hide a
+        # registered secret containing brackets from the exact-match masker.
+        super().log_task(redact_log_text(content), subtitle, title, level)
+
 
 def build_toolcalling_agent(ctx: ToolContext, tools: Sequence[SmolTool], *, instructions: str, final_answer_tool_name: str, examples_block: str) -> WriterAgentToolCallingAgent:
     """Shared construction for smolagents runs (same config as main chat: model, max_tokens, max_steps)."""

@@ -11,6 +11,7 @@ import pytest
 
 from plugin.chatbot.smol_agent import (
     SmolToolAdapter,
+    StepConsoleLogger,
     WriterAgentSmolModel,
     build_toolcalling_agent,
     to_smol_inputs,
@@ -1818,3 +1819,13 @@ def test_document_open_tool_handler_thinking_echo_redacts_url_credentials() -> N
     assert "sk-doc-open-secret" not in thinking_lines[0]
     assert "key-doc-open" not in thinking_lines[0]
     assert "Running tool: fetch_url with " in thinking_lines[0]
+
+
+def test_step_console_logger_masks_bracketed_known_secret_in_task(capsys):
+    from plugin.framework.log_redaction import register_known_secret
+
+    register_known_secret("s3cr[et]42xx")
+    StepConsoleLogger().log_task("key s3cr[et]42xx here", subtitle="m")
+    out = capsys.readouterr().out
+    assert "key <redacted> here" in out
+    assert "s3cr" not in out
