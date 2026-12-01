@@ -1969,3 +1969,28 @@ def test_remove_shapes_skips_already_locked_undo_manager():
     page.remove.assert_called_once_with(s)
     um.lock.assert_not_called()
     um.unlock.assert_not_called()
+
+
+def test_has_ancestor_address():
+    from plugin.draw.shapes import _has_ancestor_address
+
+    assert _has_ancestor_address("2.0.1", {2}) is True
+    assert _has_ancestor_address("2.0.1", {"2.0"}) is True
+    assert _has_ancestor_address("2.0.1", {"2.1"}) is False
+    assert _has_ancestor_address(2, {2, "2.0"}) is False
+
+
+def test_live_shape_refetches_detached_proxy():
+    from plugin.draw.shapes import _live_shape
+
+    page = MagicMock()
+    attached = MagicMock()
+    attached.getPropertyValue.return_value = 0
+    assert _live_shape(page, attached, "S1") is attached
+
+    detached = MagicMock()
+    detached.getPropertyValue.return_value = None
+    fresh = MagicMock()
+    with patch("plugin.draw.shapes.find_shape_on_page", return_value=(0, fresh, page, None)) as find_mock:
+        assert _live_shape(page, detached, "S1") is fresh
+        find_mock.assert_called_once_with(page, name="S1")

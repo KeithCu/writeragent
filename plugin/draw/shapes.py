@@ -1829,6 +1829,22 @@ class ShapeCount(_AnyDocumentShapeTool):
         return {"status": "ok", "page": actual_idx, "count": count}
 
 
+def _live_shape(page: Any, shape: Any, name: str) -> Any:
+    """Return *shape* if still attached, or re-fetch by *name* on *page*.
+
+    Over URP, releasing ``_execute_upsert_shape``'s local proxy sends an async
+    one-way release on ``releasehack`` (``binaryurp/source/bridge.cxx``:
+    ``Bridge::makeReleaseCall``); if ``SvxShape::~SvxShape`` runs after
+    ``SdrObject::getUnoShape`` returns a wrapper for ``page.getByIndex``, it
+    detaches that wrapper, leaving ``ZOrder`` void (``None``).
+    """
+    if name and uno_read(lambda: shape.getPropertyValue("ZOrder"), None) is None:
+        _idx, fresh, _parent, _err = find_shape_on_page(page, name=name)
+        if fresh is not None:
+            return fresh
+    return shape
+
+
 class UpsertShapesMany(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert_many"
     description: str = (
@@ -1871,6 +1887,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
         created_shapes: list[Any] = []
+        created_names: list[str] = []
         applied_edits: list[Any] = []
         items_out: list[dict[str, Any]] = []
         tracked_entries: list[tuple[dict[str, Any], Any]] = []
@@ -1885,18 +1902,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                         _remove_shapes(page, created_shapes, doc=ctx.doc)
                     raise
                 if res.get("status") != "ok":
-                    # Over URP, async ~SvxShape release from _execute_upsert_shape can detach a
-                    # freshly fetched proxy; re-fetch any detached shape by name before removal.
-                    live_created = []
-                    for entry, s_obj in zip(
-                        (e for e in items_out if e["action"] == "create"),
-                        created_shapes,
-                    ):
-                        if uno_read(lambda s=s_obj: s.getPropertyValue("ZOrder"), None) is None and entry["name"]:
-                            _idx, fresh, _parent, _err = find_shape_on_page(page, name=entry["name"])
-                            if fresh is not None:
-                                s_obj = fresh
-                        live_created.append(s_obj)
+                    live_created = [_live_shape(page, s_obj, name) for s_obj, name in zip(created_shapes, created_names)]
                     _remove_shapes(page, live_created, doc=ctx.doc)
                     details = dict(res.get("details") or {})
                     details["item"] = idx_item
@@ -1912,10 +1918,12 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                     return make_tool_error(msg, code=res["code"], **details)
 
                 idx_val = res["index"]
-                shape_obj = page.getByIndex(idx_val) if isinstance(idx_val, int) else None
                 if res.get("action") == "create":
+                    shape_obj = page.getByIndex(idx_val)
                     created_shapes.append(shape_obj)
+                    created_names.append(res["name"])
                 else:
+                    shape_obj = page.getByIndex(idx_val) if isinstance(idx_val, int) else None
                     applied_edits.append(res.get("name") or idx_val)
                 entry: dict[str, Any] = {"action": res["action"], "index": idx_val, "name": res["name"]}
                 if shape_obj is not None:
@@ -1930,13 +1938,8 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                     warnings.append(res["warning"])
 
         for entry, shape_obj in tracked_entries:
-            z = shape_obj.getPropertyValue("ZOrder")
-            if z is None and entry["name"]:
-                _idx, fresh, _parent, _err = find_shape_on_page(page, name=entry["name"])
-                if fresh is not None:
-                    z = fresh.getPropertyValue("ZOrder")
-            if z is not None:
-                entry["index"] = int(z)
+            live = _live_shape(page, shape_obj, entry["name"])
+            entry["index"] = int(live.getPropertyValue("ZOrder"))
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
         if warnings:
@@ -1993,7 +1996,7 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
         refs: list[Any] = list(kwargs.get("indices") or ())
         if kwargs.get("match") is not None:
-            refs.extend(addr for addr in _matching_addresses(page, kwargs["match"]) if isinstance(addr, int))
+            refs.extend(_matching_addresses(page, kwargs["match"]))
 
         resolved: list[tuple[int | str, Any, Any]] = []
         addresses: list[int | str] = []
@@ -2025,14 +2028,17 @@ class DeleteShapesMany(_AnyDocumentShapeTool):
                 if err is not None:
                     return err
 
-        # Delete children before their group: removing the group first disposes its
-        # children, so a later remove on a child would fail.
+        # Ancestors were already dropped above; sort reverse by path so sibling
+        # indices stay valid as each target is removed.
         resolved.sort(key=lambda item: tuple(int(p) for p in str(item[0]).split(".")), reverse=True)
         has_group_member = any(isinstance(addr, str) for addr, _s, _p in resolved)
 
-        with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shapes"), what="these shape deletions"):
-            for addr, shape, parent in resolved:
-                _remove_with_text_boxes(ctx, addr, shape, parent)
+        try:
+            with UndoStepOrRollback(ctx.doc, _("WriterAgent: Delete shapes"), what="these shape deletions"):
+                for addr, shape, parent in resolved:
+                    _remove_with_text_boxes(ctx, addr, shape, parent)
+        except ToolExecutionError as exc:
+            return self._tool_error(str(exc), code=exc.code)
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "deleted": len(resolved)}
         if has_group_member:
