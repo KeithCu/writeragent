@@ -878,7 +878,6 @@ def _insert_mixed_or_plain_html(
     block_list_styles = extracted.list_styles
     block_list_restarts = extracted.list_restarts
     block_list_ids = extracted.list_ids
-    block_list_ids = extracted.list_ids
     # Expand literal \n and \t before StarWriter import, then hold inline tabs across import.
     clean = html_import_styles.expand_escapes(clean)
     clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)

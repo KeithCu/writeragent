@@ -1429,10 +1429,7 @@ def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
     def _body_para(num_style, list_id):
         p = MagicMock()
         p.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
-        p.getPropertyValues.side_effect = lambda names: (
-            num_style if names[0] == "NumberingStyleName" else list_id,
-            list_id if names[1] == "ListId" else num_style,
-        )
+        p.getPropertyValues.return_value = (num_style, list_id)
         return p
 
     table = MagicMock()

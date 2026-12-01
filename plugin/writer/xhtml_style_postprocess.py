@@ -516,8 +516,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         if para_classes and self._table_depth == 0:
             suffix = para_classes[0][len("paragraph-"):]
         elif in_list and tag != "li":
-            # odf2xhtml create-list-style (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl)
-            # writes a list paragraph's style name as a bare class instead of paragraph-*.
+            # odf2xhtml body.xsl:2806 (create-list-style) writes a list paragraph's
+            # style name as a bare class instead of paragraph-*.
             first_cls = classes.split(None, 1)[0] if classes.strip() else ""
             if first_cls:
                 suffix = first_cls

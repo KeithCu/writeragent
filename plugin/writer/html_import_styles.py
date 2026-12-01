@@ -1083,10 +1083,14 @@ def strip_export_heading_numbers(html: str) -> str:
 # odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157) emits
 # list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>
 # followed by <span class="odfLiEnd"/>&#160; (body.xsl:2612-2613 and :2683-2684 always
-# write a trailing NBSP after odfLiEnd). StarWriter imports those spans as literal text on
-# top of the native <ol>/<ul> numbering, so strip them and the trailing NBSP on import.
-# When odfLiEnd directly follows a block start tag (an empty list item), the NBSP is kept
-# so mark_empty_paragraphs-era behaviour for empty items does not drop the paragraph.
+# write a trailing NBSP after odfLiEnd). The label span's class is the list level's character
+# style name (Numbering_20_Symbols, Bullet_20_Symbols, Word-import ListLabel_20_1, WW8Num1z0, ...)
+# and a level with no character style has no class at all, so the float/min-width style
+# identifies the exported label regardless of style name. StarWriter imports those spans as
+# literal text on top of the native <ol>/<ul> numbering, so strip them and the trailing NBSP
+# on import. When odfLiEnd directly follows a block start tag (an empty list item), the NBSP
+# is kept because mark_empty_paragraphs runs before this strip; an item emptied here would
+# reach StarWriter as an empty <p>, which it drops, shifting the numbering after it.
 _EXPORT_LIST_LABEL_RE = re.compile(
     r"<span\b(?=[^>]*\bstyle=(?:\"[^\"]*display:block;float:(?:left|right);min-width:[^\"]*\""
     r"|\'[^\']*display:block;float:(?:left|right);min-width:[^\']*\'))"
@@ -1094,7 +1098,10 @@ _EXPORT_LIST_LABEL_RE = re.compile(
     re.DOTALL,
 )
 _ODF_LI_END_RE = re.compile(
-    r"(<(?:p|h[1-6]|li)\b[^>]*>)?<span\b(?=[^>]*\bclass=(?:\"[^\"]*\bodfLiEnd\b[^\"]*\"|\'[^\']*\bodfLiEnd\b[^\']*\'))[^>]*?(?:/>|>\s*</span>)(\xa0|&#160;|&#xa0;|&nbsp;)?",
+    r"(<(?:p|h[1-6]|li)\b[^>]*>)?"
+    r'<span\b(?=[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\'))'
+    r"[^>]*?(?:/>|>\s*</span>)"
+    r"(\xa0|&#160;|&#xa0;|&nbsp;)?",
     re.IGNORECASE,
 )
 
