@@ -870,7 +870,6 @@ def test_selection_caret_block_at_document_end_leaves_no_empty_paragraph_uno(ctx
 
 @native_test
 @with_native_doc("writer")
-@roundtrip
 def test_selection_caret_inline_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 

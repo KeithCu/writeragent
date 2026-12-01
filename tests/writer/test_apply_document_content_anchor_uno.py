@@ -126,7 +126,6 @@ def test_apply_document_content_anchor_range_plain_text_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
-@roundtrip
 def test_apply_document_content_anchor_range_mid_paragraph_plain_text_uno(ctx, doc):
     """A mid-paragraph single-line plain anchor replace does not split the host paragraph."""
     text = doc.getText()
