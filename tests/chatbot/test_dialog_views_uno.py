@@ -40,6 +40,28 @@ def _add_combo(model, name, step, y):
     model.insertByName(name, ctrl)
 
 
+def _set_dialog_visible(dlg, visible: bool) -> None:
+    # Drive VCLXWindow::setVisible on the peer instead of UnoControlContainer::setVisible
+    # (toolkit/source/controls/unocontrolcontainer.cxx), which holds UnoDialogControl::GetMutex()
+    # across Window::Show. On Windows URP, WinSalFrame::SetInputContext ->
+    # WinSalInstance::SendWndMessage_impl (vcl/win/app/salinst.cxx) releases SolarMutex while
+    # blocking in SendMessageW; a deferred main-thread SAL_MSG_POSTMOVE / SAL_MSG_POSTCALLSIZE
+    # callback into UnoDialogControl::windowMoved / windowResized (dialogcontrol.cxx) then
+    # deadlocks on GetMutex().
+    dlg.getPeer().setVisible(visible)
+
+
+def _dispose_dialog(dlg) -> None:
+    # Hide and dispose the peer before dlg.dispose() so WinSalInstance::DestroyFrame's
+    # SendComWndMessage(SAL_MSG_DESTROYFRAME) does not run under UnoControlContainer::dispose's
+    # GetMutex() guard (toolkit/source/controls/unocontrolcontainer.cxx).
+    peer = dlg.getPeer()
+    if peer is not None:
+        peer.setVisible(False)
+        peer.dispose()
+    dlg.dispose()
+
+
 def _build(ctx, *, shown=True):
     smgr = ctx.getServiceManager()
     model = smgr.createInstanceWithContext("com.sun.star.awt.UnoControlDialogModel", ctx)
@@ -71,7 +93,7 @@ def _build(ctx, *, shown=True):
     # SettingsDialog.show calls sync_ui after createDialog (peer exists) and
     # before execute(). shown=False is that window.
     if shown:
-        dlg.setVisible(True)
+        _set_dialog_visible(dlg, True)
     return dlg, model
 
 
@@ -112,8 +134,7 @@ def test_stt_enable_does_not_paint_audio_model_on_general(ctx):
         assert local.isVisible() is False
         assert dlg.getControl("label_api_key").isVisible() is True
     finally:
-        dlg.setVisible(False)
-        dlg.dispose()
+        _dispose_dialog(dlg)
 
 
 @native_test
@@ -151,8 +172,7 @@ def test_image_then_general_hides_audio_model_leaked_by_setvisible(ctx):
         assert api_key.isVisible() is True
         assert int(audio.getModel().Step) == 3
     finally:
-        dlg.setVisible(False)
-        dlg.dispose()
+        _dispose_dialog(dlg)
 
 
 @native_test
@@ -170,15 +190,14 @@ def test_setvisible_before_show_leaks_on_every_new_dialog(ctx):
         assert audio.isVisible() is False
         audio.setVisible(True)
         label.setVisible(True)
-        dlg.setVisible(True)
+        _set_dialog_visible(dlg, True)
         assert int(model.Step) == 1
         assert int(audio.getModel().Step) == 3
         assert audio.isVisible() is True
         assert label.isVisible() is True
         assert dlg.getControl("label_api_key").isVisible() is True
     finally:
-        dlg.setVisible(False)
-        dlg.dispose()
+        _dispose_dialog(dlg)
 
 
 @native_test
@@ -189,7 +208,7 @@ def test_enable_before_show_stays_off_general(ctx):
     dlg, model = _build(ctx, shown=False)
     try:
         _apply_stt_model_visibility(dlg, "LLM Endpoint")
-        dlg.setVisible(True)
+        _set_dialog_visible(dlg, True)
         audio = dlg.getControl("audio__stt_model")
         label = dlg.getControl("label_audio__stt_model")
         assert int(model.Step) == 1
@@ -198,25 +217,19 @@ def test_enable_before_show_stays_off_general(ctx):
         assert audio.isEnabled() is True
         assert dlg.getControl("label_api_key").isVisible() is True
         # A second show of a new dialog is the same sequence; do it again.
-        dlg.setVisible(False)
+        _set_dialog_visible(dlg, False)
         _apply_stt_model_visibility(dlg, "LLM Endpoint")
-        dlg.setVisible(True)
+        _set_dialog_visible(dlg, True)
         assert audio.isVisible() is False
         assert label.isVisible() is False
     finally:
-        dlg.setVisible(False)
-        dlg.dispose()
+        _dispose_dialog(dlg)
 
 
 @native_test
 def test_acp_model_disabled_for_builtin_keeps_its_step(ctx):
     """ACP Model is disabled for Built-in and stays on step 4 without leaking onto General."""
     from plugin.chatbot.dialog_views import sync_acp_model_ui
-    from plugin.tests.testing_utils import skip_windows_awt_top_dialog
-
-    # Mapping a TOP AWT dialog with UnoControlEditModel via createPeer(toolkit, None)
-    # + setVisible(True) hangs 30s on Windows headless VCL before sync_acp_model_ui runs.
-    skip_windows_awt_top_dialog("acp_model createPeer/setVisible")
 
     smgr = ctx.getServiceManager()
     model = smgr.createInstanceWithContext("com.sun.star.awt.UnoControlDialogModel", ctx)
@@ -241,8 +254,8 @@ def test_acp_model_disabled_for_builtin_keeps_its_step(ctx):
     dlg.setModel(model)
     toolkit = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
     dlg.createPeer(toolkit, None)
-    dlg.setVisible(True)
     try:
+        _set_dialog_visible(dlg, True)
         backend_ctrl = dlg.getControl("agent_backend__backend_id")
         acp_model = dlg.getControl("agent_backend__model")
         acp_label = dlg.getControl("label_agent_backend__model")
@@ -263,5 +276,4 @@ def test_acp_model_disabled_for_builtin_keeps_its_step(ctx):
         assert acp_model.isEnabled() is True
         assert acp_label.isEnabled() is True
     finally:
-        dlg.setVisible(False)
-        dlg.dispose()
+        _dispose_dialog(dlg)
