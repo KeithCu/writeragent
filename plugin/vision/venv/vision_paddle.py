@@ -69,7 +69,7 @@ _PADDLE_NO_MODEL_PREFIX = "No models are available for"
 
 
 def paddle_lang_code(raw: Any) -> str | None:
-    """PP-OCR ``lang`` code for the Settings value, or None when Paddle has no model for it.
+    """PP-OCR ``lang`` code for the inferred OCR language, or None when Paddle has no model for it.
 
     Uses the first non-empty comma entry, drops an ``iso:`` prefix, and ignores case. Empty means ``en``.
     Only ``-`` separates BCP-47 subtags, because PP-OCR's own codes contain ``_`` (rs_latin, chinese_cht).
@@ -91,7 +91,7 @@ def paddle_lang_code(raw: Any) -> str | None:
 def _language_unsupported(requested: str, helper: str) -> dict[str, Any]:
     return error_result(
         "OCR_LANGUAGE_UNSUPPORTED",
-        f"PaddleOCR has no model for the OCR language {requested!r}. Choose another language in Settings, or a Docling engine.",
+        f"PaddleOCR has no model for the OCR language {requested!r}. Choose a Docling OCR engine in Settings, or check the document text language near the image.",
         helper=helper,
         details={"language": requested, "engine": "paddle"},
     )
@@ -334,7 +334,7 @@ def _decode_image(image: Any, params: dict[str, Any]) -> Any:
 
 
 def _engine_or_error(factory: Any, params: dict[str, Any], helper: str, fail_log: str) -> tuple[Any, dict[str, Any] | None]:
-    """Map Settings ``lang`` to a PP-OCR code and turn constructor failures into error_result; leaving them unhandled aborts the vision call."""
+    """Map inferred ``lang`` to a PP-OCR code and turn constructor failures into error_result; leaving them unhandled aborts the vision call."""
     requested = str(params.get("lang") or "").strip()
     lang = paddle_lang_code(requested)
     if lang is None:

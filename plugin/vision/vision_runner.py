@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from dataclasses import dataclass, field
 
-from plugin.framework.doc_type import is_calc, is_draw, is_writer
+from plugin.framework.doc_type import doc_type_family_label, get_document_type, is_calc, is_draw, is_writer
 from plugin.doc import visual_helpers
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read, user_stopped_payload
 from plugin.framework.i18n import _, get_lo_locale
@@ -101,17 +101,212 @@ def _validate_helper(helper: str) -> str:
     return name
 
 
-def _resolve_locale_language(ctx: Any, graphic_obj: Any) -> str:
-    # Keep the region so zh-TW reaches Docling and Paddle as Traditional Chinese.
-    # 1. CharLocale from the target graphic
+# ISO 639-2 codes that mean no usable OCR language (LibreOffice sets "zxx" for Language → None).
+_UNKNOWN_LOCALE_CODES = frozenset({"zxx", "und", "mul"})
+
+
+def _format_uno_locale(locale: Any) -> str | None:
+    """Format a UNO Locale as ``Language`` or ``Language-Country``, preserving region tags like ``zh-TW``."""
+    language = getattr(locale, "Language", None)
+    if not isinstance(language, str):
+        return None
+    language = language.strip()
+    if not language:
+        return None
+    low = language.lower()
+    if low in _UNKNOWN_LOCALE_CODES:
+        return None
+    # LibreOffice stores full BCP-47 tags with script subtags (e.g. zh-Hant-TW) in Variant under Language="qlt".
+    if low == "qlt":
+        variant = getattr(locale, "Variant", None)
+        variant_str = variant.strip() if isinstance(variant, str) else ""
+        return variant_str if variant_str and variant_str.lower() not in _UNKNOWN_LOCALE_CODES else None
+    country = getattr(locale, "Country", None)
+    country_str = country.strip() if isinstance(country, str) else ""
+    return f"{language}-{country_str}" if country_str else language
+
+
+def _locale_prop_for_text(text: str) -> str:
+    """Choose the LibreOffice CharLocale* property matching the dominant script of *text*.
+
+    LibreOffice keeps Western (CharLocale), Asian (CharLocaleAsian), and Complex
+    (CharLocaleComplex) locales independently on every paragraph and cell; a CJK or
+    CTL paragraph still carries the default Western CharLocale alongside its real script locale.
+    """
+    western = asian = complex_cnt = 0
+    for ch in text:
+        if not ch.isalpha():
+            continue
+        cp = ord(ch)
+        if (
+            0x3040 <= cp <= 0x30FF
+            or 0x3100 <= cp <= 0x312F
+            or 0x3400 <= cp <= 0x4DBF
+            or 0x4E00 <= cp <= 0x9FFF
+            or 0xAC00 <= cp <= 0xD7AF
+            or 0x1100 <= cp <= 0x11FF
+            or 0xF900 <= cp <= 0xFAFF
+            or 0x20000 <= cp <= 0x2FA1F
+        ):
+            asian += 1
+        elif (
+            0x0590 <= cp <= 0x07FF
+            or 0x0900 <= cp <= 0x0E7F
+            or 0x0F00 <= cp <= 0x109F
+            or 0x1780 <= cp <= 0x17FF
+        ):
+            complex_cnt += 1
+        else:
+            western += 1
+    if asian > western and asian >= complex_cnt:
+        return "CharLocaleAsian"
+    if complex_cnt > western and complex_cnt > asian:
+        return "CharLocaleComplex"
+    return "CharLocale"
+
+
+def _read_uno_locale(obj: Any, prop: str = "CharLocale") -> str | None:
     try:
-        locale = graphic_obj.getPropertyValue("CharLocale")
-        if locale and locale.Language:
-            return f"{locale.Language}-{locale.Country}" if locale.Country else locale.Language
+        locale = obj.getPropertyValue(prop)
     except Exception as exc:
         reraise_if_disposed(exc)
+        return None
+    return _format_uno_locale(locale)
 
-    # 2. LibreOffice UI locale
+
+def _uno_text(obj: Any) -> str:
+    raw = uno_read(lambda: obj.getString(), "")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def _range_cursor_locale(cursor: Any) -> str | None:
+    text = _uno_text(cursor)
+    if not text:
+        return None
+    prop = _locale_prop_for_text(text)
+    tag = _read_uno_locale(cursor, prop)
+    if tag:
+        return tag
+    # A range spanning mixed CharLocale runs reads as void/None; collapsing reads the first run.
+    cursor.collapseToStart()
+    return _read_uno_locale(cursor, prop)
+
+
+def _writer_nearby_locale(graphic_obj: Any) -> str | None:
+    try:
+        anchor = graphic_obj.getAnchor()
+        if anchor is None:
+            return None
+        text_obj = anchor.getText()
+        if text_obj is None:
+            return None
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return None
+
+    for move in (None, "prev", "next"):
+        try:
+            cur = text_obj.createTextCursorByRange(anchor)
+            if move == "prev":
+                cur.gotoStartOfParagraph(False)
+                if not cur.gotoPreviousParagraph(False):
+                    continue
+            elif move == "next":
+                cur.gotoEndOfParagraph(False)
+                if not cur.gotoNextParagraph(False):
+                    continue
+            else:
+                cur.gotoStartOfParagraph(False)
+            cur.gotoEndOfParagraph(True)
+            tag = _range_cursor_locale(cur)
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            continue
+        if tag:
+            return tag
+    return None
+
+
+def _calc_nearby_locale(graphic_obj: Any) -> str | None:
+    try:
+        anchor = graphic_obj.getPropertyValue("Anchor")
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return None
+    if anchor is None:
+        return None
+    return _read_uno_locale(anchor, _locale_prop_for_text(_uno_text(anchor)))
+
+
+def _page_contains_shape(page: Any, target: Any) -> bool:
+    for idx in range(uno_read(lambda: int(page.getCount()), 0)):
+        if uno_read(lambda s_idx=idx: page.getByIndex(s_idx) == target, False):
+            return True
+    return False
+
+
+def _draw_page_for_graphic(doc: Any, graphic_obj: Any) -> Any | None:
+    active = visual_helpers.get_active_draw_page(doc, "draw")
+    if active is not None and _page_contains_shape(active, graphic_obj):
+        return active
+    pages = uno_read(lambda: doc.getDrawPages(), None)
+    if pages is not None:
+        for idx in range(uno_read(lambda: int(pages.getCount()), 0)):
+            page = uno_read(lambda p_idx=idx: pages.getByIndex(p_idx), None)
+            if page is not None and page != active and _page_contains_shape(page, graphic_obj):
+                return page
+    return None
+
+
+def _draw_nearby_locale(doc: Any, graphic_obj: Any) -> str | None:
+    page = _draw_page_for_graphic(doc, graphic_obj)
+    if page is None:
+        return None
+    for idx in range(uno_read(lambda: int(page.getCount()), 0)):
+        shape = uno_read(lambda s_idx=idx: page.getByIndex(s_idx), None)
+        if shape is None or shape == graphic_obj:
+            continue
+        text = _uno_text(shape)
+        if not text:
+            continue
+        # Draw/Impress text locales live on the text cursor, not always the shape itself.
+        try:
+            cur = shape.createTextCursor()
+            cur.gotoStart(False)
+            cur.gotoEnd(True)
+            tag = _range_cursor_locale(cur)
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            tag = _read_uno_locale(shape, _locale_prop_for_text(text))
+        if tag:
+            return tag
+    return None
+
+
+def _nearby_locale(doc: Any, graphic_obj: Any) -> str | None:
+    family = doc_type_family_label(get_document_type(doc))
+    if family == "writer":
+        return _writer_nearby_locale(graphic_obj)
+    if family == "calc":
+        return _calc_nearby_locale(graphic_obj)
+    if family == "draw":
+        return _draw_nearby_locale(doc, graphic_obj)
+    return None
+
+
+def _resolve_locale_language(ctx: Any, doc: Any, graphic_obj: Any) -> str:
+    # Keep the region so zh-TW reaches Docling and Paddle as Traditional Chinese.
+    # 1. CharLocale of text around the image (anchor / adjacent paragraph, anchor cell, or slide text)
+    nearby = _nearby_locale(doc, graphic_obj)
+    if nearby:
+        return nearby
+
+    # 2. CharLocale from the target graphic
+    graphic_locale = _read_uno_locale(graphic_obj)
+    if graphic_locale:
+        return graphic_locale
+
+    # 3. LibreOffice UI locale
     lo_locale = get_lo_locale(ctx)
     if lo_locale:
         return lo_locale.replace("_", "-")
@@ -144,8 +339,7 @@ def run_trusted_vision(
         # Graphic lookup, PNG export, and locale are UNO. OCR itself is not.
         image_name = str(params_dict.get("image_name") or "").strip()
         graphic_obj, png_bytes = resolve_vision_image(ctx, doc, image_name, graphic)
-        if not params_dict.get("lang"):
-            params_dict["lang"] = _resolve_locale_language(ctx, graphic_obj)
+        params_dict["lang"] = _resolve_locale_language(ctx, doc, graphic_obj)
         context: dict[str, Any] = {"source": "graphic_name", "image_name": image_name} if image_name else {"source": "selection"}
         return png_bytes, params_dict, context
 

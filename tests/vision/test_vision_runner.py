@@ -92,19 +92,20 @@ def test_image_export_reraises_disposed_document(image_name, exc_factory):
 
 
 
+@patch("plugin.vision.vision_runner._resolve_locale_language", return_value="en")
 @patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {}))
 @patch("plugin.vision.vision_runner.run_vision")
 @patch("plugin.vision.vision_runner.resolve_vision_image")
-def test_run_trusted_vision_builds_payload(mock_resolve, mock_run_vision, _mock_merge):
+def test_run_trusted_vision_builds_payload(mock_resolve, mock_run_vision, _mock_merge, _mock_locale):
     ctx = MagicMock()
     doc = MagicMock()
     mock_resolve.return_value = (MagicMock(), b"png")
     mock_run_vision.return_value = {"status": "ok", "helper": "extract_text", "full_text": "hi"}
 
-    result = run_trusted_vision(ctx, doc, helper="extract_text", params={"lang": "en"})
+    result = run_trusted_vision(ctx, doc, helper="extract_text", params={"quality": "fast"})
 
     assert result["full_text"] == "hi"
-    assert mock_run_vision.call_args.args[1] == {"helper": "extract_text", "params": {"lang": "en"}}
+    assert mock_run_vision.call_args.args[1] == {"helper": "extract_text", "params": {"quality": "fast", "lang": "en"}}
     assert mock_run_vision.call_args.kwargs["context"] == {"source": "selection"}
 
 
@@ -116,16 +117,17 @@ def test_run_trusted_vision_rejects_unknown_helper():
     assert exc.value.code == "VISION_ERROR"
 
 
+@patch("plugin.vision.vision_runner._resolve_locale_language", return_value="en")
 @patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {}))
 @patch("plugin.vision.vision_runner.run_vision")
 @patch("plugin.vision.vision_runner.resolve_vision_image")
-def test_run_trusted_vision_passes_image_name_context(mock_resolve, mock_run_vision, _mock_merge):
+def test_run_trusted_vision_passes_image_name_context(mock_resolve, mock_run_vision, _mock_merge, _mock_locale):
     ctx = MagicMock()
     doc = MagicMock()
     mock_resolve.return_value = (MagicMock(), b"png")
     mock_run_vision.return_value = {"status": "ok", "helper": "extract_text", "full_text": "hi"}
 
-    run_trusted_vision(ctx, doc, helper="extract_text", params={"image_name": "Photo1", "lang": "en"})
+    run_trusted_vision(ctx, doc, helper="extract_text", params={"image_name": "Photo1"})
 
     assert mock_run_vision.call_args.args[1]["params"] == {"lang": "en"}
     assert mock_run_vision.call_args.kwargs["context"] == {"source": "graphic_name", "image_name": "Photo1"}
@@ -225,13 +227,13 @@ def test_run_and_insert_vision_for_selection_loops_by_name(mock_pairs, mock_run,
     mock_pairs.return_value = [(n, MagicMock()) for n in names]
 
     with patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as insert:
-        result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_text", params={"lang": "en"})
+        result = run_and_insert_vision_for_selection(ctx, doc, helper="extract_text", params={"quality": "fast"})
 
     assert result["status"] == "ok"
     assert result["images_processed"] == 2
     assert result["full_text"] == expected_full_text
     assert mock_run.call_count == 2
-    assert mock_run.call_args_list[0].kwargs["params"] == {"lang": "en", "image_name": names[0]}
+    assert mock_run.call_args_list[0].kwargs["params"] == {"quality": "fast", "image_name": names[0]}
     assert mock_run.call_args_list[1].kwargs["params"]["image_name"] == names[1]
     assert insert.call_count == 2
     for idx, name in enumerate(names):
@@ -371,30 +373,117 @@ def test_run_trusted_vision_rejects_unimplemented_helper_before_export():
     rpc.assert_not_called()
 
 
-def test_resolve_locale_reraises_disposed_graphic():
+def _locale(language: str, country: str = "", variant: str = "") -> SimpleNamespace:
+    return SimpleNamespace(Language=language, Country=country, Variant=variant)
+
+
+def _doc_for_service(service: str) -> MagicMock:
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda svc: svc == service
+    return doc
+
+
+class _FakeParagraph:
+    def __init__(self, text: str, props: dict[str, Any] | None = None, *, start_props: dict[str, Any] | None = None) -> None:
+        self.text = text
+        self.props = dict(props or {})
+        self.start_props = dict(start_props) if start_props is not None else None
+
+
+class _FakeWriterCursor:
+    def __init__(self, paragraphs: list[_FakeParagraph], idx: int) -> None:
+        self._paragraphs = paragraphs
+        self._idx = idx
+        self._collapsed = False
+
+    def gotoStartOfParagraph(self, _expand: bool) -> bool:
+        self._collapsed = True
+        return True
+
+    def gotoEndOfParagraph(self, expand: bool) -> bool:
+        self._collapsed = not expand
+        return True
+
+    def gotoPreviousParagraph(self, _expand: bool) -> bool:
+        if self._idx <= 0:
+            return False
+        self._idx -= 1
+        self._collapsed = True
+        return True
+
+    def gotoNextParagraph(self, _expand: bool) -> bool:
+        if self._idx >= len(self._paragraphs) - 1:
+            return False
+        self._idx += 1
+        self._collapsed = True
+        return True
+
+    def collapseToStart(self) -> None:
+        self._collapsed = True
+
+    def getString(self) -> str:
+        return self._paragraphs[self._idx].text
+
+    def getPropertyValue(self, prop: str) -> Any:
+        para = self._paragraphs[self._idx]
+        source = para.start_props if (self._collapsed and para.start_props is not None) else para.props
+        return source.get(prop)
+
+
+def _writer_graphic_at(
+    paragraphs: list[_FakeParagraph],
+    anchor_idx: int,
+    *,
+    graphic_locale: Any = None,
+) -> tuple[MagicMock, MagicMock]:
+    doc = _doc_for_service("com.sun.star.text.TextDocument")
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = lambda _rng: _FakeWriterCursor(paragraphs, anchor_idx)
+    anchor = MagicMock()
+    anchor.getText.return_value = text_obj
     graphic = MagicMock()
+    graphic.getAnchor.return_value = anchor
+    graphic.getPropertyValue.side_effect = lambda prop: graphic_locale if prop == "CharLocale" else None
+    return doc, graphic
+
+
+def test_resolve_locale_reraises_disposed_graphic():
+    doc = _doc_for_service("com.sun.star.text.TextDocument")
+    graphic = MagicMock()
+    graphic.getAnchor.return_value = None
     graphic.getPropertyValue.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
-        _resolve_locale_language(MagicMock(), graphic)
+        _resolve_locale_language(MagicMock(), doc, graphic)
+
+
+def test_resolve_locale_reraises_disposed_anchor():
+    doc = _doc_for_service("com.sun.star.text.TextDocument")
+    graphic = MagicMock()
+    graphic.getAnchor.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        _resolve_locale_language(MagicMock(), doc, graphic)
 
 
 def test_resolve_locale_runtime_exception_graphic_falls_back_to_ui_locale():
     class RuntimeException(Exception):
         pass
 
+    doc = _doc_for_service("com.sun.star.text.TextDocument")
     graphic = MagicMock()
+    graphic.getAnchor.return_value = None
     graphic.getPropertyValue.side_effect = RuntimeException("unexpected error")
     with patch("plugin.vision.vision_runner.get_lo_locale", return_value="en_US"):
-        res = _resolve_locale_language(MagicMock(), graphic)
+        res = _resolve_locale_language(MagicMock(), doc, graphic)
     assert res == "en-US"
 
 
 def test_named_image_locale_ignores_other_selection():
     ctx = MagicMock()
-    doc = MagicMock()
+    doc = _doc_for_service("com.sun.star.text.TextDocument")
     graphic = MagicMock()
-    graphic.getPropertyValue.side_effect = lambda prop: SimpleNamespace(Language="fr", Country="FR", Variant="") if prop == "CharLocale" else None
-    doc.CurrentController.Selection.getPropertyValue.return_value = SimpleNamespace(Language="de", Country="DE", Variant="")
+    graphic.getAnchor.return_value = None
+    graphic.getPropertyValue.side_effect = lambda prop: _locale("fr", "FR") if prop == "CharLocale" else None
+    doc.CurrentController.Selection.getPropertyValue.return_value = _locale("de", "DE")
 
     with patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get_obj, \
             patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})), \
@@ -409,10 +498,11 @@ def test_named_image_locale_ignores_other_selection():
 
 def test_named_image_without_char_locale_uses_ui_locale_not_selection():
     ctx = MagicMock()
-    doc = MagicMock()
+    doc = _doc_for_service("com.sun.star.text.TextDocument")
     graphic = MagicMock()
+    graphic.getAnchor.return_value = None
     graphic.getPropertyValue.return_value = None
-    doc.CurrentController.Selection.getPropertyValue.return_value = SimpleNamespace(Language="de", Country="DE", Variant="")
+    doc.CurrentController.Selection.getPropertyValue.return_value = _locale("de", "DE")
 
     with patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic) as mock_get_obj, \
             patch("plugin.vision.vision_runner.merge_vision_params", side_effect=lambda params: dict(params or {})), \
@@ -429,17 +519,118 @@ def test_named_image_without_char_locale_uses_ui_locale_not_selection():
 @pytest.mark.parametrize(
     ("char_locale", "lo_locale", "expected"),
     [
-        (SimpleNamespace(Language="zh", Country="TW", Variant=""), "en_US", "zh-TW"),
-        (SimpleNamespace(Language="ja", Country="", Variant=""), "en_US", "ja"),
+        (_locale("zh", "TW"), "en_US", "zh-TW"),
+        (_locale("de", "AT"), "en_US", "de-AT"),
+        (_locale("ja"), "en_US", "ja"),
+        (_locale("qlt", "TW", "zh-Hant-TW"), "en_US", "zh-Hant-TW"),
+        (_locale("zxx"), "fr_FR", "fr-FR"),
+        (_locale("und"), "de_DE", "de-DE"),
         (None, "zh_TW", "zh-TW"),
         (None, "ja", "ja"),
+        (None, "", "en"),
     ],
 )
-def test_resolve_locale_keeps_region(char_locale, lo_locale, expected):
+def test_resolve_locale_keeps_region_and_fallbacks(char_locale, lo_locale, expected):
+    doc = _doc_for_service("com.sun.star.text.TextDocument")
     graphic = MagicMock()
+    graphic.getAnchor.return_value = None
     graphic.getPropertyValue.return_value = char_locale
     with patch("plugin.vision.vision_runner.get_lo_locale", return_value=lo_locale):
-        assert _resolve_locale_language(MagicMock(), graphic) == expected
+        assert _resolve_locale_language(MagicMock(), doc, graphic) == expected
+
+
+def test_writer_anchor_paragraph_locale_beats_graphic_and_stale_params_lang():
+    ctx = MagicMock()
+    doc, graphic = _writer_graphic_at(
+        [_FakeParagraph("Ceci est un rapport en français.", {"CharLocale": _locale("fr", "FR")})],
+        anchor_idx=0,
+        graphic_locale=_locale("en", "US"),
+    )
+    with (
+        patch("plugin.framework.config.get_config", side_effect=lambda k: "es" if k == "vision.lang" else None),
+        patch("plugin.vision.vision_runner.resolve_vision_image", return_value=(graphic, b"png")),
+        patch("plugin.vision.vision_runner.run_vision", return_value={"status": "ok", "helper": "extract_text"}) as mock_run,
+    ):
+        run_trusted_vision(ctx, doc, helper="extract_text", params={"lang": "de"})
+
+    assert mock_run.call_args.args[1]["params"]["lang"] == "fr-FR"
+
+
+def test_writer_empty_anchor_paragraph_uses_prev_then_next_paragraph():
+    # Previous paragraph wins when anchor paragraph is image-only.
+    doc, graphic = _writer_graphic_at(
+        [
+            _FakeParagraph("Österreichischer Bericht", {"CharLocale": _locale("de", "AT")}),
+            _FakeParagraph("", {"CharLocale": _locale("en", "US")}),
+            _FakeParagraph("Texto en español", {"CharLocale": _locale("es", "ES")}),
+        ],
+        anchor_idx=1,
+        graphic_locale=_locale("en", "US"),
+    )
+    assert _resolve_locale_language(MagicMock(), doc, graphic) == "de-AT"
+
+    # When anchor and previous paragraphs are empty or unknown, next paragraph is used.
+    doc2, graphic2 = _writer_graphic_at(
+        [
+            _FakeParagraph("Ignored", {"CharLocale": _locale("zxx"), "CharLocaleAsian": _locale("zh", "CN")}),
+            _FakeParagraph("", {"CharLocale": _locale("en", "US")}),
+            _FakeParagraph("繁體中文說明", {"CharLocale": _locale("en", "US"), "CharLocaleAsian": _locale("zh", "TW")}),
+        ],
+        anchor_idx=1,
+        graphic_locale=_locale("en", "US"),
+    )
+    assert _resolve_locale_language(MagicMock(), doc2, graphic2) == "zh-TW"
+
+
+def test_writer_complex_script_and_mixed_locale_paragraph():
+    doc_ar, graphic_ar = _writer_graphic_at(
+        [_FakeParagraph("مرحبا بالعالم", {"CharLocale": _locale("en", "US"), "CharLocaleComplex": _locale("ar", "SA")})],
+        anchor_idx=0,
+    )
+    assert _resolve_locale_language(MagicMock(), doc_ar, graphic_ar) == "ar-SA"
+
+    doc_mixed, graphic_mixed = _writer_graphic_at(
+        [_FakeParagraph("Bonjour Hello", {"CharLocale": None}, start_props={"CharLocale": _locale("fr", "FR")})],
+        anchor_idx=0,
+    )
+    assert _resolve_locale_language(MagicMock(), doc_mixed, graphic_mixed) == "fr-FR"
+
+
+def test_calc_anchor_cell_locale_beats_graphic_locale():
+    doc = _doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
+    cell = MagicMock()
+    cell.getString.return_value = "繁體中文表格"
+    cell.getPropertyValue.side_effect = lambda prop: (
+        _locale("zh", "TW") if prop == "CharLocaleAsian" else _locale("en", "US") if prop == "CharLocale" else None
+    )
+    graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda prop: (
+        cell if prop == "Anchor" else _locale("en", "US") if prop == "CharLocale" else None
+    )
+    assert _resolve_locale_language(MagicMock(), doc, graphic) == "zh-TW"
+
+
+def test_draw_nearby_shape_cursor_locale_beats_graphic_locale():
+    doc = _doc_for_service("com.sun.star.presentation.PresentationDocument")
+    graphic = MagicMock()
+    graphic.getPropertyValue.side_effect = lambda prop: _locale("en", "US") if prop == "CharLocale" else None
+
+    text_cursor = MagicMock()
+    text_cursor.getString.return_value = "Texto de la diapositiva"
+    text_cursor.getPropertyValue.side_effect = lambda prop: _locale("es", "ES") if prop == "CharLocale" else None
+
+    text_shape = MagicMock()
+    text_shape.getString.return_value = "Texto de la diapositiva"
+    text_shape.createTextCursor.return_value = text_cursor
+    text_shape.getPropertyValue.side_effect = lambda prop: _locale("en", "US") if prop == "CharLocale" else None
+
+    page = MagicMock()
+    shapes = [graphic, text_shape]
+    page.getCount.return_value = len(shapes)
+    page.getByIndex.side_effect = lambda idx: shapes[idx]
+
+    with patch("plugin.doc.visual_helpers.get_active_draw_page", return_value=page):
+        assert _resolve_locale_language(MagicMock(), doc, graphic) == "es-ES"
 
 
 def test_run_trusted_vision_rejects_oversized_image_before_rpc():
@@ -603,8 +794,9 @@ def test_run_trusted_vision_calls_on_exported_with_sent_params():
         return {"status": "ok", "helper": spec["helper"]}
 
     with (
-        patch("plugin.vision.vision_runner.merge_vision_params", return_value={"image_name": "Img1", "lang": "fr"}),
+        patch("plugin.vision.vision_runner.merge_vision_params", return_value={"image_name": "Img1", "quality": "fast"}),
         patch("plugin.vision.vision_runner.resolve_vision_image", return_value=(MagicMock(), b"png-data")),
+        patch("plugin.vision.vision_runner._resolve_locale_language", return_value="fr"),
         patch("plugin.vision.vision_runner.main.call", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
         patch("plugin.vision.vision_runner.run_vision", side_effect=fake_run_vision),
     ):
@@ -614,6 +806,7 @@ def test_run_trusted_vision_calls_on_exported_with_sent_params():
     assert events[0][0] == "hook"
     assert events[1][0] == "run_vision"
     assert events[0][1]["lang"] == "fr"
+    assert events[0][1]["quality"] == "fast"
     assert "image_name" not in events[0][1]
     assert events[0][2] == b"png-data"
 
@@ -1066,7 +1259,7 @@ def test_run_trusted_vision_selected_image_errors_do_not_name_an_empty_image(
         patch("plugin.vision.vision_runner.run_vision") as mock_run_vision,
     ):
         with pytest.raises(ToolExecutionError) as exc:
-            run_trusted_vision(ctx, doc, helper="extract_text", params={"lang": "en"})
+            run_trusted_vision(ctx, doc, helper="extract_text", params={})
     assert exc.value.code == expected_code
     assert "''" not in str(exc.value)
     if expected_substr is not None:
@@ -1077,8 +1270,8 @@ def test_run_trusted_vision_selected_image_errors_do_not_name_an_empty_image(
 @pytest.mark.parametrize(
     ("params", "lookup_target", "expected_code"),
     [
-        ({"lang": "en"}, "plugin.doc.visual_helpers.selected_graphic_object", "NO_IMAGE_SELECTED"),
-        ({"image_name": "Missing", "lang": "en"}, "plugin.doc.visual_helpers.get_graphic_object_by_name", "IMAGE_NOT_FOUND"),
+        ({}, "plugin.doc.visual_helpers.selected_graphic_object", "NO_IMAGE_SELECTED"),
+        ({"image_name": "Missing"}, "plugin.doc.visual_helpers.get_graphic_object_by_name", "IMAGE_NOT_FOUND"),
     ],
     ids=["selection_miss", "named_miss"],
 )

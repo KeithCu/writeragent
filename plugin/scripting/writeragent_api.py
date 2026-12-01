@@ -1515,7 +1515,7 @@ class _ImageProxy:
         Args:
             image_name (optional): Graphic name from image_list (images domain). Empty = selected graphic(s).
             insert_into_document (optional): When true (default), insert a high-quality representation into the document. When false, return extracted content only. Draw and Impress refuse true.
-            params (optional): Optional vision helper overrides (engine, lang, ocr_backend, …).
+            params (optional): Optional vision helper overrides (engine, ocr_backend, …).
         """
         return _result(call_host_tool("image_extract_structure", image_name=image_name, insert_into_document=insert_into_document, params=params))
 

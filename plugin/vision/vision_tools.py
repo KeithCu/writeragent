@@ -50,7 +50,7 @@ class ExtractStructureFromImage(ToolCalcVisionBase):
                     "When false, return extracted content only. Draw and Impress refuse true."
                 ),
             },
-            "params": {"type": "object", "description": "Optional vision helper overrides (engine, lang, ocr_backend, …)."},
+            "params": {"type": "object", "description": "Optional vision helper overrides (engine, ocr_backend, …)."},
         },
         "required": [],
     }

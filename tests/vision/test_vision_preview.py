@@ -164,14 +164,14 @@ def test_run_vision_insert_inserts_all_images_and_warms_models_once():
         patch("plugin.vision.vision_preview.run_vision", return_value={"status": "ok"}) as mock_rpc,
         patch("plugin.vision.vision_egress.insert_vision_result", return_value=("inserted", False)) as mock_insert,
     ):
-        summary = run_vision_insert(ctx, {"delete_image_after_insert": True, "lang": "en"}, cancel, reports.append)
+        summary = run_vision_insert(ctx, {"delete_image_after_insert": True, "quality": "fast"}, cancel, reports.append)
 
     assert summary == "Inserted 2 images."
     assert mock_rpc.call_count == 1
     assert reports == ["Loading models…", "Recognizing text…", "Recognizing text…", "Inserting…"]
     assert mock_insert.call_count == 2
-    assert mock_insert.call_args_list[0].kwargs["params"] == {"delete_image_after_insert": True, "lang": "en", "image_name": "Img1"}
-    assert mock_insert.call_args_list[1].kwargs["params"] == {"delete_image_after_insert": True, "lang": "en", "image_name": "Img2"}
+    assert mock_insert.call_args_list[0].kwargs["params"] == {"delete_image_after_insert": True, "quality": "fast", "image_name": "Img1"}
+    assert mock_insert.call_args_list[1].kwargs["params"] == {"delete_image_after_insert": True, "quality": "fast", "image_name": "Img2"}
 
 
 def test_run_vision_insert_fails_fast_on_draw():
