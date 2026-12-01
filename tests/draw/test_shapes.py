@@ -2277,3 +2277,179 @@ def test_resolve_top_level_name_refs_rewrites_unique_names_and_preserves_other_r
         del_ok = DeleteShapesMany().execute(ctx, indices=["Alpha", "Beta"])
         assert del_ok["status"] == "ok" and del_ok["deleted"] == 2
         assert page.remove.call_count == 2
+
+
+def test_single_create_skips_extra_walks_and_zero_rotation():
+    from plugin.draw.shapes import UpsertShape
+
+    existing = MagicMock()
+    existing.Name = "Existing"
+    existing.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    shapes_on_page: list[MagicMock] = [existing]
+
+    page = MagicMock()
+    page.getCount.side_effect = lambda: len(shapes_on_page)
+    page.getByIndex.side_effect = lambda i: shapes_on_page[i]
+
+    created_seq = 0
+
+    def _add(shape):
+        nonlocal created_seq
+        created_seq += 1
+        # Writer's SwFmDrawPage::add assigns a unique default Name on add.
+        if not shape.Name:
+            shape.Name = f"Auto{created_seq}"
+        shapes_on_page.append(shape)
+
+    page.add.side_effect = _add
+
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
+
+    created_mocks: list[MagicMock] = []
+
+    def _make_shape(_uno_type):
+        s = MagicMock()
+        s.Name = ""
+        s.RotateAngle = 0
+        s.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+        s.getPosition.return_value = _Pos(100, 100)
+        s.getSize.return_value = _Size(200, 200)
+        s.getPropertyValue.side_effect = lambda prop, _s=s: (
+            (SimpleNamespace(Name="ViewBox", Value=object()),)
+            if prop == "CustomShapeGeometry"
+            else (shapes_on_page.index(_s) if prop == "ZOrder" else 0)
+        )
+        created_mocks.append(s)
+        return s
+
+    doc.createInstance.side_effect = _make_shape
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes._try_writer_invalidate_and_pump"),
+        patch("plugin.draw.shapes.flag_untracked"),
+        patch("plugin.draw.shapes.page_size", return_value=None),
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+
+        # Unnamed Writer create with rotation_angle=0: one post-add getCount, no page walk, no RotateAngle write.
+        res = UpsertShape().execute(
+            ctx,
+            action="create",
+            shape_type="rectangle",
+            x=100,
+            y=100,
+            width=200,
+            height=200,
+            rotation_angle=0,
+        )
+        assert res["status"] == "ok", res
+        assert res["index"] == 1
+        assert res["shape_count_after"] == 2
+        assert res["name"] == "Auto1"
+        assert page.getCount.call_count == 1
+        assert page.getByIndex.call_count == 0
+        assert all(call.args[0] != "RotateAngle" for call in created_mocks[-1].setPropertyValue.call_args_list)
+
+        # Explicit duplicate name still walks and rejects before adding.
+        dup = UpsertShape().execute(
+            ctx,
+            action="create",
+            shape_type="rectangle",
+            name="Existing",
+            x=100,
+            y=100,
+            width=200,
+            height=200,
+        )
+        assert dup["status"] == "error" and dup["code"] == "INVALID_PARAM"
+        assert len(shapes_on_page) == 2
+
+        # Explicit unique name succeeds and only reads getCount once after add (plus once inside page_shape_names).
+        page.getCount.reset_mock()
+        named = UpsertShape().execute(
+            ctx,
+            action="create",
+            shape_type="rectangle",
+            name="UniqueBox",
+            x=100,
+            y=100,
+            width=200,
+            height=200,
+            rotation_angle=30,
+        )
+        assert named["status"] == "ok", named
+        assert named["index"] == 2
+        assert named["shape_count_after"] == 3
+        assert named["name"] == "UniqueBox"
+        assert page.getCount.call_count == 2  # 1 in page_shape_names + 1 post-add
+        assert any(call.args == ("RotateAngle", 3000) for call in created_mocks[-1].setPropertyValue.call_args_list)
+
+        # Edit with rotation_angle=0 still writes RotateAngle=0 so a prior rotation can be cleared.
+        edit_res = UpsertShape().execute(ctx, action="edit", index=2, rotation_angle=0)
+        assert edit_res["status"] == "ok", edit_res
+        assert any(call.args == ("RotateAngle", 0) for call in created_mocks[-1].setPropertyValue.call_args_list)
+
+
+def test_upsert_many_unnamed_draw_reuses_name_cache_without_per_item_walks():
+    from plugin.draw.shapes import UpsertShapesMany
+    from plugin.draw.tree import page_shape_names as real_page_shape_names
+
+    existing = MagicMock()
+    existing.Name = "Shape4"
+    existing.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+    shapes_on_page: list[MagicMock] = [existing]
+
+    page = MagicMock()
+    page.getCount.side_effect = lambda: len(shapes_on_page)
+    page.getByIndex.side_effect = lambda i: shapes_on_page[i]
+    page.add.side_effect = shapes_on_page.append
+
+    doc = MagicMock()
+    doc.supportsService.return_value = False
+    doc.hasControllersLocked.return_value = False
+
+    def _make_shape(_uno_type):
+        s = MagicMock()
+        s.Name = ""
+        s.getShapeType.return_value = "com.sun.star.drawing.CustomShape"
+        s.getPosition.return_value = _Pos(100, 100)
+        s.getSize.return_value = _Size(200, 200)
+        s.getPropertyValue.side_effect = lambda prop, _s=s: (
+            (SimpleNamespace(Name="ViewBox", Value=object()),)
+            if prop == "CustomShapeGeometry"
+            else (shapes_on_page.index(_s) if prop == "ZOrder" else 0)
+        )
+        return s
+
+    doc.createInstance.side_effect = _make_shape
+    ctx = MagicMock()
+    ctx.doc = doc
+    ctx.active_page_index = 0
+
+    with (
+        patch("plugin.draw.shapes.DrawBridge") as bridge_cls,
+        patch("plugin.draw.shapes.WriterCompoundUndo"),
+        patch("plugin.draw.shapes.flag_untracked"),
+        patch("plugin.draw.shapes.page_size", return_value=None),
+        patch("plugin.draw.tree.page_shape_names", wraps=real_page_shape_names) as tree_names,
+    ):
+        bridge_cls.return_value.resolve_page.return_value = (page, 0)
+        res = UpsertShapesMany().execute(
+            ctx,
+            shapes=[
+                {"action": "create", "shape_type": "rectangle", "x": 100, "y": 100, "width": 200, "height": 200},
+                {"action": "create", "shape_type": "rectangle", "x": 400, "y": 100, "width": 200, "height": 200},
+                {"action": "create", "shape_type": "rectangle", "x": 700, "y": 100, "width": 200, "height": 200},
+            ],
+        )
+
+    assert res["status"] == "ok", res
+    assert [s["name"] for s in res["shapes"]] == ["Shape5", "Shape6", "Shape7"]
+    assert [s["index"] for s in res["shapes"]] == [1, 2, 3]
+    # ensure_shape_name used taken_names rather than walking the page per item.
+    assert tree_names.call_count == 0
