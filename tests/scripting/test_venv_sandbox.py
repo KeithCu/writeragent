@@ -1600,10 +1600,11 @@ def test_run_sandboxed_code_timeout_carries_execution_timeout_code(fresh_sandbox
     ],
 )
 def test_blocked_introspection_suggests_wa_help(fresh_sandbox_sessions, code: str) -> None:
-    """dir() stays blocked in the sandbox and points the model to wa.help(name)."""
+    """dir() stays blocked in the sandbox and points the model to wa.help()."""
     res = sandbox_run(code, session_id="calc:help-hint-test", timeout_sec=5)
     assert res["status"] == "error", res
-    assert "wa.help(name)" in res["message"]
+    assert "Forbidden function evaluation: 'dir'" in res["message"]
+    assert "wa.help(" in res["message"]
 
 
 def test_sandbox_wa_help_executes_and_returns_signature(fresh_sandbox_sessions) -> None:
@@ -2269,8 +2270,9 @@ def test_runtime_error_returns_user_traceback_without_host_paths() -> None:
 def test_dir_refusal_keeps_fix_hint_in_user_traceback() -> None:
     res = sandbox_run("print(dir(1))")
     assert res["status"] == "error"
-    assert "wa.help(name)" in res.get("message", "")
-    assert "wa.help(name)" in res.get("user_traceback", "")
+    assert "Forbidden function evaluation: 'dir'" in res.get("message", "")
+    assert "wa.help(" in res.get("message", "")
+    assert "wa.help(" in res.get("user_traceback", "")
 
 
 def test_init_script_frames_carry_init_label(fresh_sandbox_sessions) -> None:

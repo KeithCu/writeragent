@@ -1714,9 +1714,12 @@ def evaluate_call(
         elif func_name == "super":
             func = "super"
         else:
-            raise InterpreterError(
+            msg = (
                 f"Forbidden function evaluation: '{call.func.id}' is not among the explicitly allowed tools or defined/imported in the preceding code"
             )
+            if func_name == "dir":
+                msg += ". Use wa.help() or wa.help('shape.upsert') to list the API."
+            raise InterpreterError(msg)
     elif isinstance(call.func, ast.Attribute):
         obj = evaluate_ast(call.func.value, state, static_tools, custom_tools, authorized_imports)
         func_name = call.func.attr
