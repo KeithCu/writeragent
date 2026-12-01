@@ -1267,8 +1267,7 @@ def test_native_doc_replaces_dirty_or_failed_pool_doc(
         tu._set_windows_leftover_open(saved_leftover)
 
 
-def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch):
-    import gc
+def test_close_draw_family_doc_windows_raw_close_skips_gc_and_settles(monkeypatch):
     from unittest.mock import MagicMock
 
     import plugin.tests.testing_utils as tu
@@ -1276,7 +1275,6 @@ def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch)
 
     order = []
     sleep_args = []
-    sleep_gc_states = []
 
     def _check_gc():
         assert "close" in order, "Windows raw close must not gc.collect before close"
@@ -1284,39 +1282,29 @@ def test_close_draw_family_doc_windows_raw_close_skips_pre_close_gc(monkeypatch)
     def _record_sleep(seconds):
         order.append("sleep")
         sleep_args.append(seconds)
-        sleep_gc_states.append(gc.isenabled())
 
-    was_enabled = gc.isenabled()
-    gc.enable()
-    try:
-        monkeypatch.setattr("gc.collect", _check_gc)
-        monkeypatch.setattr("time.sleep", _record_sleep)
-        monkeypatch.setattr(
-            "plugin.tests.testing_utils._draw_family_raw_close",
-            lambda: True,
-        )
-        doc = MagicMock()
-        doc.supportsService.side_effect = lambda svc: svc.endswith("PresentationDocument")
-        doc.RuntimeUID = "impress-uid"
-        doc.setModified.side_effect = lambda _modified: order.append("setModified")
-        doc.close.side_effect = lambda _save: order.append("close")
-        close_draw_family_doc(doc)
-        assert order == ["sleep", "close"]
-        assert sleep_args == [tu._DRAW_FAMILY_PRE_CLOSE_SETTLE_S]
-        assert sleep_gc_states == [False]
-        doc.setModified.assert_not_called()
-        doc.close.assert_called_once_with(True)
-        doc.dispose.assert_not_called()
-    finally:
-        if was_enabled:
-            gc.enable()
-        else:
-            gc.disable()
+    monkeypatch.setattr("gc.collect", _check_gc)
+    monkeypatch.setattr("time.sleep", _record_sleep)
+    monkeypatch.setattr(
+        "plugin.tests.testing_utils._draw_family_raw_close",
+        lambda: True,
+    )
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda svc: svc.endswith("PresentationDocument")
+    doc.RuntimeUID = "impress-uid"
+    doc.setModified.side_effect = lambda _modified: order.append("setModified")
+    doc.close.side_effect = lambda _save: order.append("close")
+    close_draw_family_doc(doc)
+    assert order == ["sleep", "close"]
+    assert sleep_args == [tu._DRAW_FAMILY_PRE_CLOSE_SETTLE_S]
+    doc.setModified.assert_not_called()
+    doc.close.assert_called_once_with(True)
+    doc.dispose.assert_not_called()
 
 
 @pytest.mark.parametrize("raw_close", [True, False], ids=["windows_raw", "posix"])
 def test_close_draw_family_doc_pauses_automatic_gc_during_close(monkeypatch, raw_close):
-    """Pausing automatic GC across pre-close settle and close avoids mid-close URP release aborts without mangling UNO exceptions."""
+    """Pausing automatic GC across pre-close settle and close avoids mid-close URP release aborts (run 46250357427) without mangling UNO exceptions."""
     import gc
     from unittest.mock import MagicMock
 

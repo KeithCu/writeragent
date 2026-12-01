@@ -66,7 +66,9 @@ that test. Details and soak rates:
 
 `close_draw_family_doc` runs both the pre-close settle (`_DRAW_FAMILY_PRE_CLOSE_SETTLE_S`) and `close(True)` inside `automatic_gc_suspended()`. PyUNO drops the GIL during `close(True)` (`pyuno/source/module/pyuno_callable.cxx:PyUNO_callable_call`), allowing other runner threads (`native-test-watchdog`, `soffice-stderr-drain`) to trigger an automatic cyclic collection mid-close. Because `pyuno/source/module/uno.py:_uno_import` keeps the caught `ImportError` in `py_import_exc`, a function-level `from com.sun.star` import leaves a frame cycle holding that function's locals (page, shape, and model proxies). Plugin code therefore keeps these imports at module top (enforced by `tests/framework/test_uno_imports_at_module_top.py`). The close-time GC suspension still guards other cycles, because freeing any cycle mid-close dispatches URP release calls on a separate thread (`binaryurp/source/bridge.cxx:Bridge::makeReleaseCall`), causing LibreOffice to abort (`vcl/source/app/salplug.cxx:SalAbort`).
 
-Refcount-freed proxies dropped right before teardown (for example the 200 `Cell` proxies plus `TableModel` and `SvxTableShape` released by `table_get_cells` in `test_draw_table_grows_to_20x10`, Windows CI run `46596170499`) are already queued on URP TID `"releasehack"` before `close_draw_family_doc` enters `automatic_gc_suspended()`. Because all `"releasehack"` releases share one FIFO queue while `close(True)` runs on a separate URP thread, an immediate Windows `close(True)` can tear down `SdrModel` and its `SfxItemPool` while `SvxShape::mxSdrObject` (`include/svx/unoshape.hxx`) is still waiting in `"releasehack"`, aborting `soffice.bin` (`KERNELBASE.dll` `0x00000000`, `soffice_exit=0`). Waiting `_DRAW_FAMILY_PRE_CLOSE_SETTLE_S` inside `automatic_gc_suspended()` lets those already-queued releases finish without running `setModified` or `gc.collect()` before Windows `close(True)`.
+In Windows CI run `46250357427` (shard 3), `test_draw_table_cell_get_string_available` passed its body and then died inside the Windows `close(True)` teardown. Forcing the Windows close path on Linux reproduced the same abort (`Unspecified Application Error`, `soffice_exit=134`). Pausing automatic GC defers collection until `close(True)` returns (when `automatic_gc_suspended` restores GC and collects), without running pre-close `setModified` or `gc.collect()` that hung the Windows peer close (`#717`).
+
+Separately, refcount-freed proxies dropped right before teardown (for example the 200 `Cell` proxies plus `TableModel` and `SvxTableShape` released by `table_get_cells` in `test_draw_table_grows_to_20x10`, Windows CI run `46596170499`) are already queued on URP TID `"releasehack"` before `close_draw_family_doc` enters `automatic_gc_suspended()`. Because all `"releasehack"` releases share one FIFO queue while `close(True)` runs on a separate URP thread, an immediate Windows `close(True)` can tear down `SdrModel` and its `SfxItemPool` while `SvxShape::mxSdrObject` (`include/svx/unoshape.hxx`) is still waiting in `"releasehack"`, aborting `soffice.bin` (`KERNELBASE.dll` `0x00000000`, `soffice_exit=0`). Waiting `_DRAW_FAMILY_PRE_CLOSE_SETTLE_S` inside `automatic_gc_suspended()` lets those already-queued releases finish without running `setModified` or `gc.collect()` before Windows `close(True)`. Verified on Windows PR CI run `46603582519` (all three UNO shards and Test & Typecheck green: `draw.test_draw_tables_uno` passed 8/8 including `test_draw_table_grows_to_20x10` in shard 3, and `chatbot.test_peer_message_uno` passed 6/6 including the Impress close in shard 1).
 
 ### Windows office death report
 
@@ -90,7 +92,7 @@ tests passed, leftover Writer reuse (`leftover_open=1`), then
 `private:factory/simpress`. The body returned; `native_doc` teardown
 called `close_doc`. soffice exited 0
 (`LIFECYCLE office dead after close doc_type=impress`). Peer tests
-already use `close_draw_family_doc` (bare `close(True)` on win32).
+already use `close_draw_family_doc` (no `setModified` / `gc.collect`; GC-paused `_DRAW_FAMILY_PRE_CLOSE_SETTLE_S` then `close(True)` on win32).
 `native_doc` now routes non-pooled `impress`/`draw` through that path
 (drop the proxy, `settle_after_draw_family_close`, then the
 office-health probe) when leftover_open=0. GHA 35450779692 (post-#803
@@ -133,8 +135,10 @@ factory loads (same family as `#710`).
 
 Peer tests: POSIX closes Writer first, then `close_draw_family_doc`
 (`setModified(False)`, GC, pre-close settle, `close(True)`). **Windows
-keeps Writer open** and uses a bare Impress `close(True)` (no pre-close
-GC/sleep — the only close that returned, `#710` / 34419828920), drops
+keeps Writer open** and closes Impress via `close_draw_family_doc`
+(no `setModified` / `gc.collect`; GC-paused `_DRAW_FAMILY_PRE_CLOSE_SETTLE_S`
+then `close(True)`; at the time of `#710` / 34419828920, a bare `close(True)`
+was the only close that returned), drops
 the proxy, `settle_after_draw_family_close`, and re-activates Writer
 (`setActiveFrame`, `#707`). Do **not** then `close_doc` that Writer:
 GHA 34540353452 (`c511aab7`) raw-closed Impress in ~25 ms, settle +

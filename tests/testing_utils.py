@@ -509,7 +509,13 @@ _CLOSE_DOC_URP_SETTLE_S = 0.05
 # settle, already-queued async URP releases on TID "releasehack"
 # (binaryurp/source/bridge.cxx:Bridge::makeReleaseCall) race close(True)'s
 # SdrModel/SfxItemPool teardown (svx/source/unodraw/unoshape.cxx:~SvxShape).
-# Keep these out of close_doc so Writer/Calc closes are not taxed.
+# 0.15 s (POSIX) / 0.25 s (Windows, ~20 s total across Windows Draw/Impress
+# tests) passed 30/30 Linux MALLOC_PERTURB_=170 200-cell backlog closes vs
+# aborting at iter 4/15 with 0 s (GHA 46596170499), and passed all 3 Windows
+# UNO shards (draw_tables 8/8, peer_message 6/6) in GHA 46603582519. Windows
+# stays below the 0.75 s #716 value that was paired with setModified +
+# gc.collect and hung peer Impress. Keep these out of close_doc so Writer/Calc
+# closes are not taxed.
 _DRAW_FAMILY_POST_CLOSE_SETTLE_S = 0.75 if sys.platform == "win32" else 0.15
 _DRAW_FAMILY_PRE_CLOSE_SETTLE_S = 0.25 if sys.platform == "win32" else 0.15
 
