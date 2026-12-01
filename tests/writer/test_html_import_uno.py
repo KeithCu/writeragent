@@ -834,6 +834,7 @@ def _seed_two_paras_and_place_caret(doc: Any, offset: int) -> None:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_caret_block_goes_after_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -856,6 +857,7 @@ def test_selection_caret_block_goes_after_paragraph_uno(ctx: Any, doc: Any) -> N
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_caret_block_at_document_end_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -868,6 +870,7 @@ def test_selection_caret_block_at_document_end_leaves_no_empty_paragraph_uno(ctx
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_caret_inline_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -895,6 +898,7 @@ def test_selection_caret_inline_stays_in_paragraph_uno(ctx: Any, doc: Any) -> No
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_caret_block_in_table_cell_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -952,6 +956,7 @@ def _body_structure_via_enum(text_obj: Any) -> list[str]:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_caret_table_leaves_no_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -1011,6 +1016,7 @@ def _find_first(doc: Any, needle: str) -> Any:
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.doc.compound_undo import WriterCompoundUndo
     from plugin.writer.html_import import replace_single_range_with_content
@@ -1077,6 +1083,7 @@ def test_whole_paragraph_block_replace_leaves_no_empty_paragraph_uno(ctx: Any, d
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_whole_paragraph_replace_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -1092,6 +1099,7 @@ def test_selection_whole_paragraph_replace_leaves_no_empty_paragraph_uno(ctx: An
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_inline_replace_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -1148,6 +1156,7 @@ def test_selection_inline_replace_stays_in_paragraph_uno(ctx: Any, doc: Any) -> 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_inline_replace_in_table_cell_stays_in_paragraph_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -1175,6 +1184,7 @@ def test_selection_inline_replace_in_table_cell_stays_in_paragraph_uno(ctx: Any,
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import insert_content_at_position
 
@@ -1197,6 +1207,7 @@ def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, do
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.html_import import _without_trailing_break
 
@@ -1285,6 +1296,7 @@ def test_full_document_review_mode_keeps_trailing_table_uno(ctx: Any, doc: Any) 
 # exceeded the 60 s uno-probe floor on a loaded machine (whole file runs ~91 s median on Linux CI).
 @native_test(timeout=180)
 @with_native_doc("writer")
+@roundtrip
 def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -1356,6 +1368,7 @@ def test_table_import_no_stray_empty_paragraphs_uno(ctx: Any, doc: Any) -> None:
 # needs headroom above the 30 s CI default on slower runners (whole file ~91 s median on Linux CI).
 @native_test(timeout=120)
 @with_native_doc("writer")
+@roundtrip
 def test_table_import_edge_cases_and_non_table_unchanged_uno(ctx: Any, doc: Any) -> None:
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -1570,6 +1583,7 @@ def test_full_document_does_not_inherit_old_character_formatting_uno(ctx: Any, d
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_whole_paragraph_replace_matches_untracked_uno(ctx: Any, doc: Any) -> None:
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -1720,6 +1734,7 @@ def test_full_document_keeps_trailing_inline_formula_paragraph_uno(ctx: Any, doc
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ctx: Any, doc: Any) -> None:
     """Replacing a bookmarked heading with Track Changes off leaves no empty leftover paragraph."""
     from plugin.framework.config import get_config, save
@@ -2151,6 +2166,7 @@ def test_math_leading_table_leaves_no_empty_paragraph_uno(ctx: Any, doc: Any) ->
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_whole_paragraph_styles_match_untracked_uno(ctx: Any, doc: Any) -> None:
     """Recorded whole-paragraph replaces apply data-lo-style identically to untracked on Accept and restore on Reject."""
     from plugin.framework.config import get_config, save
@@ -3086,6 +3102,7 @@ def test_full_document_language_from_first_paragraph_uno(ctx: Any, doc: Any) -> 
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_ruby_after_8190_chars_and_table_or_in_cell_uno(ctx: Any, doc: Any) -> None:
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.html_export import document_to_content
@@ -3135,6 +3152,7 @@ def test_ruby_after_8190_chars_and_table_or_in_cell_uno(ctx: Any, doc: Any) -> N
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_table_then_trailing_inline_keeps_next_paragraph_uno(ctx: Any, doc: Any) -> None:
     """Trailing bare text or inline math after a table must not merge with the next paragraph."""
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -3425,6 +3443,7 @@ def test_whole_paragraph_same_style_keeps_borders_and_background_uno(ctx: Any, d
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_whole_paragraph_text_body_data_lo_para_overrides_alignment_uno(ctx: Any, doc: Any) -> None:
     """Text body host with direct justification lets data-lo-para="text-align:right" win."""
     from plugin.framework.config import get_config, save
@@ -3530,6 +3549,7 @@ def test_whole_paragraph_same_style_restore_anchor_positions_uno(ctx: Any, doc: 
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: Any) -> None:
     """Single-item <ul> on a directly bulleted host paragraph keeps its bullet and layout via _direct_list_tag."""
     from plugin.framework.config import get_config, save
@@ -3564,6 +3584,7 @@ def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: A
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: Any, doc: Any) -> None:
     """replace_preserving_format keeps adjacent fields, bold/links, and other-author redlines at run edges."""
     from plugin.writer import review_authors
@@ -3791,6 +3812,7 @@ def test_block_insert_on_empty_paragraph_preserves_page_break_and_bookmark_uno(c
 
 @native_test
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_table_insert_on_empty_paragraph_respects_direct_vs_style_page_break_uno(ctx: Any, doc: Any) -> None:
     """Table insert before a direct page break keeps it; before a style page break drops the empty line."""
     from plugin.writer.html_import import insert_content_at_position
@@ -4017,6 +4039,7 @@ def test_recorded_full_document_table_only_uno(ctx: Any, doc: Any) -> None:
 # round trips) on a fresh (reuse=False) document; needs headroom above the 30 s CI default.
 @native_test(timeout=180)
 @with_native_doc("writer", reuse=False)
+@roundtrip
 def test_recorded_whole_paragraph_shapes_and_roundtrip_uno(ctx: Any, doc: Any) -> None:
     """Whole-paragraph replace shapes preserve page breaks, styles, numbering, and ODF round-trip."""
     import os

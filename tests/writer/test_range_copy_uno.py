@@ -18,6 +18,7 @@ from tests.writer.roundtrip import roundtrip
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_page_style_clone_with_header_table_keeps_view_cursor_uno(ctx: Any, doc: Any) -> None:
     text = doc.getText()
     cur = text.createTextCursor()
@@ -131,6 +132,7 @@ def test_copy_page_style_drops_multi_para_deletion_and_handles_wholly_struck_uno
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_copy_page_style_with_struck_tables_uno(ctx: Any, doc: Any) -> None:
     import base64
     import os

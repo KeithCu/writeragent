@@ -227,6 +227,7 @@ def test_outline_url_write_keeps_black_and_no_underline_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_replace_rewrites_outline_url_and_keeps_bookmark_uno(ctx, doc):
     text, cursor = _clear(doc)
     _append_linked(text, cursor, "Old title", _OUTLINE)
@@ -247,6 +248,7 @@ def test_search_replace_rewrites_outline_url_and_keeps_bookmark_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_search_replace_rewrites_the_whole_outline_span_uno(ctx, doc):
     """The title is only part of the link. The number and page number must get the new URL too."""
     text, cursor = _clear(doc)
@@ -322,6 +324,7 @@ def test_bookmark_only_replace_does_not_rewrite_the_target_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_shorter_title_does_not_paint_the_following_bookmark_uno(ctx, doc):
     """A shorter replace pushes cursors at the match start onto the next run.
 
@@ -407,6 +410,7 @@ def test_all_matches_updates_each_outline_url_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_unrelated_outline_url_is_put_back_unchanged_uno(ctx, doc):
     """A length change clears HyperLinkURL on the new characters. Put the old target back.
 
@@ -445,6 +449,7 @@ def test_outline_replace_is_one_undo_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_title_word_does_not_rewrite_the_outline_suffix_uno(ctx, doc):
     """'line' is also inside |outline. Only the title copy is replaced."""
     text, cursor = _clear(doc)
@@ -553,6 +558,7 @@ def test_dry_run_before_does_not_preview_an_outline_rewrite_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_spanning_two_outline_links_does_not_stamp_the_first_url_uno(ctx, doc):
     """A phrase that crosses two links must not give the second the first target."""
     text, cursor = _clear(doc)
@@ -674,6 +680,7 @@ def test_outline_rewrite_keeps_inherited_look_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_title_replace_keeps_link_on_accept_and_reject_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -732,6 +739,7 @@ def test_recorded_title_replace_keeps_link_on_accept_and_reject_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_recorded_replace_over_two_adjacent_links_keeps_both_on_reject_uno(ctx, doc):
     from plugin.writer.record_changes import record_changes
 
@@ -963,6 +971,7 @@ def test_recorded_link_keeps_direct_color_and_no_underline_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_surgical_review_edit_inside_link_stays_linked_on_accept_uno(ctx, doc):
     from plugin.framework.config import get_config, save
 
@@ -989,6 +998,7 @@ def test_surgical_review_edit_inside_link_stays_linked_on_accept_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_unrecorded_partly_linked_match_plain_and_html_uno(ctx, doc):
     text, cursor = _clear(doc)
     text.insertString(cursor, "See ", False)
@@ -1013,6 +1023,7 @@ def test_unrecorded_partly_linked_match_plain_and_html_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
 def test_unrecorded_two_links_plain_and_html_uno(ctx, doc):
     url_a = "https://a.example.com/"
     url_b = "https://b.example.com/"
