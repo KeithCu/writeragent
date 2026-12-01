@@ -109,8 +109,7 @@ def format_shapes_canvas_context(doc: Any) -> str:
     if doc is None:
         return ""
     for service, handler in _SHAPES_CANVAS_DISPATCH:
-        # Require bool True so unconfigured mock UNO proxies do not match every service.
-        if doc.supportsService(service) is True:
+        if doc.supportsService(service):
             return handler(doc)
     return ""
 

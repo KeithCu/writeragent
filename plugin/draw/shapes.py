@@ -950,12 +950,12 @@ _ARROWHEAD_PROPERTIES: dict[str, Any] = {
 class UpsertShape(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert"
     description: str = (
-        "Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name), "
-        "`index`, `page`, and `bbox`. When filling a paper-form blank, edit by shape Name from shape_get_tree — "
-        "draw-page index shifts when other shapes sit between fields. "
-        "Call page_get_info (wa.page.get_info()) for paper size, margins, and printable area. "
-        "Polygon example: shape_upsert(action='create', shape_type='polygon', "
-        "points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none')."
+        "Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name; "
+        "empty when editing an unnamed shape), `index`, `page`, and `bbox` when readable. "
+        "When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when "
+        "other shapes sit between fields. Call page_get_info for paper size, margins, and printable area. "
+        "Polygon example: action='create', shape_type='polygon', "
+        "points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none'."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",

@@ -931,45 +931,70 @@ def test_wa_help_shape_upsert_documents_polygon_origin_return_and_line_style():
 
     upsert_help = api.help("shape.upsert")
     assert "`name`" in upsert_help
-    assert "shape_type='polygon'" in upsert_help
+    assert "empty when editing an unnamed shape" in upsert_help
+    assert "`bbox` when readable" in upsert_help
+    assert "action='create', shape_type='polygon'" in upsert_help
     assert "points=" in upsert_help
     assert "origin='page'" in upsert_help
     assert "line_style='none'" in upsert_help
     assert "LineStyle=NONE" in upsert_help
     assert "same origin as x/y" in upsert_help
-    assert "wa.page.get_info()" in upsert_help
+    assert "page_get_info" in upsert_help
 
     shape_help = api.help("shape")
     assert "wa.page.get_info()" in shape_help
 
 
-def test_wa_help_prepends_live_page_canvas_header_when_doc_available(monkeypatch):
+def test_format_script_api_help_prepends_shape_header_only_for_shape_and_page():
+    from plugin.scripting.host_rpc import format_script_api_help
+
+    header = (
+        "Document canvas (Writer): page style 'Letter'; paper 21590 x 27940 (portrait); "
+        "margins L/R/T/B 2540/2540/2540/2540 (1/100 mm); printable area 16510 x 22860 (1/100 mm)."
+    )
+    calls = 0
+
+    def _provider() -> str:
+        nonlocal calls
+        calls += 1
+        return header
+
+    for help_arg in (None, "shape", "shape.upsert", "page.get_info"):
+        res = format_script_api_help(help_arg, shape_header=_provider)
+        assert res.startswith("Document canvas (Writer): page style 'Letter';")
+        assert "21590 x 27940" in res
+        assert "2540/2540/2540/2540" in res
+        assert "printable area 16510 x 22860" in res
+    assert calls == 4
+
+    calc_res = format_script_api_help("calc.read_range", shape_header=_provider)
+    assert calc_res.startswith("wa.calc.read_range(")
+    assert "Document canvas" not in calc_res
+    assert calls == 4
+
+
+def test_wa_help_execute_tool_wires_live_shape_header(monkeypatch):
     from unittest.mock import MagicMock
 
     import plugin.doc.specialized_shapes_context as shapes_ctx
     import plugin.scripting.host_rpc as host_rpc
 
-    fake_doc = object()
     monkeypatch.setattr(host_rpc, "get_ctx", lambda: object())
-    monkeypatch.setattr(host_rpc, "_script_target_doc", lambda _ctx, _sid: fake_doc)
+    monkeypatch.setattr(host_rpc, "_script_target_doc", lambda _ctx, _sid: object())
     monkeypatch.setattr(
         shapes_ctx,
         "format_shapes_canvas_context",
-        MagicMock(
-            return_value=(
-                " Document canvas (Writer): page style 'Letter'; paper 21590 x 27940 (portrait); "
-                "margins L/R/T/B 2540/2540/2540/2540 (1/100 mm); printable area 16510 x 22860 (1/100 mm)."
-            )
-        ),
+        MagicMock(return_value=" Document canvas (Writer): page style 'Letter'; paper 21590 x 27940."),
     )
 
-    for help_arg in (None, "shape", "shape.upsert"):
-        res = host_rpc.execute_tool("writeragent_help", {"name": help_arg} if help_arg else {})
-        assert res.startswith("Document canvas (Writer): page style 'Letter';")
-        assert "21590 x 27940" in res
-        assert "2540/2540/2540/2540" in res
-        assert "printable area 16510 x 22860" in res
+    res = host_rpc.execute_tool("writeragent_help", {"name": "shape.upsert"})
+    assert res.startswith("Document canvas (Writer): page style 'Letter';")
+    assert "wa.shape.upsert(" in res
 
-    calc_res = host_rpc.execute_tool("writeragent_help", {"name": "calc.read_range"})
-    assert calc_res.startswith("wa.calc.read_range(")
-    assert "Document canvas" not in calc_res
+    monkeypatch.setattr(
+        shapes_ctx,
+        "format_shapes_canvas_context",
+        MagicMock(side_effect=RuntimeError("ordinary UNO read failure")),
+    )
+    fallback = host_rpc.execute_tool("writeragent_help", {"name": "shape.upsert"})
+    assert fallback.startswith("wa.shape.upsert(")
