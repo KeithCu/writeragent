@@ -287,7 +287,7 @@ The host finds the graphic and exports its PNG bytes in [`resolve_vision_image`]
 ### 4.5 PaddleOCR in `vision.py`
 
 - **Lazy-init** one `PaddleOCR` instance per warm worker process (module-level singleton; reset on worker respawn).
-- **`params.lang` mapping** (`paddle_lang_code` and `_PADDLE_LANG_ALIASES` in [`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py), default `"en"` when empty): takes the first non-empty comma entry, strips any `iso:` prefix, and ignores case. Only `-` separates BCP-47 subtags (`_` is preserved for PP-OCR codes such as `rs_latin` and `chinese_cht`). Known aliases map to PP-OCR codes (for example `zh-TW` → `chinese_cht`, `zh` → `ch`, `ja` → `japan`, `sr-Latn` → `rs_latin`; see `_PADDLE_LANG_ALIASES` for the full table). Bare `ka` passes through as PP-OCR Kannada while `ka-GE`/`ka-Geor` (Georgian) is unsupported; other tags drop their region (`en-US` → `en`). `latin`, `cyrillic`, `arabic`, and `devanagari` pass through for 2.x and are rejected by 3.x as `OCR_LANGUAGE_UNSUPPORTED`. When PaddleOCR raises `ValueError("No models are available for...")` (or `ka-GE`/`ka-Geor` is given), `vision_paddle.py` returns `OCR_LANGUAGE_UNSUPPORTED`.
+- **Internal `params.lang` mapping** (`paddle_lang_code` and `_PADDLE_LANG_ALIASES` in [`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py), default `"en"` when empty): takes the first non-empty comma entry, strips any `iso:` prefix, and ignores case. Only `-` separates BCP-47 subtags (`_` is preserved for PP-OCR codes such as `rs_latin` and `chinese_cht`). Known aliases map to PP-OCR codes (for example `zh-TW` → `chinese_cht`, `zh` → `ch`, `ja` → `japan`, `sr-Latn` → `rs_latin`; see `_PADDLE_LANG_ALIASES` for the full table). `ka` in any form (`ka`, `ka-GE`, `ka-Geor`) is Georgian and unsupported, while Kannada is `kn`; other tags drop their region (`en-US` → `en`). `latin`, `cyrillic`, `arabic`, and `devanagari` pass through for 2.x and are rejected by 3.x as `OCR_LANGUAGE_UNSUPPORTED`. When PaddleOCR raises `ValueError("No models are available for...")` (or Georgian `ka` is given), `vision_paddle.py` returns `OCR_LANGUAGE_UNSUPPORTED`.
 - Use current PaddleOCR 3.x Python API. Construct `PaddleOCR(use_angle_cls=True, lang=...)` and `PPStructureV3(...)` without `show_log` (3.x / PaddleX rejects it; 2.x defaults it off). Call 3.x `predict(image)` — `ocr(image, cls=True)` forwards `cls` into keyword-only `predict` and raises `TypeError`. 2.x still uses `ocr(image, cls=True)`.
 - **3.x Result parsing** ([`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py)): `ocr` / `predict` returns a Result whose `.json` is `{"res": {rec_texts, rec_scores, rec_polys}}`, not the 2.x `[[box, (text, score)], ...]` line list. PPStructureV3 pages are the same wrapper with `parsing_res_list` (`block_label`, `block_content`, `block_bbox`) and `table_res_list[].pred_html`. Both 3.x and 2.x shapes parse. Missing `PPStructureV3` is `PADDLEOCR_UNAVAILABLE`.
 - Map engine output → [§10](#10-extract_text-result-json-normative) (`html`, `full_text`, `regions`, `metrics`).
@@ -342,7 +342,7 @@ Draw/Impress: extend `supports_vision_manual` with `is_draw`; minimal `TextShape
 |------|------|
 | [`plugin/vision/venv/vision.py`](../../plugin/vision/venv/vision.py) | `_extract_structure` via lazy `PPStructureV3` singleton; normative JSON ([§10b](#10b-extract_structure-result-json-normative)) |
 | [`plugin/vision/vision_runner.py`](../../plugin/vision/vision_runner.py) | `resolve_vision_image`, `export_graphic_object_to_bytes` reuse from [`image_tools.py`](../../plugin/writer/images/image_tools.py) |
-| [`plugin/vision/vision_templates.py`](../../plugin/vision/vision_templates.py) | `[Vision] extract_structure`; default params `lang`, `image_name` |
+| [`plugin/vision/vision_templates.py`](../../plugin/vision/vision_templates.py) | `[Vision] extract_structure`; default param `image_name` |
 | [`plugin/vision/vision_egress.py`](../../plugin/vision/vision_egress.py) | `insert_vision_result`, `vision_html_from_result` |
 | [`plugin/vision/venv/vision_html_export.py`](../../plugin/vision/venv/vision_html_export.py) | Shared HTML prep for LO import; Docling export in [`vision_docling.py`](../../plugin/vision/venv/vision_docling.py), Paddle HTML builders in [`vision_paddle.py`](../../plugin/vision/venv/vision_paddle.py) |
 | [`plugin/calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | `insert_vision_html_into_calc` (rich HTML in cell below anchor) |
@@ -435,7 +435,6 @@ Template params for OCR research (keyword arguments of the `run_vision(...)` cal
 |-------|---------|--------|
 | `engine` | `"docling"` | `"docling"` \| `"paddle"` |
 | `ocr_backend` | `"rapidocr"` | `"rapidocr"`, `"rapidocr_openvino"`, `"rapidocr_paddle"`, `"rapidocr_torch"`, `"easyocr"`, `"tesseract"` (Tesseract command line), `"ocrmac"`, `"nemotron"` |
-| `lang` | `"en"` (or LO locale) | Comma-separated language codes. BCP-47-looking tokens (`en`, `de`, `zh-TW`, `chi_sim`) get Docling's `iso:` prefix; engine-native codes (`japan`, `latin`, `chinese_cht`, `script/Cyrillic`) pass through unchanged. `ch` is Chamorro (ISO); use `zh` for Chinese. The Paddle engine uses the first code, mapped to a PP-OCR code (§4.5). The LO locale default keeps its region (`zh-TW`). |
 | `device` | `"auto"` | `"auto"` \| `"cpu"` \| `"cuda"` \| `"mps"` (validated by Docling's `AcceleratorOptions`; invalid values, and a device this machine or PyTorch build does not have, return `INVALID_PARAM`) |
 | `format` | `"auto"` | `"auto"` \| `"image"` \| `"pdf"`. `auto` sniffs `%PDF` so vector PDFs use Docling's PDF backend instead of IMAGE OCR |
 | `ocr_mode` | derived | `"full_page"` forces RapidOCR `OcrMode.FULL_PAGE`. Images default to full-page OCR; PDFs keep native text (`do_ocr=True` still OCRs scanned pages) |
@@ -444,6 +443,8 @@ Template params for OCR research (keyword arguments of the `run_vision(...)` cal
 | `rapidocr_detect_orientation` | `true` | Re-read a region at 90°, 180°, and 270° when fewer than half its lines read confidently. Applies to `rapidocr*` backends only |
 | `ocrmac_recognition` | from `quality` (`"accurate"`) | Per-run override (`"accurate"` \| `"fast"`; wins over `quality`). Applies to `ocrmac` only; bad values return `INVALID_PARAM` |
 | `fallback_engine` | `true` | When Docling is missing (`DOCLING_UNAVAILABLE`) or older than 2.145 (`DOCLING_API_MISMATCH`), fall back to Paddle if it is installed |
+
+OCR language is not a user or tool parameter: the host (`_resolve_locale_candidates` in [`vision_runner.py`](../../plugin/vision/vision_runner.py)) always derives internal `params.lang` from the character locale of text near the image (Writer anchor/adjacent paragraph, populated Calc anchor cell, or Draw/Impress sibling text on the graphic's page/group, using `CharLocaleAsian`/`CharLocaleComplex` for CJK/CTL text), falling back to the graphic's `CharLocale`, LibreOffice's UI locale, and `"en"`. If the OCR engine rejects a candidate with `OCR_LANGUAGE_UNSUPPORTED`, the host retries with the next candidate in that chain and notes the fallback in the result message, warnings, and the Preview and Run dialog status. Region tags such as `zh-TW` are preserved; Docling adds its `iso:` prefix to BCP-47 tokens and Paddle maps them to PP-OCR codes (§4.5). Any leftover `vision.lang` config key or caller `params.lang` is ignored.
 
 `text_score` (Settings, default `0.5`, range `0.0`–`1.0`) is passed as `text_score` to `rapidocr*` backends and as `confidence_threshold` to `easyocr` (ignored by the other engines), and is part of the Docling converter cache key. `0.0` is a real OCR threshold and gets its own converter; it is not treated as unset and reused as `0.5`. `rapidocr_model_size`, `rapidocr_detect_orientation`, and `ocrmac_recognition` are also part of the converter cache key; the first two apply to `rapidocr*` backends only, and `ocrmac_recognition` applies to `ocrmac` only.
 
@@ -521,7 +522,7 @@ Docling does **not** ship native PaddleOCR; it uses **[RapidOCR](https://github.
 | Dialog runtime | [`module_config_dialog.py`](../../plugin/chatbot/module_config_dialog.py) — populate/apply `vision.*`, modeless `setVisible(True)`, `_PreviewPane` + Run/Preview jobs |
 | Preview / Run jobs | [`vision_preview.py`](../../plugin/vision/vision_preview.py) — `load_models` warm-up + `extract_structure` + hidden Writer page 1 render (`run_vision_preview`) or Writer/Calc insert (`run_vision_insert`) |
 
-**WriterAgent → OCR settings…** → **General** holds `ocr_backend` (engines incompatible with the current OS are hidden when the dialog opens unless already saved in config), `lang`, `quality`, `rapidocr_detect_orientation`, `delete_image_after_insert`, and `text_score`. **Tables** holds `table_mode`, `do_cell_matching`, and `insert_mode`. **Advanced** holds `document_timeout` (default `240` s), `device`, `layout_model`, `create_orphan_clusters`, `do_formula_enrichment`, and `do_code_enrichment`. Hidden (`internal: true`) keys include `images_scale` (layout/page-image scale; Docling OCR uses its own `3.0`x crop scale), `worker_timeout_sec`, `artifacts_path`, and `force_full_page_ocr`. Template `[Vision]` scripts can still override individual params per run (including `rapidocr_model_size` and `ocrmac_recognition`, which win over `quality`). Before OCR, both Preview and Run (`_make_load_models_hook`) send `LOAD_MODELS_HELPER` (`"load_models"`) with the exact OCR params, once per run while params match; `vision_docling.load_models` calls `converter.initialize_pipeline(...)` on the single-entry `_converter_cache` so the subsequent OCR call reuses the loaded models.
+**WriterAgent → OCR settings…** → **General** holds `ocr_backend` (engines incompatible with the current OS are hidden when the dialog opens unless already saved in config), `quality`, `rapidocr_detect_orientation`, `delete_image_after_insert`, and `text_score`. **Tables** holds `table_mode`, `do_cell_matching`, and `insert_mode`. **Advanced** holds `document_timeout` (default `240` s), `device`, `layout_model`, `create_orphan_clusters`, `do_formula_enrichment`, and `do_code_enrichment`. Hidden (`internal: true`) keys include `images_scale` (layout/page-image scale; Docling OCR uses its own `3.0`x crop scale), `worker_timeout_sec`, `artifacts_path`, and `force_full_page_ocr`. Template `[Vision]` scripts can still override individual params per run (including `rapidocr_model_size` and `ocrmac_recognition`, which win over `quality`). Before OCR, both Preview and Run (`_make_load_models_hook`) send `LOAD_MODELS_HELPER` (`"load_models"`) with the exact OCR params, once per run while params match; `vision_docling.load_models` calls `converter.initialize_pipeline(...)` on the single-entry `_converter_cache` so the subsequent OCR call reuses the loaded models.
 
 ---
 
@@ -923,7 +924,7 @@ Checklist for implementers / QA:
 |----------|------|
 | `image_name` | Optional graphic name (`image_list`); empty = **selected graphic** |
 | `insert_into_document` | Default `true` — insert HTML at Writer cursor or Calc cell below anchor |
-| `params` | Optional vision overrides (`engine`, `lang`, …) merged with `vision.*` settings |
+| `params` | Optional vision overrides (`engine`, `ocr_backend`, …) merged with `vision.*` settings |
 
 **Prompt rule:** You must use `domain=vision` delegation (empty `task`) to perform OCR when the venv stack is available — extracts text and structure from the selected graphic and inserts a high-quality representation into the document (no nested sub-agent). Writer, Calc, and Draw: `vision` catalog line in the specialized domain list (only when vision is available). When Writer records the insert (in Record/Wait, or while the user has Track Changes > Record on), the result carries `tracked: true`, `pending_review: true`, and (in Record/Wait) `review_mode` plus the pending-review note in `message`.
 
@@ -934,7 +935,7 @@ Checklist for implementers / QA:
 | Argument | Role |
 |----------|------|
 | `helper` | One of `HELPER_NAMES` |
-| `params` | Helper-specific (`roi`, `lang`, …) |
+| `params` | Helper-specific (`roi`, …) |
 | `source` | `selection` \| graphic from `image_list` \| path from `image_list_nearby_files` |
 
 Host: resolve `source` → bytes → `run_vision` → apply via **same egress** as manual path ([§2.4](#24-applying-results-host-egress)).

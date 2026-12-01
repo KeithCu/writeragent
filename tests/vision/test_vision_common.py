@@ -58,8 +58,8 @@ def test_merge_vision_params_logs_config_read_failure():
     with patch("plugin.framework.config.get_config", side_effect=Exception("config read failed")), patch(
         "plugin.vision.vision_common.log.exception"
     ) as mock_log:
-        merged = merge_vision_params({"lang": "de"})
-        assert merged["lang"] == "de"
+        merged = merge_vision_params({"ocr_backend": "tesseract"})
+        assert merged["ocr_backend"] == "tesseract"
         mock_log.assert_called_once()
 
 
@@ -151,15 +151,13 @@ def test_merge_vision_params_reads_ocr_engine_settings():
         merged = merge_vision_params(None)
         assert merged == {
             "ocr_backend": "tesseract",
-            "lang": "de",
             "quality": "accurate",
             "device": "cpu",
             "rapidocr_detect_orientation": True,
         }
-        overridden = merge_vision_params({"lang": "fr", "rapidocr_model_size": "tiny"})
+        overridden = merge_vision_params({"rapidocr_model_size": "tiny"})
         assert overridden == {
             "ocr_backend": "tesseract",
-            "lang": "fr",
             "quality": "accurate",
             "device": "cpu",
             "rapidocr_detect_orientation": True,
