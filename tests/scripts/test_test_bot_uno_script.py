@@ -12,6 +12,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 from scripts import test_bot_uno as tbu
 from tests.scripts.script_test_support import git
 
@@ -120,6 +122,7 @@ def test_list_branch_uno_files_selects_stem_and_1hop_uno_tests_and_caps_large_ex
     assert "exceed cap (1)" in captured.err
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX executable probe stub")
 def test_main_scales_timeout_honours_env_and_reports_124(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -176,6 +179,7 @@ def test_main_scales_timeout_honours_env_and_reports_124(
     assert rows[2]["per_test_timeout"] == "240"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX executable probe stub")
 def test_main_runs_three_parallel_probes_above_six_files_and_aggregates_failure(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:

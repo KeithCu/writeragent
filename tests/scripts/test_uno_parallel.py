@@ -285,3 +285,32 @@ def test_reap_stale_worker_dirs_removes_dead_pid_only(
     assert killed_under == [stale]
     assert live.is_dir()
     assert unrelated.is_dir()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks require privilege on Windows")
+def test_reap_stale_worker_dirs_skips_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "writeragent-uno-worker-99999999-1-x"
+    link.symlink_to(target)
+
+    killed_under: list[Path] = []
+    monkeypatch.setattr(up, "_pid_is_dead", lambda pid: pid == 99999999)
+    monkeypatch.setattr(lo_kill, "office_pids_under", lambda path: (killed_under.append(Path(path)), [])[1])
+
+    up.reap_stale_worker_dirs(tmp_path)
+    assert killed_under == []
+    assert link.is_symlink()
+    assert target.is_dir()
+
+
+def test_uno_worker_chunks_threshold() -> None:
+    six = [f"tests/writer/test_f{idx}_uno.py" for idx in range(6)]
+    assert up.uno_worker_chunks(six) == [six]
+
+    seven = [f"tests/writer/test_f{idx}_uno.py" for idx in range(7)]
+    chunks = up.uno_worker_chunks(seven)
+    assert len(chunks) == UNO_SHARD_COUNT
+    assert sorted(path for chunk in chunks for path in chunk) == sorted(seven)

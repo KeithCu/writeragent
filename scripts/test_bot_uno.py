@@ -30,19 +30,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from plugin.testing_runner import (  # noqa: E402
-    UNO_SHARD_COUNT,
-    pack_uno_subset,
-)
 from scripts.test_incremental import (  # noqa: E402
     get_branch_changed_files,
     select_uno_files,
 )
 from scripts.uno_parallel import (  # noqa: E402
-    UNO_PARALLEL_THRESHOLD,
     WorkerSpec,
     report_worker_results,
     run_workers,
+    uno_worker_chunks,
 )
 
 DEFAULT_PROBE = Path.home() / "Desktop/Python/wa-pipeline-scripts/uno-probe.sh"
@@ -151,7 +147,7 @@ def main(argv: list[str] | None = None, repo_root: Path = REPO_ROOT) -> int:
     env = os.environ.copy()
     env.setdefault("WRITERAGENT_UNO_TEST_TIMEOUT", str(_TEST_BOT_UNO_TEST_TIMEOUT_SEC))
 
-    chunks = [files] if len(files) <= UNO_PARALLEL_THRESHOLD else pack_uno_subset(files, UNO_SHARD_COUNT)
+    chunks = uno_worker_chunks(files)
     specs: list[WorkerSpec] = []
     for idx, chunk in enumerate(chunks, start=1):
         timeout_args, timeout_sec_msg = _probe_timeout_for(len(chunk), user_timeout)

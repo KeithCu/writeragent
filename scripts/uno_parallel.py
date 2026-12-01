@@ -40,6 +40,12 @@ from scripts import lo_kill, lo_paths  # noqa: E402
 
 # LibreOffice startup dominates below ~6 files, so spawning multiple workers is slower than 1 process.
 UNO_PARALLEL_THRESHOLD = 6
+
+
+def uno_worker_chunks(files: Sequence[str]) -> list[list[str]]:
+    """Split *files* into per-worker groups: one group at <= UNO_PARALLEL_THRESHOLD files, else duration-packed across UNO_SHARD_COUNT workers."""
+    items = list(files)
+    return [items] if len(items) <= UNO_PARALLEL_THRESHOLD else pack_uno_subset(items, UNO_SHARD_COUNT)
 # Give a terminated worker (and uno-probe's exit trap) time to stop its soffice before force-kill.
 _STOP_WAIT_SEC = 5.0
 _INTERRUPT_LOG_TAIL_LINES = 60
@@ -350,12 +356,12 @@ def _pid_is_dead(pid: int) -> bool:
 
 
 def reap_stale_worker_dirs(temp_root: Path | None = None) -> None:
-    """Reap leftover ``writeragent-uno-worker-<pid>-*`` dirs whose parent PID is gone."""
+    """Reap leftover ``writeragent-uno-worker-<pid>-*`` dirs whose parent PID is gone (skipping symlinks)."""
     root = temp_root if temp_root is not None else Path(tempfile.gettempdir())
     if not root.is_dir():
         return
     for entry in root.glob(f"{_WORKER_TMP_PREFIX}*"):
-        if not entry.is_dir():
+        if entry.is_symlink() or not entry.is_dir():
             continue
         match = _WORKER_TMP_PID_RE.match(entry.name)
         if not match:
@@ -417,7 +423,7 @@ def run_lo_uno_files(
                     )
                 )
         else:
-            chunks = [items] if len(items) <= UNO_PARALLEL_THRESHOLD else pack_uno_subset(items, UNO_SHARD_COUNT)
+            chunks = uno_worker_chunks(items)
             for idx, chunk in enumerate(chunks, start=1):
                 specs.append(
                     _make_lo_worker_spec(
