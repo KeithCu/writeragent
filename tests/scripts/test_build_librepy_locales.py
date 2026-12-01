@@ -14,7 +14,7 @@ _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
-from scripts.build_librepy_locales import _extract_python_msgids, _xdl_paths
+from scripts.build_librepy_locales import _extract_python_msgids, _merge_librepy_yaml_into_pot, _write_pot, _xdl_paths
 
 LIBREPY_POT = _REPO / "build" / "generated" / "librepy.pot"
 FULL_POT = _REPO / "locales" / "writeragent.pot"
@@ -72,6 +72,10 @@ def test_librepy_pot_excludes_writeragent_only_string(librepy_pot_msgids: set[st
 @pytest.mark.integration
 def test_librepy_pot_includes_core_string(librepy_pot_msgids: set[str]) -> None:
     assert "Python Settings" in librepy_pot_msgids
+    assert "OCR settings..." in librepy_pot_msgids
+    assert "Run Python Script..." in librepy_pot_msgids
+    assert "Run All" in librepy_pot_msgids
+    assert "Report bug..." in librepy_pot_msgids
 
 
 @pytest.mark.integration
@@ -123,3 +127,26 @@ def test_xdl_paths_filters_to_shipped_dialogs_only(tmp_path: Path) -> None:
     assert not any("scripting.xdl" in p for p in paths)
     assert not any("ChatPanelDialog.xdl" in p for p in paths)
     assert len(paths) == 3
+
+
+def test_merge_librepy_yaml_into_pot_includes_menu_titles_without_manifest(tmp_path: Path) -> None:
+    pot_path = tmp_path / "librepy.pot"
+    _write_pot(set(), str(pot_path))
+    added = _merge_librepy_yaml_into_pot(str(pot_path))
+    assert added > 0
+    msgids = {e.msgid for e in polib.pofile(str(pot_path)) if e.msgid}
+    for expected in (
+        "Run Python Script...",
+        "Edit Python in Cell...",
+        "Insert LaTeX Math...",
+        "Text Analytics...",
+        "Settings",
+        "OCR settings...",
+        "Reset Python Session",
+        "Run All",
+        "Run From Here",
+        "Stop",
+        "Report bug...",
+    ):
+        assert expected in msgids, f"missing menu title {expected!r} in LibrePy pot"
+    assert "WriterAgent global settings" not in msgids

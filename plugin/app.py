@@ -18,9 +18,10 @@ if TYPE_CHECKING:
     from plugin.framework.tool import ToolRegistry
 
 from plugin.bootstrap import bootstrap_extension
+from plugin.framework import i18n
 from plugin.framework.constants import EXTENSION_ID_WRITERAGENT
 from plugin.framework.errors import WriterAgentException
-from plugin.framework.main_shared import get_action_handler, report_action_failure
+from plugin.framework.main_shared import get_action_handler, get_static_menu_text, report_action_failure
 
 log = logging.getLogger(__name__)
 
@@ -205,25 +206,10 @@ def get_menu_text(command: str) -> str | None:
     if not mod_name:
         return None
 
-    from plugin.framework.i18n import _
-
     text = mod.get_menu_text(action) if mod is not None else None
-    if text is None:
-        # Titles are translated at lookup (locale is not ready at import). None keeps
-        # the en-US Addons.xcu string; a raw English literal overwrites the catalog.
-        from plugin._manifest import MENU_TITLES, MODULES
-
-        for m in MODULES:
-            if isinstance(m, dict) and m.get("name") == mod_name:
-                action_titles = m.get("action_titles")
-                if isinstance(action_titles, dict):
-                    text = action_titles.get(action)
-                break
-        if text is None:
-            text = MENU_TITLES.get(command)
     if text is not None:
-        return _(text)
-    return None
+        return i18n._(text)
+    return get_static_menu_text(command)
 
 
 def get_menu_icon(command: str) -> str | None:

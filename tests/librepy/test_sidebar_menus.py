@@ -348,3 +348,52 @@ def test_writeragent_chat_import_failure_falls_back_to_core_menu():
     ):
         show_python_sidebar_hamburger(ctx, frame, button)
     core_menu.assert_called_once_with(ctx, frame, button)
+
+
+def test_librepy_hamburger_and_header_tooltips_use_manifest_and_fallback(monkeypatch):
+    from plugin.librepy.sidebar_menus import _librepy_hamburger_specs
+
+    class _FakeTranslation:
+        def gettext(self, msg: str) -> str:
+            return {
+                "OCR settings...": "OCR 設定...",
+                "Settings": "設定",
+                "Run Python Script...": "Python スクリプトを実行...",
+                "Edit Python in Cell...": "セルの Python を編集...",
+                "Insert LaTeX Math...": "LaTeX 数式を挿入...",
+                "More actions...": "その他の操作...",
+            }.get(msg, msg)
+
+    monkeypatch.setattr("plugin.framework.i18n._translation", _FakeTranslation())
+    labels_by_action = {action: label for label, action, _icon, _when in _librepy_hamburger_specs()}
+    assert labels_by_action["vision.open_settings"] == "OCR 設定..."
+    assert labels_by_action["main.settings"] == "設定"
+    assert labels_by_action["scripting.run_python_dialog"] == "Python スクリプトを実行..."
+
+    ctx = MagicMock()
+    frame = MagicMock()
+    controls = {
+        "btn_hdr_settings": MagicMock(),
+        "btn_python": MagicMock(),
+        "btn_latex": MagicMock(),
+        "btn_hamburger": MagicMock(),
+    }
+    for ctrl in controls.values():
+        ctrl.getModel.return_value = MagicMock()
+
+    with patch("plugin.framework.uno_context.get_extension_url", return_value="file:///ext"):
+        wire_sidebar_header_buttons(ctx, frame, controls, calc_doc=True)
+    assert controls["btn_hdr_settings"].getModel.return_value.HelpText == "設定"
+    assert controls["btn_python"].getModel.return_value.HelpText == "Python スクリプトを実行..."
+    assert controls["btn_latex"].getModel.return_value.HelpText == "セルの Python を編集..."
+    assert controls["btn_hamburger"].getModel.return_value.HelpText == "その他の操作..."
+
+    with patch("plugin.framework.uno_context.get_extension_url", return_value="file:///ext"):
+        wire_sidebar_header_buttons(ctx, frame, controls, calc_doc=False)
+    assert controls["btn_latex"].getModel.return_value.HelpText == "LaTeX 数式を挿入..."
+
+    # Fallback when static lookup fails returns the command id so popups still render.
+    with patch("plugin.framework.main_shared.get_static_menu_text", return_value=None):
+        fallback_specs = _librepy_hamburger_specs()
+    assert fallback_specs
+    assert all(label == action for label, action, _i, _w in fallback_specs)

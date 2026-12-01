@@ -19,7 +19,12 @@ if str(_SCRIPTS) not in sys.path:
 
 from generate_manifest import find_modules, generate_manifest_py, validate_modules
 from manifest_common import write_if_changed
-from manifest_registry import generate_settings_dialog_tabs, patch_description_xml
+from manifest_registry import (
+    collect_menu_titles,
+    generate_settings_dialog_tabs,
+    patch_addons_xcu_titles,
+    patch_description_xml,
+)
 from plugin.framework.errors import ConfigError
 from plugin.framework.module_graph import topo_sort
 
@@ -478,3 +483,123 @@ def test_generate_settings_dialog_tabs_idempotent(tmp_path):
     generate_settings_dialog_tabs(modules, str(out1), str(out2))
     content3 = out2.read_text(encoding="utf-8")
     assert content1 == content3
+
+
+def test_collect_menu_titles_action_overrides_menu_titles_and_manifest_does_not_mutate(tmp_path):
+    modules = [
+        {
+            "name": "core",
+            "menu_titles": {
+                "main.settings": "Settings",
+                "vision.open_settings": "Fallback OCR",
+            },
+        },
+        {
+            "name": "vision",
+            "actions": {
+                "open_settings": {"title": "OCR settings..."},
+            },
+        },
+    ]
+    generate_manifest_py(modules, str(tmp_path / "_manifest.py"))
+    # generate_manifest_py must not strip menu_titles from caller dicts.
+    assert "menu_titles" in modules[0]
+    titles = collect_menu_titles(modules)
+    assert titles == {
+        "main.settings": "Settings",
+        "vision.open_settings": "OCR settings...",
+    }
+
+
+def test_patch_addons_xcu_titles_updates_menubar_toolbar_nested_and_preserves_format(tmp_path):
+    sample = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<oor:component-data xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" oor:name="Addons" oor:package="org.openoffice.Office">\n'
+        '  <node oor:name="AddonUI">\n'
+        '    <node oor:name="OfficeMenuBar">\n'
+        '      <node oor:name="org.extension.writeragent.menubar" oor:op="replace">\n'
+        '        <prop oor:name="Title" oor:type="xs:string">\n'
+        '          <value xml:lang="en-US">WriterAgent</value>\n'
+        '        </prop>\n'
+        '        <!-- Node names M01… control order. -->\n'
+        '        <node oor:name="Submenu">\n'
+        '          <node oor:name="M01" oor:op="replace">\n'
+        '            <prop oor:name="Title">\n'
+        '              <value xml:lang="en-US">Old OCR</value>\n'
+        '            </prop>\n'
+        '            <prop oor:name="URL">\n'
+        '              <value>org.extension.writeragent:vision.open_settings</value>\n'
+        '            </prop>\n'
+        '          </node>\n'
+        '          <node oor:name="M02" oor:op="replace">\n'
+        '            <prop oor:name="Title">\n'
+        '              <value xml:lang="en-US">Untouched Custom</value>\n'
+        '            </prop>\n'
+        '            <prop oor:name="URL">\n'
+        '              <value>org.extension.writeragent:custom.unknown</value>\n'
+        '            </prop>\n'
+        '          </node>\n'
+        '          <node oor:name="M17" oor:op="replace">\n'
+        '            <prop oor:name="Title">\n'
+        '              <value xml:lang="en-US">Old Debug</value>\n'
+        '            </prop>\n'
+        '            <prop oor:name="URL">\n'
+        '              <value>org.extension.writeragent:main.NoOp</value>\n'
+        '            </prop>\n'
+        '            <node oor:name="Submenu">\n'
+        '              <node oor:name="M17a" oor:op="replace">\n'
+        '                <prop oor:name="Title">\n'
+        '                  <value xml:lang="en-US">Old Format Tests</value>\n'
+        '                </prop>\n'
+        '                <prop oor:name="URL">\n'
+        '                  <value>org.extension.writeragent:main.RunFormatTests</value>\n'
+        '                </prop>\n'
+        '              </node>\n'
+        '            </node>\n'
+        '          </node>\n'
+        '        </node>\n'
+        '      </node>\n'
+        '    </node>\n'
+        '    <node oor:name="OfficeToolBar">\n'
+        '      <node oor:name="org.extension.writeragent.toolbar" oor:op="replace">\n'
+        '        <node oor:name="t1" oor:op="replace">\n'
+        '          <prop oor:name="URL">\n'
+        '            <value>org.extension.writeragent:writer.review_prev</value>\n'
+        '          </prop>\n'
+        '          <prop oor:name="Title">\n'
+        '            <value xml:lang="en-US">Old Prev</value>\n'
+        '          </prop>\n'
+        '          <prop oor:name="ImageIdentifier" oor:type="xs:string">\n'
+        '            <value />\n'
+        '          </prop>\n'
+        '        </node>\n'
+        '      </node>\n'
+        '    </node>\n'
+        '  </node>\n'
+        '</oor:component-data>\n'
+    )
+    xcu = tmp_path / "Addons.xcu"
+    xcu.write_text(sample, encoding="utf-8")
+
+    titles = {
+        "vision.open_settings": "OCR & Vision...",
+        "main.NoOp": "Debug",
+        "main.RunFormatTests": "Run format tests",
+        "writer.review_prev": "◀ Prev",
+    }
+    changed = patch_addons_xcu_titles(str(xcu), titles, "org.extension.writeragent:")
+    assert changed == 4
+
+    patched = xcu.read_text(encoding="utf-8")
+    assert "<!-- Node names M01… control order. -->" in patched
+    assert "<value />" in patched
+    assert '<value xml:lang="en-US">WriterAgent</value>' in patched
+    assert '<value xml:lang="en-US">Untouched Custom</value>' in patched
+    assert '<value xml:lang="en-US">OCR &amp; Vision...</value>' in patched
+    assert '<value xml:lang="en-US">Debug</value>' in patched
+    assert '<value xml:lang="en-US">Run format tests</value>' in patched
+    assert '<value xml:lang="en-US">◀ Prev</value>' in patched
+
+    # Second run is a byte-identical no-op.
+    assert patch_addons_xcu_titles(str(xcu), titles, "org.extension.writeragent:") == 0
+    assert xcu.read_text(encoding="utf-8") == patched

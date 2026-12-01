@@ -22,6 +22,8 @@ import unohelper
 from com.sun.star.frame import DispatchDescriptor, XDispatch, XDispatchProvider
 from com.sun.star.lang import XInitialization, XServiceInfo
 
+from plugin.framework import i18n
+from plugin.framework.errors import best_effort
 from plugin.framework.url_utils import matches_extension_dispatch_url
 
 _ACTION_HANDLERS: dict[str, Callable[..., Any]] = {}
@@ -80,6 +82,39 @@ def register_action_handler(module_name: str, action_name: str, handler_func: Ca
 def get_action_handler(command: str) -> Callable[..., Any] | None:
     """Get a registered action handler by command string."""
     return _ACTION_HANDLERS.get(command)
+
+
+def get_static_menu_text(command: str) -> str | None:
+    """Return the translated static menu title for *command* from plugin._manifest, or None.
+
+    Titles are translated at lookup because the locale is not ready at import.
+    Returning None keeps the en-US Addons.xcu string; a raw English literal would
+    overwrite the catalog.
+    """
+    dot = command.find(".")
+    if dot <= 0:
+        return None
+    mod_name, action = command[:dot], command[dot + 1 :]
+
+    # Generated at build time; loaded at lookup so imports work before manifest generation.
+    from plugin._manifest import MENU_TITLES, MODULES
+
+    text: str | None = None
+    for m in cast("list[dict[str, Any]]", MODULES):
+        if m.get("name") == mod_name:
+            text = cast("dict[str, str]", m.get("action_titles", {})).get(action)
+            break
+    if text is None:
+        text = cast("dict[str, str]", MENU_TITLES).get(command)
+    if text is not None:
+        return i18n._(text)
+    return None
+
+
+def get_menu_label(command: str) -> str:
+    """Return the translated display label for *command*, falling back to *command* if lookup fails."""
+    # Popup menus still need a string if _manifest is missing or lookup raises.
+    return best_effort(lambda: get_static_menu_text(command), f"menu label for {command}") or command
 
 
 def _show_error_report(ctx: Any, detail: str, report_title: str, exc: BaseException) -> None:

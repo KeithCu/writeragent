@@ -47,7 +47,9 @@ from scripts.manifest_registry import patch_description_xml  # noqa: E402
 LIBREPY_BUNDLE_DIR = "build/bundle-librepy"
 LIBREPY_EXTENSION_ID = "org.extension.librepy"
 LIBREPY_MANIFEST = "build/generated/_manifest_librepy.py"
-LIBREPY_MANIFEST_MODULES: tuple[str, ...] = ("scripting", "vision")
+# core, notebook, and writer are listed for menu titles only (SettingsDialog tabs
+# and config_dialog come from scripting and vision); none ship a ModuleBase in LibrePy.
+LIBREPY_MANIFEST_MODULES: tuple[str, ...] = ("core", "notebook", "scripting", "vision", "writer")
 
 
 class BuildError(Exception):

@@ -24,23 +24,22 @@ from pathlib import Path
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
+_SCRIPTS_DIR = os.path.join(PROJECT_ROOT, "scripts")
+if _SCRIPTS_DIR not in sys.path:
+    # manifest_registry imports sibling modules (manifest_xdl) by bare name.
+    sys.path.append(_SCRIPTS_DIR)
 
 import polib
 
-from scripts.build_librepy_oxt import LIBREPY_DIALOG_FILES, LIBREPY_GENERATED_DIALOG_FILES
-from scripts.generate_manifest import _filter_librepy_config
-from scripts.librepy_bundle_paths import collect_librepy_plugin_paths
-
+from scripts.build_librepy_oxt import LIBREPY_DIALOG_FILES, LIBREPY_GENERATED_DIALOG_FILES, LIBREPY_MANIFEST_MODULES
 from scripts.compile_translations import compile_po
+from scripts.generate_manifest import _filter_librepy_config, load_sorted_modules
+from scripts.librepy_bundle_paths import collect_librepy_plugin_paths
+from scripts.manifest_registry import collect_menu_titles
 
 LIBREPY_POT = os.path.join(PROJECT_ROOT, "build", "generated", "librepy.pot")
 LIBREPY_LOCALES_OUT = os.path.join(PROJECT_ROOT, "build", "generated", "locales")
 SOURCE_LOCALES = os.path.join(PROJECT_ROOT, "locales")
-
-_LIBREPY_MODULE_YAMLS = (
-    os.path.join(PROJECT_ROOT, "plugin", "scripting", "module.yaml"),
-    os.path.join(PROJECT_ROOT, "plugin", "vision", "module.yaml"),
-)
 
 _XDL_ATTR_PATTERNS = (
     r'dlg:value="([^"]+)"',
@@ -144,22 +143,17 @@ def _write_pot(msgids: set[str], pot_path: str) -> None:
 
 
 def _merge_librepy_yaml_into_pot(pot_path: str) -> int:
-    """Add scripting/vision module.yaml strings (librepy_exclude keys omitted)."""
-    import yaml
-
+    """Add LibrePy module.yaml config strings (librepy_exclude omitted) and menu titles."""
+    modules = load_sorted_modules(project_root=PROJECT_ROOT, filter_names=LIBREPY_MANIFEST_MODULES)
     msgids: list[str] = []
-    for ypath in _LIBREPY_MODULE_YAMLS:
-        if not os.path.isfile(ypath):
-            print(f"Warning: missing module.yaml: {ypath}", file=sys.stderr)
+    for mod in modules:
+        if mod.get("name") == "main":
             continue
-        with open(ypath, encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
-        if not isinstance(data, dict):
-            continue
-        if "config" in data and isinstance(data["config"], dict):
-            data = dict(data)
+        data = dict(mod)
+        if isinstance(data.get("config"), dict):
             data["config"] = _filter_librepy_config(data["config"])
         msgids.extend(_collect_strings_from_module_yaml_from_data(data))
+    msgids.extend(collect_menu_titles(modules).values())
 
     pot = polib.pofile(pot_path)
     existing = {e.msgid for e in pot}

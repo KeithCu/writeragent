@@ -1,10 +1,15 @@
-"""Registry generation: SettingsDialog tabs, manifest.xml, description.xml, update feeds.
+"""Registry generation: SettingsDialog tabs, manifest.xml, description.xml, Addons.xcu titles, update feeds.
 
-Menus and accelerators are hand-written in extension/ and extension-core/ (Addons.xcu, Accelerators.xcu).
+Menu structure and accelerators are hand-written in extension/ and extension-core/
+(Addons.xcu, Accelerators.xcu); en-US Title values in Addons.xcu are patched from
+module.yaml action titles and plugin/framework/module.yaml menu_titles.
 """
 
 import os
+from typing import Any
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
+from xml.sax import saxutils
 
 from manifest_xdl import _pretty_name
 from scripts.manifest_common import (
@@ -355,6 +360,128 @@ def patch_description_xml(extension_dir):
 
     _write_if_changed(desc_path, content)
     print("  Generated description.xml with version %s" % EXTENSION_VERSION)
+
+
+def collect_menu_titles(modules) -> dict[str, str]:
+    """Collect command -> en-US title from module.yaml actions and menu_titles.
+
+    Action titles take precedence over framework ``menu_titles``, matching runtime
+    lookup in ``plugin.framework.main_shared.get_static_menu_text``.
+    """
+    titles: dict[str, str] = {}
+    for m in modules:
+        raw_titles = m.get("menu_titles")
+        if isinstance(raw_titles, dict):
+            for cmd, title in raw_titles.items():
+                if isinstance(title, str):
+                    titles[cmd] = title
+    for m in modules:
+        mod_name = m.get("name", "")
+        actions = m.get("actions")
+        if mod_name and isinstance(actions, dict):
+            for action_name, action_def in actions.items():
+                if isinstance(action_def, dict) and isinstance(action_def.get("title"), str):
+                    titles[f"{mod_name}.{action_name}"] = action_def["title"]
+    return titles
+
+
+def patch_addons_xcu_titles(addons_path: str, menu_titles: dict[str, str], protocol: str) -> int:
+    """Patch en-US ``Title`` values in an Addons.xcu file from *menu_titles*.
+
+    Only ``<node>`` elements with a direct child ``URL`` starting with *protocol*
+    whose command is in *menu_titles* and whose ``Title`` ``<value>`` carries
+    ``xml:lang="en-US"`` are updated (bare ``<value>`` tags without
+    ``xml:lang="en-US"`` are skipped). Menubar roots, separators, formatting,
+    indentation, and comments are preserved byte-for-byte.
+    """
+    with open(addons_path, "rb") as fh:
+        raw = fh.read()
+
+    node_stack: list[dict[str, Any]] = []
+    elem_depth = 0
+    replacements: list[tuple[int, int, bytes]] = []
+    updated = 0
+
+    parser = expat.ParserCreate()
+
+    def start_element(name: str, attrs: dict[str, str]) -> None:
+        nonlocal elem_depth
+        elem_depth += 1
+        if name == "node":
+            node_stack.append({
+                "depth": elem_depth,
+                "prop": None,
+                "url_parts": None,
+                "url": None,
+                "title_start": None,
+                "title_span": None,
+            })
+        elif node_stack:
+            top = node_stack[-1]
+            if name == "prop" and elem_depth == top["depth"] + 1:
+                top["prop"] = attrs.get("oor:name")
+            elif name == "value" and elem_depth == top["depth"] + 2:
+                if top["prop"] == "URL":
+                    top["url_parts"] = []
+                elif top["prop"] == "Title" and attrs.get("xml:lang") == "en-US":
+                    top["title_start"] = parser.CurrentByteIndex
+
+    def char_data(data: str) -> None:
+        if node_stack and node_stack[-1]["url_parts"] is not None:
+            node_stack[-1]["url_parts"].append(data)
+
+    def end_element(name: str) -> None:
+        nonlocal elem_depth, updated
+        if node_stack:
+            top = node_stack[-1]
+            if name == "value" and elem_depth == top["depth"] + 2:
+                if top["url_parts"] is not None:
+                    top["url"] = "".join(top["url_parts"]).strip()
+                    top["url_parts"] = None
+                elif top["title_start"] is not None:
+                    top["title_span"] = (top["title_start"], parser.CurrentByteIndex)
+                    top["title_start"] = None
+            elif name == "prop" and elem_depth == top["depth"] + 1:
+                top["prop"] = None
+            elif name == "node" and elem_depth == top["depth"]:
+                node = node_stack.pop()
+                url = node["url"]
+                title_span = node["title_span"]
+                if url and title_span and url.startswith(protocol):
+                    cmd = url[len(protocol):]
+                    if cmd in menu_titles:
+                        start_idx, end_idx = title_span
+                        tag_end = raw.index(b">", start_idx)
+                        escaped = saxutils.escape(menu_titles[cmd]).encode("utf-8")
+                        if raw[tag_end - 1 : tag_end] == b"/":
+                            open_tag = raw[start_idx : tag_end - 1].rstrip()
+                            rep_start, rep_end = start_idx, tag_end + 1
+                            rep_bytes = open_tag + b">" + escaped + b"</value>"
+                        else:
+                            rep_start, rep_end = tag_end + 1, end_idx
+                            rep_bytes = escaped
+                        if raw[rep_start:rep_end] != rep_bytes:
+                            replacements.append((rep_start, rep_end, rep_bytes))
+                            updated += 1
+        elem_depth -= 1
+
+    parser.StartElementHandler = start_element
+    parser.CharacterDataHandler = char_data
+    parser.EndElementHandler = end_element
+    parser.Parse(raw, True)
+
+    if not replacements:
+        return 0
+
+    out = bytearray(raw)
+    for rep_start, rep_end, rep_bytes in sorted(replacements, reverse=True):
+        out[rep_start:rep_end] = rep_bytes
+
+    patched_bytes = bytes(out)
+    ET.fromstring(patched_bytes)
+    _write_if_changed(addons_path, patched_bytes, mode="wb")
+    print(f"  Patched {updated} menu title(s) in {os.path.basename(addons_path)}")
+    return updated
 
 
 def generate_update_xml(root_dir, feed="update.xml"):

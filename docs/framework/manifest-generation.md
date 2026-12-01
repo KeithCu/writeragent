@@ -6,7 +6,7 @@ This document describes how extension manifests and dialog definitions are gener
 
 The build target `make manifest` (`scripts/generate_manifest.py`) scans plugin module declarations and generates the runtime module manifest and dialog files.
 
-For LibrePy (`make manifest-core`), a slim manifest is produced containing only the core scripting and vision modules (`--modules scripting vision --skip-writeragent-extension`).
+For LibrePy (`make manifest-core`), a slim manifest is produced with `--modules core notebook scripting vision writer --skip-writeragent-extension` (only `scripting` and `vision` emit dialog UI; `core`, `notebook`, and `writer` are included for their menu titles).
 
 ## Inputs
 
@@ -24,6 +24,7 @@ For LibrePy (`make manifest-core`), a slim manifest is produced containing only 
 - `extension/Dialogs/dialog.xlb`: Catalog of dialog IDs updated to include standalone dialogs.
 - `extension/description.xml`: Extension description containing current version from `plugin/version.py`.
 - `extension/META-INF/manifest.xml`: UNO component registration entries (WriterAgent build only).
+- `extension/Addons.xcu` / `extension-core/Addons.xcu`: `en-US` `Title` values patched from `module.yaml` action titles and `menu_titles` (WriterAgent on `make manifest`, LibrePy on `make manifest-core`).
 
 ## Settings Tabs and Saved Fields
 

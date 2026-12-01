@@ -193,21 +193,52 @@ def test_librepy_hamburger_specs_parity_with_addons_xcu():
     from plugin.librepy.sidebar_menus import _librepy_hamburger_specs
 
     root = ET.parse(_ADDONS_XCU).getroot()
-    menubar_urls: set[str] = set()
+    menubar_titles: dict[str, str] = {}
     for node in root.iter("node"):
         if node.get(_OOR_NAME) == "org.extension.librepy.menubar":
             for item in node.iter("node"):
-                for prop in item.findall("prop"):
-                    if prop.get(_OOR_NAME) == "URL":
-                        val = prop.find("value")
-                        if val is not None and val.text:
-                            u = val.text.strip()
-                            if u != "private:separator":
-                                menubar_urls.add(u)
+                u = _prop_text(item, "URL")
+                if u and u != "private:separator":
+                    title = _prop_text(item, "Title")
+                    assert title is not None, f"Missing Title for {u}"
+                    menubar_titles[u] = title
 
-    specs_urls = {
-        f"org.extension.librepy:{action}"
-        for _, action, _, _ in _librepy_hamburger_specs()
+    specs = _librepy_hamburger_specs()
+    specs_by_url = {
+        f"org.extension.librepy:{action}": label
+        for label, action, _, _ in specs
         if not action.startswith("notebook.")
     }
-    assert specs_urls == menubar_urls
+    assert set(specs_by_url) == set(menubar_titles)
+    assert specs_by_url == menubar_titles
+
+
+def test_static_menu_titles_match_librepy_addons_xcu():
+    import sys
+
+    scripts_dir = str(_REPO_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+
+    from generate_manifest import load_sorted_modules
+    from manifest_registry import collect_menu_titles
+    from scripts.build_librepy_oxt import LIBREPY_MANIFEST_MODULES
+
+    yaml_titles = collect_menu_titles(load_sorted_modules(filter_names=LIBREPY_MANIFEST_MODULES))
+
+    root = ET.parse(_ADDONS_XCU).getroot()
+    menubar = _find_menubar(root)
+    assert _prop_text(menubar, "Title") == "LibrePy"
+
+    prefix = "org.extension.librepy:"
+    seen_cmds: set[str] = set()
+    for item in menubar.iter("node"):
+        url = _prop_text(item, "URL")
+        if not url or url == "private:separator" or not url.startswith(prefix):
+            continue
+        cmd = url[len(prefix) :]
+        seen_cmds.add(cmd)
+        assert cmd in yaml_titles, f"Missing module.yaml menu title for LibrePy command {cmd}"
+        xcu_title = _prop_text(item, "Title")
+        assert xcu_title == yaml_titles[cmd], f"{cmd}: LibrePy Addons.xcu Title {xcu_title!r} != yaml {yaml_titles[cmd]!r}"
+    assert seen_cmds
