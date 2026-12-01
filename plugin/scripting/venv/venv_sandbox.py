@@ -1103,20 +1103,14 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
     """
     hint = ""
     if "wa.help(" not in message:
-        if (
-            "Forbidden function evaluation: 'dir' " in message
-            or "name 'dir' is not defined" in message
-        ):
-            hint = "use wa.help(name) instead (or wa.help() to list namespaces)."
+        for needle, entry in _ERROR_FIX_HINTS:
+            if needle in message:
+                hint = f"{entry}."
+                break
         else:
-            for needle, entry in _ERROR_FIX_HINTS:
-                if needle in message:
-                    hint = f"{entry}."
-                    break
-            else:
-                match = _BLOCKED_IMPORT_RE.match(message)
-                if match:
-                    hint = f"{_blocked_import_hint(match.group(1))}."
+            match = _BLOCKED_IMPORT_RE.match(message)
+            if match:
+                hint = f"{_blocked_import_hint(match.group(1))}."
     if not hint:
         return message, ""
     return f"{message.rstrip('.')} — {hint}", hint
