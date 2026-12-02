@@ -1239,7 +1239,7 @@ def test_full_export_of_split_copy_reads_its_own_flat_odf():
         'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">'
         '<office:automatic-styles>'
         '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">'
-        '<style:paragraph-properties fo:color="#111111"/>'
+        '<style:text-properties fo:color="#111111"/>'
         '</style:style>'
         '</office:automatic-styles></office:document>'
     )
@@ -1249,7 +1249,7 @@ def test_full_export_of_split_copy_reads_its_own_flat_odf():
         'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">'
         '<office:automatic-styles>'
         '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">'
-        '<style:paragraph-properties fo:font-weight="bold"/>'
+        '<style:text-properties fo:font-weight="bold"/>'
         '</style:style>'
         '</office:automatic-styles></office:document>'
     )
@@ -1816,3 +1816,51 @@ def test_doc_has_tab_finds_shape_tab_and_skips_textless_shapes():
     text_shape.getString.return_value = "ab"
     text.createEnumeration.return_value = FakeUnoEnum([para])
     assert _doc_has_tab(doc) is False
+
+
+def test_para_char_bg_kinds_distinguishes_direct_highlight_from_shading_and_skips_inherited():
+    from plugin.writer import html_export as hx
+
+    class _State:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    def _el(is_para: bool, hl: int, bg: int, hl_state: str, bg_state: str):
+        el = MagicMock()
+        el.supportsService.side_effect = lambda svc: is_para and svc == "com.sun.star.text.Paragraph"
+        el.getPropertyValues.return_value = (hl, bg)
+        el.getPropertyStates.return_value = (_State(hl_state), _State(bg_state))
+        return el
+
+    hl_para = _el(True, 0xFFFF00, -1, "DIRECT_VALUE", "DEFAULT_VALUE")
+    bg_para = _el(True, -1, 0xD9D9D9, "DEFAULT_VALUE", "DIRECT_VALUE")
+    inherited_para = _el(True, -1, 0xEEEEEE, "DEFAULT_VALUE", "DEFAULT_VALUE")
+    plain_para = _el(True, -1, -1, "DEFAULT_VALUE", "DEFAULT_VALUE")
+    table_el = _el(False, 0x112233, -1, "DIRECT_VALUE", "DEFAULT_VALUE")
+
+    doc = MagicMock()
+    doc.getText.return_value.createEnumeration.return_value = FakeUnoEnum([
+        hl_para,
+        inherited_para,
+        table_el,
+        plain_para,
+        bg_para,
+    ])
+
+    assert hx._para_char_bg_kinds(doc) == [(True, "#ffff00"), (False, "#d9d9d9")]
+    inherited_para.getPropertyStates.assert_called_once_with(("CharHighlight", "CharBackColor"))
+    plain_para.getPropertyStates.assert_not_called()
+
+    copy_doc = MagicMock()
+    live_doc = MagicMock()
+    maps = hx._AutostyleMaps(overrides={"P1": "char-background:#ffff00"})
+    with (
+        patch.object(hx, "_export_xhtml", return_value='<html><body><p class="paragraph-P1">Hi</p></body></html>'),
+        patch.object(hx, "_autostyle_maps", return_value=maps),
+        patch.object(hx, "_para_char_bg_kinds", return_value=[(True, "#ffff00")]) as bg_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<p>Hi</p>") as post,
+    ):
+        hx._export_semantic(copy_doc, read_ruby=False, live_doc=live_doc)
+
+    bg_walk.assert_called_once_with(live_doc)
+    assert post.call_args.kwargs["para_char_bg_kinds"] == [(True, "#ffff00")]

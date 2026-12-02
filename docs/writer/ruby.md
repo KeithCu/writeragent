@@ -3,7 +3,7 @@
 Ruby in Writer is **not** a text field. `field_list` stays 0; `TextField.Ruby` is unregistered. The model is:
 
 - `TextPortionType="Ruby"` start/end marks
-- Start mark carries `RubyText`, `RubyIsAbove`, `RubyAdjust` and has empty `getString()`
+- Start mark carries `RubyText`, `RubyPosition`, `RubyAdjust`, `RubyCharStyleName` and has empty `getString()`
 - Base is a normal `Text` run
 - Paragraph `getString()` is **base only** (`漢字です` when the reading is `かんじ`)
 
@@ -18,20 +18,20 @@ Surgical edit already treats Ruby as offset-unsafe (`edit_review.py`). Leave tha
 
 ## Write (`apply_content`)
 
-StarWriter HTML import concatenates ruby children (`前漢字かんじ後`, no Ruby portions). Before import, `<ruby>…<rt>…</rt></ruby>` is replaced by a `[[WA-RUBY:<nonce>:<i>]]` placeholder before the **base** (`ruby_placeholders`). After import, `field_restore.find_tokens` locates each token (in body, table cells, or frames), deletes it, and sets `RubyText` / `RubyIsAbove` / `RubyAdjust` on the following base characters (`_place_ruby`).
+StarWriter HTML import concatenates ruby children (`前漢字かんじ後`, no Ruby portions). Before import, `<ruby>…<rt>…</rt></ruby>` is replaced by a `[[WA-RUBY:<nonce>:<i>]]` placeholder before the **base** (`ruby_placeholders`). After import, `field_restore.find_tokens` locates each token (in body, table cells, or frames), deletes it, and sets `RubyText` / `RubyPosition` / `RubyAdjust` / `RubyCharStyleName` on the following base characters (`_place_ruby`).
 
 ```html
 <p>前<ruby>漢字<rt>かんじ</rt></ruby>後</p>
 ```
 
-becomes body `前漢字後` with Ruby marks, and a later get emits `<ruby>/<rt>` again. An under ruby keeps `<ruby style="ruby-position: under">`; the import writes `RubyIsAbove` from that. When a token is not found or its following text does not match the base, the mismatch is logged and the base stays plain.
+becomes body `前漢字後` with Ruby marks, and a later get emits `<ruby>/<rt>` again. The import sets `RubyPosition` from the last `ruby-position` declaration (`over` 0, `under` 1, `inter-character` 2); `RubyIsAbove` is a view of the same field, so it is not written. When a token is not found or its following text does not match the base, the mismatch is logged and the base stays plain.
 
 Format-preserving (plain-text) replace of the base does not drop existing ruby: `setString` is skipped when characters match, so the Ruby portions stay.
 
 ## Limitations
 
 - **Frames and footnotes:** read walks body paragraphs and table cells only; ruby inside text frames or footnotes is not rewritten to `<ruby>` on read.
-- **Alignment and reading style:** write sets `RubyIsAbove` from `ruby-position: under`, writes `RubyAdjust` as a constant (`0`), and does not preserve a separate character style on the reading.
+- **Alignment and reading style:** write maps the last `ruby-align` declaration to `RubyAdjust` (`left`/`start` 0, `center` 1, `right`/`end` 2, `space-between` 3, `space-around` 4) and `data-lo-ruby-style` to `RubyCharStyleName`.
 - **Supported HTML shape:** only single-`<rt>` `<ruby>base<rt>reading</rt></ruby>` is converted; multiple `<rt>` pairs, `<rb>`/`<rtc>`, and nested `<ruby>` are not parsed into separate ruby spans.
 
 ## Unchanged / out of scope
