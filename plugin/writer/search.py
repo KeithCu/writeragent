@@ -162,6 +162,8 @@ class MatchMode:
 
     case_sensitive means letters must match the needle's case.
     folded means straight/curly quotes and hyphen/dash variants match each other.
+    decoded_entities means the needle matched only after HTML character references were
+    decoded, so callers diff against the decoded old_content.
     Spaces always fold because normalize_search_string_for_find already collapsed
     the needle's whitespace.
     """
@@ -1458,9 +1460,11 @@ def find_anchor_span(
     deletions = TrackedDeletions(doc)
     saw_different_text = False
     last_end = match_modes(end_string, case_sensitive)[-1]
-    for candidate, allow_nfd, _is_decoded in _literal_needle_variants(end_string):
+    last_decoded = False
+    for candidate, allow_nfd, is_decoded in _literal_needle_variants(end_string):
         end_modes = match_modes(candidate, case_sensitive)
         last_end = end_modes[-1]
+        last_decoded = is_decoded
         for mode in end_modes:
             ends = iter_literal_ranges(
                 doc, candidate, mode, deletions, after=start.getStart(), all_candidates=True, allow_nfd=allow_nfd
@@ -1470,6 +1474,7 @@ def find_anchor_span(
                 combined = MatchMode(
                     start_mode.case_sensitive and mode.case_sensitive,
                     start_mode.folded or mode.folded,
+                    decoded_entities=start_mode.decoded_entities or is_decoded,
                 )
                 return cursor, kind, combined
             if kind == "different_text":
@@ -1478,6 +1483,7 @@ def find_anchor_span(
     combined_miss = MatchMode(
         start_mode.case_sensitive and last_end.case_sensitive,
         start_mode.folded or last_end.folded,
+        decoded_entities=start_mode.decoded_entities or last_decoded,
     )
     return None, _miss_kind(saw_different_text), combined_miss
 
