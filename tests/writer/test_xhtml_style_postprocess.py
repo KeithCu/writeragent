@@ -1526,12 +1526,10 @@ def test_bookmark_ranges_mid_paragraph_with_tabs_and_line_breaks():
     )
     out = xhtml_to_semantic_html(xhtml, bookmark_ranges=parse_fodt_bookmark_ranges(fodt))
     assert (
-        '<a id="TabPos"/>Supplier<span style="position:absolute;left:3cm;">shall deliver'
-        '<span data-lo-bookmark-end="TabPos"/> the Goods.</span>'
+        '<a id="TabPos"/>Supplier\tshall deliver<span data-lo-bookmark-end="TabPos"/> the Goods.'
     ) in out, out
     assert (
-        '<a id="TabNbsp"/>Supplier<span>&#160;shall deliver'
-        '<span data-lo-bookmark-end="TabNbsp"/> the Goods.</span>'
+        '<a id="TabNbsp"/>Supplier\tshall deliver<span data-lo-bookmark-end="TabNbsp"/> the Goods.'
     ) in out, out
     assert (
         '<a id="TabZero"/>Supplier\tshall deliver<span data-lo-bookmark-end="TabZero"/> the Goods.'

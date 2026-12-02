@@ -1598,7 +1598,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     def _emit_tab(self, *, span_open: bool) -> None:
         """Emit a restored tab from a ``tabHandling`` span and update block/parser state."""
         self._block_stack[-1].has_tab_handling = True
-        self._out.append("\t")
+        self._bookmarks.emit_text("\t", self._out)
         self._prev_char = "\t"
         if span_open:
             self._tab_span_depth += 1
@@ -1678,15 +1678,13 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 prev_char=self._prev_char,
                 skip_para_start=self._in_plain_p(outside_tab_span=False),
             )
-        orig_data = data
         if data:
             self._prev_char = data[-1]
             if self._math_depth == 0:
                 data = escape_literal_backslashes(data)
         if record_br_nl:
             self._block_stack[-1].br_newline_indices.append(len(self._out))
-        super().handle_data(data)
-        self._bookmarks.emit_text(orig_data, self._out)
+        self._bookmarks.emit_text(data, self._out)
 
     def handle_entityref(self, name: str) -> None:
         # crosshair: off

@@ -1441,6 +1441,11 @@ def range_replace_lock(
     carried_images = image_placeholders.carried_image_names(content, doc)
     carried_fields = field_restore.carried_field_counts(content)
     carried_bookmarks = _carried_anchor_ids(content)
+    carried_range_bookmarks = (
+        frozenset(r.name for r in html_import_styles.prepare_bookmarks_for_import(content, "").ranges)
+        if content and "data-lo-bookmark-end" in content.lower()
+        else frozenset()
+    )
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
     has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
     blocked: list[RangeObject] = []
@@ -1452,9 +1457,11 @@ def range_replace_lock(
         if obj.kind == "field" and obj.name and carried_fields[obj.name] > 0:
             carried_fields[obj.name] -= 1
             continue
-        # StarWriter HTML import restores <a id="name"/> as a point bookmark; range bookmarks
-        # collapse to points on HTML import, so only collapsed bookmarks count as preserved.
+        # Point bookmarks survive via <a id="name"/>; range bookmarks survive when
+        # <span data-lo-bookmark-end="name"/> is also carried.
         if obj.kind == "point_bookmark" and obj.name and obj.name in carried_bookmarks:
+            continue
+        if obj.kind == "bookmark" and obj.name and obj.name in carried_range_bookmarks:
             continue
         if obj.kind == "math" and carried_math > 0:
             carried_math -= 1

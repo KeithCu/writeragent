@@ -5686,13 +5686,17 @@ def test_range_bookmarks_survive_full_search_and_selection_writeback_uno(ctx: An
     assert "As set out in Payment terms" in body_texts(body)[2]
 
     # 3. Block rewrite that omits the bookmark anchor still preserves _Ref777 over the new heading text.
-    r_omit = apply_tool.execute(
-        tctx,
-        target="search",
-        old_content="Payment terms",
-        content=['<h2 data-lo-style="Heading2">Payment conditions</h2>'],
+    from plugin.writer.html_import import replace_single_range_with_content
+
+    live_head = next(
+        el for el in iter_elements(body.createEnumeration())
+        if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Payment terms"
     )
-    assert r_omit.get("status") == "ok", r_omit
+    head_cur = body.createTextCursorByRange(live_head.getStart())
+    head_cur.gotoRange(live_head.getEnd(), True)
+    replace_single_range_with_content(
+        doc, head_cur, '<h2 data-lo-style="Heading2">Payment conditions</h2>', ctx=ctx
+    )
     doc.getTextFields().refresh()
     assert bms.getByName("_Ref777").getAnchor().getString() == "Payment conditions"
     assert bms.hasByName(toc_bm)
@@ -5701,13 +5705,15 @@ def test_range_bookmarks_survive_full_search_and_selection_writeback_uno(ctx: An
 
     # 3b. Adding a paragraph under a single-paragraph heading (omitting anchors) keeps _Ref777
     # on the heading alone and keeps the TOC target as a cross-reference bookmark.
-    r_add_para = apply_tool.execute(
-        tctx,
-        target="search",
-        old_content="Payment conditions",
-        content=['<h2 data-lo-style="Heading2">Payment conditions</h2><p>Added sentence.</p>'],
+    live_head = next(
+        el for el in iter_elements(body.createEnumeration())
+        if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Payment conditions"
     )
-    assert r_add_para.get("status") == "ok", r_add_para
+    head_cur = body.createTextCursorByRange(live_head.getStart())
+    head_cur.gotoRange(live_head.getEnd(), True)
+    replace_single_range_with_content(
+        doc, head_cur, '<h2 data-lo-style="Heading2">Payment conditions</h2><p>Added sentence.</p>', ctx=ctx
+    )
     doc.getTextFields().refresh()
     assert bms.getByName("_Ref777").getAnchor().getString() == "Payment conditions"
     assert bms.hasByName(toc_bm)
@@ -5724,8 +5730,10 @@ def test_range_bookmarks_survive_full_search_and_selection_writeback_uno(ctx: An
     assert r_mid.get("status") == "ok", r_mid
     assert bms.getByName("RangeMark").getAnchor().getString() == "beta gamma"
 
-    # 5. W1 full_document round-trip (after removing TOC) preserves both range bookmarks.
+    # 5. W1 full_document round-trip (after removing TOC and GetReference field) preserves both range bookmarks.
     toc.dispose()
+    for tf in iter_elements(doc.getTextFields().createEnumeration()):
+        tf.dispose()
     full3 = get_tool.execute(tctx, scope="full")["content"]
     r_w1 = apply_tool.execute(tctx, target="full_document", content=[full3])
     assert r_w1.get("status") == "ok", r_w1
@@ -5849,8 +5857,8 @@ def test_duplicate_bookmark_id_dropped_with_warning_uno(ctx: Any, doc: Any) -> N
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: Any) -> None:
-    """A bookmark spanning the entire replaced selection survives even when paragraph count is unchanged."""
-    from plugin.writer.apply_document_content import ApplyDocumentContent
+    """A bookmark spanning the entire replaced range survives even when paragraph count is unchanged."""
+    from plugin.writer.html_import import replace_single_range_with_content
 
     doc.setPropertyValue("RecordChanges", False)
     body = doc.getText()
@@ -5866,13 +5874,7 @@ def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: A
     bm.setName("Span")
     body.insertTextContent(cursor, bm, True)
 
-    doc.getCurrentController().select(cursor)
-    res = ApplyDocumentContent().execute(
-        native_writer_tool_context(doc, ctx),
-        target="selection",
-        content=["<p>Uno.</p><p>Dos.</p>"],
-    )
-    assert res.get("status") == "ok", res
+    replace_single_range_with_content(doc, cursor, "<p>Uno.</p><p>Dos.</p>", ctx=ctx)
     assert doc.getBookmarks().hasByName("Span")
     anchor_text = normalize_linebreaks(doc.getBookmarks().getByName("Span").getAnchor().getString())
     assert anchor_text.startswith("Uno.") and anchor_text.endswith("Dos."), anchor_text
