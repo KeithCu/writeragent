@@ -1086,7 +1086,6 @@ _OP_XFAIL: dict[RoundTripOp, str] = {
     "span": "a selection that ends inside a paragraph splits that paragraph",
 }
 
-_HEADING_SPACING = "headings are written back with a different top and bottom margin"
 _IMAGE_SPACING = "a paragraph holding an image is written back with a 0.5 cm bottom margin"
 _ADJACENT_IDS = "adjacent lists with separate list ids are written back as one list"
 _PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply"
@@ -1104,7 +1103,6 @@ _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be ma
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
-_LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an a_<num>__<title> bookmark"
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
@@ -1183,7 +1181,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("superscript", "paragraph"): _SUPER,
-    ("headings", "paragraph"): _HEADING_SPACING,
     ("word_contract_docx", "paragraph"): _HEADING_BOOKMARK,  # first of several; also ADDRESSING-06, NOTES-04, NOTES-08
     ("word_legal_headings_docx", "paragraph"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "paragraph"): _WORD_SHAPES_BLOCK,
@@ -1206,7 +1203,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W6 selection (list) ---
     ("empty_list_item", "list"): "LISTS-11: an empty list item gains a space on list write",
     ("frame_in_list_item", "list"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
-    ("list_numbered_headings", "list"): _LIST_HEADINGS,
 }
 
 

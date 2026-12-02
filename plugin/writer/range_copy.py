@@ -389,9 +389,8 @@ def _clone_missing_paragraph_style(
     return True
 
 
-_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = (
-    _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES + ("NumberingStyleName",)
-)
+_PAINTED_PARA_PROPERTIES: tuple[str, ...] = _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES
+_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = _PAINTED_PARA_PROPERTIES + ("NumberingStyleName",)
 
 
 def _sync_existing_paragraph_style(
@@ -537,7 +536,7 @@ def paint_direct_formatting(
 
     def paint_paragraph() -> bool:
         para_cursor.gotoEndOfParagraph(True)
-        _copy_properties(para, para_cursor, _SYNCED_STYLE_PROPERTIES, style)
+        _copy_properties(para, para_cursor, _PAINTED_PARA_PROPERTIES, style)
         return True
 
     # Must run before any run hint exists, otherwise SwTextNode::SetAttr sees CharFormat hints
