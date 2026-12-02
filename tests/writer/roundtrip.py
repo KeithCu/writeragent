@@ -431,7 +431,10 @@ def _page_regions(
             if _get(style, on) is not True:
                 continue
             for prop in props:
-                region = style.getPropertyValue(prop)
+                try:
+                    region = style.getPropertyValue(prop)
+                except UnknownPropertyException:
+                    continue
                 if region is not None:
                     out[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct)
     return out
@@ -477,6 +480,8 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     lists: dict[str, int] = {}
     named_lists = frozenset(doc.getStyleFamilies().getByName("NumberingStyles").getElementNames())
     body = _elements(doc.getText(), lists, named_lists, include_direct)
+    if not wide:
+        return _project_basic({"body": body, "redlines": doc.getRedlines().getCount()})
 
     notes: list[tuple[str, str, list[dict[str, Any]]]] = []
     for kind, coll in (("Footnotes", doc.getFootnotes()), ("Endnotes", doc.getEndnotes())):
@@ -551,7 +556,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     cur = doc.getText().createTextCursor()
     first_page_style = _get(cur, "PageStyleName")
 
-    wide_snap = {
+    return {
         "body": body,
         "notes": notes,
         "bookmarks": bookmarks,
@@ -567,7 +572,6 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         "page_regions": _page_regions(doc, body, first_page_style, lists, named_lists, include_direct),
         "redlines": doc.getRedlines().getCount(),
     }
-    return wide_snap if wide else _project_basic(wide_snap)
 
 
 def _walk(a: Any, b: Any, path: str, out: list[str]) -> None:
@@ -792,18 +796,30 @@ def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: d
         raise RoundtripMismatchError(f"{op} write-back of {label} changed it:\n" + "\n".join(changed[:30]) + tail)
 
 
-def _is_expected_guard(op: RoundTripOp, result: dict[str, Any]) -> bool:
-    return result.get("status") != "ok" and result.get("code") in _GUARD_CODES.get(op, frozenset())
+def _expected_guard_code(op: RoundTripOp, result: dict[str, Any]) -> str | None:
+    if result.get("status") == "ok":
+        return None
+    code = result.get("code")
+    return code if isinstance(code, str) and code in _GUARD_CODES.get(op, frozenset()) else None
 
 
-def _run_full(ctx: Any, doc: Any, before: dict[str, Any], include_direct: bool, wide: bool) -> int:
+def _run_full(
+    ctx: Any,
+    doc: Any,
+    before: dict[str, Any],
+    include_direct: bool,
+    wide: bool,
+    guard_out: list[str] | None,
+) -> int:
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
     _require_ok("full", "read", read)
     wrote = TestingFactory.execute_tool(
         doc, ctx, "apply_content", {"target": "full_document", "content": read["content"]}, doc_type="writer"
     )
-    if _is_expected_guard("full", wrote):
-        _check_diff("full", f"guarded refusal ({wrote.get('code')})", before, snapshot(doc, include_direct=include_direct, wide=wide))
+    if (guard := _expected_guard_code("full", wrote)) is not None:
+        _check_diff("full", f"guarded refusal ({guard})", before, snapshot(doc, include_direct=include_direct, wide=wide))
+        if guard_out is not None:
+            guard_out.append(guard)
         return 0
     _require_ok("full", "write", wrote)
     _check_diff("full", "the document", before, snapshot(doc, include_direct=include_direct, wide=wide), _content_str(read.get("content")))
@@ -835,6 +851,7 @@ def _run_edit3(
     host: str | None,
     edit_word: tuple[str, str] | None,
     include_direct: bool,
+    guard_out: list[str] | None,
 ) -> int:
     idx = _pick_host_index(before, host)
     body = before["body"]
@@ -883,8 +900,10 @@ def _run_edit3(
         },
         doc_type="writer",
     )
-    if _is_expected_guard("edit3", wrote):
-        _check_diff("edit3", f"guarded refusal ({wrote.get('code')})", before, snapshot(doc, include_direct=include_direct))
+    if (guard := _expected_guard_code("edit3", wrote)) is not None:
+        _check_diff("edit3", f"guarded refusal ({guard})", before, snapshot(doc, include_direct=include_direct))
+        if guard_out is not None:
+            guard_out.append(guard)
         return 0
     _require_ok("edit3", "write", wrote)
     after = snapshot(doc, include_direct=include_direct)
@@ -992,22 +1011,23 @@ def assert_roundtrip(
     *,
     host: str | None = None,
     edit_word: tuple[str, str] | None = None,
-    plain_sentence: tuple[str, str, str, str] | None = None,
+    plain_paragraph: tuple[str, str, str, str] | None = None,
     include_direct: bool = False,
     wide: bool = True,
+    guard_out: list[str] | None = None,
 ) -> int:
     """Assert that read-then-write of *doc* under *op* preserves its structural snapshot."""
     before = snapshot(doc, include_direct=include_direct, wide=wide)
     if op == "full":
-        return _run_full(ctx, doc, before, include_direct, wide)
+        return _run_full(ctx, doc, before, include_direct, wide, guard_out)
     if op == "search":
         return _run_search(ctx, doc, before, host, include_direct)
     if op == "edit3":
-        return _run_edit3(ctx, doc, before, host, edit_word, include_direct)
+        return _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out)
     if op == "range":
         return _run_range(ctx, doc, before, host, include_direct)
     if op == "plain":
-        return _run_plain(ctx, doc, before, host, edit_word, plain_sentence, include_direct)
+        return _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct)
     return _run_selection(ctx, doc, op, before, include_direct)
 
 

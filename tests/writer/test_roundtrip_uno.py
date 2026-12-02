@@ -79,7 +79,7 @@ class Case:
     write: Callable[[Path], None] | None = None
     host: str | None = None
     edit_word: tuple[str, str] | None = None
-    plain_sentence: tuple[str, str, str, str] | None = None
+    plain_paragraph: tuple[str, str, str, str] | None = None
 
 
 # --- Small UNO builders ----------------------------------------------------
@@ -1008,7 +1008,7 @@ CASES: tuple[Case, ...] = (
         write=write_word_contract,
         host="ACME Corp",
         edit_word=("ACME", "Beta"),
-        plain_sentence=(
+        plain_paragraph=(
             '"Supplier" means Beta Corp - the seller\'s parent.',
             '"Supplier" means Delta Corp - the seller\'s parent.',
             "Beta",
@@ -1044,7 +1044,7 @@ CASES: tuple[Case, ...] = (
         build=_build_comments_point_and_range,
         host="HOST commented",
         edit_word=("HOST", "HOSTx"),
-        plain_sentence=(
+        plain_paragraph=(
             "HOSTx commented target phrase and tail.",
             "HOSTxx commented target phrase and tail.",
             "HOSTx",
@@ -1113,7 +1113,7 @@ _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be ma
 _FIELDS_FULL = "NOTES-06: fixed date and page number fields reset to defaults on full write"
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
-_WORD_SHAPES_FULL = "FRAMES-03: Word picture 'Picture 2' wrapper id is translated and refused on full write"
+_WORD_SHAPES_PIC = "FRAMES-03: Word picture 'Picture 2' wrapper id is translated and refused on write"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
 _BORDERED = "PARAGRAPH-05: consecutive bordered paragraphs lose their style via _borderStart/_borderEnd"
 _LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an a_<num>__<title> bookmark"
@@ -1137,17 +1137,17 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("image_at_char", "full"): _IMAGE_SPACING,
     ("frame_at_paragraph", "full"): _FRAME_SPLIT,
     ("table", "full"): "TABLES-09: table is renamed to Table1 (and borders/width reset) on full write",
-    ("word_contract_docx", "full"): "NOTES-02: contract comment becomes [ANNOTATION: ...] text on full write",
-    ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",
-    ("word_sections_docx", "full"): "PAGE-01: page breaks and section switches are dropped on full write",
-    ("word_shapes_docx", "full"): _WORD_SHAPES_FULL,
-    ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",
-    ("word_bidi_docx", "full"): "SCRIPTS-05: RTL WritingMode is reset to LTR on full write",
+    ("word_contract_docx", "full"): "NOTES-02: contract comment becomes [ANNOTATION: ...] text on full write",  # first of several; also HEADINGS-05, NOTES-04, NOTES-06, WHITESPACE-04
+    ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",  # first of several; also HEADINGS-04, HEADINGS-05
+    ("word_sections_docx", "full"): "PAGE-01: page breaks and section switches are dropped on full write",  # first of several; also PAGE-06
+    ("word_shapes_docx", "full"): _WORD_SHAPES_PIC,  # first of several; also FRAMES-01, FRAMES-02
+    ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
+    ("word_bidi_docx", "full"): "SCRIPTS-05: RTL WritingMode is reset to LTR on full write",  # first of several; also SCRIPTS-06
     ("word_cjk_ruby_docx", "full"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "full"): _FOOTNOTES_FULL,
+    ("word_content_controls_docx", "full"): _FOOTNOTES_FULL,  # first of several; also HEADINGS-05, NOTES-04, NOTES-07, NOTES-15
     ("auto_list_alpha", "full"): "LISTS-03: automatic (a) list format and restart reset on full write",
     ("apply_content_ol", "full"): "LISTS-10: HTML-created <ol> gains a 7.5 mm direct left margin on full write",
-    ("list_in_cell_frame_footnote", "full"): "LISTS-06: footnote list shifts restarts and turns note into body text",
+    ("list_in_cell_frame_footnote", "full"): "LISTS-06: footnote list shifts restarts and turns note into body text",  # first of several; also LISTS-07, LISTS-09, NOTES-01
     ("para_direct_props", "full"): "PARAGRAPH-02: direct paragraph properties outside the 8 writers are dropped",
     ("style_heading1_literal", "full"): _STYLE_H1,
     ("style_p1_named", "full"): _STYLE_P1,
@@ -1179,7 +1179,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("superscript", "search"): _SUPER,
     ("style_non_ascii", "search"): _NON_ASCII_STYLE,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
-    ("unnumbered_entry", "search"): "LISTS-08: unnumbered list entry duplicates previous item on block search write",
+    ("unnumbered_entry", "search"): "unnumbered list entry duplicates previous item on block search write",
     ("numbered_style_numbering_off", "search"): _NUMBERING_OFF,
     ("image_in_list_item", "search"): "FRAMES-02: image in list item adds an extra blank paragraph on block write",
     ("frame_in_list_item", "search"): _FRAME_DUP,
@@ -1215,7 +1215,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
     ("word_sections_docx", "edit3"): "PAGE-02: multi-block write drops pageBreakBefore on paragraphs 2+",
-    ("word_shapes_docx", "edit3"): _WORD_SHAPES_FULL,
+    ("word_shapes_docx", "edit3"): _WORD_SHAPES_PIC,
     ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
     ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _RUBY_ATTRS,
@@ -1281,13 +1281,13 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("style_non_ascii", "paragraph"): _NON_ASCII_STYLE,
     ("numbered_style_numbering_off", "paragraph"): _NUMBERING_OFF,
     ("image_at_char", "paragraph"): "FRAMES-02: selected paragraph with AT_CHARACTER image adds an extra empty paragraph",
-    ("word_contract_docx", "paragraph"): _HEADING_BOOKMARK,
+    ("word_contract_docx", "paragraph"): _HEADING_BOOKMARK,  # first of several; also ADDRESSING-06, NOTES-04, NOTES-08
     ("word_legal_headings_docx", "paragraph"): _OUTLINE_LEVEL,
-    ("word_shapes_docx", "paragraph"): _WORD_SHAPES_FULL,
-    ("word_run_features_docx", "paragraph"): "CHARACTER-01: selection write drops Word character styles and run properties",
+    ("word_shapes_docx", "paragraph"): _WORD_SHAPES_PIC,  # first of several; also FRAMES-02
+    ("word_run_features_docx", "paragraph"): "CHARACTER-01: selection write drops Word character styles and run properties",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_bidi_docx", "paragraph"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "paragraph"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "paragraph"): _HEADING_BOOKMARK,
+    ("word_content_controls_docx", "paragraph"): _HEADING_BOOKMARK,  # first of several; also NOTES-08, NOTES-15
     ("list_in_cell_frame_footnote", "paragraph"): _FOOTNOTES_DEL,
     ("style_heading1_literal", "paragraph"): _STYLE_H1,
     ("style_p1_named", "paragraph"): _STYLE_P1,
@@ -1355,6 +1355,7 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
     problems: list[str] = []
     for case in cases:
         expected = XFAILS.get((case.name, op)) or _OP_XFAIL.get(op)
+        guards: list[str] = []
         try:
             with _case_doc(ctx, case) as doc:
                 writes = assert_roundtrip(
@@ -1363,7 +1364,8 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
                     op,
                     host=case.host,
                     edit_word=case.edit_word,
-                    plain_sentence=case.plain_sentence,
+                    plain_paragraph=case.plain_paragraph,
+                    guard_out=guards,
                 )
         except RoundtripMismatchError as exc:
             if expected:
@@ -1378,11 +1380,12 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
             print(f"[{op}] {case.name}: ERROR ({type(exc).__name__})")
             continue
         if writes == 0:
+            tag = f"n/a ({guards[0]})" if guards else "n/a"
             if (case.name, op) in XFAILS:
-                problems.append(f"{case.name}: XFAIL mark on n/a op (remove the mark: {expected})")
+                problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {expected})")
                 print(f"[{op}] {case.name}: XFAIL-ON-NA")
             else:
-                print(f"[{op}] {case.name}: n/a")
+                print(f"[{op}] {case.name}: {tag}")
         elif expected:
             problems.append(f"{case.name}: XPASS (remove the mark: {expected})")
             print(f"[{op}] {case.name}: XPASS")
