@@ -1,9 +1,15 @@
-"""Generate a low-poly sunset illustration in WriterAgent using polygon triangles."""
+"""Generate a low-poly sunset illustration in WriterAgent using NumPy arrays.
+
+Coordinates are in 1/100 mm from the top-left corner of the page (x increases
+rightward, y increases downward). Each layer stores its triangles in one 3D
+NumPy array of shape (N, 3, 2) -- N triangles, 3 corners, (x, y) coordinates --
+so math on every triangle runs in a single array operation without a loop.
+"""
 
 import json
-import math
-import random
 import time
+
+import numpy as np
 
 import writeragent as wa
 
@@ -13,14 +19,33 @@ BATCH_CREATE = False
 
 GROUP_NAME = "LowPolySunset"
 MIN_TRIANGLE_AREA = 2000
+
+SCENE_LEFT = 2000
+SCENE_RIGHT = 19000
+SKY_TOP = 3000
 HORIZON_Y = 10500
+WATER_BOTTOM = 14500
+SUN_CENTER_X = 10500
+SUN_RADIUS = 2200
 
-Point = tuple[float, float]
+
+def triangle_areas(tris: np.ndarray) -> np.ndarray:
+    """Return the area of every triangle in an (N, 3, 2) array."""
+    # Multi-axis slicing: ":" keeps all N triangles; 0, 1, 2 picks one corner.
+    a = tris[:, 0]  # shape (N, 2)
+    b = tris[:, 1]
+    c = tris[:, 2]
+    ab = b - a      # edge vectors A -> B for all N triangles at once
+    ac = c - a      # edge vectors A -> C
+    return np.abs(ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0]) / 2
 
 
-def triangle_area(a: Point, b: Point, c: Point) -> float:
-    """Return the area of triangle (a, b, c)."""
-    return abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2
+def triangle_centroid_y(tris: np.ndarray) -> np.ndarray:
+    """Return the y coordinate of every triangle's centroid."""
+    # Pick all triangles (:), all 3 corners (:), and only the y value (1) -> shape (N, 3).
+    corner_ys = tris[:, :, 1]
+    # Average across the 3 corners (axis=1) to get one y value per triangle -> shape (N,).
+    return corner_ys.mean(axis=1)
 
 
 def generate_jittered_grid(
@@ -30,29 +55,38 @@ def generate_jittered_grid(
     y1: float,
     cols: int,
     rows: int,
-    rng: random.Random,
+    rng: np.random.Generator,
     jitter: float = 300.0,
-) -> list[tuple[Point, Point, Point]]:
-    """Triangulate a rectangular region into a jittered grid of triangles."""
-    vertices: dict[tuple[int, int], Point] = {}
-    for r in range(rows + 1):
-        for c in range(cols + 1):
-            x = x0 + (x1 - x0) * c / cols
-            y = y0 + (y1 - y0) * r / rows
-            jx = rng.uniform(-jitter, jitter) if 0 < c < cols else 0.0
-            jy = rng.uniform(-jitter, jitter) if 0 < r < rows else 0.0
-            vertices[(r, c)] = (x + jx, y + jy)
+) -> np.ndarray:
+    """Triangulate a rectangular region into a jittered grid of (N, 3, 2) triangles."""
+    # Build evenly spaced ticks along x and y, then pair them into 2D coordinate tables
+    # of shape (rows + 1, cols + 1).
+    xs = np.linspace(x0, x1, cols + 1)
+    ys = np.linspace(y0, y1, rows + 1)
+    grid_x, grid_y = np.meshgrid(xs, ys)
 
-    triangles: list[tuple[Point, Point, Point]] = []
+    # Jitter only interior points so the outer rectangle stays straight.
+    # Like Python list slicing, 1:-1 skips the first and last row or column.
+    grid_y[1:-1, :] += rng.uniform(-jitter, jitter, size=grid_y[1:-1, :].shape)
+    grid_x[:, 1:-1] += rng.uniform(-jitter, jitter, size=grid_x[:, 1:-1].shape)
+
+    # Stack the x and y tables into a (rows + 1, cols + 1, 2) grid of (x, y) points.
+    points = np.stack([grid_x, grid_y], axis=-1)
+
+    # Plain Python loops are clearest for splitting each grid cell into two triangles
+    # in row-by-row drawing order, alternating the diagonal in a checkerboard pattern.
+    triangles = []
     for r in range(rows):
         for c in range(cols):
-            tl, tr = vertices[(r, c)], vertices[(r, c + 1)]
-            br, bl = vertices[(r + 1, c + 1)], vertices[(r + 1, c)]
+            tl = points[r, c]
+            tr = points[r, c + 1]
+            bl = points[r + 1, c]
+            br = points[r + 1, c + 1]
             if (r + c) % 2 == 0:
                 triangles.extend([(tl, tr, br), (tl, br, bl)])
             else:
                 triangles.extend([(tl, tr, bl), (tr, br, bl)])
-    return triangles
+    return np.array(triangles, dtype=float)
 
 
 class SunsetScene:
@@ -64,32 +98,34 @@ class SunsetScene:
         self.triangles_per_layer: dict[str, int] = {}
         self.pending: list[dict[str, object]] = []
 
-    def add_triangle(self, name: str, a: Point, b: Point, c: Point, color: str) -> None:
-        """Queue or immediately create one closed triangle polygon."""
-        if triangle_area(a, b, c) < MIN_TRIANGLE_AREA:
-            return
-
-        layer = name.split("_")[0]
-        self.triangles_per_layer[layer] = self.triangles_per_layer.get(layer, 0) + 1
-
-        shape_args: dict[str, object] = {
-            "shape_type": "polygon",
-            "points": [[round(p[0]), round(p[1])] for p in (a, b, c)],
-            "origin": "page",
-            "fill_color": color,
-            "fill_style": "solid",
-            "line_color": color,
-            "line_width": 20,
-        }
-        if BATCH_CREATE:
-            self.pending.append({"action": "create", **shape_args})
-        else:
+    def add_layer(self, layer: str, tris: np.ndarray, colors: list[str]) -> None:
+        """Queue or immediately create one polygon per triangle, skipping tiny slivers."""
+        areas = triangle_areas(tris).tolist()
+        points = np.round(tris).astype(int).tolist()
+        count = 0
+        for corners, color, area in zip(points, colors, areas):
+            if area < MIN_TRIANGLE_AREA:
+                continue
+            count += 1
+            shape_args: dict[str, object] = {
+                "shape_type": "polygon",
+                "points": corners,
+                "origin": "page",
+                "fill_color": color,
+                "fill_style": "solid",
+                "line_color": color,
+                "line_width": 20,
+            }
+            if BATCH_CREATE:
+                self.pending.append({"action": "create", **shape_args})
+                continue
             try:
                 # No name: a named create checks every shape on the page for a duplicate.
                 created = wa.shape.upsert("create", **shape_args)
                 self.refs.append(int(created["index"]))
             except Exception as exc:
-                self.errors.append((name, getattr(exc, "code", ""), str(exc)[:200]))
+                self.errors.append((f"{layer}_{count:03d}", getattr(exc, "code", ""), str(exc)[:200]))
+        self.triangles_per_layer[layer] = self.triangles_per_layer.get(layer, 0) + count
 
     def create_pieces(self) -> None:
         """Create every queued polygon triangle in one upsert_many call."""
@@ -103,16 +139,28 @@ class SunsetScene:
             return
         self.refs = [int(shape["index"]) for shape in batch["shapes"]]
 
-    def add_mountain_range(self, prefix: str, ridge: list[Point], shades: list[str]) -> None:
+    def add_mountain_range(self, layer: str, ridge: list[tuple[float, float]], shades: list[str]) -> None:
         """Fill the area between a mountain ridge polyline and the horizon."""
-        count = 0
-        for i in range(len(ridge) - 1):
-            p, q = ridge[i], ridge[i + 1]
-            p_base, q_base = (p[0], HORIZON_Y), (q[0], HORIZON_Y)
-            for a, b, c in [(p, q, p_base), (q, q_base, p_base)]:
-                if triangle_area(a, b, c) >= MIN_TRIANGLE_AREA:
-                    count += 1
-                    self.add_triangle(f"{prefix}_{count:02d}", a, b, c, shades[count % len(shades)])
+        top = np.array(ridge, dtype=float)
+        # Copy the ridge points and flatten every y coordinate (column 1) down to the horizon.
+        base = top.copy()
+        base[:, 1] = HORIZON_Y
+
+        # Shifted slicing pairs consecutive points into segments without a loop.
+        left_top, right_top = top[:-1], top[1:]
+        left_base, right_base = base[:-1], base[1:]
+
+        # Split each trapezoid between a ridge segment and the horizon into two triangles.
+        upper = np.stack([left_top, right_top, left_base], axis=1)
+        lower = np.stack([right_top, right_base, left_base], axis=1)
+
+        # Interleave upper and lower triangles using step-slicing (0::2 and 1::2).
+        tris = np.empty((2 * len(upper), 3, 2))
+        tris[0::2] = upper
+        tris[1::2] = lower
+
+        colors = [shades[i % len(shades)] for i in range(len(tris))]
+        self.add_layer(layer, tris, colors)
 
 
 def clear_previous_group() -> None:
@@ -121,44 +169,56 @@ def clear_previous_group() -> None:
         wa.shape.delete_many(match=GROUP_NAME)
 
 
-def build_sky(scene: SunsetScene, grid_rng: random.Random) -> None:
+def build_sky(scene: SunsetScene, grid_rng: np.random.Generator) -> None:
     """Draw the faceted sunset sky backdrop."""
     palette = wa.color.ramp(("#2B1055", "#5B1A78", "#B8336A", "#F26B38", "#FFC857"), 101)
-    color_rng = random.Random(77)
+    tris = generate_jittered_grid(SCENE_LEFT, SCENE_RIGHT, SKY_TOP, HORIZON_Y, 8, 5, grid_rng)
 
-    for idx, (a, b, c) in enumerate(generate_jittered_grid(2000, 19000, 3000, HORIZON_Y, 8, 5, grid_rng), start=1):
-        centroid_y = (a[1] + b[1] + c[1]) / 3
-        step = max(0, min(100, round((centroid_y - 3000) / 7500 * 100)))
-        color = wa.color.shade(palette[step], color_rng.uniform(-0.06, 0.06))
-        scene.add_triangle(f"sky_{idx:03d}", a, b, c, color)
+    # Map each triangle's vertical position (0.0 at top to 1.0 at horizon) to a palette index.
+    progress = (triangle_centroid_y(tris) - SKY_TOP) / (HORIZON_Y - SKY_TOP)
+    palette_indices = np.clip(np.round(progress * 100), 0, 100).astype(int)
+    tints = np.random.default_rng(77).uniform(-0.06, 0.06, size=len(tris))
+    colors = [
+        wa.color.shade(palette[idx], tint)
+        for idx, tint in zip(palette_indices.tolist(), tints.tolist())
+    ]
+    scene.add_layer("sky", tris, colors)
 
 
 def build_sun(scene: SunsetScene, cx: float, cy: float, radius: float) -> None:
     """Draw the faceted half-sun above the horizon."""
     segments = 10
-    for k in range(segments):
-        a0 = math.pi * k / segments
-        a1 = math.pi * (k + 1) / segments
-        if k in (0, segments - 1):
-            color = "#FF9F1C"
-        elif k % 2 == 0:
-            color = "#FFD23F"
-        else:
-            color = "#FFB627"
+    angles = np.linspace(0, np.pi, segments + 1)
 
-        p1 = (cx + radius * math.cos(a0), cy - radius * math.sin(a0))
-        p2 = (cx + radius * math.cos(a1), cy - radius * math.sin(a1))
-        scene.add_triangle(f"sun_{k + 1:02d}", (cx, cy), p1, p2, color)
+    # Subtract sin(angles) so the arc curves upward (page y grows downward).
+    rim_x = cx + radius * np.cos(angles)
+    rim_y = cy - radius * np.sin(angles)
+    # column_stack pairs two 1D arrays into a 2D array of (x, y) rows.
+    rim = np.column_stack([rim_x, rim_y])
+
+    center = np.full((segments, 2), [cx, cy], dtype=float)
+    tris = np.stack([center, rim[:-1], rim[1:]], axis=1)
+
+    # Outer wedges are deep orange; the rest alternate between two yellows.
+    colors = []
+    for k in range(segments):
+        if k in (0, segments - 1):
+            colors.append("#FF9F1C")
+        elif k % 2 == 0:
+            colors.append("#FFD23F")
+        else:
+            colors.append("#FFB627")
+    scene.add_layer("sun", tris, colors)
 
 
 def build_mountains(scene: SunsetScene) -> None:
     """Draw the distant and foreground mountain ranges."""
-    back_ridge: list[Point] = [
+    back_ridge = [
         (2000, 9300), (3300, 8100), (4600, 9000), (5900, 7800), (7300, 8900),
         (8300, 9900), (8900, 10500), (12100, 10500), (12700, 9800), (13900, 8500),
         (15200, 9200), (16600, 7900), (17800, 8800), (19000, 8300),
     ]
-    front_ridge: list[Point] = [
+    front_ridge = [
         (2000, 9900), (3000, 9200), (4200, 9800), (5300, 8800), (6500, 9600),
         (7400, 10200), (8000, 10500), (13000, 10500), (13700, 10100), (14700, 9000),
         (15800, 9700), (17000, 9300), (18000, 9800), (19000, 9400),
@@ -167,17 +227,21 @@ def build_mountains(scene: SunsetScene) -> None:
     scene.add_mountain_range("mtnF", front_ridge, ["#2E1A47", "#24163A", "#1B2A4A"])
 
 
-def build_water(scene: SunsetScene, grid_rng: random.Random, sun_cx: float) -> None:
+def build_water(scene: SunsetScene, grid_rng: np.random.Generator, sun_cx: float) -> None:
     """Draw the water surface and sun reflection streaks."""
     water_a = ("#E2704A", "#3A2160")
     water_b = ("#F2A541", "#24163A")
 
-    for idx, (a, b, c) in enumerate(generate_jittered_grid(2000, 19000, HORIZON_Y, 14500, 8, 3, grid_rng), start=1):
-        t = ((a[1] + b[1] + c[1]) / 3 - HORIZON_Y) / 4000
-        start_color, end_color = water_a if (idx - 1) % 2 == 0 else water_b
-        scene.add_triangle(f"water_{idx:02d}", a, b, c, wa.color.lerp(start_color, end_color, t))
+    tris = generate_jittered_grid(SCENE_LEFT, SCENE_RIGHT, HORIZON_Y, WATER_BOTTOM, 8, 3, grid_rng)
+    depth = (triangle_centroid_y(tris) - HORIZON_Y) / (WATER_BOTTOM - HORIZON_Y)
+    colors = [
+        wa.color.lerp(*(water_a if i % 2 == 0 else water_b), t)
+        for i, t in enumerate(depth.tolist())
+    ]
+    scene.add_layer("water", tris, colors)
 
-    reflections = [
+    # Each streak is (y, half_width, dx): a downward-pointing triangle under the sun.
+    streak_specs = [
         (10650, 1900, 150),
         (11100, 1500, -200),
         (11650, 1150, 120),
@@ -185,14 +249,14 @@ def build_water(scene: SunsetScene, grid_rng: random.Random, sun_cx: float) -> N
         (13050, 500, 80),
         (13800, 280, 0),
     ]
-    for idx, (y, half_width, dx) in enumerate(reflections, start=1):
-        scene.add_triangle(
-            f"water_r{idx:02d}",
-            (sun_cx - half_width, y),
-            (sun_cx + half_width, y),
-            (sun_cx + dx, y + 160),
-            "#FFD23F",
-        )
+    streaks = np.array(
+        [
+            [(sun_cx - half_w, y), (sun_cx + half_w, y), (sun_cx + dx, y + 160)]
+            for y, half_w, dx in streak_specs
+        ],
+        dtype=float,
+    )
+    scene.add_layer("water_r", streaks, ["#FFD23F"] * len(streaks))
 
 
 def group_shapes(refs: list[int], group_name: str) -> tuple[dict[str, object] | None, str | None]:
@@ -212,13 +276,12 @@ def main() -> dict[str, object]:
     scene = SunsetScene()
     grouped = False
     try:
-        grid_rng = random.Random(7)
-        sun_cx, sun_cy, sun_radius = 10500, HORIZON_Y, 2200
+        grid_rng = np.random.default_rng(7)
 
         build_sky(scene, grid_rng)
-        build_sun(scene, sun_cx, sun_cy, sun_radius)
+        build_sun(scene, SUN_CENTER_X, HORIZON_Y, SUN_RADIUS)
         build_mountains(scene)
-        build_water(scene, grid_rng, sun_cx)
+        build_water(scene, grid_rng, SUN_CENTER_X)
         scene.create_pieces()
         t_create = time.time() - t_create_start
 

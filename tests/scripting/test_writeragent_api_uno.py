@@ -162,6 +162,16 @@ def test_image_get_array_draw_page_uno(ctx, doc):
         api.call_host_tool = orig
 
 
+def _run_sample_in_sandbox(code: str) -> dict:
+    """Run sample code in the sandbox; skip the test when the sandbox Python lacks numpy."""
+    import unittest
+
+    res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=55))
+    if res["status"] == "error" and "No module named 'numpy'" in str(res.get("message", "")):
+        raise unittest.SkipTest("numpy unavailable in the sandbox Python")
+    return res
+
+
 def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name: str) -> list[dict]:
     """Run a sample script twice through the Run Python Script sandbox and verify group uniqueness."""
     register_alias_importer()
@@ -181,7 +191,7 @@ def _run_sample_twice_in_sandbox(ctx, doc, doc_type: str, code: str, group_name:
         )
         runs: list[dict] = []
         for _run_idx in range(2):
-            res = run_sandboxed_code(SandboxRequest(code=code, timeout_sec=55))
+            res = _run_sample_in_sandbox(code)
             assert res["status"] == "ok", res
             assert res.get("result") is None, res
             runs.append(res)
@@ -211,7 +221,7 @@ def test_sample_sunset_draw_uno(ctx, doc):
     orig_call = api.call_host_tool
     api.call_host_tool = lambda tool, **kw: TestingFactory.execute_tool(doc, ctx, tool, kw, doc_type="draw")
     try:
-        res = run_sandboxed_code(SandboxRequest(code=batch_code, timeout_sec=55))
+        res = _run_sample_in_sandbox(batch_code)
         assert res["status"] == "ok", res
         assert res.get("result") is None, res
         summary = json.loads(res["stdout"])

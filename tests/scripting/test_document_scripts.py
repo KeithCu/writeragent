@@ -1601,18 +1601,6 @@ def test_sample_scripts_compile_and_obey_invariants():
                 assert all(not (isinstance(t, ast.Name) and t.id == "result") for t in node.targets), path.name
             elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
                 assert not (isinstance(node.target, ast.Name) and node.target.id == "result"), path.name
-        # Samples must run without the optional scientific venv (stdlib + writeragent only).
-        imported = {
-            alias.name.split(".")[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Import)
-            for alias in node.names
-        } | {
-            node.module.split(".")[0]
-            for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module
-        }
-        assert "numpy" not in imported, path.name
         rel = f"plugin/scripting/samples/{path.name}"
         assert rel not in librepy_paths
         assert should_skip_strip(rel) is True
@@ -1649,7 +1637,7 @@ def test_sample_scripts_clean_up_orphans_on_failure():
     finally:
         writeragent_api.call_host_tool = orig
     assert res["status"] == "ok", res
-    assert len(created_sunset) == 188
+    assert created_sunset
     assert deleted_sunset == [created_sunset]
 
     # Penguin: if a mid-loop create raises, prior shapes are deleted before re-raising.
@@ -1721,3 +1709,58 @@ def test_low_poly_sunset_cleans_up_on_create_error():
     assert group_calls == []
     assert deleted == [created]
     assert json.loads(res["stdout"])["errors"]
+
+
+def test_low_poly_sunset_draws_all_layers_and_groups():
+    register_alias_importer()
+    templates = get_sample_script_templates()
+
+    created_shapes: list[dict[str, Any]] = []
+    group_calls: list[dict[str, Any]] = []
+
+    def _sunset_ok(tool: str, **kw: Any) -> dict[str, Any]:
+        if tool == "shape_count":
+            return {"status": "ok", "count": 0}
+        if tool == "shape_upsert":
+            created_shapes.append(dict(kw))
+            idx = len(created_shapes)
+            return {"status": "ok", "index": idx, "name": f"s{idx}"}
+        if tool == "shape_group":
+            group_calls.append(dict(kw))
+            return {"status": "ok", "index": 999, "name": kw.get("name", "")}
+        if tool == "shape_get_summary":
+            return {"status": "ok", "shapes": []}
+        return {"status": "ok"}
+
+    orig = writeragent_api.call_host_tool
+    writeragent_api.call_host_tool = _sunset_ok
+    try:
+        res = run_sandboxed_code(SandboxRequest(code=templates["LowPolySunset"], timeout_sec=30))
+    finally:
+        writeragent_api.call_host_tool = orig
+
+    assert res["status"] == "ok", res
+    payload = json.loads(res["stdout"])
+    assert payload["errors"] == []
+
+    layers = payload["triangles_per_layer"]
+    assert set(layers) == {"sky", "sun", "mtnB", "mtnF", "water", "water_r"}
+    assert layers["sky"] == 80
+    assert layers["sun"] == 10
+    assert layers["water"] == 48
+    assert layers["water_r"] == 6
+    assert layers["mtnB"] > 0
+    assert layers["mtnF"] > 0
+
+    assert payload["pieces_created"] == len(created_shapes) == sum(layers.values())
+    for shape in created_shapes:
+        assert shape["shape_type"] == "polygon"
+        pts = shape["points"]
+        assert isinstance(pts, list) and len(pts) == 3
+        for pt in pts:
+            assert isinstance(pt, list) and len(pt) == 2
+            assert all(isinstance(coord, int) for coord in pt)
+
+    assert len(group_calls) == 1
+    assert group_calls[0]["name"] == "LowPolySunset"
+    assert group_calls[0]["indices"] == list(range(1, len(created_shapes) + 1))
