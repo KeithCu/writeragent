@@ -1066,7 +1066,7 @@ def _copy_paragraph_list_state(
 
     def _apply() -> None:
         if reported_style:
-            range_copy.clone_missing_numbering_style(model, temp_doc, num_style)
+            range_copy.sync_numbering_style(model, temp_doc, num_style)
             if reported_id:
                 temp_cursor.setPropertyValues(("ListId", "NumberingStyleName"), (reported_id, num_style))
             elif uno_read(lambda: temp_cursor.getPropertyValue("NumberingStyleName"), "") != num_style:

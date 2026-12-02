@@ -63,11 +63,12 @@ project does not turn it on for these tests.
 - In a full read (`scope='full'`) whose XHTML contains `<ol` or `<ul`, a live
   body-paragraph walk collects `ListParagraphMeta` (`NumberingStyleName`,
   `ListId`, `NumberingLevel`, `NumberingIsNumber`) (the flat-ODF sidecar and
-  scratch copies regenerate `ListId` on import). Range and selection reads clone
-  missing named numbering styles, copy list state and direct numbering
-  suppression onto the scratch document, and pass the window's live
-  `ListParagraphMeta` to the XHTML post-processor, so `data-lo-list*` tokens
-  survive range and selection reads as well as full reads:
+  scratch copies regenerate `ListId` on import). Range and selection reads copy
+  named numbering styles (cloning missing ones and syncing the source definition
+  of built-in ones), copy each paragraph style's list style, and copy list state
+  and direct numbering suppression onto the scratch document, and pass the
+  window's live `ListParagraphMeta` to the XHTML post-processor, so `data-lo-list*`
+  tokens survive range and selection reads as well as full reads:
   - Named-style items outside their style's `DefaultListId` carry `data-lo-list-id`;
     omitting `data-lo-list-id` joins that style's default list, and an unknown
     `data-lo-list-id` starts a new list with that id.

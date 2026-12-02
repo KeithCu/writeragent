@@ -12,6 +12,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.page import copy_page_style
+from com.sun.star.beans import PropertyValue
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
 from com.sun.star.util import DateTime
 from tests.writer.roundtrip import roundtrip
@@ -683,3 +684,81 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
     assert seq_href in rng["content"], rng["content"]
     assert 'href="#Exhibit"' not in rng["content"], rng["content"]
     assert "Error: Reference source not found" not in rng["content"], rng["content"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_range_read_syncs_builtin_numbering_style_levels_uno(ctx: Any, doc: Any) -> None:
+    from plugin.doc.text_helpers import read_visible_body
+    from plugin.writer.html_export import document_to_content
+    from tests.writer.doc_builders import body_paragraphs, seed_styled_body
+
+    num_fam = doc.getStyleFamilies().getByName("NumberingStyles")
+    num_style = num_fam.getByName("Numbering 123")
+    rules = num_style.getPropertyValue("NumberingRules")
+    props = tuple(
+        PropertyValue(p.Name, p.Handle, 2, p.State) if p.Name == "NumberingType" else p
+        for p in rules.getByIndex(0)
+    )
+    uno.invoke(rules, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", props)))
+    num_style.setPropertyValue("NumberingRules", rules)
+
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Intro"),
+            ("Standard", "Alpha"),
+            ("Standard", "Beta"),
+            ("Standard", "Outro"),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+    paras[1].setPropertyValue("NumberingStyleName", "Numbering 123")
+    paras[2].setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    html = document_to_content(
+        doc,
+        ctx,
+        scope="range",
+        range_start=0,
+        range_end=len(read_visible_body(doc)[0]) + 1,
+    )
+    assert ">I.<" in html, html
+    assert ">II.<" in html, html
+    assert ">1.<" not in html, html
+
+
+@native_test
+@with_native_doc("writer")
+def test_range_read_preserves_unnumbered_entry_in_numbered_builtin_style_uno(ctx: Any, doc: Any) -> None:
+    from plugin.doc.text_helpers import read_visible_body
+    from plugin.writer.html_export import document_to_content
+    from tests.writer.doc_builders import body_paragraphs, seed_styled_body
+    from tests.writer.roundtrip import assert_roundtrip
+
+    para_fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    para_fam.getByName("Text body").setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Clause A"),
+            ("Text body", "No number"),
+            ("Text body", "Clause B"),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+    paras[1].setPropertyValue("NumberingStyleName", "")
+
+    html = document_to_content(
+        doc,
+        ctx,
+        scope="range",
+        range_start=0,
+        range_end=len(read_visible_body(doc)[0]) + 1,
+    )
+    assert '<p data-lo-style="Textbody" data-lo-list-unnumbered="true">No number</p>' in html, html
+    assert html.count("data-lo-list-unnumbered") == 1, html
+
+    writes = assert_roundtrip(ctx, doc, "list")
+    assert writes >= 1
