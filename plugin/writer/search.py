@@ -1218,19 +1218,77 @@ def _iter_searchable_xtexts(doc: Any) -> Iterator[Any]:
             continue
         seen_hf.append(xtext)
         yield xtext
-    for getter_name in ("getFootnotes", "getEndnotes"):
-        try:
-            coll = getattr(doc, getter_name)()
-            count = coll.getCount()
-            if type(count) is not int:
-                continue
-            for idx in range(count):
+    try:
+        for get_notes in (doc.getFootnotes, doc.getEndnotes):
+            coll = get_notes()
+            for idx in range(coll.getCount()):
                 xtext = coll.getByIndex(idx).getText()
                 if xtext is not None:
                     yield xtext
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            log.debug("_iter_searchable_xtexts: %s walk failed", getter_name, exc_info=True)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("_iter_searchable_xtexts: note walk failed", exc_info=True)
+
+
+@dataclass(frozen=True)
+class _VisiblePara:
+    """Cached visible text and deletion state for one non-empty Writer paragraph."""
+
+    para: Any
+    text: str
+    has_deletion: bool
+    opened: bool
+
+
+class _VisibleParagraphCache:
+    """Lazy, reusable per-paragraph visible-text cache across search modes and needle variants."""
+
+    def __init__(self, doc: Any, deletions: TrackedDeletions) -> None:
+        self._doc: Any = doc
+        self._deletions: TrackedDeletions = deletions
+        self._cached: list[_VisiblePara] = []
+        self._stream: Iterator[_VisiblePara] | None = None
+        self._exhausted: bool = False
+
+    def _scan(self) -> Iterator[_VisiblePara]:
+        deletions = self._deletions
+        for xtext in _iter_searchable_xtexts(self._doc):
+            for para, _unused_state in iter_xtext_paragraphs(xtext, DeletionState()):
+                has_deletion = bool(deletions) and deletions.overlaps(para)
+                if has_deletion:
+                    state = deletions.state_at(para)
+                    opened = state.in_delete
+                    raw_text = get_string_without_tracked_deletions(para, state)
+                else:
+                    opened = False
+                    raw_text = uno_read(para.getString, "")
+                if not raw_text:
+                    continue
+                yield _VisiblePara(
+                    para=para,
+                    text=normalize_linebreaks(raw_text),
+                    has_deletion=has_deletion,
+                    opened=opened,
+                )
+
+    def __iter__(self) -> Iterator[_VisiblePara]:
+        idx = 0
+        while True:
+            if idx < len(self._cached):
+                yield self._cached[idx]
+                idx += 1
+                continue
+            if self._exhausted:
+                return
+            if self._stream is None:
+                self._stream = self._scan()
+            nxt = next(self._stream, None)
+            if nxt is None:
+                self._exhausted = True
+                return
+            self._cached.append(nxt)
+            yield nxt
+            idx += 1
 
 
 def _paragraph_visible_match_range(
@@ -1247,7 +1305,8 @@ def _paragraph_visible_match_range(
     text = para.getText()
     if not has_deletion and raw_start == 0 and raw_end == len(para_text):
         # Use paragraph bounds directly so leading/trailing zero-width objects (anchors, frames,
-        # content controls) stay inside the range rather than being left outside at offset 0/end.
+        # content controls) stay inside the range; otherwise a block write whose HTML re-emits
+        # those anchors would duplicate them or leave orphans outside the replaced range.
         cur = text.createTextCursorByRange(para.getStart())
         cur.gotoRange(para.getEnd(), True)
         return cur
@@ -1268,55 +1327,49 @@ def _iter_visible_paragraph_matches(
     mode: MatchMode,
     deletions: TrackedDeletions,
     after: Any = None,
+    *,
+    visible_cache: _VisibleParagraphCache | None = None,
 ) -> Iterator[Any]:
     """Match *search_string* against each paragraph's visible text when LO search misses non-text objects.
 
-    ``lcl_CleanStr`` (``sw/source/core/crsr/findtxt.cxx:269-323``) replaces inline fields,
-    frames, footnotes, and control markers with single dummy characters instead of expanding
-    their visible ``getString()`` text, so LibreOffice's ``findFirst`` cannot match across them.
+    ``lcl_CleanStr`` (``sw/source/core/crsr/findtxt.cxx:269-323``) keeps or drops the
+    placeholder character instead of expanding the object's visible text, so LibreOffice's
+    ``findFirst`` cannot match across inline fields, frames, footnotes, or content controls.
     """
     needle_norm, _needle_spans = _compare_normalize_with_spans(search_string, mode)
     if not needle_norm:
         return
     step = len(needle_norm)
+    multiline = "\n" in search_string
     body = uno_read(doc.getText, None) if after is not None else None
-    for xtext in _iter_searchable_xtexts(doc):
-        for para, _unused_state in iter_xtext_paragraphs(xtext, DeletionState()):
-            has_deletion = bool(deletions) and deletions.overlaps(para)
-            if has_deletion:
-                state = deletions.state_at(para)
-                opened = state.in_delete
-                raw_text = get_string_without_tracked_deletions(para, state)
-            else:
-                opened = False
-                raw_text = uno_read(para.getString, "")
-            if not raw_text:
-                continue
-            para_text = normalize_linebreaks(raw_text)
-            actual_norm, spans = _fold_with_spans(
-                para_text, case_sensitive=mode.case_sensitive, folded=mode.folded
+    cache = visible_cache if visible_cache is not None else _VisibleParagraphCache(doc, deletions)
+    for entry in cache:
+        if multiline and "\n" not in entry.text:
+            continue
+        actual_norm, spans = _fold_with_spans(
+            entry.text, case_sensitive=mode.case_sensitive, folded=mode.folded
+        )
+        pos = 0
+        while True:
+            idx = actual_norm.find(needle_norm, pos)
+            if idx == -1:
+                break
+            pos = idx + step
+            raw_start = spans[idx][0]
+            raw_end = spans[idx + step - 1][1]
+            hit = uno_read(
+                lambda p=entry.para, pt=entry.text, rs=raw_start, re_=raw_end, hd=entry.has_deletion, op=entry.opened: (
+                    _paragraph_visible_match_range(
+                        p, pt, rs, re_, has_deletion=hd, opened=op, deletions=deletions
+                    )
+                ),
+                None,
             )
-            pos = 0
-            while True:
-                idx = actual_norm.find(needle_norm, pos)
-                if idx == -1:
-                    break
-                pos = idx + step
-                raw_start = spans[idx][0]
-                raw_end = spans[idx + step - 1][1]
-                hit = uno_read(
-                    lambda p=para, pt=para_text, rs=raw_start, re_=raw_end, hd=has_deletion, op=opened: (
-                        _paragraph_visible_match_range(
-                            p, pt, rs, re_, has_deletion=hd, opened=op, deletions=deletions
-                        )
-                    ),
-                    None,
-                )
-                if hit is None:
-                    continue
-                if after is not None and body is not None and _starts_before(body, hit, after):
-                    continue
-                yield hit
+            if hit is None:
+                continue
+            if after is not None and body is not None and _starts_before(body, hit, after):
+                continue
+            yield hit
 
 
 def _iter_visible_chain_matches(
@@ -1326,9 +1379,13 @@ def _iter_visible_chain_matches(
     mode: MatchMode,
     deletions: TrackedDeletions,
     after: Any = None,
+    *,
+    visible_cache: _VisibleParagraphCache | None = None,
 ) -> Iterator[Any]:
     """Iterate cross-paragraph chain matches anchored via visible paragraph text."""
-    for found in _iter_visible_paragraph_matches(doc, parts[anchor_idx], mode, deletions, after=after):
+    for found in _iter_visible_paragraph_matches(
+        doc, parts[anchor_idx], mode, deletions, after=after, visible_cache=visible_cache
+    ):
         match_range = _chain_hit_range(found, parts, anchor_idx, mode, deletions)
         if match_range is not None:
             yield match_range
@@ -1342,8 +1399,15 @@ def _literal_sources(
     after: Any,
     *,
     allow_nfd: bool = False,
+    visible_cache: _VisibleParagraphCache | None = None,
 ) -> Iterator[Iterator[Any]]:
-    """Yield lazy match iterators in priority order: typed literal, paragraph chain, collapsed, then visible-text fallbacks."""
+    """Yield lazy match iterators in priority order: typed literal, paragraph chain, collapsed, then visible-text fallbacks.
+
+    When LO native search misses a passage containing non-text objects or soft line breaks,
+    the visible-text fallbacks allow plain-text edits to apply around those objects (guarded by
+    ``replace_preserving_format``) while HTML block writes over uncarried objects refuse with
+    ``OBJECT_IN_REPLACE_RANGE`` / ``OBJECT_IN_ANCHOR_RANGE`` instead of returning not-found.
+    """
     yield _iter_lo_matches(doc, search_string, mode, deletions, after=after, allow_nfd=allow_nfd)
 
     parts = search_string.split("\n")
@@ -1358,9 +1422,15 @@ def _literal_sources(
 
     if not allow_nfd:
         # _fold_with_spans already NFC-normalizes both sides, so skip repeating on the allow_nfd pass.
-        yield _iter_visible_paragraph_matches(doc, search_string, mode, deletions, after=after)
+        # Runs for multi-line needles too because a single paragraph holding a soft LINE_BREAK can match
+        # (paragraphs without "\n" are skipped before folding).
+        yield _iter_visible_paragraph_matches(
+            doc, search_string, mode, deletions, after=after, visible_cache=visible_cache
+        )
         if anchor_idx != -1:
-            yield _iter_visible_chain_matches(doc, parts, anchor_idx, mode, deletions, after=after)
+            yield _iter_visible_chain_matches(
+                doc, parts, anchor_idx, mode, deletions, after=after, visible_cache=visible_cache
+            )
 
 
 def iter_literal_ranges(
@@ -1372,16 +1442,18 @@ def iter_literal_ranges(
     all_candidates: bool = False,
     *,
     allow_nfd: bool = False,
+    visible_cache: _VisibleParagraphCache | None = None,
 ) -> Iterator[Any]:
     """Iterate matches in document order for one MatchMode pass.
 
     Sources run in order: typed needle, cross-paragraph chain (for multi-line
-    needles), then newline-collapsed needle (HTML wrap artifact). The chain goes
-    before the collapsed form because otherwise a heading-plus-paragraph needle
-    lands on a one-paragraph phrase earlier in the document. When all_candidates
-    is False, stops after the first source that yields a match. When True (e.g.
-    for anchor end searches), yields hits across all sources so downstream
-    filtering can find matches in the target text container or boundary.
+    needles), then newline-collapsed needle (HTML wrap artifact), then visible-text
+    fallbacks. The chain goes before the collapsed form because otherwise a
+    heading-plus-paragraph needle lands on a one-paragraph phrase earlier in the
+    document. When all_candidates is False, stops after the first source that
+    yields a match. When True (e.g. for anchor end searches), yields hits across
+    all sources so downstream filtering can find matches in the target text
+    container or boundary.
 
     Not for whole-document replace: use apply_content(target='full_document') instead
     of passing the entire body as old_content.
@@ -1391,8 +1463,11 @@ def iter_literal_ranges(
     # Windows UNO getString() emits CRLF paragraph separators; normalize so
     # candidate generation and "\n" paragraph splitting never leave trailing "\r".
     search_string = normalize_linebreaks(search_string)
+    cache = visible_cache if visible_cache is not None else _VisibleParagraphCache(doc, deletions)
 
-    for source in _literal_sources(doc, search_string, mode, deletions, after, allow_nfd=allow_nfd):
+    for source in _literal_sources(
+        doc, search_string, mode, deletions, after, allow_nfd=allow_nfd, visible_cache=cache
+    ):
         matched = False
         for hit in source:
             matched = True
@@ -1434,12 +1509,15 @@ def find_literal_ranges(
     decomposition alternations. On a total miss, returns ([], modes[-1]).
     """
     deletions = TrackedDeletions(doc)
+    visible_cache = _VisibleParagraphCache(doc, deletions)
     last_mode = match_modes(search_string, case_sensitive)[-1]
     for candidate, allow_nfd, is_decoded in _literal_needle_variants(search_string):
         modes = match_modes(candidate, case_sensitive)
         last_mode = modes[-1]
         for mode in modes:
-            hits_iter = iter_literal_ranges(doc, candidate, mode, deletions, allow_nfd=allow_nfd)
+            hits_iter = iter_literal_ranges(
+                doc, candidate, mode, deletions, allow_nfd=allow_nfd, visible_cache=visible_cache
+            )
             if keep is not None:
                 hits_iter = filter(keep, hits_iter)
             hits = list(islice(hits_iter, limit))
@@ -1608,6 +1686,7 @@ def find_anchor_span(
         return None, "start", start_mode
 
     deletions = TrackedDeletions(doc)
+    visible_cache = _VisibleParagraphCache(doc, deletions)
     saw_different_text = False
     last_end = match_modes(end_string, case_sensitive)[-1]
     last_decoded = False
@@ -1617,7 +1696,14 @@ def find_anchor_span(
         last_decoded = is_decoded
         for mode in end_modes:
             ends = iter_literal_ranges(
-                doc, candidate, mode, deletions, after=start.getStart(), all_candidates=True, allow_nfd=allow_nfd
+                doc,
+                candidate,
+                mode,
+                deletions,
+                after=start.getStart(),
+                all_candidates=True,
+                allow_nfd=allow_nfd,
+                visible_cache=visible_cache,
             )
             cursor, kind = pick_end_after_start(start, ends)
             if cursor is not None or kind == "overlap":
@@ -2234,43 +2320,23 @@ MAX_MISS_HAYSTACK_CHARS = 2_000_000
 
 
 def get_search_miss_haystack(doc: Any) -> str:
-    """Read document body, text frames (Word text boxes included), and header/footer regions (without tracked deletions) for near-miss search."""
+    """Read all searchable Writer XText regions (without tracked deletions) for near-miss search."""
     try:
         deletions = TrackedDeletions(doc)
-        body = doc.getText()
-        body_text = get_string_without_tracked_deletions(body, deletions.state_at(body))
     except Exception as exc:
         reraise_if_disposed(exc)
-        log.warning("Failed to read document body for search miss: %s", exc)
+        log.warning("Failed to read redlines for search miss: %s", exc)
         return ""
 
-    parts = [body_text]
-    try:
-        frames = doc.getTextFrames()
-        for name in iter_text_frame_names(doc):
-            try:
-                frame = frames.getByName(name)
-                text = frame.getText()
-                frame_text = get_string_without_tracked_deletions(text, deletions.state_at(text))
-                if frame_text:
-                    parts.append(frame_text)
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                log.warning("Failed to read text frame %r for search miss: %s", name, exc)
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.warning("Failed to enumerate text frames for search miss: %s", exc)
-
-    seen_regions: set[str] = set()
-    for _style, _region, xtext in _iter_header_footer_texts(doc):
+    parts: list[str] = []
+    for xtext in _iter_searchable_xtexts(doc):
         try:
             region_text = get_string_without_tracked_deletions(xtext, deletions.state_at(xtext))
         except Exception as exc:
             reraise_if_disposed(exc)
-            log.warning("Failed to read header/footer text for search miss: %s", exc)
+            log.warning("Failed to read text region for search miss: %s", exc)
             continue
-        if region_text and region_text not in seen_regions:
-            seen_regions.add(region_text)
+        if region_text:
             parts.append(region_text)
 
     hay = "\n".join(parts)

@@ -643,14 +643,15 @@ def test_search_matches_paragraphs_with_non_text_objects_and_line_breaks_uno(ctx
 
     # 2. Footnote paragraph: matched by getString() (hits OBJECT_IN_REPLACE_RANGE for HTML and
     #    OBJECT_IN_ANCHOR_RANGE for anchors instead of OLD_CONTENT_NOT_FOUND/ANCHOR_END_NOT_FOUND),
-    #    and a plain whole-paragraph diff preserves the footnote in place.
+    #    a typo inside the footnote reports closest_match from the shared XText haystack, and a
+    #    plain whole-paragraph diff preserves the footnote in place.
     reset_body(doc, ctx, "Start para.", "HOST note end.", "Tail para.")
     paras = body_paragraphs(text)
     fn = doc.createInstance("com.sun.star.text.Footnote")
     fn_cur = text.createTextCursorByRange(paras[1].getStart())
     fn_cur.goRight(9, False)
     text.insertTextContent(fn_cur, fn, False)
-    fn.getText().setString("Note body")
+    fn.getText().setString("Note body.")
 
     fn_str = paras[1].getString()
     res_fn_html = tool.execute(tctx, target="search", old_content=fn_str, content="<p>Replaced</p>")
@@ -661,6 +662,10 @@ def test_search_matches_paragraphs_with_non_text_objects_and_line_breaks_uno(ctx
     )
     assert res_fn_anchor["code"] == "OBJECT_IN_ANCHOR_RANGE", res_fn_anchor
 
+    res_fn_miss = tool.execute(tctx, target="search", old_content="Note bdy.", content="Fixed")
+    assert res_fn_miss["code"] == "OLD_CONTENT_NOT_FOUND", res_fn_miss
+    assert "Note body" in res_fn_miss.get("closest_match", ""), res_fn_miss
+
     res_fn_plain = tool.execute(
         tctx, target="search", old_content=fn_str, content=fn_str.replace("HOST", "HOSTx")
     )
@@ -668,7 +673,32 @@ def test_search_matches_paragraphs_with_non_text_objects_and_line_breaks_uno(ctx
     assert doc.getFootnotes().getCount() == 1
     assert "HOSTx" in body_paragraphs(text)[1].getString()
 
-    # 3. Manual LINE_BREAK inside a single paragraph matches by its getString().
+    # 3. Indivisible non-text portion boundary + skipping an identical object-bearing end_anchor
+    #    before start_anchor: stopping inside a User field presentation is rejected, while matching
+    #    the whole field hits OBJECT_IN_REPLACE_RANGE / OBJECT_IN_ANCHOR_RANGE.
+    reset_body(doc, ctx, "HOST  note.", "Start para.", "HOST  note.")
+    paras = body_paragraphs(text)
+    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+    master.setPropertyValue("Name", "TestClient")
+    master.setPropertyValue("Content", "Acme Ltd")
+    for idx in (0, 2):
+        f_cur = text.createTextCursorByRange(paras[idx].getStart())
+        f_cur.goRight(5, False)
+        ufld = doc.createInstance("com.sun.star.text.textfield.User")
+        ufld.attachTextFieldMaster(master)
+        text.insertTextContent(f_cur, ufld, False)
+    doc.getTextFields().refresh()
+
+    res_field_partial = tool.execute(tctx, target="search", old_content="HOST Acme", content="HOST Beta")
+    assert res_field_partial["code"] == "OLD_CONTENT_NOT_FOUND", res_field_partial
+    res_field_whole = tool.execute(tctx, target="search", old_content="HOST Acme Ltd note.", content="<p>Replaced</p>")
+    assert res_field_whole["code"] == "OBJECT_IN_REPLACE_RANGE", res_field_whole
+    res_field_anchor = tool.execute(
+        tctx, target="search", start_anchor="Start para.", end_anchor="HOST Acme Ltd note.", content="<p>Replaced</p>"
+    )
+    assert res_field_anchor["code"] == "OBJECT_IN_ANCHOR_RANGE", res_field_anchor
+
+    # 4. Manual LINE_BREAK inside a single paragraph matches by its getString().
     reset_body(doc, ctx, "")
     cur = text.createTextCursor()
     text.insertString(cur, "First half", False)

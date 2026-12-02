@@ -1120,7 +1120,9 @@ _LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an 
 # edit3: word_contract_docx, word_sections_docx, footnote_mid_and_end, ten_footnotes,
 #   page_breaks_seven.
 # range: word_shapes_docx, word_content_controls_docx, footnote_mid_and_end, ten_footnotes,
-#   comments_point_and_range, range_bookmark_xref, fields_date_page_user, frame_as_and_at_char.
+#   comments_point_and_range, range_bookmark_xref, fields_date_page_user,
+#   frame_as_and_at_char (full-doc XHTML carries InlineBox/CharBox so search passes, while
+#   range_copy.clone_window_objects does not clone TextFrames so range write refuses).
 XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
