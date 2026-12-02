@@ -2151,6 +2151,47 @@ def test_polygon_placement_writer_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_polygon_points_edit_failure_keeps_position_writer_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+
+    res = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="polygon",
+        name="keep",
+        points=[[3000, 4000], [6000, 4000], [4500, 6000]],
+    )
+    assert res["status"] == "ok", res
+
+    shape = settled_shape(page, res["index"])
+    pos_before = shape.getPosition()
+    poly_before = [(int(p.X), int(p.Y)) for p in shape.getPropertyValue("PolyPolygon")[0]]
+
+    raised = False
+    try:
+        UpsertShape().execute(
+            tctx,
+            action="edit",
+            index=res["index"],
+            points=[[0, 0], [2**40, 0], [100, 100]],
+        )
+    except Exception:
+        raised = True
+    assert raised, "expected out-of-range point coordinate to raise"
+
+    shape_after = settled_shape(page, res["index"])
+    pos_after = shape_after.getPosition()
+    poly_after = [(int(p.X), int(p.Y)) for p in shape_after.getPropertyValue("PolyPolygon")[0]]
+    assert abs(int(pos_after.X) - int(pos_before.X)) <= 1, (pos_before, pos_after)
+    assert abs(int(pos_after.Y) - int(pos_before.Y)) <= 1, (pos_before, pos_after)
+    assert len(poly_after) == len(poly_before), (poly_before, poly_after)
+    for (ax, ay), (bx, by) in zip(poly_after, poly_before):
+        assert abs(ax - bx) <= 1 and abs(ay - by) <= 1, (poly_before, poly_after)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_polygon_batch_placement_writer_uno(ctx, doc):
     """UpsertShapesMany under lockControllers() places adjacent polygons and a line at the same layout origin as single upserts."""
     tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")

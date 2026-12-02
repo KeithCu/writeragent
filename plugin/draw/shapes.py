@@ -366,27 +366,36 @@ def _write_points(shape: Any, points: Any, *, doc: Any) -> None:
     already-placed shape reads ``FrameRect - getPosition()`` at its current
     position without calling ``setPosition`` (which does not move ``FrameRect``
     while locked), so that locked-edit case keeps the per-shape ±1 twip drift.
+    Any failure after the unlocked pre-move restores the shape's saved position
+    before re-raising.
     """
     pairs = [(int(pt[0]), int(pt[1])) for pt in points]
     ox = oy = 0
-    if is_writer(doc):
-        # Every SwXShape exposes AnchorPosition (sw/source/core/unocore/unodraw.cxx:1530-1542).
-        ap = shape.getPropertyValue("AnchorPosition")
-        if int(ap.X) != 0 or int(ap.Y) != 0:
-            if doc.hasControllersLocked() is not True:
-                shape.setPosition(Point(0, 0))
-            fr = shape.getPropertyValue("FrameRect")
-            pos = shape.getPosition()
-            ox = int(fr.X) - int(pos.X)
-            oy = int(fr.Y) - int(pos.Y)
-    pts = (tuple(Point(px + ox, py + oy) for px, py in pairs),)
-    # Bare tuples raise IllegalArgumentException through pyuno's Any-typed setPropertyValue,
-    # and PyUNO rejects uno.Any outside uno.invoke.
-    uno.invoke(
-        shape,
-        "setPropertyValue",
-        cast("Any", ("PolyPolygon", uno_any("[][]com.sun.star.awt.Point", pts))),
-    )
+    moved_from = None
+    try:
+        if is_writer(doc):
+            # Every SwXShape exposes AnchorPosition (sw/source/core/unocore/unodraw.cxx:1530-1542).
+            ap = shape.getPropertyValue("AnchorPosition")
+            if int(ap.X) != 0 or int(ap.Y) != 0:
+                if doc.hasControllersLocked() is not True:
+                    moved_from = shape.getPosition()
+                    shape.setPosition(Point(0, 0))
+                fr = shape.getPropertyValue("FrameRect")
+                pos = shape.getPosition()
+                ox = int(fr.X) - int(pos.X)
+                oy = int(fr.Y) - int(pos.Y)
+        pts = (tuple(Point(px + ox, py + oy) for px, py in pairs),)
+        # Bare tuples raise IllegalArgumentException through pyuno's Any-typed setPropertyValue,
+        # and PyUNO rejects uno.Any outside uno.invoke.
+        uno.invoke(
+            shape,
+            "setPropertyValue",
+            cast("Any", ("PolyPolygon", uno_any("[][]com.sun.star.awt.Point", pts))),
+        )
+    except Exception:
+        if moved_from is not None:
+            shape.setPosition(moved_from)
+        raise
 
 
 def _apply_z(shape: Any, parent: Any, z: str | int) -> int:
