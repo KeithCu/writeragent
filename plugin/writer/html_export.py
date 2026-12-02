@@ -110,11 +110,11 @@ _FRAME_IMG_AHEAD = (
     r'(?=[^>]*>(?:%s<(?:div|span)\b[^>]*\bid="(?P<picture>[^"]+)"[^>]*>'
     r"\s*(?:<p\b[^>]*>\s*)?<img\b)?)"
 ) % FRAME_HEAD
-# Skip footnote/endnote internal anchors (#ftnN, #body_ftnN — xmloff names both
-# footnotes and endnotes ftn<N>, xmloff/source/text/txtftne.cxx:138) so cloned
-# notes in scratch docs do not consume text hyperlink URLs.
+# Skip footnote/endnote internal anchors by their id (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:3220-3228,
+# 3272-3285; xmloff names both footnotes and endnotes ftn<N>, xmloff/source/text/txtftne.cxx:138)
+# so cloned notes in scratch docs do not consume text hyperlink URLs while an ordinary link to #ftnN still participates.
 _ANCHOR_HREF_RE = re.compile(
-    r'(<a\b[^>]*?\bhref=")(?!#(?:body_)?ftn\d+")([^"]*)(")' + _FRAME_IMG_AHEAD,
+    r'(<a\b(?![^>]*\bid="(?:body_)?ftn\d+")[^>]*?\bhref=")([^"]*)(")' + _FRAME_IMG_AHEAD,
     re.IGNORECASE,
 )
 

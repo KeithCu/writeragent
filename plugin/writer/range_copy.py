@@ -519,20 +519,29 @@ _MASTER_REQUIRED_SERVICES = frozenset({
 _XREF_HREF_TRANS = str.maketrans("\n&<>.,;: %()[]/\\+", "_" * 17)
 
 
-def _xref_href(source_name: str) -> str:
-    """Map a GetReference SourceName to the ``#...`` href the XHTML filter emits."""
+def _xref_href(source_name: str, source_kind: int, sequence_number: int) -> str:
+    """Map a GetReference field to the ``#...`` href the XHTML filter emits."""
     if not source_name:
         return ""
-    mapped = source_name.translate(_XREF_HREF_TRANS)
+    if source_kind == 1:
+        ref_name = f"ref{source_name}{sequence_number}"
+    elif source_kind in (0, 2):
+        ref_name = source_name
+    else:
+        return ""
+    mapped = ref_name.translate(_XREF_HREF_TRANS)
     # XPath number(substring(., 1, 1)) is truthy for digits '1'-'9' (not '0').
-    if "1" <= source_name[0] <= "9":
+    if "1" <= ref_name[0] <= "9":
         mapped = "a_" + mapped
     return "#" + mapped
 
 
 def _apply_getref_link(cursor: Any, field: Any) -> None:
     """Paint the full-read anchor href for a scratch GetReference onto *cursor*."""
-    href = _xref_href(uno_read(lambda: field.getPropertyValue("SourceName"), ""))
+    source_name = uno_read(lambda: field.getPropertyValue("SourceName"), "")
+    source_kind = uno_read(lambda: field.getPropertyValue("ReferenceFieldSource"), -1)
+    sequence_number = uno_read(lambda: field.getPropertyValue("SequenceNumber"), 0)
+    href = _xref_href(source_name, source_kind, sequence_number)
     if href:
         best_effort(
             lambda: cursor.setPropertyValue("HyperLinkURL", href),
@@ -730,10 +739,17 @@ def _copy_field_into(
         "Level",
         "FullName",
     )
-    if svc == "com.sun.star.text.textfield.Input":
-        # Input fields store displayed text in Content and prompt in Hint; other services
-        # (such as TableFormula) use Content for formulas that are left alone.
+    if svc in (
+        "com.sun.star.text.textfield.Input",
+        "com.sun.star.text.textfield.SetExpression",
+        "com.sun.star.text.textfield.GetExpression",
+    ):
+        # Input, SetExpression, and GetExpression store their displayed text, formula,
+        # or variable name in Content (and prompt in Hint); other services such as
+        # TableFormula use Content for formulas that are deliberately left alone.
         props += ("Content", "Hint")
+        if svc != "com.sun.star.text.textfield.Input":
+            props += ("NumberFormat", "IsVisible", "IsShowFormula")
     elif svc == "com.sun.star.text.textfield.GetReference":
         props += ("SourceName", "ReferenceFieldSource", "ReferenceFieldPart", "SequenceNumber")
     elif svc == "com.sun.star.text.textfield.docinfo.Custom":
@@ -888,7 +904,7 @@ def clone_window_objects(
     trim_end: int,
     deletions: TrackedDeletions,
 ) -> None:
-    """Clone graphics, footnotes/endnotes, and fields in *para* overlapping ``[trim_start, trim_end]``.
+    """Clone graphics, footnotes/endnotes, and fields in *para* fully inside ``[trim_start, trim_end]``.
 
     Runs after ``paint_direct_formatting`` so offset painting sees the plain visible
     string first. Replaces object slices last-to-first so inserting an AS_CHARACTER
@@ -903,14 +919,8 @@ def clone_window_objects(
         if kind == "Frame" and not chunk:
             if trim_start <= offset <= trim_end:
                 items.append((offset, offset, kind, portion, ""))
-        elif kind == "Footnote":
-            lo, hi = max(offset, trim_start), min(chunk_end, trim_end)
-            if lo < hi or (not chunk and trim_start <= offset <= trim_end):
-                items.append((lo, hi, kind, portion, chunk))
-        elif kind == "TextField":
-            lo, hi = max(offset, trim_start), min(chunk_end, trim_end)
-            if lo < hi or (not chunk and trim_start <= offset <= trim_end):
-                items.append((lo, hi, kind, portion, chunk))
+        elif kind in ("Footnote", "TextField") and trim_start <= offset and chunk_end <= trim_end:
+            items.append((offset, chunk_end, kind, portion, chunk))
         offset = chunk_end
 
     pending_checks: list[tuple[Any, Any, Any]] = []

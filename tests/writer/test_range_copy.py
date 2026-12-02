@@ -951,11 +951,14 @@ def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(
 
 
 def test_xref_href_matches_odf2xhtml_translate_and_digit_prefix():
-    assert rc._xref_href("Signature Block") == "#Signature_Block"
-    assert rc._xref_href("Clause.4(a)") == "#Clause_4_a_"
-    assert rc._xref_href("9Lead") == "#a_9Lead"
-    assert rc._xref_href("0Lead") == "#0Lead"
-    assert rc._xref_href("") == ""
+    assert rc._xref_href("Signature Block", 2, 0) == "#Signature_Block"
+    assert rc._xref_href("Clause.4(a)", 2, 0) == "#Clause_4_a_"
+    assert rc._xref_href("9Lead", 2, 0) == "#a_9Lead"
+    assert rc._xref_href("0Lead", 2, 0) == "#0Lead"
+    assert rc._xref_href("", 2, 0) == ""
+    assert rc._xref_href("Exhibit", 1, 1) == "#refExhibit1"
+    assert rc._xref_href("Heading 1", 5, 0) == ""
+    assert rc._xref_href("", 3, 2) == ""
 
 
 def test_live_scratch_field_services_matches_header_field_specs():
@@ -1036,7 +1039,8 @@ def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
     text_portion.getPropertyValue.side_effect = lambda p: "Text" if p == "TextPortionType" else None
     ref_field = MagicMock()
     ref_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.GetReference"]
-    ref_field.getPropertyValue.side_effect = lambda p: "9 Clause" if p == "SourceName" else None
+    ref_props = {"SourceName": "9 Clause", "ReferenceFieldSource": 2, "SequenceNumber": 0}
+    ref_field.getPropertyValue.side_effect = lambda p: ref_props.get(p)
     ref_portion = MagicMock()
     ref_portion.getPropertyValue.side_effect = lambda p: "TextField" if p == "TextPortionType" else ref_field
 

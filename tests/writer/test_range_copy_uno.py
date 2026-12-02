@@ -234,6 +234,61 @@ def test_copy_page_style_preserves_input_field_in_cell_uno(ctx: Any, doc: Any) -
     assert cloned_tbl.getCellByName("A1").getString() == "CellInput"
 
 
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_copy_page_style_keeps_set_expression_value_uno(ctx: Any, doc: Any) -> None:
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    standard = page_styles.getByName("Standard")
+    standard.setPropertyValue("FooterIsOn", True)
+    footer = standard.getPropertyValue("FooterText")
+
+    master = doc.createInstance("com.sun.star.text.fieldmaster.SetExpression")
+    master.setPropertyValue("Name", "Exhibit")
+    master.setPropertyValue("SubType", 0)
+
+    cur = footer.createTextCursor()
+    footer.insertString(cur, "Var: ", False)
+    fld = doc.createInstance("com.sun.star.text.textfield.SetExpression")
+    fld.setPropertyValue("SubType", 0)
+    fld.setPropertyValue("Content", "40+2")
+    fld.attachTextFieldMaster(master)
+    footer.insertTextContent(cur, fld, False)
+    doc.getTextFields().refresh()
+
+    copy_page_style(doc, "Standard", "CloneVar")
+    doc.getText().createTextCursor().setPropertyValue("PageDescName", "CloneVar")
+    doc.getTextFields().refresh()
+    cloned_footer = page_styles.getByName("CloneVar").getPropertyValue("FooterText")
+    assert cloned_footer.getString() == "Var: 42", (cloned_footer.getString(), footer.getString())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_keeps_clipped_text_of_partially_covered_field_uno(ctx: Any, doc: Any) -> None:
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+    master.setPropertyValue("Name", "u1")
+    master.setPropertyValue("Content", "ABCDE")
+
+    text.insertString(cur, "xx", False)
+    fld = doc.createInstance("com.sun.star.text.textfield.User")
+    fld.attachTextFieldMaster(master)
+    text.insertTextContent(cur, fld, False)
+    text.insertString(cur, "yy", False)
+    doc.getTextFields().refresh()
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    rng = GetDocumentContent().execute(tool_ctx, scope="range", start=3, end=5)
+    assert rng.get("status") == "ok", rng
+    assert "BC" in rng["content"], rng["content"]
+    assert "ABCDE" not in rng["content"], rng["content"]
+
+
 def _html_table_grid(html: str) -> list[list[tuple[int, int, str]]]:
     import re
 
@@ -303,10 +358,14 @@ def test_range_and_selection_read_preserve_merged_and_irregular_tables_uno(ctx: 
         c.gotoCellByName(b, True)
         assert c.mergeRange()
 
+    def _split(t: Any) -> None:
+        assert t.createCursorByCellName("B2").splitRange(1, False)
+        assert "C2" in t.getCellNames()
+
     _run_case(3, 3, lambda t: _merge(t, "A1", "B1"))
     _run_case(3, 3, lambda t: _merge(t, "A1", "A2"))
     _run_case(3, 3, lambda t: _merge(t, "A1", "B2"))
-    _run_case(3, 2, lambda t: t.createCursorByCellName("B2").splitRange(1, False))
+    _run_case(3, 2, _split)
 
 
 @native_test
@@ -554,6 +613,7 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
     master.setPropertyValue("Name", "Exhibit")
     master.setPropertyValue("SubType", 1)  # SetVariableType.SEQUENCE
 
+    seq_field_2 = None
     for idx in range(3):
         if idx:
             text.insertControlCharacter(cur, 0, False)
@@ -565,6 +625,8 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
         fld.attachTextFieldMaster(master)
         text.insertTextContent(cur, fld, False)
         text.insertString(cur, " end.", False)
+        if idx == 1:
+            seq_field_2 = fld
 
     # Bookmark with a leading digit and space to exercise the ODF xref href mapping.
     bm = doc.createInstance("com.sun.star.text.Bookmark")
@@ -589,10 +651,25 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
     b1.insertTextContent(b1_cur, ref, False)
     doc.getTextFields().refresh()
 
+    assert seq_field_2 is not None
+    seq_val = int(seq_field_2.getPropertyValue("SequenceValue"))
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "See ", False)
+    seq_ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    seq_ref.setPropertyValue("ReferenceFieldSource", 1)
+    seq_ref.setPropertyValue("SourceName", "Exhibit")
+    seq_ref.setPropertyValue("ReferenceFieldPart", 0)
+    seq_ref.setPropertyValue("SequenceNumber", seq_val)
+    text.insertTextContent(cur, seq_ref, False)
+    doc.getTextFields().refresh()
+
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     full = GetDocumentContent().execute(tool_ctx, scope="full")
     assert full.get("status") == "ok", full
     assert 'href="#a_9_Clause"' in full["content"], full["content"]
+    seq_href = f'href="#refExhibit{seq_val}"'
+    assert seq_href in full["content"], full["content"]
 
     # Range starting at paragraph 3 (excluding sequence fields 1 and 2) through the table.
     first_two_len = len("See Exhibit 1 end.") + 1 + len("See Exhibit 2 end.") + 1
@@ -603,4 +680,6 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
     assert "See Exhibit 3 end." in rng["content"], rng["content"]
     assert "See Exhibit 1 end." not in rng["content"], rng["content"]
     assert 'href="#a_9_Clause"' in rng["content"], rng["content"]
+    assert seq_href in rng["content"], rng["content"]
+    assert 'href="#Exhibit"' not in rng["content"], rng["content"]
     assert "Error: Reference source not found" not in rng["content"], rng["content"]

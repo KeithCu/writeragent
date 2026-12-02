@@ -1094,6 +1094,19 @@ def test_restore_anchor_hrefs_skips_footnote_and_endnote_internal_links():
     assert 'href="#Heading|outline"' in restored
 
 
+def test_restore_anchor_hrefs_keeps_plain_link_to_ftn_fragment():
+    from plugin.writer.html_export import _ANCHOR_HREF_RE, _restore_anchor_hrefs
+
+    content = (
+        '<p><a href="#ftn0">Jump</a> <span class="fn"><a href="#ftn1" id="body_ftn1">1</a></span> '
+        '<a href="#x">site</a></p><p><span class="footnodeNumber"><a id="ftn1" href="#body_ftn1">1</a></span>n</p>'
+    )
+    restored = _restore_anchor_hrefs(content, ["#ftn0", "https://real/"], _ANCHOR_HREF_RE, {})
+    assert 'href="https://real/"' in restored
+    assert 'href="#ftn1" id="body_ftn1"' in restored
+    assert 'href="#body_ftn1"' in restored
+
+
 def test_hyperlink_urls_handles_frame_portion_splitting_a_link():
     from plugin.writer.html_export import _hyperlink_urls
 
