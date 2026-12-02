@@ -1279,7 +1279,10 @@ def plain_text_blockers(
     check_formatting: bool = True,
     include_paragraph_anchored: bool = True,
 ) -> list[str]:
-    """Return human-readable labels for content in *text_obj* that is more than plain text."""
+    """Return human-readable labels for content in *text_obj* that is more than plain text.
+
+    *include_paragraph_anchored* also lists AT_PARAGRAPH objects (default); pass False when the caller's write keeps them.
+    """
     blockers: list[str] = [
         obj.label
         for obj in inventory_range_objects(

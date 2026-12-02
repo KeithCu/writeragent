@@ -4275,6 +4275,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
     )
     assert res_img.get("status") == "error", res_img
     assert res_img.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_img
+    # LibreOffice's undo of insertDocumentFromURL restores the cell text "500" as TEXT (getValue() == 0.0).
     a1 = tbl.getCellByName("A1")
     assert a1.getString() == "500", (a1.getValue(), a1.getString(), a1.getType().value)
     assert doc.getGraphicObjects().getCount() == 0
@@ -4370,6 +4371,7 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     import base64
     import os
     import tempfile
+    from plugin.framework.uno_context import uno_same
 
     doc.setPropertyValue("RecordChanges", False)
     _clear_body(doc)
@@ -4396,6 +4398,7 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     finally:
         os.unlink(img_path)
 
+    assert cell.getType().value == "VALUE"
     res = ApplyDocumentContent().execute(
         native_writer_tool_context(doc, ctx),
         target="search",
@@ -4404,4 +4407,8 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     )
     assert res.get("status") == "ok", res
     assert cell.getString() == "600"
+    assert cell.getType().value == "TEXT"
     assert doc.getGraphicObjects().getCount() == 1
+    graphic = doc.getGraphicObjects().getByIndex(0)
+    assert uno_same(graphic.getAnchor().getText(), cell)
+    assert graphic.getPropertyValue("AnchorType") == AT_PARAGRAPH
