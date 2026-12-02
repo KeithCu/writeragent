@@ -1482,6 +1482,7 @@ class ApplyDocumentContent(ToolBase):
                     content=content,
                     check_sections=False,
                     recurse_tables=True,
+                    include_paragraph_anchored=True,
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)

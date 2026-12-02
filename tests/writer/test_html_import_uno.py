@@ -5401,3 +5401,72 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         if loaded is not None:
             TestingFactory.close_doc(loaded)
         os.unlink(docx_path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
+    """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import replace_preserving_format
+
+    def _clear_bookmarks() -> None:
+        bms = doc.getBookmarks()
+        for name in bms.getElementNames():
+            bms.getByName(name).dispose()
+
+    def _span(start: int, length: int) -> Any:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        if start:
+            cur.goRight(start, False)
+        cur.goRight(length, True)
+        return cur
+
+    # 1. Point bookmark at offset 2 inside "abcd": short replacement empties its run and is refused.
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("abcd")
+    _clear_bookmarks()
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(2, False)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("BM")
+    text.insertTextContent(bm_cur, bm, True)
+
+    try:
+        replace_preserving_format(doc, _span(0, 4), "X")
+        raise AssertionError("expected ToolExecutionError")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
+    assert body_texts(text) == ["abcd"]
+    assert doc.getBookmarks().hasByName("BM")
+
+    assert replace_preserving_format(doc, _span(0, 4), "WXYZ") is True
+    assert doc.getBookmarks().hasByName("BM")
+
+    # 2. Range bookmark over "cde" inside "abcdef": deleting "c" shrinks it; deleting "cde" refuses.
+    text.setString("abcdef")
+    _clear_bookmarks()
+    bm2 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm2.setName("BM")
+    text.insertTextContent(_span(2, 3), bm2, True)
+
+    assert replace_preserving_format(doc, _span(2, 1), "") is True
+    assert body_texts(text) == ["abdef"]
+    assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "de"
+
+    text.setString("abcdef")
+    _clear_bookmarks()
+    bm3 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm3.setName("BM")
+    text.insertTextContent(_span(2, 3), bm3, True)
+
+    try:
+        replace_preserving_format(doc, _span(2, 3), "")
+        raise AssertionError("expected ToolExecutionError")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
+    assert doc.getBookmarks().hasByName("BM")

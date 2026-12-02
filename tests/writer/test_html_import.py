@@ -3119,6 +3119,64 @@ def test_range_replace_lock_allows_carried_wrappers_and_refuses_uncarried_object
     assert span_lock is not None and span_lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "rng_mark" in span_lock.message
 
+    # Two PageNumber fields require two carried spans, not one.
+    two_fields_rng = _fake_range_for_paras(
+        [
+            _fake_para(
+                [
+                    _fake_portion("TextField", "1", TextField=page_field),
+                    _fake_portion("TextField", "2", TextField=page_field),
+                ]
+            )
+        ]
+    )
+    one_field_lock = html_import.range_replace_lock(
+        None, [two_fields_rng], content='<p><span title="page-number">1</span></p>', check_sections=False
+    )
+    assert one_field_lock is not None and "page-number" in one_field_lock.message
+    assert (
+        html_import.range_replace_lock(
+            None,
+            [two_fields_rng],
+            content='<p><span title="page-number">1</span> <span title="page-number">2</span></p>',
+            check_sections=False,
+        )
+        is None
+    )
+
+    # MathML inside an HTML comment does not count as carried; real MathML does.
+    from plugin.writer.math.math_mml_convert import MATH_CLSID
+
+    math_obj = _fake_frame_obj("com.sun.star.text.TextEmbeddedObject", "Formula1", clsid=MATH_CLSID)
+    math_rng = _fake_range_for_paras([_fake_para([_fake_portion("Frame", "", contents=[math_obj])])])
+    assert (
+        html_import.range_replace_lock(
+            None, [math_rng], content="<p>x</p><!-- <math><mi>a</mi></math> -->", check_sections=False
+        )
+        is not None
+    )
+    assert (
+        html_import.range_replace_lock(
+            None, [math_rng], content="<p><math><mi>a</mi></math></p>", check_sections=False
+        )
+        is None
+    )
+
+    # Empty <ruby><rt></rt></ruby> produces no ruby span and is refused; non-empty <rt> passes.
+    ruby_rng = _fake_range_for_paras([_fake_para([_fake_portion("Ruby", "漢字")])])
+    assert (
+        html_import.range_replace_lock(
+            None, [ruby_rng], content="<p><ruby>漢字<rt></rt></ruby></p>", check_sections=False
+        )
+        is not None
+    )
+    assert (
+        html_import.range_replace_lock(
+            None, [ruby_rng], content="<p><ruby>漢字<rt>かんじ</rt></ruby></p>", check_sections=False
+        )
+        is None
+    )
+
 
 def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing():
     from plugin.writer import html_import
@@ -3238,3 +3296,72 @@ def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing(
     assert lock_nested is not None
     assert lock_nested.code == "SECTION_BOUNDARY"
     assert "SecInner" in lock_nested.message
+
+    # 6. Hidden must not hide linked at an endpoint or protected when enclosed (replacing=False).
+    hid_lnk_sec = _make_section("SecHidLink", visible=False, linked=True, anchor_text=body_text)
+    hid_prot_sec = _make_section("SecHidProt", visible=False, protected=True, anchor_text=body_text)
+    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
+        lock_hl = html_import.section_lock(
+            _doc_with({"SecHidLink": hid_lnk_sec}), _rng(hid_lnk_sec, hid_lnk_sec), replacing=False
+        )
+        lock_hp = html_import.section_lock(
+            _doc_with({"SecHidProt": hid_prot_sec}), _rng(), replacing=False
+        )
+    assert lock_hl is not None and lock_hl.code == "LINKED_SECTION"
+    assert lock_hp is not None and lock_hp.code == "PROTECTED_SECTION"
+
+
+def test_carried_anchor_ids_requires_real_id_or_name_attribute():
+    from plugin.writer import html_import
+
+    assert html_import._carried_anchor_ids('<a data-id="keep">t</a>') == frozenset()
+    assert html_import._carried_anchor_ids('<a id="ok">t</a>') == {"ok"}
+    assert html_import._carried_anchor_ids('<a href="#x" name="n2"></a>') == {"n2"}
+
+
+def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    parsed = html_import._ParsedPara(
+        para=MagicMock(),
+        portions=[],
+        text="abcd",
+        segments=[],
+        barriers=[],
+        bookmarks=(html_import._BookmarkSpan("bookmark 'BM' (Bookmark)", 2, 2),),
+        ends_at_para_end=False,
+    )
+    for rep in ("X", "XY"):
+        with pytest.raises(ToolExecutionError) as exc_info:
+            html_import._check_bookmark_edit_hazard(parsed, 0, 4, rep)
+        assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    html_import._check_bookmark_edit_hazard(parsed, 0, 4, "XYZ")
+    html_import._check_bookmark_edit_hazard(parsed, 0, 4, "WXYZ")
+
+    bm_obj = MagicMock()
+    bm_obj.getName.return_value = "BM"
+    clipped_parsed = html_import._parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
+            _fake_portion("Text", "c"),
+        ],
+        ends_at_para_end=False,
+    )
+    assert len(clipped_parsed.bookmarks) == 1
+    assert clipped_parsed.bookmarks[0].whole is False
+    html_import._check_bookmark_edit_hazard(clipped_parsed, 0, 1, "")
+
+    whole_parsed = html_import._parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=True),
+            _fake_portion("Text", "cde"),
+            _fake_portion("Bookmark", "", Bookmark=bm_obj, IsCollapsed=False, IsStart=False),
+        ],
+        ends_at_para_end=False,
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        html_import._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"

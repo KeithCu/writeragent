@@ -65,6 +65,7 @@ def _frame_image_re(img: str) -> re.Pattern[str]:
 
 _IMAGE_PLACEHOLDER_RE = _frame_image_re(r'<img\b[^>]*\bsrc=""[^>]*>')
 _FRAME_IMAGE_RE = _frame_image_re(r"(?P<img><img\b[^>]*>)")
+_IMG_SRC_ATTR_RE = re.compile(r"\ssrc\s*=", re.IGNORECASE)
 _EMPTY_IMG_RE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*(["\'])\s*\1', re.IGNORECASE)
 _LINK_PROPS = ("HyperLinkURL", "HyperLinkName", "HyperLinkTarget")
 _MARKER_PAT = r"wa[0-9a-f]{8}img\d+"
@@ -221,7 +222,11 @@ def carried_image_names(content: str) -> frozenset[str]:
     """Return unescaped picture names carried as frame wrappers in *content*."""
     if not content or "<img" not in content.lower():
         return frozenset()
-    return frozenset(html_mod.unescape(m.group(2)) for m in _FRAME_IMAGE_RE.finditer(content))
+    return frozenset(
+        html_mod.unescape(m.group(2))
+        for m in _FRAME_IMAGE_RE.finditer(content)
+        if _IMG_SRC_ATTR_RE.search(m.group("img"))
+    )
 
 
 def capture_placeholder_images(model: Any, content: str) -> tuple[str, list[_KeptImage]]:

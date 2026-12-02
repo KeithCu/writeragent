@@ -903,10 +903,10 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
                 _add(RangeObject("index", f"index {name!r}", name, "PROTECTED_SECTION"))
             else:
                 _add(RangeObject("protected_section", f"protected section {name!r}", name, "PROTECTED_SECTION"))
-        elif not is_vis:
-            _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
         elif _is_linked(section):
             _add(RangeObject("linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
+        elif not is_vis:
+            _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
         elif doc_idx is not None:
             idx_name = _index_name(doc_idx, name)
             _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
@@ -936,10 +936,10 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         if doc_idx is not None:
             idx_name = _index_name(doc_idx, name)
             _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
-        elif not is_vis:
-            _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
         elif is_prot:
             _add(RangeObject("protected_section", f"protected section {name!r}", name, "PROTECTED_SECTION"))
+        elif not is_vis:
+            _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
         elif _is_linked(section):
             _add(RangeObject("enclosed_linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
         elif name not in start_names and name not in end_names:
@@ -1029,7 +1029,7 @@ def inventory_range_objects(
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
 ) -> list[RangeObject]:
-    """Return every non-text object and section hazard held by *text_range*, deduplicated in order.
+    """Return every non-text object and section hazard held by *text_range* in order.
 
     This is the single inventory owner shared across all Writer replace paths (anchors,
     ``old_content``, regex, selection, ``full_document``, and ``table_set_cell``) and table
@@ -1047,14 +1047,7 @@ def inventory_range_objects(
                 include_paragraph_anchored=include_paragraph_anchored,
             )
         )
-    out: list[RangeObject] = []
-    seen: set[tuple[str, str, str]] = set()
-    for item in items:
-        key = (item.kind, item.name, item.label)
-        if key not in seen:
-            seen.add(key)
-            out.append(item)
-    return out
+    return items
 
 
 def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: bool) -> EditLock | None:
@@ -1131,7 +1124,7 @@ def section_lock(doc: Any, text_range: Any, *, replacing: bool = False) -> EditL
     )
 
 
-_ANCHOR_ID_RE = re.compile(r'<a\b[^>]*\b(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+_ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
 
 
 def _carried_anchor_ids(content: str) -> frozenset[str]:
@@ -1139,31 +1132,6 @@ def _carried_anchor_ids(content: str) -> frozenset[str]:
     if not content or "<a" not in content.lower():
         return frozenset()
     return frozenset(html_lib.unescape(m.group(1)) for m in _ANCHOR_ID_RE.finditer(content))
-
-
-def _is_preserved_by_content(
-    obj: RangeObject,
-    *,
-    carried_images: frozenset[str],
-    carried_fields: frozenset[str],
-    carried_bookmarks: frozenset[str],
-    has_math: bool,
-    has_ruby: bool,
-) -> bool:
-    """True when the replacement HTML explicitly carries *obj* so import will restore it."""
-    if obj.kind == "image":
-        return bool(obj.name) and obj.name in carried_images
-    if obj.kind == "field":
-        return bool(obj.name) and obj.name in carried_fields
-    if obj.kind == "point_bookmark":
-        # StarWriter HTML import restores <a id="name"/> as a point bookmark; range bookmarks
-        # collapse to points on HTML import, so only collapsed bookmarks count as preserved.
-        return bool(obj.name) and obj.name in carried_bookmarks
-    if obj.kind == "math":
-        return has_math
-    if obj.kind == "ruby":
-        return has_ruby
-    return False
 
 
 def range_replace_lock(
@@ -1174,6 +1142,7 @@ def range_replace_lock(
     code: str = "OBJECT_IN_REPLACE_RANGE",
     check_sections: bool = True,
     recurse_tables: bool = False,
+    include_paragraph_anchored: bool = False,
     replacing: bool = True,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
@@ -1184,19 +1153,17 @@ def range_replace_lock(
     *content* does not carry back are refused with *code* naming every distinct object found.
     """
     objects: list[RangeObject] = []
-    seen: set[tuple[str, str, str]] = set()
     for rng in ranges:
-        for item in inventory_range_objects(
-            doc,
-            rng,
-            check_sections=check_sections,
-            check_portions=True,
-            recurse_tables=recurse_tables,
-        ):
-            key = (item.kind, item.name, item.label)
-            if key not in seen:
-                seen.add(key)
-                objects.append(item)
+        objects.extend(
+            inventory_range_objects(
+                doc,
+                rng,
+                check_sections=check_sections,
+                check_portions=True,
+                recurse_tables=recurse_tables,
+                include_paragraph_anchored=include_paragraph_anchored,
+            )
+        )
     if not objects:
         return None
     if check_sections:
@@ -1204,24 +1171,29 @@ def range_replace_lock(
         if sec_lock is not None:
             return sec_lock
     carried_images = image_placeholders.carried_image_names(content)
-    carried_fields = field_restore.carried_field_titles(content)
+    carried_fields = field_restore.carried_field_counts(content)
     carried_bookmarks = _carried_anchor_ids(content)
-    low = content.lower() if content else ""
-    has_math = bool(content) and (html_fragment_contains_mixed_math(content) or "<math" in low)
-    has_ruby = bool(content) and "<ruby" in low
-    blocked = [
-        obj
-        for obj in objects
-        if obj.kind not in _SECTION_LOCK_KINDS
-        and not _is_preserved_by_content(
-            obj,
-            carried_images=carried_images,
-            carried_fields=carried_fields,
-            carried_bookmarks=carried_bookmarks,
-            has_math=has_math,
-            has_ruby=has_ruby,
-        )
-    ]
+    carried_math = len(math_placeholders(content, "")[1]) if content else 0
+    has_ruby = bool(content) and bool(html_ruby.ruby_placeholders(content, "")[1])
+    blocked: list[RangeObject] = []
+    for obj in objects:
+        if obj.kind in _SECTION_LOCK_KINDS:
+            continue
+        if obj.kind == "image" and obj.name and obj.name in carried_images:
+            continue
+        if obj.kind == "field" and obj.name and carried_fields[obj.name] > 0:
+            carried_fields[obj.name] -= 1
+            continue
+        # StarWriter HTML import restores <a id="name"/> as a point bookmark; range bookmarks
+        # collapse to points on HTML import, so only collapsed bookmarks count as preserved.
+        if obj.kind == "point_bookmark" and obj.name and obj.name in carried_bookmarks:
+            continue
+        if obj.kind == "math" and carried_math > 0:
+            carried_math -= 1
+            continue
+        if obj.kind == "ruby" and has_ruby:
+            continue
+        blocked.append(obj)
     if not blocked:
         return None
     labels = list(dict.fromkeys(obj.label for obj in blocked))
@@ -3307,6 +3279,7 @@ class _BookmarkSpan(NamedTuple):
     label: str
     start: int
     end: int
+    whole: bool = True
 
 
 class _ParsedPara(NamedTuple):
@@ -3389,8 +3362,11 @@ def _parse_paragraph(
                     elif is_start:
                         open_bms[bm_obj.name] = (bm_obj.label, offset)
                     else:
-                        label, start_off = open_bms.pop(bm_obj.name, (bm_obj.label, offset))
-                        bookmarks.append(_BookmarkSpan(label, start_off, offset))
+                        if bm_obj.name in open_bms:
+                            label, start_off = open_bms.pop(bm_obj.name)
+                            bookmarks.append(_BookmarkSpan(label, start_off, offset))
+                        else:
+                            bookmarks.append(_BookmarkSpan(bm_obj.label, offset, offset, whole=False))
             continue
         else:
             _flush()
@@ -3409,7 +3385,7 @@ def _parse_paragraph(
                 parts.append(ptext)
                 offset += len(ptext)
     for label, start_off in open_bms.values():
-        bookmarks.append(_BookmarkSpan(label, start_off, offset))
+        bookmarks.append(_BookmarkSpan(label, start_off, offset, whole=False))
     _flush()
     return _ParsedPara(
         para,
@@ -3431,12 +3407,19 @@ def _check_bookmark_edit_hazard(parsed: _ParsedPara, i1: int, i2: int, new_sub: 
     Point bookmarks follow Writer's half-open deletion rule (``isDeleteMark``,
     ``lcl_GreaterThan`` / ``lcl_Lower`` in ``sw/source/core/doc/docbm.cxx:61-83, 994-995``):
     ``i1 <= bm.start < i2`` deletes the mark, while ``bm.start == i2`` survives unless ``i2``
-    is the paragraph end (``parsed.ends_at_para_end`` and ``i2 == len(parsed.text)``).
+    is the paragraph end (``parsed.ends_at_para_end`` and ``i2 == len(parsed.text)``). A mark
+    at offset ``b`` survives a non-empty replacement only when the run starting at ``b`` still
+    gets replacement text (``b - i1 < len(new_sub)``).
     """
     end_is_para_end = parsed.ends_at_para_end and i2 == len(parsed.text)
     for bm in parsed.bookmarks:
+        if not bm.whole:
+            continue
         if bm.start == bm.end:
-            if not new_sub and i1 < i2 and (i1 <= bm.start < i2 or (end_is_para_end and bm.start == i2)):
+            if i1 < i2 and (
+                (i1 <= bm.start < i2 and bm.start - i1 >= len(new_sub))
+                or (not new_sub and end_is_para_end and bm.start == i2)
+            ):
                 raise _object_in_replace_error(bm.label)
         else:
             if not new_sub and i1 <= bm.start and bm.end <= i2:

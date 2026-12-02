@@ -84,6 +84,14 @@ def test_swap_image_placeholders_leaves_other_content_alone():
     model.getGraphicObjects.assert_not_called()
 
 
+def test_carried_image_names_requires_src_attribute():
+    from plugin.writer.image_placeholders import carried_image_names
+
+    assert carried_image_names('<span id="SigPic"><img alt="Signature"></span>') == frozenset()
+    assert carried_image_names('<span id="SigPic"><img src=""/></span>') == {"SigPic"}
+    assert carried_image_names('<span id="SigPic"><img data-src="x"></span>') == frozenset()
+
+
 def _kept(anchor="AT_PARAGRAPH"):
     from types import SimpleNamespace
 

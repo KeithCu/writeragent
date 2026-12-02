@@ -4140,3 +4140,59 @@ def test_plain_replace_bookmark_boundaries_and_goback_uno(ctx, doc):
         assert res_cross.get("code") == "OBJECT_IN_REPLACE_RANGE", res_cross
         assert "_Ref500" in res_cross.get("message", ""), res_cross
         assert doc.getBookmarks().hasByName("_Ref500")
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_uno(ctx, doc):
+    import base64
+    import os
+    import tempfile
+    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+    from plugin.framework.config import get_config, save
+    from plugin.writer.html_export import document_to_content
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    try:
+        save({flag: "off"})
+        _clear_body(doc)
+        text = doc.getText()
+        cur = text.createTextCursor()
+        text.insertString(cur, "First para.", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        para2_start = cur.getEnd()
+        text.insertString(cur, "Second para.", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        text.insertString(cur, "Third para.", False)
+
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+            f.write(png)
+            img_path = f.name
+        try:
+            g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+            g.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+            g.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            g.setPropertyValue("Width", 500)
+            g.setPropertyValue("Height", 500)
+            g.setName("Pic1")
+            text.insertTextContent(para2_start, g, False)
+        finally:
+            os.unlink(img_path)
+
+        res_err = ApplyDocumentContent().execute(tctx, target="full_document", content="<p>New body.</p>")
+        assert res_err.get("status") == "error", res_err
+        assert res_err.get("code") == "OBJECT_IN_REPLACE_RANGE", res_err
+        assert "Pic1" in res_err.get("message", ""), res_err
+        assert doc.getGraphicObjects().getCount() == 1
+
+        carried = document_to_content(doc, ctx, scope="full", include_images=False)
+        res_ok = ApplyDocumentContent().execute(tctx, target="full_document", content=carried)
+        assert res_ok.get("status") == "ok", res_ok
+        assert doc.getGraphicObjects().getCount() == 1
+    finally:
+        save({flag: prev})
