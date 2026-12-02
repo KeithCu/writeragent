@@ -14,8 +14,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from scripts.librepy_bundle_paths import collect_librepy_plugin_paths
-from scripts.strip_code import should_skip_strip
 
 
 from plugin.scripting.document_scripts import (
@@ -1583,6 +1581,9 @@ def test_resolve_run_script_selection_saved_wins_and_missing_falls_back_to_defau
 
 
 def test_sample_scripts_compile_and_obey_invariants():
+    # The stripped release bundle ships tests/ but not scripts/, so this check only runs from the repo.
+    collect_librepy_plugin_paths = pytest.importorskip("scripts.librepy_bundle_paths").collect_librepy_plugin_paths
+    should_skip_strip = pytest.importorskip("scripts.strip_code").should_skip_strip
     repo_root = Path(__file__).resolve().parents[2]
     samples_dir = repo_root / "plugin" / "scripting" / "samples"
     sample_paths = sorted(samples_dir.glob("*.py"))
