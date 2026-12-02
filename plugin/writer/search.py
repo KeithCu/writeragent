@@ -30,12 +30,14 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal, ca
 import uno
 from plugin.doc.text_helpers import (
     FAILED,
+    DeletionState,
     TrackedDeletions,
     get_document_length,
     get_string_without_tracked_deletions,
     is_text_table,
     iter_annotations,
     iter_elements,
+    iter_xtext_paragraphs,
     normalize_linebreaks,
     read_visible_body,
     visible_point_in_paragraph,
@@ -1195,6 +1197,143 @@ def _anchor_index(parts: list[str]) -> int:
     return -1
 
 
+def _iter_searchable_xtexts(doc: Any) -> Iterator[Any]:
+    """Yield every Writer XText searched by ``findFirst``: body, frames/text boxes, headers/footers, and notes."""
+    body = uno_read(doc.getText, None)
+    if body is not None:
+        yield body
+    try:
+        frames = doc.getTextFrames()
+        for name in iter_text_frame_names(doc):
+            frame = frames.getByName(name)
+            xtext = frame.getText()
+            if xtext is not None:
+                yield xtext
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("_iter_searchable_xtexts: text frame walk failed", exc_info=True)
+    seen_hf: list[Any] = []
+    for _style, _region, xtext in _iter_header_footer_texts(doc):
+        if any(uno_read(lambda s=s, x=xtext: uno_same(s, x), False) for s in seen_hf):
+            continue
+        seen_hf.append(xtext)
+        yield xtext
+    for getter_name in ("getFootnotes", "getEndnotes"):
+        try:
+            coll = getattr(doc, getter_name)()
+            count = coll.getCount()
+            if type(count) is not int:
+                continue
+            for idx in range(count):
+                xtext = coll.getByIndex(idx).getText()
+                if xtext is not None:
+                    yield xtext
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            log.debug("_iter_searchable_xtexts: %s walk failed", getter_name, exc_info=True)
+
+
+def _paragraph_visible_match_range(
+    para: Any,
+    para_text: str,
+    raw_start: int,
+    raw_end: int,
+    *,
+    has_deletion: bool,
+    opened: bool,
+    deletions: TrackedDeletions,
+) -> Any | None:
+    """Build a UNO range over ``[raw_start, raw_end)`` in *para*'s visible text, or None if indivisible."""
+    text = para.getText()
+    if not has_deletion and raw_start == 0 and raw_end == len(para_text):
+        # Use paragraph bounds directly so leading/trailing zero-width objects (anchors, frames,
+        # content controls) stay inside the range rather than being left outside at offset 0/end.
+        cur = text.createTextCursorByRange(para.getStart())
+        cur.gotoRange(para.getEnd(), True)
+        return cur
+    start_pos, actual_start = visible_point_in_paragraph(para, raw_start, opened=opened, at_end=False)
+    end_pos, actual_end = visible_point_in_paragraph(para, raw_end, opened=opened, at_end=True)
+    if actual_start != raw_start or actual_end != raw_end:
+        return None
+    cur = text.createTextCursorByRange(start_pos)
+    cur.gotoRange(end_pos, True)
+    if has_deletion and not deletions.visible_text(cur):
+        return None
+    return cur
+
+
+def _iter_visible_paragraph_matches(
+    doc: Any,
+    search_string: str,
+    mode: MatchMode,
+    deletions: TrackedDeletions,
+    after: Any = None,
+) -> Iterator[Any]:
+    """Match *search_string* against each paragraph's visible text when LO search misses non-text objects.
+
+    ``lcl_CleanStr`` (``sw/source/core/crsr/findtxt.cxx:269-323``) replaces inline fields,
+    frames, footnotes, and control markers with single dummy characters instead of expanding
+    their visible ``getString()`` text, so LibreOffice's ``findFirst`` cannot match across them.
+    """
+    needle_norm, _needle_spans = _compare_normalize_with_spans(search_string, mode)
+    if not needle_norm:
+        return
+    step = len(needle_norm)
+    body = uno_read(doc.getText, None) if after is not None else None
+    for xtext in _iter_searchable_xtexts(doc):
+        for para, _unused_state in iter_xtext_paragraphs(xtext, DeletionState()):
+            has_deletion = bool(deletions) and deletions.overlaps(para)
+            if has_deletion:
+                state = deletions.state_at(para)
+                opened = state.in_delete
+                raw_text = get_string_without_tracked_deletions(para, state)
+            else:
+                opened = False
+                raw_text = uno_read(para.getString, "")
+            if not raw_text:
+                continue
+            para_text = normalize_linebreaks(raw_text)
+            actual_norm, spans = _fold_with_spans(
+                para_text, case_sensitive=mode.case_sensitive, folded=mode.folded
+            )
+            pos = 0
+            while True:
+                idx = actual_norm.find(needle_norm, pos)
+                if idx == -1:
+                    break
+                pos = idx + step
+                raw_start = spans[idx][0]
+                raw_end = spans[idx + step - 1][1]
+                hit = uno_read(
+                    lambda p=para, pt=para_text, rs=raw_start, re_=raw_end, hd=has_deletion, op=opened: (
+                        _paragraph_visible_match_range(
+                            p, pt, rs, re_, has_deletion=hd, opened=op, deletions=deletions
+                        )
+                    ),
+                    None,
+                )
+                if hit is None:
+                    continue
+                if after is not None and body is not None and _starts_before(body, hit, after):
+                    continue
+                yield hit
+
+
+def _iter_visible_chain_matches(
+    doc: Any,
+    parts: list[str],
+    anchor_idx: int,
+    mode: MatchMode,
+    deletions: TrackedDeletions,
+    after: Any = None,
+) -> Iterator[Any]:
+    """Iterate cross-paragraph chain matches anchored via visible paragraph text."""
+    for found in _iter_visible_paragraph_matches(doc, parts[anchor_idx], mode, deletions, after=after):
+        match_range = _chain_hit_range(found, parts, anchor_idx, mode, deletions)
+        if match_range is not None:
+            yield match_range
+
+
 def _literal_sources(
     doc: Any,
     search_string: str,
@@ -1204,18 +1343,24 @@ def _literal_sources(
     *,
     allow_nfd: bool = False,
 ) -> Iterator[Iterator[Any]]:
-    """Yield lazy match iterators in priority order: typed literal, paragraph chain, collapsed."""
+    """Yield lazy match iterators in priority order: typed literal, paragraph chain, collapsed, then visible-text fallbacks."""
     yield _iter_lo_matches(doc, search_string, mode, deletions, after=after, allow_nfd=allow_nfd)
 
     parts = search_string.split("\n")
+    anchor_idx = _anchor_index(parts) if len(parts) > 1 else -1
     if len(parts) > 1:
-        anchor_idx = _anchor_index(parts)
         if anchor_idx != -1:
             yield _iter_chain_matches(doc, parts, anchor_idx, mode, deletions, after=after, allow_nfd=allow_nfd)
 
         collapsed = re_mod.sub(r" +", " ", search_string.replace("\n", " "))
         if collapsed.strip() and collapsed != search_string:
             yield _iter_lo_matches(doc, collapsed, mode, deletions, after=after, allow_nfd=allow_nfd)
+
+    if not allow_nfd:
+        # _fold_with_spans already NFC-normalizes both sides, so skip repeating on the allow_nfd pass.
+        yield _iter_visible_paragraph_matches(doc, search_string, mode, deletions, after=after)
+        if anchor_idx != -1:
+            yield _iter_visible_chain_matches(doc, parts, anchor_idx, mode, deletions, after=after)
 
 
 def iter_literal_ranges(

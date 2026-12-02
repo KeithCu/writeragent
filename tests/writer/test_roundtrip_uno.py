@@ -1102,10 +1102,8 @@ _RUBY_ATTRS = "SCRIPTS-03: Word ruby alignment and char style are dropped on wri
 _TRAILING_BR = "WHITESPACE-06: trailing line break is dropped or split on write-back"
 _HIGHLIGHT = "PARAGRAPH-06: whole-paragraph highlight converts to paragraph background-color"
 _OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
-_COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
 _COMMENTS_DEL = "ADDRESSING-06: range/selection write deletes comments without a warning"
 _FOOTNOTES_DEL = "NOTES-08: selection write deletes footnotes without a warning"
-_OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text"
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
@@ -1117,7 +1115,12 @@ _LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an 
 #   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
 #   word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes,
 #   comments_point_and_range, range_bookmark_xref, fields_date_page_user, page_breaks_seven.
-# edit3: word_sections_docx, page_breaks_seven.
+# search: word_shapes_docx, word_content_controls_docx, footnote_mid_and_end, ten_footnotes,
+#   comments_point_and_range, range_bookmark_xref, fields_date_page_user.
+# edit3: word_contract_docx, word_sections_docx, footnote_mid_and_end, ten_footnotes,
+#   page_breaks_seven.
+# range: word_shapes_docx, word_content_controls_docx, footnote_mid_and_end, ten_footnotes,
+#   comments_point_and_range, range_bookmark_xref, fields_date_page_user, frame_as_and_at_char.
 XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1147,34 +1150,22 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("numbered_style_numbering_off", "search"): _NUMBERING_OFF,
     ("image_in_list_item", "search"): "FRAMES-02: image in list item adds an extra blank paragraph on block write",
     ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
-    ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
     ("word_bidi_docx", "search"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "search"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
     ("para_direct_props", "search"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on block write",
     ("para_whole_highlight", "search"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "search"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "search"): _OLD_NOT_FOUND,
-    ("comments_point_and_range", "search"): _COMMENTS_FULL,
-    ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
-    ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
-    ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
-    ("math_formulas", "search"): _OLD_NOT_FOUND,
     ("text_unicode_astral", "search"): _ASTRAL,
     ("empty_heading", "search"): _HEADING_SPACING,
     # --- W3 edit3 ---
     ("numbered_style_numbering_off", "edit3"): _NUMBERING_OFF,
     ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
-    ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
     ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
     ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _RUBY_ATTRS,
     ("para_direct_props", "edit3"): "PARAGRAPH-02: multi-block write drops direct paragraph properties on paragraph 2",
     ("para_whole_highlight", "edit3"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
     ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
     ("text_escapes_and_breaks", "edit3"): _TRAILING_BR,
@@ -1185,20 +1176,11 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("numbered_style_numbering_off", "range"): _NUMBERING_OFF,
     ("image_in_list_item", "range"): "FRAMES-02: range write of image in list item inserts an extra paragraph",
     ("word_legal_headings_docx", "range"): _OUTLINE_LEVEL,
-    ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "range"): "CHARACTER-02: range write drops run language and hidden text",
     ("word_bidi_docx", "range"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "range"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
     ("para_direct_props", "range"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on range write",
     ("para_whole_highlight", "range"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
-    ("ten_footnotes", "range"): _OLD_NOT_FOUND,
-    ("comments_point_and_range", "range"): _COMMENTS_DEL,
-    ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
-    ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
-    ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
-    ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("text_unicode_astral", "range"): _ASTRAL,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
     ("empty_heading", "range"): _HEADING_SPACING,

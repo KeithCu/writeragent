@@ -2685,3 +2685,149 @@ def test_project_lenient_replacement_edge_space_context(doc_text, old_text, new_
     from plugin.writer.search import project_lenient_replacement
 
     assert project_lenient_replacement(doc_text, old_text, new_text) == expected
+
+
+def _fake_body_doc(paras, *, body=None):
+    """Minimal fake Writer doc whose LO findFirst/findNext misses so visible fallback runs."""
+    body = body or MagicMock()
+    body.createEnumeration.side_effect = lambda: FakeUnoEnum(paras)
+    doc = MagicMock()
+    doc.getText.return_value = body
+    doc.findFirst.return_value = None
+    doc.findNext.return_value = None
+    doc.getRedlines.return_value.hasElements.return_value = False
+    doc.getTextFrames.return_value.getElementNames.return_value = ()
+    doc.getDrawPage.return_value.getCount.return_value = 0
+    doc.getStyleFamilies.side_effect = Exception("no page styles")
+    doc.getFootnotes.return_value.getCount.return_value = 0
+    doc.getEndnotes.return_value.getCount.return_value = 0
+    return body, doc
+
+
+def _fake_para(body, text, *, start=None, end=None):
+    para = MagicMock()
+    para.getText.return_value = body
+    para.getString.return_value = text
+    para.getStart.return_value = start or MagicMock()
+    para.getEnd.return_value = end or MagicMock()
+    para.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
+    return para
+
+
+def test_find_literal_ranges_visible_paragraph_whole_and_folded():
+    from plugin.writer.search import find_literal_ranges
+
+    p_start, p_end = MagicMock(), MagicMock()
+    body = MagicMock()
+    created = MagicMock()
+    body.createTextCursorByRange.return_value = created
+    para = _fake_para(body, "HOST “quote” – end", start=p_start, end=p_end)
+    _, doc = _fake_body_doc([para], body=body)
+
+    # Exact case + quote/dash folded match falls through to visible-paragraph fallback and uses [para.getStart(), para.getEnd()].
+    hits, mode = find_literal_ranges(doc, 'HOST "quote" - end')
+    assert hits == [created]
+    assert mode.case_sensitive is True and mode.folded is True
+    body.createTextCursorByRange.assert_called_with(p_start)
+    created.gotoRange.assert_called_with(p_end, True)
+
+    # Case-insensitive fallback when case_sensitive=False.
+    hits_ci, mode_ci = find_literal_ranges(doc, 'host "quote" - end', case_sensitive=False)
+    assert hits_ci == [created]
+    assert mode_ci.case_sensitive is False and mode_ci.folded is True
+
+    # Case-sensitive=True rejects wrong case.
+    hits_cs, _mode_cs = find_literal_ranges(doc, 'host "quote" - end', case_sensitive=True)
+    assert hits_cs == []
+
+
+def test_find_literal_ranges_visible_substring_checks_indivisible_portions():
+    from plugin.writer.search import find_literal_ranges
+
+    body = MagicMock()
+    created = MagicMock()
+    body.createTextCursorByRange.return_value = created
+    para = _fake_para(body, "See Acme Ltd end.")
+    _, doc = _fake_body_doc([para], body=body)
+
+    # Boundary lands strictly inside a non-text field (actual_end != raw_end) -> rejected across passes.
+    with patch(
+        "plugin.writer.search.visible_point_in_paragraph",
+        return_value=(MagicMock(), 12),
+    ):
+        hits_split, _ = find_literal_ranges(doc, "Acme")
+    assert hits_split == []
+
+    # Exact boundaries around the non-text field -> accepted.
+    start_pos, end_pos = MagicMock(), MagicMock()
+    with patch(
+        "plugin.writer.search.visible_point_in_paragraph",
+        side_effect=[(start_pos, 4), (end_pos, 12)],
+    ):
+        hits_ok, _ = find_literal_ranges(doc, "Acme Ltd")
+    assert hits_ok == [created]
+    body.createTextCursorByRange.assert_called_with(start_pos)
+    created.gotoRange.assert_called_with(end_pos, True)
+
+
+def test_find_anchor_span_visible_fallback_skips_hit_before_start():
+    from plugin.writer.search import MatchMode, find_anchor_span
+
+    b_start, b_end = MagicMock(), MagicMock()
+    p1_start, p1_end = MagicMock(), MagicMock()
+    s_start, s_end = MagicMock(), MagicMock()
+    p2_start, p2_end = MagicMock(), MagicMock()
+    body = MagicMock()
+    body.getStart.return_value = b_start
+    body.getEnd.return_value = b_end
+    p_before = _fake_para(body, "HOST note1 text", start=p1_start, end=p1_end)
+    p_start = _fake_para(body, "Start para", start=s_start, end=s_end)
+    p_after = _fake_para(body, "HOST note2 text", start=p2_start, end=p2_end)
+    _, doc = _fake_body_doc([p_before, p_start, p_after], body=body)
+
+    c_before, c_after, c_span = MagicMock(), MagicMock(), MagicMock()
+    c_before.getStart.return_value = p1_start
+    c_before.getEnd.return_value = p1_end
+    c_before.getText.return_value = body
+    c_after.getStart.return_value = p2_start
+    c_after.getEnd.return_value = p2_end
+    c_after.getText.return_value = body
+
+    ranks = {b_start: 0, p1_start: 1, p1_end: 2, s_start: 3, s_end: 4, p2_start: 5, p2_end: 6, b_end: 7}
+    range_rank = {c_before: 1, p_start: 3, c_after: 5}
+    body.compareRegionStarts.side_effect = lambda a, b: (
+        (ra := ranks.get(a, range_rank.get(a, -1))),
+        (rb := ranks.get(b, range_rank.get(b, -1))),
+        1 if ra < rb else (-1 if ra > rb else 0),
+    )[2]
+
+    with patch("plugin.writer.search.visible_point_in_paragraph", side_effect=[(p1_start, 0), (p1_end, 9), (p2_start, 0), (p2_end, 9)]), \
+         patch("plugin.writer.search.find_occurrence_range", return_value=(p_start, MatchMode(True, False))), \
+         patch("plugin.writer.search.uno_same", return_value=True):
+        body.createTextCursorByRange.side_effect = [c_before, c_after, c_span]
+        cursor, err, _mode = find_anchor_span(doc, "Start para", "HOST note")
+    assert err is None
+    assert cursor is c_span
+    body.createTextCursorByRange.assert_called_with(s_start)
+    c_span.gotoRange.assert_called_with(p2_end, True)
+
+
+def test_find_literal_ranges_visible_chain_fallback():
+    from plugin.writer.search import find_literal_ranges
+
+    body = MagicMock()
+    p1 = _fake_para(body, "HOST note1")
+    p2 = _fake_para(body, "Second para")
+    _, doc = _fake_body_doc([p1, p2], body=body)
+
+    anchor_cur = MagicMock()
+    chain_cur = MagicMock()
+    body.createTextCursorByRange.return_value = anchor_cur
+
+    with patch("plugin.writer.search._chain_hit_range", return_value=chain_cur) as mock_chain:
+        hits, _mode = find_literal_ranges(doc, "HOST note1\nSecond para")
+    assert hits == [chain_cur]
+    mock_chain.assert_called_once()
+    assert mock_chain.call_args[0][0] is anchor_cur
+    assert mock_chain.call_args[0][1] == ["HOST note1", "Second para"]
+    assert mock_chain.call_args[0][2] == 0

@@ -584,3 +584,99 @@ def test_inline_unknown_tags_preserve_text_uno(ctx, doc):
     assert got_after == [
         "The very quick brown fox jumps over the lazy dog."
     ], got_after
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_matches_paragraphs_with_non_text_objects_and_line_breaks_uno(ctx, doc):
+    """ADDRESSING-12: literal search and anchor spans match paragraphs holding objects or line breaks."""
+    from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
+    from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from tests.writer.doc_builders import body_paragraphs, insert_named_table, reset_body
+
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+
+    # 1. Paragraph with inline Math object: getString() matches both single-paragraph and multi-paragraph,
+    #    preserving the embedded formula, while multi-paragraph still refuses crossing a table.
+    reset_body(doc, ctx, "HOST math  end.", "Follow up.")
+    paras = body_paragraphs(text)
+    cur = text.createTextCursorByRange(paras[0].getStart())
+    cur.goRight(10, False)
+    math_obj = doc.createInstance("com.sun.star.text.TextEmbeddedObject")
+    math_obj.setPropertyValue("CLSID", "078B7ABA-54FC-457F-8551-6147e776a997")
+    math_obj.setPropertyValue("AnchorType", AS_CHARACTER)
+    text.insertTextContent(cur, math_obj, False)
+    math_obj.getEmbeddedObject().setPropertyValue("Formula", "x + y")
+
+    res_math = tool.execute(
+        tctx,
+        target="search",
+        old_content=paras[0].getString(),
+        content='<p data-lo-style="Standard">HOST math <span id="Object1">$x + y$</span> end.</p>',
+    )
+    assert res_math["status"] == "ok", res_math
+    assert doc.getEmbeddedObjects().getCount() == 1
+
+    paras = body_paragraphs(text)
+    res_chain = tool.execute(
+        tctx,
+        target="search",
+        old_content=f"{paras[0].getString()}\n{paras[1].getString()}",
+        content='<p data-lo-style="Standard">HOST math <span id="Object1">$x + y$</span> end.</p><p data-lo-style="Standard">Follow up edited.</p>',
+    )
+    assert res_chain["status"] == "ok", res_chain
+    assert body_paragraphs(text)[1].getString() == "Follow up edited."
+
+    insert_named_table(doc, "StopTbl", 1, 1, {"A1": "Cell"}, at=body_paragraphs(text)[1].getStart())
+    paras = body_paragraphs(text)
+    res_tbl = tool.execute(
+        tctx,
+        target="search",
+        old_content=f"{paras[0].getString()}\nFollow up edited.",
+        content="Blocked",
+    )
+    assert res_tbl["code"] == "OLD_CONTENT_NOT_FOUND", res_tbl
+
+    # 2. Footnote paragraph: matched by getString() (hits OBJECT_IN_REPLACE_RANGE for HTML and
+    #    OBJECT_IN_ANCHOR_RANGE for anchors instead of OLD_CONTENT_NOT_FOUND/ANCHOR_END_NOT_FOUND),
+    #    and a plain whole-paragraph diff preserves the footnote in place.
+    reset_body(doc, ctx, "Start para.", "HOST note end.", "Tail para.")
+    paras = body_paragraphs(text)
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    fn_cur = text.createTextCursorByRange(paras[1].getStart())
+    fn_cur.goRight(9, False)
+    text.insertTextContent(fn_cur, fn, False)
+    fn.getText().setString("Note body")
+
+    fn_str = paras[1].getString()
+    res_fn_html = tool.execute(tctx, target="search", old_content=fn_str, content="<p>Replaced</p>")
+    assert res_fn_html["code"] == "OBJECT_IN_REPLACE_RANGE", res_fn_html
+
+    res_fn_anchor = tool.execute(
+        tctx, target="search", start_anchor="Start para.", end_anchor=fn_str, content="<p>Replaced</p>"
+    )
+    assert res_fn_anchor["code"] == "OBJECT_IN_ANCHOR_RANGE", res_fn_anchor
+
+    res_fn_plain = tool.execute(
+        tctx, target="search", old_content=fn_str, content=fn_str.replace("HOST", "HOSTx")
+    )
+    assert res_fn_plain["status"] == "ok", res_fn_plain
+    assert doc.getFootnotes().getCount() == 1
+    assert "HOSTx" in body_paragraphs(text)[1].getString()
+
+    # 3. Manual LINE_BREAK inside a single paragraph matches by its getString().
+    reset_body(doc, ctx, "")
+    cur = text.createTextCursor()
+    text.insertString(cur, "First half", False)
+    text.insertControlCharacter(cur, LINE_BREAK, False)
+    text.insertString(cur, "second half.", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    text.insertString(cur, "Next.", False)
+    lb_str = body_paragraphs(text)[0].getString()
+    res_lb = tool.execute(tctx, target="search", old_content=lb_str, content="Merged single line.")
+    assert res_lb["status"] == "ok", res_lb
+    assert [p.getString() for p in body_paragraphs(text)] == ["Merged single line.", "Next."]

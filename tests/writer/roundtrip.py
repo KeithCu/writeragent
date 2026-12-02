@@ -182,7 +182,9 @@ _GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
         "PROTECTED_SECTION",
         "SECTION_BOUNDARY",
     }),
+    "search": frozenset({"OBJECT_IN_REPLACE_RANGE"}),
     "edit3": frozenset({"OBJECT_IN_ANCHOR_RANGE"}),
+    "range": frozenset({"OBJECT_IN_REPLACE_RANGE"}),
 }
 _TABLE = "com.sun.star.text.TextTable"
 _PDIV = "<!--Next 'div' was a 'text:p'.-->"
@@ -833,7 +835,14 @@ def _run_full(
     return 1
 
 
-def _run_search(ctx: Any, doc: Any, before: dict[str, Any], host: str | None, include_direct: bool) -> int:
+def _run_search(
+    ctx: Any,
+    doc: Any,
+    before: dict[str, Any],
+    host: str | None,
+    include_direct: bool,
+    guard_out: list[str] | None,
+) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
         return 0
@@ -846,6 +855,11 @@ def _run_search(ctx: Any, doc: Any, before: dict[str, Any], host: str | None, in
     if span is None:
         raise RoundtripMismatchError(f"search could not locate block for {needle!r} in read:\n{html[:600]}")
     wrote = _search_write(ctx, doc, para, span[2])
+    if (guard := _expected_guard_code("search", wrote)) is not None:
+        _check_diff("search", f"guarded refusal ({guard})", before, snapshot(doc, include_direct=include_direct))
+        if guard_out is not None:
+            guard_out.append(guard)
+        return 0
     _require_ok("search", "write", wrote)
     _check_diff("search", f"block[{idx}]", before, snapshot(doc, include_direct=include_direct), span[2])
     return 1
@@ -919,7 +933,14 @@ def _run_edit3(
     return 1
 
 
-def _run_range(ctx: Any, doc: Any, before: dict[str, Any], host: str | None, include_direct: bool) -> int:
+def _run_range(
+    ctx: Any,
+    doc: Any,
+    before: dict[str, Any],
+    host: str | None,
+    include_direct: bool,
+    guard_out: list[str] | None,
+) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
         return 0
@@ -932,6 +953,11 @@ def _run_range(ctx: Any, doc: Any, before: dict[str, Any], host: str | None, inc
     )
     _require_ok("range", "read", read)
     wrote = _search_write(ctx, doc, para, read["content"])
+    if (guard := _expected_guard_code("range", wrote)) is not None:
+        _check_diff("range", f"guarded refusal ({guard})", before, snapshot(doc, include_direct=include_direct))
+        if guard_out is not None:
+            guard_out.append(guard)
+        return 0
     _require_ok("range", "write", wrote)
     _check_diff("range", f"range[{span[0]}:{span[1]}]", before, snapshot(doc, include_direct=include_direct), _content_str(read.get("content")))
     return 1
@@ -1028,11 +1054,11 @@ def assert_roundtrip(
     if op == "full":
         return _run_full(ctx, doc, before, include_direct, wide, guard_out)
     if op == "search":
-        return _run_search(ctx, doc, before, host, include_direct)
+        return _run_search(ctx, doc, before, host, include_direct, guard_out)
     if op == "edit3":
         return _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out)
     if op == "range":
-        return _run_range(ctx, doc, before, host, include_direct)
+        return _run_range(ctx, doc, before, host, include_direct, guard_out)
     if op == "plain":
         return _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct)
     return _run_selection(ctx, doc, op, before, include_direct)
