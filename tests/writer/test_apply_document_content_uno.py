@@ -18,6 +18,7 @@ from plugin.writer import review_authors
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle
 from tests.writer.doc_builders import (
+    accept_all_changes,
     body_paragraphs,
     body_texts,
     find_first,
@@ -3903,13 +3904,19 @@ def test_at_character_object_at_paragraph_edge_leaves_no_empty_paragraph_uno(ctx
         shape.setName("WordBox")
         doc2.getText().insertTextContent(paras2[1].getEnd(), shape, False)
 
-        res2 = apply_tool.execute(
-            tctx2,
-            target="search",
-            old_content=host,
-            content=f'<p data-lo-style="Standard">{host}</p>',
-        )
-        assert res2.get("status") == "ok", res2
+        doc2.setPropertyValue("RecordChanges", True)
+        doc2.setPropertyValue("ShowChanges", True)
+        try:
+            res2 = apply_tool.execute(
+                tctx2,
+                target="search",
+                old_content=host,
+                content=f'<p data-lo-style="Standard">{host}</p>',
+            )
+            assert res2.get("status") == "ok", res2
+            accept_all_changes(doc2, ctx)
+        finally:
+            doc2.setPropertyValue("RecordChanges", False)
         assert body_texts(doc2.getText()) == ["Intro paragraph one.", host, "Tail paragraph three."]
         s_anc = doc2.getDrawPage().getByIndex(0).getAnchor()
         s_cur = doc2.getText().createTextCursorByRange(s_anc.getStart())
@@ -4146,9 +4153,10 @@ def test_search_rewrite_with_edited_frame_or_math_imports_edit_uno(ctx, doc):
 
     res = apply_tool.execute(tctx, target="search", old_content=host, content=edited_block)
     assert res.get("status") == "ok", res
+    frames = doc.getTextFrames()
     frame_texts = [
-        doc.getTextFrames().getByName(n).getText().getString()
-        for n in doc.getTextFrames().getElementNames()
+        frames.getByIndex(i).getText().getString()
+        for i in range(frames.getCount())
     ]
     assert any("FINAL" in t for t in frame_texts), frame_texts
     formulas = [

@@ -17,6 +17,7 @@ An empty src written with single quotes or spaces is refused the same way, never
 from __future__ import annotations
 
 import contextlib
+from functools import partial
 import html as html_mod
 from html.parser import HTMLParser
 import logging
@@ -314,6 +315,23 @@ def _xhtml_id_keys(name: str) -> tuple[str, ...]:
     )
 
 
+def carried_frame_ids(content: str) -> frozenset[str]:
+    """Return unescaped XHTML ``id`` values of ``draw:text-box`` and floating formula wrappers in *content*."""
+    if not content or ("draw:frame" not in content and "draw:text-box" not in content):
+        return frozenset()
+    ids: set[str] = set()
+    if "draw:text-box" in content:
+        ids.update(html_mod.unescape(m.group(2)) for m in _TEXTBOX_OPEN_RE.finditer(content))
+    if "is a draw:frame." in content:
+        ids.update(html_mod.unescape(m.group(1)) for m in _FLOATING_MATH_RE.finditer(content))
+    return frozenset(ids)
+
+
+def carries_frame_object(carried_ids: frozenset[str], name: str) -> bool:
+    """True when *carried_ids* contains any XHTML id form of *name*."""
+    return bool(name) and any(key in carried_ids for key in _xhtml_id_keys(name))
+
+
 def carried_image_names(content: str, model: Any = None) -> frozenset[str]:
     """Return unescaped picture names carried as frame wrappers in *content*.
 
@@ -606,49 +624,50 @@ def _xtext_plain_text(xtext: Any) -> str:
     blocks: list[str] = []
 
     def _walk(container_text: Any) -> None:
-        enum = uno_read(lambda t=container_text: t.createEnumeration(), None)
+        enum = uno_read(lambda: container_text.createEnumeration(), None)
         yielded = False
         if enum is not None:
             for el in iter_elements(enum):
                 yielded = True
                 if supports_service(el, "com.sun.star.text.TextTable"):
-                    for cell_name in uno_read(lambda tbl=el: tbl.getCellNames(), ()):
-                        cell = uno_read(lambda tbl=el, cn=cell_name: tbl.getCellByName(cn), None)
+                    cell_names: tuple[str, ...] = uno_read(lambda: el.getCellNames(), ())
+                    for cell_name in cell_names:
+                        cell = uno_read(lambda: el.getCellByName(cell_name), None)
                         if cell is not None:
                             _walk(cell)
                     continue
-                p_enum = uno_read(lambda p=el: p.createEnumeration(), None)
+                p_enum = uno_read(lambda: el.createEnumeration(), None)
                 saw_portion = False
                 para_chunks: list[str] = []
                 if p_enum is not None:
                     for portion in iter_elements(p_enum):
                         saw_portion = True
-                        ptype = uno_read(lambda p=portion: p.getPropertyValue("TextPortionType"), "")
+                        ptype = uno_read(lambda: portion.getPropertyValue("TextPortionType"), "")
                         if ptype == "Frame":
                             if para_chunks:
                                 blocks.append("".join(para_chunks))
                                 para_chunks = []
                             f_enum = uno_read(
-                                lambda p=portion: p.createContentEnumeration("com.sun.star.text.TextContent"),
+                                lambda: portion.createContentEnumeration("com.sun.star.text.TextContent"),
                                 None,
                             )
                             for content_obj in iter_elements(f_enum):
                                 if supports_service(content_obj, "com.sun.star.text.TextFrame"):
-                                    child_text = uno_read(lambda o=content_obj: o.getText(), None)
+                                    child_text = uno_read(lambda: content_obj.getText(), None)
                                     if child_text is not None:
                                         _walk(child_text)
                         else:
-                            chunk = uno_read(lambda p=portion: p.getString(), "")
+                            chunk = uno_read(lambda: portion.getString(), "")
                             if chunk:
                                 para_chunks.append(chunk)
                 if para_chunks:
                     blocks.append("".join(para_chunks))
                 elif not saw_portion:
-                    chunk = uno_read(lambda p=el: p.getString(), "")
+                    chunk = uno_read(lambda: el.getString(), "")
                     if chunk:
                         blocks.append(chunk)
         if not yielded:
-            raw = uno_read(lambda t=container_text: t.getString(), "")
+            raw = uno_read(lambda: container_text.getString(), "")
             if raw:
                 blocks.append(raw)
 
@@ -831,11 +850,11 @@ def _capture_frame_wrappers(
                     continue
                 real_name, obj = resolved
                 kind = "frame"
-            anchor = uno_read(lambda target=obj: target.getPropertyValue("AnchorType"), None)
+            anchor = uno_read(lambda: obj.getPropertyValue("AnchorType"), None)
             if anchor is None:
                 continue
             if not _frame_inner_unchanged(
-                obj, kind, inner_html, get_exported_inner=lambda k=raw_id: _exported_inner_for(k),
+                obj, kind, inner_html, get_exported_inner=partial(_exported_inner_for, raw_id),
             ):
                 continue
             chunks.append(swapped[pos:match.start()])
@@ -879,7 +898,7 @@ def _capture_frame_wrappers(
                 if resolved is None:
                     return match.group(0)
                 real_name, obj = resolved
-                anchor = uno_read(lambda target=obj: target.getPropertyValue("AnchorType"), None)
+                anchor = uno_read(lambda: obj.getPropertyValue("AnchorType"), None)
                 if anchor is None or anchor.value == "AS_CHARACTER":
                     return match.group(0)
                 if not _floating_math_unchanged(obj, match.group("math"), _get_math_batch):
@@ -1237,7 +1256,7 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
             and item.anchor.value != "AT_PAGE"
             and not item.in_replaced_range
         ):
-            cur_anchor = uno_read(lambda orig=item.original: orig.getAnchor(), None)
+            cur_anchor = uno_read(lambda: item.original.getAnchor(), None)
             if cur_anchor is not None and not _same_paragraph(cur_anchor, found):
                 if is_recording_changes(model) and "Insert" not in redline_kinds_covering(
                     redline_spans(model), paragraph_cursor(found.getText(), found)

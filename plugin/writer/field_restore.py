@@ -384,7 +384,7 @@ def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None, skip: An
                 for name in names:
                     cell = uno_read(lambda: el.getCellByName(name), None)
                     if cell is not None and not (
-                        skip is not None and uno_read(lambda c=cell: uno_same(c, skip), False) is True
+                        skip is not None and uno_read(lambda: uno_same(cell, skip), False) is True
                     ):
                         yield from _iter_field_texts(cell, depth + 1, skip=skip)
 
@@ -396,9 +396,9 @@ def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None, skip: An
         if frames is not None:
             frame_names: tuple[str, ...] | list[str] = uno_read(lambda: frames.getElementNames(), ()) or ()
             for frame_name in frame_names:
-                frame = uno_read(lambda n=frame_name: frames.getByName(n), None)
-                inner_text = uno_read(lambda f=frame: f.getText(), None) if frame is not None else None
-                if inner_text is not None and uno_read(lambda t=inner_text: uno_same(t, xtext), False) is not True:
+                frame = uno_read(lambda: frames.getByName(frame_name), None)
+                inner_text = uno_read(lambda: frame.getText(), None) if frame is not None else None
+                if inner_text is not None and uno_read(lambda: uno_same(inner_text, xtext), False) is not True:
                     yield from _iter_field_texts(inner_text, depth + 1, skip=xtext)
 
 

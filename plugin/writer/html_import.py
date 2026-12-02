@@ -1202,6 +1202,7 @@ def range_replace_lock(
         if sec_lock is not None:
             return sec_lock
     carried_images = image_placeholders.carried_image_names(content, doc)
+    carried_frames = image_placeholders.carried_frame_ids(content)
     carried_fields = field_restore.carried_field_counts(content)
     carried_bookmarks = _carried_anchor_ids(content)
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
@@ -1211,6 +1212,8 @@ def range_replace_lock(
         if obj.kind in _SECTION_LOCK_KINDS:
             continue
         if obj.kind == "image" and obj.name and obj.name in carried_images:
+            continue
+        if obj.kind in ("frame", "shape") and image_placeholders.carries_frame_object(carried_frames, obj.name):
             continue
         if obj.kind == "field" and obj.name and carried_fields[obj.name] > 0:
             carried_fields[obj.name] -= 1
