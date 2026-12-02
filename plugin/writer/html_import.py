@@ -1642,6 +1642,8 @@ class _IsolateInlineImportCursor:
                 try:
                     remove()
                 except Exception:
+                    # An active import error must unwind untouched (exception-policy.md);
+                    # with no error, raise so commit_or_rollback rolls back rather than leaving a marker.
                     if exc_type is None:
                         raise
                     log.exception("Removing inline import marker failed")
@@ -2508,7 +2510,12 @@ def _capture_style_numbering_restart(cursor: Any) -> tuple[str, int] | None:
 def _restore_style_numbering_restart(
     model: Any, text_obj: Any, restart: tuple[str, int] | None
 ) -> None:
-    """Restore a captured style/chapter numbering restart only when the first paragraph after any leading tables shares that rule."""
+    """Restore a captured style/chapter numbering restart on the first paragraph after any leading tables.
+
+    Skips leading tables because ``delete_leading_tables`` leaves struck tables in the body while
+    recording, and skips paragraphs that already have ``ParaIsNumberingRestart`` set so an explicit
+    ``data-lo-list-restart`` (or the old paragraph's own restart) is not overwritten.
+    """
     if restart is None:
         return
     num_style, start_val = restart
