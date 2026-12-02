@@ -35,7 +35,7 @@ _RUBY_UNDER_RE = re.compile(r"ruby-position\s*:\s*under", re.IGNORECASE)
 _RUBY_INTER_CHAR_RE = re.compile(r"ruby-position\s*:\s*inter-character", re.IGNORECASE)
 _RUBY_ALIGN_RE = re.compile(r"ruby-align\s*:\s*([a-z-]+)", re.IGNORECASE)
 _RUBY_STYLE_ATTR_RE = re.compile(r'data-lo-ruby-style\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
-_RUBY_ADJUST_TO_CSS = {1: "center", 2: "right", 3: "space-between", 4: "space-around"}
+_RUBY_ADJUST_TO_CSS = {1: "center", 2: "end", 3: "space-between", 4: "space-around"}
 _CSS_TO_RUBY_ADJUST = {
     "left": 0,
     "start": 0,
@@ -121,7 +121,7 @@ def _ruby_markup(
     css_parts: list[str] = []
     if position == 2:
         css_parts.append("ruby-position: inter-character")
-    elif not is_above or position == 1:
+    elif not is_above:
         # Under-ruby would come back as over without the CSS position.
         css_parts.append("ruby-position: under")
     align = _RUBY_ADJUST_TO_CSS.get(adjust)

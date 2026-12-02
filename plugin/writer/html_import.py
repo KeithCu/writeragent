@@ -1989,8 +1989,9 @@ def _clear_stamped_style_attrs(
 
     Caches per-style differences against *stamped* so paragraphs whose style equals *source_style*
     or inherits the same values are skipped after a single ``ParaStyleName`` check. Accepted edge
-    case: an inline block ``style="..."`` on a non-empty target whose value happens to match the
-    absorb style's stamped value is also cleared (``data-lo-para`` runs afterwards and is unaffected).
+    case: an inline block ``style="..."`` (such as ``<p style="margin-top:...">``) on a non-empty
+    target whose value happens to match the absorb style's stamped value is also cleared
+    (``data-lo-para`` runs afterwards and is unaffected).
     """
     if not stamped:
         return
@@ -2318,9 +2319,9 @@ def _insert_mixed_or_plain_html(
     # Expand literal \n and \t before StarWriter import, then hold inline tabs across import.
     clean = html_import_styles.expand_escapes(clean)
     clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
-    clean, marked_astral = html_import_styles.mark_astral_control_chars(clean, nonce)
     # Replace <ruby> with a placeholder + base so StarWriter does not concatenate reading; paint RubyText after.
     clean, ruby_spans = html_ruby.ruby_placeholders(clean, nonce)
+    clean, marked_astral = html_import_styles.mark_astral_control_chars(clean, nonce)
     prepared_bm = html_import_styles.prepare_bookmarks_for_import(
         clean,
         nonce,
@@ -2778,8 +2779,8 @@ def _prep_inline_html(
     inline_html, formulas = math_placeholders(inline_html, nonce)
     inline_html = html_import_styles.expand_escapes(inline_html)
     inline_html, marked_tabs = html_import_styles.mark_inline_tabs(inline_html, nonce)
-    inline_html, marked_astral = html_import_styles.mark_astral_control_chars(inline_html, nonce)
     inline_html, ruby_spans = html_ruby.ruby_placeholders(inline_html, nonce)
+    inline_html, marked_astral = html_import_styles.mark_astral_control_chars(inline_html, nonce)
     prepared_bm = html_import_styles.prepare_bookmarks_for_import(
         inline_html,
         nonce,

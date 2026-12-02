@@ -120,16 +120,16 @@ _COPIED_CHAR_PROPERTIES = (
     "HyperLinkURL", "HyperLinkName", "HyperLinkTarget",
 )
 # Every UNO property that html_import_styles._para_writers() sets must be listed
-# in _COPIED_PARA_PROPERTIES so range, selection, and header reads (as well as
-# page-style clone) carry it into the destination. test_every_para_writer_property_is_copied_by_range_reads
-# pins this coverage. ParaLineSpacing holds a LineSpacing struct; pyuno compares
-# structs by value, so an inherited line spacing equal to the style's value is
-# still skipped by _copy_properties. OutlineLevel carries direct paragraph
-# outline levels so range and selection reads emit the same heading tag as full
-# reads.
+# in _COPIED_PARA_PROPERTIES or _PARA_LEVEL_CHAR_PROPERTIES so range, selection,
+# and header reads (as well as page-style clone) carry it into the destination.
+# test_every_para_writer_property_is_copied_by_range_reads pins this coverage.
+# ParaLineSpacing holds a LineSpacing struct; pyuno compares structs by value, so
+# an inherited line spacing equal to the style's value is still skipped by
+# _copy_properties. OutlineLevel carries direct paragraph outline levels so range
+# and selection reads emit the same heading tag as full reads.
 _COPIED_PARA_PROPERTIES = (
     "ParaLeftMargin", "ParaRightMargin", "ParaTopMargin", "ParaBottomMargin",
-    "ParaFirstLineIndent", "ParaAdjust", "ParaBackColor", "CharHighlight",
+    "ParaFirstLineIndent", "ParaAdjust", "ParaBackColor",
     "ParaLineSpacing", "OutlineLevel",
 )
 # UNO names behind the paragraph-level character properties that
@@ -141,7 +141,8 @@ _COPIED_PARA_PROPERTIES = (
 # there are no CharFormat hints. Other Char* stay per run because the full read
 # does not report them on the paragraph.
 _PARA_LEVEL_CHAR_PROPERTIES: tuple[str, ...] = (
-    "CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor", "CharHighlight",
+    "CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor",
+    "CharBackColor", "CharHighlight",
 )
 _RUN_ONLY_CHAR_PROPERTIES: tuple[str, ...] = tuple(
     n for n in _COPIED_CHAR_PROPERTIES if n not in _PARA_LEVEL_CHAR_PROPERTIES
@@ -319,9 +320,7 @@ def _clone_missing_paragraph_style(
     return True
 
 
-_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = tuple(
-    dict.fromkeys(_COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES)
-)
+_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES
 
 
 def _sync_existing_paragraph_style(
@@ -444,10 +443,10 @@ def paint_direct_formatting(
     """Re-apply the source paragraph's direct formatting to the copy just written.
 
     setString copies plain text only; this second pass repaints direct Para* and paragraph-level
-    font/colour on the paragraph, then paints each run only where it differs from its paragraph
-    (for those five names) or from *style* (for all other Char* properties). Offset painting
-    avoids run-by-run insertion bookkeeping, and failures here leave plain text intact instead
-    of corrupting the scratch copy.
+    character properties on the paragraph, then paints each run only where it differs from its
+    paragraph (for those paragraph-level Char* names) or from *style* (for all other Char*
+    properties). Offset painting avoids run-by-run insertion bookkeeping, and failures here leave
+    plain text intact instead of corrupting the scratch copy.
     """
     def paragraph_start() -> tuple[Any, Any]:
         # The copy always appends, so the paragraph just written is the one at the document end.

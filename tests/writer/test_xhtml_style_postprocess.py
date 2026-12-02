@@ -1879,6 +1879,24 @@ def test_fodt_paragraph_background_vs_text_highlight():
   </style:style>
  </office:automatic-styles>
 </office:document>"""
-    overrides = parse_fodt_autostyles(fodt)[1]
-    assert overrides["P1"] == "highlight:#ffff00"
+    parents, overrides = parse_fodt_autostyles(fodt)
+    assert overrides["P1"] == "char-background:#ffff00"
     assert overrides["P2"] == "background-color:#ffffcc"
+
+    xhtml = (
+        '<html><body>'
+        '<p class="paragraph-P1">Highlighted</p>'
+        '<p class="paragraph-P1">Shaded</p>'
+        '<p class="paragraph-P2">ParaFill</p>'
+        '</body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        parents,
+        overrides,
+        paragraph_styles=["Standard"],
+        para_char_bg_kinds=[(True, "#ffff00"), (False, "#ffff00")],
+    )
+    assert 'data-lo-para="highlight:#ffff00">Highlighted</p>' in out, out
+    assert 'data-lo-para="char-background:#ffff00">Shaded</p>' in out, out
+    assert 'data-lo-para="background-color:#ffffcc">ParaFill</p>' in out, out

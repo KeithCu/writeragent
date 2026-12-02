@@ -3067,6 +3067,80 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
     assert text_obj.createTextCursorByRange.call_count == 2
 
 
+def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
+    from plugin.writer.html_import import _clear_stamped_style_attrs
+
+    class _State:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    class _Style:
+        def __init__(self, values: dict[str, Any]) -> None:
+            self._values = values
+
+        def getPropertyValue(self, prop: str) -> Any:
+            return self._values.get(prop)
+
+    class _Fam:
+        def __init__(self, styles: dict[str, _Style]) -> None:
+            self._styles = styles
+
+        def getElementNames(self) -> tuple[str, ...]:
+            return tuple(self._styles.keys())
+
+        def getByName(self, name: str) -> _Style:
+            return self._styles[name]
+
+    reset_props: list[str] = []
+    set_calls: list[tuple[str, Any]] = []
+
+    class _Para:
+        def __init__(self, vals: dict[str, Any], direct: set[str]) -> None:
+            self._vals = vals
+            self._direct = direct
+
+        def getPropertyValue(self, prop: str) -> Any:
+            return self._vals.get(prop)
+
+        def getPropertyState(self, prop: str) -> _State:
+            return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
+            reset_props.extend(names)
+
+        def setPropertyValue(self, prop: str, value: Any) -> None:
+            set_calls.append((prop, value))
+
+    h1 = _Style({"ParaTopMargin": 423, "ParaBottomMargin": 212})
+    fam = _Fam({"Heading 1": h1})
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    model.getStyleFamilies.return_value.getByName.return_value = fam
+
+    para = _Para(
+        {"ParaTopMargin": 0, "ParaBottomMargin": 900},
+        {"ParaTopMargin", "ParaBottomMargin"},
+    )
+    walk_cur = MagicMock()
+    walk_cur.getPropertyValue.side_effect = ["Heading 1"]
+    walk_cur.gotoNextParagraph.side_effect = [False]
+    para_cur = MagicMock()
+    para_cur.createEnumeration.return_value = FakeUnoEnum([para])
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
+
+    _clear_stamped_style_attrs(
+        model,
+        text_obj,
+        MagicMock(),
+        None,
+        "Text body",
+        {"ParaTopMargin": 0, "ParaBottomMargin": 247},
+    )
+    assert reset_props == ["ParaTopMargin"]
+    assert set_calls == [("ParaBottomMargin", 900)]
+
+
 def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
     from types import SimpleNamespace
     from plugin.writer.html_import import _drop_leftover_paragraph, non_text_portion_type

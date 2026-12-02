@@ -129,12 +129,14 @@ def _line_height_fields(val: str) -> dict[str, Any] | None:
     return None
 
 
-# CSS names that reads emit in data-lo-para (xhtml_post._FODT_OVERRIDE_ATTRS) but writes
-# cannot apply, so they always come back in warnings. Paragraph-level character properties
-# are set on the SwXParagraph, and Writer applies them over the whole paragraph text: a bold
-# or coloured span inside the paragraph merges into one portion and loses its own value
-# (checked against a live Writer with setPropertyValue("CharWeight") on a paragraph holding
-# a bold run). An agent copying a paragraph back would silently flatten its spans.
+# CSS names that reads emit in data-lo-para (xhtml_post.READ_PARA_NAMES) but writes
+# cannot apply, so they always come back in warnings. Setting character properties on
+# SwXParagraph calls InsertItemSet -> RstTextAttr (DocumentContentOperationsManager.cxx:1771-1789),
+# removing matching same-which run hints so a bold or coloured span inside the paragraph merges
+# into one portion and loses its own value (checked live with CharWeight on a paragraph holding
+# a bold run). Font and foreground colour stay read-only here; highlight (CharHighlight) and
+# char-background (CharBackColor) are applied in _apply_para_props only when no imported run in
+# the paragraph carries its own CharBackColor or CharHighlight, and otherwise arrive in warnings.
 # test_every_read_para_name_has_a_writer_or_is_listed_read_only keeps this set and the
 # writers table covering every name the read side emits.
 _READ_ONLY_PARA_NAMES = frozenset({"font-family", "font-size", "font-weight", "font-style", "color"})
@@ -150,8 +152,9 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
     guarded. The one caller, apply_block_lo_styles, already returns before parsing in
     that build, so the empty table only keeps the import graph safe.
 
-    range_copy._COPIED_PARA_PROPERTIES must hold every UNO property a writer sets here
-    (pinned by test_every_para_writer_property_is_copied_by_range_reads).
+    range_copy._COPIED_PARA_PROPERTIES and range_copy._PARA_LEVEL_CHAR_PROPERTIES
+    must hold every UNO property a writer sets here (pinned by
+    test_every_para_writer_property_is_copied_by_range_reads).
     """
     try:
         from .styles import dict_to_uno_struct, para_adjust_to_uno, style_color_to_uno
@@ -188,6 +191,10 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
         "line-height": line_height,
         # _apply_para_props turns ParaBackColor into the FillColor/FillStyle pair.
         "background-color": _color_writer("ParaBackColor"),
+        # Exempt from _READ_ONLY_PARA_NAMES: _apply_para_props applies these only when no imported
+        # run in the paragraph carries its own background/highlight, otherwise reporting them in
+        # warnings so inner spans are not flattened (see _READ_ONLY_PARA_NAMES).
+        "char-background": _color_writer("CharBackColor"),
         "highlight": _color_writer("CharHighlight"),
     }
 
@@ -2029,16 +2036,67 @@ _EXIT_LIST_HEADING_PARA_PROPS = (
 )
 
 
+def _para_has_run_background(para_obj: Any) -> bool:
+    """True when any text portion in *para_obj* carries its own background or highlight color."""
+    try:
+        portions = para_obj.createEnumeration()
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return False
+    para_bg, para_hl = uno_read(
+        lambda: para_obj.getPropertyValues(("CharBackColor", "CharHighlight")),
+        (-1, -1),
+    )
+    # Ignore a color inherited from the named paragraph style so style backgrounds do not
+    # suppress paragraph highlight, while keeping DIRECT_VALUE on the node (e.g. a span promoted
+    # to the node by StarWriter) treated as a run background.
+    style_bg = (
+        para_bg
+        if isinstance(para_bg, int)
+        and para_bg >= 0
+        and uno_read(lambda: para_obj.getPropertyState("CharBackColor").value, "") != "DIRECT_VALUE"
+        else -1
+    )
+    style_hl = (
+        para_hl
+        if isinstance(para_hl, int)
+        and para_hl >= 0
+        and uno_read(lambda: para_obj.getPropertyState("CharHighlight").value, "") != "DIRECT_VALUE"
+        else -1
+    )
+    for portion in iter_elements(portions):
+        if uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") != "Text":
+            continue
+        bg, hl = uno_read(
+            lambda: portion.getPropertyValues(("CharBackColor", "CharHighlight")),
+            (-1, -1),
+        )
+        if (isinstance(bg, int) and bg >= 0 and bg != style_bg) or (
+            isinstance(hl, int) and hl >= 0 and hl != style_hl
+        ):
+            return True
+    return False
+
+
 def _apply_para_props(para_obj: Any, mapped: dict[str, tuple[str, Any]]) -> list[str]:
     """Apply parsed UNO paragraph properties to one Writer paragraph (``SwXParagraph``).
 
     Everything is set on the paragraph element, not on a text cursor: the paragraph is the
     only object that exposes the drawing-fill properties a background needs (see
     ``set_paragraph_background``), and it accepts ParaAdjust and the margins just as well.
+    ``highlight`` and ``char-background`` are skipped when any run already carries its own
+    background or highlight color so inner highlighted spans are never flattened.
     Returns the CSS property names that failed to apply.
     """
     failed: list[str] = []
+    has_run_bg: bool | None = None
     for css_name, (uno_prop, val) in mapped.items():
+        if css_name in ("highlight", "char-background"):
+            if has_run_bg is None:
+                has_run_bg = _para_has_run_background(para_obj)
+            if has_run_bg:
+                failed.append(css_name)
+                continue
         try:
             if css_name == "background-color":
                 set_paragraph_background(para_obj, val)

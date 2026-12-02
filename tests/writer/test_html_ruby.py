@@ -199,7 +199,7 @@ def test_ruby_align_char_style_and_inter_character_round_trip():
     html = inject_ruby_into_html("<p>漢字かんじ 東京 京都</p>", spans_in)
     assert 'style="ruby-align: space-around" data-lo-ruby-style="ListLabel 3"' in html
     assert 'style="ruby-position: under; ruby-align: center" data-lo-ruby-style="Rubies"' in html
-    assert 'style="ruby-position: inter-character; ruby-align: right"' in html
+    assert 'style="ruby-position: inter-character; ruby-align: end"' in html
 
     _clean, parsed = ruby_placeholders(html, "n1")
     assert parsed == [
@@ -207,3 +207,5 @@ def test_ruby_align_char_style_and_inter_character_round_trip():
         ImportRubySpan("東京", "とうきょう", False, 1, "Rubies", None),
         ImportRubySpan("京都", "きょうと", True, 2, "", 2),
     ]
+    _clean_right, parsed_right = ruby_placeholders('<ruby style="ruby-align: right">京都<rt>きょうと</rt></ruby>', "n1")
+    assert parsed_right == [ImportRubySpan("京都", "きょうと", True, 2, "", None)]
