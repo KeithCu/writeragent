@@ -1164,7 +1164,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
     ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
-    ("text_escapes_and_breaks", "edit3"): _TRAILING_BR,
     # --- W4 range ---
     ("superscript", "range"): _SUPER,
     ("numbered_style_numbering_off", "range"): _NUMBERING_OFF,
