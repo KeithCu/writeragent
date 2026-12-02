@@ -223,6 +223,7 @@ def test_replace_xtext_with_html_leave_failure_raises_undo_context_leak():
     from plugin.doc.compound_undo import UndoContextLeakError
 
     text = MagicMock()
+    text.getString.return_value = ""
     text.createTextCursor.return_value = MagicMock()
     model = MagicMock()
     model.getPropertyValue.return_value = False
@@ -366,7 +367,7 @@ def test_insert_inline_at_cursor_paints_ruby_instead_of_gluing_the_reading():
          patch.object(
              field_restore,
              "find_tokens",
-             side_effect=lambda _t, prefix, _re: [(hit_cur, m)] if prefix.startswith("[[WA-RUBY:") else [],
+             side_effect=lambda _t, prefix, _re, **_kw: [(hit_cur, m)] if prefix.startswith("[[WA-RUBY:") else [],
          ):
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<ruby>漢字<rt>かんじ</rt></ruby>")
     imported = frag.call_args.args[1]
@@ -1163,7 +1164,7 @@ class TestWriterMathPreservation:
         # r"\nabla" has 1 backslash, r"\n" has 1 backslash.
         test_content = r"<p>Equation: \[\nabla \cdot \mathbf{E}\]</p> and a newline: \nHello."
 
-        def fake_find_tokens(text_obj, prefix, token_re):
+        def fake_find_tokens(text_obj, prefix, token_re, **_kwargs):
             if not prefix.startswith("[[WA-MATH:"):
                 return []
             tok_cursor = MagicMock()
@@ -2250,6 +2251,7 @@ def test_replace_full_document_and_insert_content_call_restore_with_text_obj():
 
     doc = MagicMock()
     body_text = MagicMock()
+    body_text.getString.return_value = ""
     doc.getText.return_value = body_text
     cur = MagicMock()
     body_text.createTextCursor.return_value = cur
@@ -2952,6 +2954,177 @@ def test_dispose_bookmarks_propagates_disposed_exception():
         _dispose_bookmarks(model, ["X"])
 
 
+def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamps():
+    from plugin.writer.html_import import _capture_absorb_style_stamp, _clear_stamped_style_attrs
+
+    class _State:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    class _Style:
+        def __init__(self, name: str, values: dict[str, Any], direct: set[str], parent: str = "", follow: str = "") -> None:
+            self.name = name
+            self._values = values
+            self._direct = direct
+            self._parent = parent
+            self._follow = follow or name
+
+        def getPropertyValue(self, prop: str) -> Any:
+            if prop == "FollowStyle":
+                return self._follow
+            return self._values.get(prop)
+
+        def getPropertyState(self, prop: str) -> _State:
+            return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def getParentStyle(self) -> str:
+            return self._parent
+
+    class _Fam:
+        def __init__(self, styles: dict[str, _Style]) -> None:
+            self._styles = styles
+
+        def getElementNames(self) -> tuple[str, ...]:
+            return tuple(self._styles.keys())
+
+        def getByName(self, name: str) -> _Style:
+            return self._styles[name]
+
+    base_vals = {
+        "CharHeight": 12.0,
+        "CharHeightAsian": 12.0,
+        "CharHeightComplex": 12.0,
+        "CharPosture": "NONE",
+        "CharPostureAsian": "NONE",
+        "CharPostureComplex": "NONE",
+        "CharColor": -1,
+        "CharWeight": 100.0,
+        "CharWeightAsian": 100.0,
+        "CharWeightComplex": 100.0,
+        "CharFontName": "Serif",
+        "CharFontNameAsian": "Serif",
+        "CharFontNameComplex": "Serif",
+        "ParaAdjust": 0,
+    }
+    lead = _Style(
+        "Big Lead",
+        {**base_vals, "CharHeight": 20.0, "CharPosture": "ITALIC", "CharColor": 0x336699, "ParaAdjust": 3},
+        {"CharHeight", "CharPosture", "CharColor", "ParaAdjust"},
+        parent="Standard",
+        follow="Big Lead",
+    )
+    body = _Style("Text body", base_vals, set(), parent="Standard")
+    std = _Style("Standard", base_vals, set())
+    fam = _Fam({"Big Lead": lead, "Text body": body, "Standard": std})
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    model.getStyleFamilies.return_value.getByName.return_value = fam
+
+    # Cursor has ParaStyleName="Big Lead" and a direct CharColor override (must not be captured).
+    cursor = MagicMock()
+    cursor.getPropertyValue.return_value = "Big Lead"
+    cursor.isEndOfParagraph.return_value = True
+    cursor.getPropertyState.side_effect = lambda n: _State("DIRECT_VALUE" if n == "CharColor" else "DEFAULT_VALUE")
+
+    source_style, stamped = _capture_absorb_style_stamp(model, cursor)
+    assert source_style == "Big Lead"
+    assert stamped == {"CharHeight": 20.0, "CharPosture": "ITALIC", "ParaAdjust": 3}
+
+    # Paragraph 1 has style "Big Lead" (same as source_style -> skipped without enumeration).
+    # Paragraph 2 has style "Text body" with stamped CharHeight=20.0 and ParaAdjust=3, plus an
+    # explicit CharPosture="OBLIQUE" (different from stamped "ITALIC") that must stay untouched.
+    reset_props: list[str] = []
+
+    class _Para:
+        def __init__(self, vals: dict[str, Any], direct: set[str]) -> None:
+            self._vals = vals
+            self._direct = direct
+
+        def getPropertyValue(self, prop: str) -> Any:
+            return self._vals.get(prop)
+
+        def getPropertyState(self, prop: str) -> _State:
+            return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
+            reset_props.extend(names)
+
+    para_body = _Para(
+        {**base_vals, "CharHeight": 20.0, "CharPosture": "OBLIQUE", "ParaAdjust": 3},
+        {"CharHeight", "CharPosture", "ParaAdjust"},
+    )
+    walk_cur = MagicMock()
+    walk_cur.getPropertyValue.side_effect = ["Big Lead", "Text body"]
+    walk_cur.gotoNextParagraph.side_effect = [True, False]
+    para_cur = MagicMock()
+    para_cur.createEnumeration.return_value = FakeUnoEnum([para_body])
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
+
+    _clear_stamped_style_attrs(model, text_obj, MagicMock(), None, source_style, stamped)
+    assert reset_props == ["CharHeight", "ParaAdjust"]
+    assert text_obj.createTextCursorByRange.call_count == 2
+
+
+def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
+    from types import SimpleNamespace
+    from plugin.writer.html_import import _drop_leftover_paragraph, non_text_portion_type
+    from tests.testing_utils import FakeUnoEnum
+
+    def _make_para(anchor_value):
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = lambda p: SimpleNamespace(value=anchor_value) if p == "AnchorType" else None
+        portion = MagicMock()
+        portion.getPropertyValue.side_effect = lambda p: "Frame" if p == "TextPortionType" else None
+        portion.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum([obj])
+        para = MagicMock()
+        para.createEnumeration.side_effect = lambda: FakeUnoEnum([portion])
+        return para
+
+    at_char_para = _make_para("AT_CHARACTER")
+    as_char_para = _make_para("AS_CHARACTER")
+
+    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=True) is None
+    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=False) == "Frame"
+    assert non_text_portion_type(as_char_para, ignore_markers=True, ignore_at_char_frames=True) == "Frame"
+
+    # _drop_leftover_paragraph joins backward for AT_CHARACTER, and returns early for AS_CHARACTER.
+    for para, expect_join in ((at_char_para, True), (as_char_para, False)):
+        leftover = MagicMock()
+        leftover.isStartOfParagraph.return_value = True
+        leftover.getString.side_effect = ["", "\n"]
+        leftover.goLeft.return_value = True
+        leftover.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
+        _drop_leftover_paragraph(leftover, merge_forward_after_table=False)
+        if expect_join:
+            leftover.setString.assert_called_once_with("")
+        else:
+            leftover.setString.assert_not_called()
+
+
+def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    nonce = "abc12345"
+
+    bad_text = MagicMock()
+    bad_text.getString.return_value = f"x [[WA-TAB:{nonce}]] y"
+    bad_text.createEnumeration.side_effect = RuntimeError("enum broken")
+    with pytest.raises(ToolExecutionError, match=rf"WA-TAB:{nonce}"):
+        html_import._raise_if_import_tokens_left(bad_text, nonce, model=None)
+
+    unreadable = MagicMock()
+    unreadable.getString.side_effect = RuntimeError("unreadable")
+    with pytest.raises(ToolExecutionError):
+        html_import._raise_if_import_tokens_left(unreadable, nonce, model=None)
+
+    clean = MagicMock()
+    clean.getString.return_value = "clean"
+    html_import._raise_if_import_tokens_left(clean, nonce, model=None)
+
+
 def test_insert_raw_inline_html_prefixes_body():
     from plugin.writer.html_import import _insert_raw_inline_html
 
@@ -3394,3 +3567,65 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     with pytest.raises(ToolExecutionError) as exc_info:
         html_import._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
+    from types import SimpleNamespace
+    from plugin.writer import html_import
+
+    p0 = _fake_para([_fake_portion("Text", "First")])
+    p0.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    p0.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
+    p1 = _fake_para([_fake_portion("Text", "Second")])
+    p1.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    p1.getPropertyValue.side_effect = lambda k: "Landscape" if k == "PageDescName" else None
+    p2_style_break = _fake_para([_fake_portion("Text", "Third")])
+    p2_style_break.getPropertyState.return_value = SimpleNamespace(value="DEFAULT_VALUE")
+    p2_style_break.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
+
+    tbl = MagicMock()
+    tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    tbl.getName.return_value = "FeesTable"
+    tbl.getPropertyValue.side_effect = lambda k: True if k == "RepeatHeadline" else (
+        1 if k == "HeaderRowCount" else (-1 if k == "BackColor" else (6 if k == "HoriOrient" else (0 if "Margin" in k else (True if k == "Split" else ""))))
+    )
+    tbl.getCellNames.return_value = []
+    tbl.getRows.return_value.getCount.return_value = 0
+    tbl.getColumns.return_value.getCount.return_value = 0
+
+    text = MagicMock()
+    cur = MagicMock()
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1, p2_style_break])
+    text.createTextCursorByRange.return_value = cur
+    text.compareRegionStarts.return_value = 1
+    rng = MagicMock()
+    rng.getText.return_value = text
+
+    without_first = html_import.inventory_range_objects(
+        None, rng, check_sections=False, check_table_formatting=True,
+    )
+    assert [(o.kind, o.name) for o in without_first] == [
+        ("formatted_table", "FeesTable"),
+        ("page_break", "Landscape"),
+    ]
+
+
+def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
+    """Cleanup failure on the left marker must not mask an active error or skip the right marker."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    right_mark = MagicMock()
+    right_mark.getString.return_value = "\u200b"
+    guard = html_import._IsolateInlineImportCursor(MagicMock(), MagicMock(), MagicMock())
+    guard._mode = "bracket"
+    guard._right_mark = right_mark
+
+    with (
+        patch("plugin.writer.html_import._insert_start_from_anchor", side_effect=RuntimeError("boom")),
+        pytest.raises(ToolExecutionError),
+        guard,
+    ):
+        raise ToolExecutionError("fail")
+
+    right_mark.setString.assert_called_once_with("")

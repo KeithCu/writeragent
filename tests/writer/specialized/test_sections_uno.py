@@ -578,3 +578,64 @@ def test_section_create_refuses_protected_content_uno(ctx, doc):
     ok = SectionCreate().execute(tctx, name="New", locator="paragraph:1")
     assert ok["status"] == "ok", ok
     assert doc.getTextSections().hasByName("New")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_section_set_columns_preserves_spacing_when_omitted_uno(ctx, doc):
+    """section_set_columns keeps the existing column gap when spacing_mm is omitted."""
+    _fill_paragraphs(doc, count=3)
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
+    assert SectionCreate().execute(tctx, name="ColsGap", locator="paragraph:0")["status"] == "ok"
+    assert SectionSetColumns().execute(tctx, name="ColsGap", column_count=2, spacing_mm=6.0)["status"] == "ok"
+
+    info = SectionGetInfo().execute(tctx, name="ColsGap")
+    assert info["status"] == "ok", info
+    assert info["spacing_mm"] == 6.0
+
+    updated = SectionSetColumns().execute(tctx, name="ColsGap", column_count=3)
+    assert updated["status"] == "ok", updated
+    assert updated["spacing_mm"] == 6.0
+    cols = doc.getTextSections().getByName("ColsGap").getPropertyValue("TextColumns").getColumns()
+    assert len(cols) == 3
+    assert cols[0].RightMargin + cols[1].LeftMargin == 600
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_section_set_columns_omitted_spacing_same_count_preserves_custom_layout_uno(ctx, doc):
+    """Omitting spacing_mm with an unchanged column_count leaves custom widths and uneven gaps intact."""
+    _fill_paragraphs(doc, count=3)
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    assert SectionCreate().execute(tctx, name="CustomCols", locator="paragraph:0")["status"] == "ok"
+
+    sec = doc.getTextSections().getByName("CustomCols")
+    text_cols = sec.getPropertyValue("TextColumns")
+    text_cols.setColumnCount(3)
+    ref = text_cols.getReferenceValue()
+    w0 = ref // 4
+    w1 = ref // 2
+    w2 = ref - w0 - w1
+    cols = list(text_cols.getColumns())
+    cols[0].Width = w0
+    cols[0].RightMargin = 300
+    cols[1].Width = w1
+    cols[1].LeftMargin = 300
+    cols[1].RightMargin = 600
+    cols[2].Width = w2
+    cols[2].LeftMargin = 600
+    text_cols.setColumns(tuple(cols))
+    sec.setPropertyValue("TextColumns", text_cols)
+
+    expected = [
+        (c.Width, c.LeftMargin, c.RightMargin)
+        for c in sec.getPropertyValue("TextColumns").getColumns()
+    ]
+
+    res = SectionSetColumns().execute(tctx, name="CustomCols", column_count=3)
+    assert res["status"] == "ok", res
+    actual = [
+        (c.Width, c.LeftMargin, c.RightMargin)
+        for c in sec.getPropertyValue("TextColumns").getColumns()
+    ]
+    assert actual == expected

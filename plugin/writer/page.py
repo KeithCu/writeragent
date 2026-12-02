@@ -712,6 +712,17 @@ def column_layout_error(column_count: int, spacing_mm: float) -> dict[str, Any] 
     return None
 
 
+def column_spacing_mm(cols: Any) -> float:
+    """Column gap in mm from *cols*'s inner margins, or AutomaticDistance when single-column."""
+    if cols is None:
+        return 0.0
+    col_list = list(uno_read(lambda: cols.getColumns(), None) or ())
+    if len(col_list) > 1:
+        return (col_list[0].RightMargin + col_list[1].LeftMargin) / 100
+    auto = uno_read(lambda: cols.getPropertyValue("AutomaticDistance"), 0)
+    return (auto or 0) / 100
+
+
 def apply_column_layout(text_columns: Any, column_count: int, spacing_hmm: int) -> None:
     """Set the column count and split spacing_hmm evenly into the inner margins (1/100 mm)."""
     text_columns.setColumnCount(column_count)

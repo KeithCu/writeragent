@@ -35,6 +35,7 @@ from tests.writer.doc_builders import (
 )
 from tests.writer.roundtrip import assert_roundtrip, roundtrip
 from com.sun.star.awt import Size
+from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -2915,6 +2916,109 @@ def test_whole_paragraph_and_full_document_keep_heading_restart_uno(ctx: Any, do
                     if p.getString()
                 ]
                 assert labels == [("One", "5"), ("Two", "6")], (mode, target, labels)
+
+        # Replacing a restarted heading with a bullet list must not transfer the heading restart.
+        save({flag: "off"})
+        _seed()
+        res_ul = ApplyDocumentContent().execute(
+            tctx, target="full_document", content=["<ul><li>Bullet one</li><li>Bullet two</li></ul>"]
+        )
+        assert res_ul.get("status") == "ok", res_ul
+        ul_paras = [p for p in body_paragraphs(doc.getText()) if p.getString()]
+        assert [p.getString() for p in ul_paras] == ["Bullet one", "Bullet two"]
+        assert not bool(ul_paras[0].getPropertyValue("ParaIsNumberingRestart"))
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_leading_table_keeps_heading_restart_uno(ctx: Any, doc: Any) -> None:
+    """Recorded full_document keeps a heading restart even when a struck leading table precedes it."""
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    enable_chapter_numbering(doc, levels=2, suffix="")
+
+    try:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(cur, tbl, False)
+        cur.gotoEnd(False)
+        text.insertString(cur, "Old Heading", False)
+        cur.gotoStartOfParagraph(True)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("ParaIsNumberingRestart", True)
+        cur.setPropertyValue("NumberingStartValue", 5)
+
+        save({flag: "record"})
+        res = ApplyDocumentContent().execute(
+            tctx, target="full_document", content=["<h1>One</h1><h1>Two</h1>"]
+        )
+        assert res.get("status") == "ok", res
+        assert doc.getRedlines().getCount() > 0
+        accept_all_changes(doc, ctx)
+        labels = [
+            (p.getString(), str(p.getPropertyValue("ListLabelString") or ""))
+            for p in body_paragraphs(doc.getText())
+            if p.getString()
+        ]
+        assert labels == [("One", "5"), ("Two", "6")], labels
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_explicit_list_restart_overrides_old_restart_uno(ctx: Any, doc: Any) -> None:
+    """An explicit data-lo-list-restart on full_document is not overwritten by the old restart."""
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    num_style = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    fam.insertByName("NumPara", num_style)
+    num_style.setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    try:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "Old item", False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("ParaStyleName", "NumPara")
+        cur.setPropertyValue("ParaIsNumberingRestart", True)
+        cur.setPropertyValue("NumberingStartValue", 5)
+
+        save({flag: "off"})
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="full_document",
+            content=['<p data-lo-style="NumPara" data-lo-list-restart="9">One</p><p data-lo-style="NumPara">Two</p>'],
+        )
+        assert res.get("status") == "ok", res
+        labels = [
+            (p.getString(), str(p.getPropertyValue("ListLabelString") or ""))
+            for p in body_paragraphs(doc.getText())
+            if p.getString()
+        ]
+        assert labels == [("One", "9."), ("Two", "10.")], labels
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -3084,8 +3188,8 @@ def test_failed_insert_on_full_undo_stack_does_not_undo_prior_insert_uno(ctx: An
 
 @native_test
 @with_native_doc("writer", reuse=False)
-def test_full_document_language_from_first_paragraph_uno(ctx: Any, doc: Any) -> None:
-    """full_document keeps the first old body character's language in every mode."""
+def test_full_document_does_not_stamp_first_paragraph_language_uno(ctx: Any, doc: Any) -> None:
+    """full_document does not stamp the first paragraph's direct language onto later paragraphs (CHARACTER-08)."""
     from plugin.doc.text_helpers import iter_elements
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
@@ -3093,13 +3197,21 @@ def test_full_document_language_from_first_paragraph_uno(ctx: Any, doc: Any) -> 
     tctx = native_writer_tool_context(doc, ctx)
     flag = "doc.agent_edit_review_mode"
     prev = get_config(flag)
+    std_lang = str(
+        doc.getStyleFamilies()
+        .getByName("ParagraphStyles")
+        .getByName("Standard")
+        .getPropertyValue("CharLocale")
+        .Language
+    )
+    assert std_lang != "pt" and std_lang != "fr"
 
     def _locale(lang: str) -> Any:
         loc = Locale()
         loc.Language = lang
         return loc
 
-    def _seed(*, leading_section: bool, first_chars_it: bool) -> None:
+    def _seed(*, leading_section: bool) -> None:
         doc.setPropertyValue("RecordChanges", False)
         text = doc.getText()
         text.setString("")
@@ -3109,41 +3221,46 @@ def test_full_document_language_from_first_paragraph_uno(ctx: Any, doc: Any) -> 
             text.insertTextContent(text.getStart(), sec, False)
         cur = text.createTextCursor()
         cur.gotoStart(False)
-        for idx, (word, lang) in enumerate([("First", "pt"), ("Second", "de"), ("Third", "fr")]):
+        for idx, (word, lang) in enumerate([("First", "fr"), ("Second", None), ("Third", None)]):
             if idx:
                 text.insertControlCharacter(cur, 0, False)
             start = cur.getEnd()
             text.insertString(cur, word, False)
             span = text.createTextCursorByRange(start)
             span.gotoRange(cur.getEnd(), True)
-            span.setPropertyValue("CharLocale", _locale(lang))
-        if first_chars_it:
-            c = text.createTextCursor()
-            c.gotoStart(False)
-            c.goRight(2, True)
-            c.setPropertyValue("CharLocale", _locale("it"))
+            if lang is not None:
+                span.setPropertyValue("CharLocale", _locale(lang))
+            else:
+                span.setPropertyToDefault("CharLocale")
 
-    def _assert_all_text_portions_lang(expected: str) -> None:
-        paras = body_paragraphs(doc.getText())
-        assert len(paras) >= 2
-        langs = [
-            portion.getPropertyValue("CharLocale").Language
-            for p in paras
-            if p.getString()
-            for portion in iter_elements(p.createEnumeration())
-            if portion.getPropertyValue("TextPortionType") == "Text"
-        ]
-        assert langs and all(lang == expected for lang in langs), langs
+    def _para_langs() -> list[tuple[str, str, str]]:
+        out = []
+        for p in body_paragraphs(doc.getText()):
+            if not p.getString():
+                continue
+            for portion in iter_elements(p.createEnumeration()):
+                if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+                    state = (
+                        "DIRECT_VALUE"
+                        if (
+                            p.getPropertyState("CharLocale").value == "DIRECT_VALUE"
+                            or portion.getPropertyState("CharLocale").value == "DIRECT_VALUE"
+                        )
+                        else "DEFAULT_VALUE"
+                    )
+                    out.append((
+                        p.getString(),
+                        str(portion.getPropertyValue("CharLocale").Language),
+                        state,
+                    ))
+                    break
+        return out
 
     try:
         save({flag: "off"})
-        for leading_section, first_chars_it, expected in [
-            (False, False, "pt"),
-            (True, False, "pt"),
-            (False, True, "it"),
-        ]:
+        for leading_section in (False, True):
             for record in (False, True):
-                _seed(leading_section=leading_section, first_chars_it=first_chars_it)
+                _seed(leading_section=leading_section)
                 doc.setPropertyValue("RecordChanges", record)
                 res = ApplyDocumentContent().execute(
                     tctx, target="full_document", content="<p>One</p><p>Two</p>"
@@ -3151,7 +3268,124 @@ def test_full_document_language_from_first_paragraph_uno(ctx: Any, doc: Any) -> 
                 assert res.get("status") == "ok", res
                 if record:
                     accept_all_changes(doc, ctx)
-                _assert_all_text_portions_lang(expected)
+                got = _para_langs()
+                assert got == [("One", std_lang, "DEFAULT_VALUE"), ("Two", std_lang, "DEFAULT_VALUE")], (
+                    leading_section,
+                    record,
+                    got,
+                )
+
+                # Explicit lang on the first <p> only: paragraph 1 gets fr, paragraph 2 keeps default.
+                _seed(leading_section=leading_section)
+                doc.setPropertyValue("RecordChanges", record)
+                res2 = ApplyDocumentContent().execute(
+                    tctx,
+                    target="full_document",
+                    content='<p lang="fr-FR">Premier</p><p>English</p>',
+                )
+                assert res2.get("status") == "ok", res2
+                if record:
+                    accept_all_changes(doc, ctx)
+                got2 = _para_langs()
+                assert got2 == [("Premier", "fr", "DIRECT_VALUE"), ("English", std_lang, "DEFAULT_VALUE")], (
+                    leading_section,
+                    record,
+                    got2,
+                )
+
+                # Monolingual Portuguese document keeps its shared language on full_document.
+                doc.setPropertyValue("RecordChanges", False)
+                text = doc.getText()
+                text.setString("")
+                if leading_section:
+                    sec = doc.createInstance("com.sun.star.text.TextSection")
+                    sec.setName("LangMono")
+                    text.insertTextContent(text.getStart(), sec, False)
+                cur = text.createTextCursor()
+                cur.gotoStart(False)
+                for idx, word in enumerate(("Primeiro", "Segundo")):
+                    if idx:
+                        text.insertControlCharacter(cur, 0, False)
+                    start = cur.getEnd()
+                    text.insertString(cur, word, False)
+                    span = text.createTextCursorByRange(start)
+                    span.gotoRange(cur.getEnd(), True)
+                    span.setPropertyValue("CharLocale", _locale("pt"))
+                doc.setPropertyValue("RecordChanges", record)
+                res_mono = ApplyDocumentContent().execute(
+                    tctx, target="full_document", content="<p>Um</p><p>Dois</p>"
+                )
+                assert res_mono.get("status") == "ok", res_mono
+                if record:
+                    accept_all_changes(doc, ctx)
+                got_mono = _para_langs()
+                assert [(t, lang) for t, lang, _st in got_mono] == [("Um", "pt"), ("Dois", "pt")], (
+                    leading_section,
+                    record,
+                    got_mono,
+                )
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_mixed_language_paragraphs_do_not_stamp_language_uno(ctx: Any, doc: Any) -> None:
+    """Paragraphs with mixed-language runs must not stamp a node language onto a full_document rewrite."""
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    std_lang = str(
+        doc.getStyleFamilies()
+        .getByName("ParagraphStyles")
+        .getByName("Standard")
+        .getPropertyValue("CharLocale")
+        .Language
+    )
+    assert std_lang != "pt" and std_lang != "es"
+
+    def _locale(lang: str) -> Any:
+        loc = Locale()
+        loc.Language = lang
+        return loc
+
+    try:
+        save({flag: "off"})
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        for idx in range(2):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            for run_text, lang in (("Ola", "pt"), (" hola", "es")):
+                start = cur.getEnd()
+                text.insertString(cur, run_text, False)
+                span = text.createTextCursorByRange(start)
+                span.gotoRange(cur.getEnd(), True)
+                span.setPropertyValue("CharLocale", _locale(lang))
+
+        res = ApplyDocumentContent().execute(
+            tctx, target="full_document", content="<p>One</p><p>Two</p>"
+        )
+        assert res.get("status") == "ok", res
+
+        got = []
+        for p in body_paragraphs(doc.getText()):
+            if not p.getString():
+                continue
+            assert p.getPropertyState("CharLocale").value != "DIRECT_VALUE"
+            for portion in iter_elements(p.createEnumeration()):
+                if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+                    assert portion.getPropertyState("CharLocale").value != "DIRECT_VALUE"
+                    got.append((p.getString(), str(portion.getPropertyValue("CharLocale").Language)))
+        assert got == [("One", std_lang), ("Two", std_lang)], got
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -5405,6 +5639,441 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         os.unlink(docx_path)
 
 
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_first_paragraph_style_does_not_stamp_following_paragraphs_uno(ctx: Any, doc: Any) -> None:
+    """Starting paragraph style size, slant, colour, and alignment do not stamp onto following paragraphs (PARAGRAPH-04)."""
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    lead_style = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    fam.insertByName("Big Lead", lead_style)
+    lead_style.setParentStyle("Standard")
+    lead_style.setPropertyValue("FollowStyle", "Big Lead")
+    lead_style.setPropertyValue("CharHeight", 20.0)
+    lead_style.setPropertyValue("CharPosture", ITALIC)
+    lead_style.setPropertyValue("CharColor", 0x336699)
+    lead_style.setPropertyValue("ParaAdjust", 3)
+
+    tb_style = fam.getByName("Text body")
+    tb_height = float(tb_style.getPropertyValue("CharHeight"))
+    std_style = fam.getByName("Standard")
+    std_height = float(std_style.getPropertyValue("CharHeight"))
+
+    def _seed_lead_body() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        seed_styled_body(
+            doc,
+            [
+                ("Text body", "Intro plain."),
+                ("Big Lead", "Lead paragraph."),
+                ("Text body", "Middle body."),
+                ("Standard", "Third body."),
+                ("Text body", "Outro plain."),
+            ],
+        )
+
+    def _assert_clean_body_para(para: Any, expected_style: str, expected_height: float) -> None:
+        assert para.getPropertyValue("ParaStyleName") == expected_style
+        assert para.getPropertyState("ParaAdjust").value != "DIRECT_VALUE"
+        assert para.getPropertyState("CharHeight").value != "DIRECT_VALUE"
+        assert para.getPropertyState("CharPosture").value != "DIRECT_VALUE"
+        assert para.getPropertyState("CharColor").value != "DIRECT_VALUE"
+        assert float(para.getPropertyValue("CharHeight")) == expected_height
+        assert para.getPropertyValue("CharPosture") == SLANT_NONE
+        assert int(para.getPropertyValue("CharColor")) == -1
+
+    try:
+        save({flag: "off"})
+        # 1. full_document starting on Big Lead (FollowStyle == Big Lead) with deliberate <i> inside Text body.
+        seed_styled_body(
+            doc,
+            [
+                ("Big Lead", "Lead paragraph."),
+                ("Text body", "Body one."),
+                ("Standard", "Body two."),
+            ],
+        )
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="full_document",
+            content=(
+                '<p data-lo-style="BigLead">Lead paragraph.</p>'
+                '<p data-lo-style="Textbody">Plain <i>italic</i> tail.</p>'
+                '<p data-lo-style="Standard">Body two.</p>'
+            ),
+        )
+        assert res.get("status") == "ok", res
+        paras = body_paragraphs(doc.getText())
+        assert [p.getString() for p in paras] == ["Lead paragraph.", "Plain italic tail.", "Body two."]
+        assert paras[0].getPropertyValue("ParaStyleName") == "Big Lead"
+        # Para 2 keeps deliberate italic run while Plain / tail stay regular, uncoloured, normal height.
+        runs = [
+            (
+                r.getString(),
+                float(r.getPropertyValue("CharHeight")),
+                r.getPropertyValue("CharPosture"),
+                int(r.getPropertyValue("CharColor")),
+            )
+            for r in iter_elements(paras[1].createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+        ]
+        assert runs == [
+            ("Plain ", tb_height, SLANT_NONE, -1),
+            ("italic", tb_height, ITALIC, -1),
+            (" tail.", tb_height, SLANT_NONE, -1),
+        ], runs
+        assert paras[1].getPropertyState("ParaAdjust").value != "DIRECT_VALUE"
+        _assert_clean_body_para(paras[2], "Standard", std_height)
+
+        # 2. Multi-paragraph target="search" starting on Big Lead (both untracked and recorded + Accept).
+        for record in (False, True):
+            _seed_lead_body()
+            doc.setPropertyValue("RecordChanges", record)
+            res2 = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="Lead paragraph.\nMiddle body.\nThird body.",
+                content=[
+                    '<p data-lo-style="BigLead">Lead paragraph.</p>',
+                    '<p data-lo-style="Textbody">Middle body.</p>',
+                    '<p data-lo-style="Standard">Third body.</p>',
+                ],
+            )
+            assert res2.get("status") == "ok", (record, res2)
+            if record:
+                accept_all_changes(doc, ctx)
+            paras2 = body_paragraphs(doc.getText())
+            assert [p.getString() for p in paras2] == [
+                "Intro plain.",
+                "Lead paragraph.",
+                "Middle body.",
+                "Third body.",
+                "Outro plain.",
+            ]
+            assert paras2[1].getPropertyValue("ParaStyleName") == "Big Lead"
+            _assert_clean_body_para(paras2[2], "Text body", tb_height)
+            _assert_clean_body_para(paras2[3], "Standard", std_height)
+
+        # 3. Customized Standard style itself does not stamp CharHeight onto Heading 1.
+        doc.setPropertyValue("RecordChanges", False)
+        h1_height = float(fam.getByName("Heading 1").getPropertyValue("CharHeight"))
+        std_style.setPropertyValue("CharHeight", 20.0)
+        seed_styled_body(doc, [("Standard", "Old body.")])
+        res3 = ApplyDocumentContent().execute(
+            tctx,
+            target="full_document",
+            content="<h1>Head One</h1><p>Body one.</p>",
+        )
+        assert res3.get("status") == "ok", res3
+        paras3 = body_paragraphs(doc.getText())
+        assert paras3[0].getPropertyValue("ParaStyleName") == "Heading 1"
+        assert paras3[0].getPropertyState("CharHeight").value != "DIRECT_VALUE"
+        assert float(paras3[0].getPropertyValue("CharHeight")) == h1_height
+
+        # 4. Multi-block whole-paragraph replace keeps host language and direct uniform font.
+        std_style.setPropertyValue("CharHeight", std_height)
+        seed_styled_body(doc, [("Standard", "Lead clause."), ("Standard", "Tail clause.")])
+        p_lead = body_paragraphs(doc.getText())[0]
+        lc = doc.getText().createTextCursorByRange(p_lead)
+        lc.setPropertyValue("CharFontName", "DejaVu Sans")
+        lc.setPropertyValue("CharHeight", 11.0)
+        lc.setPropertyValue("CharLocale", Locale("de", "DE", ""))
+        res4 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Lead clause.",
+            content=["<p>Erster Absatz.</p>", "<p>Zweiter Absatz.</p>"],
+        )
+        assert res4.get("status") == "ok", res4
+        paras4 = body_paragraphs(doc.getText())
+        assert [p.getString() for p in paras4[:2]] == ["Erster Absatz.", "Zweiter Absatz."]
+        for p in paras4[:2]:
+            r = next(
+                r for r in iter_elements(p.createEnumeration())
+                if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+            )
+            assert str(r.getPropertyValue("CharFontName")) == "DejaVu Sans"
+            assert float(r.getPropertyValue("CharHeight")) == 11.0
+            assert str(r.getPropertyValue("CharLocale").Language) == "de"
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test(timeout=120)
+@with_native_doc("writer", reuse=False)
+def test_inline_and_partial_selection_html_replace_does_not_spread_bold_uno(ctx: Any, doc: Any) -> None:
+    """Inline and partial-paragraph HTML replacements do not spread bold onto plain text (CHARACTER-09)."""
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+
+    def _seed_bold_quick(*, with_link: bool = False) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setAllPropertiesToDefault()
+        text.insertString(cur, "The quick brown fox jumps over the lazy dog.", False)
+        cur.gotoStart(False)
+        cur.goRight(4, False)
+        cur.goRight(5, True)
+        cur.setPropertyValue("CharWeight", 150.0)
+        if with_link:
+            lc = text.createTextCursor()
+            lc.gotoStart(False)
+            lc.goRight(9, False)
+            lc.goRight(6, True)
+            lc.setPropertyValue("HyperLinkURL", "https://example.com")
+
+    def _runs(para: Any) -> list[tuple[str, float]]:
+        return [
+            (r.getString(), float(r.getPropertyValue("CharWeight")))
+            for r in iter_elements(para.createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+        ]
+
+    try:
+        save({flag: "off"})
+
+        # 1. Search at paragraph start ending on a bold run, with an adjacent hyperlink preserved.
+        _seed_bold_quick(with_link=True)
+        res1 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="The quick",
+            content='The <span style="font-weight:bold">quick</span>',
+        )
+        assert res1.get("status") == "ok", res1
+        assert "\u200b" not in doc.getText().getString()
+        p0 = body_paragraphs(doc.getText())[0]
+        runs1 = [
+            (r.getString(), float(r.getPropertyValue("CharWeight")), str(r.getPropertyValue("HyperLinkURL") or ""))
+            for r in iter_elements(p0.createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+        ]
+        assert runs1[0] == ("The ", 100.0, ""), runs1
+        assert runs1[1] == ("quick", 150.0, ""), runs1
+        assert runs1[2] == (" brown", 100.0, "https://example.com"), runs1
+
+        # 2. Partial selection crossing start of bold run ("e qui").
+        _seed_bold_quick()
+        sel = doc.getText().createTextCursor()
+        sel.gotoStart(False)
+        sel.goRight(2, False)
+        sel.goRight(5, True)
+        doc.getCurrentController().select(sel)
+        res2 = ApplyDocumentContent().execute(
+            tctx,
+            target="selection",
+            content='<p data-lo-style="Standard">e <span style="font-weight:bold">qui</span></p>',
+        )
+        assert res2.get("status") == "ok", res2
+        assert "\u200b" not in doc.getText().getString()
+        paras2 = body_paragraphs(doc.getText())
+        assert _runs(paras2[0]) == [("The ", 100.0), ("qui", 150.0)], [_runs(p) for p in paras2]
+        assert _runs(paras2[1])[0] == ("ck", 150.0), [_runs(p) for p in paras2]
+
+        # 3. Partial selection crossing end of bold run ("ick bro").
+        _seed_bold_quick()
+        sel = doc.getText().createTextCursor()
+        sel.gotoStart(False)
+        sel.goRight(6, False)
+        sel.goRight(7, True)
+        doc.getCurrentController().select(sel)
+        res3 = ApplyDocumentContent().execute(
+            tctx,
+            target="selection",
+            content='<p data-lo-style="Standard"><span style="font-weight:bold">ick</span> bro</p>',
+        )
+        assert res3.get("status") == "ok", res3
+        assert "\u200b" not in doc.getText().getString()
+        paras3 = body_paragraphs(doc.getText())
+        assert _runs(paras3[0]) == [("The ", 100.0), ("quick", 150.0), (" bro", 100.0)], [_runs(p) for p in paras3]
+        assert _runs(paras3[1]) == [("wn fox jumps over the lazy dog.", 100.0)], [_runs(p) for p in paras3]
+
+        # 4. Whole-paragraph direct font/size host (Word-origin shape): inline HTML replace keeps
+        # host font/size without spreading bold onto plain text.
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setAllPropertiesToDefault()
+        text.insertString(cur, "The quick brown fox.", False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("CharFontName", "DejaVu Sans")
+        cur.setPropertyValue("CharHeight", 11.0)
+        res4 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="quick",
+            content="<b>fast</b>",
+        )
+        assert res4.get("status") == "ok", res4
+        assert "\u200b" not in text.getString()
+        runs4 = [
+            (
+                r.getString(),
+                str(r.getPropertyValue("CharFontName")),
+                float(r.getPropertyValue("CharHeight")),
+                float(r.getPropertyValue("CharWeight")),
+            )
+            for r in iter_elements(body_paragraphs(text)[0].createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+        ]
+        assert runs4 == [
+            ("The ", "DejaVu Sans", 11.0, 100.0),
+            ("fast", "DejaVu Sans", 11.0, 150.0),
+            (" brown fox.", "DejaVu Sans", 11.0, 100.0),
+        ], runs4
+
+        # Same host with para-start bold run: 'The ' stays regular DejaVu Sans 11, 'fast' stays bold DejaVu Sans 11.
+        res5 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="The fast",
+            content='The <span style="font-weight:bold">fast</span>',
+        )
+        assert res5.get("status") == "ok", res5
+        assert "\u200b" not in text.getString()
+        runs5 = [
+            (
+                r.getString(),
+                str(r.getPropertyValue("CharFontName")),
+                float(r.getPropertyValue("CharHeight")),
+                float(r.getPropertyValue("CharWeight")),
+            )
+            for r in iter_elements(body_paragraphs(text)[0].createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+        ]
+        assert runs5 == [
+            ("The ", "DejaVu Sans", 11.0, 100.0),
+            ("fast", "DejaVu Sans", 11.0, 150.0),
+            (" brown fox.", "DejaVu Sans", 11.0, 100.0),
+        ], runs5
+
+        # 5. Whole-paragraph inline replace (search and selection) on a direct DejaVu Sans 11 host
+        # keeps host font/size while dropping partial run-local bold.
+        def _runs_full(para: Any) -> list[tuple[str, str, float, float]]:
+            return [
+                (
+                    r.getString(),
+                    str(r.getPropertyValue("CharFontName")),
+                    float(r.getPropertyValue("CharHeight")),
+                    float(r.getPropertyValue("CharWeight")),
+                )
+                for r in iter_elements(para.createEnumeration())
+                if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+            ]
+
+        res6 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="The fast brown fox.",
+            content="The <b>quick</b> fox.",
+        )
+        assert res6.get("status") == "ok", res6
+        assert _runs_full(body_paragraphs(text)[0]) == [
+            ("The ", "DejaVu Sans", 11.0, 100.0),
+            ("quick", "DejaVu Sans", 11.0, 150.0),
+            (" fox.", "DejaVu Sans", 11.0, 100.0),
+        ], _runs_full(body_paragraphs(text)[0])
+
+        sel_all = text.createTextCursor()
+        sel_all.gotoStart(False)
+        sel_all.gotoEnd(True)
+        doc.getCurrentController().select(sel_all)
+        res7 = ApplyDocumentContent().execute(
+            tctx,
+            target="selection",
+            content="A <b>swift</b> hare.",
+        )
+        assert res7.get("status") == "ok", res7
+        assert _runs_full(body_paragraphs(text)[0]) == [
+            ("A ", "DejaVu Sans", 11.0, 100.0),
+            ("swift", "DejaVu Sans", 11.0, 150.0),
+            (" hare.", "DejaVu Sans", 11.0, 100.0),
+        ], _runs_full(body_paragraphs(text)[0])
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_empty_paragraph_in_imported_text_frame_leaves_no_wa_empty_token_uno(ctx: Any, doc: Any) -> None:
+    """Empty paragraphs inside existing and newly imported text frames never retain [[WA-EMPTY:...]] tokens."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+
+    # 1. Brand-new floating <div> frame containing a blank paragraph (<p>&nbsp;</p>) and an empty table cell.
+    new_frame_html = (
+        '<p>Intro.</p>'
+        '<div style="width:3in; float:left; position:relative; left:0cm;" id="FreshBox">'
+        '<p>First line</p><p>&nbsp;</p><p>Third line</p>'
+        '<table><tr><td>A1</td><td>&nbsp;</td></tr></table>'
+        '</div>'
+        '<p>Outro.</p>'
+    )
+    res = apply_tool.execute(tctx, target="full_document", content=new_frame_html)
+    assert res.get("status") == "ok", res
+    assert "[[WA-" not in doc.getText().getString()
+    frames = doc.getTextFrames()
+    assert frames.getCount() >= 1
+    for name in frames.getElementNames():
+        ftext = frames.getByName(name).getText().getString()
+        assert "[[WA-" not in ftext, (name, ftext)
+
+    # 2. Existing frame with a blank line round-tripped via get_content -> full_document.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc2:
+        tctx2 = native_writer_tool_context(doc2, ctx)
+        reset_body(doc2, ctx, "Host paragraph.")
+        frame = doc2.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        sz = Size()
+        sz.Width, sz.Height = 4000, 2000
+        frame.setSize(sz)
+        doc2.getText().insertTextContent(doc2.getText().getStart(), frame, False)
+        frame.setName("BlankBox")
+        ft = frame.getText()
+        fc = ft.createTextCursor()
+        ft.insertString(fc, "First line", False)
+        ft.insertControlCharacter(fc, PARAGRAPH_BREAK, False)
+        ft.insertControlCharacter(fc, PARAGRAPH_BREAK, False)
+        ft.insertString(fc, "Third line", False)
+
+        read = GetDocumentContent().execute(tctx2, scope="full")
+        res2 = apply_tool.execute(tctx2, target="full_document", content=read["content"])
+        assert res2.get("status") == "ok", res2
+        restored = doc2.getTextFrames().getByName("BlankBox").getText()
+        assert "[[WA-" not in restored.getString()
+        assert [p.getString() for p in body_paragraphs(restored)] == ["First line", "", "Third line"]
+
+
+def _extract_frame_wrapper_uno(content: str, name: str) -> str:
+    from plugin.writer import image_placeholders as ip
+
+    start = content.index("<!--Next 'div' is a draw:frame. -->")
+    while f'id="{name}"' not in content[start:start + 300]:
+        start = content.index("<!--Next 'div' is a draw:frame. -->", start + 5)
+    match = ip._TEXTBOX_OPEN_RE.search(content, max(0, start - 2))
+    assert match is not None
+    end = ip._matching_tag_end(content, match.group(1).lower(), match.end(), 2)
+    return content[match.start():end]
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_paragraph_tabs_all_shapes_and_eight_leading_spaces_roundtrip_uno(ctx: Any, doc: Any) -> None:
@@ -5469,6 +6138,141 @@ def test_paragraph_tabs_all_shapes_and_eight_leading_spaces_roundtrip_uno(ctx: A
     wrote = ApplyDocumentContent().execute(tctx, target="full_document", content=full["content"])
     assert wrote.get("status") == "ok", wrote
     assert body_texts(doc.getText()) == expected
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_html_at_cursor_in_frame_table_cell_no_duplicate_tabs_or_fields_uno(ctx: Any, doc: Any) -> None:
+    """Importing into a table cell inside a text frame must not double tabs or fields."""
+    from plugin.writer import html_import
+
+    reset_body(doc, ctx, "Host.")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    sz = Size()
+    sz.Width, sz.Height = 6000, 3000
+    frame.setSize(sz)
+    doc.getText().insertTextContent(doc.getText().getStart(), frame, False)
+    frame.setName("TableBox")
+
+    ft = frame.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    ft.insertTextContent(ft.getStart(), table, False)
+
+    cell = table.getCellByName("A1")
+    html_import.insert_html_at_cursor(doc, ctx, cell.createTextCursor(), "A\tB")
+    assert cell.getString().count("\t") == 1
+
+    cell2 = table.getCellByName("B1")
+    html_import.insert_html_at_cursor(
+        doc, ctx, cell2.createTextCursor(), '<p>Page <span title="page-number">1</span> end</p>'
+    )
+    field_portions = []
+    para_enum = cell2.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        port_enum = para.createEnumeration()
+        while enum_has_more(port_enum):
+            portion = port_enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "TextField":
+                field_portions.append(portion)
+    assert len(field_portions) == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_shift_down_selection_with_frame_on_next_paragraph_keeps_original_and_copies_uno(ctx: Any, doc: Any) -> None:
+    """Shift+Down selection ending at P2's start leaves P2's frame in place and copies it."""
+    from plugin.writer import html_import
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    for recording in (False, True):
+        doc.setPropertyValue("RecordChanges", False)
+        reset_body(doc, ctx, "Alpha one.", "Beta two.", "Gamma three.")
+        paras = body_paragraphs(doc.getText())
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        sz = Size()
+        sz.Width, sz.Height = 4000, 1500
+        frame.setSize(sz)
+        doc.getText().insertTextContent(paras[1].getStart(), frame, False)
+        frame.setName("Box2")
+        frame.getText().setString("Box two")
+
+        full = GetDocumentContent().execute(tctx, scope="full")["content"]
+        wrapper = _extract_frame_wrapper_uno(full, "Box2")
+
+        text = doc.getText()
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        sel.gotoNextParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            html_import.insert_content_at_position(doc, ctx, "<p>New one.</p>\n" + wrapper, "selection", selection=sel)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        frames = doc.getTextFrames()
+        names = list(frames.getElementNames())
+        assert len(names) == 2, (recording, names)
+        box2 = frames.getByName("Box2")
+        anc_cur = text.createTextCursorByRange(box2.getAnchor().getStart())
+        anc_cur.gotoStartOfParagraph(False)
+        anc_cur.gotoEndOfParagraph(True)
+        assert anc_cur.getString() == "Beta two.", (recording, anc_cur.getString())
+        other_name = next(n for n in names if n != "Box2")
+        assert frames.getByName(other_name).getText().getString() == "Box two", recording
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_frame_copy_into_existing_paragraph_refused_and_new_paragraph_allowed_uno(ctx: Any, doc: Any) -> None:
+    """Copying a frame into an existing paragraph under Track Changes is refused; into a new paragraph succeeds."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "Intro one.", "HOST paragraph.", "Tail three.")
+    paras = body_paragraphs(doc.getText())
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    sz = Size()
+    sz.Width, sz.Height = 4000, 1500
+    frame.setSize(sz)
+    doc.getText().insertTextContent(paras[1].getStart(), frame, False)
+    frame.setName("Box1")
+    frame.getText().setString("Box text")
+
+    full = GetDocumentContent().execute(tctx, scope="full")["content"]
+    wrapper = _extract_frame_wrapper_uno(full, "Box1")
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        caret = doc.getText().createTextCursorByRange(paras[2].getStart())
+        caret.goRight(4, False)
+        try:
+            html_import.insert_content_at_position(doc, ctx, wrapper, "selection", selection=caret)
+        except ToolExecutionError:
+            pass
+        else:
+            raise AssertionError("expected ToolExecutionError for recorded frame copy into existing paragraph")
+
+        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
+        assert body_texts(doc.getText()) == ["Intro one.", "HOST paragraph.", "Tail three."]
+        assert doc.getRedlines().getCount() == 0
+
+        res = ApplyDocumentContent().execute(tctx, target="end", content="<p>Added para.</p>\n" + wrapper)
+        assert res.get("status") == "ok", res
+        assert doc.getTextFrames().getCount() == 2
+
+        reject_all_changes(doc, ctx)
+        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test

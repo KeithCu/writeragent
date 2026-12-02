@@ -437,7 +437,7 @@ All section tools live in `sections.py` (`sections` domain); `ToolWriterStructur
   - Refuses index sections (`DocumentIndex` is not `None`, including `_Head` child sections) and password-protected sections (non-empty `ProtectionKey`).
 
 - **`section_set_columns(name, column_count, spacing_mm?)`**
-  - Sets `column_count` (1–99, matching Writer's UI cap) and `spacing_mm` (finite `>= 0`, default `0`) on the section's `TextColumns` using the shared `column_layout_error` and `apply_column_layout` helpers from `page.py`.
+  - Sets `column_count` (1–99, matching Writer's UI cap) and `spacing_mm` (finite `>= 0`; omit to keep the current column gap, and omitting `spacing_mm` with an unchanged count leaves the columns untouched) on the section's `TextColumns` using the shared `column_layout_error`, `column_spacing_mm`, and `apply_column_layout` helpers from `page.py`.
   - Refuses index sections and password-protected sections.
 
 - **`section_set_protection(name, protected)`**
@@ -447,7 +447,7 @@ All section tools live in `sections.py` (`sections` domain); `ToolWriterStructur
 #### Implemented tools (Phase 2)
 
 - **`section_get_info(name)`**
-  - Reads summary fields plus `condition`, `is_shown` (`IsVisible or IsCurrentlyVisible` ANDed across the `getParentSection()` chain, matching `SwSection::CalcHiddenFlag`, because `IsCurrentlyVisible` is `!IsCondHidden` and starts `False` on fresh sections without a condition), `left_margin_mm`, `right_margin_mm`, `parent_section`, and `child_sections`. Works on index and password-protected sections too. Also backs `wa.section[name]` in scripting.
+  - Reads summary fields plus `spacing_mm`, `condition`, `is_shown` (`IsVisible or IsCurrentlyVisible` ANDed across the `getParentSection()` chain, matching `SwSection::CalcHiddenFlag`, because `IsCurrentlyVisible` is `!IsCondHidden` and starts `False` on fresh sections without a condition), `left_margin_mm`, `right_margin_mm`, `parent_section`, and `child_sections`. Works on index and password-protected sections too. Also backs `wa.section[name]` in scripting.
 
 - **`section_set_visibility(name, visible, condition?)`**
   - Sets `IsVisible` and optionally `Condition` (omit `condition` to keep the existing condition; pass `""` to clear it).
