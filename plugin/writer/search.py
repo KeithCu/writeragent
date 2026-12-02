@@ -1205,29 +1205,40 @@ def _iter_searchable_xtexts(doc: Any) -> Iterator[Any]:
     try:
         frames = doc.getTextFrames()
         for name in iter_text_frame_names(doc):
-            frame = frames.getByName(name)
-            xtext = frame.getText()
+            try:
+                xtext = frames.getByName(name).getText()
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                log.warning("_iter_searchable_xtexts: failed to read text frame %r: %s", name, exc)
+                continue
             if xtext is not None:
                 yield xtext
     except Exception as exc:
         reraise_if_disposed(exc)
-        log.debug("_iter_searchable_xtexts: text frame walk failed", exc_info=True)
+        log.warning("_iter_searchable_xtexts: failed to enumerate text frames: %s", exc)
     seen_hf: list[Any] = []
     for _style, _region, xtext in _iter_header_footer_texts(doc):
         if any(uno_read(lambda s=s, x=xtext: uno_same(s, x), False) for s in seen_hf):
             continue
         seen_hf.append(xtext)
         yield xtext
-    try:
-        for get_notes in (doc.getFootnotes, doc.getEndnotes):
+    for get_notes in (lambda: doc.getFootnotes(), lambda: doc.getEndnotes()):
+        try:
             coll = get_notes()
-            for idx in range(coll.getCount()):
+            note_indices = range(coll.getCount())
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            log.warning("_iter_searchable_xtexts: failed to read note collection: %s", exc)
+            continue
+        for idx in note_indices:
+            try:
                 xtext = coll.getByIndex(idx).getText()
-                if xtext is not None:
-                    yield xtext
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.debug("_iter_searchable_xtexts: note walk failed", exc_info=True)
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                log.warning("_iter_searchable_xtexts: failed to read note %d: %s", idx, exc)
+                continue
+            if xtext is not None:
+                yield xtext
 
 
 @dataclass(frozen=True)
@@ -1328,7 +1339,7 @@ def _iter_visible_paragraph_matches(
     deletions: TrackedDeletions,
     after: Any = None,
     *,
-    visible_cache: _VisibleParagraphCache | None = None,
+    visible_cache: _VisibleParagraphCache,
 ) -> Iterator[Any]:
     """Match *search_string* against each paragraph's visible text when LO search misses non-text objects.
 
@@ -1342,8 +1353,7 @@ def _iter_visible_paragraph_matches(
     step = len(needle_norm)
     multiline = "\n" in search_string
     body = uno_read(doc.getText, None) if after is not None else None
-    cache = visible_cache if visible_cache is not None else _VisibleParagraphCache(doc, deletions)
-    for entry in cache:
+    for entry in visible_cache:
         if multiline and "\n" not in entry.text:
             continue
         actual_norm, spans = _fold_with_spans(
@@ -1380,7 +1390,7 @@ def _iter_visible_chain_matches(
     deletions: TrackedDeletions,
     after: Any = None,
     *,
-    visible_cache: _VisibleParagraphCache | None = None,
+    visible_cache: _VisibleParagraphCache,
 ) -> Iterator[Any]:
     """Iterate cross-paragraph chain matches anchored via visible paragraph text."""
     for found in _iter_visible_paragraph_matches(
@@ -1398,8 +1408,8 @@ def _literal_sources(
     deletions: TrackedDeletions,
     after: Any,
     *,
+    visible_cache: _VisibleParagraphCache,
     allow_nfd: bool = False,
-    visible_cache: _VisibleParagraphCache | None = None,
 ) -> Iterator[Iterator[Any]]:
     """Yield lazy match iterators in priority order: typed literal, paragraph chain, collapsed, then visible-text fallbacks.
 
@@ -2320,7 +2330,11 @@ MAX_MISS_HAYSTACK_CHARS = 2_000_000
 
 
 def get_search_miss_haystack(doc: Any) -> str:
-    """Read all searchable Writer XText regions (without tracked deletions) for near-miss search."""
+    """Read all searchable Writer XText regions (without tracked deletions) for near-miss search.
+
+    Regions are deduplicated by UNO identity in ``_iter_searchable_xtexts`` rather than text,
+    so separate page-style headers or footers with identical copy may repeat within the cap.
+    """
     try:
         deletions = TrackedDeletions(doc)
     except Exception as exc:

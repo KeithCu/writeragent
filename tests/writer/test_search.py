@@ -2741,3 +2741,51 @@ def test_find_literal_ranges_visible_paragraph_whole_and_folded():
     hits_cs, _mode_cs = find_literal_ranges(doc, 'host "quote" - end', case_sensitive=True)
     assert hits_cs == []
     assert para.getString.call_count == 1
+
+
+def test_iter_searchable_xtexts_isolates_frame_and_note_errors(caplog):
+    import logging
+    from plugin.writer.search import _iter_searchable_xtexts
+
+    body, doc = _fake_body_doc([])
+    good_frame_text = MagicMock()
+    frames = doc.getTextFrames.return_value
+    frames.getElementNames.return_value = ("bad", "good")
+
+    def _get_frame(name):
+        if name == "bad":
+            raise RuntimeError("broken frame")
+        frame = MagicMock()
+        frame.getText.return_value = good_frame_text
+        return frame
+
+    frames.getByName.side_effect = _get_frame
+    doc.getFootnotes.side_effect = RuntimeError("broken footnotes")
+
+    good_endnote_text = MagicMock()
+    endnotes = doc.getEndnotes.return_value
+    endnotes.getCount.return_value = 2
+
+    def _get_endnote(idx):
+        if idx == 0:
+            raise RuntimeError("broken note")
+        note = MagicMock()
+        note.getText.return_value = good_endnote_text
+        return note
+
+    endnotes.getByIndex.side_effect = _get_endnote
+
+    with caplog.at_level(logging.WARNING, logger="writeragent.writer"):
+        xtexts = list(_iter_searchable_xtexts(doc))
+
+    assert xtexts == [body, good_frame_text, good_endnote_text]
+    assert sum(1 for r in caplog.records if r.levelno == logging.WARNING) >= 3
+
+    frames.getByName.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        list(_iter_searchable_xtexts(doc))
+
+    frames.getByName.side_effect = _get_frame
+    doc.getFootnotes.side_effect = DisposedException("gone")
+    with pytest.raises(DocumentDisposedError):
+        list(_iter_searchable_xtexts(doc))
