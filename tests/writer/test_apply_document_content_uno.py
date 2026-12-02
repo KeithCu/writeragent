@@ -5,6 +5,7 @@
 """Native UNO integration tests for view-selection preservation in apply_document_content."""
 
 import uno
+from com.sun.star.style.BreakType import PAGE_BEFORE
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -4788,6 +4789,232 @@ def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_u
         assert doc.getGraphicObjects().getCount() == 1
     finally:
         save({flag: prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted_tables_uno(ctx, doc):
+    """R4: full_document (and multi-block search) refuses direct breaks, formatted sections, and formatted tables."""
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    # 1a. Style-inherited BreakType=PAGE_BEFORE succeeds on full_document and two-paragraph search;
+    # a direct BreakType=PAGE_BEFORE on the same paragraph is refused on both.
+    h1_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    prev_h1_break = h1_style.getPropertyValue("BreakType")
+    h1_style.setPropertyValue("BreakType", PAGE_BEFORE)
+    try:
+        seed_styled_body(doc, [("Standard", "Alpha one"), ("Heading 1", "Schedule"), ("Standard", "Body text")])
+        read_style = GetDocumentContent().execute(tctx, scope="full")
+        assert read_style.get("status") == "ok", read_style
+        assert tool.execute(tctx, target="full_document", content=read_style["content"]).get("status") == "ok"
+        assert tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha one\nSchedule",
+            content=["<p>Alpha one</p>", '<h1 data-lo-style="Heading1">Schedule 1</h1>'],
+        ).get("status") == "ok"
+
+        paras = body_paragraphs(text)
+        paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
+        res_direct = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+        assert res_direct.get("code") == "OBJECT_IN_REPLACE_RANGE", res_direct
+        assert "target='search'" in res_direct.get("message", ""), res_direct
+        res_mb = tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha one\nSchedule 1",
+            content=["<p>Alpha one</p>", '<h1 data-lo-style="Heading1">Schedule 2</h1>'],
+        )
+        assert res_mb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb
+        res_single = tool.execute(tctx, target="search", old_content="Schedule 1", content="Schedule 2")
+        assert res_single.get("status") == "ok", res_single
+    finally:
+        h1_style.setPropertyValue("BreakType", prev_h1_break)
+
+    # 1b. PAGE-01: direct PageDescName switch after paragraph 1 is refused on full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Alpha one"), ("Standard", "Gamma three")])
+    body_paragraphs(text)[1].setPropertyValue("PageDescName", "Landscape")
+    res_pd = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_pd.get("code") == "OBJECT_IN_REPLACE_RANGE", res_pd
+    assert "Landscape" in res_pd.get("message", ""), res_pd
+
+    # 2. PAGE-06: leading two-column section is refused by full_document with SECTION_BOUNDARY.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Lead cols"), ("Standard", "Tail")])
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[0].getStart())
+    sec_cur.gotoRange(paras[0].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("SecCols")
+    text.insertTextContent(sec_cur, sec, True)
+    tcols = sec.getPropertyValue("TextColumns")
+    tcols.setColumnCount(2)
+    sec.setPropertyValue("TextColumns", tcols)
+    res_sec = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_sec.get("code") == "SECTION_BOUNDARY", res_sec
+    assert "SecCols" in res_sec.get("message", ""), res_sec
+
+    # 2b. Search crossing into a two-column section (and enclosing a nested two-column section) refuses.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before cols"), ("Standard", "Cols one"), ("Standard", "Cols two")])
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec_b = doc.createInstance("com.sun.star.text.TextSection")
+    sec_b.setName("SecColsCross")
+    text.insertTextContent(sec_cur, sec_b, True)
+    tc_b = sec_b.getPropertyValue("TextColumns")
+    tc_b.setColumnCount(2)
+    sec_b.setPropertyValue("TextColumns", tc_b)
+    res_cross = tool.execute(
+        tctx,
+        target="search",
+        old_content="Before cols\nCols one",
+        content=["<p>Before cols</p>", "<p>Cols 1ne</p>"],
+    )
+    assert res_cross.get("code") == "SECTION_BOUNDARY", res_cross
+    assert "SecColsCross" in res_cross.get("message", ""), res_cross
+
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Outer one"), ("Standard", "Inner cols"), ("Standard", "Outer two")])
+    paras = body_paragraphs(text)
+    outer_cur = text.createTextCursorByRange(paras[0].getStart())
+    outer_cur.gotoRange(paras[2].getEnd(), True)
+    sec_outer = doc.createInstance("com.sun.star.text.TextSection")
+    sec_outer.setName("SecOuter")
+    text.insertTextContent(outer_cur, sec_outer, True)
+    paras = body_paragraphs(text)
+    inner_cur = text.createTextCursorByRange(paras[1].getStart())
+    inner_cur.gotoRange(paras[1].getEnd(), True)
+    sec_inner = doc.createInstance("com.sun.star.text.TextSection")
+    sec_inner.setName("SecInnerCols")
+    text.insertTextContent(inner_cur, sec_inner, True)
+    tc_i = sec_inner.getPropertyValue("TextColumns")
+    tc_i.setColumnCount(2)
+    sec_inner.setPropertyValue("TextColumns", tc_i)
+    res_nested = tool.execute(
+        tctx,
+        target="search",
+        old_content="Outer one\nInner cols\nOuter two",
+        content=["<p>Outer one</p>", "<p>Inner 1</p>", "<p>Outer two</p>"],
+    )
+    assert res_nested.get("code") == "SECTION_BOUNDARY", res_nested
+    assert "SecInnerCols" in res_nested.get("message", ""), res_nested
+
+    # 3a. TABLES-10: RepeatHeadline alone is refused by full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before table"), ("Standard", "After table")])
+    tbl_rep = insert_named_table(doc, "RepeatTbl", 1, 2, {"A1": "H1", "B1": "H2"}, at=body_paragraphs(text)[0].getEnd())
+    tbl_rep.setPropertyValue("RepeatHeadline", True)
+    res_rep = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_rep.get("code") == "OBJECT_IN_REPLACE_RANGE", res_rep
+    assert "RepeatTbl" in res_rep.get("message", ""), res_rep
+
+    # 3b. TABLES-02: formula cell alone is refused by full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before calc"), ("Standard", "After calc")])
+    tbl_calc = insert_named_table(doc, "CalcFees", 1, 2, {"A1": "10", "B1": "20"}, at=body_paragraphs(text)[0].getEnd())
+    tbl_calc.getCellByName("A1").setValue(10.0)
+    tbl_calc.getCellByName("B1").setFormula("=<A1>*2")
+    res_calc = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_calc.get("code") == "OBJECT_IN_REPLACE_RANGE", res_calc
+    assert "CalcFees" in res_calc.get("message", ""), res_calc
+
+    # 3c. Negative test: a plain HTML table written by full_document passes a second full_document.
+    _clear_body(doc)
+    first_write = tool.execute(
+        tctx, target="full_document", content="<p>Intro</p><table><tr><td>A</td><td>B</td></tr></table>"
+    )
+    assert first_write.get("status") == "ok", first_write
+    read_back = GetDocumentContent().execute(tctx, scope="full")
+    assert read_back.get("status") == "ok", read_back
+    second_write = tool.execute(tctx, target="full_document", content=read_back["content"])
+    assert second_write.get("status") == "ok", second_write
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
+    """full_document refuses formatted leading tables (body or section) and keeps a first-paragraph break."""
+    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    # 1. Leading formula table in the body is refused and survives.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "After table")])
+    lead_tbl = insert_named_table(doc, "LeadCalc", 1, 2, {"A1": "10", "B1": "20"}, at=text.getStart())
+    lead_tbl.getCellByName("A1").setValue(10.0)
+    lead_tbl.getCellByName("B1").setFormula("=<A1>*2")
+    res_lead = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_lead.get("code") == "OBJECT_IN_REPLACE_RANGE", res_lead
+    assert "LeadCalc" in res_lead.get("message", ""), res_lead
+    assert "LeadCalc" in list(doc.getTextTables().getElementNames())
+
+    # 2. Leading formula table inside a plain section is refused and survives.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "In section"), ("Standard", "Tail")])
+    first_para = body_paragraphs(text)[0]
+    sec_cur = text.createTextCursorByRange(first_para.getStart())
+    sec_cur.gotoRange(first_para.getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("Plain")
+    text.insertTextContent(sec_cur, sec, True)
+    sec_tbl = insert_named_table(
+        doc, "LeadSecCalc", 1, 2, {"A1": "10", "B1": "20"}, at=body_paragraphs(text)[0].getStart()
+    )
+    sec_tbl.getCellByName("A1").setValue(10.0)
+    sec_tbl.getCellByName("B1").setFormula("=<A1>*2")
+    res_sec = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_sec.get("code") == "OBJECT_IN_REPLACE_RANGE", res_sec
+    assert "LeadSecCalc" in res_sec.get("message", ""), res_sec
+    assert "LeadSecCalc" in list(doc.getTextTables().getElementNames())
+
+    # 3. Direct BreakType=PAGE_BEFORE on the first paragraph succeeds and survives full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "First"), ("Standard", "Second")])
+    body_paragraphs(text)[0].setPropertyValue("BreakType", PAGE_BEFORE)
+    res_first_brk = tool.execute(tctx, target="full_document", content="<p>NEW</p><p>two</p>")
+    assert res_first_brk.get("status") == "ok", res_first_brk
+    assert body_paragraphs(text)[0].getPropertyValue("BreakType") == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_numbering_lost_warns_when_labels_change_uno(ctx, doc):
+    """HEADINGS-03: NUMBERING_LOST warns when an unnumbered heading gains a number on full_document."""
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+    from tests.writer.doc_builders import body_paragraphs, seed_styled_body
+
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Chapter One"),
+            ("Heading 1", "Recitals"),
+            ("Heading 1", "Chapter Two"),
+        ],
+    )
+    enable_chapter_numbering(doc, suffix=".")
+    paras = body_paragraphs(doc.getText())
+    paras[1].setPropertyValue("NumberingIsNumber", False)
+    assert [p.getPropertyValue("ListLabelString") for p in paras] == ["1.", "", "2."]
+
+    tctx = native_writer_tool_context(doc, ctx)
+    got = GetDocumentContent().execute(tctx, scope="full")
+    assert got.get("status") == "ok", got
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=got["content"])
+    assert res.get("status") == "ok", res
+    warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
+    assert len(warnings) == 1, res
 
 
 @native_test

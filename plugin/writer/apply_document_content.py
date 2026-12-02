@@ -42,7 +42,7 @@ from plugin.writer.edit_review import (
     attach_edited_context,
     next_agent_edit_undo_title,
 )
-from plugin.writer.target_resolver import covering_cursors, request_insert_range
+from plugin.writer.target_resolver import covering_cursors, leading_tables, request_insert_range
 from plugin.doc.compound_undo import commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -243,12 +243,15 @@ def _raise_if_document_index(doc: Any) -> None:
         )
 
 
-def _has_list_label(para: Any) -> bool:
-    return bool(uno_read(lambda: para.getPropertyValue("ListLabelString"), ""))
+def _first_label_diff(before: list[str], after: list[str]) -> str:
+    for idx, (b_lbl, a_lbl) in enumerate(itertools.zip_longest(before, after, fillvalue=""), 1):
+        if b_lbl != a_lbl:
+            return f"first change at numbered item {idx}: {b_lbl!r} before, {a_lbl!r} now"
+    return ""
 
 
-def _numbered_paragraph_count(doc: Any, limit: int | None = None) -> int:
-    """Count top-level non-table paragraphs with a ``ListLabelString``
+def _numbered_paragraph_labels(doc: Any, limit: int | None = None) -> list[str]:
+    """Return non-empty ``ListLabelString`` values of top-level non-table paragraphs in order
     (``FN_UNO_PARA_NUM_STRING``, ``sw/source/core/unocore/unocrsrhelper.cxx``).
 
     ``summarize_written_blocks`` counts only top-level slots (``_BlockLoStyleExtractor`` in
@@ -261,7 +264,12 @@ def _numbered_paragraph_count(doc: Any, limit: int | None = None) -> int:
     )
     if limit is not None:
         paras = itertools.islice(paras, limit)
-    return sum(1 for el in paras if _has_list_label(el))
+    labels: list[str] = []
+    for el in paras:
+        label = str(uno_read(lambda: el.getPropertyValue("ListLabelString"), "") or "")
+        if label:
+            labels.append(label)
+    return labels
 
 
 def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, ranges: list[Any]) -> None:
@@ -1559,7 +1567,7 @@ class ApplyDocumentContent(ToolBase):
             ctx.doc, content, ctx=ctx.ctx, full_document=True,
         )
         headings = document_headings(ctx.doc)
-        numbered_before = _numbered_paragraph_count(ctx.doc)
+        labels_before = _numbered_paragraph_labels(ctx.doc)
 
         def replace() -> html_import_styles.WriteReport:
             # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
@@ -1570,9 +1578,12 @@ class ApplyDocumentContent(ToolBase):
                     ctx.doc,
                     list(covering_cursors(ctx.doc.getText())),
                     content=content,
-                    check_sections=False,
+                    check_sections=True,
+                    full_document=True,
                     recurse_tables=True,
                     include_paragraph_anchored=True,
+                    check_table_formatting=True,
+                    tables=leading_tables(ctx.doc.getText()),
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
@@ -1609,20 +1620,20 @@ class ApplyDocumentContent(ToolBase):
         }
         if own_format:
             _flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
-        if numbered_before:
+        if labels_before:
             # A recorded replace imports into a fresh paragraph before the struck old text,
             # so the first paragraph_count body paragraphs are the new ones.
-            numbered_after = _numbered_paragraph_count(ctx.doc, summary["paragraph_count"])
-            if numbered_after < numbered_before:
+            labels_after = _numbered_paragraph_labels(ctx.doc, summary["paragraph_count"])
+            if labels_after != labels_before:
+                diff_note = _first_label_diff(labels_before, labels_after)
                 append_warnings(res, [{
                     "code": NUMBERING_LOST,
                     "message": (
-                        f"{numbered_before} paragraphs had list or clause numbers before this write "
-                        f"and {numbered_after} have them now: target='full_document' restores "
-                        "paragraph styles but not numbering set on the paragraphs themselves, as "
-                        "in Word clause numbering (1.1, 1.2). To keep those numbers, make changes "
-                        "with target='search' (old_content, or start_anchor and end_anchor) instead "
-                        "of replacing the whole document."
+                        f"{len(labels_before)} paragraphs had list or clause numbers before this write "
+                        f"and {len(labels_after)} have them now ({diff_note}). "
+                        "target='full_document' restores paragraph styles but not numbering set on "
+                        "the paragraphs themselves, as in Word clause numbering (1.1, 1.2); if this "
+                        "renumbering was unintended, use target='search' instead."
                     ),
                 }])
         return html_import_styles.attach_write_report(res, report)
@@ -1691,6 +1702,8 @@ class ApplyDocumentContent(ToolBase):
             )
             if refused is not None:
                 return refused
+            # Leave check_table_formatting=False here: selection write-back preserves merged
+            # tables (TABLES-05); an enclosed formatted table on selection stays unrefused (follow-up).
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,

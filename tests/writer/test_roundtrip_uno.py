@@ -1104,16 +1104,20 @@ _HIGHLIGHT = "PARAGRAPH-06: whole-paragraph highlight converts to paragraph back
 _OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
 _COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
 _COMMENTS_DEL = "ADDRESSING-06: range/selection write deletes comments without a warning"
-_FOOTNOTES_FULL = "NOTES-01: footnotes and endnotes become body text on full write"
 _FOOTNOTES_DEL = "NOTES-08: selection write deletes footnotes without a warning"
 _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text"
-_FIELDS_FULL = "NOTES-06: fixed date and page number fields reset to defaults on full write"
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
-_WORD_SHAPES_DROP = "FRAMES-01: Word floating text box shape is dropped on full/multi-block write"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
 _LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an a_<num>__<title> bookmark"
 
+# Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
+# full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
+#   table_rich_heading, table_number_formula, table_merged_header, table_nested_and_multipar,
+#   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
+#   word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes,
+#   comments_point_and_range, range_bookmark_xref, fields_date_page_user, page_breaks_seven.
+# edit3: word_sections_docx, page_breaks_seven.
 XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1125,30 +1129,12 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("image_as_char", "full"): _IMAGE_SPACING,
     ("image_at_char", "full"): _IMAGE_SPACING,
     ("frame_at_paragraph", "full"): _FRAME_SPLIT,
-    ("table", "full"): "TABLES-09: table is renamed to Table1 (and borders/width reset) on full write",
-    ("word_contract_docx", "full"): "NOTES-02: contract comment becomes [ANNOTATION: ...] text on full write",  # first of several; also HEADINGS-05, NOTES-04, NOTES-06
     ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",  # first of several; also HEADINGS-04, HEADINGS-05
-    ("word_sections_docx", "full"): "PAGE-01: page breaks and section switches are dropped on full write",  # first of several; also PAGE-06
-    ("word_shapes_docx", "full"): _WORD_SHAPES_DROP,  # also FRAMES-02
     ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
-    ("word_bidi_docx", "full"): "SCRIPTS-05: RTL WritingMode is reset to LTR on full write",  # first of several; also SCRIPTS-06
     ("word_cjk_ruby_docx", "full"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "full"): _FOOTNOTES_FULL,  # first of several; also HEADINGS-05, NOTES-04, NOTES-07, NOTES-15
-    ("list_in_cell_frame_footnote", "full"): "LISTS-06: footnote list shifts restarts and turns note into body text",  # first of several; also LISTS-07, LISTS-09, NOTES-01
     ("para_direct_props", "full"): "PARAGRAPH-02: direct paragraph properties outside the 8 writers are dropped",
     ("para_whole_highlight", "full"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "full"): _FOOTNOTES_FULL,
-    ("ten_footnotes", "full"): _FOOTNOTES_FULL,
-    ("comments_point_and_range", "full"): _COMMENTS_FULL,
-    ("range_bookmark_xref", "full"): "NOTES-04: range bookmark collapses to a point on full write",
-    ("fields_date_page_user", "full"): _FIELDS_FULL,
-    ("table_rich_heading", "full"): "TABLES-10: rich table drops RepeatHeadline, borders and name on full write",
-    ("table_number_formula", "full"): "TABLES-02: table number and formula cells become static text on full write",
-    ("table_merged_header", "full"): "TABLES-01: merged header table drops borders, width and name on full write",
-    ("table_nested_and_multipar", "full"): "TABLES-11: fixed-width table grows and loses name on full write",
     ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
-    ("custom_shape_text", "full"): "FRAMES-01: drawing CustomShape is deleted on full write",
-    ("page_breaks_seven", "full"): "PAGE-01: manual page/column breaks and PageDescName switches are dropped",
     ("text_spaces_and_tabs", "full"): "PARAGRAPH-02: direct ParaTabStops are dropped on full write",
     ("text_escapes_and_breaks", "full"): _TRAILING_BR,
     ("text_unicode_astral", "full"): _ASTRAL,
@@ -1184,7 +1170,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
-    ("word_sections_docx", "edit3"): "PAGE-02: multi-block write drops pageBreakBefore on paragraphs 2+",
     ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
     ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _RUBY_ATTRS,
@@ -1193,7 +1178,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
-    ("page_breaks_seven", "edit3"): "PAGE-02: multi-block write drops PageDescName and PageNumberOffset on paragraph 2",
     ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
     ("text_escapes_and_breaks", "edit3"): _TRAILING_BR,
     ("text_unicode_astral", "edit3"): _ASTRAL,

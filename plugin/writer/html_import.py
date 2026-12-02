@@ -763,13 +763,15 @@ class RangeObject(NamedTuple):
     - Inline/anchored objects: ``comment``, ``bookmark`` (range bookmark),
       ``point_bookmark`` (collapsed bookmark), ``footnote``, ``field``, ``form_field``,
       ``content_control``, ``frame``, ``chart``, ``shape``, ``image``, ``math``,
-      ``reference_mark``, ``index_mark``, ``metadata``, ``ruby``.
+      ``reference_mark``, ``index_mark``, ``metadata``, ``ruby``, ``page_break``,
+      ``formatted_table``.
     - Always-blocking section hazards: ``index`` (protected index at an endpoint),
       ``protected_section``, ``linked_section`` (at an endpoint).
     - Replace-only section hazards (enforced when ``replacing=True``): ``replace_index``
       (an unprotected index at an endpoint, or any index enclosed by the range),
       ``hidden_section``, ``enclosed_linked_section``, ``section_boundary``,
-      ``nested_section`` (plain section whose parent section surrounds the range).
+      ``nested_section`` (plain section whose parent section surrounds the range),
+      ``formatted_section`` (under ``full_document=True``, section with columns or indents).
     - Informational only (recorded in the inventory, does not block on its own):
       ``enclosed_section`` (unprotected, visible, unlinked plain section wholly
       enclosed by the range, including a nested one whose parent is also wholly enclosed).
@@ -788,6 +790,14 @@ _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "Line
 _FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 _CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
+_BLOCKING_BREAK_TYPES = frozenset((
+    "PAGE_BEFORE",
+    "PAGE_AFTER",
+    "PAGE_BOTH",
+    "COLUMN_BEFORE",
+    "COLUMN_AFTER",
+    "COLUMN_BOTH",
+))
 _SECTION_LOCK_KINDS = frozenset((
     "index",
     "replace_index",
@@ -797,8 +807,139 @@ _SECTION_LOCK_KINDS = frozenset((
     "enclosed_linked_section",
     "section_boundary",
     "nested_section",
+    "formatted_section",
     "enclosed_section",
 ))
+
+
+_HORI_LEFT = 3  # text::HoriOrientation::LEFT (StarWriter HTML import default)
+_HORI_FULL = 6  # text::HoriOrientation::FULL (TextTable.initialize default)
+_PARA_ADJUST_LEFT = 0
+_PARA_ADJUST_START = 5  # SvxAdjust::ParaStart (include/editeng/svxenum.hxx:79)
+_IMPORT_DEFAULT_BORDER = 18  # 0.18 mm (~0.5 pt) thin line set by TextTable.initialize
+
+
+def _direct_page_break(elem: Any) -> tuple[str, str] | None:
+    """Return ``("break", value)`` or ``("page", name)`` when *elem* has a direct break or page style.
+
+    Paragraphs inherit ``BreakType`` and ``PageDescName`` from their style (``SwXParagraph`` reads
+    the item set with parent lookup, ``sw/source/core/unocore/unoparagraph.cxx:466``), and
+    paragraph styles survive write-back, so only ``DIRECT_VALUE`` is a loss. ``TextTable`` has
+    no ``XPropertyState`` and no style-inherited break, so its values are always direct.
+    """
+    has_state = not supports_service(elem, "com.sun.star.text.TextTable")
+    bt_direct = (
+        not has_state
+        or uno_read(lambda: elem.getPropertyState("BreakType").value, "") == "DIRECT_VALUE"
+    )
+    if bt_direct:
+        bt = uno_read(lambda: elem.getPropertyValue("BreakType").value, "")
+        if isinstance(bt, str) and bt in _BLOCKING_BREAK_TYPES:
+            return ("break", bt)
+    pd_direct = (
+        not has_state
+        or uno_read(lambda: elem.getPropertyState("PageDescName").value, "") == "DIRECT_VALUE"
+    )
+    if pd_direct:
+        pd = uno_read(lambda: elem.getPropertyValue("PageDescName"), "")
+        if isinstance(pd, str) and pd:
+            return ("page", pd)
+    return None
+
+
+def _has_border_line(line: Any) -> bool:
+    if line is None:
+        return False
+    outer = uno_read(lambda: line.OuterLineWidth, 0)
+    inner = uno_read(lambda: line.InnerLineWidth, 0)
+    return (isinstance(outer, int) and outer > _IMPORT_DEFAULT_BORDER) or (
+        isinstance(inner, int) and inner > 0
+    )
+
+
+def _uno_prop(obj: Any, prop: str, default: Any) -> Any:
+    return uno_read(lambda: obj.getPropertyValue(prop), default)
+
+
+def _cell_has_formatting(tbl: Any, cell_name: str) -> bool:
+    cell = uno_read(lambda: tbl.getCellByName(cell_name), None)
+    if cell is None:
+        return False
+    if uno_read(lambda: cell.getType().value, "") in ("VALUE", "FORMULA"):
+        return True
+    cell_bc = _uno_prop(cell, "BackColor", -1)
+    if isinstance(cell_bc, int) and cell_bc != -1:
+        return True
+    if any(
+        _has_border_line(_uno_prop(cell, bp, None))
+        for bp in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
+    ):
+        return True
+    for para in iter_elements(uno_read(lambda: cell.createEnumeration(), None)):
+        if supports_service(para, "com.sun.star.text.TextTable"):
+            return True
+        pstyle = _uno_prop(para, "ParaStyleName", "")
+        if isinstance(pstyle, str) and pstyle and pstyle not in ("Table Contents", "Standard"):
+            return True
+        padj = _uno_prop(para, "ParaAdjust", _PARA_ADJUST_LEFT)
+        if isinstance(padj, int) and padj not in (_PARA_ADJUST_LEFT, _PARA_ADJUST_START):
+            return True
+    return False
+
+
+def _table_has_formatting(tbl: Any) -> bool:
+    """True when *tbl* has formatting or cell types that our HTML write-back drops.
+
+    A table written by our own HTML import (and plain 1-row ``TextTable.initialize`` tables with
+    default 0.05pt borders) reads back with ``HoriOrient`` LEFT/FULL, ``Table Contents``/``Standard``
+    cell style, ``ParaAdjust`` LEFT/ParaStart, no background/margins/breaks/repeat-header, and
+    TEXT/EMPTY cells, so those pass; anything richer loses formatting on write-back.
+    """
+    if uno_read(lambda: tbl.getPropertyValue("RepeatHeadline"), False) is True:
+        return True
+    hrc = uno_read(lambda: tbl.getPropertyValue("HeaderRowCount"), 0)
+    if isinstance(hrc, int) and hrc > 0:
+        return True
+    tpl = uno_read(lambda: tbl.getPropertyValue("TableTemplateName"), "")
+    if isinstance(tpl, str) and tpl:
+        return True
+    bc = uno_read(lambda: tbl.getPropertyValue("BackColor"), -1)
+    if isinstance(bc, int) and bc != -1:
+        return True
+    if uno_read(lambda: tbl.getPropertyValue("KeepTogether"), False) is True:
+        return True
+    if uno_read(lambda: tbl.getPropertyValue("Split"), True) is False:
+        return True
+    for margin_prop in ("TopMargin", "BottomMargin", "LeftMargin", "RightMargin"):
+        margin = uno_read(lambda: tbl.getPropertyValue(margin_prop), 0)
+        if isinstance(margin, int) and margin > 0:
+            return True
+    ho = uno_read(lambda: tbl.getPropertyValue("HoriOrient"), _HORI_FULL)
+    if isinstance(ho, int) and ho not in (_HORI_LEFT, _HORI_FULL):
+        return True
+    tb = uno_read(lambda: tbl.getPropertyValue("TableBorder2"), None)
+    if tb is not None:
+        default_lines: tuple[Any, ...] = ()
+        lines = uno_read(
+            lambda: (tb.TopLine, tb.BottomLine, tb.LeftLine, tb.RightLine, tb.HorizontalLine, tb.VerticalLine),
+            default_lines,
+        )
+        if any(_has_border_line(line) for line in lines):
+            return True
+    cell_names: list[Any] = uno_read(lambda: list(tbl.getCellNames()), [])
+    rows = uno_read(lambda: tbl.getRows().getCount(), 0)
+    cols = uno_read(lambda: tbl.getColumns().getCount(), 0)
+    if isinstance(rows, int) and rows > 0 and (not isinstance(cols, int) or cols <= 0 or len(cell_names) != rows * cols):
+        return True
+    return any(_cell_has_formatting(tbl, cell_name) for cell_name in cell_names)
+
+
+def _table_formatting_object(tbl: Any) -> RangeObject | None:
+    if not _table_has_formatting(tbl):
+        return None
+    tbl_name = uno_read(lambda: str(tbl.getName() or ""), "")
+    label = f"formatted table {tbl_name!r}" if tbl_name else "formatted table"
+    return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
 
 
 def _classify_frame_content(obj: Any) -> RangeObject:
@@ -909,6 +1050,18 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
     def _index_name(doc_idx: Any, fallback: str) -> str:
         return uno_read(lambda: str(doc_idx.getName() or ""), "") or fallback
 
+    def _section_has_layout(sec: Any) -> bool:
+        cols = uno_read(lambda: sec.getPropertyValue("TextColumns").getColumnCount(), 0)
+        if isinstance(cols, int) and cols > 1:
+            return True
+        return any(
+            isinstance(val, int) and val != 0
+            for val in (
+                _uno_prop(sec, prop, 0)
+                for prop in ("SectionLeftMargin", "SectionRightMargin")
+            )
+        )
+
     start_secs = _sections_at(start)
     end_secs = _sections_at(end)
     for section in (*start_secs, *end_secs):
@@ -933,6 +1086,8 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         elif doc_idx is not None:
             idx_name = _index_name(doc_idx, name)
             _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
+        if _section_has_layout(section):
+            _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
 
     text = uno_read(lambda: text_range.getText(), None)
     if text is None or uno_read(lambda: text.compareRegionStarts(start, end), 0) == 0:
@@ -971,7 +1126,8 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
             # A nested plain section whose parent surrounds the range would be deleted while
             # its outer section survives; when its parent is also wholly enclosed (e.g.
             # Select-All over an unprotected body), both stay informational so whole-body
-            # replacement still succeeds.
+            # replacement still succeeds. Keep layout independent of nested_section so
+            # nested_section continues to block search/selection replaces.
             parent = uno_read(lambda: section.getParentSection(), None)
             if parent is not None and uno_read(
                 lambda: parent.getName() in start_names and parent.getName() in end_names, False
@@ -979,9 +1135,11 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
                 _add(RangeObject("nested_section", f"nested section {name!r}", name, "SECTION_BOUNDARY"))
             else:
                 _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
+            if _section_has_layout(section):
+                _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
 
     if start_names != end_names:
-        reported_names = {obj.name for obj in out}
+        reported_names = {obj.name for obj in out if obj.kind != "formatted_section"}
         for sec_name in dict.fromkeys((*start_names, *end_names)):
             if (sec_name in start_names) != (sec_name in end_names) and sec_name not in reported_names:
                 _add(RangeObject("section_boundary", f"section {sec_name!r}", sec_name, "SECTION_BOUNDARY"))
@@ -993,6 +1151,7 @@ def _inventory_range_portions(
     *,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
+    check_table_formatting: bool = False,
 ) -> list[RangeObject]:
     """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
     text = uno_read(lambda: text_range.getText(), None)
@@ -1014,8 +1173,20 @@ def _inventory_range_portions(
     elems = list(iter_elements(enum))
     single_para = len(elems) == 1 and not supports_service(elems[0], "com.sun.star.text.TextTable")
     out: list[RangeObject] = []
-    for elem in elems:
+    for idx, elem in enumerate(elems):
+        if idx > 0:
+            # Breaks are checked from the second element onward because the first block keeps its
+            # host paragraph's break and page style across replace_full_document and multi-block replaces.
+            brk = _direct_page_break(elem)
+            if brk is not None:
+                kind_tag, val = brk
+                label = f"page/column break ({val})" if kind_tag == "break" else f"page-style break ({val!r})"
+                out.append(RangeObject("page_break", label, val, "OBJECT_IN_REPLACE_RANGE"))
         if supports_service(elem, "com.sun.star.text.TextTable"):
+            if check_table_formatting:
+                tbl_obj = _table_formatting_object(elem)
+                if tbl_obj is not None:
+                    out.append(tbl_obj)
             if recurse_tables:
                 cell_names: list[Any] = uno_read(lambda: list(elem.getCellNames()), [])
                 for cell_name in cell_names:
@@ -1053,13 +1224,17 @@ def inventory_range_objects(
     check_portions: bool = True,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
+    check_table_formatting: bool = False,
 ) -> list[RangeObject]:
     """Return every non-text object and section hazard held by *text_range* in order.
 
     This is the single inventory owner shared across all Writer replace paths (anchors,
     ``old_content``, regex, selection, ``full_document``, and ``table_set_cell``) and table
     empty-cell checks. Pass ``include_paragraph_anchored=True`` to also list ``AT_PARAGRAPH``
-    objects via ``SwXParagraph::createContentEnumeration``.
+    objects via ``SwXParagraph::createContentEnumeration``. Direct page/column/page-style
+    breaks are checked from the second element onward because the first block keeps its host
+    paragraph's break and page style; pass ``check_table_formatting=True`` to include formatted
+    tables.
     """
     items: list[RangeObject] = []
     if check_sections:
@@ -1070,12 +1245,18 @@ def inventory_range_objects(
                 text_range,
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
+                check_table_formatting=check_table_formatting,
             )
         )
     return items
 
 
-def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: bool) -> EditLock | None:
+def _section_lock_from_objects(
+    objects: Sequence[RangeObject],
+    *,
+    replacing: bool,
+    full_document: bool = False,
+) -> EditLock | None:
     """Turn the first blocking section or index hazard in *objects* into an ``EditLock``.
 
     When *replacing* is False (formatting, style changes, or non-replace inserts), enclosed
@@ -1083,7 +1264,9 @@ def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: boo
     lost on update, and ``ToxHeader``/``ToxContent`` sections are exempt in
     ``SwPaM::HasReadonlySel`` (``sw/source/core/crsr/pam.cxx:837``). When *replacing* is True,
     enclosed index, hidden, linked, and nested sections plus crossed section boundaries are
-    all refused because replacing would delete, reveal, sever, or join across them.
+    all refused because replacing would delete, reveal, sever, or join across them. When
+    *full_document* is True, ``section_boundary``/``nested_section`` are skipped (the entire
+    body is being replaced) while ``formatted_section`` (columns or indents) is refused.
     """
     for obj in objects:
         if obj.kind == "index":
@@ -1111,7 +1294,7 @@ def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: boo
                 f"The edit touches or encloses the section {obj.name!r}, which is linked to another source "
                 "and is overwritten from it when the link updates; nothing was changed. Edit text outside "
                 "it or tell the user to edit the source."))
-        if replacing and obj.kind in ("section_boundary", "nested_section"):
+        if replacing and not full_document and obj.kind in ("section_boundary", "nested_section"):
             if obj.kind == "nested_section":
                 msg = (
                     f"The edit encloses the nested section {obj.name!r}, which replacing would delete; "
@@ -1124,6 +1307,12 @@ def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: boo
                     "section separately."
                 )
             return EditLock("SECTION_BOUNDARY", obj.name, msg)
+        if full_document and obj.kind == "formatted_section":
+            return EditLock("SECTION_BOUNDARY", obj.name, (
+                f"The document contains section {obj.name!r} with columns or indents, which "
+                "target='full_document' cannot rebuild; nothing was changed. Edit text inside or "
+                "around the section with target='search' instead."
+            ))
     return None
 
 
@@ -1172,14 +1361,19 @@ def range_replace_lock(
     check_sections: bool = True,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
+    check_table_formatting: bool = False,
+    tables: Sequence[Any] = (),
+    full_document: bool = False,
     replacing: bool = True,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
 
     Uses ``inventory_range_objects`` as the single inventory owner. Section and index locks are
     reported with their dedicated codes (``DOCUMENT_INDEX``, ``HIDDEN_SECTION``,
-    ``PROTECTED_SECTION``, ``LINKED_SECTION``, ``SECTION_BOUNDARY``); inline objects that
-    *content* does not carry back are refused with *code* naming every distinct object found.
+    ``PROTECTED_SECTION``, ``LINKED_SECTION``, ``SECTION_BOUNDARY``); inline objects, direct
+    breaks, and (when ``check_table_formatting=True``) formatted tables that *content* does not
+    carry back are refused with *code* naming every distinct object found. Tables in *tables* are
+    checked whole for formatting, for callers whose ranges cover only those tables' cells.
     Fields and formulas are matched per instance because import recreates one object per
     carried span or formula; ruby stays a boolean because Writer reports both a start and an
     end ``Ruby`` portion per annotation.
@@ -1194,12 +1388,19 @@ def range_replace_lock(
                 check_portions=True,
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
+                check_table_formatting=check_table_formatting,
             )
         )
+    for tbl in tables:
+        tbl_obj = _table_formatting_object(tbl)
+        if tbl_obj is not None:
+            objects.append(tbl_obj)
     if not objects:
         return None
     if check_sections:
-        sec_lock = _section_lock_from_objects(objects, replacing=replacing)
+        sec_lock = _section_lock_from_objects(
+            objects, replacing=replacing, full_document=full_document,
+        )
         if sec_lock is not None:
             return sec_lock
     carried_images = image_placeholders.carried_image_names(content, doc)
@@ -1239,6 +1440,12 @@ def range_replace_lock(
             "with Track Changes off, replacing the range would delete it. "
             "Choose anchors that leave that object outside the range, use its dedicated tool, "
             "or ask the user to turn on Track Changes."
+        )
+    elif full_document:
+        message = (
+            f"Cannot replace the document with target='full_document' because it contains {subject}, "
+            "which full_document would delete or corrupt; nothing was changed. Edit the surrounding "
+            "text with target='search', use the dedicated tool, or ask the user to turn on Track Changes."
         )
     else:
         message = (
@@ -1948,17 +2155,7 @@ def _delete_preceding_break(cursor: Any) -> bool:
 def _starts_new_page(cursor: Any) -> bool:
     """True when *cursor*'s paragraph carries a direct page or column break or a direct page style."""
     para = next(iter_elements(cursor.createEnumeration()), None)
-    target = para if para is not None else cursor
-    return (
-        (
-            target.getPropertyState("BreakType").value == "DIRECT_VALUE"
-            and target.getPropertyValue("BreakType").value != "NONE"
-        )
-        or (
-            target.getPropertyState("PageDescName").value == "DIRECT_VALUE"
-            and bool(target.getPropertyValue("PageDescName"))
-        )
-    )
+    return _direct_page_break(para if para is not None else cursor) is not None
 
 
 def _drop_leftover_paragraph(

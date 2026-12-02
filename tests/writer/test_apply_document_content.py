@@ -2012,3 +2012,58 @@ def test_anchor_overlap_returns_anchor_overlap_code() -> None:
         )
     assert res["status"] == "error"
     assert res["code"] == "ANCHOR_OVERLAP"
+
+
+def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
+    """HEADINGS-03 / LISTS-03: NUMBERING_LOST warns neutrally with the first differing label."""
+    from types import SimpleNamespace
+
+    def _fake_enum(labels: list[str]) -> MagicMock:
+        paras = []
+        for lbl in labels:
+            p = MagicMock()
+            p.supportsService.return_value = False
+            p.getPropertyValue.side_effect = lambda k, v=lbl: v if k == "ListLabelString" else ""
+            paras.append(p)
+        it = iter(paras)
+        nxt: list[Any] = []
+
+        def _has_more() -> bool:
+            if nxt:
+                return True
+            try:
+                nxt.append(next(it))
+                return True
+            except StopIteration:
+                return False
+
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = _has_more
+        enum.nextElement.side_effect = lambda: nxt.pop(0)
+        return enum
+
+    for before_labels, after_labels, expected_diff in (
+        (["1", "2", "3"], ["1", "2", "3", "4"], "first change at numbered item 4: '' before, '4' now"),
+        (["(a)", "(b)"], ["1.", "2."], "first change at numbered item 1: '(a)' before, '1.' now"),
+        (["1.", "2."], ["1.", "2."], None),
+    ):
+        ctx = _edit_ctx()
+        enum_calls = iter([_fake_enum(before_labels), _fake_enum(after_labels)])
+        ctx.doc.getText().createEnumeration.side_effect = lambda: next(enum_calls)
+        with patch("plugin.writer.apply_document_content.document_headings", return_value=[]), \
+             patch("plugin.writer.apply_document_content.covering_cursors", return_value=[]), \
+             patch("plugin.writer.apply_document_content.leading_tables", return_value=[]), \
+             patch("plugin.writer.html_import.range_replace_lock", return_value=None), \
+             patch("plugin.writer.html_import.replace_full_document", return_value=SimpleNamespace(tables_added=0, links_retargeted=0, stale_links=0)), \
+             patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=False), \
+             patch("plugin.writer.apply_document_content.retarget_renamed_links", return_value=(0, 0)), \
+             patch("plugin.writer.html_import_styles.summarize_written_blocks", return_value={"paragraph_count": len(after_labels), "headings": []}), \
+             patch("plugin.writer.html_import_styles.attach_write_report", side_effect=lambda res, _rep: res):
+            res = ApplyDocumentContent().execute(ctx, target="full_document", content="<p>A</p>")
+        assert res["status"] == "ok", res
+        warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
+        if expected_diff is None:
+            assert warnings == [], res
+        else:
+            assert len(warnings) == 1, res
+            assert expected_diff in warnings[0]["message"], warnings[0]["message"]

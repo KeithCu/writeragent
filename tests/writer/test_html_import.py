@@ -3558,6 +3558,47 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
+def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
+    from types import SimpleNamespace
+    from plugin.writer import html_import
+
+    p0 = _fake_para([_fake_portion("Text", "First")])
+    p0.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    p0.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
+    p1 = _fake_para([_fake_portion("Text", "Second")])
+    p1.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    p1.getPropertyValue.side_effect = lambda k: "Landscape" if k == "PageDescName" else None
+    p2_style_break = _fake_para([_fake_portion("Text", "Third")])
+    p2_style_break.getPropertyState.return_value = SimpleNamespace(value="DEFAULT_VALUE")
+    p2_style_break.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
+
+    tbl = MagicMock()
+    tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    tbl.getName.return_value = "FeesTable"
+    tbl.getPropertyValue.side_effect = lambda k: True if k == "RepeatHeadline" else (
+        1 if k == "HeaderRowCount" else (-1 if k == "BackColor" else (6 if k == "HoriOrient" else (0 if "Margin" in k else (True if k == "Split" else ""))))
+    )
+    tbl.getCellNames.return_value = []
+    tbl.getRows.return_value.getCount.return_value = 0
+    tbl.getColumns.return_value.getCount.return_value = 0
+
+    text = MagicMock()
+    cur = MagicMock()
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1, p2_style_break])
+    text.createTextCursorByRange.return_value = cur
+    text.compareRegionStarts.return_value = 1
+    rng = MagicMock()
+    rng.getText.return_value = text
+
+    without_first = html_import.inventory_range_objects(
+        None, rng, check_sections=False, check_table_formatting=True,
+    )
+    assert [(o.kind, o.name) for o in without_first] == [
+        ("formatted_table", "FeesTable"),
+        ("page_break", "Landscape"),
+    ]
+
+
 def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
     """Cleanup failure on the left marker must not mask an active error or skip the right marker."""
     from plugin.framework.errors import ToolExecutionError
