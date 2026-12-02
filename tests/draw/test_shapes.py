@@ -2013,6 +2013,7 @@ def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
         FillTransparence = None
         LineStyle = None
         LineColor = None
+        LineWidth = None
         LineTransparence = None
 
         def __init__(self, shape_type: str = "com.sun.star.drawing.RectangleShape") -> None:
@@ -2034,6 +2035,7 @@ def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
             shape,
             {
                 "line_color": "red",
+                "line_width": 100,
                 "line_style": "none",
                 "gradient": ["red", "green", "blue"],
                 "gradient_angle": 90,
@@ -2044,12 +2046,37 @@ def test_apply_shape_properties_line_style_gradient_transparency_and_flip():
         )
     assert "flip_h" in failed
     assert shape.props["LineStyle"].value == "NONE"
+    assert shape.props["LineWidth"] == 100
     assert shape.props["FillStyle"].value == "GRADIENT"
     grad = shape.props["FillGradient"]
     assert grad.Angle == 900
     assert len(grad.ColorStops) == 3
     assert shape.props["FillTransparence"] == 40
     assert shape.props["LineTransparence"] == 70
+
+
+def test_write_points_draw_writes_points_without_shift():
+    from plugin.draw.shapes import _write_points
+
+    draw_doc = MagicMock()
+    draw_doc.supportsService.return_value = False
+    draw_shape = MagicMock()
+    written: list[list[tuple[int, int]]] = []
+
+    def _fake_invoke(_shape, _method, args):
+        prop, val = args
+        assert prop == "PolyPolygon"
+        written.append([(pt.X, pt.Y) for pt in val[0]])
+
+    with (
+        patch("plugin.draw.shapes.uno.invoke", side_effect=_fake_invoke),
+        patch("plugin.draw.shapes.uno_any", side_effect=lambda _t, v: v),
+        patch("plugin.draw.shapes.Point", side_effect=lambda x, y: SimpleNamespace(X=x, Y=y)),
+    ):
+        _write_points(draw_shape, [[1000, 2500], [5000, 2500], [3000, 5000]], doc=draw_doc)
+
+    draw_shape.setPosition.assert_not_called()
+    assert written == [[(1000, 2500), (5000, 2500), (3000, 5000)]]
 
 
 def test_get_summary_match_fields_and_shape_count():
