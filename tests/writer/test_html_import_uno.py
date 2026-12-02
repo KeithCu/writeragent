@@ -5406,3 +5406,150 @@ def test_empty_paragraph_in_imported_text_frame_leaves_no_wa_empty_token_uno(ctx
         restored = doc2.getTextFrames().getByName("BlankBox").getText()
         assert "[[WA-" not in restored.getString()
         assert [p.getString() for p in body_paragraphs(restored)] == ["First line", "", "Third line"]
+
+
+def _extract_frame_wrapper_uno(content: str, name: str) -> str:
+    from plugin.writer import image_placeholders as ip
+
+    start = content.index("<!--Next 'div' is a draw:frame. -->")
+    while f'id="{name}"' not in content[start:start + 300]:
+        start = content.index("<!--Next 'div' is a draw:frame. -->", start + 5)
+    match = ip._TEXTBOX_OPEN_RE.search(content, max(0, start - 2))
+    assert match is not None
+    end = ip._matching_tag_end(content, match.group(1).lower(), match.end(), 2)
+    return content[match.start():end]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_html_at_cursor_in_frame_table_cell_no_duplicate_tabs_or_fields_uno(ctx: Any, doc: Any) -> None:
+    """Importing into a table cell inside a text frame must not double tabs or fields."""
+    from plugin.writer import html_import
+
+    reset_body(doc, ctx, "Host.")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    sz = Size()
+    sz.Width, sz.Height = 6000, 3000
+    frame.setSize(sz)
+    doc.getText().insertTextContent(doc.getText().getStart(), frame, False)
+    frame.setName("TableBox")
+
+    ft = frame.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    ft.insertTextContent(ft.getStart(), table, False)
+
+    cell = table.getCellByName("A1")
+    html_import.insert_html_at_cursor(doc, ctx, cell.createTextCursor(), "A\tB")
+    assert cell.getString().count("\t") == 1
+
+    cell2 = table.getCellByName("B1")
+    html_import.insert_html_at_cursor(
+        doc, ctx, cell2.createTextCursor(), '<p>Page <span title="page-number">1</span> end</p>'
+    )
+    field_portions = []
+    para_enum = cell2.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        port_enum = para.createEnumeration()
+        while enum_has_more(port_enum):
+            portion = port_enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "TextField":
+                field_portions.append(portion)
+    assert len(field_portions) == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_shift_down_selection_with_frame_on_next_paragraph_keeps_original_and_copies_uno(ctx: Any, doc: Any) -> None:
+    """Shift+Down selection ending at P2's start leaves P2's frame in place and copies it."""
+    from plugin.writer import html_import
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    for recording in (False, True):
+        doc.setPropertyValue("RecordChanges", False)
+        reset_body(doc, ctx, "Alpha one.", "Beta two.", "Gamma three.")
+        paras = body_paragraphs(doc.getText())
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        sz = Size()
+        sz.Width, sz.Height = 4000, 1500
+        frame.setSize(sz)
+        doc.getText().insertTextContent(paras[1].getStart(), frame, False)
+        frame.setName("Box2")
+        frame.getText().setString("Box two")
+
+        full = GetDocumentContent().execute(tctx, scope="full")["content"]
+        wrapper = _extract_frame_wrapper_uno(full, "Box2")
+
+        text = doc.getText()
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        sel.gotoNextParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            html_import.insert_content_at_position(doc, ctx, "<p>New one.</p>\n" + wrapper, "selection", selection=sel)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        frames = doc.getTextFrames()
+        names = list(frames.getElementNames())
+        assert len(names) == 2, (recording, names)
+        box2 = frames.getByName("Box2")
+        anc_cur = text.createTextCursorByRange(box2.getAnchor().getStart())
+        anc_cur.gotoStartOfParagraph(False)
+        anc_cur.gotoEndOfParagraph(True)
+        assert anc_cur.getString() == "Beta two.", (recording, anc_cur.getString())
+        other_name = next(n for n in names if n != "Box2")
+        assert frames.getByName(other_name).getText().getString() == "Box two", recording
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_frame_copy_into_existing_paragraph_refused_and_new_paragraph_allowed_uno(ctx: Any, doc: Any) -> None:
+    """Copying a frame into an existing paragraph under Track Changes is refused; into a new paragraph succeeds."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "Intro one.", "HOST paragraph.", "Tail three.")
+    paras = body_paragraphs(doc.getText())
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    sz = Size()
+    sz.Width, sz.Height = 4000, 1500
+    frame.setSize(sz)
+    doc.getText().insertTextContent(paras[1].getStart(), frame, False)
+    frame.setName("Box1")
+    frame.getText().setString("Box text")
+
+    full = GetDocumentContent().execute(tctx, scope="full")["content"]
+    wrapper = _extract_frame_wrapper_uno(full, "Box1")
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        caret = doc.getText().createTextCursorByRange(paras[2].getStart())
+        caret.goRight(4, False)
+        try:
+            html_import.insert_content_at_position(doc, ctx, wrapper, "selection", selection=caret)
+        except ToolExecutionError:
+            pass
+        else:
+            raise AssertionError("expected ToolExecutionError for recorded frame copy into existing paragraph")
+
+        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
+        assert body_texts(doc.getText()) == ["Intro one.", "HOST paragraph.", "Tail three."]
+        assert doc.getRedlines().getCount() == 0
+
+        res = ApplyDocumentContent().execute(tctx, target="end", content="<p>Added para.</p>\n" + wrapper)
+        assert res.get("status") == "ok", res
+        assert doc.getTextFrames().getCount() == 2
+
+        reject_all_changes(doc, ctx)
+        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)

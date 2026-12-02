@@ -24,13 +24,13 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
 
-from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements
+from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements, paragraph_cursor
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
 from .math.math_mml_export import OBJECT_REPLACEMENT, MathExportBatch, read_starmath
 from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
-from .record_changes import is_recording_changes, record_changes
+from .record_changes import is_recording_changes, record_changes, redline_kinds_covering, redline_spans
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -479,11 +479,20 @@ def _normalize_inline_css(css: str) -> str:
 
 
 class _MarkupSkeletonParser(HTMLParser):
-    """Collect a normalized tag-and-semantic-attribute skeleton with text removed."""
+    """Collect a normalized tag-and-semantic-attribute skeleton with text runs kept in order."""
 
     def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
+        super().__init__(convert_charrefs=True)
         self.tokens: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+        self._text_buf: list[str] = []
+
+    def _flush_text(self) -> None:
+        if not self._text_buf:
+            return
+        run = _normalize_plain_text("".join(self._text_buf))
+        self._text_buf.clear()
+        if run:
+            self.tokens.append(("#text", (("text", run),)))
 
     def _norm_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> tuple[tuple[str, str], ...]:
         kept: list[tuple[str, str]] = []
@@ -492,6 +501,8 @@ class _MarkupSkeletonParser(HTMLParser):
             raw = "" if v is None else v
             if key in _SKELETON_SEMANTIC_ATTRS:
                 kept.append((key, " ".join(raw.split())))
+            elif key == "src" and tag == "img":
+                kept.append((key, raw.strip()))
             elif key == "style" and tag in _SKELETON_INLINE_STYLE_TAGS:
                 norm_css = _normalize_inline_css(raw)
                 if norm_css:
@@ -499,28 +510,35 @@ class _MarkupSkeletonParser(HTMLParser):
         kept.sort()
         return tuple(kept)
 
+    def handle_data(self, data: str) -> None:
+        self._text_buf.append(data)
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush_text()
         t = _SKELETON_TAG_ALIASES.get(tag.lower(), tag.lower())
         self.tokens.append((t, self._norm_attrs(t, attrs)))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush_text()
         t = _SKELETON_TAG_ALIASES.get(tag.lower(), tag.lower())
         self.tokens.append((t, self._norm_attrs(t, attrs)))
         if t not in _SKELETON_VOID_TAGS:
             self.tokens.append((f"/{t}", ()))
 
     def handle_endtag(self, tag: str) -> None:
+        self._flush_text()
         t = _SKELETON_TAG_ALIASES.get(tag.lower(), tag.lower())
         if t not in _SKELETON_VOID_TAGS:
             self.tokens.append((f"/{t}", ()))
 
 
 def _markup_skeleton(inner_html: str) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
-    """Return a formatting/style tag skeleton for *inner_html* with prose and layout classes removed."""
+    """Return a formatting/style tag and text-run skeleton for *inner_html* with layout classes removed."""
     cleaned = _strip_list_labels(_HTML_COMMENT_RE.sub("", inner_html))
     parser = _MarkupSkeletonParser()
     parser.feed(cleaned)
     parser.close()
+    parser._flush_text()
     return tuple(parser.tokens)
 
 
@@ -1191,6 +1209,14 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
         ):
             cur_anchor = uno_read(lambda orig=item.original: orig.getAnchor(), None)
             if cur_anchor is not None and not _same_paragraph(cur_anchor, found):
+                if is_recording_changes(model) and "Insert" not in redline_kinds_covering(
+                    redline_spans(model), paragraph_cursor(found.getText(), found)
+                ):
+                    raise ToolExecutionError(
+                        f"Track Changes cannot record copying {kind} {item.name!r} into an existing "
+                        f"paragraph, so Reject All would keep the copy. Put the {kind} in its own new "
+                        "paragraph, or write with Track Changes off."
+                    )
                 insert = True
         if found is None:
             if insert:

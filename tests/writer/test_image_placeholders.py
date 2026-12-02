@@ -810,6 +810,14 @@ def test_markup_skeleton_detects_formatting_and_style_only_edits():
     assert _markup_skeleton(base) != _markup_skeleton(restyled)
     assert _markup_skeleton(base) != _markup_skeleton(listed)
     assert _markup_skeleton(base) != _markup_skeleton(colored)
+    assert _markup_skeleton("<p><b>red</b> blue</p>") != _markup_skeleton("<p>red <b>blue</b></p>")
+    assert _markup_skeleton("<p><b>red</b> blue</p>") == _markup_skeleton("<p><strong>red</strong>  blue</p>")
+    assert _markup_skeleton("\n<p>DRAFT</p>\n") == _markup_skeleton("<p>DRAFT</p>")
+    assert _markup_skeleton("<p>a&nbsp;b</p>") == _markup_skeleton("<p>a b</p>")
+    assert _markup_skeleton('<p>Cap <img src=""/></p>') != _markup_skeleton(
+        '<p>Cap <img src="data:image/png;base64,AAAA"/></p>'
+    )
+    assert _markup_skeleton('<p>Cap <img src=""/></p>') == _markup_skeleton("<p>Cap <img src=''/></p>")
 
 
 def test_capture_stores_none_transferable_when_select_does_not_reach_target():

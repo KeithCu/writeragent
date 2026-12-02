@@ -1020,6 +1020,11 @@ def test_find_tokens_walks_document_text_frames_and_nested_frame_tables():
         direct_hits = field_restore.find_tokens(frame_text, token, token_re, model=model)
     assert len(direct_hits) == 2
 
+    # Passing a cell inside a frame's table must not revisit that cell via the frame walk.
+    with patch.object(field_restore, "uno_same", side_effect=lambda a, b: a is b):
+        cell_hits = field_restore.find_tokens(cell, token, token_re, model=model)
+    assert [h[0] for h in cell_hits] == [cell_cur, frame_cur]
+
 
 def test_insert_restored_field_resolves_number_format():
     import uno

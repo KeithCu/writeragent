@@ -31,6 +31,7 @@ from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, com
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
+    FAILED,
     TrackedDeletions,
     clear_direct_numbering,
     go_right,
@@ -575,10 +576,11 @@ def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None
     pattern = re.compile(
         rf"\[\[WA-(?:EMPTY|TAB|RUBY|FIELD):{re.escape(nonce)}(?::[^\]]*)?\]\]"
     )
-    leftovers = field_restore.find_tokens(text_obj, "[[WA-", pattern, model=model)
-    if leftovers:
-        sample = leftovers[0][1].group(0)
-        raise ToolExecutionError(f"HTML import left placeholder token {sample!r} in the document.")
+    leftover = field_restore.first_remaining_token(text_obj, pattern, model=model)
+    if leftover is FAILED:
+        raise ToolExecutionError("HTML import could not verify that all placeholder tokens were cleared.")
+    if isinstance(leftover, str):
+        raise ToolExecutionError(f"HTML import left placeholder token {leftover!r} in the document.")
 
 
 def _finish_html_import(
@@ -2172,22 +2174,6 @@ def _insert_at_selection(
     )
 
 
-def _non_collapsed_selection_range(model: Any, selection: Any | None) -> Any | None:
-    """Return the live or explicit selection range when non-collapsed, else None."""
-    rng = selection
-    if rng is None:
-        controller = uno_read(lambda: model.getCurrentController(), None)
-        rng = live_insert_range(controller)[0] if controller is not None else None
-    if rng is None:
-        return None
-    rng_text = uno_read(lambda: rng.getText(), None)
-    if rng_text is None:
-        return None
-    if uno_read(lambda: rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()), 0) == 0:
-        return None
-    return rng
-
-
 def insert_content_at_position(
     model: Any,
     ctx: Any,
@@ -2220,7 +2206,11 @@ def insert_content_at_position(
     for ``'selection'`` when a ``data-lo-style`` attribute could not be applied due to a
     partial match.
     """
-    replaced_range = _non_collapsed_selection_range(model, selection) if position == "selection" else None
+    replaced_range = None
+    if position == "selection":
+        rng, rng_text, _cursor = _resolve_selection_range(model, selection)
+        if rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0:
+            replaced_range = _without_trailing_break(rng)
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
         image_placeholders.keep_placeholder_images(

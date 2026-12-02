@@ -346,8 +346,11 @@ def _parse_field_token_props(props_str: str | None) -> dict[str, str]:
     return props
 
 
-def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None):
-    """Yield xtext and recurse into text tables and (at depth 0, when *model* is given) text frames."""
+def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None, skip: Any = None):
+    """Yield xtext and recurse into text tables and (at depth 0, when *model* is given) text frames.
+
+    Frame walks never revisit the root text.
+    """
     yield xtext
     if depth >= MAX_NESTED_TEXT_DEPTH:
         return
@@ -361,8 +364,10 @@ def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None):
                 names: tuple[str, ...] | list[str] = uno_read(lambda: el.getCellNames(), ()) or ()
                 for name in names:
                     cell = uno_read(lambda: el.getCellByName(name), None)
-                    if cell is not None:
-                        yield from _iter_field_texts(cell, depth + 1)
+                    if cell is not None and not (
+                        skip is not None and uno_read(lambda c=cell: uno_same(c, skip), False) is True
+                    ):
+                        yield from _iter_field_texts(cell, depth + 1, skip=skip)
 
     # SwXParagraphEnumerationImpl::NextElement_Impl (sw/source/core/unocore/unoobj2.cxx:549, 640-645)
     # yields only paragraphs and tables, never anchored TextFrames. Walk model.getTextFrames() at
@@ -375,18 +380,18 @@ def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None):
                 frame = uno_read(lambda n=frame_name: frames.getByName(n), None)
                 inner_text = uno_read(lambda f=frame: f.getText(), None) if frame is not None else None
                 if inner_text is not None and uno_read(lambda t=inner_text: uno_same(t, xtext), False) is not True:
-                    yield from _iter_field_texts(inner_text, depth + 1)
+                    yield from _iter_field_texts(inner_text, depth + 1, skip=xtext)
 
 
-def _first_remaining_field_token(text_obj: Any, nonce: str, *, model: Any = None) -> Any:
-    """Return the first remaining token as str, None if none, or FAILED if read failed."""
+def first_remaining_token(text_obj: Any, pattern: re.Pattern[str], *, model: Any = None) -> Any:
+    """Return the first *pattern* match in *text_obj* (tables and, with *model*, frames) as str, None if none, or FAILED if a text could not be read."""
     for xtext in _iter_field_texts(text_obj, model=model):
         plain = uno_read(lambda: xtext.getString(), FAILED)
         if plain is FAILED:
             return FAILED
-        for m in _FIELD_TOKEN_RE.finditer(plain):
-            if m.group(1) == nonce:
-                return m.group(0)
+        match = pattern.search(plain)
+        if match is not None:
+            return match.group(0)
     return None
 
 
@@ -517,7 +522,8 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
     when the cursor walk leaves a token.
     """
     walked = _restore_fields_by_cursor(model, text_obj, nonce=nonce)
-    remaining = _first_remaining_field_token(text_obj, nonce, model=model)
+    field_pat = re.compile(r"\[\[WA-FIELD:" + re.escape(nonce) + r":[a-z-]+(?:\|[^\]]+)?\]\]", re.IGNORECASE)
+    remaining = first_remaining_token(text_obj, field_pat, model=model)
     if remaining is None:
         return walked
 
@@ -551,7 +557,7 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
 
         found = nxt
 
-    remaining = _first_remaining_field_token(text_obj, nonce, model=model)
+    remaining = first_remaining_token(text_obj, field_pat, model=model)
 
     if isinstance(remaining, str):
         raise ToolExecutionError(

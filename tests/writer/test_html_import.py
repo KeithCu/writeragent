@@ -223,6 +223,7 @@ def test_replace_xtext_with_html_leave_failure_raises_undo_context_leak():
     from plugin.doc.compound_undo import UndoContextLeakError
 
     text = MagicMock()
+    text.getString.return_value = ""
     text.createTextCursor.return_value = MagicMock()
     model = MagicMock()
     model.getPropertyValue.return_value = False
@@ -2248,6 +2249,7 @@ def test_replace_full_document_and_insert_content_call_restore_with_text_obj():
 
     doc = MagicMock()
     body_text = MagicMock()
+    body_text.getString.return_value = ""
     doc.getText.return_value = body_text
     cur = MagicMock()
     body_text.createTextCursor.return_value = cur
@@ -2977,15 +2979,21 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
 
 def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import field_restore, html_import
+    from plugin.writer import html_import
 
     nonce = "abc12345"
-    token = f"[[WA-EMPTY:{nonce}]]"
-    fake_match = MagicMock()
-    fake_match.group.return_value = token
-    with patch.object(field_restore, "find_tokens", return_value=[(MagicMock(), fake_match)]):
-        with pytest.raises(ToolExecutionError, match=r"WA-EMPTY:abc12345"):
-            html_import._raise_if_import_tokens_left(MagicMock(), nonce, model=MagicMock())
 
-    with patch.object(field_restore, "find_tokens", return_value=[]):
-        html_import._raise_if_import_tokens_left(MagicMock(), nonce, model=MagicMock())
+    bad_text = MagicMock()
+    bad_text.getString.return_value = f"x [[WA-TAB:{nonce}]] y"
+    bad_text.createEnumeration.side_effect = RuntimeError("enum broken")
+    with pytest.raises(ToolExecutionError, match=rf"WA-TAB:{nonce}"):
+        html_import._raise_if_import_tokens_left(bad_text, nonce, model=None)
+
+    unreadable = MagicMock()
+    unreadable.getString.side_effect = RuntimeError("unreadable")
+    with pytest.raises(ToolExecutionError):
+        html_import._raise_if_import_tokens_left(unreadable, nonce, model=None)
+
+    clean = MagicMock()
+    clean.getString.return_value = "clean"
+    html_import._raise_if_import_tokens_left(clean, nonce, model=None)
