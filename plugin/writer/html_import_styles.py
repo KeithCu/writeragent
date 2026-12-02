@@ -636,19 +636,37 @@ def protect_existing_escapes(content: str, old_content: str) -> str:
     ``C:\\new\\table.txt`` or literal ``\\(x\\)``) alongside the actual edit; turning
     unchanged backslashes into ``&#92;`` lets ``expand_escapes`` and TeX segmentation
     act only on new escapes the caller wrote, while StarWriter import or
-    ``decode_complete_character_references`` restores the literal backslash. Because
-    the diff aligns characters, a backslash aligned with one in *old_content* is treated
-    as echoed.
+    ``decode_complete_character_references`` restores the literal backslash.
+    *old_content* is compared after ``&#92;`` / ``&#x5c;`` are decoded, the same way
+    the search needle is (``search.prepare_old_content``). The common prefix and suffix
+    count as echoed, and only the changed middle is diffed character by character.
     """
+    old_content = xhtml_post.decode_backslash_entities(old_content)
     if "\\" not in content or "\\" not in old_content:
         return content
-    out: list[str] = []
-    matcher = difflib.SequenceMatcher(None, old_content, content, autojunk=False)
-    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
-        seg = content[j1:j2]
-        if tag == "equal" and "\\" in seg:
-            seg = xhtml_post.escape_literal_backslashes(seg)
-        out.append(seg)
+
+    limit = min(len(content), len(old_content))
+    pre = 0
+    while pre < limit and content[pre] == old_content[pre]:
+        pre += 1
+    max_suf = limit - pre
+    suf = 0
+    while suf < max_suf and content[len(content) - 1 - suf] == old_content[len(old_content) - 1 - suf]:
+        suf += 1
+
+    out: list[str] = [xhtml_post.escape_literal_backslashes(content[:pre])]
+    old_mid = old_content[pre : len(old_content) - suf]
+    new_mid = content[pre : len(content) - suf]
+    if "\\" in old_mid and "\\" in new_mid:
+        matcher = difflib.SequenceMatcher(None, old_mid, new_mid, autojunk=False)
+        for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+            seg = new_mid[j1:j2]
+            if tag == "equal" and "\\" in seg:
+                seg = xhtml_post.escape_literal_backslashes(seg)
+            out.append(seg)
+    else:
+        out.append(new_mid)
+    out.append(xhtml_post.escape_literal_backslashes(content[len(content) - suf :]))
     return "".join(out)
 
 

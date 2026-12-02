@@ -1486,3 +1486,19 @@ def test_protect_existing_escapes_protects_echoed_backslashes_only():
 
     # A bare trailing backslash in old_content does not protect a newly appended 'n'.
     assert protect_existing_escapes("a\\n", "a\\") == "a\\n"
+
+    # Encoded backslashes in old_content (from get_content) still protect echoed raw backslashes.
+    protected = protect_existing_escapes("C:\\new\\table.txt NEW\\nx", "C:&#92;new&#92;table.txt KEY")
+    assert protected == "C:&#92;new&#92;table.txt NEW\\nx"
+    assert decode_complete_character_references(expand_escapes(protected)) == "C:\\new\\table.txt NEW\nx"
+
+
+@pytest.mark.timeout(5)
+def test_protect_existing_escapes_large_span_is_linear():
+    from plugin.writer.html_import_styles import protect_existing_escapes
+
+    old = "C:\\new " + "a" * 200_000
+    new = old[:100_000] + "\\nZ" + old[100_000:]
+    out = protect_existing_escapes(new, old)
+    assert out.startswith("C:&#92;new ")
+    assert "\\nZ" in out
