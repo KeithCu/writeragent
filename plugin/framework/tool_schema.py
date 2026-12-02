@@ -49,33 +49,48 @@ _FALSE_WORDS = frozenset({"false", "no", "0"})
 _LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
-def find_lone_surrogate(value: Any, path: str = "") -> tuple[str, int] | None:
+def _render_path(link: tuple[Any, str | int] | None) -> str:
+    """Build a dotted/indexed field path from a ``(parent_link, segment)`` chain."""
+    segments: list[str | int] = []
+    while link is not None:
+        link, seg = link
+        segments.append(seg)
+    path = ""
+    for seg in reversed(segments):
+        if isinstance(seg, int):
+            path = f"{path}[{seg}]"
+        else:
+            path = f"{path}.{seg}" if path else seg
+    return path
+
+
+def find_lone_surrogate(value: Any) -> tuple[str, int] | None:
     """Return ``(field_path, codepoint)`` for the first unpaired UTF-16 surrogate in *value*, else None.
 
     PyUNO's ``pyString2ustring`` (``pyuno/source/module/pyuno_util.cxx:67-68``) passes
     ``PyUnicode_AsUTF8AndSize``'s NULL/-1 error result unchecked to ``OUString``, which
     segfaults LibreOffice on Python 3.13+ if any Python ``str`` carrying U+D800..U+DFFF
-    reaches a UNO call.
+    reaches a UNO call. Each pending stack entry carries only a parent link, and the
+    path string is built only for the hit, so memory stays linear in the input size.
     """
-    stack: list[tuple[Any, str]] = [(value, path)]
+    stack: list[tuple[Any, tuple[Any, str | int] | None]] = [(value, None)]
     while stack:
-        cur, cur_path = stack.pop()
+        cur, link = stack.pop()
         if isinstance(cur, str):
             if not cur.isascii():
                 match = _LONE_SURROGATE_RE.search(cur)
                 if match is not None:
-                    return cur_path, ord(match.group(0))
+                    return _render_path(link), ord(match.group(0))
         elif isinstance(cur, dict):
             # Push reversed (value before key) so keys are checked before their child paths
             # in insertion order without risking RecursionError on deeply nested JSON.
             for key, item in reversed(list(cur.items())):
-                child_path = f"{cur_path}.{key}" if cur_path else str(key)
-                stack.append((item, child_path))
+                stack.append((item, (link, str(key))))
                 if isinstance(key, str):
-                    stack.append((key, cur_path))
+                    stack.append((key, link))
         elif isinstance(cur, (list, tuple)):
             for idx in range(len(cur) - 1, -1, -1):
-                stack.append((cur[idx], f"{cur_path}[{idx}]"))
+                stack.append((cur[idx], (link, idx)))
     return None
 
 
