@@ -46,7 +46,7 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.uno_context import get_ctx, get_service_manager, supports_service, uno_same
 from plugin.framework.worker_pool import run_in_background
-from plugin.writer import html_import, review_authors
+from plugin.writer import html_import, review_authors, xhtml_style_postprocess as xhtml_post
 from plugin.writer.record_changes import redline_authors_per_range
 from plugin.writer.review_scan import document_has_tracked_deletions
 
@@ -315,9 +315,6 @@ def normalize_search_string_for_find(s: str) -> str:
     return re_mod.sub(HORIZONTAL_SPACE_CLASS + "+", " ", normalize_linebreaks(s)).strip()
 
 
-_BACKSLASH_ENTITY_RE = re_mod.compile(r"&#(?:92|[xX]0*5[cC]);")
-
-
 def prepare_old_content(raw: Any) -> str:
     """Normalize old_content needle: strip tags, collapse horizontal whitespace, preserve newlines."""
     if raw is None:
@@ -325,9 +322,7 @@ def prepare_old_content(raw: Any) -> str:
     text = str(raw).strip()
     if not text:
         return ""
-    plain = html_import.plain_text_if_markup(text)
-    if "&#" in plain:
-        plain = _BACKSLASH_ENTITY_RE.sub(r"\\", plain)
+    plain = xhtml_post.decode_backslash_entities(html_import.plain_text_if_markup(text))
     return normalize_search_string_for_find(plain)
 
 

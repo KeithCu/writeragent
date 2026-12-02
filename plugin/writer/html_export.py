@@ -882,14 +882,43 @@ def _list_paragraph_ids(model: Any) -> list[tuple[str, str | None]]:
 
 
 def _doc_has_tab(doc: Any) -> bool | None:
-    """True when any body or table paragraph in *doc* contains a tab, False when none, None on failure."""
-    def _scan() -> bool:
-        for para, _state in iter_xtext_paragraphs(doc.getText(), DeletionState()):
+    """True when any paragraph in *doc* (body, tables, frames, notes, or shapes) contains a tab.
+
+    Called only when the flat-ODF sidecar did not run and the XHTML holds an 8-char
+    ``common/body.xsl:69`` run, to guard headings, lists, spans, and bare-span ``tabHandling``.
+    Returns ``None`` on read failure so the caller keeps restoring tabs.
+    """
+    def _text_has_tab(text_obj: Any) -> bool:
+        for para, _state in iter_xtext_paragraphs(text_obj, DeletionState()):
             if "\t" in (uno_read(lambda: para.getString(), "") or ""):
                 return True
         return False
 
-    return best_effort(_scan, "_doc_has_tab: paragraph walk failed", None)
+    def _scan() -> bool:
+        if _text_has_tab(doc.getText()):
+            return True
+        frames = uno_read(lambda: doc.getTextFrames(), None)
+        if frames is not None:
+            for name in uno_read(lambda: tuple(frames.getElementNames()), ()):
+                frame_text = uno_read(lambda: frames.getByName(name).getText(), None)
+                if frame_text is not None and _text_has_tab(frame_text):
+                    return True
+        for getter in (lambda: doc.getFootnotes(), lambda: doc.getEndnotes()):
+            notes = uno_read(getter, None)
+            if notes is not None:
+                for idx in range(uno_read(lambda: notes.getCount(), 0)):
+                    note_text = uno_read(lambda: notes.getByIndex(idx).getText(), None)
+                    if note_text is not None and _text_has_tab(note_text):
+                        return True
+        page = uno_read(lambda: doc.getDrawPage(), None)
+        if page is not None:
+            for idx in range(uno_read(lambda: page.getCount(), 0)):
+                shape = uno_read(lambda: page.getByIndex(idx), None)
+                if shape is not None and "\t" in (uno_read(lambda: shape.getString(), "") or ""):
+                    return True
+        return False
+
+    return best_effort(_scan, "_doc_has_tab: document tab walk failed", None)
 
 
 def _export_semantic(

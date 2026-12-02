@@ -624,7 +624,7 @@ def normalize_character_references(text: str) -> str:
 
     def _keep_special(m: re.Match[str]) -> str:
         ch = html_mod.unescape(m.group(0))
-        return "&#92;" if ch == "\\" else html_mod.escape(ch)
+        return xhtml_post.LITERAL_BACKSLASH_ENTITY if ch == "\\" else html_mod.escape(ch)
 
     return _COMPLETE_ENTITY_RE.sub(_keep_special, text)
 
@@ -636,7 +636,9 @@ def protect_existing_escapes(content: str, old_content: str) -> str:
     ``C:\\new\\table.txt`` or literal ``\\(x\\)``) alongside the actual edit; turning
     unchanged backslashes into ``&#92;`` lets ``expand_escapes`` and TeX segmentation
     act only on new escapes the caller wrote, while StarWriter import or
-    ``decode_complete_character_references`` restores the literal backslash.
+    ``decode_complete_character_references`` restores the literal backslash. Because
+    the diff aligns characters, a backslash aligned with one in *old_content* is treated
+    as echoed.
     """
     if "\\" not in content or "\\" not in old_content:
         return content
@@ -651,11 +653,13 @@ def protect_existing_escapes(content: str, old_content: str) -> str:
 
 
 def expand_escapes(text: str) -> str:
-    """Turn the two-character sequences \\n and \\t that models often send literally into a real newline and tab.
+    """Turn the two-character sequences in ``PROSE_ESCAPE_MAP`` (``\\n``, ``\\t``) into real characters.
 
     Every write entry point runs this once, before importing.
     """
-    return text.replace("\\n", "\n").replace("\\t", "\t")
+    for code, char in xhtml_post.PROSE_ESCAPE_MAP.items():
+        text = text.replace("\\" + code, char)
+    return text
 
 
 def expand_prose_escapes(text: str) -> str:

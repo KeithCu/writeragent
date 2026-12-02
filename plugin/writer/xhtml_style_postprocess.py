@@ -63,9 +63,15 @@ _TAB_SPAN_STYLE_RE = re.compile(
     r"^position:absolute;left:(?:NaN|-?(?:\d+(?:\.\d+)?|\.\d+))cm;"
     r"(?:text-align:(?:left|right|center|justify);)?$"
 )
-# Backslash sequences that write-side expand_escapes (\n, \t) or TeX math segmentation (\(, \[)
-# would otherwise reinterpret when existing document text is written back.
-_LITERAL_ESCAPE_RE = re.compile(r"\\(?=[nt(\[])")
+# Single source of truth for backslash sequences expanded on write (expand_escapes) and TeX
+# openers (html_math_segment) that must be protected as &#92; when emitted from existing text.
+LITERAL_BACKSLASH_ENTITY = "&#92;"
+PROSE_ESCAPE_MAP: dict[str, str] = {"n": "\n", "t": "\t"}
+_TEX_ESCAPE_OPENERS = ("(", "[")
+_LITERAL_ESCAPE_RE = re.compile(
+    r"\\(?=[" + "".join(re.escape(ch) for ch in (*PROSE_ESCAPE_MAP, *_TEX_ESCAPE_OPENERS)) + "])"
+)
+_BACKSLASH_ENTITY_RE = re.compile(r"&#(?:92|[xX]0*5[cC]);")
 _NON_INLINE_TAGS = BLOCK_TAGS | frozenset({
     "div", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "colgroup", "col",
     "ul", "ol", "br", "hr", "img", "math",
@@ -73,11 +79,19 @@ _NON_INLINE_TAGS = BLOCK_TAGS | frozenset({
 
 
 def escape_literal_backslashes(text: str) -> str:
-    """Escape literal ``\\`` before ``n``, ``t``, ``(``, or ``[`` as ``&#92;`` so write-back keeps them literal."""
+    """Escape literal ``\\`` before prose-escape or TeX-opener characters as ``&#92;``."""
     # crosshair: off
     if "\\" not in text:
         return text
-    return _LITERAL_ESCAPE_RE.sub("&#92;", text)
+    return _LITERAL_ESCAPE_RE.sub(LITERAL_BACKSLASH_ENTITY, text)
+
+
+def decode_backslash_entities(text: str) -> str:
+    """Reverse ``escape_literal_backslashes`` (``&#92;`` / ``&#x5c;`` -> ``\\``) for search needles."""
+    # crosshair: off
+    if "&#" not in text:
+        return text
+    return _BACKSLASH_ENTITY_RE.sub(r"\\", text)
 
 
 # SvXMLUnitConverter::encodeStyleName (xmloff/source/core/xmluconv.cxx:829-919) escapes each
@@ -662,21 +676,18 @@ class _SemanticTransformer(HtmlPassthroughParser):
             ins += ' class="%s"' % " ".join(remaining)
         return inject_attr(raw, ins) if ins else raw
 
-    def _direct_in_plain_p(self) -> bool:
-        return (
-            bool(self._block_stack)
-            and self._block_stack[-1].tag == "p"
-            and not self._block_stack[-1].in_list
-            and self._inline_depth == 0
-            and self._tab_span_depth == 0
-        )
+    def _in_plain_p(self, *, outside_tab_span: bool) -> bool:
+        """True inside a non-list ``<p>`` outside inline tags (and outside a tab span when requested).
 
-    def _in_direct_plain_p_text(self) -> bool:
+        ``outside_tab_span=True`` guards ``tabHandling`` span recognition so nested spans are
+        not unwrapped; ``outside_tab_span=False`` guards direct text and ``<br/>`` handling.
+        """
         return (
             bool(self._block_stack)
             and self._block_stack[-1].tag == "p"
             and not self._block_stack[-1].in_list
             and self._inline_depth == 0
+            and (not outside_tab_span or self._tab_span_depth == 0)
         )
 
     @staticmethod
@@ -695,13 +706,20 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._open[-1] = ""
         self._inline_depth += 1
 
-    def _confirm_bare_tab_span(self) -> None:
-        self._pending_bare_span = None
-        self._open[-1] = "tab"
-        self._tab_span_depth += 1
+    def _emit_tab(self, *, span_open: bool) -> None:
+        """Emit a restored tab from a ``tabHandling`` span and update block/parser state."""
         self._block_stack[-1].has_tab_handling = True
         self._out.append("\t")
         self._prev_char = "\t"
+        if span_open:
+            self._tab_span_depth += 1
+        else:
+            self._skip_tab_newline = True
+
+    def _confirm_bare_tab_span(self) -> None:
+        self._pending_bare_span = None
+        self._open[-1] = "tab"
+        self._emit_tab(span_open=True)
 
     def handle_comment(self, data: str) -> None:
         # crosshair: off
@@ -749,7 +767,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
                     data = data[1:]
                     if not data:
                         return
-                elif self._in_direct_plain_p_text():
+                elif self._in_plain_p(outside_tab_span=False):
                     record_br_nl = True
         if DELETED_MARK in data:
             # DELETED_MARK is a Unicode noncharacter (U+FDD0), assumed absent from live user text.
@@ -761,11 +779,16 @@ class _SemanticTransformer(HtmlPassthroughParser):
             data = data.replace(DELETED_MARK, "")
             if not data:
                 return
-        # common/body.xsl:69 emits 8-char NBSP/space runs only outside direct text of a non-list
-        # <text:p> (direct tabs in <text:p> use tabHandling spans above). Skipping non-list <p>
-        # direct text keeps 8*k leading spaces from turning into tabs.
-        if self._restore_tabs and not self._in_direct_plain_p_text():
-            data = _restore_exported_tabs(data, prev_char=self._prev_char)
+        if self._restore_tabs:
+            # At paragraph start of a non-list <p>, 8*k leading spaces share common/body.xsl:69
+            # bytes while direct tabs use tabHandling spans (body.xsl:434). Mid-paragraph direct
+            # <p> text can still carry common/body.xsl:69 tabs in non-hyperlinked indexes
+            # (common/table_of_content.xsl:44, body.xsl:434,468), so skip only at paragraph start.
+            data = _restore_exported_tabs(
+                data,
+                prev_char=self._prev_char,
+                skip_para_start=self._in_plain_p(outside_tab_span=False),
+            )
         if data:
             self._prev_char = data[-1]
             if self._math_depth == 0:
@@ -811,16 +834,13 @@ class _SemanticTransformer(HtmlPassthroughParser):
         t = tag.lower()
         if t == "math":
             self._math_depth += 1
-        if t == "span" and not self._box_next and self._direct_in_plain_p():
+        if t == "span" and not self._box_next and self._in_plain_p(outside_tab_span=True):
             # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:548-571 emits direct-child
             # tabHandling <span> wrappers for <text:tab/> inside <text:p>: either
             # style="position:absolute;left:...cm;..." (1-2 tab stops) or bare <span>&#160;...
             if self._is_tab_style_span(attrs):
                 self._open.append("tab")
-                self._tab_span_depth += 1
-                self._block_stack[-1].has_tab_handling = True
-                self._out.append("\t")
-                self._prev_char = "\t"
+                self._emit_tab(span_open=True)
                 return
             if not attrs and self._restore_tabs:
                 self._open.append("pending_tab")
@@ -863,7 +883,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._inline_depth += 1
             self._out.append(self._rewrite_span(raw, attrs))
         else:
-            if t == "br" and self._in_direct_plain_p_text():
+            if t == "br" and self._in_plain_p(outside_tab_span=False):
                 self._after_br = True
             elif t not in _NON_INLINE_TAGS:
                 self._inline_depth += 1
@@ -875,17 +895,14 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._skip_tab_newline = False
         self._after_br = False
         t = tag.lower()
-        if t == "span" and not self._box_next and self._direct_in_plain_p() and self._is_tab_style_span(attrs):
-            self._block_stack[-1].has_tab_handling = True
-            self._out.append("\t")
-            self._prev_char = "\t"
-            self._skip_tab_newline = True
+        if t == "span" and not self._box_next and self._in_plain_p(outside_tab_span=True) and self._is_tab_style_span(attrs):
+            self._emit_tab(span_open=False)
             return
         if t in ("div", "span") and self._box_next:
             self._box_next = False
             if self._open:
                 self._open[-1] = "after_box"
-        if t == "br" and self._in_direct_plain_p_text():
+        if t == "br" and self._in_plain_p(outside_tab_span=False):
             self._after_br = True
         self._out.append(self.get_starttag_text() or ("<%s/>" % tag))
 
@@ -971,13 +988,14 @@ def _drop_field_breaks(body: str) -> str:
 
 
 # xmloff/source/text/txtparae.cxx exportCharacterData starts rPrevCharIsSpace = true at
-# paragraph start and only text characters reset it, not frame portions, so a space
-# after any inline frame (whether at paragraph start or after a preceding space)
-# becomes <text:s/> and common/body.xsl write-breakable-whitespace emits &#160;.
+# paragraph start and only text characters reset it, not frame portions (inline images
+# or inline Math formulas), so a space after any inline frame (whether at paragraph start
+# or after a preceding space) becomes <text:s/> and common/body.xsl
+# write-breakable-whitespace emits &#160;.
 # The [^\s<&] lookahead keeps an nbsp before a tag, an entity, or a second space;
 # only </span> (inline frame) wrappers match because after a <div> wrapper a plain
 # space would be dropped as paragraph-start whitespace.
-_FRAME_SPACE_RE = re.compile(r'(<img\b[^>]*>(?:</p>)?</span>)\xa0(?=[^\s<&])')
+_FRAME_SPACE_RE = re.compile(r'((?:<img\b[^>]*>(?:</p>)?|</math> ?)</span>)\xa0(?=[^\s<&])')
 
 
 def _space_after_inline_frame(body: str) -> str:
@@ -1003,22 +1021,28 @@ def _drop_image_title_text(body: str) -> str:
 
 # filter/source/xslt/odf2xhtml/export/common/body.xsl:69 (template text:tab) calls
 # write-breakable-whitespace(8), emitting four alternating U+00A0 / ASCII-space pairs for
-# tabs inside <text:span>, <text:h>, <text:list-item>, or frame paragraphs (<div class="paragraph-*">).
-# Direct-child tabs in non-list <text:p> use mode="tabHandling" spans instead (body.xsl:434-611),
-# so skipping this pass on direct non-list <p> text keeps 8*k leading spaces as spaces.
+# tabs inside <text:span>, <text:h>, <text:list-item>, frame paragraphs (<div class="paragraph-*">),
+# and non-hyperlinked index entries (common/table_of_content.xsl:44, body.xsl:434,468).
 # Requiring no preceding space/NBSP (via _prev_char) keeps mid-paragraph <text:s> runs,
-# disallowing a trailing NBSP avoids splitting odd-length runs, and has_tabs=False skips
-# this pass altogether (so 8*k leading spaces in headings, spans, or lists stay spaces too).
+# and disallowing a trailing NBSP avoids splitting odd-length runs. At paragraph start,
+# xmloff (xmloff/source/text/txtparae.cxx:3757) writes 8*k leading spaces as <text:s text:c="8"/>
+# with identical bytes: direct non-list <p> text skips paragraph start (direct tabs there use
+# tabHandling spans), and has_tabs=False skips this pass altogether; in headings, lists, and
+# spans, mapping 8*k leading spaces to '\t' when the document also holds a tab remains an accepted cost.
 _EXPORT_TAB_RE = re.compile(r"(?<![ \xa0])((?:\xa0 ){4})+(?!\xa0)")
 
 
-def _restore_exported_tabs(text: str, *, prev_char: str = "") -> str:
+def _restore_exported_tabs(
+    text: str, *, prev_char: str = "", skip_para_start: bool = False
+) -> str:
     # crosshair: off
     if "\xa0 " not in text:
         return text
 
     def _sub(m: re.Match[str]) -> str:
-        if m.start() == 0 and prev_char in (" ", "\xa0"):
+        if m.start() == 0 and (
+            prev_char in (" ", "\xa0") or (skip_para_start and prev_char == "")
+        ):
             return m.group(0)
         return "\t" * (len(m.group(0)) // 8)
 

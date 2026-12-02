@@ -827,6 +827,11 @@ def test_space_after_inline_frame_is_plain_space():
     )
     assert "</span> x</p>" in mid
 
+    math_mid = xhtml_to_semantic_html(
+        '<html><body><p>word <span id="Obj1"><math><mi>x</mi></math> </span>\xa0tail.</p></body></html>'
+    )
+    assert "</math> </span> tail.</p>" in math_mid
+
     for body in (
         '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0&amp; Co</p>',
         '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0 two</p>',
@@ -849,6 +854,7 @@ def test_xhtml_to_semantic_html_maps_exported_tab_run_to_tab():
         f'<p>Span boundary: a <b>{tab8}b</b></p>'
         f'<p>Odd nine: a{tab8}\xa0b</p>'
         f'<p>{tab8}Leading eight</p>'
+        f'<p>Term{tab8}3</p>'
         f'<h1>{tab8}Heading tab</h1>'
         f'<ul><li><p>{tab8}List tab</p></li></ul>'
         f'<p title="{tab8}">Attr untouched</p>'
@@ -861,8 +867,9 @@ def test_xhtml_to_semantic_html_maps_exported_tab_run_to_tab():
     assert f"Nine spaces: a {tab8}b" in out
     assert f"Span boundary: a <b>{tab8}b</b>" in out
     assert f"Odd nine: a{tab8}\xa0b" in out
-    # Direct non-list <p> text never uses common/body.xsl:69 for tabs, so 8 leading spaces stay spaces.
+    # Direct non-list <p> text skips paragraph-start 8*k spaces, while mid-paragraph index tabs still restore.
     assert f"<p>{tab8}Leading eight</p>" in out
+    assert "<p>Term\t3</p>" in out
     assert "<h1>\tHeading tab</h1>" in out
     assert "<ul><li><p>\tList tab</p></li></ul>" in out
     assert f'title="{tab8}"' in out

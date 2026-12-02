@@ -34,12 +34,14 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import assert_roundtrip, roundtrip
+from com.sun.star.awt import Size
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
 from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 
 def _ruby_portions(doc: Any) -> list[tuple[str, str, str | None]]:
@@ -5531,3 +5533,41 @@ def test_math_inline_spacing_delimiters_and_left_alignment_roundtrip_uno(ctx: An
     assert sel_res.get("status") == "ok", sel_res
     assert body_texts(doc.getText())[1] == "Next value here."
     assert doc.getEmbeddedObjects().getCount() == 3
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, doc: Any) -> None:
+    """A tab inside a text frame stays a tab alongside 8 leading spaces, and range reads keep 8 leading bold spaces."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "        LeadEightOnly", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("CharWeight", BOLD)
+    text.insertString(cur, "        BoldEightOnly", False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Host paragraph", False)
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(4000, 1500))
+    text.insertTextContent(body_paragraphs(text)[2].getEnd(), frame, False)
+    frame.getText().setString("Name\tValue")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    full = GetDocumentContent().execute(tctx, scope="full")
+    assert full.get("status") == "ok", full
+    assert "Name\tValue" in full["content"], full["content"]
+    assert "\tLeadEightOnly" not in full["content"], full["content"]
+
+    # Range read over the bold 8-leading-spaces paragraph (no tab in the range) keeps all 8 spaces.
+    p0_len = len("        LeadEightOnly")
+    p1_len = len("        BoldEightOnly")
+    rng = GetDocumentContent().execute(tctx, scope="range", start=p0_len + 1, end=p0_len + 1 + p1_len)
+    assert rng.get("status") == "ok", rng
+    assert "\t" not in rng["content"], rng["content"]
