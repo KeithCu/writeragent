@@ -8,12 +8,12 @@ import os
 import re
 import shutil
 import tempfile
-from typing import Any
 import zipfile
+from typing import Any
 
 import uno  # noqa: F401
 
-from plugin.doc.text_helpers import normalize_linebreaks
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
 from plugin.tests.testing_utils import (
@@ -5178,6 +5178,44 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         assert res.get("status") == "ok", (old_s, new_s, res)
         assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == expected_bm, (old_s, new_s)
         assert body_texts(text) == [base_sent.replace(old_s, new_s, 1)], (old_s, new_s)
+
+    # 1b. Multi-edit with a bold run before the bookmark keeps bold extent and bookmark text intact.
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString(base_sent)
+    bms = doc.getBookmarks()
+    for name in bms.getElementNames():
+        bms.getByName(name).dispose()
+    bold_cur = text.createTextCursor()
+    bold_cur.gotoStart(False)
+    bold_cur.goRight(len("The "), False)
+    bold_cur.goRight(len("Supplier"), True)
+    bold_cur.setPropertyValue("CharWeight", 150.0)
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(len("The Supplier shall deliver "), False)
+    bm_cur.goRight(len("the Goods"), True)
+    bm2 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm2.setName("GoodsDef")
+    text.insertTextContent(bm_cur, bm2, True)
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content=base_sent,
+        content="This Supplier shall deliver the Goods, to the Buyer.",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["This Supplier shall deliver the Goods, to the Buyer."]
+    assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == "the Goods"
+
+    para0 = body_paragraphs(text)[0]
+    bold_texts = [
+        p.getString()
+        for p in iter_elements(para0.createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
+    ]
+    assert bold_texts == ["Supplier"], bold_texts
 
     # 2. Hand-built Word .docx contract (addressing.md fixture 7): heading bookmark + REF + range comment.
     w_ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'

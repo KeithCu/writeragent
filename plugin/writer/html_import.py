@@ -2786,6 +2786,7 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
 
 
 _HARMLESS_MARKER_PORTIONS = frozenset(("SoftPageBreak", "Bookmark", "Redline"))
+_TEXT_HIDING_PORTIONS = frozenset(("ContentControl", "InContentMetadata"))
 
 _NON_TEXT_PORTION_NAMES: dict[str, str] = {
     "Annotation": "comment (Annotation)",
@@ -3042,21 +3043,21 @@ def _apply_span_op(
             r_start, r_end = run_offsets[idx]
             local_pos = i1 - r_start
             cur = text.createTextCursorByRange(runs[idx].getStart())
-            if i1 == r_end and new_sub and not new_sub[0].isalnum():
-                if runs[idx].getPropertyValue("HyperLinkURL"):
-                    # A letter or digit continues the link ("12" -> "123"), while punctuation
-                    # or whitespace starts new text outside the link hint.
-                    _advance(cur, local_pos)
-                    text.insertString(cur, new_sub, False)
-                    return
-                if i1 in range_bookmark_ends and i1 < len(old_text) and idx + 1 < len(runs):
-                    # SwTextNode::InsertText expands a range bookmark when inserting at its end;
-                    # rewriting the next run's first character with inside_run=False inserts
-                    # after that character (strictly past the bookmark end) before deleting it.
-                    next_cur = text.createTextCursorByRange(runs[idx + 1].getStart())
-                    next_ch = old_text[i1]
-                    _replace_run_text(text, next_cur, next_ch, new_sub + next_ch, inside_run=False)
-                    return
+            if (
+                i1 == r_end
+                and new_sub
+                and not new_sub[0].isalnum()
+                and (
+                    runs[idx].getPropertyValue("HyperLinkURL")
+                    or (i1 in range_bookmark_ends and i1 < len(old_text))
+                )
+            ):
+                # A letter or digit continues the reference ("12" -> "123" stays inside), while
+                # punctuation or whitespace at a link end or an interior range-bookmark end starts
+                # new text outside (SwTextNode::Update keeps mark ends out on bare insertString).
+                _advance(cur, local_pos)
+                text.insertString(cur, new_sub, False)
+                return
             if local_pos > 1:
                 _advance(cur, local_pos - 1)
             prev_ch = old_text[i1 - 1]
@@ -3453,12 +3454,12 @@ def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: st
 
     joined = "\n".join(p.text for p in parsed_paras)
     if joined != old_text:
-        # A portion whose getString() omits text present in range.getString()
-        # (for example ContentControl or InContentMetadata) makes offsets diverge.
+        # A _TEXT_HIDING_PORTIONS entry whose getString() omits text present in range.getString()
+        # makes offsets diverge.
         kinds = [b.kind for p in parsed_paras for b in p.barriers]
         if kinds:
             raise _object_in_replace_error(
-                next((k for k in kinds if k in ("ContentControl", "InContentMetadata")), kinds[0])
+                next((k for k in kinds if k in _TEXT_HIDING_PORTIONS), kinds[0])
             )
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 

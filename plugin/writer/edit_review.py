@@ -1336,6 +1336,28 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
     return result
 
 
+def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> tuple[SubEdit, bool]:
+    """Return ``(effective_sub_edit, needs_whole)`` for a sub-edit near a bookmark boundary.
+
+    Whitespace-split tokens absorb trailing punctuation (``"Goods"`` -> ``"Goods,"``), so an
+    append-shaped sub-edit ending at an interior bookmark offset is trimmed to its pure
+    insertion. Punctuation or whitespace at an interior bookmark offset stays surgical because
+    bare ``insertString`` leaves mark ends outside in ``SwTextNode::Update``; edge insertions
+    and alphanumeric continuations route to ``_whole()`` so ``_replace_untracked`` can expand.
+    """
+    if se.old_start == se.old_end:
+        if se.old_start not in bm_offsets:
+            return se, False
+        interior_punct = 0 < se.old_start < old_len and bool(se.new_text) and not se.new_text[0].isalnum()
+        return se, not interior_punct
+    if se.old_end in bm_offsets and se.old_end < old_len and se.new_text.startswith(se.old_text):
+        suffix = se.new_text[len(se.old_text) :]
+        if suffix and not suffix[0].isalnum():
+            return SubEdit(se.old_end, se.old_end, "", suffix), False
+        return se, True
+    return se, False
+
+
 def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, new_text: str,
                             review: bool) -> html_import_styles.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
@@ -1399,26 +1421,29 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     if result.is_surgical and not result.sub_edits:
         return html_import_styles.FORMATTING_UNCHANGED
 
-    # A bare insertString at a range bookmark's boundary lands outside the bookmark in
-    # SwTextNode::Update, so route pure-insertion sub-edits at a bookmark offset — and
-    # sub-edits ending at an interior bookmark offset (where a word token absorbs trailing
-    # punctuation like "Goods" -> "Goods,") — to _whole(). There _replace_untracked
-    # expands the bookmark at the replaced range's edges or when a letter or digit
-    # continues the word, while punctuation or whitespace at an interior bookmark end
-    # stays outside to match recorded mode.
+    # Pure insertions at a range bookmark's edges and alphanumeric continuations route to _whole()
+    # so _replace_untracked can expand the bookmark. Append-shaped sub-edits at an interior
+    # bookmark offset (where whitespace tokens absorb trailing punctuation, e.g. "Goods" ->
+    # "Goods,") are trimmed to pure insertions; punctuation or whitespace at an interior bookmark
+    # offset stays surgical because bare insertString leaves mark ends outside in SwTextNode::Update.
+    sub_edits = result.sub_edits
+    needs_whole_for_bm = False
+    if bm_offsets is not None:
+        trimmed_edits: list[SubEdit] = []
+        for se in sub_edits:
+            trimmed_se, needs_whole = _trim_bookmark_sub_edit(se, bm_offsets, len(old_vis))
+            if needs_whole:
+                needs_whole_for_bm = True
+                break
+            trimmed_edits.append(trimmed_se)
+        sub_edits = trimmed_edits
+
     if (
         spans is None
         or not result.is_surgical
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
         or any(_touches_pending_change(se, spans) for se in result.sub_edits)
-        or (
-            bm_offsets is not None
-            and any(
-                (se.old_start == se.old_end and se.old_start in bm_offsets)
-                or (se.old_end in bm_offsets and se.old_end < len(old_vis))
-                for se in result.sub_edits
-            )
-        )
+        or needs_whole_for_bm
     ):
         return _whole()
 
@@ -1435,7 +1460,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
             return None
         return sub
 
-    for se in result.sub_edits:
+    for se in sub_edits:
         if _select_verified(se) is None:
             # split_change offsets count code points, as goRight does (breakiterator_unicode.cxx
             # nextCharacters). A mismatch (field, hidden text) falls back to a whole-block replace.
@@ -1445,7 +1470,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     undo_title = next_surgical_undo_title()
 
     def do_surgical() -> None:
-        for se in sorted(result.sub_edits, key=lambda e: e.old_start, reverse=True):
+        for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
             def apply_se(se: Any = se) -> None:
                 sub = _select_verified(se)
                 if sub is None:

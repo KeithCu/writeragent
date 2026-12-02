@@ -1062,6 +1062,41 @@ def test_block_redline_spans_ignores_zero_length_bookmarks():
     assert bm_offsets2 == {0, 6}
 
 
+def test_trim_bookmark_sub_edit_routing():
+    from plugin.writer.edit_review import _trim_bookmark_sub_edit
+    from plugin.writer.word_diff_split import SubEdit
+
+    bm_offsets = {27, 36}
+    # Punctuation append at interior bookmark end trims to pure insertion and stays surgical.
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods,"), bm_offsets, 50) == (
+        SubEdit(36, 36, "", ","),
+        False,
+    )
+    # Alphanumeric append at interior bookmark end routes to _whole() to expand the mark.
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods123"), bm_offsets, 50) == (
+        SubEdit(31, 36, "Goods", "Goods123"),
+        True,
+    )
+    # Unrelated edit or non-append word replacement stays surgical.
+    assert _trim_bookmark_sub_edit(SubEdit(0, 3, "The", "This"), bm_offsets, 50) == (
+        SubEdit(0, 3, "The", "This"),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Products"), bm_offsets, 50) == (
+        SubEdit(31, 36, "Goods", "Products"),
+        False,
+    )
+    # Pure insertion of punctuation at interior bookmark offset stays surgical; edge insertion goes to _whole().
+    assert _trim_bookmark_sub_edit(SubEdit(36, 36, "", ","), bm_offsets, 50) == (
+        SubEdit(36, 36, "", ","),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(9, 9, "", " and Services"), {0, 9}, 9) == (
+        SubEdit(9, 9, "", " and Services"),
+        True,
+    )
+
+
 def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():
     from plugin.writer.edit_review import _BlockChange, _block_redline_spans
 
