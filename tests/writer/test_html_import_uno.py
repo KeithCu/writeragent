@@ -2934,6 +2934,98 @@ def test_whole_paragraph_and_full_document_keep_heading_restart_uno(ctx: Any, do
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_full_document_leading_table_keeps_heading_restart_uno(ctx: Any, doc: Any) -> None:
+    """Recorded full_document keeps a heading restart even when a struck leading table precedes it."""
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    enable_chapter_numbering(doc, levels=2, suffix="")
+
+    try:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(cur, tbl, False)
+        cur.gotoEnd(False)
+        text.insertString(cur, "Old Heading", False)
+        cur.gotoStartOfParagraph(True)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("ParaIsNumberingRestart", True)
+        cur.setPropertyValue("NumberingStartValue", 5)
+
+        save({flag: "record"})
+        res = ApplyDocumentContent().execute(
+            tctx, target="full_document", content=["<h1>One</h1><h1>Two</h1>"]
+        )
+        assert res.get("status") == "ok", res
+        assert doc.getRedlines().getCount() > 0
+        accept_all_changes(doc, ctx)
+        labels = [
+            (p.getString(), str(p.getPropertyValue("ListLabelString") or ""))
+            for p in body_paragraphs(doc.getText())
+            if p.getString()
+        ]
+        assert labels == [("One", "5"), ("Two", "6")], labels
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_explicit_list_restart_overrides_old_restart_uno(ctx: Any, doc: Any) -> None:
+    """An explicit data-lo-list-restart on full_document is not overwritten by the old restart."""
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    num_style = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    fam.insertByName("NumPara", num_style)
+    num_style.setPropertyValue("NumberingStyleName", "Numbering 123")
+
+    try:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "Old item", False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("ParaStyleName", "NumPara")
+        cur.setPropertyValue("ParaIsNumberingRestart", True)
+        cur.setPropertyValue("NumberingStartValue", 5)
+
+        save({flag: "off"})
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="full_document",
+            content=['<p data-lo-style="NumPara" data-lo-list-restart="9">One</p><p data-lo-style="NumPara">Two</p>'],
+        )
+        assert res.get("status") == "ok", res
+        labels = [
+            (p.getString(), str(p.getPropertyValue("ListLabelString") or ""))
+            for p in body_paragraphs(doc.getText())
+            if p.getString()
+        ]
+        assert labels == [("One", "9."), ("Two", "10.")], labels
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_insert_at_caret_is_one_undo_step_uno(ctx: Any, doc: Any) -> None:
     """Caret inserts via units, text analytics, and html_import land in one undo step."""
     from plugin.scripting.text_analytics import insert_text_analytics_result_into_doc
@@ -3232,6 +3324,68 @@ def test_full_document_does_not_stamp_first_paragraph_language_uno(ctx: Any, doc
                     record,
                     got_mono,
                 )
+    finally:
+        save({flag: prev})
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_mixed_language_paragraphs_do_not_stamp_language_uno(ctx: Any, doc: Any) -> None:
+    """Paragraphs with mixed-language runs must not stamp a node language onto a full_document rewrite."""
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.framework.config import get_config, save
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    std_lang = str(
+        doc.getStyleFamilies()
+        .getByName("ParagraphStyles")
+        .getByName("Standard")
+        .getPropertyValue("CharLocale")
+        .Language
+    )
+    assert std_lang != "pt" and std_lang != "es"
+
+    def _locale(lang: str) -> Any:
+        loc = Locale()
+        loc.Language = lang
+        return loc
+
+    try:
+        save({flag: "off"})
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        for idx in range(2):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            for run_text, lang in (("Ola", "pt"), (" hola", "es")):
+                start = cur.getEnd()
+                text.insertString(cur, run_text, False)
+                span = text.createTextCursorByRange(start)
+                span.gotoRange(cur.getEnd(), True)
+                span.setPropertyValue("CharLocale", _locale(lang))
+
+        res = ApplyDocumentContent().execute(
+            tctx, target="full_document", content="<p>One</p><p>Two</p>"
+        )
+        assert res.get("status") == "ok", res
+
+        got = []
+        for p in body_paragraphs(doc.getText()):
+            if not p.getString():
+                continue
+            assert p.getPropertyState("CharLocale").value != "DIRECT_VALUE"
+            for portion in iter_elements(p.createEnumeration()):
+                if portion.getPropertyValue("TextPortionType") == "Text" and portion.getString():
+                    assert portion.getPropertyState("CharLocale").value != "DIRECT_VALUE"
+                    got.append((p.getString(), str(portion.getPropertyValue("CharLocale").Language)))
+        assert got == [("One", std_lang), ("Two", std_lang)], got
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)

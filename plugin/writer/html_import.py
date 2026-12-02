@@ -46,6 +46,7 @@ from plugin.doc.text_helpers import (
     reset_properties_to_default,
     set_paragraph_background,
     uniform_font,
+    uniform_language,
     writable_char_names,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
@@ -1637,12 +1638,23 @@ class _IsolateInlineImportCursor:
                     left_end.collapseToEnd()
                     _apply_missing_char_props(self._text_obj, left_end, self._right_mark, self._keep)
         finally:
-            left_pos = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
-            left_mark = self._text_obj.createTextCursorByRange(left_pos.getStart())
-            if left_mark.goRight(1, True) and left_mark.getString() == "\u200b":
-                left_mark.setString("")
-            if self._right_mark is not None and self._right_mark.getString() == "\u200b":
-                self._right_mark.setString("")
+            for remove in (self._remove_left_marker, self._remove_right_marker):
+                try:
+                    remove()
+                except Exception:
+                    if exc_type is None:
+                        raise
+                    log.exception("Removing inline import marker failed")
+
+    def _remove_left_marker(self) -> None:
+        left_pos = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
+        left_mark = self._text_obj.createTextCursorByRange(left_pos.getStart())
+        if left_mark.goRight(1, True) and left_mark.getString() == "\u200b":
+            left_mark.setString("")
+
+    def _remove_right_marker(self) -> None:
+        if self._right_mark is not None and self._right_mark.getString() == "\u200b":
+            self._right_mark.setString("")
 
 
 def _cursor_in_list(cursor: Any) -> bool:
@@ -2496,15 +2508,22 @@ def _capture_style_numbering_restart(cursor: Any) -> tuple[str, int] | None:
 def _restore_style_numbering_restart(
     model: Any, text_obj: Any, restart: tuple[str, int] | None
 ) -> None:
-    """Restore a captured style/chapter numbering restart only when the first imported block shares that rule."""
+    """Restore a captured style/chapter numbering restart only when the first paragraph after any leading tables shares that rule."""
     if restart is None:
         return
     num_style, start_val = restart
-    first = next(iter_elements(text_obj.createEnumeration()), None)
+    first = next(
+        (
+            el for el in iter_elements(text_obj.createEnumeration())
+            if not supports_service(el, "com.sun.star.text.TextTable")
+        ),
+        None,
+    )
     if (
         first is None
         or not supports_service(first, "com.sun.star.text.Paragraph")
         or str(first.getPropertyValue("NumberingStyleName") or "") != num_style
+        or bool(first.getPropertyValue("ParaIsNumberingRestart"))
     ):
         return
     with record_changes.record_changes(model, False):
@@ -2541,8 +2560,7 @@ def _uniform_body_language(text: Any) -> dict[str, Any]:
     for el in iter_elements(text.createEnumeration()):
         if supports_service(el, "com.sun.star.text.TextTable"):
             continue
-        start_lang = language_at_start(el)
-        para_lang = {name: el.getPropertyValue(name) for name in start_lang}
+        para_lang = uniform_language(el)
         if first_any is None:
             first_any = {} if any(v is None for v in para_lang.values()) else para_lang
         if not el.getString():

@@ -3556,3 +3556,24 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     with pytest.raises(ToolExecutionError) as exc_info:
         html_import._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
+    """Cleanup failure on the left marker must not mask an active error or skip the right marker."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    right_mark = MagicMock()
+    right_mark.getString.return_value = "\u200b"
+    guard = html_import._IsolateInlineImportCursor(MagicMock(), MagicMock(), MagicMock())
+    guard._mode = "bracket"
+    guard._right_mark = right_mark
+
+    with (
+        patch("plugin.writer.html_import._insert_start_from_anchor", side_effect=RuntimeError("boom")),
+        pytest.raises(ToolExecutionError),
+        guard,
+    ):
+        raise ToolExecutionError("fail")
+
+    right_mark.setString.assert_called_once_with("")
