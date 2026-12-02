@@ -22,12 +22,11 @@ from plugin.writer.specialized_base import (
     ToolWriterFootnoteBase,
     enum_param,
     index_error,
-    plain_text_blockers,
 )
 from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 from plugin.writer.edit_review import flag_tracked, flag_tracked_delete, flag_untracked, record_write
-from plugin.writer.html_import import raise_if_pending_changes_untracked
+from plugin.writer.html_import import plain_text_blockers, raise_if_pending_changes_untracked
 from plugin.writer.search import (
     LADDER_CASE_SENSITIVE_DESCRIPTION,
     explicit_case_sensitive,

@@ -31,11 +31,11 @@ from plugin.doc.text_helpers import (
 )
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import mm_to_unit
-from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
+from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 
 from ..edit_review import flag_style_unreviewed
-from ..page import apply_column_layout, column_layout_error
+from ..page import apply_column_layout, column_layout_error, column_spacing_mm
 from ..record_changes import record_changes, tracked_change_spans_past
 from ..specialized_base import ToolWriterSectionBase, index_error
 from ..target_resolver import resolve_target_cursor
@@ -123,17 +123,6 @@ def _password_matches(key: Any, password: str) -> bool:
         return False
     # Keep key on the left so pyuno ByteSequence.__eq__ compares against bytes.
     return any(key == d for d in digests)
-
-
-def _column_spacing_mm(cols: Any) -> float:
-    """Column gap in mm from *cols*'s inner margins, or AutomaticDistance when single-column."""
-    if cols is None:
-        return 0.0
-    col_list = list(uno_read(lambda: cols.getColumns(), None) or ())
-    if len(col_list) > 1:
-        return (col_list[0].RightMargin + col_list[1].LeftMargin) / 100
-    auto = uno_read(lambda: cols.getPropertyValue("AutomaticDistance"), 0)
-    return (auto or 0) / 100
 
 
 def _section_summary(name: str, section: Any) -> dict[str, Any]:
@@ -301,7 +290,7 @@ class SectionGetInfo(ToolWriterSectionBase):
         return {
             "status": "ok",
             **_section_summary(name, section),
-            "spacing_mm": _column_spacing_mm(section.getPropertyValue("TextColumns")),
+            "spacing_mm": column_spacing_mm(section.getPropertyValue("TextColumns")),
             # Overrides summary's is_visible with the typed getPropertyValue read.
             **vis,
             **_margin_fields(section),
@@ -517,7 +506,7 @@ class SectionSetColumns(ToolWriterSectionBase):
             return section
 
         cols = section.getPropertyValue("TextColumns")
-        effective_spacing_mm = _column_spacing_mm(cols) if spacing_mm is None else spacing_mm
+        effective_spacing_mm = column_spacing_mm(cols) if spacing_mm is None else spacing_mm
 
         def mutate() -> None:
             apply_column_layout(cols, column_count, mm_to_unit(effective_spacing_mm))

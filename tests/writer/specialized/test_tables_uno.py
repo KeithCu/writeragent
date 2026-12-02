@@ -2738,7 +2738,7 @@ def test_table_set_cell_multi_paragraph_plain_and_rich_refusal_uno(ctx, doc):
     from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
     doc.setPropertyValue("RecordChanges", False)
-    tbl = insert_named_table(doc, "MultiParaTbl", 1, 2)
+    tbl = insert_named_table(doc, "MultiParaTbl", 2, 2)
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     set_cell = TableSetCell()
 
@@ -2769,14 +2769,42 @@ def test_table_set_cell_multi_paragraph_plain_and_rich_refusal_uno(ctx, doc):
     assert res_del["status"] == "ok", res_del
     assert _cell_para_texts(a1) == ["one", "four"]
 
+    # Track Changes on: multi-paragraph cell keeps paragraphs instead of merging via line breaks.
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res_tc = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\nfour updated")
+        assert res_tc["status"] == "ok", res_tc
+        assert res_tc.get("tracked") is True, res_tc
+        assert len(_cell_para_texts(a1)) == 2
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # Multi-paragraph cell with uniform direct font size succeeds and preserves that size.
+    a2 = tbl.getCellByName("A2")
+    a2cur = a2.createTextCursor()
+    a2.insertString(a2cur, "Line one", False)
+    a2cur.gotoEnd(False)
+    a2.insertControlCharacter(a2cur, PARAGRAPH_BREAK, False)
+    a2.insertString(a2cur, "Line two", False)
+    a2cur.gotoStart(False)
+    a2cur.gotoEnd(True)
+    a2cur.setPropertyValue("CharHeight", 14.0)
+    res_font = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A2", text="Line one\nLine two edited")
+    assert res_font["status"] == "ok", res_font
+    assert _cell_para_texts(a2) == ["Line one", "Line two edited"]
+    e_a2 = a2.createEnumeration()
+    while enum_has_more(e_a2):
+        p = e_a2.nextElement()
+        assert p.createEnumeration().nextElement().getPropertyValue("CharHeight") == 14.0
+
+    # Multi-paragraph cell with a hyperlink is refused as rich content.
     b1 = tbl.getCellByName("B1")
     bcur = b1.createTextCursor()
-    b1.insertString(bcur, "Bold line", False)
+    b1.insertString(bcur, "See terms", False)
     bcur.gotoStart(False)
     bcur.gotoEnd(True)
-    bcur.setPropertyValue("CharWeight", 150.0)
+    bcur.setPropertyValue("HyperLinkURL", "https://example.com")
     bcur.gotoEnd(False)
-    bcur.setPropertyValue("CharWeight", 100.0)
     b1.insertControlCharacter(bcur, PARAGRAPH_BREAK, False)
     b1.insertString(bcur, "Second line", False)
 
@@ -2784,4 +2812,4 @@ def test_table_set_cell_multi_paragraph_plain_and_rich_refusal_uno(ctx, doc):
     assert res_rich["status"] == "error", res_rich
     assert res_rich["code"] == "RICH_CONTENT_NOT_SUPPORTED", res_rich
     assert "more than plain text" in res_rich["message"], res_rich
-    assert _cell_para_texts(b1) == ["Bold line", "Second line"]
+    assert _cell_para_texts(b1) == ["See terms", "Second line"]

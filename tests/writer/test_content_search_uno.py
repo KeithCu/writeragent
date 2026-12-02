@@ -527,6 +527,35 @@ def test_apply_content_number_and_formula_cells_persist_on_reload_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_refuses_value_cell_with_comment_uno(ctx, doc):
+    """apply_content on a VALUE cell holding a comment refuses before mutating and keeps the comment."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+    a1 = tbl.getCellByName("A1")
+    a1.setValue(1234.5)
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.setPropertyValue("Author", "Alice")
+    ann.setPropertyValue("Content", "Check fee")
+    a1.insertTextContent(a1.getStart(), ann, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    refused = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="1234.5", content="1300"
+    )
+    assert refused["status"] == "error", refused
+    assert refused["code"] == "OBJECT_IN_REPLACE_RANGE", refused
+    assert "Alice" in refused["message"], refused
+    assert a1.getValue() == 1234.5
+    assert doc.getTextFields().createEnumeration().hasMoreElements()
+
+
+@native_test
 @with_native_doc("writer")
 def test_inline_unknown_tags_preserve_text_uno(ctx, doc):
     from plugin.writer.apply_document_content import ApplyDocumentContent

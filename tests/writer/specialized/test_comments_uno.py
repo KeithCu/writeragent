@@ -231,8 +231,12 @@ def test_comment_list_assigns_unique_names_and_empty_name_refuses_uno(ctx, doc):
         text.insertTextContent(cur, ann, False)
 
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.setModified(False)
+    doc.getUndoManager().clear()
     listed = CommentList().execute(tool_ctx, start_index=0, max_comments=10)
     assert listed["status"] == "ok", listed
+    assert doc.isModified() is False
+    assert tuple(doc.getUndoManager().getAllUndoActionTitles() or ()) == ()
     names = [c["name"] for c in listed["comments"]]
     assert len(names) == 2
     assert all(names) and len(set(names)) == 2, names

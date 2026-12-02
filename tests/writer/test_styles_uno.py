@@ -2133,4 +2133,5 @@ def test_style_update_after_get_info_preserves_inherited_properties_uno(ctx, doc
         property_updates=updates,
     )
     assert res["status"] == "ok", res
+    assert "CharFontName" in res.get("unchanged_inherited", []), res
     assert h1.getPropertyState("CharFontName").value == "DEFAULT_VALUE"

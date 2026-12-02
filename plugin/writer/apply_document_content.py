@@ -618,6 +618,7 @@ class ApplyDocumentContent(ToolBase):
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
         "selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does "
         "(PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). "
+        "Editing a number or formula cell converts it to plain text with Track Changes off and refuses while changes are recorded (CELL_VALUE_NOT_TRACKABLE). "
         "An empty replacement that removes the last text in a table deletes that table."
     )
     parameters: dict[str, Any] | None = {
@@ -879,15 +880,15 @@ class ApplyDocumentContent(ToolBase):
         def run() -> list[dict[str, Any]]:
             original = found.getString()
             cell = uno_read(lambda: found.getText(), None)
-            is_value_cell = (
-                cell is not None
-                and uno_read(lambda: cell.getType().value, None) in ("VALUE", "FORMULA")
-            )
-            if is_value_cell and is_recording_changes(doc):
-                raise ToolExecutionError(
-                    "Cannot replace text in a number or formula cell while Track Changes or review mode is on; "
-                    "rejecting the change would not restore the formula or value.",
-                    code="CELL_VALUE_NOT_TRACKABLE",
+            is_value_cell = cell is not None and html_import.is_value_or_formula_cell(cell)
+            if cell is not None and is_value_cell:
+                cell_name = uno_read(lambda: cell.CellName, "")
+                label = f"Cell {cell_name}" if cell_name else "This cell"
+                html_import.guard_value_or_formula_cell(
+                    doc,
+                    cell,
+                    recording=is_recording_changes(doc),
+                    cell_label=label,
                 )
 
             def replace_html() -> None:

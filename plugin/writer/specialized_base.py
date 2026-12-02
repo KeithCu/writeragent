@@ -21,17 +21,14 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from plugin.doc.text_helpers import iter_elements
 from plugin.framework.doc_type import (
     DOCUMENT_SERVICES,
     DRAW_DOCUMENT_SERVICE,
     IMPRESS_DOCUMENT_SERVICE,
     TEXT_DOCUMENT_SERVICE,
 )
-from plugin.framework.errors import make_tool_error, uno_read
+from plugin.framework.errors import make_tool_error
 from plugin.framework.tool import ToolBase, ToolSpecialBase
-from plugin.framework.uno_context import supports_service
-from plugin.writer.html_import import inventory_range_objects
 
 if TYPE_CHECKING:
     from plugin.framework.tool import ToolContext
@@ -336,75 +333,3 @@ class SpecializedWorkflowFinished(ToolBase):
         else:
             text = json.dumps(answer, ensure_ascii=False, default=str)
         return {"status": "ok", "finished": True, "answer": text, "message": "Specialized task complete. Normal toolset restored."}
-
-
-_PLAIN_TEXT_CHAR_PROPS = (
-    "CharWeight",
-    "CharPosture",
-    "CharUnderline",
-    "CharColor",
-    "CharBackColor",
-    "CharHeight",
-    "CharFontName",
-    "CharStrikeout",
-    "CharEscapement",
-    "CharCaseMap",
-    "CharShadowed",
-    "CharContoured",
-)
-
-
-def plain_text_blockers(
-    doc: Any,
-    text_obj: Any,
-    *,
-    check_paragraphs: bool = True,
-    check_formatting: bool = True,
-) -> list[str]:
-    """Return human-readable labels for content in *text_obj* that is more than plain text."""
-    blockers: list[str] = [
-        obj.label
-        for obj in inventory_range_objects(
-            doc,
-            text_obj,
-            check_sections=False,
-            check_portions=True,
-            include_paragraph_anchored=True,
-        )
-    ]
-    enum = uno_read(lambda: text_obj.createEnumeration(), None)
-    if enum is None:
-        return list(dict.fromkeys(blockers))
-    para_count = 0
-    for elem in iter_elements(enum):
-        if supports_service(elem, "com.sun.star.text.TextTable"):
-            blockers.append("a nested table")
-            continue
-        para_count += 1
-        if uno_read(lambda: bool(elem.getPropertyValue("NumberingIsNumber")), False):
-            blockers.append("list numbering")
-        if not check_formatting:
-            continue
-        for prop in _PLAIN_TEXT_CHAR_PROPS:
-            if uno_read(lambda: elem.getPropertyState(prop).value == "DIRECT_VALUE", False):
-                blockers.append("character formatting")
-                break
-        p_enum = uno_read(lambda: elem.createEnumeration(), None)
-        if p_enum is None:
-            continue
-        for portion in iter_elements(p_enum):
-            ptype = uno_read(lambda: portion.TextPortionType, "Text")
-            if ptype == "LineBreak":
-                blockers.append("a line break")
-            elif ptype == "Text":
-                if uno_read(lambda: bool(portion.getPropertyValue("HyperLinkURL")), False):
-                    blockers.append("a hyperlink")
-                if uno_read(lambda: bool(portion.getPropertyValue("CharStyleName")), False):
-                    blockers.append("a character style")
-                for prop in _PLAIN_TEXT_CHAR_PROPS:
-                    if uno_read(lambda: portion.getPropertyState(prop).value == "DIRECT_VALUE", False):
-                        blockers.append("character formatting")
-                        break
-    if check_paragraphs and para_count > 1:
-        blockers.insert(0, "multiple paragraphs")
-    return list(dict.fromkeys(blockers))

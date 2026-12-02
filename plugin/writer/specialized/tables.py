@@ -41,8 +41,11 @@ from plugin.framework.uno_context import execute_dispatch, resolve_uno_context, 
 from plugin.writer.edit_review import edit_is_recorded, flag_tracked, flag_untracked, record_write
 from plugin.writer.html_import import (
     EditLock,
+    guard_value_or_formula_cell,
     in_header_footer,
     inventory_range_objects,
+    is_value_or_formula_cell,
+    plain_text_blockers,
     range_replace_lock,
     replace_preserving_format,
     section_lock,
@@ -60,7 +63,7 @@ from plugin.writer.review_scan import scan_redlines
 from plugin.writer.search import format_change_check, unrecorded_replace_refusals
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
-from ..specialized_base import ToolWriterTableBase, enum_param, plain_text_blockers
+from ..specialized_base import ToolWriterTableBase, enum_param
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     cell_hosted_table_names,
@@ -129,11 +132,6 @@ _STRUCK_ROW_REFUSAL = (
     "Cell %s of table '%s' is in a row that is pending deletion as a tracked change (table_get_cells "
     "lists it in deleted_rows). Writing into it would keep the row when the user accepts the deletion, "
     "so the cell was not changed. Tell the user; do not accept or reject the deletion yourself."
-)
-_NUMBER_CELL_REFUSAL = (
-    "Cell %s of table '%s' holds a formula or a number value. Writer cannot record replacing it as a "
-    "tracked change: rejecting the change would bring back its text as plain text, not the formula or "
-    "value, so the cell was not changed. Tell the user; they can edit the cell themselves."
 )
 _NOT_RECORDED_HELP = (
     "Do not retry; tell the user. If the table or its text is a pending tracked insertion, "
@@ -1461,11 +1459,11 @@ class TableSetCell(ToolWriterTableBase):
                 return format_refusal
             normalized_new = normalize_linebreaks(new)
             paras: list[Any] = []
-            if not nested and cell.getType().value not in ("VALUE", "FORMULA"):
+            if not nested and not is_value_or_formula_cell(cell):
                 paras = _cell_paragraphs(cell)
                 if len(paras) > 1 or (len(paras) == 1 and "\n" in normalized_new):
                     blockers = plain_text_blockers(
-                        ctx.doc, cell, check_paragraphs=False, check_formatting=True
+                        ctx.doc, cell, check_paragraphs=False, check_formatting=False
                     )
                     if blockers:
                         return self._tool_error(
@@ -1507,13 +1505,15 @@ class TableSetCell(ToolWriterTableBase):
                 # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An
                 # in-place replace would keep them, and Writer would recompute the cell text over
                 # the edit.
-                if cell.getType().value in ("VALUE", "FORMULA"):
-                    if recording:
-                        raise ToolExecutionError(_NUMBER_CELL_REFUSAL % (cell_name, name), code="CELL_VALUE_NOT_TRACKABLE")
-                    if (obj_lock := range_replace_lock(ctx.doc, [cell], check_sections=False)) is not None:
-                        raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+                if is_value_or_formula_cell(cell):
+                    guard_value_or_formula_cell(
+                        ctx.doc,
+                        cell,
+                        recording=recording,
+                        cell_label="Cell %s of table '%s'" % (cell_name, name),
+                    )
                     cell.setString(new)
-                elif not recording and paras and (len(paras) > 1 or "\n" in normalized_new):
+                elif paras and (len(paras) > 1 or "\n" in normalized_new):
                     _set_plain_cell_paragraphs(ctx.doc, cell, paras, normalized_new)
                 else:
                     # One atomic op authored once, as index_refresh_toc_entry does: a cell replace
