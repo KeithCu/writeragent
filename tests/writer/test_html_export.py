@@ -48,6 +48,7 @@ def _run_range_export(
     export_side_effect=None,
     autostyle_return=None,
     passthrough_semantic: bool = True,
+    walk_warnings: list[str] | None = None,
 ):
     """Run _range_to_content_via_temp_doc with standard mocked collaborators."""
     from contextlib import ExitStack
@@ -124,7 +125,7 @@ def _run_range_export(
                 )
             )
         html = _range_to_content_via_temp_doc(
-            model, MagicMock(), 0, 0, None, source_range=source,
+            model, MagicMock(), 0, 0, None, walk_warnings=walk_warnings, source_range=source,
         )
     return html, temp_cursor, temp_doc, autostyle_mock
 
@@ -363,6 +364,20 @@ def test_range_starwriter_fallback_strips_deleted_mark():
             passthrough_semantic=False,
         )
     assert xhtml_post.DELETED_MARK not in out
+
+
+def test_range_starwriter_fallback_appends_warning():
+    from plugin.writer import html_export
+
+    warnings: list[str] = []
+    with patch.object(html_export, "_export_starwriter_html", return_value="<p>x</p>"):
+        _run_range_export(
+            [_para("Standard")],
+            export_side_effect=RuntimeError("xhtml failed"),
+            passthrough_semantic=False,
+            walk_warnings=warnings,
+        )
+    assert len(warnings) == 1
 
 
 def test_offset_window_slices_by_running_offset():

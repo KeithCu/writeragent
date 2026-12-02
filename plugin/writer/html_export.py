@@ -1068,6 +1068,10 @@ def _range_to_content_via_temp_doc(
             log.exception("_range_to_content_via_temp_doc (XHTML) failed; falling back to StarWriter")
             # Degraded path: strips the mark and leaves a blank paragraph rather than omitting it.
             content = _export_starwriter_html(temp_doc).replace(xhtml_post.DELETED_MARK, "")
+            if walk_warnings is not None:
+                walk_warnings.append(
+                    _LEGACY_EXPORT_WARNING + " Read a smaller range, or edit with target='search' and plain text."
+                )
         content = _restore_anchor_hrefs(
             content, _body_hyperlink_urls(temp_doc), _ANCHOR_HREF_RE, _picture_urls(temp_doc)
         )
@@ -1159,6 +1163,12 @@ def _starwriter_without_deletions(model: Any, ctx: Any) -> str:
             best_effort(lambda: close_scratch_document(copy), "_starwriter_without_deletions: close copy failed")
 
 
+_LEGACY_EXPORT_WARNING = (
+    "XHTML export failed, so this content is a plain legacy HTML export: "
+    "it has no style tokens and must not be written back."
+)
+
+
 def document_to_content(
     model: Any,
     ctx: Any,
@@ -1242,9 +1252,9 @@ def document_to_content(
             content = finish(content, None, "the HTML export came back empty")
             if walk_warnings is not None:
                 warning = (
-                    "XHTML export failed, so this content is a plain legacy HTML export: it has no style "
-                    "tokens and must not be written back. Use it to read, and edit with target='search' "
-                    "and plain text or with content from scope='range' reads (which carry styles but not "
+                    _LEGACY_EXPORT_WARNING
+                    + " Use it to read, and edit with target='search' and plain text or with content from "
+                    "scope='range' reads that come back without this warning (which carry styles but not "
                     "list numbering)."
                 )
                 if deletions:
