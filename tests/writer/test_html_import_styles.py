@@ -538,24 +538,24 @@ def test_apply_block_lo_styles_token_cache_reads_element_names_once():
     assert apply.call_args_list[1].args[2] == "Heading 1"
 
 
-def test_apply_block_lo_styles_ambiguous_token_resolves_to_standard():
+def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_standard():
     model = MagicMock()
     fam = MagicMock()
-    # "Heading1" matches both literal "Heading1" and compact form of "Heading 1" -> ambiguous
-    fam.getElementNames.return_value = ["Heading1", "Heading 1", "Standard"]
+    # Exact name wins before compact matching so colliding pairs ("Heading 1" + "Heading1")
+    # both round-trip, while an ambiguous compact token with no exact match ("AB" for "A B"
+    # and "A  B") still falls back to "Standard".
+    fam.getElementNames.return_value = ["Heading1", "Heading 1", "A B", "A  B", "Standard"]
     fam.hasByName.return_value = True
     model.getStyleFamilies.return_value.getByName.return_value = fam
 
-    text = MagicMock()
-    walk_cur = MagicMock()
-    walk_cur.gotoNextParagraph.return_value = False
-    text.createTextCursorByRange.return_value = walk_cur
-
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
-        html_import_styles.apply_block_lo_styles(
-            model, text, MagicMock(), ["Heading1"],
-        )
-    assert apply.call_args.args[2] == "Standard"
+    for token, want in (("Heading1", "Heading1"), ("Heading 1", "Heading 1"), ("A B", "A B"), ("A  B", "A  B"), ("AB", "Standard")):
+        text = MagicMock()
+        walk_cur = MagicMock()
+        walk_cur.gotoNextParagraph.return_value = False
+        text.createTextCursorByRange.return_value = walk_cur
+        with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
+            html_import_styles.apply_block_lo_styles(model, text, MagicMock(), [token])
+        assert apply.call_args.args[2] == want, (token, apply.call_args.args[2])
 
 
 def test_apply_block_lo_styles_unknown_token_resolves_to_standard():
@@ -751,9 +751,11 @@ def test_round_trip_read_fodt_autostyle_value():
 <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">
- <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
-  <style:paragraph-properties fo:margin-left="3.25cm" fo:text-indent="0cm" fo:text-align="start"/>
- </style:style>
+ <office:automatic-styles>
+  <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
+   <style:paragraph-properties fo:margin-left="3.25cm" fo:text-indent="0cm" fo:text-align="start"/>
+  </style:style>
+ </office:automatic-styles>
 </office:document>"""
     emitted = parse_fodt_autostyles(fodt)[1]["P2"]
     assert emitted == "margin-left:3.25cm; text-indent:0cm; text-align:left"
