@@ -882,6 +882,15 @@ def _copy_window_to_scratch(
     open_bookmarks: dict[str, Any] = {}
     need_break = False
     prev_in_list = False
+
+    def _next_scratch_paragraph() -> None:
+        nonlocal prev_in_list
+        range_copy.begin_next_paragraph(temp_text, temp_cursor)
+        if prev_in_list:
+            # A paragraph break copies the previous paragraph's direct list attributes.
+            clear_direct_numbering(temp_cursor)
+            prev_in_list = False
+
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
             tables.append(el)
@@ -909,10 +918,7 @@ def _copy_window_to_scratch(
         for table in inside:
             temp_cursor.gotoEnd(False)
             if need_break:
-                range_copy.begin_next_paragraph(temp_text, temp_cursor)
-                if prev_in_list:
-                    clear_direct_numbering(temp_cursor)
-                    prev_in_list = False
+                _next_scratch_paragraph()
             # Range reads with include_images=False emit placeholders named after the clone;
             # keeping the source name (when unused in temp_doc) prevents a later write-back
             # (image_placeholders) from restoring a different picture of that name.
@@ -931,17 +937,13 @@ def _copy_window_to_scratch(
         para_text = para_text[trim_start:trim_end]
         temp_cursor.gotoEnd(False)
         if need_break:
-            range_copy.begin_next_paragraph(temp_text, temp_cursor)
-            if prev_in_list:
-                clear_direct_numbering(temp_cursor)
-                prev_in_list = False
+            _next_scratch_paragraph()
         need_break = True
         applied = range_copy.apply_temp_para_style(temp_doc, temp_cursor, style, model)
-        meta = (
-            _copy_paragraph_list_state(model, el, temp_doc, temp_cursor, list_lookup, auto_scratch)
-            if not struck
-            else None
-        )
+        # Copy list state even on struck paragraphs so DELETED_MARK drops only the struck <li>
+        # without splitting the surrounding list or misaligning ListParagraphMeta (matching
+        # _list_paragraph_ids on full reads).
+        meta = _copy_paragraph_list_state(model, el, temp_doc, temp_cursor, list_lookup, auto_scratch)
         if meta is not None:
             copied_list_meta.append(meta)
         prev_in_list = meta is not None
@@ -979,15 +981,6 @@ def _copy_window_to_scratch(
     return (copied_ruby, math_records, copied_list_meta) if added_any else None
 
 
-def is_list_rule(name: Any) -> bool:
-    """True when *name* is a Writer list numbering rule (non-empty and not ``"Outline"``).
-
-    Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``)
-    and ``sw/source/core/doc/number.cxx:83`` (``SwNumRule::GetOutlineRuleName``).
-    """
-    return isinstance(name, str) and bool(name) and name != "Outline"
-
-
 def named_list_styles(model: Any, *, num_fam: Any = None) -> frozenset[str]:
     """Return the named ``NumberingStyles`` in *model*, excluding automatic list rules.
 
@@ -1006,12 +999,15 @@ class _ListStyleLookup:
     """Lazy cache mapping ``NumberingStyleName`` -> ``(is_named, DefaultListId)``."""
 
     _model: Any
+    _num_styles: Any
+    _named_styles: frozenset[str]
+    _cache: dict[str, tuple[bool, str | None]]
 
     def __init__(self, model: Any) -> None:
         self._model = model
-        self._num_styles: Any = None
-        self._named_styles: frozenset[str] = frozenset()
-        self._cache: dict[str, tuple[bool, str | None]] = {}
+        self._num_styles = None
+        self._named_styles = frozenset()
+        self._cache = {}
 
     def info(self, num_style: str) -> tuple[bool, str | None]:
         if num_style in self._cache:
@@ -1027,6 +1023,12 @@ class _ListStyleLookup:
         self._cache[num_style] = entry
         return entry
 
+    def reported(self, num_style: str, list_id: Any) -> tuple[str, str | None]:
+        is_named, default_id = self.info(num_style)
+        reported_style = num_style if is_named else ""
+        reported_id = None if not list_id or (is_named and list_id == default_id) else list_id
+        return reported_style, reported_id
+
 
 def _copy_paragraph_list_state(
     model: Any,
@@ -1038,10 +1040,12 @@ def _copy_paragraph_list_state(
 ) -> xhtml_post.ListParagraphMeta | None:
     """Copy *el*'s list numbering or suppression onto *temp_cursor* and return live metadata."""
     num_style = uno_read(lambda: el.getPropertyValue("NumberingStyleName"), "")
-    if not is_list_rule(num_style):
+    if not range_copy.is_list_rule(num_style):
         # Suppress numbering inherited from a numbered paragraph style so the scratch FODT emits
         # style:list-style-name="" (sw/source/filter/xml/xmlfmte.cxx:343).
-        if num_style == "" and is_list_rule(uno_read(lambda: temp_cursor.getPropertyValue("NumberingStyleName"), "")):
+        if num_style == "" and range_copy.is_list_rule(
+            uno_read(lambda: temp_cursor.getPropertyValue("NumberingStyleName"), "")
+        ):
             best_effort(
                 lambda: temp_cursor.setPropertyValue("NumberingStyleName", ""),
                 "copy_list_state: suppress style numbering failed",
@@ -1054,16 +1058,14 @@ def _copy_paragraph_list_state(
         ),
         ("", 0, True, False, -1),
     )
-    is_named, default_id = list_lookup.info(num_style)
-    reported_style = num_style if is_named else ""
-    reported_id = None if not list_id or (is_named and list_id == default_id) else list_id
+    reported_style, reported_id = list_lookup.reported(num_style, list_id)
     level_int = int(level or 0)
     is_num_bool = bool(is_number)
     restart_bool = bool(is_restart)
     start_int = int(start_val) if isinstance(start_val, int) else -1
 
     def _apply() -> None:
-        if is_named:
+        if reported_style:
             range_copy.clone_missing_numbering_style(model, temp_doc, num_style)
             if reported_id:
                 temp_cursor.setPropertyValues(("ListId", "NumberingStyleName"), (reported_id, num_style))
@@ -1123,11 +1125,9 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
         num_style, list_id, level, is_number = el.getPropertyValues(
             ("NumberingStyleName", "ListId", "NumberingLevel", "NumberingIsNumber")
         )
-        if not is_list_rule(num_style):
+        if not range_copy.is_list_rule(num_style):
             continue
-        is_named, default_id = lookup.info(num_style)
-        reported_style = num_style if is_named else ""
-        reported_id = None if not list_id or (is_named and list_id == default_id) else list_id
+        reported_style, reported_id = lookup.reported(num_style, list_id)
         result.append(
             xhtml_post.ListParagraphMeta(
                 reported_style,

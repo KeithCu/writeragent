@@ -57,8 +57,8 @@ from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
 from . import field_restore, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes
-from .html_export import is_list_rule, strip_html_boilerplate
-from .range_copy import attach_bookmark, iter_paragraph_bookmarks
+from .html_export import strip_html_boilerplate
+from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks
 from .math.html_math_segment import (
     MathSegment,
     html_fragment_contains_mixed_math,

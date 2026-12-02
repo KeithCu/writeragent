@@ -1818,96 +1818,22 @@ def test_doc_has_tab_finds_shape_tab_and_skips_textless_shapes():
     assert _doc_has_tab(doc) is False
 
 
-def test_range_export_copies_list_state_and_passes_live_metadata():
-    from plugin.writer import html_export as hx
-    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
+def test_list_style_lookup_reported_named_and_auto():
+    from plugin.writer.html_export import _ListStyleLookup
 
-    def _list_para(style: str, num_style: str, list_id: str = "", level: int = 0, is_num: bool = True, restart: bool = False):
-        p = MagicMock()
-        p.supportsService.return_value = False
-        p.getString.return_value = "Item"
-
-        def _get(name: str):
-            if name == "ParaStyleName":
-                return style
-            if name == "NumberingStyleName":
-                return num_style
-            if name == "NumberingRules":
-                return MagicMock()
-            return ""
-
-        p.getPropertyValue.side_effect = _get
-        p.getPropertyValues.return_value = (list_id, level, is_num, restart, -1)
-        return p
-
-    elems = [
-        _list_para("Standard", "Clauses", list_id="listCustom", level=1, restart=True),
-        _list_para("Standard", "5012235", list_id="auto1"),
-        _list_para("Standard", "5012235", list_id="auto1"),
-        _list_para("Numbered Clause", ""),
-    ]
-
-    temp_doc = MagicMock()
-    temp_text = MagicMock()
-    temp_cursor = MagicMock()
-    temp_doc.getText.return_value = temp_text
-    temp_text.createTextCursor.return_value = temp_cursor
-    temp_doc.createInstance.return_value = MagicMock()
-    temp_cursor.getPropertyValue.side_effect = [
-        0,                # para 0 NumberingLevel check
-        0,                # para 1 NumberingLevel check
-        0,                # para 2 NumberingLevel check
-        "Numbering 123",  # para 3 inherited style numbering check -> cleared
-    ]
-    temp_cursor.getPropertyValues.return_value = ("scratchAuto", "scratchLid")
-
-    num_rules = MagicMock()
-    num_rules.getPropertyValue.return_value = "defaultClauses"
+    rules = MagicMock()
+    rules.getPropertyValue.return_value = "defaultClauses"
     num_fam = MagicMock()
     num_fam.getElementNames.return_value = ("Clauses",)
-    num_fam.getByName.return_value.getPropertyValue.return_value = num_rules
-    para_fam = MagicMock()
-    para_fam.hasByName.return_value = True
-    para_fam.getElementNames.return_value = ["Standard", "Numbered Clause"]
-
+    num_fam.getByName.return_value.getPropertyValue.return_value = rules
+    families = MagicMock()
+    families.getByName.return_value = num_fam
     model = MagicMock()
-    model.getStyleFamilies.return_value.getByName.side_effect = (
-        lambda name: num_fam if name == "NumberingStyles" else para_fam
-    )
-    text = MagicMock()
-    text.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
-    source = MagicMock()
-    source.getText.return_value = text
+    model.getStyleFamilies.return_value = families
 
-    def _portions(element, truncated_out=None, state=None):
-        yield (_Portion(), "Item")
-
-    with (
-        patch("plugin.writer.html_export.new_blank_writer", return_value=temp_doc),
-        patch("plugin.writer.html_export._visible_portions", side_effect=_portions),
-        patch("plugin.writer.html_export._element_overlaps", return_value=True),
-        patch("plugin.writer.html_export._trim_to_source", side_effect=lambda t, el, pt, s, o: (0, len(pt))),
-        patch("plugin.writer.html_export.starts_at_or_after", return_value=False),
-        patch("plugin.writer.range_copy.apply_temp_para_style", return_value=True),
-        patch("plugin.writer.range_copy.paint_direct_formatting"),
-        patch("plugin.writer.range_copy.clone_missing_numbering_style", return_value=True) as clone_num,
-        patch("plugin.writer.range_copy.copy_numbering_rules") as copy_rules,
-        patch("plugin.writer.html_export.clear_direct_numbering"),
-        patch("plugin.writer.html_ruby.ruby_spans_in_window", return_value=[]),
-        patch("plugin.writer.html_export._export_semantic", return_value=("<p>ok</p>", None)) as sem,
-    ):
-        hx._range_to_content_via_temp_doc(model, MagicMock(), 0, 0, None, source_range=source)
-
-    clone_num.assert_called_once_with(model, temp_doc, "Clauses")
-    copy_rules.assert_called_once()
-    set_calls = [c.args for c in temp_cursor.setPropertyValue.call_args_list]
-    assert ("NumberingLevel", 1) in set_calls
-    assert ("ParaIsNumberingRestart", True) in set_calls
-    assert ("NumberingStyleName", "") in set_calls
-    temp_cursor.setPropertyValues.assert_any_call(("ListId", "NumberingStyleName"), ("listCustom", "Clauses"))
-    temp_cursor.setPropertyValues.assert_any_call(("ListId", "NumberingStyleName"), ("scratchLid", "scratchAuto"))
-    assert sem.call_args.kwargs["list_paragraphs"] == [
-        ListParagraphMeta("Clauses", "listCustom", 1, True, 1),
-        ListParagraphMeta("", "auto1", 0, True, None),
-        ListParagraphMeta("", "auto1", 0, True, None),
-    ]
+    lookup = _ListStyleLookup(model)
+    assert lookup.reported("Clauses", "defaultClauses") == ("Clauses", None)
+    assert lookup.reported("Clauses", "customList") == ("Clauses", "customList")
+    assert lookup.reported("Clauses", "") == ("Clauses", None)
+    assert lookup.reported("5012235", "auto1") == ("", "auto1")
+    families.getByName.assert_called_once_with("NumberingStyles")

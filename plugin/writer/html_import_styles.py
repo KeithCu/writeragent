@@ -39,6 +39,7 @@ from plugin.framework.uno_context import supports_service
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
 from .hyperlink_fixup import StaleReason
 from .math.html_math_segment import segment_html_with_mixed_math
+from .range_copy import is_list_rule
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -2028,7 +2029,7 @@ def collect_auto_list_rules(
             ("", ""),
         )
         if (
-            not html_export.is_list_rule(num_style)
+            not is_list_rule(num_style)
             or not isinstance(list_id, str)
             or not list_id
             or list_id in rules
@@ -2180,19 +2181,19 @@ def apply_block_lo_styles(
                         in_applied_list = True
                     else:
                         cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                        if html_export.is_list_rule(cur_num):
+                        if is_list_rule(cur_num):
                             auto_rules[list_id] = cur_num
                             walk_cur.setPropertyValue("ListId", list_id)
                             in_applied_list = True
                 elif is_unnumbered and not slot_in_list and list_level is None and list_restart is None:
-                    # data-lo-list-unnumbered="true" on a non-list paragraph suppresses numbering
-                    # inherited from its paragraph style directly via NumberingStyleName="".
+                    # Outside a list data-lo-list-unnumbered="true" means numbering off (direct
+                    # NumberingStyleName=""); inside a list it means an unnumbered entry (NumberingIsNumber=False).
                     cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                    if html_export.is_list_rule(cur_num):
+                    if is_list_rule(cur_num):
                         walk_cur.setPropertyValue("NumberingStyleName", "")
                 else:
                     cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                    in_applied_list = html_export.is_list_rule(cur_num)
+                    in_applied_list = is_list_rule(cur_num)
 
                 if in_applied_list:
                     if list_level is not None:
@@ -2216,7 +2217,7 @@ def apply_block_lo_styles(
         elif exit_list and not slot_in_list:
             try:
                 cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                if html_export.is_list_rule(cur_num):
+                if is_list_rule(cur_num):
                     # clear_direct_numbering checks DIRECT_VALUE on SwXParagraph (a cursor
                     # reports DEFAULT_VALUE) and sets NumberingRules=None, because
                     # setPropertyToDefault("NumberingStyleName") is a no-op in lcl_RstAttr

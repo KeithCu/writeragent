@@ -213,6 +213,15 @@ def release_scratch_style_holds(temp_doc: Any) -> None:
     _synced_scratch_doc_props.discard(doc_id)
 
 
+def is_list_rule(name: Any) -> bool:
+    """True when *name* is a Writer list numbering rule (non-empty and not ``"Outline"``).
+
+    Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``)
+    and ``sw/source/core/doc/number.cxx:83`` (``SwNumRule::GetOutlineRuleName``).
+    """
+    return isinstance(name, str) and bool(name) and name != "Outline"
+
+
 def copy_numbering_rules(src_rules: Any, dest_rules: Any) -> None:
     """Copy level definitions from *src_rules* into *dest_rules* via ``replaceByIndex``.
 
@@ -342,7 +351,7 @@ def _clone_missing_paragraph_style(
             return False
 
     para_num = uno_read(lambda: source.getPropertyValue("NumberingStyleName"), "")
-    if isinstance(para_num, str) and para_num and para_num != "Outline":
+    if is_list_rule(para_num):
         clone_missing_numbering_style(src_doc, dest_doc, para_num)
 
     try:
