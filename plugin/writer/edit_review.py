@@ -90,6 +90,7 @@ from plugin.writer import html_import_styles
 from plugin.writer import review_authors
 from plugin.writer import review_scan as _review_scan
 from plugin.writer.heading_links import headings_if_touched, retarget_renamed_links
+from plugin.writer.search import project_lenient_replacement
 from plugin.writer.html_import import (
     char_before_range,
     normalize_replaced_nbsp,
@@ -1144,6 +1145,24 @@ def _block_redline_spans(
         return None
 
 
+def _delete_spans(spans: list[_BlockChange]) -> list[tuple[int, int]]:
+    return sorted((s.start, s.end) for s in spans if s.kind == "Delete" and s.end > s.start)
+
+
+def _strip_delete_spans(raw: str, deletes: list[tuple[int, int]]) -> str:
+    if not deletes:
+        return raw
+    parts: list[str] = []
+    pos = 0
+    for s, e in deletes:
+        if s > pos:
+            parts.append(raw[pos:s])
+        if e > pos:
+            pos = e
+    parts.append(raw[pos:])
+    return "".join(parts)
+
+
 def _visible_sub_edits(
     raw: str, new_text: str, spans: list[_BlockChange], threshold: float
 ) -> SplitResult:
@@ -1155,18 +1174,10 @@ def _visible_sub_edits(
     insertion at the seam maps before the struck run so the new text goes before the deletion and
     ``SwTextNode::Update`` moves its Start forward, keeping the insertion outside the range.
     """
-    deletes = sorted((s.start, s.end) for s in spans if s.kind == "Delete" and s.end > s.start)
+    deletes = _delete_spans(spans)
     if not deletes:
         return split_change(raw, new_text, threshold)
-    parts: list[str] = []
-    pos = 0
-    for s, e in deletes:
-        if s > pos:
-            parts.append(raw[pos:s])
-        if e > pos:
-            pos = e
-    parts.append(raw[pos:])
-    visible = "".join(parts)
+    visible = _strip_delete_spans(raw, deletes)
     result = split_change(visible, new_text, threshold)
 
     def to_raw(v: int, *, after: bool) -> int:
@@ -1374,10 +1385,22 @@ def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> 
     return se, False
 
 
-def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, new_text: str,
-                            review: bool) -> html_import_styles.FormattingOutcome:
+def record_preserve_replace(
+    session: EditReviewSession,
+    doc: Any,
+    found: Any,
+    new_text: str,
+    review: bool,
+    *,
+    old_text: str | None = None,
+) -> html_import_styles.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
     per-word sub-edits in every mode (untracked, user recording, Record/Wait).
+
+    When *old_text* is given (literal search replaces), only the model's ``old_text -> new_text``
+    diff is projected onto the matched visible document text so lenient matches (curly quotes,
+    dashes, case, tabs, NBSP/exotic spaces, space runs, soft hyphens) leave untouched characters
+    in their document form.
 
     The diff runs on the block as the model saw it (pending deletions omitted) and maps
     sub-edit offsets back to the live paragraph. A block with another author's pending change
@@ -1391,11 +1414,18 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     of falling back to an ungrouped whole-block op (callers already hold an outer undo group).
     """
     split_author = review and review_authors.split_author_colors()
+    # Keep Bookmark portions transparent only when untracked so Track Changes on keeps its
+    # existing whole-block recorded path while untracked bookmarked edits stay surgical.
+    bm_offsets: set[int] | None = None if is_recording_changes(doc) else set()
+    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets)
+    old_vis = found.getString()
     if "\xa0" in new_text:
-        new_text = normalize_replaced_nbsp(found.getString(), new_text, prev_char=char_before_range(found))
+        new_text = normalize_replaced_nbsp(old_vis, new_text, prev_char=char_before_range(found))
+    if old_text:
+        visible_doc = _strip_delete_spans(old_vis, _delete_spans(spans or []))
+        new_text = project_lenient_replacement(visible_doc, old_text, new_text)
 
     def _whole() -> html_import_styles.FormattingOutcome:
-        original = found.getString()
         if whole_replace_keeps_formatting(found):
             outcome_fmt = html_import_styles.FORMATTING_KEPT
         elif is_recording_changes(doc):
@@ -1408,7 +1438,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                     lambda: replace_preserving_format(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author),
-                    original_preview=_preview(original), proposed_preview=_preview(new_text))
+                    original_preview=_preview(old_vis), proposed_preview=_preview(new_text))
 
             outcome = commit_or_rollback(
                 doc,
@@ -1423,14 +1453,9 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                 lambda: replace_preserving_format(
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author),
-                original_preview=_preview(original), proposed_preview=_preview(new_text))
+                original_preview=_preview(old_vis), proposed_preview=_preview(new_text))
         return outcome_fmt
 
-    # Keep Bookmark portions transparent only when untracked so Track Changes on keeps its
-    # existing whole-block recorded path while untracked bookmarked edits stay surgical.
-    bm_offsets: set[int] | None = None if is_recording_changes(doc) else set()
-    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets)
-    old_vis = found.getString()
     result = _visible_sub_edits(
         old_vis, new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
     )

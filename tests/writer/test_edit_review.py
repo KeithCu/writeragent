@@ -1935,3 +1935,91 @@ def test_record_mutation_refuses_when_undo_locked():
     assert str(exc_info.value) == undo_unavailable_message("this edit")
     apply_fn.assert_not_called()
     assert fake_undo.entered == []
+
+
+def test_record_preserve_replace_projects_lenient_diff_and_skips_identity():
+    from plugin.tests.testing_utils import FakeUndoManager
+    from plugin.writer import html_import_styles
+    from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
+
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    doc.getUndoManager.return_value = FakeUndoManager()
+    session = EditReviewSession(doc, MagicMock(), enabled=False)
+
+    doc_text = "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021."
+    old_needle = '"Supplier" means Acme\'s parent, 2020-2021.'
+    new_edited = '"Supplier" means Beta\'s parent, 2020-2021.'
+
+    found = MagicMock()
+    found.getString.return_value = doc_text
+    found.createEnumeration.return_value = FakeUnoEnum([])
+
+    # Identity on a folded match writes nothing and returns FORMATTING_UNCHANGED.
+    with patch("plugin.writer.edit_review.replace_preserving_format") as mock_rep:
+        outcome_id = record_preserve_replace(
+            session, doc, found, old_needle, review=False, old_text=old_needle
+        )
+    assert outcome_id == html_import_styles.FORMATTING_UNCHANGED
+    mock_rep.assert_not_called()
+
+    # Whole-block fallback also receives the projected text (quotes/dashes preserved).
+    written: list[str] = []
+    with patch(
+        "plugin.writer.edit_review.replace_preserving_format",
+        side_effect=lambda _d, _f, text, **_kw: written.append(text),
+    ), patch("plugin.writer.edit_review.whole_replace_keeps_formatting", return_value=True):
+        outcome_edit = record_preserve_replace(
+            session, doc, found, new_edited, review=False, old_text=old_needle
+        )
+    assert outcome_edit == html_import_styles.FORMATTING_KEPT
+    assert written == ["\u201cSupplier\u201d means Beta\u2019s parent, 2020\u20132021."]
+
+
+def test_record_preserve_replace_surgical_only_touches_changed_word_on_lenient_match():
+    from plugin.tests.testing_utils import FakeUndoManager
+    from plugin.writer import html_import_styles
+    from plugin.writer.edit_review import EditReviewSession, record_preserve_replace
+
+    doc_str = "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021."
+    old_needle = '"Supplier" means Acme\'s parent, 2020-2021.'
+    new_edited = '"Supplier" means Beta\'s parent, 2020-2021.'
+
+    class _SliceCursor:
+        def __init__(self, start=0, end=0):
+            self.start = start
+            self.end = end
+
+        def goRight(self, n, expand):
+            if expand:
+                self.end += n
+            else:
+                self.start += n
+                self.end = self.start
+            return True
+
+        def getString(self):
+            return doc_str[self.start : self.end]
+
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = lambda _a: _SliceCursor()
+    found = _Block([[_BlockPortion("Text", doc_str)]])
+    found.getString = lambda: doc_str  # type: ignore[method-assign]
+    found.getText = lambda: text_obj  # type: ignore[attr-defined]
+    found.getStart = lambda: MagicMock()  # type: ignore[attr-defined]
+
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    doc.getUndoManager.return_value = FakeUndoManager()
+    session = EditReviewSession(doc, MagicMock(), enabled=False)
+
+    edits: list[tuple[str, str]] = []
+    with patch(
+        "plugin.writer.edit_review.replace_preserving_format",
+        side_effect=lambda _d, sub, new_s, **_kw: edits.append((sub.getString(), new_s)),
+    ):
+        outcome = record_preserve_replace(
+            session, doc, found, new_edited, review=False, old_text=old_needle
+        )
+    assert outcome == html_import_styles.FORMATTING_KEPT
+    assert edits == [("Acme\u2019s", "Beta\u2019s")]
