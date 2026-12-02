@@ -767,6 +767,14 @@ _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "Line
 _FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
 _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 _CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
+_BLOCKING_BREAK_TYPES = frozenset((
+    "PAGE_BEFORE",
+    "PAGE_AFTER",
+    "PAGE_BOTH",
+    "COLUMN_BEFORE",
+    "COLUMN_AFTER",
+    "COLUMN_BOTH",
+))
 _SECTION_LOCK_KINDS = frozenset((
     "index",
     "replace_index",
@@ -776,8 +784,96 @@ _SECTION_LOCK_KINDS = frozenset((
     "enclosed_linked_section",
     "section_boundary",
     "nested_section",
+    "formatted_section",
     "enclosed_section",
 ))
+
+
+def _break_type_value(elem: Any) -> str:
+    val = uno_read(lambda: elem.getPropertyValue("BreakType").value, "")
+    return val if isinstance(val, str) and val in _BLOCKING_BREAK_TYPES else ""
+
+
+def _page_desc_name(elem: Any) -> str:
+    pd = uno_read(lambda: elem.getPropertyValue("PageDescName"), "")
+    return pd if isinstance(pd, str) else ""
+
+
+def _has_border_line(line: Any, *, allow_default_thin: bool = False) -> bool:
+    if line is None:
+        return False
+    outer = uno_read(lambda: line.OuterLineWidth, 0)
+    inner = uno_read(lambda: line.InnerLineWidth, 0)
+    min_outer = 18 if allow_default_thin else 0
+    return (isinstance(outer, int) and outer > min_outer) or (isinstance(inner, int) and inner > 0)
+
+
+def _table_formatting_object(tbl: Any) -> RangeObject | None:
+    """Return a ``RangeObject`` when *tbl* carries formatting or cell types that HTML write-back drops."""
+    tbl_name = uno_read(lambda: str(tbl.getName() or ""), "")
+    label = f"formatted table {tbl_name!r}" if tbl_name else "formatted table"
+    if uno_read(lambda: tbl.getPropertyValue("RepeatHeadline"), False) is True:
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    hrc = uno_read(lambda: tbl.getPropertyValue("HeaderRowCount"), 0)
+    if isinstance(hrc, int) and hrc > 0:
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    tpl = uno_read(lambda: tbl.getPropertyValue("TableTemplateName"), "")
+    if isinstance(tpl, str) and tpl:
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    bc = uno_read(lambda: tbl.getPropertyValue("BackColor"), -1)
+    if isinstance(bc, int) and bc != -1:
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    if uno_read(lambda: tbl.getPropertyValue("KeepTogether"), False) is True:
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    if uno_read(lambda: tbl.getPropertyValue("Split"), True) is False:
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    for margin_prop in ("TopMargin", "BottomMargin", "LeftMargin", "RightMargin"):
+        margin = uno_read(lambda: tbl.getPropertyValue(margin_prop), 0)
+        if isinstance(margin, int) and margin > 0:
+            return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    ho = uno_read(lambda: tbl.getPropertyValue("HoriOrient"), 6)
+    if isinstance(ho, int) and ho not in (3, 6):
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    tb = uno_read(lambda: tbl.getPropertyValue("TableBorder2"), None)
+    if tb is not None and any(
+        _has_border_line(line, allow_default_thin=True)
+        for line in uno_read(
+            lambda: (tb.TopLine, tb.BottomLine, tb.LeftLine, tb.RightLine, tb.HorizontalLine, tb.VerticalLine),
+            (),
+        )
+    ):
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    cell_names: list[Any] = uno_read(lambda: list(tbl.getCellNames()), [])
+    rows = uno_read(lambda: tbl.getRows().getCount(), 0)
+    cols = uno_read(lambda: tbl.getColumns().getCount(), 0)
+    if isinstance(rows, int) and rows > 0 and (not isinstance(cols, int) or cols <= 0 or len(cell_names) != rows * cols):
+        return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    for cell_name in cell_names:
+        cell = uno_read(lambda cn=cell_name: tbl.getCellByName(cn), None)
+        if cell is None:
+            continue
+        ctype = uno_read(lambda c=cell: c.getType().value, "")
+        if ctype in ("VALUE", "FORMULA"):
+            return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+        cell_bc = uno_read(lambda c=cell: c.getPropertyValue("BackColor"), -1)
+        if isinstance(cell_bc, int) and cell_bc != -1:
+            return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+        if any(
+            _has_border_line(uno_read(lambda c=cell, b=bp: c.getPropertyValue(b), None), allow_default_thin=True)
+            for bp in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
+        ):
+            return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+        c_enum = uno_read(lambda c=cell: c.createEnumeration(), None)
+        for para in iter_elements(c_enum):
+            if supports_service(para, "com.sun.star.text.TextTable"):
+                return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+            pstyle = uno_read(lambda p=para: p.getPropertyValue("ParaStyleName"), "")
+            if isinstance(pstyle, str) and pstyle and pstyle not in ("Table Contents", "Standard"):
+                return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+            padj = uno_read(lambda p=para: p.getPropertyValue("ParaAdjust"), 0)
+            if isinstance(padj, int) and padj not in (0, 5):
+                return RangeObject("formatted_table", label, tbl_name, "OBJECT_IN_REPLACE_RANGE")
+    return None
 
 
 def _classify_frame_content(obj: Any) -> RangeObject:
@@ -888,6 +984,18 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
     def _index_name(doc_idx: Any, fallback: str) -> str:
         return uno_read(lambda: str(doc_idx.getName() or ""), "") or fallback
 
+    def _section_has_layout(sec: Any) -> bool:
+        cols = uno_read(lambda: sec.getPropertyValue("TextColumns").getColumnCount(), 0)
+        if isinstance(cols, int) and cols > 1:
+            return True
+        return any(
+            isinstance(val, int) and val != 0
+            for val in (
+                uno_read(lambda p=prop: sec.getPropertyValue(p), 0)
+                for prop in ("SectionLeftMargin", "SectionRightMargin")
+            )
+        )
+
     start_secs = _sections_at(start)
     end_secs = _sections_at(end)
     for section in (*start_secs, *end_secs):
@@ -956,6 +1064,8 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
                 lambda: parent.getName() in start_names and parent.getName() in end_names, False
             ):
                 _add(RangeObject("nested_section", f"nested section {name!r}", name, "SECTION_BOUNDARY"))
+            elif _section_has_layout(section):
+                _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
             else:
                 _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
 
@@ -972,6 +1082,8 @@ def _inventory_range_portions(
     *,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
+    include_first_break: bool = False,
+    check_table_formatting: bool = False,
 ) -> list[RangeObject]:
     """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
     text = uno_read(lambda: text_range.getText(), None)
@@ -993,8 +1105,20 @@ def _inventory_range_portions(
     elems = list(iter_elements(enum))
     single_para = len(elems) == 1 and not supports_service(elems[0], "com.sun.star.text.TextTable")
     out: list[RangeObject] = []
-    for elem in elems:
+    for idx, elem in enumerate(elems):
+        if idx > 0 or include_first_break:
+            bt = _break_type_value(elem)
+            if bt:
+                out.append(RangeObject("page_break", f"page/column break ({bt})", bt, "OBJECT_IN_REPLACE_RANGE"))
+            if idx > 0:
+                pd = _page_desc_name(elem)
+                if pd:
+                    out.append(RangeObject("page_break", f"page-style break ({pd!r})", pd, "OBJECT_IN_REPLACE_RANGE"))
         if supports_service(elem, "com.sun.star.text.TextTable"):
+            if check_table_formatting:
+                tbl_obj = _table_formatting_object(elem)
+                if tbl_obj is not None:
+                    out.append(tbl_obj)
             if recurse_tables:
                 cell_names: list[Any] = uno_read(lambda: list(elem.getCellNames()), [])
                 for cell_name in cell_names:
@@ -1032,6 +1156,8 @@ def inventory_range_objects(
     check_portions: bool = True,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
+    include_first_break: bool = False,
+    check_table_formatting: bool = False,
 ) -> list[RangeObject]:
     """Return every non-text object and section hazard held by *text_range* in order.
 
@@ -1049,12 +1175,19 @@ def inventory_range_objects(
                 text_range,
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
+                include_first_break=include_first_break,
+                check_table_formatting=check_table_formatting,
             )
         )
     return items
 
 
-def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: bool) -> EditLock | None:
+def _section_lock_from_objects(
+    objects: Sequence[RangeObject],
+    *,
+    replacing: bool,
+    full_document: bool = False,
+) -> EditLock | None:
     """Turn the first blocking section or index hazard in *objects* into an ``EditLock``.
 
     When *replacing* is False (formatting, style changes, or non-replace inserts), enclosed
@@ -1090,7 +1223,7 @@ def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: boo
                 f"The edit touches or encloses the section {obj.name!r}, which is linked to another source "
                 "and is overwritten from it when the link updates; nothing was changed. Edit text outside "
                 "it or tell the user to edit the source."))
-        if replacing and obj.kind in ("section_boundary", "nested_section"):
+        if replacing and not full_document and obj.kind in ("section_boundary", "nested_section"):
             if obj.kind == "nested_section":
                 msg = (
                     f"The edit encloses the nested section {obj.name!r}, which replacing would delete; "
@@ -1103,6 +1236,12 @@ def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: boo
                     "section separately."
                 )
             return EditLock("SECTION_BOUNDARY", obj.name, msg)
+        if full_document and obj.kind == "formatted_section":
+            return EditLock("SECTION_BOUNDARY", obj.name, (
+                f"The document contains section {obj.name!r} with columns or indents, which "
+                "target='full_document' cannot rebuild; nothing was changed. Edit text inside or "
+                "around the section with target='search' instead."
+            ))
     return None
 
 
@@ -1151,6 +1290,9 @@ def range_replace_lock(
     check_sections: bool = True,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
+    include_first_break: bool = False,
+    check_table_formatting: bool = True,
+    full_document: bool = False,
     replacing: bool = True,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
@@ -1173,12 +1315,16 @@ def range_replace_lock(
                 check_portions=True,
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
+                include_first_break=include_first_break,
+                check_table_formatting=check_table_formatting,
             )
         )
     if not objects:
         return None
     if check_sections:
-        sec_lock = _section_lock_from_objects(objects, replacing=replacing)
+        sec_lock = _section_lock_from_objects(
+            objects, replacing=replacing, full_document=full_document,
+        )
         if sec_lock is not None:
             return sec_lock
     carried_images = image_placeholders.carried_image_names(content, doc)

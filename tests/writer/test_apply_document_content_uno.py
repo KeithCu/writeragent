@@ -5,6 +5,7 @@
 """Native UNO integration tests for view-selection preservation in apply_document_content."""
 
 import uno
+from com.sun.star.style.BreakType import PAGE_BEFORE
 
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -4196,3 +4197,99 @@ def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_u
         assert doc.getGraphicObjects().getCount() == 1
     finally:
         save({flag: prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted_tables_uno(ctx, doc):
+    """R4: full_document (and multi-block search) refuses page breaks, formatted sections, and formatted tables."""
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    # 1. PAGE-01 / PAGE-02: page breaks and PageDescName switches after paragraph 1.
+    seed_styled_body(doc, [("Standard", "Alpha one"), ("Standard", "Beta two"), ("Standard", "Gamma three")])
+    paras = body_paragraphs(doc.getText())
+    paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
+    paras[2].setPropertyValue("PageDescName", "Landscape")
+    read = GetDocumentContent().execute(tctx, scope="full")
+    assert read.get("status") == "ok", read
+    res_pb = tool.execute(tctx, target="full_document", content=read["content"])
+    assert res_pb.get("status") == "error", res_pb
+    assert res_pb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_pb
+    assert "page" in res_pb.get("message", "").lower(), res_pb
+
+    # Multi-block search covering paragraph 2's break refuses; single-para search on paragraph 2 succeeds.
+    res_mb = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha one\nBeta two",
+        content=["<p>Alpha one</p>", "<p>Beta 2wo</p>"],
+    )
+    assert res_mb.get("status") == "error", res_mb
+    assert res_mb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb
+    res_single = tool.execute(tctx, target="search", old_content="Beta two", content="Beta 2wo")
+    assert res_single.get("status") == "ok", res_single
+
+    # 2. PAGE-06: multi-column section is refused by full_document with SECTION_BOUNDARY.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Lead"), ("Standard", "Cols one"), ("Standard", "Cols two"), ("Standard", "Tail")])
+    paras = body_paragraphs(doc.getText())
+    text = doc.getText()
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("SecCols")
+    text.insertTextContent(sec_cur, sec, True)
+    tcols = sec.getPropertyValue("TextColumns")
+    tcols.setColumnCount(2)
+    sec.setPropertyValue("TextColumns", tcols)
+    res_sec = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_sec.get("status") == "error", res_sec
+    assert res_sec.get("code") == "SECTION_BOUNDARY", res_sec
+    assert "SecCols" in res_sec.get("message", ""), res_sec
+
+    # 3. TABLES-01 / TABLES-02 / TABLES-10: formatted or formula tables are refused by full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before table"), ("Standard", "After table")])
+    tbl = insert_named_table(doc, "CalcFees", 2, 2, {"A1": "Item", "B1": "Amount"}, at=body_paragraphs(text)[0].getEnd())
+    tbl.setPropertyValue("RepeatHeadline", True)
+    tbl.setPropertyValue("HeaderRowCount", 1)
+    tbl.getCellByName("A2").setValue(10.0)
+    tbl.getCellByName("B2").setFormula("=<A2>*2")
+    res_tbl = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_tbl.get("status") == "error", res_tbl
+    assert res_tbl.get("code") == "OBJECT_IN_REPLACE_RANGE", res_tbl
+    assert "CalcFees" in res_tbl.get("message", ""), res_tbl
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_numbering_lost_warns_when_labels_change_uno(ctx, doc):
+    """HEADINGS-03: NUMBERING_LOST warns when an unnumbered heading gains a number on full_document."""
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+    from tests.writer.doc_builders import body_paragraphs, seed_styled_body
+
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "Chapter One"),
+            ("Heading 1", "Recitals"),
+            ("Heading 1", "Chapter Two"),
+        ],
+    )
+    enable_chapter_numbering(doc, suffix=".")
+    paras = body_paragraphs(doc.getText())
+    paras[1].setPropertyValue("NumberingIsNumber", False)
+    assert [p.getPropertyValue("ListLabelString") for p in paras] == ["1.", "", "2."]
+
+    tctx = native_writer_tool_context(doc, ctx)
+    got = GetDocumentContent().execute(tctx, scope="full")
+    assert got.get("status") == "ok", got
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=got["content"])
+    assert res.get("status") == "ok", res
+    warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
+    assert len(warnings) == 1, res

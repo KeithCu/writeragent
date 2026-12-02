@@ -3370,3 +3370,48 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     with pytest.raises(ToolExecutionError) as exc_info:
         html_import._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
+    from types import SimpleNamespace
+    from plugin.writer import html_import
+
+    p0 = _fake_para([_fake_portion("Text", "First")])
+    p0.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
+    p1 = _fake_para([_fake_portion("Text", "Second")])
+    p1.getPropertyValue.side_effect = lambda k: "Landscape" if k == "PageDescName" else None
+
+    tbl = MagicMock()
+    tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    tbl.getName.return_value = "FeesTable"
+    tbl.getPropertyValue.side_effect = lambda k: True if k == "RepeatHeadline" else (
+        1 if k == "HeaderRowCount" else (-1 if k == "BackColor" else (6 if k == "HoriOrient" else (0 if "Margin" in k else (True if k == "Split" else ""))))
+    )
+    tbl.getCellNames.return_value = []
+    tbl.getRows.return_value.getCount.return_value = 0
+    tbl.getColumns.return_value.getCount.return_value = 0
+
+    text = MagicMock()
+    cur = MagicMock()
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1])
+    text.createTextCursorByRange.return_value = cur
+    text.compareRegionStarts.return_value = 1
+    rng = MagicMock()
+    rng.getText.return_value = text
+
+    without_first = html_import.inventory_range_objects(
+        None, rng, check_sections=False, check_table_formatting=True,
+    )
+    assert [(o.kind, o.name) for o in without_first] == [
+        ("formatted_table", "FeesTable"),
+        ("page_break", "Landscape"),
+    ]
+
+    with_first = html_import.inventory_range_objects(
+        None, rng, check_sections=False, include_first_break=True, check_table_formatting=True,
+    )
+    assert [(o.kind, o.name) for o in with_first] == [
+        ("page_break", "PAGE_BEFORE"),
+        ("formatted_table", "FeesTable"),
+        ("page_break", "Landscape"),
+    ]

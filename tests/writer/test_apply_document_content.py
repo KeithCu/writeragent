@@ -2012,3 +2012,47 @@ def test_anchor_overlap_returns_anchor_overlap_code() -> None:
         )
     assert res["status"] == "error"
     assert res["code"] == "ANCHOR_OVERLAP"
+
+
+def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
+    """HEADINGS-03 / LISTS-03: NUMBERING_LOST warns when labels change even if count does not drop."""
+    from types import SimpleNamespace
+    from plugin.writer import apply_document_content
+
+    ctx = _edit_ctx()
+    for before_labels, after_labels, expect_warn in (
+        (["1", "2", "3"], ["1", "2", "3", "4"], True),
+        (["(a)", "(b)"], ["1.", "2."], True),
+        (["1.", "2."], ["1.", "2."], False),
+    ):
+        with patch.object(
+            apply_document_content,
+            "_numbered_paragraph_labels",
+            side_effect=[before_labels, after_labels],
+        ), patch("plugin.writer.html_import.range_replace_lock", return_value=None), \
+             patch("plugin.writer.html_import.replace_full_document", return_value=SimpleNamespace(tables_added=0, links_retargeted=0, stale_links=0)), \
+             patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=False), \
+             patch("plugin.writer.apply_document_content.retarget_renamed_links", return_value=(0, 0)), \
+             patch("plugin.writer.html_import_styles.summarize_written_blocks", return_value={"paragraph_count": len(after_labels), "headings": []}), \
+             patch("plugin.writer.html_import_styles.attach_write_report", side_effect=lambda res, _rep: res):
+            res = ApplyDocumentContent().execute(ctx, target="full_document", content="<p>A</p>")
+        assert res["status"] == "ok", res
+        warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
+        assert bool(warnings) is expect_warn, (before_labels, after_labels, res)
+
+
+def test_full_document_refuses_via_shared_inventory_gate() -> None:
+    """R4: full_document delegates page breaks, sections, and formatted tables to range_replace_lock."""
+    from plugin.writer import html_import
+
+    ctx = _edit_ctx()
+    lock = html_import.EditLock("OBJECT_IN_REPLACE_RANGE", "page/column break (PAGE_BEFORE)", "Cannot replace")
+    with patch("plugin.writer.html_import.range_replace_lock", return_value=lock) as mock_lock, \
+         patch("plugin.writer.html_import.replace_full_document") as mock_replace:
+        res = ApplyDocumentContent().execute(ctx, target="full_document", content="<p>New</p>")
+    assert res["status"] == "error"
+    assert res["code"] == "OBJECT_IN_REPLACE_RANGE"
+    mock_replace.assert_not_called()
+    assert mock_lock.call_args.kwargs["check_sections"] is True
+    assert mock_lock.call_args.kwargs["full_document"] is True
+    assert mock_lock.call_args.kwargs["include_first_break"] is True

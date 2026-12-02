@@ -243,12 +243,8 @@ def _raise_if_document_index(doc: Any) -> None:
         )
 
 
-def _has_list_label(para: Any) -> bool:
-    return bool(uno_read(lambda: para.getPropertyValue("ListLabelString"), ""))
-
-
-def _numbered_paragraph_count(doc: Any, limit: int | None = None) -> int:
-    """Count top-level non-table paragraphs with a ``ListLabelString``
+def _numbered_paragraph_labels(doc: Any, limit: int | None = None) -> list[str]:
+    """Return non-empty ``ListLabelString`` values of top-level non-table paragraphs in order
     (``FN_UNO_PARA_NUM_STRING``, ``sw/source/core/unocore/unocrsrhelper.cxx``).
 
     ``summarize_written_blocks`` counts only top-level slots (``_BlockLoStyleExtractor`` in
@@ -261,7 +257,12 @@ def _numbered_paragraph_count(doc: Any, limit: int | None = None) -> int:
     )
     if limit is not None:
         paras = itertools.islice(paras, limit)
-    return sum(1 for el in paras if _has_list_label(el))
+    labels: list[str] = []
+    for el in paras:
+        label = str(uno_read(lambda: el.getPropertyValue("ListLabelString"), "") or "")
+        if label:
+            labels.append(label)
+    return labels
 
 
 def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, ranges: list[Any]) -> None:
@@ -1470,7 +1471,7 @@ class ApplyDocumentContent(ToolBase):
         # table disposes its pictures so they can no longer be read.
         captured = image_placeholders.capture_placeholder_images(ctx.doc, content)
         headings = document_headings(ctx.doc)
-        numbered_before = _numbered_paragraph_count(ctx.doc)
+        labels_before = _numbered_paragraph_labels(ctx.doc)
 
         def replace() -> html_import_styles.WriteReport:
             # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
@@ -1481,9 +1482,11 @@ class ApplyDocumentContent(ToolBase):
                     ctx.doc,
                     list(covering_cursors(ctx.doc.getText())),
                     content=content,
-                    check_sections=False,
+                    check_sections=True,
+                    full_document=True,
                     recurse_tables=True,
                     include_paragraph_anchored=True,
+                    include_first_break=True,
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
@@ -1520,16 +1523,27 @@ class ApplyDocumentContent(ToolBase):
         }
         if own_format:
             _flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
-        if numbered_before:
+        if labels_before:
             # A recorded replace imports into a fresh paragraph before the struck old text,
             # so the first paragraph_count body paragraphs are the new ones.
-            numbered_after = _numbered_paragraph_count(ctx.doc, summary["paragraph_count"])
-            if numbered_after < numbered_before:
+            labels_after = _numbered_paragraph_labels(ctx.doc, summary["paragraph_count"])
+            if labels_after != labels_before:
+                numbered_before = len(labels_before)
+                numbered_after = len(labels_after)
+                if numbered_after < numbered_before:
+                    detail = (
+                        f"{numbered_before} paragraphs had list or clause numbers before this write "
+                        f"and {numbered_after} have them now"
+                    )
+                else:
+                    detail = (
+                        f"list or clause number labels changed across this write "
+                        f"({numbered_before} numbered before, {numbered_after} now)"
+                    )
                 append_warnings(res, [{
                     "code": NUMBERING_LOST,
                     "message": (
-                        f"{numbered_before} paragraphs had list or clause numbers before this write "
-                        f"and {numbered_after} have them now: target='full_document' restores "
+                        f"{detail}: target='full_document' restores "
                         "paragraph styles but not numbering set on the paragraphs themselves, as "
                         "in Word clause numbering (1.1, 1.2). To keep those numbers, make changes "
                         "with target='search' (old_content, or start_anchor and end_anchor) instead "
@@ -1609,6 +1623,7 @@ class ApplyDocumentContent(ToolBase):
                     content=content,
                     check_sections=False,
                     recurse_tables=True,
+                    check_table_formatting=False,
                 )
             ) is not None:
                 return obj_lock.error()
