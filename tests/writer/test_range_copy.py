@@ -1,4 +1,5 @@
 """Unit tests for plugin/writer/range_copy.py."""
+from typing import Any
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -12,8 +13,12 @@ from plugin.tests.testing_utils import FakeUnoEnum
 @pytest.fixture(autouse=True)
 def _clear_scratch_style_holds():
     rc._scratch_style_holds.clear()
+    rc._synced_scratch_styles.clear()
+    rc._synced_scratch_doc_props.clear()
     yield
     rc._scratch_style_holds.clear()
+    rc._synced_scratch_styles.clear()
+    rc._synced_scratch_doc_props.clear()
 
 
 def test_copy_cell_xtext_copies_direct_char_formatting() -> None:
@@ -858,3 +863,253 @@ def test_cells_all_tracked_deleted_accepts_struck_marker_without_raw_text():
 
         td_cls.return_value.state_at.side_effect = _state_blank
         assert cells_all_tracked_deleted([cell], MagicMock()) is False
+
+
+def test_writer_cell_name_roundtrips_with_writer_cell_position():
+    for col, row, expected in (
+        (0, 0, "A1"),
+        (25, 0, "Z1"),
+        (26, 2, "a3"),
+        (51, 9, "z10"),
+        (52, 0, "AA1"),
+        (53, 4, "AB5"),
+    ):
+        name = rc._writer_cell_name(col, row)
+        assert name == expected
+        assert rc.writer_cell_position(name) == (col, row)
+
+
+def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(monkeypatch):
+    from types import SimpleNamespace
+
+    def _sep(pos: int) -> Any:
+        return SimpleNamespace(Position=pos, IsVisible=True)
+
+    def _fake_table(row_seps: list[list[int]], names: list[str], row_spans: dict[str, int]) -> Any:
+        rows = MagicMock()
+        rows.getCount.return_value = len(row_seps)
+        row_objs = []
+        for seps in row_seps:
+            r = MagicMock()
+            r.getPropertyValue.side_effect = lambda p, s=seps: tuple(_sep(x) for x in s) if p == "TableColumnSeparators" else None
+            row_objs.append(r)
+        rows.getByIndex.side_effect = lambda i: row_objs[i]
+        tbl = MagicMock()
+        tbl.getPropertyValue.side_effect = lambda p: 10000 if p == "TableColumnRelativeSum" else None
+        tbl.getRows.return_value = rows
+        tbl.getCellByName.side_effect = lambda n: SimpleNamespace(
+            getPropertyValue=lambda p, name=n: row_spans.get(name, 1) if p == "RowSpan" else None
+        )
+        return tbl
+
+    # Plain rectangular grid returns None (no merge replay needed).
+    plain = _fake_table([[5000], [5000]], ["A1", "B1", "A2", "B2"], {})
+    assert rc._table_merge_plan(plain, 2, ["A1", "B1", "A2", "B2"]) is None
+
+    # Old-model split cells (dot names) return None.
+    assert rc._table_merge_plan(plain, 2, ["A1.1.1", "B1"]) is None
+
+    # Staggered merge: C1:C2 vertical + A2:B2 horizontal on a 2x3 grid.
+    staggered = _fake_table(
+        [[3333, 6666], [6666]],
+        ["A1", "B1", "C1", "A2"],
+        {"C1": 2},
+    )
+    plan = rc._table_merge_plan(staggered, 2, ["A1", "B1", "C1", "A2"])
+    assert plan is not None
+    n_grid_cols, x_grid, rel_sum, merges = plan
+    assert n_grid_cols == 3
+    assert x_grid == [0, 3333, 6666, 10000]
+    assert rel_sum == 10000
+    assert set(merges) == {(0, 2, 1, 2), (1, 0, 1, 1)}
+
+    monkeypatch.setattr(rc.uno, "createUnoStruct", lambda _name: SimpleNamespace(Position=0, IsVisible=False))
+    merged_pairs: list[tuple[str, str]] = []
+
+    class _FakeCursor:
+        def __init__(self, start: str):
+            self.start = start
+            self.end = start
+
+        def gotoCellByName(self, end: str, _expand: bool) -> bool:
+            self.end = end
+            return True
+
+        def mergeRange(self) -> bool:
+            merged_pairs.append((self.start, self.end))
+            return True
+
+    dest_table = MagicMock()
+    dest_table.getPropertyValue.return_value = 10000
+    dest_table.createCursorByCellName.side_effect = _FakeCursor
+    rc._apply_table_merges(dest_table, 2, n_grid_cols, x_grid, rel_sum, merges)
+    assert merged_pairs == [("C1", "C2"), ("A2", "B2")]
+
+
+def test_copy_field_into_scratch_handles_getref_docinfo_and_user_master():
+    from types import SimpleNamespace
+
+    src_doc = MagicMock()
+    dest_doc = MagicMock()
+    dest_text = MagicMock()
+    dest_cursor = MagicMock()
+
+    # 1. GetReference in scratch doc returns False without inserting a broken field.
+    ref = MagicMock()
+    ref.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.GetReference"]
+    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, ref, src_doc=src_doc) is False
+    dest_doc.createInstance.assert_not_called()
+
+    # Same-doc GetReference clones SourceName / ReferenceFieldSource / ReferenceFieldPart.
+    ref_vals = {"SourceName": "_Ref1", "ReferenceFieldSource": 2, "ReferenceFieldPart": 2, "SequenceNumber": 0}
+    ref.getPropertyValue.side_effect = lambda p: ref_vals[p] if p in ref_vals else (_ for _ in ()).throw(KeyError(p))
+    same_clone = MagicMock()
+    src_doc.createInstance.return_value = same_clone
+    assert rc._copy_field_into(src_doc, dest_text, dest_cursor, ref, src_doc=src_doc) is True
+    set_props = {c.args[0]: c.args[1] for c in same_clone.setPropertyValue.call_args_list}
+    assert set_props["SourceName"] == "_Ref1"
+    assert set_props["ReferenceFieldPart"] == 2
+
+    # 2. docinfo.Custom in scratch doc syncs DocumentProperties + UserDefinedProperties and sets Name.
+    src_udp = MagicMock()
+    src_udp.getPropertySetInfo.return_value.getProperties.return_value = [SimpleNamespace(Name="Matter")]
+    src_udp.getPropertyValue.side_effect = lambda n: "M-1234" if n == "Matter" else None
+    src_dp = SimpleNamespace(
+        Title="T", Subject="", Description="Desc", Author="", ModifiedBy="", PrintedBy="",
+        Keywords=("k1",), CreationDate=None, ModificationDate=None, PrintDate=None,
+        EditingCycles=1, EditingDuration=None, TemplateName="",
+        getUserDefinedProperties=lambda: src_udp,
+    )
+    dest_udp = MagicMock()
+    dest_udp.getPropertySetInfo.return_value.hasPropertyByName.return_value = False
+    dest_dp = SimpleNamespace(
+        Title="", Subject="", Description="", Author="", ModifiedBy="", PrintedBy="",
+        Keywords=(), CreationDate=None, ModificationDate=None, PrintDate=None,
+        EditingCycles=0, EditingDuration=None, TemplateName="",
+        getUserDefinedProperties=lambda: dest_udp,
+    )
+    src_doc.getDocumentProperties.return_value = src_dp
+    dest_doc.getDocumentProperties.return_value = dest_dp
+
+    custom_src = MagicMock()
+    custom_src.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.docinfo.Custom"]
+    custom_src.getPropertyValue.side_effect = lambda p: {"Name": "Matter", "IsFixed": False}[p] if p in ("Name", "IsFixed") else (_ for _ in ()).throw(KeyError(p))
+    custom_src.getPresentation.return_value = "M-1234"
+    custom_clone = MagicMock()
+    custom_clone.getPresentation.return_value = "M-1234"
+    dest_doc.createInstance.return_value = custom_clone
+
+    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, custom_src, src_doc=src_doc) is True
+    assert dest_dp.Title == "T"
+    assert dest_dp.Description == "Desc"
+    dest_udp.addProperty.assert_called_once_with("Matter", 0, "M-1234")
+    custom_clone.setPropertyValue.assert_any_call("Name", "Matter")
+
+    # 3. User field in scratch doc creates and attaches its TextFieldMaster.
+    src_master = MagicMock()
+    src_master.getPropertyValue.side_effect = lambda p: {"Name": "Client", "Content": "Acme"}[p] if p in ("Name", "Content") else (_ for _ in ()).throw(KeyError(p))
+    user_src = MagicMock()
+    user_src.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.User"]
+    user_src.getTextFieldMaster.return_value = src_master
+    user_src.getPropertyValue.side_effect = lambda p: False if p == "IsFixed" else (_ for _ in ()).throw(KeyError(p))
+    user_src.getPresentation.return_value = "Acme"
+
+    dest_masters = MagicMock()
+    dest_masters.hasByName.return_value = False
+    dest_doc.getTextFieldMasters.return_value = dest_masters
+    dest_master = MagicMock()
+    user_clone = MagicMock()
+    user_clone.getPresentation.return_value = "Acme"
+    dest_doc.createInstance.side_effect = lambda svc: dest_master if "fieldmaster" in svc else user_clone
+
+    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, user_src, src_doc=src_doc) is True
+    dest_master.setPropertyValue.assert_any_call("Name", "Client")
+    dest_master.setPropertyValue.assert_any_call("Content", "Acme")
+    master_props = [c.args[0] for c in dest_master.setPropertyValue.call_args_list]
+    assert "Value" not in master_props
+    user_clone.attachTextFieldMaster.assert_called_once_with(dest_master)
+
+    # 4. Non-header-spec field that renders empty in scratch is removed so caller writes presentation text.
+    broken_clone = MagicMock()
+    broken_clone.getPresentation.return_value = ""
+    dest_doc.createInstance.side_effect = None
+    dest_doc.createInstance.return_value = broken_clone
+    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, custom_src, src_doc=src_doc) is False
+    dest_text.removeTextContent.assert_called_once_with(broken_clone)
+
+
+def test_apply_temp_para_style_syncs_existing_builtin_and_releases_caches():
+    from types import SimpleNamespace
+
+    src_standard = MagicMock()
+    src_standard.getParentStyle.return_value = ""
+    src_standard.getPropertyValue.side_effect = lambda p: 282 if p == "ParaBottomMargin" else 0
+    src_standard.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+
+    src_tb = MagicMock()
+    src_tb.getParentStyle.return_value = "Standard"
+    src_tb.getPropertyValue.side_effect = lambda p: 212 if p == "ParaBottomMargin" else 0
+    src_tb.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+
+    dst_standard = MagicMock()
+    dst_standard.getPropertyValue.side_effect = lambda p: 0
+    dst_tb = MagicMock()
+    dst_tb.getPropertyValue.side_effect = lambda p: 247 if p == "ParaBottomMargin" else 0
+
+    src_family = MagicMock()
+    src_family.hasByName.side_effect = lambda n: n in ("Standard", "Text body")
+    src_family.getByName.side_effect = lambda n: src_standard if n == "Standard" else src_tb
+
+    dst_family = MagicMock()
+    dst_family.hasByName.side_effect = lambda n: n in ("Standard", "Text body")
+    dst_family.getByName.side_effect = lambda n: dst_standard if n == "Standard" else dst_tb
+
+    src_doc = MagicMock()
+    src_doc.getStyleFamilies.return_value.getByName.return_value = src_family
+    temp_doc = MagicMock()
+    temp_doc.getStyleFamilies.return_value.getByName.return_value = dst_family
+    cursor = MagicMock()
+
+    assert rc.apply_temp_para_style(temp_doc, cursor, "Text body", src_doc=src_doc) is True
+    dst_standard.setPropertyValue.assert_called_once_with("ParaBottomMargin", 282)
+    dst_tb.setPropertyValue.assert_called_once_with("ParaBottomMargin", 212)
+    assert id(temp_doc) in rc._synced_scratch_styles
+
+    rc.release_scratch_style_holds(temp_doc)
+    assert id(temp_doc) not in rc._synced_scratch_styles
+    assert id(temp_doc) not in rc._synced_scratch_doc_props
+
+
+def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
+    fn_portion = MagicMock()
+    fn_portion.getPropertyValue.side_effect = lambda p: "Footnote" if p == "TextPortionType" else None
+    text_portion = MagicMock()
+    text_portion.getPropertyValue.side_effect = lambda p: "Text" if p == "TextPortionType" else None
+    ref_field = MagicMock()
+    ref_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.GetReference"]
+    ref_field.getPropertyValue.side_effect = lambda p: "_Ref5" if p == "SourceName" else None
+    ref_portion = MagicMock()
+    ref_portion.getPropertyValue.side_effect = lambda p: "TextField" if p == "TextPortionType" else ref_field
+
+    portions = [(fn_portion, "2"), (text_portion, " mid "), (ref_portion, "Target")]
+    dest_text = MagicMock()
+    cursors: list[MagicMock] = []
+
+    def _new_cur():
+        c = MagicMock()
+        cursors.append(c)
+        return c
+
+    dest_text.createTextCursor.side_effect = _new_cur
+    src_doc, dest_doc, para = MagicMock(), MagicMock(), MagicMock()
+
+    with (
+        patch.object(rc, "_copy_footnote_into", return_value=True) as mock_fn,
+        patch.object(rc, "clone_graphics", return_value=0),
+    ):
+        rc.clone_window_objects(src_doc, para, portions, dest_doc, dest_text, 0, 12, TrackedDeletions(MagicMock()))
+
+    # Reverse order: GetReference at [6..12) gets HyperLinkURL first, then Footnote at [0..1).
+    cursors[0].setPropertyValue.assert_called_once_with("HyperLinkURL", "#_Ref5")
+    mock_fn.assert_called_once()
+    assert mock_fn.call_args.kwargs["absorb"] is True

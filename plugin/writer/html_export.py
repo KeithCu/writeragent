@@ -110,7 +110,12 @@ _FRAME_IMG_AHEAD = (
     r'(?=[^>]*>(?:%s<(?:div|span)\b[^>]*\bid="(?P<picture>[^"]+)"[^>]*>'
     r"\s*(?:<p\b[^>]*>\s*)?<img\b)?)"
 ) % FRAME_HEAD
-_ANCHOR_HREF_RE = re.compile(r'(<a\b[^>]*?\bhref=")([^"]*)(")' + _FRAME_IMG_AHEAD, re.IGNORECASE)
+# Skip footnote/endnote internal anchors (#ftnN, #body_ftnN, #endN, #body_endN)
+# so cloned notes in scratch docs do not consume text hyperlink URLs.
+_ANCHOR_HREF_RE = re.compile(
+    r'(<a\b[^>]*?\bhref=")(?!#(?:body_)?(?:ftn|end)\d+")([^"]*)(")' + _FRAME_IMG_AHEAD,
+    re.IGNORECASE,
+)
 
 
 def strip_embedded_image_data(html: str) -> str:
@@ -822,7 +827,7 @@ def _copy_window_to_scratch(
             temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
             src_style = range_copy.source_style(model, style, style_cache) if applied else None
             range_copy.paint_direct_formatting(el, portions, temp_text, trim_start, trim_end, src_style)
-            range_copy.clone_window_graphics(el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
+            range_copy.clone_window_objects(model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
         else:
             _copy_formula_runs(
                 portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records
