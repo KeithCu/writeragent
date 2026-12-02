@@ -1239,6 +1239,8 @@ def test_name_map_sections_and_bookmark_xrefs_roundtrip_uno(ctx, doc):
     assert 'href="#9Lead"' in exported, exported
 
     tctx = native_writer_tool_context(doc, ctx)
+    # Clear the source doc first: untracked full_document refuses range bookmarks and GetReference fields.
+    text.setString("")
     res = ApplyDocumentContent().execute(tctx, target="full_document", content=exported)
     assert res.get("status") == "ok", res
     warnings = res.get("warnings") or []

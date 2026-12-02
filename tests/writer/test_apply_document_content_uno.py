@@ -29,6 +29,7 @@ from tests.writer.doc_builders import (
     tagged_runs,
 )
 from tests.writer.roundtrip import roundtrip
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
@@ -4148,7 +4149,6 @@ def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_u
     import base64
     import os
     import tempfile
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.framework.config import get_config, save
     from plugin.writer.html_export import document_to_content
 

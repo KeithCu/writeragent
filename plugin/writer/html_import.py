@@ -1181,7 +1181,7 @@ def range_replace_lock(
         sec_lock = _section_lock_from_objects(objects, replacing=replacing)
         if sec_lock is not None:
             return sec_lock
-    carried_images = image_placeholders.carried_image_names(content)
+    carried_images = image_placeholders.carried_image_names(content, doc)
     carried_fields = field_restore.carried_field_counts(content)
     carried_bookmarks = _carried_anchor_ids(content)
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
