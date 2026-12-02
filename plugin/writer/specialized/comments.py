@@ -788,7 +788,10 @@ def _read_annotation(
             if undo_mgr is not None:
                 undo_mgr.unlock()
             if not was_modified:
-                uno_read(lambda: doc.setModified(False), None)
+                try:
+                    doc.setModified(False)
+                except Exception as exc:
+                    reraise_if_disposed(exc)
 
     try:
         dt = field.getPropertyValue("DateTimeValue")

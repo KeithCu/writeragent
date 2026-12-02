@@ -2813,3 +2813,30 @@ def test_table_set_cell_multi_paragraph_plain_and_rich_refusal_uno(ctx, doc):
     assert res_rich["code"] == "RICH_CONTENT_NOT_SUPPORTED", res_rich
     assert "more than plain text" in res_rich["message"], res_rich
     assert _cell_para_texts(b1) == ["See terms", "Second line"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_multi_paragraph_in_tracked_inserted_row_rejects_cleanly_uno(ctx, doc):
+    """Writing multi-paragraph text into a tracked-inserted row keeps the U+200D anchor so Reject All removes the row."""
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = insert_named_table(doc, "InsRowMultiTbl", 2, 2)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        ins = ManageTableStructure().execute_safe(
+            tool_ctx, action="insert", axis="row", name="InsRowMultiTbl", index=2
+        )
+        assert ins["status"] == "ok", ins
+        assert tbl.getRows().getCount() == 3
+
+        res = TableSetCell().execute_safe(
+            tool_ctx, name="InsRowMultiTbl", cell="B3", text="Acme LLP\n1 Main Street"
+        )
+        assert res["status"] == "ok", res
+        assert res.get("tracked") is True, res
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    reject_all_changes(doc, ctx)
+    assert tbl.getRows().getCount() == 2

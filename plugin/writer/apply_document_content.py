@@ -913,9 +913,10 @@ class ApplyDocumentContent(ToolBase):
                     session, doc,
                     replace_html,
                     original_preview=original, proposed_preview=plain)
-            # SwXCell::setString (sw_setString, unotbl.cxx) clears RES_BOXATR_VALUE and
-            # RES_BOXATR_FORMULA; an in-place cursor replace leaves them intact so Writer
-            # recomputes the old value on .odt reload.
+            # The in-place replace runs first to preserve run formatting where possible;
+            # SwXCell::setString (sw_setString, unotbl.cxx) then runs as a second mutation to
+            # clear RES_BOXATR_VALUE and RES_BOXATR_FORMULA (so .odt reload does not revert to the
+            # old number), at the cost of flattening runs inside a number or formula cell.
             if cell is not None and is_value_cell and fmt != html_import_styles.FORMATTING_UNCHANGED:
                 session.record_mutation(
                     lambda: cell.setString(cell.getString()),

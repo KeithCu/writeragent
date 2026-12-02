@@ -1351,14 +1351,21 @@ def _cell_paragraphs(cell: Any) -> list[Any]:
     return [el for el in iter_elements(enum) if supports_service(el, "com.sun.star.text.Paragraph")]
 
 
-def _set_plain_cell_paragraphs(doc: Any, cell: Any, paras: list[Any], new_text: str) -> None:
+def _set_plain_cell_paragraphs(
+    doc: Any,
+    cell: Any,
+    paras: list[Any],
+    new_text: str,
+    *,
+    para0_start: Any = None,
+) -> None:
     """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs."""
     lines = new_text.split("\n")
     common = min(len(paras), len(lines))
     for i in range(common):
-        if paras[i].getString() != lines[i]:
-            cur = cell.createTextCursorByRange(paras[i].getStart())
-            cur.gotoRange(paras[i].getEnd(), True)
+        cur = cell.createTextCursorByRange(para0_start if i == 0 and para0_start is not None else paras[i].getStart())
+        cur.gotoRange(paras[i].getEnd(), True)
+        if cur.getString() != lines[i]:
             replace_preserving_format(doc, cur, lines[i], in_undo_context=True, split_author=False)
     if len(lines) > len(paras):
         cur = cell.createTextCursor()
@@ -1514,7 +1521,13 @@ class TableSetCell(ToolWriterTableBase):
                     )
                     cell.setString(new)
                 elif paras and (len(paras) > 1 or "\n" in normalized_new):
-                    _set_plain_cell_paragraphs(ctx.doc, cell, paras, normalized_new)
+                    _set_plain_cell_paragraphs(
+                        ctx.doc,
+                        cell,
+                        paras,
+                        normalized_new,
+                        para0_start=span.getStart(),
+                    )
                 else:
                     # One atomic op authored once, as index_refresh_toc_entry does: a cell replace
                     # is a single small edit, and the atomic path cannot leave a half-applied delete.
