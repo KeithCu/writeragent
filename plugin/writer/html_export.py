@@ -327,6 +327,7 @@ class _AutostyleMaps:
     overrides: dict[str, str] = field(default_factory=dict)
     list_styles: dict[str, str] = field(default_factory=dict)
     list_restarts: dict[int, int] = field(default_factory=dict)
+    bookmark_ranges: dict[str, xhtml_post.BookmarkRangeSpec] = field(default_factory=dict)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
 
@@ -341,7 +342,8 @@ def _autostyle_maps(doc: Any, fodt: str | None = None) -> _AutostyleMaps:
     values. ``list_styles`` (style/Pn -> named UNO NumberingStyleName; an autostyle whose own list
     style is automatic, ``Outline``, or empty maps to ``""``, so it does not inherit its parent's)
     and ``list_restarts`` (body li index -> start value) preserve custom numbering formats and
-    continuation vs restart.
+    continuation vs restart. ``bookmark_ranges`` maps range bookmark names to their end locations
+    (since ``xhtml/body.xsl:3307`` drops ``text:bookmark-end``).
     ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (None on failure so the caller
     walks portions); ``has_tabs`` is True when ``<text:tab`` is present (False lets the read
     side keep 8 leading spaces at paragraph start as spaces).
@@ -358,6 +360,7 @@ def _autostyle_maps(doc: Any, fodt: str | None = None) -> _AutostyleMaps:
             overrides=overrides,
             list_styles=xhtml_post.parse_fodt_list_styles(sidecar),
             list_restarts=xhtml_post.parse_fodt_list_restarts(sidecar),
+            bookmark_ranges=xhtml_post.parse_fodt_bookmark_ranges(sidecar),
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
         )
@@ -773,6 +776,7 @@ def _copy_window_to_scratch(
     deletions = TrackedDeletions(model)
     state = deletions.state_at(text)
     tables: list[Any] = []
+    open_bookmarks: dict[str, Any] = {}
     need_break = False
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -828,6 +832,16 @@ def _copy_window_to_scratch(
             temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
             src_style = range_copy.source_style(model, style, style_cache) if applied else None
             range_copy.paint_direct_formatting(el, portions, temp_text, trim_start, trim_end, src_style)
+            if not struck:
+                range_copy.clone_paragraph_bookmarks(
+                    el,
+                    temp_doc,
+                    temp_text,
+                    trim_start,
+                    trim_end,
+                    opened_in_delete=opened,
+                    open_bookmarks=open_bookmarks,
+                )
             range_copy.clone_window_objects(model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
         else:
             _copy_formula_runs(
@@ -898,9 +912,16 @@ def _export_semantic(
     owns its fallback.
     """
     xhtml = _export_xhtml(doc)
-    # Named list styles and list-restart markers live only in the flat-ODF sidecar (the XHTML
-    # export strips style:list-style-name and text:continue-numbering), so list reads need it too.
-    if read_ruby or xhtml_post.xhtml_has_paragraph_autostyle(xhtml) or "<ol" in xhtml or "<ul" in xhtml:
+    # Named list styles, list-restart markers, and range bookmark ends live only in the flat-ODF
+    # sidecar (the XHTML export strips style:list-style-name, text:continue-numbering, and
+    # text:bookmark-end), so reads holding any of those need it too.
+    if (
+        read_ruby
+        or xhtml_post.xhtml_has_paragraph_autostyle(xhtml)
+        or "<ol" in xhtml
+        or "<ul" in xhtml
+        or xhtml_post.xhtml_has_user_bookmark(xhtml)
+    ):
         maps = _autostyle_maps(doc, fodt)
     else:
         maps = _AutostyleMaps()
@@ -920,6 +941,7 @@ def _export_semantic(
             list_restarts=maps.list_restarts,
             has_tabs=maps.has_tabs,
             list_paragraphs=list_paragraphs,
+            bookmark_ranges=maps.bookmark_ranges,
         ),
         maps.has_ruby,
     )

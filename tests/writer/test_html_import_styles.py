@@ -1446,3 +1446,99 @@ def test_mark_inline_tabs_marks_text_tabs_and_skips_html_indentation():
         unchanged, hit = mark_inline_tabs(raw, "t1")
         assert hit is False, (raw, unchanged)
         assert unchanged == raw
+
+
+def test_strip_export_heading_numbers_unwraps_list_numbered_headings():
+    from plugin.writer.html_import_styles import strip_export_heading_numbers
+
+    # HEADINGS-17: body.xsl:2636-2685 wraps list-numbered heading titles in <a id="a_<label>_<title>">.
+    word_list_heading = (
+        '<h1 class="P1" style="margin-left:0cm;" data-lo-style="Heading1" data-lo-list="WWNum1">'
+        '<span class="ListLabel_20_1" style="display:block;float:left;min-width:0.762cm;">2.</span>'
+        '<a id="a_2__Services">Services</a><span class="odfLiEnd"/>\xa0</h1>'
+    )
+    stripped = strip_export_heading_numbers(word_list_heading)
+    assert 'id="a_' not in stripped
+    assert ">2.</span>Services<span class=\"odfLiEnd\"/>" in stripped
+
+    # Nested user bookmark and inline formatting inside the list-heading anchor survive unwrapping.
+    with_bookmark = (
+        '<h2 data-lo-style="Heading2" data-lo-list="WWNum1">'
+        '<span style="display:block;float:left;min-width:0.762cm;">1.1</span>'
+        '<a id="a_1_1_Meaning_of_terms"><a id="_Ref1"/><b>Meaning</b> of terms</a>'
+        '<span data-lo-bookmark-end="_Ref1"/><span class="odfLiEnd"/>\xa0</h2>'
+    )
+    stripped_bm = strip_export_heading_numbers(with_bookmark)
+    assert 'id="a_' not in stripped_bm
+    assert '<a id="_Ref1"/><b>Meaning</b> of terms<span data-lo-bookmark-end="_Ref1"/>' in stripped_bm
+
+    # Edited title or label-less list heading with data-lo-list still unwraps the export anchor.
+    edited = '<h1 data-lo-style="Heading1" data-lo-list="WWNum1"><a id="a_2__Services">Deliverables</a></h1>'
+    assert strip_export_heading_numbers(edited) == (
+        '<h1 data-lo-style="Heading1" data-lo-list="WWNum1">Deliverables</h1>'
+    )
+
+    # Automatic list style (no data-lo-list) with list label span still unwraps.
+    auto_list = (
+        '<h1><span style="display:block;float:left;min-width:0.7cm;">1.</span>'
+        '<a id="a_1__Chapter_One">Chapter One</a><span class="odfLiEnd"/>\xa0</h1>'
+    )
+    assert 'id="a_' not in strip_export_heading_numbers(auto_list)
+    assert "Chapter One" in strip_export_heading_numbers(auto_list)
+
+    # Real link or non-list heading anchor with mismatched label stays untouched.
+    link_heading = '<h1 data-lo-list="WWNum1"><a id="a_2__Services" href="#other">Services</a></h1>'
+    assert strip_export_heading_numbers(link_heading) == link_heading
+    plain_custom = '<h1><a id="a_custom">Custom</a></h1>'
+    assert strip_export_heading_numbers(plain_custom) == plain_custom
+
+
+def test_prepare_bookmarks_for_import_ranges_and_duplicates():
+    from plugin.writer.html_import_styles import (
+        WriteReport,
+        attach_write_report,
+        bookmark_end_token,
+        bookmark_start_token,
+        prepare_bookmarks_for_import,
+    )
+
+    # Range bookmark pair (self-closing and open/close forms) becomes start/end tokens.
+    html = (
+        '<p><a id="_Ref500"/>Third paragraph here.<span data-lo-bookmark-end="_Ref500"/></p>'
+        '<p><a id="OpenClose"></a>Text<span data-lo-bookmark-end="OpenClose"></span></p>'
+        '<p><a id="PointOnly"/>Stay point.</p>'
+        '<p>Orphan<span data-lo-bookmark-end="Missing"/> end.</p>'
+    )
+    prep = prepare_bookmarks_for_import(html, "n1")
+    assert prep.html == (
+        f"<p>{bookmark_start_token('n1', 0)}Third paragraph here.{bookmark_end_token('n1', 0)}</p>"
+        f"<p>{bookmark_start_token('n1', 1)}Text{bookmark_end_token('n1', 1)}</p>"
+        '<p><a id="PointOnly"/>Stay point.</p>'
+        "<p>Orphan end.</p>"
+    )
+    assert [(r.idx, r.name) for r in prep.ranges] == [(0, "_Ref500"), (1, "OpenClose")]
+    assert prep.dropped_duplicates == []
+
+    # NOTES-16: bookmark ids already existing outside the replaced range are dropped with a warning.
+    dup_html = (
+        '<p>New <a id="Existing"/>text ends.</p>'
+        '<p>Range <a id="ExistingRange"/>span<span data-lo-bookmark-end="ExistingRange"/>.</p>'
+        '<p id="Existing">Para id.</p>'
+        '<p><a id="Existing" href="https://example.com">Keep link</a></p>'
+    )
+    dup_prep = prepare_bookmarks_for_import(
+        dup_html,
+        "n2",
+        is_existing_bookmark=lambda name: name in {"Existing", "ExistingRange"},
+    )
+    assert dup_prep.html == (
+        "<p>New text ends.</p>"
+        "<p>Range span.</p>"
+        "<p>Para id.</p>"
+        '<p><a href="https://example.com">Keep link</a></p>'
+    )
+    assert dup_prep.ranges == []
+    assert dup_prep.dropped_duplicates == ["Existing", "ExistingRange"]
+
+    res = attach_write_report({"status": "ok"}, WriteReport(duplicate_bookmarks=dup_prep.dropped_duplicates))
+    assert any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" and "Existing" in w["message"] for w in res["warnings"])

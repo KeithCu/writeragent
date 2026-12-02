@@ -1178,3 +1178,103 @@ def test_xhtml_to_semantic_html_astral_style_name_emits_valid_utf8_token():
     assert 'data-lo-style="A\U0001f600B"' in out, out
     assert 'data-lo-style="A.\U0001f600B"' in out, out
     assert 'data-lo-style="A.d83d.B"' in out, out
+
+
+def test_parse_fodt_bookmark_ranges_and_semantic_emission():
+    from plugin.writer.xhtml_style_postprocess import (
+        BookmarkRangeSpec,
+        parse_fodt_bookmark_ranges,
+        xhtml_has_user_bookmark,
+        xhtml_to_semantic_html,
+    )
+
+    fodt = (
+        "<office:document><office:body><office:text>"
+        '<text:h text:style-name="Heading_20_1" text:outline-level="1">'
+        '<text:bookmark-start text:name="__RefHeading___Toc1"/>'
+        '<text:bookmark-start text:name="_Ref777"/>'
+        "Payment terms"
+        '<text:bookmark-end text:name="__RefHeading___Toc1"/>'
+        '<text:bookmark-end text:name="_Ref777"/>'
+        "</text:h>"
+        '<text:p>Alpha <text:bookmark-start text:name="RangeMark"/>beta '
+        '<text:span text:style-name="T1">gamma</text:span>'
+        '<text:bookmark-end text:name="RangeMark"/> delta.</text:p>'
+        '<text:p><text:bookmark text:name="PointOnly"/>Point para.</text:p>'
+        '<text:p>Start <text:bookmark-start text:name="MultiPara"/>line one</text:p>'
+        '<text:p>line two<text:bookmark-end text:name="MultiPara"/> tail.</text:p>'
+        '<text:p><text:bookmark-start text:name="A &amp; B"/>one '
+        '<text:bookmark-start text:name="Overlap"/>two'
+        '<text:bookmark-end text:name="A &amp; B"/> three'
+        '<text:bookmark-end text:name="Overlap"/></text:p>'
+        "</office:text></office:body></office:document>"
+    )
+    ranges = parse_fodt_bookmark_ranges(fodt)
+    assert ranges == {
+        "__RefHeading___Toc1": BookmarkRangeSpec(0, 13, True),
+        "_Ref777": BookmarkRangeSpec(0, 13, True),
+        "RangeMark": BookmarkRangeSpec(0, 10, False),
+        "MultiPara": BookmarkRangeSpec(1, 8, False),
+        "A & B": BookmarkRangeSpec(0, 7, False),
+        "Overlap": BookmarkRangeSpec(0, 9, True),
+    }
+
+    xhtml = (
+        "<html><body>"
+        '<h1 class="paragraph-Heading_20_1"><a id="a__Payment_terms"><span/></a>'
+        '<a id="__RefHeading___Toc1"/><a id="_Ref777"/>Payment terms</h1>'
+        '<p>Alpha <a id="RangeMark"/>beta <span style="font-weight:bold;">gamma</span> delta.</p>'
+        '<p><a id="PointOnly"/>Point para.</p>'
+        '<p>Start <a id="MultiPara"/>line one</p>'
+        "<p>line two tail.</p>"
+        '<p><a id="A &amp; B"/>one <a id="Overlap"/>two three</p>'
+        "</body></html>"
+    )
+    assert xhtml_has_user_bookmark(xhtml) is True
+    assert xhtml_has_user_bookmark('<html><body><h1><a id="a__Title"><span/></a>Title</h1></body></html>') is False
+
+    out = xhtml_to_semantic_html(xhtml, bookmark_ranges=ranges)
+    assert (
+        '<a id="__RefHeading___Toc1"/><a id="_Ref777"/>Payment terms'
+        '<span data-lo-bookmark-end="_Ref777"/><span data-lo-bookmark-end="__RefHeading___Toc1"/></h1>'
+    ) in out, out
+    assert (
+        '<p>Alpha <a id="RangeMark"/>beta <span style="font-weight:bold;">gamma'
+        '<span data-lo-bookmark-end="RangeMark"/></span> delta.</p>'
+    ) in out, out
+    assert '<p><a id="PointOnly"/>Point para.</p>' in out, out
+    assert 'data-lo-bookmark-end="PointOnly"' not in out, out
+    assert (
+        '<p>Start <a id="MultiPara"/>line one</p>'
+        '<p>line two<span data-lo-bookmark-end="MultiPara"/> tail.</p>'
+    ) in out, out
+    assert (
+        '<p><a id="A &amp; B"/>one <a id="Overlap"/>two'
+        '<span data-lo-bookmark-end="A &amp; B"/> three'
+        '<span data-lo-bookmark-end="Overlap"/></p>'
+    ) in out, out
+
+
+def test_bookmark_ranges_skip_list_labels_and_place_end_before_odf_li_end():
+    from plugin.writer.xhtml_style_postprocess import (
+        parse_fodt_bookmark_ranges,
+        xhtml_to_semantic_html,
+    )
+
+    fodt = (
+        "<office:document><office:body><office:text>"
+        '<text:list><text:list-item><text:h text:outline-level="1">'
+        '<text:bookmark-start text:name="_RefList"/>Services'
+        '<text:bookmark-end text:name="_RefList"/></text:h>'
+        "</text:list-item></text:list>"
+        "</office:text></office:body></office:document>"
+    )
+    xhtml = (
+        "<html><body><ol><li>"
+        '<h1 class="P1"><span style="display:block;float:left;min-width:0.7cm;">2.</span>'
+        '<a id="a_2__Services"><a id="_RefList"/>Services</a>'
+        '<span class="odfLiEnd"/>\xa0</h1>'
+        "</li></ol></body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, bookmark_ranges=parse_fodt_bookmark_ranges(fodt))
+    assert '<span data-lo-bookmark-end="_RefList"/><span class="odfLiEnd"/>' in out, out

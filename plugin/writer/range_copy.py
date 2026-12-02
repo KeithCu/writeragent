@@ -23,6 +23,7 @@ from plugin.doc.text_helpers import (
     get_string_without_tracked_deletions,
     go_right,
     iter_elements,
+    iter_portions,
     textfield_service_name,
     visible_portions,
 )
@@ -965,6 +966,97 @@ def clone_window_objects(
         cursor.gotoEnd(False)
         cursor.gotoStartOfParagraph(False)
         clone_graphics(para, dest_doc, dest_text, cursor, deletions)
+
+
+def clone_paragraph_bookmarks(
+    para: Any,
+    dest_doc: Any,
+    dest_text: Any,
+    trim_start: int,
+    trim_end: int,
+    *,
+    opened_in_delete: bool = False,
+    open_bookmarks: dict[str, Any] | None = None,
+) -> None:
+    """Clone bookmarks in *para* whose start and end fall inside ``[trim_start, trim_end]``.
+
+    Runs on the plain copied paragraph text before ``clone_window_objects`` replaces field or
+    footnote runs, so visible character offsets match cursor steps 1:1. Passing *open_bookmarks*
+    across paragraphs preserves multi-paragraph range bookmarks contained in the copied window;
+    a bookmark that begins before or ends after the window is skipped rather than clipped.
+    """
+    enum = uno_read(lambda: para.createEnumeration(), None)
+    if enum is None:
+        return
+    state = DeletionState(opened_in_delete)
+    offset = 0
+    para_open: dict[str, int] = {}
+
+    def _dest_at(rel: int) -> Any:
+        cur = dest_text.createTextCursor()
+        cur.gotoEnd(False)
+        cur.gotoStartOfParagraph(False)
+        if rel > 0:
+            go_right(cur, rel, False)
+        return cur
+
+    def _insert_bookmark(name: str, start_cur: Any, end_cur: Any | None) -> None:
+        if uno_read(lambda: dest_doc.getBookmarks().hasByName(name), True):
+            return
+        bm = uno_read(lambda: dest_doc.createInstance("com.sun.star.text.Bookmark"), None)
+        if bm is None:
+            return
+        bm.setName(name)
+        if end_cur is None:
+            best_effort(
+                lambda: dest_text.insertTextContent(start_cur, bm, False),
+                "clone_paragraph_bookmarks: insert point bookmark failed",
+            )
+            return
+        span = dest_text.createTextCursorByRange(start_cur.getStart())
+        span.gotoRange(end_cur.getStart(), True)
+        best_effort(
+            lambda: dest_text.insertTextContent(span, bm, True),
+            "clone_paragraph_bookmarks: insert range bookmark failed",
+        )
+
+    for portion, portion_type in iter_portions(enum):
+        if portion_type is None:
+            break
+        if portion_type == "Redline":
+            state.apply_marker(portion)
+            continue
+        if state.in_delete:
+            continue
+        if portion_type == "Bookmark":
+            bm_obj = uno_read(lambda: portion.getPropertyValue("Bookmark"), None)
+            name = uno_read(lambda: bm_obj.getName(), "") if bm_obj is not None else ""
+            if not name:
+                continue
+            is_collapsed = bool(uno_read(lambda: portion.getPropertyValue("IsCollapsed"), True))
+            if is_collapsed:
+                if trim_start <= offset <= trim_end:
+                    _insert_bookmark(name, _dest_at(offset - trim_start), None)
+                continue
+            is_start = bool(uno_read(lambda: portion.getPropertyValue("IsStart"), True))
+            if is_start:
+                if trim_start <= offset <= trim_end:
+                    para_open[name] = offset - trim_start
+                    if open_bookmarks is not None:
+                        open_bookmarks[name] = _dest_at(offset - trim_start)
+                continue
+            start_rel = para_open.pop(name, None)
+            cross_start = open_bookmarks.pop(name, None) if open_bookmarks is not None else None
+            if not (trim_start <= offset <= trim_end):
+                continue
+            if start_rel is not None:
+                _insert_bookmark(name, _dest_at(start_rel), _dest_at(offset - trim_start))
+            elif cross_start is not None:
+                _insert_bookmark(name, cross_start, _dest_at(offset - trim_start))
+            continue
+        chunk = uno_read(lambda: portion.getString(), "")
+        if chunk:
+            offset += len(chunk)
 
 
 def iter_nested_texts(doc: Any, text_obj: Any, state: DeletionState) -> Iterator[Any]:
