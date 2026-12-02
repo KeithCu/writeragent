@@ -63,6 +63,18 @@ def _run_range_export(
     temp_text.createTextCursor.return_value = temp_cursor
     styles = MagicMock()
     styles.hasByName.return_value = has_style
+    elems = list(elements) if elements is not None else [_para("Standard"), _para("Standard")]
+    style_names = list(
+        dict.fromkeys(
+            ["Standard", "Text body"]
+            + [
+                el.getPropertyValue("ParaStyleName")
+                for el in elems
+                if not el.supportsService("com.sun.star.text.TextTable")
+            ]
+        )
+    )
+    styles.getElementNames.return_value = style_names
     temp_doc.getStyleFamilies.return_value.getByName.return_value = styles
     if set_style_raises:
         def _set(name: str, value: object) -> None:
@@ -71,11 +83,14 @@ def _run_range_export(
 
         temp_cursor.setPropertyValue.side_effect = _set
 
-    elems = list(elements) if elements is not None else [_para("Standard"), _para("Standard")]
     text = MagicMock()
     text.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
     source = MagicMock()
     source.getText.return_value = text
+    source.getStyleFamilies.return_value.getByName.return_value = styles
+
+    model = MagicMock()
+    model.getStyleFamilies.return_value.getByName.return_value = styles
 
     if portions_fn is None:
         def portions_fn(element, truncated_out=None, state=None):
@@ -109,7 +124,7 @@ def _run_range_export(
                 )
             )
         html = _range_to_content_via_temp_doc(
-            MagicMock(), MagicMock(), 0, 0, None, source_range=source,
+            model, MagicMock(), 0, 0, None, source_range=source,
         )
     return html, temp_cursor, temp_doc, autostyle_mock
 
@@ -903,8 +918,29 @@ def test_range_export_skips_flat_odf_when_no_autostyle():
         autostyle_return=_AutostyleMaps(parents={"P1": "Standard"}, overrides={"P1": "color:red"}, has_ruby=False),
         passthrough_semantic=False,
     )
-    autostyle_mock2.assert_called_once_with(temp_doc2, None)
+    autostyle_mock2.assert_called_once()
+    assert autostyle_mock2.call_args.args == (temp_doc2, None)
     assert '<p data-lo-style="Standard" data-lo-para="color:red">Hello</p>' in out_auto
+
+
+def test_picture_urls_maps_exported_ids_and_skips_collisions():
+    from plugin.writer.html_export import _picture_urls
+
+    doc = MagicMock()
+    graphics = doc.getGraphicObjects.return_value
+    graphics.getElementNames.return_value = ("Picture 1", "Pic 2", "Pic_2")
+
+    def _get(name: str) -> MagicMock:
+        g = MagicMock()
+        g.getPropertyValue.return_value = f"https://example.org/{name.replace(' ', '_')}"
+        return g
+
+    graphics.getByName.side_effect = _get
+    urls = _picture_urls(doc)
+    assert urls["Picture_1"] == "https://example.org/Picture_1"
+    assert urls["Picture 1"] == "https://example.org/Picture_1"
+    # Colliding exported id "Pic_2" is omitted instead of silently picking one picture.
+    assert "Pic_2" not in urls
 
 
 def test_stripping():
@@ -1069,6 +1105,19 @@ def test_put_outline_urls_restores_picture_by_name_even_on_text_mismatch():
     assert _put_outline_urls(mismatch, ["#One|outline"], {"Pic1": "#PicTarget|outline"}) == (
         '<p><a href="#PicTarget|outline"><span id="Pic1"><img src=""/></span></a> <a href="#a_one">one</a> <a href="#a_two">two</a></p>'
     )
+
+
+def test_put_outline_urls_restores_outline_link_sharing_bookmark_name():
+    from plugin.writer.html_export import _put_outline_urls
+    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+
+    semantic = xhtml_to_semantic_html(
+        '<html><body><p><a href="#a_1_Intro">1 Intro</a> and <a href="#a_9Lead">Lead</a></p></body></html>',
+        bookmark_names=["1 Intro", "9Lead"],
+    )
+    out = _put_outline_urls(semantic, ["#1 Intro|outline"], {})
+    assert 'href="#1 Intro|outline"' in out, out
+    assert 'href="#9Lead"' in out, out
 
 
 def test_restore_anchor_hrefs_pairs_unlinked_picture_at_start_of_text_link_as_text():
@@ -1408,7 +1457,7 @@ def test_full_read_with_pending_deletions_reads_a_hidden_copy():
     copy_a = MagicMock()
     read_docs: list[object] = []
 
-    def fake_export(doc, _ctx, deletions, _live_doc=None):
+    def fake_export(doc, _ctx, deletions, _live_doc=None, **_kwargs):
         read_docs.append(doc)
         assert deletions is True
         return "<p>Copy</p>", False

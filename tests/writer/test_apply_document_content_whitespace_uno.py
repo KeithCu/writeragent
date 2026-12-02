@@ -76,7 +76,7 @@ def test_apply_document_content_all_matches_nbsp_preserving_uno(ctx, doc):
     assert res.get("status") == "ok", res
     assert "formatting preserved" in res.get("message", ""), res.get("message")
     body = doc.getText().getString()
-    assert body.count("ALPHA BETA") == 2, body
+    assert body.count("ALPHA" + _NBSP + "BETA") == 2, body
 
 
 @native_test

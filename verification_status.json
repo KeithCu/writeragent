@@ -647,7 +647,7 @@
         "priority": "high",
         "tool": "deal+hypothesis",
         "functions_contracted": [
-          "decode_lo_css_class_suffix",
+          "encode_odf_style_name",
           "compact_lo_style_name",
           "extract_autostyle_parents_from_fodt",
           "parse_style_block"

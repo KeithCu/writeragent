@@ -15,7 +15,7 @@ import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.framework.errors import DocumentDisposedError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service
+from plugin.framework.uno_context import lo_version_below, supports_service
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -32,7 +32,7 @@ from plugin.writer.math.math_mml_export import (
     portion_math_embed,
     read_starmath,
 )
-from .xhtml_style_postprocess import DELETED_MARK
+from .xhtml_style_postprocess import DELETED_MARK, encode_xhtml_id
 
 log = logging.getLogger("writeragent.writer")
 
@@ -519,26 +519,26 @@ _MASTER_REQUIRED_SERVICES = frozenset({
     "com.sun.star.text.textfield.Database",
 })
 
-# Matches filter/source/xslt/odf2xhtml/export/common/body.xsl:140-149
-# (text:reference-ref / sequence-ref / bookmark-ref -> href).
-_XREF_HREF_TRANS = str.maketrans("\n&<>.,;: %()[]/\\+", "_" * 17)
-
-
 def _xref_href(source_name: str, source_kind: int, sequence_number: int) -> str:
-    """Map a GetReference field to the ``#...`` href the XHTML filter emits."""
+    """Map a GetReference field to the ``#...`` href matching full-read output.
+
+    Bookmark references (``source_kind == 2``) keep the real bookmark name because
+    ``xhtml/body.xsl:3299`` writes bookmark ``id`` raw and ``xhtml_to_semantic_html``
+    restores bookmark-ref ``href`` to match. Reference marks (0) and sequences (1)
+    write sanitized ``id`` values via ``common/body.xsl``, so they pick either the
+    LibreOffice 26.8+ ``sanitize-id`` form or the pre-26.8 17-character ``translate()``
+    form according to the host version.
+    """
     if not source_name:
         return ""
+    if source_kind == 2:
+        return "#" + source_name
+    legacy = lo_version_below(26, 8)
     if source_kind == 1:
-        ref_name = f"ref{source_name}{sequence_number}"
-    elif source_kind in (0, 2):
-        ref_name = source_name
-    else:
-        return ""
-    mapped = ref_name.translate(_XREF_HREF_TRANS)
-    # XPath number(substring(., 1, 1)) is truthy for digits '1'-'9' (not '0').
-    if "1" <= ref_name[0] <= "9":
-        mapped = "a_" + mapped
-    return "#" + mapped
+        return "#" + encode_xhtml_id(f"ref{source_name}{sequence_number}", legacy=legacy)
+    if source_kind == 0:
+        return "#" + encode_xhtml_id(source_name, legacy=legacy)
+    return ""
 
 
 def _apply_getref_link(cursor: Any, field: Any) -> None:

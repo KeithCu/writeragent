@@ -839,20 +839,24 @@ def resolve_paragraph_style_token(
     token: str,
     element_names: list[str] | tuple[str, ...],
 ) -> str:
-    """Resolve an agent-facing compact ``data-lo-style`` token to a real UNO ParaStyleName.
+    """Resolve an agent-facing ``data-lo-style`` token to a real UNO ParaStyleName.
 
-    A candidate is any paragraph style whose name equals the token (covers space-free names
-    and an agent that passed the exact spaced form) OR whose space-free form equals the token
-    (``Heading1`` -> ``Heading 1``). Exactly one candidate -> use it. **More than one ->
-    ambiguous** (e.g. a literal ``Heading1`` coexisting with built-in ``Heading 1``); fail safe
-    to ``Standard`` instead of silently picking one. No candidate -> case-insensitive resolve,
-    then ``Standard``. The ambiguity gate runs BEFORE any exact-name shortcut so a colliding
-    token can never silently land on the wrong style (per docs/writer/html-style-model-plan.md)."""
+    Resolution order:
+    1. Exact match in *element_names*: wins before compact matching so a colliding pair
+       (e.g. ``Heading 1`` and literal ``Heading1``) both round-trip, since the read path
+       emits exact names whenever a compact form is not unique.
+    2. Unique space-free compact match (``Heading1`` -> ``Heading 1``). Multiple compact
+       matches with no exact match (e.g. ``AB`` for ``A B`` and ``A  B``) are ambiguous
+       and fail safe to ``Standard``.
+    3. Case-insensitive exact match, else ``Standard``.
+    """
+    if token in element_names:
+        return token
     # dict.fromkeys keeps first-seen order and drops duplicates.
     candidates: list[str] = list(
         dict.fromkeys(
             n for n in element_names
-            if n == token or xhtml_post.compact_lo_style_name(n) == token
+            if xhtml_post.compact_lo_style_name(n) == token
         )
     )
     if len(candidates) == 1:
