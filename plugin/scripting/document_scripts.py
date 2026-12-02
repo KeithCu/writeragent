@@ -44,6 +44,7 @@ from plugin.scripting.domain_registry import (
     picker_display_name,
 )
 from plugin.scripting.named_scripts import script_body_hash
+from plugin.scripting.sample_scripts import default_sample_script_name
 from plugin.scripting.session_manager import calc_init_session_id, only_open_calc_document
 
 log = logging.getLogger(__name__)
@@ -437,7 +438,7 @@ def resolve_run_script_selection(
         if display in merged_scripts:
             last_name = display
     if not last_name or last_name not in merged_scripts:
-        last_name = names[0] if names else ""
+        last_name = default_sample_script_name(doc, names)
         if last_name:
             config.save({name_config_key: last_name})
     selected_code = merged_scripts.get(last_name, "")

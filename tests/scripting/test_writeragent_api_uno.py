@@ -251,3 +251,16 @@ def test_sample_sunset_writer_uno(ctx, doc):
 def test_sample_penguin_writer_uno(ctx, doc):
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
     _run_sample_twice_in_sandbox(ctx, doc, "writer", penguin_code, "PenguinFoldingEBike")
+
+
+@native_test(timeout=180)
+@with_native_doc("calc", reuse=False)
+def test_sample_sunset_calc_uno(ctx, doc):
+    sunset_code = get_sample_script_templates()["LowPolySunset"]
+    runs = _run_sample_twice_in_sandbox(ctx, doc, "calc", sunset_code, "LowPolySunset")
+    for run in runs:
+        summary = json.loads(run["stdout"])
+        assert summary["batch"] is False, summary
+        assert summary["errors"] == [], summary
+        assert summary["group_err"] is None, summary
+        assert summary["pieces_created"] == 188, summary

@@ -1292,3 +1292,32 @@ def test_native_dialog_window_closing_prompts_when_dirty(choice: str):
         mock_close_dlg.assert_called_once_with(dlg, toolkit_teardown=True, log_label="native script dialog")
         assert inst._closed is True
         assert inst._dlg is None
+
+
+@pytest.mark.parametrize(
+    ("service_name", "saved_name", "expected"),
+    [
+        ("com.sun.star.text.TextDocument", "", "[Samples] Penguin E-Bike"),
+        ("com.sun.star.sheet.SpreadsheetDocument", "", "[Samples] LowPolySunset"),
+        ("com.sun.star.drawing.DrawingDocument", "Missing", "[Samples] LowPolySunset"),
+        ("com.sun.star.text.TextDocument", "Alpha", "Alpha"),
+    ],
+)
+def test_refresh_script_dropdown_uses_doc_type_default_or_saved(service_name: str, saved_name: str, expected: str):
+    doc = MagicMock()
+    doc.supportsService.side_effect = lambda svc: svc == service_name
+    inst, _controls, _trigger = _setup_dialog_and_listeners(doc=doc)
+
+    names = ["Alpha", "[Samples] LowPolySunset", "[Samples] Penguin E-Bike"]
+    merged = {n: f"# {n}" for n in names}
+    origin_map = {"Alpha": "user", "[Samples] LowPolySunset": "samples", "[Samples] Penguin E-Bike": "samples"}
+
+    with (
+        patch.object(ui, "get_user_scripts", return_value={"Alpha": "# Alpha"}),
+        patch.object(ui, "build_xdl_script_picker_state", return_value=(names, merged, origin_map)),
+        patch.object(ui, "get_config", return_value=saved_name),
+        patch.object(ui, "save"),
+    ):
+        inst._refresh_script_dropdown()
+
+    assert inst._active_script_name == expected
