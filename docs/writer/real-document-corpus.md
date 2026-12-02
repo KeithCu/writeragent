@@ -70,4 +70,4 @@ Normalisations:
 
 ### Strict xfail table
 
-Each operation has one `@native_test` (`test_roundtrip_{full,search,edit3,range,plain,paragraph,list,span}_uno`) that runs all applicable fixtures and reports all failures together. Known master gaps live in `XFAILS` keyed by `(fixture, op)` to a single finding id or plain-words reason (plus `_OP_XFAIL` for `span`): expected failures print `XFAIL`, while an unexpected pass (`XPASS`) or a mark sitting on an `n/a` op fails so fix PRs remove resolved rows promptly.
+Each operation has one `@native_test` (`test_roundtrip_{full,search,edit3,range,plain,paragraph,list,span}_uno`) that runs all applicable fixtures and reports all failures together. Known master gaps live in `XFAILS` keyed by `(fixture, op)` to a single finding id or plain-words reason: expected failures print `XFAIL`, while an unexpected pass (`XPASS`) or a mark sitting on an `n/a` op fails so fix PRs remove resolved rows promptly.

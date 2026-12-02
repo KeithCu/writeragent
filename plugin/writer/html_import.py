@@ -2171,9 +2171,9 @@ class _IsolateInlineImportCursor:
         self._left_anchor: Any = None
         self._right_mark: Any = None
 
-    def __enter__(self) -> None:
+    def __enter__(self) -> _IsolateInlineImportCursor:
         if record_changes.is_recording_changes(self._model):
-            return
+            return self
         # Empty paragraph: no surviving neighbours exist for ResetAttrs to expand onto, and
         # inserting/removing \u200b markers would let EraseText promote a whole-paragraph bold/italic
         # run hint onto the paragraph node (turning it into data-lo-para on XHTML export).
@@ -2186,7 +2186,7 @@ class _IsolateInlineImportCursor:
             )
             self._left_anchor = _insert_start_anchor(self._text_obj, self._cursor)
             reset_direct_char_formatting(self._cursor, self._keep)
-            return
+            return self
         self._mode = "bracket"
         self._keep = _surviving_neighbor_char_props(self._text_obj, self._cursor)
         self._left_anchor = _insert_start_anchor(self._text_obj, self._cursor)
@@ -2198,6 +2198,12 @@ class _IsolateInlineImportCursor:
         right_mark.goLeft(1, True)
         self._right_mark = right_mark
         self._cursor.gotoRange(right_mark.getStart(), False)
+        return self
+
+    @property
+    def right_mark(self) -> Any:
+        """Range spanning the trailing ``\\u200b`` bracket marker, or ``None``."""
+        return self._right_mark
 
     def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> None:
         if self._mode == "empty":
@@ -2241,6 +2247,19 @@ def _cursor_in_list(cursor: Any) -> bool:
     return is_list_rule(uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), ""))
 
 
+def _block_has_lo_attrs(extracted: html_import_styles.ExtractedBlockStyles, idx: int) -> bool:
+    """True when top-level block *idx* carries any paragraph or list ``data-lo-*`` attribute."""
+    return bool(
+        extracted.styles[idx]
+        or extracted.paras[idx]
+        or extracted.list_styles[idx]
+        or extracted.list_restarts[idx] is not None
+        or extracted.list_ids[idx]
+        or extracted.list_levels[idx] is not None
+        or extracted.list_unnumbered[idx]
+    )
+
+
 def _insert_mixed_or_plain_html(
     model: Any,
     ctx: Any,
@@ -2252,13 +2271,16 @@ def _insert_mixed_or_plain_html(
     struck_bookmarks: frozenset[str] = frozenset(),
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
+    skip_first_style: bool = False,
+    skip_last_style: bool = False,
 ) -> html_import_styles.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
     data-lo-style, data-lo-list*, and data-lo-para paragraph styling is applied via UNO after
     import when *apply_styles* is True (``full_document``, ``beginning``/``end`` after absorb
     prep, before/after block inserts, and whole-paragraph ``selection``/``search`` replacements).
-    Partial matches pass False so pre-existing content is not restyled. We still strip attributes
+    Partial matches pass False (or mask partial edge slots via *skip_first_style* /
+    *skip_last_style*) so pre-existing neighbor text is not restyled. We still strip attributes
     for a clean StarWriter import either way. When *exit_list* is True, inserted paragraphs whose
     source block is not inside a list clear numbering inherited from a preceding list item.
     Returns the WriteReport for this import.
@@ -2281,6 +2303,30 @@ def _insert_mixed_or_plain_html(
     block_list_levels = extracted.list_levels
     block_list_unnumbered = extracted.list_unnumbered
     block_in_list = extracted.in_list
+    masked: set[int] = set()
+    if block_styles:
+        if skip_first_style:
+            masked.add(0)
+        if skip_last_style:
+            masked.add(len(block_styles) - 1)
+    if masked:
+        eff_styles = [None if i in masked else v for i, v in enumerate(block_styles)]
+        eff_paras = [None if i in masked else v for i, v in enumerate(block_paras)]
+        eff_list_styles = [None if i in masked else v for i, v in enumerate(block_list_styles)]
+        eff_list_restarts = [None if i in masked else v for i, v in enumerate(block_list_restarts)]
+        eff_list_ids = [None if i in masked else v for i, v in enumerate(block_list_ids)]
+        eff_list_levels = [None if i in masked else v for i, v in enumerate(block_list_levels)]
+        eff_list_unnumbered = [False if i in masked else v for i, v in enumerate(block_list_unnumbered)]
+        eff_in_list = [True if i in masked else v for i, v in enumerate(block_in_list)]
+    else:
+        eff_styles = block_styles
+        eff_paras = block_paras
+        eff_list_styles = block_list_styles
+        eff_list_restarts = block_list_restarts
+        eff_list_ids = block_list_ids
+        eff_list_levels = block_list_levels
+        eff_list_unnumbered = block_list_unnumbered
+        eff_in_list = block_in_list
     # Expand literal \n and \t before StarWriter import, then hold inline tabs across import.
     clean = html_import_styles.expand_escapes(clean)
     clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
@@ -2295,7 +2341,10 @@ def _insert_mixed_or_plain_html(
     clean = prepared_bm.html
     has_table = "<table" in clean.lower()
     tables_before = _table_count(model) if has_table else None
-    styled = bool(apply_styles and extracted.has_block_attrs())
+    styled = bool(
+        apply_styles
+        and any(_block_has_lo_attrs(extracted, i) for i in range(len(block_styles)) if i not in masked)
+    )
     text_obj = cursor.getText()
     stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)
     need_post_walk = bool(styled or exit_list or stamped)
@@ -2345,21 +2394,23 @@ def _insert_mixed_or_plain_html(
             model,
             text_obj,
             start,
-            block_styles if styled else [None] * len(block_in_list),
+            eff_styles if styled else [None] * len(eff_in_list),
             end=imported_end,
-            paras=block_paras if styled else None,
-            list_styles=block_list_styles if styled else None,
-            list_restarts=block_list_restarts if styled else None,
-            list_ids=block_list_ids if styled else None,
-            list_levels=block_list_levels if styled else None,
-            list_unnumbered=block_list_unnumbered if styled else None,
-            in_list=block_in_list,
+            paras=eff_paras if styled else None,
+            list_styles=eff_list_styles if styled else None,
+            list_restarts=eff_list_restarts if styled else None,
+            list_ids=eff_list_ids if styled else None,
+            list_levels=eff_list_levels if styled else None,
+            list_unnumbered=eff_list_unnumbered if styled else None,
+            in_list=eff_in_list,
             auto_list_rules=auto_list_rules if styled else None,
             exit_list=exit_list,
         )
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
         failures = html_import_styles.declared_para_names(block_paras)
+    elif masked:
+        skipped_paras = [*skipped_paras, *(block_paras[i] for i in sorted(masked) if block_paras[i])]
     # Parked cursor lives in this range's XText (which may be a cell, frame,
     # header, or footer, not just the body text) and lands right after the
     # imported content.
@@ -2382,10 +2433,11 @@ def _insert_mixed_or_plain_html(
     )
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
     math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
+    token_indices = sorted(masked) if (styled and masked) else range(len(block_styles))
     return html_import_styles.WriteReport(
         unapplied_para=failures,
-        style_tokens=list(dict.fromkeys(s for s in block_styles if s)),
-        list_style_tokens=list(dict.fromkeys(s for s in block_list_styles if s)),
+        style_tokens=list(dict.fromkeys(s for i in token_indices if (s := block_styles[i]))),
+        list_style_tokens=list(dict.fromkeys(s for i in token_indices if (s := block_list_styles[i]))),
         math=math_entries,
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
         unplaced_bookmarks=unplaced_bms,
@@ -2846,12 +2898,18 @@ def insert_inline_at_cursor(
         return _place_formulas(model, ctx, text, formulas, nonce)
 
 
-def _range_covers_whole_paragraphs(text_range: Any) -> bool:
-    """Return True if *text_range* starts at paragraph start and ends at paragraph end."""
+def _range_paragraph_edges(text_range: Any) -> tuple[bool, bool]:
+    """Return ``(at_para_start, at_para_end)`` for *text_range*."""
     text = text_range.getText()
     start = text.createTextCursorByRange(text_range.getStart())
     end = text.createTextCursorByRange(text_range.getEnd())
-    return start.isStartOfParagraph() and end.isEndOfParagraph()
+    return bool(start.isStartOfParagraph()), bool(end.isEndOfParagraph())
+
+
+def _range_covers_whole_paragraphs(text_range: Any) -> bool:
+    """Return True if *text_range* starts at paragraph start and ends at paragraph end."""
+    at_start, at_end = _range_paragraph_edges(text_range)
+    return at_start and at_end
 
 
 def _within_one_paragraph(rng: Any) -> bool:
@@ -2886,6 +2944,28 @@ def without_trailing_break(rng: Any) -> Any:
         return rng
     start.gotoRange(end.getStart(), True)
     return start
+
+
+def _trim_block_boundary_breaks(rng: Any) -> Any:
+    """Trim paragraph breaks sitting right at the start or end of a block selection."""
+    text = rng.getText()
+    start = text.createTextCursorByRange(rng.getStart())
+    end = text.createTextCursorByRange(rng.getEnd())
+    changed = False
+    if start.isEndOfParagraph() and not start.isStartOfParagraph():
+        step = text.createTextCursorByRange(start.getStart())
+        if step.goRight(1, True) and step.getString() in _PARAGRAPH_BREAKS:
+            start.gotoRange(step.getEnd(), False)
+            changed = True
+    if end.isStartOfParagraph():
+        step = text.createTextCursorByRange(end.getStart())
+        if step.goLeft(1, True) and step.getString() in _PARAGRAPH_BREAKS:
+            end.gotoRange(step.getStart(), False)
+            changed = True
+    if changed and text.compareRegionStarts(start, end) == 1:
+        start.gotoRange(end.getStart(), True)
+        return start
+    return rng
 
 
 def _content_ends_with_table(content: str) -> bool:
@@ -3093,6 +3173,10 @@ def _numbering_format(cursor: Any) -> dict[str, Any]:
     for name in _NUMBERING_PROPS:
         if target.getPropertyState(name).value == "DIRECT_VALUE":
             fmt[name] = target.getPropertyValue(name)
+    if "NumberingStyleName" in fmt:
+        list_id = target.getPropertyValue("ListId")
+        if list_id:
+            fmt["ListId"] = list_id
     return fmt
 
 
@@ -3226,8 +3310,12 @@ def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
 
 def _restore_numbering(cursor: Any, fmt: Mapping[str, Any]) -> None:
     """Restore saved direct numbering properties and ``NumberingIsNumber`` on *cursor*'s paragraph."""
+    if "NumberingStyleName" in fmt and "ListId" in fmt:
+        cursor.setPropertyValues(("ListId", "NumberingStyleName"), (fmt["ListId"], fmt["NumberingStyleName"]))
+    elif "NumberingStyleName" in fmt:
+        cursor.setPropertyValue("NumberingStyleName", fmt["NumberingStyleName"])
     for name in _NUMBERING_PROPS:
-        if name in fmt:
+        if name != "NumberingStyleName" and name in fmt:
             cursor.setPropertyValue(name, fmt[name])
     # Only False has an effect in LibreOffice (SwXTextCursor::setPropertyValue,
     # sw/source/core/unocore/unoobj.cxx:506, calls SetCountedInList(false), which
@@ -3236,15 +3324,36 @@ def _restore_numbering(cursor: Any, fmt: Mapping[str, Any]) -> None:
         cursor.setPropertyValue("NumberingIsNumber", fmt["NumberingIsNumber"])
 
 
-def _restore_paragraph_format(cursor: Any, fmt: dict[str, Any]) -> None:
+def _restore_paragraph_format(cursor: Any, fmt: dict[str, Any], *, model: Any = None) -> None:
     """Restore style, direct paragraph properties, and numbering captured by ``_paragraph_format``."""
     # SetTextFormatColl (unoobj.cxx:259) resets whole-node direct char attributes; skip when unchanged.
     if cursor.getPropertyValue("ParaStyleName") != fmt["ParaStyleName"]:
-        cursor.setPropertyValue("ParaStyleName", fmt["ParaStyleName"])
+        applied = False
+        if model is not None:
+            # Imported at call time: styles.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py)
+            # and imports this module back through edit_review.
+            try:
+                from .styles import apply_paragraph_style_preserving_direct_char
+            except ImportError:
+                apply_paragraph_style_preserving_direct_char = None
+            if apply_paragraph_style_preserving_direct_char is not None:
+                para_cur = cursor.getText().createTextCursorByRange(cursor.getStart())
+                para_cur.gotoStartOfParagraph(False)
+                para_cur.gotoEndOfParagraph(True)
+                apply_paragraph_style_preserving_direct_char(model, para_cur, fmt["ParaStyleName"])
+                applied = True
+        if not applied:
+            cursor.setPropertyValue("ParaStyleName", fmt["ParaStyleName"])
     _drop_absorb_paragraph_props(cursor, reset_style=False)
     para = next(iter_elements(cursor.createEnumeration()), None)
     for name, value in fmt.items():
-        if name == "ParaStyleName" or name == "NumberingIsNumber" or name in _NUMBERING_PROPS or name.startswith("Char"):
+        if (
+            name == "ParaStyleName"
+            or name == "ListId"
+            or name == "NumberingIsNumber"
+            or name in _NUMBERING_PROPS
+            or name.startswith("Char")
+        ):
             continue
         if name == "ParaBackColor":
             if para is not None:
@@ -3469,9 +3578,10 @@ def _lo_style_for_replaced_range(
 ) -> tuple[bool, html_import_styles.StyleSkipCode | None]:
     """Determine whether to apply block data-lo-style, data-lo-list*, or data-lo-para on a replaced range.
 
-    Block attributes require the replaced range to cover whole paragraphs so neighbor text is
-    not restyled. Returns ``"STYLE_IGNORED_PARTIAL_MATCH"`` when that check fails so callers
-    can report specific warnings for data-lo-style, data-lo-list, and data-lo-para.
+    Whole-paragraph selections apply all block attributes. Partial selections mask the partial
+    first/last block so pre-existing neighbor text is not restyled, apply attributes on any
+    strictly-inner whole blocks, and return ``"STYLE_IGNORED_PARTIAL_MATCH"`` when a masked edge
+    block carried an attribute.
     """
     if not content or (
         "data-lo-style" not in content
@@ -3482,9 +3592,21 @@ def _lo_style_for_replaced_range(
     extracted = html_import_styles.extract_block_lo_styles(content)
     if not extracted.has_block_attrs():
         return False, None
-    if not _range_covers_whole_paragraphs(text_range):
+    if _range_covers_whole_paragraphs(text_range):
+        return True, None
+    if _within_one_paragraph(text_range):
         return False, "STYLE_IGNORED_PARTIAL_MATCH"
-    return True, None
+    at_start, at_end = _range_paragraph_edges(text_range)
+    n = len(extracted.styles)
+    masked: set[int] = set()
+    if n:
+        if not at_start:
+            masked.add(0)
+        if not at_end:
+            masked.add(n - 1)
+    has_unmasked = any(_block_has_lo_attrs(extracted, i) for i in range(n) if i not in masked)
+    has_masked = any(_block_has_lo_attrs(extracted, i) for i in masked)
+    return has_unmasked, "STYLE_IGNORED_PARTIAL_MATCH" if has_masked else None
 
 
 def _insert_inline(model: Any, ctx: Any, cursor: Any, content: str) -> html_import_styles.WriteReport:
@@ -3624,16 +3746,45 @@ def _resolve_selection_range(model: Any, selection: Any | None) -> tuple[Any, An
     return rng, rng_text, cursor
 
 
+class _BlockReplacePlan(NamedTuple):
+    """Pre-clear style and tail-preservation plan for replacing a text range with block HTML."""
+
+    apply_styles: bool
+    whole_paragraphs: bool
+    note: html_import_styles.StyleSkipCode | None
+    skip_first_style: bool = False
+    skip_last_style: bool = False
+    end_fmt: dict[str, Any] | None = None
+    auto_list_rules: dict[str, str] | None = None
+
+
 def _block_range_replace_flags(
-    rng: Any, content: str
-) -> tuple[bool, bool, html_import_styles.StyleSkipCode | None]:
-    """Return ``(apply_styles, whole_paragraphs, note)`` for replacing *rng* with block *content*.
+    model: Any, rng: Any, content: str
+) -> _BlockReplacePlan:
+    """Compute replacement flags and pre-clear tail formatting for replacing *rng* with block *content*.
 
     Read these before *rng* is cleared. When ``whole_paragraphs`` is False the caller empties
     *rng* itself, through the range and deletion author it uses for its own deletions.
     """
     apply_styles, note = _lo_style_for_replaced_range(content, rng)
-    return apply_styles, _range_covers_whole_paragraphs(rng), note
+    whole_paragraphs = _range_covers_whole_paragraphs(rng)
+    if whole_paragraphs:
+        return _BlockReplacePlan(apply_styles, True, note)
+    at_start, at_end = _range_paragraph_edges(rng)
+    skip_first, skip_last = not at_start, not at_end
+    end_fmt = (
+        _paragraph_format(rng.getText().createTextCursorByRange(rng.getEnd()))
+        if skip_last and not record_changes.is_recording_changes(model)
+        else None
+    )
+    auto_list_rules = (
+        html_import_styles.collect_auto_list_rules(model, rng.getText(), content)
+        if apply_styles
+        else None
+    )
+    return _BlockReplacePlan(
+        apply_styles, False, note, skip_first, skip_last, end_fmt, auto_list_rules
+    )
 
 
 def _import_block_range_replace(
@@ -3642,19 +3793,45 @@ def _import_block_range_replace(
     rng: Any,
     cursor: Any,
     content: str,
-    *,
-    apply_styles: bool,
-    whole_paragraphs: bool,
-    note: html_import_styles.StyleSkipCode | None,
+    plan: _BlockReplacePlan,
 ) -> html_import_styles.WriteReport:
     """Import block/mixed *content* into *rng* after ``_block_range_replace_flags`` and the caller's clear."""
-    if whole_paragraphs:
-        report = _replace_whole_paragraphs(model, ctx, rng, content, apply_styles=apply_styles)
+    if plan.whole_paragraphs:
+        report = _replace_whole_paragraphs(model, ctx, rng, content, apply_styles=plan.apply_styles)
     else:
-        with _IsolateInlineImportCursor(model, cursor.getText(), cursor):
-            report = _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
-    if note:
-        report.style_skips.append(note)
+        text_obj = cursor.getText()
+        first_anchor = _insert_start_anchor(text_obj, cursor)
+        tail_pos: Any = None
+        with _IsolateInlineImportCursor(model, text_obj, cursor) as iso:
+            report = _insert_mixed_or_plain_html(
+                model,
+                ctx,
+                cursor,
+                content,
+                apply_styles=plan.apply_styles,
+                auto_list_rules=plan.auto_list_rules,
+                exit_list=_cursor_in_list(cursor),
+                skip_first_style=plan.skip_first_style,
+                skip_last_style=plan.skip_last_style,
+            )
+            if iso.right_mark is not None and report.added_content:
+                if uno_read(lambda: iso.right_mark.isStartOfParagraph(), False):
+                    join = text_obj.createTextCursorByRange(iso.right_mark.getStart())
+                    if join.goLeft(1, True) and join.getString() in _PARAGRAPH_BREAKS:
+                        join.setString("")
+                if plan.end_fmt is not None:
+                    tail_pos = text_obj.createTextCursorByRange(iso.right_mark.getEnd())
+        if plan.end_fmt is not None and tail_pos is not None:
+            first_para = text_obj.createTextCursorByRange(
+                _insert_start_from_anchor(text_obj, first_anchor, cursor).getStart()
+            )
+            first_para.gotoStartOfParagraph(False)
+            tail_para = text_obj.createTextCursorByRange(tail_pos.getStart())
+            tail_para.gotoStartOfParagraph(False)
+            if text_obj.compareRegionStarts(first_para, tail_para) != 0:
+                _restore_paragraph_format(tail_para, plan.end_fmt, model=model)
+    if plan.note:
+        report.style_skips.append(plan.note)
     return report
 
 
@@ -3755,20 +3932,14 @@ def _insert_at_selection(
             report.style_skips.append(note)
         return report
 
+    # Trim breaks sitting at block-selection edges before measuring whole-paragraph boundaries.
+    rng = _trim_block_boundary_breaks(rng)
+    cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Whole-paragraph block selections go through _replace_whole_paragraphs.
-    apply_styles, whole_paragraphs, note = _block_range_replace_flags(rng, content)
-    if not whole_paragraphs:
+    plan = _block_range_replace_flags(model, rng, content)
+    if not plan.whole_paragraphs:
         rng.setString("")
-    return _import_block_range_replace(
-        model,
-        ctx,
-        rng,
-        cursor,
-        content,
-        apply_styles=apply_styles,
-        whole_paragraphs=whole_paragraphs,
-        note=note,
-    )
+    return _import_block_range_replace(model, ctx, rng, cursor, content, plan)
 
 
 def insert_content_at_position(
@@ -4132,23 +4303,14 @@ def replace_single_range_with_content(
         # its own paragraphs). A partial range leaves neighbor text that would be restyled by
         # the block style.
         if inline_preserve:
-            apply_styles, whole_paragraphs, note = False, False, None
+            plan = _BlockReplacePlan(False, False, None)
         else:
-            apply_styles, whole_paragraphs, note = _block_range_replace_flags(text_range, prepared)
-        if not whole_paragraphs:
+            plan = _block_range_replace_flags(model, text_range, prepared)
+        if not plan.whole_paragraphs:
             with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
         try:
-            return _import_block_range_replace(
-                model,
-                ctx,
-                text_range,
-                cursor,
-                prepared,
-                apply_styles=apply_styles,
-                whole_paragraphs=whole_paragraphs,
-                note=note,
-            )
+            return _import_block_range_replace(model, ctx, text_range, cursor, prepared, plan)
         except Exception as e:
             reraise_if_disposed(e)
             if isinstance(e, ToolExecutionError) and e.code == "MARKUP_IN_CONTROL":

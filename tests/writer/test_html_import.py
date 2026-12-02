@@ -906,6 +906,45 @@ def test_lo_style_for_replaced_range_non_block_tokens():
     rng.getText.assert_not_called()
 
 
+def test_lo_style_for_replaced_range_multiblock_partial():
+    from plugin.writer.html_import import _lo_style_for_replaced_range
+
+    def make_range(is_start: bool, is_end: bool, *, same_para: bool) -> MagicMock:
+        rng = make_paragraph_edge_range(is_start, is_end)
+        rng.getText.return_value.compareRegionStarts.return_value = 0 if same_para else 1
+        return rng
+
+    # Multi-paragraph partial: middle-only attrs apply cleanly without warning.
+    assert _lo_style_for_replaced_range(
+        '<p>a</p><p data-lo-style="Heading2">b</p><p>c</p>',
+        make_range(False, False, same_para=False),
+    ) == (True, None)
+
+    # Multi-paragraph partial: styled edge + styled middle applies middle and warns.
+    assert _lo_style_for_replaced_range(
+        '<p data-lo-style="Standard">a</p><p data-lo-style="Heading2">b</p><p data-lo-style="Standard">c</p>',
+        make_range(False, False, same_para=False),
+    ) == (True, "STYLE_IGNORED_PARTIAL_MATCH")
+
+    # Multi-paragraph partial: styled edges only skips all and warns.
+    assert _lo_style_for_replaced_range(
+        '<p data-lo-style="Standard">a</p><p>b</p><p data-lo-style="Standard">c</p>',
+        make_range(False, False, same_para=False),
+    ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
+
+    # Multi-paragraph whole-start + partial-end: styled first block applies without warning.
+    assert _lo_style_for_replaced_range(
+        '<p data-lo-style="Heading1">a</p><p>b</p>',
+        make_range(True, False, same_para=False),
+    ) == (True, None)
+
+    # Single-paragraph partial: even multi-block HTML skips all block styles and warns.
+    assert _lo_style_for_replaced_range(
+        '<p data-lo-style="Caption">CAPX</p><p data-lo-style="Heading2">HEADX</p>',
+        make_range(True, False, same_para=True),
+    ) == (False, "STYLE_IGNORED_PARTIAL_MATCH")
+
+
 def test_styled_insert_epilogue_cursor_move():
     from plugin.writer import html_import
 
@@ -2406,6 +2445,69 @@ def test_paragraph_break_helpers_handle_crlf(brk):
     end.getString.return_value = brk
     text.createTextCursorByRange.side_effect = [start, end]
     assert without_trailing_break(rng) is start
+
+
+def test_trim_block_boundary_breaks():
+    from plugin.writer.html_import import _trim_block_boundary_breaks
+
+    def run_trim(*, cmp_result: int) -> tuple[Any, Any, Any]:
+        text = MagicMock()
+        start = MagicMock()
+        start.isStartOfParagraph.return_value = False
+        start.isEndOfParagraph.return_value = True
+        end = MagicMock()
+        end.isStartOfParagraph.return_value = True
+        lead_step = MagicMock()
+        lead_step.goRight.return_value = True
+        lead_step.getString.return_value = "\n"
+        trail_step = MagicMock()
+        trail_step.goLeft.return_value = True
+        trail_step.getString.return_value = "\n"
+        text.createTextCursorByRange.side_effect = [start, end, lead_step, trail_step]
+        text.compareRegionStarts.return_value = cmp_result
+        rng = MagicMock()
+        rng.getText.return_value = text
+        return _trim_block_boundary_breaks(rng), rng, start
+
+    trimmed, _rng, start = run_trim(cmp_result=1)
+    assert trimmed is start
+    start.gotoRange.assert_any_call(start.gotoRange.call_args_list[-1].args[0], True)
+
+    unchanged, rng, _start = run_trim(cmp_result=0)
+    assert unchanged is rng
+
+
+def test_numbering_format_roundtrips_list_id():
+    from plugin.writer.html_import import _numbering_format, _restore_numbering
+
+    para = MagicMock()
+    para.getPropertyValue.side_effect = lambda name: {
+        "NumberingStyleName": "Numbering 123",
+        "ListId": "list-xyz",
+        "NumberingIsNumber": True,
+    }[name]
+    para.getPropertyState.side_effect = lambda name: MagicMock(
+        value="DIRECT_VALUE" if name == "NumberingStyleName" else "DEFAULT_VALUE"
+    )
+    enum = MagicMock()
+    enum.hasMoreElements.side_effect = [True, False]
+    enum.nextElement.return_value = para
+    cursor = MagicMock()
+    cursor.createEnumeration.return_value = enum
+
+    fmt = _numbering_format(cursor)
+    assert fmt == {
+        "NumberingIsNumber": True,
+        "NumberingStyleName": "Numbering 123",
+        "ListId": "list-xyz",
+    }
+
+    target = MagicMock()
+    _restore_numbering(target, fmt)
+    target.setPropertyValues.assert_called_once_with(
+        ("ListId", "NumberingStyleName"), ("list-xyz", "Numbering 123")
+    )
+    target.setPropertyValue.assert_called_once_with("NumberingIsNumber", True)
 
 
 def test_drop_leftover_paragraph_keeps_break_of_trailing_bare_content():
