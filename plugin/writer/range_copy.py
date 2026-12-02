@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Iterator, Literal, NamedTuple
+from typing import Any, Iterator, Literal, NamedTuple, cast
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.framework.errors import DocumentDisposedError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import lo_version_below, supports_service
+from plugin.framework.uno_context import lo_version_below, supports_service, uno_any
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -213,6 +213,62 @@ def release_scratch_style_holds(temp_doc: Any) -> None:
     _synced_scratch_doc_props.discard(doc_id)
 
 
+def copy_numbering_rules(src_rules: Any, dest_rules: Any) -> None:
+    """Copy level definitions from *src_rules* into *dest_rules* via ``replaceByIndex``.
+
+    Assigning a ``NumberingRules`` wrapper directly across documents copies the source's
+    internal ``SwNumRule`` including raw ``SwCharFormat*`` pointers (``unostyle.cxx:1733``);
+    copying each level's ``PropertyValue`` sequence lets the destination resolve or allocate
+    its own formats safely.
+    """
+    if src_rules is None or dest_rules is None:
+        return
+    try:
+        count = min(int(src_rules.getCount()), int(dest_rules.getCount()))
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return
+    for lvl in range(count):
+        def _copy_level(index: int = lvl) -> None:
+            props = tuple(src_rules.getByIndex(index))
+            uno.invoke(
+                dest_rules,
+                "replaceByIndex",
+                cast("Any", (index, uno_any("[]com.sun.star.beans.PropertyValue", props))),
+            )
+
+        best_effort(_copy_level, f"copy_numbering_rules: level {lvl} failed")
+
+
+def clone_missing_numbering_style(src_doc: Any, dest_doc: Any, name: str) -> bool:
+    """Clone named numbering style *name* from *src_doc* into *dest_doc* if missing.
+
+    Returns True when *name* exists in *dest_doc*'s ``NumberingStyles`` or was cloned.
+    """
+    if not name or src_doc is None or src_doc is dest_doc:
+        return False
+    try:
+        dest_num_fam = dest_doc.getStyleFamilies().getByName("NumberingStyles")
+        if dest_num_fam.hasByName(name):
+            return True
+        src_num_fam = src_doc.getStyleFamilies().getByName("NumberingStyles")
+        if not src_num_fam.hasByName(name):
+            return False
+        clone = dest_doc.createInstance("com.sun.star.style.NumberingStyle")
+        dest_num_fam.insertByName(name, clone)
+        _hold_scratch_style(dest_doc, clone)
+        dest_style = dest_num_fam.getByName(name)
+        src_rules = src_num_fam.getByName(name).getPropertyValue("NumberingRules")
+        dest_rules = dest_style.getPropertyValue("NumberingRules")
+        copy_numbering_rules(src_rules, dest_rules)
+        dest_style.setPropertyValue("NumberingRules", dest_rules)
+        return True
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("range export: failed to clone numbering style %r", name, exc_info=True)
+        return False
+
+
 def _clone_missing_paragraph_style(
     src_doc: Any,
     dest_doc: Any,
@@ -284,6 +340,10 @@ def _clone_missing_paragraph_style(
         except Exception as exc:
             reraise_if_disposed(exc)
             return False
+
+    para_num = uno_read(lambda: source.getPropertyValue("NumberingStyleName"), "")
+    if isinstance(para_num, str) and para_num and para_num != "Outline":
+        clone_missing_numbering_style(src_doc, dest_doc, para_num)
 
     try:
         copy_direct_style_properties(source, clone)

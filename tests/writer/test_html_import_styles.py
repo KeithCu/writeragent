@@ -1598,6 +1598,35 @@ def test_apply_block_lo_styles_restart_at_one_sets_start_value_only_for_auto_lis
     assert not any(c[0] == "NumberingStartValue" for c in named_calls)
 
 
+def test_apply_block_lo_styles_non_list_unnumbered_suppresses_style_numbering():
+    from plugin.writer import html_import_styles
+
+    model = MagicMock()
+    para_fam = MagicMock()
+    para_fam.getElementNames.return_value = ["Numbered Clause"]
+    model.getStyleFamilies.return_value.getByName.return_value = para_fam
+
+    text = MagicMock()
+    walk_cur = MagicMock()
+    walk_cur.getPropertyValue.side_effect = ["Numbered Clause", "Numbering 123"]
+    walk_cur.gotoNextParagraph.return_value = False
+    text.createTextCursorByRange.return_value = walk_cur
+
+    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char"):
+        html_import_styles.apply_block_lo_styles(
+            model,
+            text,
+            MagicMock(),
+            ["Numbered Clause"],
+            list_unnumbered=[True],
+            in_list=[False],
+        )
+
+    calls = [c.args for c in walk_cur.setPropertyValue.call_args_list]
+    assert ("NumberingStyleName", "") in calls
+    assert not any(c[0] == "NumberingIsNumber" for c in calls)
+
+
 def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
     from plugin.writer import html_import_styles
     from tests.testing_utils import FakeUnoEnum

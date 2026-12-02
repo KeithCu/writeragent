@@ -1285,6 +1285,56 @@ def test_autostyle_with_own_automatic_list_does_not_inherit_parent_list_style():
     assert "data-lo-list" not in out
 
 
+def test_non_list_autostyle_suppressing_numbered_parent_emits_unnumbered():
+    from plugin.writer.xhtml_style_postprocess import parse_fodt_list_styles, xhtml_to_semantic_html
+
+    fodt = (
+        "<office:document>"
+        "<office:styles>"
+        '<style:style style:name="Clause.Num" style:family="paragraph" style:list-style-name="Numbering_20_123"/>'
+        '<style:style style:name="Standard" style:family="paragraph"/>'
+        "</office:styles>"
+        "<office:automatic-styles>"
+        '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Clause.Num" style:list-style-name=""/>'
+        '<style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard" style:list-style-name=""/>'
+        "</office:automatic-styles>"
+        "</office:document>"
+    )
+    list_map = parse_fodt_list_styles(fodt, numbering_styles=["Numbering 123"])
+    out = xhtml_to_semantic_html(
+        '<html><body><p class="paragraph-P1">Off</p><p class="paragraph-P2">Plain</p></body></html>',
+        autostyle_parents={"P1": "Clause.Num", "P2": "Standard"},
+        autostyle_list_styles=list_map,
+        paragraph_styles=["Clause.Num", "Standard"],
+    )
+    assert '<p data-lo-style="Clause.Num" data-lo-list-unnumbered="true">Off</p>' in out
+    assert '<p data-lo-style="Standard">Plain</p>' in out
+
+
+def test_list_paragraph_meta_restart_fallback_avoids_duplicates():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html
+
+    xhtml = (
+        "<html><body><ol>"
+        '<li><p class="P1">First</p></li>'
+        '<li><p class="P1">Second</p></li>'
+        "</ol></body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P1": "Standard"},
+        autostyle_list_styles={"P1": "Numbering 123"},
+        list_restarts={1: 5},
+        list_paragraphs=[
+            ListParagraphMeta("Numbering 123", None, 0, True, restart=1),
+            ListParagraphMeta("Numbering 123", None, 0, True, restart=1),
+        ],
+        paragraph_styles=["Standard"],
+    )
+    assert '<p class="P1" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-restart="1">First</p>' in out
+    assert '<li data-lo-list-restart="5"><p class="P1" data-lo-style="Standard" data-lo-list="Numbering 123">Second</p></li>' in out
+
+
 def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
     from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
 

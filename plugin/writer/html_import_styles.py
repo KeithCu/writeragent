@@ -2184,6 +2184,12 @@ def apply_block_lo_styles(
                             auto_rules[list_id] = cur_num
                             walk_cur.setPropertyValue("ListId", list_id)
                             in_applied_list = True
+                elif is_unnumbered and not slot_in_list and list_level is None and list_restart is None:
+                    # data-lo-list-unnumbered="true" on a non-list paragraph suppresses numbering
+                    # inherited from its paragraph style directly via NumberingStyleName="".
+                    cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
+                    if html_export.is_list_rule(cur_num):
+                        walk_cur.setPropertyValue("NumberingStyleName", "")
                 else:
                     cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
                     in_applied_list = html_export.is_list_rule(cur_num)

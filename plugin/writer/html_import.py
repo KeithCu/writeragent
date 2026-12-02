@@ -4346,6 +4346,7 @@ def replace_xtext_with_html(
                 list_ids=block_list_ids,
                 list_levels=block_list_levels,
                 list_unnumbered=block_list_unnumbered,
+                in_list=extracted.in_list,
                 auto_list_rules=auto_list_rules,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
