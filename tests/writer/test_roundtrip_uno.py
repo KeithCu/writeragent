@@ -1139,8 +1139,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_bidi_docx", "full"): "SCRIPTS-05: RTL WritingMode is reset to LTR on full write",  # first of several; also SCRIPTS-06
     ("word_cjk_ruby_docx", "full"): _RUBY_ATTRS,
     ("word_content_controls_docx", "full"): _FOOTNOTES_FULL,  # first of several; also HEADINGS-05, NOTES-04, NOTES-07, NOTES-15
-    ("auto_list_alpha", "full"): "LISTS-03: automatic (a) list format and restart reset on full write",
-    ("apply_content_ol", "full"): "LISTS-10: HTML-created <ol> gains a 7.5 mm direct left margin on full write",
     ("list_in_cell_frame_footnote", "full"): "LISTS-06: footnote list shifts restarts and turns note into body text",  # first of several; also LISTS-07, LISTS-09, NOTES-01
     ("para_direct_props", "full"): "PARAGRAPH-02: direct paragraph properties outside the 8 writers are dropped",
     ("para_whole_highlight", "full"): _HIGHLIGHT,
@@ -1202,9 +1200,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
     ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _RUBY_ATTRS,
-    ("hier3_named_list", "edit3"): "LISTS-01: multi-block write of level-2 siblings drops NumberingLevel to 0",
-    ("auto_list_alpha", "edit3"): "LISTS-03: multi-block write of automatic (a) list drops format and restart",
-    ("apply_content_ol", "edit3"): "LISTS-02: multi-block write of automatic <ol> splits list numbering",
     ("para_direct_props", "edit3"): "PARAGRAPH-02: multi-block write drops direct paragraph properties on paragraph 2",
     ("para_whole_highlight", "edit3"): _HIGHLIGHT,
     ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
