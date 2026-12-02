@@ -82,10 +82,12 @@ project does not turn it on for these tests.
     seen by the body walk (such as lists in text frames or footnotes), the live-walk
     attributes are omitted for the whole read.
 - Block inserts next to or after a list (`target='end'`, `target='beginning'`,
-  `position='after'`, `position='before'`) clear inherited `NumberingStyleName`
-  (excluding `Outline` chapter numbering) on inserted paragraphs whose source block
-  is not inside `<ol>`/`<ul>`/`<li>`, so appending `<p>`, plain text, or headings
-  after a document that ends in a list does not number them.
+  `position='after'`, `position='before'`, and collapsed-selection block inserts)
+  clear direct inherited numbering (`clear_direct_numbering`) on inserted paragraphs
+  whose source block is not inside `<ol>`/`<ul>`/`<li>`, so appending `<p>`, plain
+  text, or headings after a list does not number them while headings keep their
+  paragraph style's own numbering (style-linked `NumberingStyleName` or `Outline`
+  chapter numbering).
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.

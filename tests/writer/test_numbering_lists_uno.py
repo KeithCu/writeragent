@@ -1028,7 +1028,8 @@ def test_append_after_list_clears_inherited_numbering_uno(ctx, doc):
         assert res.get("status") == "ok", res
         paras = list(_iter_paras(doc))
         last = paras[-1]
-        assert last["NumberingStyleName"] == "", (content, last)
+        expected_nums = ("", "Outline") if last["ParaStyleName"].startswith("Heading") else ("",)
+        assert last["NumberingStyleName"] in expected_nums, (content, last)
         assert last["ListLabelString"] == "", (content, last)
 
     # HTML-made list at end + <p> and <ol> appended.
@@ -1055,6 +1056,82 @@ def test_append_after_list_clears_inherited_numbering_uno(ctx, doc):
     added = _para(doc, "Added item")
     assert added["NumberingStyleName"] != "", added
     assert added["ListLabelString"] != "", added
+
+    # Appending or inserting a heading after a list must keep the heading style's own
+    # numbering (both style-linked numbering and Tools -> Chapter Numbering).
+    from plugin.doc.text_helpers import clear_direct_numbering
+
+    _create_custom_numbering_style(doc, "ArticleNumR6", _NUMBERING_ARABIC, "Article %1%")
+    h1_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    orig_h1_num = h1_style.getPropertyValue("NumberingStyleName")
+    cn = doc.getChapterNumberingRules()
+    orig_cn_lvl0 = tuple(cn.getByIndex(0))
+    try:
+        # (a) Heading 1 style linked to a named numbering style (Word-origin contract pattern).
+        h1_style.setPropertyValue("NumberingStyleName", "ArticleNumR6")
+        for kwargs in (
+            {"target": "end"},
+            {"target": "search", "old_content": "Item two", "position": "after"},
+        ):
+            text = doc.getText()
+            text.setString("")
+            cur = text.createTextCursor()
+            clear_direct_numbering(cur)
+            cur.setPropertyValue("ParaStyleName", "Heading 1")
+            text.insertString(cur, "First Article", False)
+            text.insertControlCharacter(cur, 0, False)
+            cur.setPropertyValue("ParaStyleName", "Standard")
+            cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+            text.insertString(cur, "Item one", False)
+            text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, "Item two", False)
+
+            res_h1 = ApplyDocumentContent().execute(tool_ctx, content="<h1>Second Article</h1>", **kwargs)
+            assert res_h1.get("status") == "ok", res_h1
+            assert _para(doc, "First Article")["ListLabelString"] == "Article 1"
+            h1_snap = _para(doc, "Second Article")
+            assert h1_snap["NumberingStyleName"] == "ArticleNumR6", (kwargs, h1_snap)
+            assert h1_snap["ListLabelString"] == "Article 2", (kwargs, h1_snap)
+
+        # (b) Heading 1 numbered via Tools -> Chapter Numbering (Outline).
+        h1_style.setPropertyValue("NumberingStyleName", orig_h1_num)
+        cn_props = list(cn.getByIndex(0))
+        for pv in cn_props:
+            if pv.Name == "HeadingStyleName":
+                pv.Value = "Heading 1"
+            elif pv.Name == "NumberingType":
+                pv.Value = _NUMBERING_ARABIC
+            elif pv.Name == "Prefix":
+                pv.Value = "Chapter "
+        uno.invoke(cn, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(cn_props))))
+
+        for kwargs in (
+            {"target": "end"},
+            {"target": "search", "old_content": "Item two", "position": "after"},
+        ):
+            text = doc.getText()
+            text.setString("")
+            cur = text.createTextCursor()
+            clear_direct_numbering(cur)
+            cur.setPropertyValue("ParaStyleName", "Heading 1")
+            text.insertString(cur, "Opening", False)
+            text.insertControlCharacter(cur, 0, False)
+            cur.setPropertyValue("ParaStyleName", "Standard")
+            cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+            text.insertString(cur, "Item one", False)
+            text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, "Item two", False)
+
+            res_ch = ApplyDocumentContent().execute(tool_ctx, content="<h1>Closing</h1>", **kwargs)
+            assert res_ch.get("status") == "ok", res_ch
+            assert _para(doc, "Opening")["ListLabelString"] == "Chapter 1"
+            ch_snap = _para(doc, "Closing")
+            assert ch_snap["NumberingStyleName"] == "Outline", (kwargs, ch_snap)
+            assert ch_snap["NumberingIsNumber"] is True, (kwargs, ch_snap)
+            assert ch_snap["ListLabelString"] == "Chapter 2", (kwargs, ch_snap)
+    finally:
+        h1_style.setPropertyValue("NumberingStyleName", orig_h1_num)
+        uno.invoke(cn, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", orig_cn_lvl0)))
 
 
 @native_test

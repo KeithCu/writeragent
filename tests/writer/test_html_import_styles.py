@@ -1463,6 +1463,16 @@ def test_collect_auto_list_rules_maps_only_automatic_lists():
     ])
 
     assert collect_auto_list_rules(model, text_obj, "<ol><li>Plain</li></ol>") == {}
+    # Named-style lists carrying data-lo-list-id do not trigger a document walk.
+    assert (
+        collect_auto_list_rules(
+            model,
+            text_obj,
+            '<ol><li><p data-lo-list="Numbering 123" data-lo-list-id="namedListId">Named</p></li></ol>',
+        )
+        == {}
+    )
+    text_obj.createEnumeration.assert_not_called()
     assert collect_auto_list_rules(
         model, text_obj, '<ol><li><p data-lo-list-id="autoList1">One</p></li></ol>'
     ) == {"autoList1": "5012235381", "autoList2": "9090909091"}
@@ -1470,6 +1480,7 @@ def test_collect_auto_list_rules_maps_only_automatic_lists():
 
 def test_apply_block_lo_styles_list_level_auto_id_unnumbered_and_exit_list():
     from plugin.writer import html_import_styles
+    from tests.testing_utils import FakeUnoEnum
 
     model = MagicMock()
     num_fam = MagicMock()
@@ -1482,32 +1493,44 @@ def test_apply_block_lo_styles_list_level_auto_id_unnumbered_and_exit_list():
 
     text = MagicMock()
     walk_cur = MagicMock()
-    # 4 paragraphs:
+    direct_para = MagicMock()
+    direct_para.getPropertyState.return_value = MagicMock(value="DIRECT_VALUE")
+    style_para = MagicMock()
+    style_para.getPropertyState.return_value = MagicMock(value="DEFAULT_VALUE")
+    # 5 paragraphs:
     # 0: named style + level 1 + unnumbered
     # 1: automatic list id from auto_list_rules + level 2 + restart 5
     # 2: fresh unknown automatic list id (no rule in auto_list_rules)
-    # 3: non-list block with exit_list=True (clears inherited numbering)
+    # 3: non-list block with exit_list=True and direct inherited numbering -> cleared
+    # 4: non-list block with exit_list=True and style-inherited numbering -> kept
     walk_cur.getPropertyValues.side_effect = [
         ("otherList", "999999"),  # para 1 current (ListId, NumberingStyleName)
     ]
     walk_cur.getPropertyValue.side_effect = [
         "888888",  # para 2 current NumberingStyleName (fresh auto id)
-        "Clauses",  # para 3 inherited NumberingStyleName (exit_list)
+        "Clauses",  # para 3 inherited direct NumberingStyleName (exit_list)
+        "",  # para 3 NumberingStyleName after clear_direct_numbering
+        "Clauses",  # para 4 style-linked NumberingStyleName (DEFAULT_VALUE -> untouched)
+        "Clauses",  # para 4 NumberingStyleName after clear_direct_numbering no-op
     ]
-    walk_cur.gotoNextParagraph.side_effect = [True, True, True, False]
+    walk_cur.createEnumeration.side_effect = [
+        FakeUnoEnum([direct_para]),
+        FakeUnoEnum([style_para]),
+    ]
+    walk_cur.gotoNextParagraph.side_effect = [True, True, True, True, False]
     text.createTextCursorByRange.return_value = walk_cur
 
     html_import_styles.apply_block_lo_styles(
         model,
         text,
         MagicMock(),
-        [None, None, None, None],
-        list_styles=["Clauses", None, None, None],
-        list_ids=[None, "autoList1", "freshAuto", None],
-        list_levels=[1, 2, None, None],
-        list_restarts=[None, 5, None, None],
-        list_unnumbered=[True, False, False, False],
-        in_list=[True, True, True, False],
+        [None, None, None, None, None],
+        list_styles=["Clauses", None, None, None, None],
+        list_ids=[None, "autoList1", "freshAuto", None, None],
+        list_levels=[1, 2, None, None, None],
+        list_restarts=[None, 5, None, None, None],
+        list_unnumbered=[True, False, False, False, False],
+        in_list=[True, True, True, False, False],
         auto_list_rules={"autoList1": "5012235381"},
         exit_list=True,
     )
@@ -1521,11 +1544,13 @@ def test_apply_block_lo_styles_list_level_auto_id_unnumbered_and_exit_list():
     assert ("ParaIsNumberingRestart", True) in calls
     assert ("NumberingStartValue", 5) in calls
     assert ("ListId", "freshAuto") in calls
-    assert ("NumberingStyleName", "") in calls
+    assert calls.count(("NumberingRules", None)) == 1
+    assert ("NumberingStyleName", "") not in calls
 
 
-def test_apply_block_lo_styles_exit_list_clears_plain_text_and_keeps_outline():
+def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
     from plugin.writer import html_import_styles
+    from tests.testing_utils import FakeUnoEnum
 
     model = MagicMock()
     model.getStyleFamilies.return_value.getByName.return_value = None
@@ -1536,10 +1561,25 @@ def test_apply_block_lo_styles_exit_list_clears_plain_text_and_keeps_outline():
 
     def _next(_expand):
         pos[0] += 1
-        return pos[0] < 2
+        return pos[0] < 3
+
+    direct_para = MagicMock()
+    direct_para.getPropertyState.return_value = MagicMock(value="DIRECT_VALUE")
 
     walk_cur.gotoNextParagraph.side_effect = _next
-    walk_cur.getPropertyValue.side_effect = ["Steps", "Outline"]
+    # 1 block slot expanded into 3 paragraphs before end: para 0 (in slot), para 1 (Outline,
+    # kept), para 2 (beyond slot_count, still cleared because exit_list is bounded by end).
+    walk_cur.getPropertyValue.side_effect = [
+        "Steps",  # para 0 before clear
+        "",  # para 0 after clear
+        "Outline",  # para 1 (Outline -> untouched)
+        "Steps",  # para 2 (extra trailing paragraph beyond slot_count) before clear
+        "",  # para 2 after clear
+    ]
+    walk_cur.createEnumeration.side_effect = [
+        FakeUnoEnum([direct_para]),
+        FakeUnoEnum([direct_para]),
+    ]
     text.createTextCursorByRange.return_value = walk_cur
     text.compareRegionStarts.side_effect = lambda a, b: 1 if a < b else 0
 
@@ -1547,11 +1587,15 @@ def test_apply_block_lo_styles_exit_list_clears_plain_text_and_keeps_outline():
         model,
         text,
         MagicMock(),
-        [],
-        end=2,
+        [None],
+        end=3,
+        in_list=[False],
         exit_list=True,
     )
-    assert walk_cur.setPropertyValue.call_args_list == [(("NumberingStyleName", ""),)]
+    assert walk_cur.setPropertyValue.call_args_list == [
+        (("NumberingRules", None),),
+        (("NumberingRules", None),),
+    ]
 
 
 def test_mark_inline_tabs_marks_text_tabs_and_skips_html_indentation():

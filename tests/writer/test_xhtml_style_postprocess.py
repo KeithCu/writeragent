@@ -1045,6 +1045,36 @@ def test_list_paragraph_ids_dropped_when_misaligned():
     )
     assert auto_vs_named_mismatch == baseline
 
+    # Unmapped sidecar style (list_style is None) accepts a live named style not seen in the
+    # sidecar map so level/id metadata are not dropped across the whole document, while a
+    # known sidecar style in an unmapped slot still trips alignment.
+    unmapped_xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1">Mapped</p></li>'
+        '<li><p class="P2">Unmapped</p></li></ol>'
+        "</body></html>"
+    )
+    kept = xhtml_to_semantic_html(
+        unmapped_xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNumUnmapped", "listU", 1, True),
+        ],
+    )
+    assert 'data-lo-list-id="listU" data-lo-list-level="1">Unmapped</p>' in kept
+
+    known_in_unmapped = xhtml_to_semantic_html(
+        unmapped_xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNum1", "listB", 1, True),
+        ],
+    )
+    assert "data-lo-list-id" not in known_in_unmapped
+    assert "data-lo-list-level" not in known_in_unmapped
+
 
 def test_automatic_list_emits_id_level_unnumbered_and_strips_list_indent():
     from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html

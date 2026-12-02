@@ -18,7 +18,12 @@ import re
 from urllib.parse import unquote
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, final
 
-from plugin.doc.text_helpers import iter_elements, normalize_linebreaks, set_paragraph_background
+from plugin.doc.text_helpers import (
+    clear_direct_numbering,
+    iter_elements,
+    normalize_linebreaks,
+    set_paragraph_background,
+)
 from plugin.doc.visual_helpers import UNITS_PER_INCH, mm_to_unit
 from plugin.framework.errors import (
     Diagnostic,
@@ -1498,10 +1503,17 @@ def _apply_para_props(para_obj: Any, mapped: dict[str, tuple[str, Any]]) -> list
     return failed
 
 
-def collect_auto_list_rules(model: Any, text_obj: Any, html: str) -> dict[str, str]:
+def collect_auto_list_rules(
+    model: Any,
+    text_obj: Any,
+    html: str,
+    *,
+    extracted: ExtractedBlockStyles | None = None,
+) -> dict[str, str]:
     """Map ``ListId -> NumberingStyleName`` for existing automatic-style lists in *text_obj*.
 
-    Snapshot before a write clears paragraphs when *html* carries ``data-lo-list-id``.
+    Snapshot before a write clears paragraphs when *html* carries an automatic-list
+    ``data-lo-list-id`` (a block with ``data-lo-list-id`` and no ``data-lo-list``).
     LibreOffice keeps each automatic ``SwNumRule`` in ``SwDoc`` even after paragraphs are
     removed, and ``SwNumRuleItem::PutValue`` (``sw/source/core/para/paratr.cxx:211``)
     accepts its internal name, so re-applying ``("ListId", "NumberingStyleName")`` rejoins
@@ -1509,14 +1521,11 @@ def collect_auto_list_rules(model: Any, text_obj: Any, html: str) -> dict[str, s
     """
     if not html or "data-lo-list-id" not in html:
         return {}
-    num_fam = uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
-    # getElementNames() skips IsAutoRule() (unostyle.cxx:325), whereas hasByName()
-    # calls FindNumRulePtr (docstyle.cxx:440) and returns True for automatic rules too.
-    named_styles = (
-        frozenset(uno_read(lambda: list(num_fam.getElementNames()), []))
-        if num_fam is not None
-        else frozenset()
-    )
+    if extracted is None:
+        extracted = extract_block_lo_styles(html)
+    if not any(lid and not ls for lid, ls in zip(extracted.list_ids, extracted.list_styles)):
+        return {}
+    named_styles = html_export.named_list_styles(model)
     rules: dict[str, str] = {}
     try:
         enum = text_obj.createEnumeration()
@@ -1531,9 +1540,7 @@ def collect_auto_list_rules(model: Any, text_obj: Any, html: str) -> dict[str, s
             ("", ""),
         )
         if (
-            not isinstance(num_style, str)
-            or not num_style
-            or num_style == "Outline"
+            not html_export.is_list_rule(num_style)
             or not isinstance(list_id, str)
             or not list_id
             or list_id in rules
@@ -1573,8 +1580,9 @@ def apply_block_lo_styles(
     ``data-lo-list-level`` sets ``NumberingLevel`` (0..9), ``data-lo-list-restart`` sets
     ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1), and
     ``data-lo-list-unnumbered`` sets ``NumberingIsNumber=False``. When *exit_list* is True,
-    inserted paragraphs whose source block is not inside a list clear numbering inherited
-    from a preceding list paragraph (excluding ``Outline`` chapter numbering).
+    inserted paragraphs whose source block is not inside a list clear direct numbering
+    inherited from a preceding list paragraph so style-linked and ``Outline`` chapter
+    numbering remain intact.
     Para* properties are applied after the paragraph style so style application does not
     overwrite them. Returns CSS property names that could not be applied.
     """
@@ -1615,9 +1623,10 @@ def apply_block_lo_styles(
 
     style_cache: dict[Any, Any] = {}
     reached_count = 0
-    # Plain-text inserts have no block slots (slot_count == 0); walk until the parked end
-    # cursor so exit_list clears inherited numbering on every inserted plain paragraph.
-    step_limit: int | None = None if (exit_list and slot_count == 0 and end is not None) else slot_count
+    # When exit_list is active and a parked end cursor bounds the import, walk every
+    # inserted paragraph up to *end* (covering plain-text inserts with no slots as well
+    # as blocks that StarWriter split into extra paragraphs).
+    step_limit: int | None = None if (exit_list and end is not None) else slot_count
     idx = 0
 
     while step_limit is None or idx < step_limit:
@@ -1638,7 +1647,8 @@ def apply_block_lo_styles(
         list_level = list_level_list[idx] if has_slot else None
         is_unnumbered = list_unnumbered_list[idx] if has_slot else False
         slot_in_list = in_list_list[idx] if has_slot else False
-        reached_count = idx + 1
+        if has_slot:
+            reached_count = idx + 1
 
         if style:
             resolved = resolve_paragraph_style_token(fam, style, element_names=element_names)
@@ -1682,13 +1692,13 @@ def apply_block_lo_styles(
                         in_applied_list = True
                     else:
                         cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                        if isinstance(cur_num, str) and cur_num and cur_num != "Outline":
+                        if html_export.is_list_rule(cur_num):
                             auto_rules[list_id] = cur_num
                             walk_cur.setPropertyValue("ListId", list_id)
                             in_applied_list = True
                 else:
                     cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                    in_applied_list = isinstance(cur_num, str) and bool(cur_num) and cur_num != "Outline"
+                    in_applied_list = html_export.is_list_rule(cur_num)
 
                 if in_applied_list:
                     if list_level is not None:
@@ -1705,13 +1715,30 @@ def apply_block_lo_styles(
         elif exit_list and not slot_in_list:
             try:
                 cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                if isinstance(cur_num, str) and cur_num and cur_num != "Outline":
+                if html_export.is_list_rule(cur_num):
+                    # clear_direct_numbering checks DIRECT_VALUE on SwXParagraph (a cursor
+                    # reports DEFAULT_VALUE) and sets NumberingRules=None, because
+                    # setPropertyToDefault("NumberingStyleName") is a no-op in lcl_RstAttr
+                    # (sw/source/core/doc/docfmt.cxx:148-153, 218-220).
+                    clear_direct_numbering(walk_cur)
+                    # SwDoc::DelNumRules (sw/source/core/doc/docnum.cxx:1488-1494) sets
+                    # SetCountedInList(false) on outline-level paragraph styles, and UNO
+                    # ignores NumberingIsNumber=True (unoobj.cxx:509). Re-applying the style
+                    # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns.
                     if (
-                        not style
-                        or uno_read(lambda: walk_cur.getPropertyState("NumberingStyleName").value, "")
-                        == "DIRECT_VALUE"
+                        uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "") == "Outline"
+                        and not uno_read(lambda: walk_cur.getPropertyValue("NumberingIsNumber"), True)
                     ):
-                        walk_cur.setPropertyValue("NumberingStyleName", "")
+                        prev_style = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), "")
+                        if isinstance(prev_style, str) and prev_style and prev_style != "Standard":
+                            cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+                            cur.gotoEndOfParagraph(True)
+                            apply_paragraph_style_preserving_direct_char(
+                                model, cur, "Standard", style_cache=style_cache,
+                            )
+                            apply_paragraph_style_preserving_direct_char(
+                                model, cur, prev_style, style_cache=style_cache,
+                            )
             except Exception as exc:
                 reraise_if_disposed(exc)
                 log.debug("exit_list: failed to clear inherited numbering", exc_info=True)

@@ -52,7 +52,7 @@ from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
 from . import field_restore, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes
-from .html_export import strip_html_boilerplate
+from .html_export import is_list_rule, strip_html_boilerplate
 from .math.html_math_segment import (
     MathSegment,
     html_fragment_contains_mixed_math,
@@ -849,8 +849,7 @@ def raise_if_pending_changes_untracked(
 
 def _cursor_in_list(cursor: Any) -> bool:
     """True when *cursor*'s paragraph belongs to a non-Outline numbering rule."""
-    num_style = uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), "")
-    return isinstance(num_style, str) and bool(num_style) and num_style != "Outline"
+    return is_list_rule(uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), ""))
 
 
 def _insert_mixed_or_plain_html(
@@ -901,12 +900,10 @@ def _insert_mixed_or_plain_html(
     styled = bool(apply_styles and extracted.has_block_attrs())
     need_post_walk = bool(styled or exit_list)
     text_obj = cursor.getText()
-    if (
-        styled
-        and auto_list_rules is None
-        and any(lid and not ls for lid, ls in zip(block_list_ids, block_list_styles))
-    ):
-        auto_list_rules = html_import_styles.collect_auto_list_rules(model, text_obj, unescaped_content)
+    if styled and auto_list_rules is None:
+        auto_list_rules = html_import_styles.collect_auto_list_rules(
+            model, text_obj, unescaped_content, extracted=extracted
+        )
     # Parked at the insert point, this ends up after the imported content (see _parked_cursor).
     imported_end = _parked_cursor(cursor) if need_post_walk else None
     # Tip: the live cursor (and any cursor parked at the insert point) ends up after the imported
@@ -937,44 +934,32 @@ def _insert_mixed_or_plain_html(
         with record_changes.record_changes(model, False):
             _drop_empty_paragraph_before_table(text_obj, first)
 
+    failures: list[str] = []
     if need_post_walk:
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
         start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
-        if styled:
-            failures = html_import_styles.apply_block_lo_styles(
-                model,
-                text_obj,
-                start,
-                block_styles,
-                end=imported_end,
-                paras=block_paras,
-                list_styles=block_list_styles,
-                list_restarts=block_list_restarts,
-                list_ids=block_list_ids,
-                list_levels=block_list_levels,
-                list_unnumbered=block_list_unnumbered,
-                in_list=block_in_list,
-                auto_list_rules=auto_list_rules,
-                exit_list=exit_list,
-            )
-        else:
-            html_import_styles.apply_block_lo_styles(
-                model,
-                text_obj,
-                start,
-                [None] * len(block_in_list),
-                end=imported_end,
-                in_list=block_in_list,
-                exit_list=True,
-            )
-            # This target does not apply paragraph formatting, so every declaration is unapplied.
-            failures = html_import_styles.declared_para_names(block_paras) if not apply_styles else []
+        failures = html_import_styles.apply_block_lo_styles(
+            model,
+            text_obj,
+            start,
+            block_styles if styled else [None] * len(block_in_list),
+            end=imported_end,
+            paras=block_paras if styled else None,
+            list_styles=block_list_styles if styled else None,
+            list_restarts=block_list_restarts if styled else None,
+            list_ids=block_list_ids if styled else None,
+            list_levels=block_list_levels if styled else None,
+            list_unnumbered=block_list_unnumbered if styled else None,
+            in_list=block_in_list,
+            auto_list_rules=auto_list_rules if styled else None,
+            exit_list=exit_list,
+        )
         # Parked cursor lives in this range's XText (which may be a cell, frame,
         # header, or footer, not just the body text) and lands right after the
         # imported content.
         if imported_end is not None:
             cursor.gotoRange(imported_end.getStart(), False)
-    else:
+    if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
         failures = html_import_styles.declared_para_names(block_paras)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
@@ -1919,7 +1904,9 @@ def _insert_at_caret(
     if not content_is_block(content):
         return _insert_inline(model, ctx, cursor, content)
     if cursor.isStartOfParagraph():
-        return _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
+        return _insert_mixed_or_plain_html(
+            model, ctx, cursor, content, apply_styles=apply_styles, exit_list=_cursor_in_list(cursor)
+        )
     snapped = not cursor.isEndOfParagraph()
     report = insert_html_after_paragraph(
         model,
@@ -2584,8 +2571,10 @@ def replace_xtext_with_html(
     html, ruby_spans = html_ruby.ruby_placeholders(html, nonce)
     rewritten = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
     rewritten, marked_empty = html_import_styles.mark_empty_paragraphs(rewritten, nonce)
-    auto_list_rules = html_import_styles.collect_auto_list_rules(model, text_obj, html)
     extracted = html_import_styles.extract_block_lo_styles(rewritten)
+    auto_list_rules = html_import_styles.collect_auto_list_rules(
+        model, text_obj, html, extracted=extracted
+    )
     clean, marked_tabs = html_import_styles.mark_inline_tabs(extracted.html, nonce)
     block_styles = extracted.styles
     block_paras = extracted.paras

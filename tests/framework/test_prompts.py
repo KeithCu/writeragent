@@ -773,5 +773,6 @@ def test_lists_prompt_rule_covers_nesting_auto_lists_and_avoids_reusable_id() ->
     assert "data-lo-list-level" in rule
     assert "data-lo-list-id" in rule
     assert "automatic-style" in rule
+    assert "same new `data-lo-list-id`" in rule
     # Literal example id "new-list-1" caused models to reuse it across separate new lists (LISTS-13 / P4b).
     assert "new-list-1" not in rule

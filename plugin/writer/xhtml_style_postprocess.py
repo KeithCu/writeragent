@@ -463,6 +463,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
+    _known_list_styles: frozenset[str]
     _list_restarts: dict[int, int]
     _list_paragraphs: list[ListParagraphMeta]
     _restore_tabs: bool
@@ -493,6 +494,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._autostyle_parents = autostyle_parents or {}
         self._autostyle_overrides = autostyle_overrides or {}
         self._list_styles = autostyle_list_styles or {}
+        self._known_list_styles = frozenset(v for v in self._list_styles.values() if v)
         self._list_restarts = list_restarts or {}
         self._list_paragraphs = list_paragraphs or []
         self._restore_tabs = has_tabs is not False
@@ -608,14 +610,25 @@ class _SemanticTransformer(HtmlPassthroughParser):
             idx = self._list_para_index
             self._list_para_index += 1
             if self._list_paragraphs:
-                expected_style = list_style or ""
-                if idx >= len(self._list_paragraphs) or self._list_paragraphs[idx].num_style != expected_style:
+                if idx >= len(self._list_paragraphs):
                     self._list_ids_ok = False
                 else:
                     meta = self._list_paragraphs[idx]
-                    list_id = meta.list_id
-                    list_level = meta.level
-                    list_unnumbered = not meta.is_number
+                    # When the sidecar mapped this paragraph to a named list style, require
+                    # an exact match. Otherwise accept automatic lists (num_style == "") and
+                    # any named rule the sidecar never saw (so an unmapped named-list path
+                    # does not drop level/id metadata across the whole read).
+                    aligned = (
+                        meta.num_style == list_style
+                        if list_style
+                        else (not meta.num_style or meta.num_style not in self._known_list_styles)
+                    )
+                    if not aligned:
+                        self._list_ids_ok = False
+                    else:
+                        list_id = meta.list_id
+                        list_level = meta.level
+                        list_unnumbered = not meta.is_number
         # Strip every paragraph-* class (top-level or cell) so it never leaks to the agent.
         raw = _strip_class_names(raw)
         if in_list:

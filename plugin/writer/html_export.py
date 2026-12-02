@@ -847,6 +847,28 @@ def _copy_window_to_scratch(
     return (copied_ruby, math_records) if added_any else None
 
 
+def is_list_rule(name: Any) -> bool:
+    """True when *name* is a Writer list numbering rule (non-empty and not ``"Outline"``).
+
+    Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``)
+    and ``sw/source/core/doc/number.cxx:83`` (``SwNumRule::GetOutlineRuleName``).
+    """
+    return isinstance(name, str) and bool(name) and name != "Outline"
+
+
+def named_list_styles(model: Any) -> frozenset[str]:
+    """Return the named ``NumberingStyles`` in *model*, excluding automatic list rules.
+
+    ``getElementNames()`` skips ``IsAutoRule()`` (``sw/source/core/unocore/unostyle.cxx:325``),
+    whereas ``hasByName()`` calls ``FindNumRulePtr`` (``sw/source/core/uibase/app/docstyle.cxx:440``)
+    and returns True for automatic rules too.
+    """
+    num_fam = uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
+    if num_fam is None:
+        return frozenset()
+    return frozenset(uno_read(lambda: list(num_fam.getElementNames()), []))
+
+
 def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
     """Return live ``ListParagraphMeta`` per body paragraph inside a list.
 
@@ -869,14 +891,12 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
         num_style, list_id, level, is_number = el.getPropertyValues(
             ("NumberingStyleName", "ListId", "NumberingLevel", "NumberingIsNumber")
         )
-        if not num_style or num_style == "Outline":
+        if not is_list_rule(num_style):
             continue
         if num_style not in style_info:
             if num_styles is None:
                 num_styles = model.getStyleFamilies().getByName("NumberingStyles")
-                # getElementNames() skips IsAutoRule() (unostyle.cxx:325), whereas hasByName()
-                # calls FindNumRulePtr (docstyle.cxx:440) and returns True for automatic rules too.
-                named_styles = frozenset(num_styles.getElementNames())
+                named_styles = named_list_styles(model)
             if num_style in named_styles:
                 rules = num_styles.getByName(num_style).getPropertyValue("NumberingRules")
                 style_info[num_style] = (True, rules.getPropertyValue("DefaultListId"))
