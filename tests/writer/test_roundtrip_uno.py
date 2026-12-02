@@ -1106,13 +1106,10 @@ _HIGHLIGHT = "PARAGRAPH-06: whole-paragraph highlight converts to paragraph back
 _OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
 _COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
 _COMMENTS_DEL = "ADDRESSING-06: range/selection write deletes comments without a warning"
-_FOOTNOTES_FULL = "NOTES-01: footnotes and endnotes become body text on full write"
 _FOOTNOTES_DEL = "NOTES-08: selection write deletes footnotes without a warning"
 _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text"
-_FIELDS_FULL = "NOTES-06: fixed date and page number fields reset to defaults on full write"
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
-_WORD_SHAPES_DROP = "FRAMES-01: Word floating text box shape is dropped on full/multi-block write"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
 _LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an a_<num>__<title> bookmark"
 
@@ -1126,36 +1123,36 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): "LISTS-11: an empty list item gains a space on full write",
     ("numbered_style_numbering_off", "full"): _NUMBERING_OFF,
-    ("frame_in_list_item", "full"): _FRAME_SPLIT,
+    # ("frame_in_list_item", "full"): FRAMES-07 — refused by R4 gate
     ("image_as_char", "full"): _IMAGE_SPACING,
     ("image_at_char", "full"): _IMAGE_SPACING,
-    ("frame_at_paragraph", "full"): _FRAME_SPLIT,
-    ("table", "full"): "TABLES-09: table is renamed to Table1 (and borders/width reset) on full write",
-    ("word_contract_docx", "full"): "NOTES-02: contract comment becomes [ANNOTATION: ...] text on full write",  # first of several; also HEADINGS-05, NOTES-04, NOTES-06, WHITESPACE-04
+    # ("frame_at_paragraph", "full"): FRAMES-07 — refused by R4 gate
+    # ("table", "full"): TABLES-09 — refused by R4 gate
+    # ("word_contract_docx", "full"): NOTES-02, HEADINGS-05, NOTES-04, NOTES-06, WHITESPACE-04 — refused by R4 gate
     ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",  # first of several; also HEADINGS-04, HEADINGS-05
-    ("word_sections_docx", "full"): "PAGE-01: page breaks and section switches are dropped on full write",  # first of several; also PAGE-06
-    ("word_shapes_docx", "full"): _WORD_SHAPES_DROP,  # also FRAMES-02
+    # ("word_sections_docx", "full"): PAGE-01, PAGE-06 — refused by R4 gate
+    # ("word_shapes_docx", "full"): FRAMES-01, FRAMES-02 — refused by R4 gate
     ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
-    ("word_bidi_docx", "full"): "SCRIPTS-05: RTL WritingMode is reset to LTR on full write",  # first of several; also SCRIPTS-06
+    # ("word_bidi_docx", "full"): SCRIPTS-05, SCRIPTS-06 — refused by R4 gate
     ("word_cjk_ruby_docx", "full"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "full"): _FOOTNOTES_FULL,  # first of several; also HEADINGS-05, NOTES-04, NOTES-07, NOTES-15
-    ("list_in_cell_frame_footnote", "full"): "LISTS-06: footnote list shifts restarts and turns note into body text",  # first of several; also LISTS-07, LISTS-09, NOTES-01
+    # ("word_content_controls_docx", "full"): NOTES-01, HEADINGS-05, NOTES-04, NOTES-07, NOTES-15 — refused by R4 gate
+    # ("list_in_cell_frame_footnote", "full"): LISTS-06, LISTS-07, LISTS-09, NOTES-01 — refused by R4 gate
     ("para_direct_props", "full"): "PARAGRAPH-02: direct paragraph properties outside the 8 writers are dropped",
     ("para_whole_highlight", "full"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "full"): _FOOTNOTES_FULL,
-    ("ten_footnotes", "full"): _FOOTNOTES_FULL,
-    ("comments_point_and_range", "full"): _COMMENTS_FULL,
-    ("range_bookmark_xref", "full"): "NOTES-04: range bookmark collapses to a point on full write",
-    ("fields_date_page_user", "full"): _FIELDS_FULL,
-    ("table_rich_heading", "full"): "TABLES-10: rich table drops RepeatHeadline, borders and name on full write",
-    ("table_number_formula", "full"): "TABLES-02: table number and formula cells become static text on full write",
-    ("table_merged_header", "full"): "TABLES-01: merged header table drops borders, width and name on full write",
-    ("table_nested_and_multipar", "full"): "TABLES-11: fixed-width table grows and loses name on full write",
+    # ("footnote_mid_and_end", "full"): NOTES-01 — refused by R4 gate
+    # ("ten_footnotes", "full"): NOTES-01 — refused by R4 gate
+    # ("comments_point_and_range", "full"): NOTES-02 — refused by R4 gate
+    # ("range_bookmark_xref", "full"): NOTES-04 — refused by R4 gate
+    # ("fields_date_page_user", "full"): NOTES-06 — refused by R4 gate
+    # ("table_rich_heading", "full"): TABLES-10 — refused by R4 gate
+    # ("table_number_formula", "full"): TABLES-02 — refused by R4 gate
+    # ("table_merged_header", "full"): TABLES-01 — refused by R4 gate
+    # ("table_nested_and_multipar", "full"): TABLES-11 — refused by R4 gate
     ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
-    ("frame_as_and_at_char", "full"): "FRAMES-06: as-character frame dissolves into body paragraphs on full write",
-    ("custom_shape_text", "full"): "FRAMES-01: drawing CustomShape is deleted on full write",
+    # ("frame_as_and_at_char", "full"): FRAMES-06 — refused by R4 gate
+    # ("custom_shape_text", "full"): FRAMES-01 — refused by R4 gate
     ("math_formulas", "full"): "FRAMES-10: inline Math formulas gain surrounding spaces on full write",
-    ("page_breaks_seven", "full"): "PAGE-01: manual page/column breaks and PageDescName switches are dropped",
+    # ("page_breaks_seven", "full"): PAGE-01 — refused by R4 gate
     ("text_spaces_and_tabs", "full"): "WHITESPACE-05: eight leading spaces become a tab on full write",
     ("text_escapes_and_breaks", "full"): _ESCAPES,
     ("text_unicode_astral", "full"): _ASTRAL,
@@ -1196,7 +1193,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
-    ("word_sections_docx", "edit3"): "PAGE-02: multi-block write drops pageBreakBefore on paragraphs 2+",
+    # ("word_sections_docx", "edit3"): PAGE-02 — refused by R4 gate
     ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
     ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _RUBY_ATTRS,
@@ -1205,7 +1202,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
-    ("page_breaks_seven", "edit3"): "PAGE-02: multi-block write drops PageDescName and PageNumberOffset on paragraph 2",
+    # ("page_breaks_seven", "edit3"): PAGE-02 — refused by R4 gate
     ("text_spaces_and_tabs", "edit3"): _TABS,
     ("text_escapes_and_breaks", "edit3"): _ESCAPES,
     ("text_unicode_astral", "edit3"): _ASTRAL,

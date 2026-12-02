@@ -2015,21 +2015,44 @@ def test_anchor_overlap_returns_anchor_overlap_code() -> None:
 
 
 def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
-    """HEADINGS-03 / LISTS-03: NUMBERING_LOST warns when labels change even if count does not drop."""
+    """HEADINGS-03 / LISTS-03: NUMBERING_LOST warns neutrally with the first differing label."""
     from types import SimpleNamespace
-    from plugin.writer import apply_document_content
 
-    ctx = _edit_ctx()
-    for before_labels, after_labels, expect_warn in (
-        (["1", "2", "3"], ["1", "2", "3", "4"], True),
-        (["(a)", "(b)"], ["1.", "2."], True),
-        (["1.", "2."], ["1.", "2."], False),
+    def _fake_enum(labels: list[str]) -> MagicMock:
+        paras = []
+        for lbl in labels:
+            p = MagicMock()
+            p.supportsService.return_value = False
+            p.getPropertyValue.side_effect = lambda k, v=lbl: v if k == "ListLabelString" else ""
+            paras.append(p)
+        it = iter(paras)
+        nxt: list[Any] = []
+
+        def _has_more() -> bool:
+            if nxt:
+                return True
+            try:
+                nxt.append(next(it))
+                return True
+            except StopIteration:
+                return False
+
+        enum = MagicMock()
+        enum.hasMoreElements.side_effect = _has_more
+        enum.nextElement.side_effect = lambda: nxt.pop(0)
+        return enum
+
+    for before_labels, after_labels, expected_diff in (
+        (["1", "2", "3"], ["1", "2", "3", "4"], "first change at numbered item 4: '' before, '4' now"),
+        (["(a)", "(b)"], ["1.", "2."], "first change at numbered item 1: '(a)' before, '1.' now"),
+        (["1.", "2."], ["1.", "2."], None),
     ):
-        with patch.object(
-            apply_document_content,
-            "_numbered_paragraph_labels",
-            side_effect=[before_labels, after_labels],
-        ), patch("plugin.writer.html_import.range_replace_lock", return_value=None), \
+        ctx = _edit_ctx()
+        enum_calls = iter([_fake_enum(before_labels), _fake_enum(after_labels)])
+        ctx.doc.getText().createEnumeration.side_effect = lambda: next(enum_calls)
+        with patch("plugin.writer.apply_document_content.document_headings", return_value=[]), \
+             patch("plugin.writer.apply_document_content.covering_cursors", return_value=[]), \
+             patch("plugin.writer.html_import.range_replace_lock", return_value=None), \
              patch("plugin.writer.html_import.replace_full_document", return_value=SimpleNamespace(tables_added=0, links_retargeted=0, stale_links=0)), \
              patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=False), \
              patch("plugin.writer.apply_document_content.retarget_renamed_links", return_value=(0, 0)), \
@@ -2038,21 +2061,8 @@ def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
             res = ApplyDocumentContent().execute(ctx, target="full_document", content="<p>A</p>")
         assert res["status"] == "ok", res
         warnings = [w for w in (res.get("warnings") or []) if w.get("code") == "NUMBERING_LOST"]
-        assert bool(warnings) is expect_warn, (before_labels, after_labels, res)
-
-
-def test_full_document_refuses_via_shared_inventory_gate() -> None:
-    """R4: full_document delegates page breaks, sections, and formatted tables to range_replace_lock."""
-    from plugin.writer import html_import
-
-    ctx = _edit_ctx()
-    lock = html_import.EditLock("OBJECT_IN_REPLACE_RANGE", "page/column break (PAGE_BEFORE)", "Cannot replace")
-    with patch("plugin.writer.html_import.range_replace_lock", return_value=lock) as mock_lock, \
-         patch("plugin.writer.html_import.replace_full_document") as mock_replace:
-        res = ApplyDocumentContent().execute(ctx, target="full_document", content="<p>New</p>")
-    assert res["status"] == "error"
-    assert res["code"] == "OBJECT_IN_REPLACE_RANGE"
-    mock_replace.assert_not_called()
-    assert mock_lock.call_args.kwargs["check_sections"] is True
-    assert mock_lock.call_args.kwargs["full_document"] is True
-    assert mock_lock.call_args.kwargs["include_first_break"] is True
+        if expected_diff is None:
+            assert warnings == [], res
+        else:
+            assert len(warnings) == 1, res
+            assert expected_diff in warnings[0]["message"], warnings[0]["message"]

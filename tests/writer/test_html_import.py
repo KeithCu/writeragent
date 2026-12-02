@@ -3377,9 +3377,14 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
     from plugin.writer import html_import
 
     p0 = _fake_para([_fake_portion("Text", "First")])
+    p0.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
     p0.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
     p1 = _fake_para([_fake_portion("Text", "Second")])
+    p1.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
     p1.getPropertyValue.side_effect = lambda k: "Landscape" if k == "PageDescName" else None
+    p2_style_break = _fake_para([_fake_portion("Text", "Third")])
+    p2_style_break.getPropertyState.return_value = SimpleNamespace(value="DEFAULT_VALUE")
+    p2_style_break.getPropertyValue.side_effect = lambda k: SimpleNamespace(value="PAGE_BEFORE") if k == "BreakType" else ""
 
     tbl = MagicMock()
     tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
@@ -3393,7 +3398,7 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
 
     text = MagicMock()
     cur = MagicMock()
-    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1])
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1, p2_style_break])
     text.createTextCursorByRange.return_value = cur
     text.compareRegionStarts.return_value = 1
     rng = MagicMock()

@@ -243,6 +243,13 @@ def _raise_if_document_index(doc: Any) -> None:
         )
 
 
+def _first_label_diff(before: list[str], after: list[str]) -> str:
+    for idx, (b_lbl, a_lbl) in enumerate(itertools.zip_longest(before, after, fillvalue=""), 1):
+        if b_lbl != a_lbl:
+            return f"first change at numbered item {idx}: {b_lbl!r} before, {a_lbl!r} now"
+    return ""
+
+
 def _numbered_paragraph_labels(doc: Any, limit: int | None = None) -> list[str]:
     """Return non-empty ``ListLabelString`` values of top-level non-table paragraphs in order
     (``FN_UNO_PARA_NUM_STRING``, ``sw/source/core/unocore/unocrsrhelper.cxx``).
@@ -1487,6 +1494,7 @@ class ApplyDocumentContent(ToolBase):
                     recurse_tables=True,
                     include_paragraph_anchored=True,
                     include_first_break=True,
+                    check_table_formatting=True,
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
@@ -1528,26 +1536,15 @@ class ApplyDocumentContent(ToolBase):
             # so the first paragraph_count body paragraphs are the new ones.
             labels_after = _numbered_paragraph_labels(ctx.doc, summary["paragraph_count"])
             if labels_after != labels_before:
-                numbered_before = len(labels_before)
-                numbered_after = len(labels_after)
-                if numbered_after < numbered_before:
-                    detail = (
-                        f"{numbered_before} paragraphs had list or clause numbers before this write "
-                        f"and {numbered_after} have them now"
-                    )
-                else:
-                    detail = (
-                        f"list or clause number labels changed across this write "
-                        f"({numbered_before} numbered before, {numbered_after} now)"
-                    )
+                diff_note = _first_label_diff(labels_before, labels_after)
                 append_warnings(res, [{
                     "code": NUMBERING_LOST,
                     "message": (
-                        f"{detail}: target='full_document' restores "
-                        "paragraph styles but not numbering set on the paragraphs themselves, as "
-                        "in Word clause numbering (1.1, 1.2). To keep those numbers, make changes "
-                        "with target='search' (old_content, or start_anchor and end_anchor) instead "
-                        "of replacing the whole document."
+                        f"{len(labels_before)} paragraphs had list or clause numbers before this write "
+                        f"and {len(labels_after)} have them now ({diff_note}). "
+                        "target='full_document' restores paragraph styles but not numbering set on "
+                        "the paragraphs themselves, as in Word clause numbering (1.1, 1.2); if this "
+                        "renumbering was unintended, use target='search' instead."
                     ),
                 }])
         return html_import_styles.attach_write_report(res, report)
@@ -1616,6 +1613,8 @@ class ApplyDocumentContent(ToolBase):
             )
             if refused is not None:
                 return refused
+            # Leave check_table_formatting=False here: selection write-back preserves merged
+            # tables (TABLES-05) and a selection spanning a table reports SELECTION_SPANS_TABLE.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
@@ -1623,7 +1622,6 @@ class ApplyDocumentContent(ToolBase):
                     content=content,
                     check_sections=False,
                     recurse_tables=True,
-                    check_table_formatting=False,
                 )
             ) is not None:
                 return obj_lock.error()

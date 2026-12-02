@@ -4202,44 +4202,62 @@ def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_u
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted_tables_uno(ctx, doc):
-    """R4: full_document (and multi-block search) refuses page breaks, formatted sections, and formatted tables."""
+    """R4: full_document (and multi-block search) refuses direct breaks, formatted sections, and formatted tables."""
     from plugin.writer.get_document_content import GetDocumentContent
     from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
 
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
-
-    # 1. PAGE-01 / PAGE-02: page breaks and PageDescName switches after paragraph 1.
-    seed_styled_body(doc, [("Standard", "Alpha one"), ("Standard", "Beta two"), ("Standard", "Gamma three")])
-    paras = body_paragraphs(doc.getText())
-    paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
-    paras[2].setPropertyValue("PageDescName", "Landscape")
-    read = GetDocumentContent().execute(tctx, scope="full")
-    assert read.get("status") == "ok", read
-    res_pb = tool.execute(tctx, target="full_document", content=read["content"])
-    assert res_pb.get("status") == "error", res_pb
-    assert res_pb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_pb
-    assert "page" in res_pb.get("message", "").lower(), res_pb
-
-    # Multi-block search covering paragraph 2's break refuses; single-para search on paragraph 2 succeeds.
-    res_mb = tool.execute(
-        tctx,
-        target="search",
-        old_content="Alpha one\nBeta two",
-        content=["<p>Alpha one</p>", "<p>Beta 2wo</p>"],
-    )
-    assert res_mb.get("status") == "error", res_mb
-    assert res_mb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb
-    res_single = tool.execute(tctx, target="search", old_content="Beta two", content="Beta 2wo")
-    assert res_single.get("status") == "ok", res_single
-
-    # 2. PAGE-06: multi-column section is refused by full_document with SECTION_BOUNDARY.
-    _clear_body(doc)
-    seed_styled_body(doc, [("Standard", "Lead"), ("Standard", "Cols one"), ("Standard", "Cols two"), ("Standard", "Tail")])
-    paras = body_paragraphs(doc.getText())
     text = doc.getText()
-    sec_cur = text.createTextCursorByRange(paras[1].getStart())
-    sec_cur.gotoRange(paras[2].getEnd(), True)
+
+    # 1a. Style-inherited BreakType=PAGE_BEFORE succeeds on full_document and two-paragraph search;
+    # a direct BreakType=PAGE_BEFORE on the same paragraph is refused on both.
+    h1_style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName("Heading 1")
+    prev_h1_break = h1_style.getPropertyValue("BreakType")
+    h1_style.setPropertyValue("BreakType", PAGE_BEFORE)
+    try:
+        seed_styled_body(doc, [("Standard", "Alpha one"), ("Heading 1", "Schedule"), ("Standard", "Body text")])
+        read_style = GetDocumentContent().execute(tctx, scope="full")
+        assert read_style.get("status") == "ok", read_style
+        assert tool.execute(tctx, target="full_document", content=read_style["content"]).get("status") == "ok"
+        assert tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha one\nSchedule",
+            content=["<p>Alpha one</p>", '<h1 data-lo-style="Heading1">Schedule 1</h1>'],
+        ).get("status") == "ok"
+
+        paras = body_paragraphs(text)
+        paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
+        res_direct = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+        assert res_direct.get("code") == "OBJECT_IN_REPLACE_RANGE", res_direct
+        assert "target='search'" in res_direct.get("message", ""), res_direct
+        res_mb = tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha one\nSchedule 1",
+            content=["<p>Alpha one</p>", '<h1 data-lo-style="Heading1">Schedule 2</h1>'],
+        )
+        assert res_mb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb
+        res_single = tool.execute(tctx, target="search", old_content="Schedule 1", content="Schedule 2")
+        assert res_single.get("status") == "ok", res_single
+    finally:
+        h1_style.setPropertyValue("BreakType", prev_h1_break)
+
+    # 1b. PAGE-01: direct PageDescName switch after paragraph 1 is refused on full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Alpha one"), ("Standard", "Gamma three")])
+    body_paragraphs(text)[1].setPropertyValue("PageDescName", "Landscape")
+    res_pd = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_pd.get("code") == "OBJECT_IN_REPLACE_RANGE", res_pd
+    assert "Landscape" in res_pd.get("message", ""), res_pd
+
+    # 2. PAGE-06: leading two-column section is refused by full_document with SECTION_BOUNDARY.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Lead cols"), ("Standard", "Tail")])
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[0].getStart())
+    sec_cur.gotoRange(paras[0].getEnd(), True)
     sec = doc.createInstance("com.sun.star.text.TextSection")
     sec.setName("SecCols")
     text.insertTextContent(sec_cur, sec, True)
@@ -4247,22 +4265,38 @@ def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted
     tcols.setColumnCount(2)
     sec.setPropertyValue("TextColumns", tcols)
     res_sec = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
-    assert res_sec.get("status") == "error", res_sec
     assert res_sec.get("code") == "SECTION_BOUNDARY", res_sec
     assert "SecCols" in res_sec.get("message", ""), res_sec
 
-    # 3. TABLES-01 / TABLES-02 / TABLES-10: formatted or formula tables are refused by full_document.
+    # 3a. TABLES-10: RepeatHeadline alone is refused by full_document.
     _clear_body(doc)
     seed_styled_body(doc, [("Standard", "Before table"), ("Standard", "After table")])
-    tbl = insert_named_table(doc, "CalcFees", 2, 2, {"A1": "Item", "B1": "Amount"}, at=body_paragraphs(text)[0].getEnd())
-    tbl.setPropertyValue("RepeatHeadline", True)
-    tbl.setPropertyValue("HeaderRowCount", 1)
-    tbl.getCellByName("A2").setValue(10.0)
-    tbl.getCellByName("B2").setFormula("=<A2>*2")
-    res_tbl = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
-    assert res_tbl.get("status") == "error", res_tbl
-    assert res_tbl.get("code") == "OBJECT_IN_REPLACE_RANGE", res_tbl
-    assert "CalcFees" in res_tbl.get("message", ""), res_tbl
+    tbl_rep = insert_named_table(doc, "RepeatTbl", 1, 2, {"A1": "H1", "B1": "H2"}, at=body_paragraphs(text)[0].getEnd())
+    tbl_rep.setPropertyValue("RepeatHeadline", True)
+    res_rep = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_rep.get("code") == "OBJECT_IN_REPLACE_RANGE", res_rep
+    assert "RepeatTbl" in res_rep.get("message", ""), res_rep
+
+    # 3b. TABLES-02: formula cell alone is refused by full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before calc"), ("Standard", "After calc")])
+    tbl_calc = insert_named_table(doc, "CalcFees", 1, 2, {"A1": "10", "B1": "20"}, at=body_paragraphs(text)[0].getEnd())
+    tbl_calc.getCellByName("A1").setValue(10.0)
+    tbl_calc.getCellByName("B1").setFormula("=<A1>*2")
+    res_calc = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_calc.get("code") == "OBJECT_IN_REPLACE_RANGE", res_calc
+    assert "CalcFees" in res_calc.get("message", ""), res_calc
+
+    # 3c. Negative test: a plain HTML table written by full_document passes a second full_document.
+    _clear_body(doc)
+    first_write = tool.execute(
+        tctx, target="full_document", content="<p>Intro</p><table><tr><td>A</td><td>B</td></tr></table>"
+    )
+    assert first_write.get("status") == "ok", first_write
+    read_back = GetDocumentContent().execute(tctx, scope="full")
+    assert read_back.get("status") == "ok", read_back
+    second_write = tool.execute(tctx, target="full_document", content=read_back["content"])
+    assert second_write.get("status") == "ok", second_write
 
 
 @native_test
