@@ -2735,8 +2735,6 @@ def test_table_set_cell_refuses_bookmark_delete_and_host_or_value_cell_objects_u
 @with_native_doc("writer", reuse=False)
 def test_table_set_cell_multi_paragraph_plain_and_rich_refusal_uno(ctx, doc):
     """table_set_cell keeps multi-paragraph plain text as paragraphs and refuses rich multi-paragraph cells."""
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
-
     doc.setPropertyValue("RecordChanges", False)
     tbl = insert_named_table(doc, "MultiParaTbl", 2, 2)
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")

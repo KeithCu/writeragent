@@ -10,6 +10,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
 from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
 from tests.writer.doc_builders import list_redline_types, list_redlines, reject_all_changes
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 def _insert_note(doc, note_type, text):
@@ -430,7 +431,6 @@ def test_footnote_insert_is_one_undo_step_with_review_off_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_footnote_edit_refuses_rich_content_and_keeps_noop_uno(ctx, doc):
     """footnote_edit keeps a no-op unchanged and refuses editing notes with more than plain text."""
-    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.framework.uno_context import enum_has_more
     from plugin.writer.specialized.footnotes import FootnotesList
 
