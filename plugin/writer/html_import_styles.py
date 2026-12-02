@@ -656,7 +656,10 @@ def protect_existing_escapes(content: str, old_content: str) -> str:
     suf = 0
     while suf < max_suf and content[len(content) - 1 - suf] == old_content[len(old_content) - 1 - suf]:
         suf += 1
-    if suf > 0 and len(content) - suf > pre and content[len(content) - suf - 1] == "\\":
+    if suf > 0 and (
+        (len(content) - suf > pre and content[len(content) - suf - 1] == "\\")
+        or (len(old_content) - suf > pre and old_content[len(old_content) - suf - 1] == "\\")
+    ):
         suf -= 1
 
     out: list[str] = [xhtml_post.escape_literal_backslashes(content[:pre])]

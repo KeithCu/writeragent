@@ -1494,6 +1494,8 @@ def test_protect_existing_escapes_protects_echoed_backslashes_only():
 
     # A shared prefix ending in '\' does not split an echoed escape across prefix/middle/suffix.
     assert protect_existing_escapes("C:\\temp or C:\\new", "C:\\new") == "C:\\temp or C:&#92;new"
+    # A shared suffix starting after '\' in old_content does not split the echoed escape either.
+    assert protect_existing_escapes("Before: Use \\n, then n", "Use \\n") == "Before: Use &#92;n, then n"
 
 
 @pytest.mark.timeout(5)
