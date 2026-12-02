@@ -38,13 +38,13 @@
 
 ## Read-then-write identity suite
 
-[`tests/writer/test_roundtrip_uno.py`](../../tests/writer/test_roundtrip_uno.py) checks that `get_content` followed by `apply_content` leaves a document structurally unchanged across ~75 UNO and Word-origin `.docx` fixtures (covering lists, paragraph properties, notes/fields/bookmarks, tables, frames/shapes/Math, page breaks/sections/headers, whitespace/escapes/Unicode/ruby, and headings/TOC). Large slow fixtures (400-clause contract, 600 headings, 2,080 paragraphs) stay out of this suite.
+[`tests/writer/test_roundtrip_uno.py`](../../tests/writer/test_roundtrip_uno.py) checks that `get_content` followed by `apply_content` leaves a document structurally unchanged across UNO and Word-origin `.docx` fixtures (covering lists, paragraph properties, notes/fields/bookmarks, tables, frames/shapes/Math, page breaks/sections/headers, whitespace/escapes/Unicode/ruby, and headings/TOC). Large slow fixtures (400-clause contract, 600 headings, 2,080 paragraphs) stay out of this suite.
 
 ### Helper and entry points
 
 [`tests/writer/roundtrip.py`](../../tests/writer/roundtrip.py) provides `snapshot(doc, *, include_direct=False, wide=True)` and two entry points:
-- **`assert_roundtrip(ctx, doc, op="full", ...)`**: snapshots *doc*, runs the read-then-write cycle(s) for *op*, and raises `RoundtripMismatchError` with the changed fields and read HTML prefix if anything differs (or if the tool fails/refuses). Returns the number of write-backs run (0 when *op* does not apply).
-- **`@roundtrip`**: decorator placed under `@with_native_doc("writer")` to assert a `full` round-trip on a feature test's final document state (uses `wide=False` so existing feature tests outside `test_roundtrip_uno.py` keep their body-level contract while full structural gaps remain tracked in `XFAILS`).
+- **`assert_roundtrip(ctx, doc, op="full", ...)`**: snapshots *doc*, runs the read-then-write cycle(s) for *op*, and raises `RoundtripMismatchError` with the changed fields and read HTML prefix if anything differs (or if the tool fails/refuses). Returns the number of write-backs run (`0` when *op* does not apply, including documented product guards such as `DOCUMENT_INDEX`, `HIDDEN_SECTION`, and `OBJECT_IN_ANCHOR_RANGE`, where the helper still verifies the document stayed unchanged).
+- **`@roundtrip`**: decorator placed under `@with_native_doc("writer")` to assert a `full` round-trip on a feature test's final document state (uses `wide=False`, projecting the wide snapshot down to body-level keys so existing feature tests outside `test_roundtrip_uno.py` keep their body-level contract while full structural gaps remain tracked in `XFAILS`).
 
 ### Snapshot fields and normalisations
 
@@ -56,8 +56,8 @@ Normalisations:
 - `ListId` is compared by order-of-first-appearance ordinal because write-backs generate new ids.
 - Autostyle names (`P1`, `T1`) are omitted, and automatic numbering style names not in `NumberingStyles` (other than `"Outline"`) are normalised to `"<auto>"`.
 - `SoftPageBreak` portions are skipped because they depend on layout.
-- `uno.Enum` values are compared by `.value`, UNO structs are flattened to tuples, `NaN` cell values compare equal, regenerated annotation ids are omitted, and draw-page/object collections are sorted.
-- Direct-vs-inherited property state is excluded by default so restatement does not fail the main check; pass `include_direct=True` to compare `(value, is_direct)` pairs.
+- `uno.Enum` and `uno.Char` values are compared by `.value`, UNO structs are flattened to tuples, `NaN` cell values compare equal, regenerated annotation ids are omitted, and draw-page/object collections are sorted.
+- Direct-vs-inherited property state is excluded by default so restatement does not fail the main check; pass `include_direct=True` to compare `(value, is_direct)` pairs on stateful paragraph and character run properties.
 
 ### Operations
 
@@ -65,9 +65,9 @@ Normalisations:
 - `search` (W2): `get_content()`, lift the host block, then `apply_content(target="search")` over that paragraph unchanged.
 - `edit3` (W3): `get_content()`, lift three consecutive blocks around the host paragraph with one word changed in the middle block, then `apply_content(target="search", start_anchor=..., end_anchor=...)`; asserts only that paragraph's text differs.
 - `range` (W4): `get_content(scope="range")` on the host paragraph, then `apply_content(target="search")` over that paragraph unchanged.
-- `plain` (W5): plain-text `apply_content(target="search")` replacing one word (and one sentence with an ASCII needle when applicable); asserts only that text differs.
-- `paragraph`, `list`, `span` (W6): selection `get_content(scope="selection")` -> `apply_content(target="selection")` over host/body paragraphs, list groups, and cross-paragraph spans.
+- `plain` (W5): plain-text `apply_content(target="search")` replacing one word (and one paragraph with an ASCII-folded needle when applicable); asserts only that text differs.
+- `paragraph`, `list`, `span` (W6): selection `get_content(scope="selection")` -> `apply_content(target="selection")` over every non-empty body paragraph, list groups, and cross-paragraph spans.
 
 ### Strict xfail table
 
-Each operation has one `@native_test` (`test_roundtrip_{full,search,edit3,range,plain,paragraph,list,span}_uno`) that runs all applicable fixtures and reports all failures together. Known master gaps live in `XFAILS` keyed by `(fixture, op)` to finding id (plus `_OP_XFAIL` for `span`): expected failures print `XFAIL`, while an unexpected pass fails (`XPASS ... remove the mark`) so fix PRs remove resolved rows promptly.
+Each operation has one `@native_test` (`test_roundtrip_{full,search,edit3,range,plain,paragraph,list,span}_uno`) that runs all applicable fixtures and reports all failures together. Known master gaps live in `XFAILS` keyed by `(fixture, op)` to a single finding id or plain-words reason (plus `_OP_XFAIL` for `span`): expected failures print `XFAIL`, while an unexpected pass (`XPASS`) or a mark sitting on an `n/a` op fails so fix PRs remove resolved rows promptly.

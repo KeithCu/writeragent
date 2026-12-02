@@ -80,13 +80,6 @@ class Case:
     host: str | None = None
     edit_word: tuple[str, str] | None = None
     plain_sentence: tuple[str, str, str, str] | None = None
-    has_list: bool = False
-    skip_ops: frozenset[RoundTripOp] = frozenset()
-
-
-_NO_EDIT3: frozenset[RoundTripOp] = frozenset({"edit3"})
-_TABLE_ONLY: frozenset[RoundTripOp] = frozenset({"search", "edit3", "range", "plain", "paragraph", "span"})
-_NO_SPAN: frozenset[RoundTripOp] = frozenset({"span"})
 
 
 # --- Small UNO builders ----------------------------------------------------
@@ -301,9 +294,9 @@ def _build_headings(doc: Any) -> None:
     _seed(doc, [("Heading 1", "Chapter"), ("Standard", "Body"), ("Heading 2", "Section"), ("Standard", "More")])
 
 
-def _style_case(style_name: str) -> Callable[[Any], None]:
+def _style_case(style_name: str, **props: Any) -> Callable[[Any], None]:
     def build(doc: Any) -> None:
-        _paragraph_style(doc, style_name)
+        _paragraph_style(doc, style_name, **props)
         _seed(doc, [("Standard", "Before"), (style_name, "Styled"), ("Standard", "After")])
 
     return build
@@ -512,21 +505,6 @@ def _build_para_direct_props(doc: Any) -> None:
     ls.Height = 600
     p.setPropertyValue("ParaLineSpacing", ls)
     uno.invoke(p, "setPropertyValue", ("ParaTabStops", uno.Any("[]com.sun.star.style.TabStop", (_tab_stop(5000, TAB_RIGHT, "."),))))
-
-
-def _build_para_style_names(doc: Any) -> None:
-    for name in ("Heading1", "P1", "Art.25.Text"):
-        _paragraph_style(doc, name, ParaLeftMargin=600)
-    _seed(
-        doc,
-        [
-            ("Standard", "Intro paragraph"),
-            ("Heading1", "Literal Heading1 paragraph"),
-            ("P1", "Named P1 style paragraph"),
-            ("Art.25.Text", "Hex dotted style paragraph"),
-            ("Standard", "Closing paragraph"),
-        ],
-    )
 
 
 def _build_para_bordered_pair(doc: Any) -> None:
@@ -924,11 +902,11 @@ def _build_toc_in_middle(doc: Any) -> None:
 CASES: tuple[Case, ...] = (
     # Existing identity suite cases
     Case("body_text", build=_build_body_text),
-    Case("whole_paragraph_format", build=_build_whole_paragraph_format, skip_ops=_NO_EDIT3),
-    Case("char_formats", build=_build_char_formats, skip_ops=_NO_EDIT3 | _NO_SPAN),
-    Case("strikethrough", build=_build_strikethrough, skip_ops=_NO_EDIT3 | _NO_SPAN),
-    Case("superscript", build=_build_superscript, skip_ops=_NO_EDIT3 | _NO_SPAN),
-    Case("tab", build=_build_tab, skip_ops=_NO_EDIT3),
+    Case("whole_paragraph_format", build=_build_whole_paragraph_format),
+    Case("char_formats", build=_build_char_formats),
+    Case("strikethrough", build=_build_strikethrough),
+    Case("superscript", build=_build_superscript),
+    Case("tab", build=_build_tab),
     Case("headings", build=_build_headings),
     Case("style_dot", build=_style_case("Clause.1"), host="Styled"),
     Case("style_spaces", build=_style_case("My Clause Style"), host="Styled"),
@@ -939,7 +917,6 @@ CASES: tuple[Case, ...] = (
         "simple_list",
         build=lambda d: _seed(d, [("Standard", "Before"), ("Standard", "One", _LIST_PROPS), ("Standard", "Two", _LIST_PROPS), ("Standard", "After")]),
         host="Two",
-        has_list=True,
     ),
     Case(
         "nested_list",
@@ -953,8 +930,6 @@ CASES: tuple[Case, ...] = (
             ],
         ),
         host="A.a.i",
-        has_list=True,
-        skip_ops=_NO_EDIT3,
     ),
     Case(
         "restart_same_list",
@@ -968,8 +943,6 @@ CASES: tuple[Case, ...] = (
             ],
         ),
         host="L2 one",
-        has_list=True,
-        skip_ops=_NO_EDIT3,
     ),
     Case(
         "adjacent_list_ids",
@@ -983,8 +956,6 @@ CASES: tuple[Case, ...] = (
             ],
         ),
         host="L2 one",
-        has_list=True,
-        skip_ops=_NO_EDIT3,
     ),
     Case(
         "new_list_next_to_existing",
@@ -998,46 +969,38 @@ CASES: tuple[Case, ...] = (
             ],
         ),
         host="B one",
-        has_list=True,
-        skip_ops=_NO_EDIT3,
     ),
     Case(
         "unnumbered_entry",
         build=lambda d: _seed(d, [("Standard", "One", _LIST_PROPS), ("Standard", "unnumbered", {**_LIST_PROPS, "NumberingIsNumber": False}), ("Standard", "Two", _LIST_PROPS)]),
         host="unnumbered",
-        has_list=True,
     ),
     Case(
         "interrupted_list",
         build=lambda d: _seed(d, [("Standard", "One", _LIST_PROPS), ("Standard", "Middle"), ("Standard", "Two", _LIST_PROPS)]),
         host="Middle",
-        has_list=True,
     ),
     Case(
         "start_value",
         build=lambda d: _seed(d, [("Standard", "Five", {**_LIST_PROPS, "ParaIsNumberingRestart": True, "NumberingStartValue": 5}), ("Standard", "Six", _LIST_PROPS)]),
         host="Five",
-        has_list=True,
-        skip_ops=_NO_EDIT3,
     ),
     Case(
         "empty_list_item",
         build=lambda d: _seed(d, [("Standard", "One", _LIST_PROPS), ("Standard", "", _LIST_PROPS), ("Standard", "Three", _LIST_PROPS)]),
         host="Three",
-        has_list=True,
-        skip_ops=_NO_EDIT3,
     ),
-    Case("list_paragraph_style", build=_build_list_paragraph_style, host="LP two", has_list=True),
-    Case("numbered_style_pn", build=_build_numbered_style_pn, host="Clause B", has_list=True),
-    Case("numbered_style_numbering_off", build=_build_numbered_style_off, host="No number", has_list=True),
-    Case("image_in_list_item", build=_build_image_in_list_item, host="Two with pic", has_list=True),
-    Case("frame_in_list_item", build=_build_frame_in_list_item, host="Two with frame", has_list=True),
-    Case("link_in_list_item", build=_build_link_in_list_item, host="Link here", has_list=True, skip_ops=_NO_EDIT3),
-    Case("image_as_char", build=_build_image_as_char, skip_ops=_NO_EDIT3),
-    Case("image_at_char", build=_build_image_at_char, skip_ops=_NO_EDIT3),
-    Case("frame_at_paragraph", build=_build_frame_at_paragraph, skip_ops=_NO_EDIT3),
-    Case("table", build=_build_table, skip_ops=_TABLE_ONLY),
-    Case("word_lists_docx", write=write_word_lists, host="Second", has_list=True),
+    Case("list_paragraph_style", build=_build_list_paragraph_style, host="LP two"),
+    Case("numbered_style_pn", build=_build_numbered_style_pn, host="Clause B"),
+    Case("numbered_style_numbering_off", build=_build_numbered_style_off, host="No number"),
+    Case("image_in_list_item", build=_build_image_in_list_item, host="Two with pic"),
+    Case("frame_in_list_item", build=_build_frame_in_list_item, host="Two with frame"),
+    Case("link_in_list_item", build=_build_link_in_list_item, host="Link here"),
+    Case("image_as_char", build=_build_image_as_char),
+    Case("image_at_char", build=_build_image_at_char),
+    Case("frame_at_paragraph", build=_build_frame_at_paragraph),
+    Case("table", build=_build_table),
+    Case("word_lists_docx", write=write_word_lists, host="Second"),
     Case("letter_docx", write=LETTER.write, host="agreement"),
     # Word-origin .docx fixtures
     Case(
@@ -1051,30 +1014,31 @@ CASES: tuple[Case, ...] = (
             "Beta",
             "Delta",
         ),
-        skip_ops=_NO_SPAN,
     ),
-    Case("word_legal_headings_docx", write=write_word_legal_headings, host="Direct outline", skip_ops=_NO_SPAN),
-    Case("word_shared_abstract_docx", write=write_word_shared_abstract, host="Beta two", has_list=True, skip_ops=_NO_SPAN),
-    Case("word_sections_docx", write=write_word_sections, host="Clause three", skip_ops=_NO_SPAN),
-    Case("word_shapes_docx", write=write_word_shapes, host="Text box HOST", skip_ops=_NO_SPAN),
-    Case("word_run_features_docx", write=write_word_run_features, host="force majeure", skip_ops=_NO_SPAN),
-    Case("word_bidi_docx", write=write_word_bidi, host="هذا نص", edit_word=("عادي", "جديد"), skip_ops=_NO_SPAN),
-    Case("word_cjk_ruby_docx", write=write_word_cjk_ruby, host="ルビ", edit_word=("ルビ", "振り"), skip_ops=_NO_SPAN),
-    Case("word_content_controls_docx", write=write_word_content_controls, host="SDT client", skip_ops=_NO_SPAN),
+    Case("word_legal_headings_docx", write=write_word_legal_headings, host="Direct outline"),
+    Case("word_shared_abstract_docx", write=write_word_shared_abstract, host="Beta two"),
+    Case("word_sections_docx", write=write_word_sections, host="Clause three"),
+    Case("word_shapes_docx", write=write_word_shapes, host="Text box HOST"),
+    Case("word_run_features_docx", write=write_word_run_features, host="force majeure"),
+    Case("word_bidi_docx", write=write_word_bidi, host="هذا نص", edit_word=("عادي", "جديد")),
+    Case("word_cjk_ruby_docx", write=write_word_cjk_ruby, host="ルビ", edit_word=("ルビ", "振り")),
+    Case("word_content_controls_docx", write=write_word_content_controls, host="SDT client"),
     # Lists (UNO)
-    Case("hier3_named_list", build=_build_hier3_named_list, host="Delta subsub", has_list=True, skip_ops=_NO_SPAN),
-    Case("auto_list_alpha", build=_build_auto_list_alpha, host="Charlie item", has_list=True, skip_ops=_NO_SPAN),
-    Case("apply_content_ol", build_ctx=_build_apply_content_ol, host="Step two", has_list=True, skip_ops=_NO_SPAN),
-    Case("list_in_cell_frame_footnote", build=_build_list_in_cell_frame_footnote, host="Alpha two", has_list=True, skip_ops=_NO_SPAN),
-    Case("doc_ending_in_list", build=_build_doc_ending_in_list, host="Last item", has_list=True, skip_ops=_NO_EDIT3 | _NO_SPAN),
-    # Paragraph properties
-    Case("para_direct_props", build=_build_para_direct_props, host="Bravo carries", skip_ops=_NO_SPAN),
-    Case("para_style_names", build=_build_para_style_names, host="Hex dotted", skip_ops=_NO_SPAN),
-    Case("para_bordered_pair", build=_build_para_bordered_pair, host="Boxed one", skip_ops=_NO_SPAN),
-    Case("para_whole_highlight", build=_build_para_whole_highlight, host="Highlighted line", skip_ops=_NO_SPAN),
+    Case("hier3_named_list", build=_build_hier3_named_list, host="Delta subsub"),
+    Case("auto_list_alpha", build=_build_auto_list_alpha, host="Charlie item"),
+    Case("apply_content_ol", build_ctx=_build_apply_content_ol, host="Step two"),
+    Case("list_in_cell_frame_footnote", build=_build_list_in_cell_frame_footnote, host="Alpha two"),
+    Case("doc_ending_in_list", build=_build_doc_ending_in_list, host="Last item"),
+    # Paragraph properties and style-name shapes
+    Case("para_direct_props", build=_build_para_direct_props, host="Bravo carries"),
+    Case("style_heading1_literal", build=_style_case("Heading1", ParaLeftMargin=600), host="Styled"),
+    Case("style_p1_named", build=_style_case("P1", ParaLeftMargin=600), host="Styled"),
+    Case("style_hex_dotted", build=_style_case("Art.25.Text", ParaLeftMargin=600), host="Styled"),
+    Case("para_bordered_pair", build=_build_para_bordered_pair, host="Boxed one"),
+    Case("para_whole_highlight", build=_build_para_whole_highlight, host="Highlighted line"),
     # Notes and fields
-    Case("footnote_mid_and_end", build=_build_footnote_mid_and_end, host="HOST note", edit_word=("HOST", "HOSTx"), skip_ops=_NO_SPAN),
-    Case("ten_footnotes", build=_build_ten_footnotes, host="clause here", edit_word=("Tenth", "Tenthx"), skip_ops=_NO_SPAN),
+    Case("footnote_mid_and_end", build=_build_footnote_mid_and_end, host="HOST note", edit_word=("HOST", "HOSTx")),
+    Case("ten_footnotes", build=_build_ten_footnotes, host="clause here", edit_word=("Tenth", "Tenthx")),
     Case(
         "comments_point_and_range",
         build=_build_comments_point_and_range,
@@ -1086,150 +1050,160 @@ CASES: tuple[Case, ...] = (
             "HOSTx",
             "HOSTxx",
         ),
-        skip_ops=_NO_SPAN,
     ),
-    Case("range_bookmark_xref", build=_build_range_bookmark_xref, host="HOST reference", edit_word=("HOST", "HOSTx"), skip_ops=_NO_SPAN),
-    Case("fields_date_page_user", build=_build_fields_date_page_user, host="HOST fields", edit_word=("HOST", "HOSTx"), skip_ops=_NO_SPAN),
+    Case("range_bookmark_xref", build=_build_range_bookmark_xref, host="HOST reference", edit_word=("HOST", "HOSTx")),
+    Case("fields_date_page_user", build=_build_fields_date_page_user, host="HOST fields", edit_word=("HOST", "HOSTx")),
     # Tables
-    Case("table_rich_heading", build=_build_table_rich_heading, skip_ops=_TABLE_ONLY),
-    Case("table_number_formula", build=_build_table_number_formula, skip_ops=_TABLE_ONLY),
-    Case("table_merged_header", build=_build_table_merged_header, skip_ops=_TABLE_ONLY),
-    Case("table_nested_and_multipar", build=_build_table_nested_and_multipar, skip_ops=_TABLE_ONLY),
+    Case("table_rich_heading", build=_build_table_rich_heading, host="After table"),
+    Case("table_number_formula", build=_build_table_number_formula, host="After calc"),
+    Case("table_merged_header", build=_build_table_merged_header, host="After merge"),
+    Case("table_nested_and_multipar", build=_build_table_nested_and_multipar, host="After nested"),
     # Frames and objects
-    Case("image_picture1_offset0", build=_build_image_picture1_offset0, host="HOST pic", skip_ops=_NO_SPAN),
-    Case("image_at_page", build=_build_image_at_page, host="HOST pagepic", skip_ops=_NO_SPAN),
-    Case("frame_as_and_at_char", build=_build_frame_as_and_at_char, host="paragraph here", skip_ops=_NO_SPAN),
-    Case("custom_shape_text", build=_build_custom_shape_text, host="HOST shape", skip_ops=_NO_SPAN),
-    Case("math_formulas", build=_build_math_formulas, host="HOST math", skip_ops=_NO_EDIT3 | _NO_SPAN),
+    Case("image_picture1_offset0", build=_build_image_picture1_offset0, host="HOST pic"),
+    Case("image_at_page", build=_build_image_at_page, host="HOST pagepic"),
+    Case("frame_as_and_at_char", build=_build_frame_as_and_at_char, host="paragraph here"),
+    Case("custom_shape_text", build=_build_custom_shape_text, host="HOST shape"),
+    Case("math_formulas", build=_build_math_formulas, host="HOST math"),
     # Page structure
-    Case("page_breaks_seven", build=_build_page_breaks_seven, host="Gamma three", skip_ops=_NO_SPAN),
-    Case("sections_plain_hidden_lead", build=_build_sections_plain_hidden_lead, host="Plain two", skip_ops=_NO_SPAN),
-    Case("header_tabs_fields", build=_build_header_tabs_fields, host="HOST body", skip_ops=_NO_SPAN),
+    Case("page_breaks_seven", build=_build_page_breaks_seven, host="Gamma three"),
+    Case("sections_plain_hidden_lead", build=_build_sections_plain_hidden_lead, host="Plain two"),
+    Case("header_tabs_fields", build=_build_header_tabs_fields, host="HOST body"),
     # Text & ruby
-    Case("text_spaces_and_tabs", build=_build_text_spaces_and_tabs, host="value one", skip_ops=_NO_SPAN),
-    Case("text_escapes_and_breaks", build=_build_text_escapes_and_breaks, host=r"C:\new\table.txt", skip_ops=_NO_SPAN),
-    Case("text_unicode_astral", build=_build_text_unicode_astral, host="cafe\u0301", skip_ops=_NO_SPAN),
-    Case("ruby_japanese", build=_build_ruby_japanese, host="失礼です", edit_word=("失礼", "丁寧"), skip_ops=_NO_SPAN),
+    Case("text_spaces_and_tabs", build=_build_text_spaces_and_tabs, host="value one"),
+    Case("text_escapes_and_breaks", build=_build_text_escapes_and_breaks, host=r"C:\new\table.txt"),
+    Case("text_unicode_astral", build=_build_text_unicode_astral, host="cafe\u0301"),
+    Case("ruby_japanese", build=_build_ruby_japanese, host="失礼です", edit_word=("失礼", "丁寧")),
     # Headings
-    Case("empty_heading", build=_build_empty_heading, host="Chapter Two", skip_ops=_NO_EDIT3 | _NO_SPAN),
-    Case("list_numbered_headings", build=_build_list_numbered_headings, host="Section A", has_list=True, skip_ops=_NO_SPAN),
-    Case("toc_in_middle", build=_build_toc_in_middle, host="After TOC", skip_ops=_NO_SPAN),
+    Case("empty_heading", build=_build_empty_heading, host="Chapter Two"),
+    Case("list_numbered_headings", build=_build_list_numbered_headings, host="Section A"),
+    Case("toc_in_middle", build=_build_toc_in_middle, host="After TOC"),
 )
 
-# --- Strict xfail table keyed (fixture, op) -> finding id ------------------
+# --- Strict xfail table keyed (fixture, op) -> single finding id -----------
+# Old master xfails without a dedicated finding id keep their plain-words reason with no id.
 
 _OP_XFAIL: dict[RoundTripOp, str] = {
-    "span": "WHITESPACE-02/SPLIT_TAIL: selection ending inside a paragraph splits that paragraph",
+    "span": "a selection that ends inside a paragraph splits that paragraph",
 }
 
-_LIST_SELECTION = "LISTS-12: a selection of several list items is written back with only the first item numbered"
-_HEADING_SPACING = "PARAGRAPH-02: headings are written back with altered top/bottom margin and line spacing"
-_STRIKE = "CHARACTER-03: strikethrough is dropped on read"
-_SUPER = "CHARACTER-03: superscript is dropped on read"
-_NON_ASCII_STYLE = "PARAGRAPH-07: a style name with non-ASCII letters drops data-lo-style"
-_NUMBERING_OFF = "LISTS-11: a paragraph whose numbered style has numbering switched off is written back numbered"
-_IMAGE_SPACING = "FRAMES-14: a paragraph holding an image gains a 0.5 cm bottom margin"
-_FRAME_SPLIT = "FRAMES-05: a paragraph-anchored text frame adds an extra paragraph or duplicates on block write"
-_PICTURE1 = "FRAMES-03: picture named 'Picture 1' is refused on block/full write"
+_LIST_SELECTION = "a selection of several list items is written back with only the first item numbered"
+_HEADING_SPACING = "headings are written back with a different top and bottom margin"
+_IMAGE_SPACING = "a paragraph holding an image is written back with a 0.5 cm bottom margin"
+_STRIKE = "strikethrough is dropped on read"
+_ADJACENT_IDS = "adjacent lists with separate list ids are written back as one list"
+_PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply"
+_SUPER = "CHARACTER-03: superscript is dropped on read/write"
+_NON_ASCII_STYLE = "PARAGRAPH-07: a style name with non-ASCII letters emits a cut token"
+_NUMBERING_OFF = "LISTS-08: an unnumbered entry in a numbered style is written back numbered"
+_FRAME_SPLIT = "FRAMES-07: a paragraph-anchored text frame adds an extra paragraph and loses inner style"
+_FRAME_DUP = "FRAMES-05: writing a host paragraph block back duplicates or shifts its anchored frame"
+_PICTURE1 = "FRAMES-03: picture wrapper id translates spaces, so 'Picture 1' is refused on write"
 _ASTRAL = "WHITESPACE-12: astral character U+2000B is deleted by HTML import"
-_RUBY_OKURIGANA = "SCRIPTS-02: Japanese ruby placement deletes repeated okurigana"
+_RUBY_OKURIGANA = "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana"
 _RUBY_ATTRS = "SCRIPTS-03: Word ruby alignment and char style are dropped on write-back"
-_ESCAPES = "WHITESPACE-03/13: expand_escapes rewrites literal \\n/\\t and \\(x\\) in prose"
-_TABS = "WHITESPACE-04: tabs with stops or without stops degrade to nbsp/space on read"
-_RUN_FEATURES = "CHARACTER-01..08: character styles, caps, hidden text, highlight and underline kinds are lost"
-_HIGHLIGHT = "PARAGRAPH-06: whole-paragraph highlight converts to paragraph shading or drops"
+_ESCAPES = "WHITESPACE-03: expand_escapes rewrites literal \\n and \\t in existing text"
+_TABS = "WHITESPACE-04: tabs degrade to no-break space or vanish on read"
+_HIGHLIGHT = "PARAGRAPH-06: whole-paragraph highlight converts to paragraph background-color"
 _OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
-_COMMENTS = "NOTES-02/R7: comments become [ANNOTATION] text or are deleted on block write"
-_FOOTNOTES = "NOTES-01/R7: footnotes/endnotes become body text or are refused/dropped on block write"
-_FIELDS = "NOTES-06/07: fields outside the supported subset become static text or fail search match"
-_XREF = "NOTES-04/06: range bookmarks collapse to points and cross-references degrade"
-_SDT = "NOTES-08/R7: Word content controls cannot be rewritten with block HTML or lose fields"
-_WORD_SHAPES = "FRAMES-01/03/06: Word floating picture, text box and group shapes fail or duplicate"
-_PARA_STYLE_NAMES = "PARAGRAPH-03/08/09: Heading1/P1/Art.25.Text style names collide or decode wrongly"
+_COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
+_COMMENTS_DEL = "ADDRESSING-06: range/selection write deletes comments without a warning"
+_FOOTNOTES_FULL = "NOTES-01: footnotes and endnotes become body text on full write"
+_FOOTNOTES_DEL = "NOTES-08: selection write deletes footnotes without a warning"
+_OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be matched by its getString() text"
+_FIELDS_FULL = "NOTES-06: fixed date and page number fields reset to defaults on full write"
+_FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
+_HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
+_WORD_SHAPES_FULL = "FRAMES-03: Word picture 'Picture 2' wrapper id is translated and refused on full write"
+_WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
 _BORDERED = "PARAGRAPH-05: consecutive bordered paragraphs lose their style via _borderStart/_borderEnd"
-_LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint extra bookmarks"
+_LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an a_<num>__<title> bookmark"
+_STYLE_H1 = "PARAGRAPH-03: literal 'Heading1' style collides with built-in 'Heading 1' token"
+_STYLE_P1 = "PARAGRAPH-09: named style 'P1' is treated as an automatic style"
+_STYLE_HEX = "PARAGRAPH-08: style name 'Art.25.Text' is mis-decoded as a hex escape"
 
 XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W1 full ---
-    ("whole_paragraph_format", "full"): "PARAGRAPH-06: whole-paragraph char formatting in data-lo-para is not applied",
+    ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
     ("strikethrough", "full"): _STRIKE,
     ("superscript", "full"): _SUPER,
     ("tab", "full"): _TABS,
     ("headings", "full"): _HEADING_SPACING,
     ("style_non_ascii", "full"): _NON_ASCII_STYLE,
-    ("adjacent_list_ids", "full"): "LISTS-08: adjacent lists with separate list ids merge into one list",
-    ("empty_list_item", "full"): "LISTS-10: an empty list item is written back with a space",
+    ("adjacent_list_ids", "full"): _ADJACENT_IDS,
+    ("empty_list_item", "full"): "LISTS-11: an empty list item gains a space on full write",
     ("numbered_style_numbering_off", "full"): _NUMBERING_OFF,
     ("frame_in_list_item", "full"): _FRAME_SPLIT,
     ("image_as_char", "full"): _IMAGE_SPACING,
     ("image_at_char", "full"): _IMAGE_SPACING,
     ("frame_at_paragraph", "full"): _FRAME_SPLIT,
-    ("table", "full"): "TABLES-01/09/11: table name, width and borders change on full write",
-    ("word_contract_docx", "full"): "NOTES-02/04/06: contract bookmarks, REF field, comment and tab degrade on full write",
-    ("word_legal_headings_docx", "full"): "HEADINGS-03/04: legal headings margins and direct OutlineLevel degrade",
+    ("table", "full"): "TABLES-09: table is renamed to Table1 (and borders/width reset) on full write",
+    ("word_contract_docx", "full"): "NOTES-02: contract comment becomes [ANNOTATION: ...] text on full write",
+    ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",
     ("word_sections_docx", "full"): "PAGE-01: page breaks and section switches are dropped on full write",
-    ("word_shapes_docx", "full"): _WORD_SHAPES,
-    ("word_run_features_docx", "full"): _RUN_FEATURES,
-    ("word_bidi_docx", "full"): "SCRIPTS-05/06/07: RTL writing mode and complex-script runs are lost on full write",
+    ("word_shapes_docx", "full"): _WORD_SHAPES_FULL,
+    ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",
+    ("word_bidi_docx", "full"): "SCRIPTS-05: RTL WritingMode is reset to LTR on full write",
     ("word_cjk_ruby_docx", "full"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "full"): _SDT,
-    ("auto_list_alpha", "full"): "LISTS-03: automatic (a) list format and restart are dropped on full write",
-    ("apply_content_ol", "full"): "LISTS-02/03: automatic <ol> margins and identity change on full write",
-    ("list_in_cell_frame_footnote", "full"): "LISTS-06/07/09: lists in cell, frame and footnote misalign and drop notes",
-    ("para_direct_props", "full"): "PARAGRAPH-02/SCRIPTS-08: direct paragraph properties (keep, tabs, outline, grid) are dropped",
-    ("para_style_names", "full"): _PARA_STYLE_NAMES,
+    ("word_content_controls_docx", "full"): _FOOTNOTES_FULL,
+    ("auto_list_alpha", "full"): "LISTS-03: automatic (a) list format and restart reset on full write",
+    ("apply_content_ol", "full"): "LISTS-10: HTML-created <ol> gains a 7.5 mm direct left margin on full write",
+    ("list_in_cell_frame_footnote", "full"): "LISTS-06: footnote list shifts restarts and turns note into body text",
+    ("para_direct_props", "full"): "PARAGRAPH-02: direct paragraph properties outside the 8 writers are dropped",
+    ("style_heading1_literal", "full"): _STYLE_H1,
+    ("style_p1_named", "full"): _STYLE_P1,
+    ("style_hex_dotted", "full"): _STYLE_HEX,
     ("para_bordered_pair", "full"): _BORDERED,
     ("para_whole_highlight", "full"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "full"): _FOOTNOTES,
-    ("ten_footnotes", "full"): _FOOTNOTES,
-    ("comments_point_and_range", "full"): _COMMENTS,
-    ("range_bookmark_xref", "full"): _XREF,
-    ("fields_date_page_user", "full"): _FIELDS,
-    ("table_rich_heading", "full"): "TABLES-01/09/10: rich table name, repeat-headline, borders and cell formatting are lost",
-    ("table_number_formula", "full"): "TABLES-02/09/11: table number/formula cells become text and width/name change",
-    ("table_merged_header", "full"): "TABLES-05/09/11: merged header table name, width and borders change",
-    ("table_nested_and_multipar", "full"): "TABLES-04/09/11: nested table and fixed-width table name/width change",
+    ("footnote_mid_and_end", "full"): _FOOTNOTES_FULL,
+    ("ten_footnotes", "full"): _FOOTNOTES_FULL,
+    ("comments_point_and_range", "full"): _COMMENTS_FULL,
+    ("range_bookmark_xref", "full"): "NOTES-04: range bookmark collapses to a point on full write",
+    ("fields_date_page_user", "full"): _FIELDS_FULL,
+    ("table_rich_heading", "full"): "TABLES-10: rich table drops RepeatHeadline, borders and name on full write",
+    ("table_number_formula", "full"): "TABLES-02: table number and formula cells become static text on full write",
+    ("table_merged_header", "full"): "TABLES-01: merged header table drops borders, width and name on full write",
+    ("table_nested_and_multipar", "full"): "TABLES-11: fixed-width table grows and loses name on full write",
     ("image_picture1_offset0", "full"): _PICTURE1,
-    ("image_at_page", "full"): "FRAMES-13: page-anchored picture moves into a new paragraph on full write",
-    ("frame_as_and_at_char", "full"): "FRAMES-05/09: as-character/to-character frames and blank-line frame degrade",
-    ("custom_shape_text", "full"): "FRAMES-01: drawing CustomShape is dropped on full write",
-    ("math_formulas", "full"): "FRAMES-10/11/12: inline Math formulas gain surrounding spaces or become text",
-    ("page_breaks_seven", "full"): "PAGE-01: page breaks, column breaks and page-style switches are dropped",
-    ("sections_plain_hidden_lead", "full"): "PAGE-04: hidden section refuses full_document write",
-    ("text_spaces_and_tabs", "full"): "WHITESPACE-04/05: eight leading spaces become a tab and tabs with stops degrade",
+    ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
+    ("frame_as_and_at_char", "full"): "FRAMES-06: as-character frame dissolves into body paragraphs on full write",
+    ("custom_shape_text", "full"): "FRAMES-01: drawing CustomShape is deleted on full write",
+    ("math_formulas", "full"): "FRAMES-10: inline Math formulas gain surrounding spaces on full write",
+    ("page_breaks_seven", "full"): "PAGE-01: manual page/column breaks and PageDescName switches are dropped",
+    ("text_spaces_and_tabs", "full"): "WHITESPACE-05: eight leading spaces become a tab on full write",
     ("text_escapes_and_breaks", "full"): _ESCAPES,
     ("text_unicode_astral", "full"): _ASTRAL,
     ("empty_heading", "full"): "HEADINGS-01: empty heading is deleted on full write",
     ("list_numbered_headings", "full"): _LIST_HEADINGS,
-    ("toc_in_middle", "full"): "HEADINGS-06: document with TOC refuses full_document write with DOCUMENT_INDEX",
     # --- W2 search ---
     ("strikethrough", "search"): _STRIKE,
     ("superscript", "search"): _SUPER,
     ("style_non_ascii", "search"): _NON_ASCII_STYLE,
-    ("adjacent_list_ids", "search"): "LISTS-08: list restart flag changes on single-block write",
-    ("unnumbered_entry", "search"): "LISTS-11: unnumbered list entry duplicates previous item on block search write",
+    ("adjacent_list_ids", "search"): _ADJACENT_IDS,
+    ("unnumbered_entry", "search"): "LISTS-08: unnumbered list entry duplicates previous item on block search write",
     ("numbered_style_numbering_off", "search"): _NUMBERING_OFF,
-    ("image_in_list_item", "search"): "FRAMES-05: image in list item adds an extra blank paragraph on block write",
-    ("frame_in_list_item", "search"): _FRAME_SPLIT,
+    ("image_in_list_item", "search"): "FRAMES-02: image in list item adds an extra blank paragraph on block write",
+    ("frame_in_list_item", "search"): _FRAME_DUP,
     ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
-    ("word_shapes_docx", "search"): _WORD_SHAPES,
-    ("word_run_features_docx", "search"): _RUN_FEATURES,
+    ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
+    ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
     ("word_cjk_ruby_docx", "search"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "search"): _SDT,
-    ("para_direct_props", "search"): "PARAGRAPH-02: direct OutlineLevel and orphans/widows change on block write",
-    ("para_style_names", "search"): _PARA_STYLE_NAMES,
+    ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
+    ("para_direct_props", "search"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on block write",
+    ("style_heading1_literal", "search"): _STYLE_H1,
+    ("style_p1_named", "search"): _STYLE_P1,
+    ("style_hex_dotted", "search"): _STYLE_HEX,
     ("para_bordered_pair", "search"): _BORDERED,
     ("para_whole_highlight", "search"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "search"): _FOOTNOTES,
-    ("ten_footnotes", "search"): _FOOTNOTES,
-    ("comments_point_and_range", "search"): _COMMENTS,
-    ("range_bookmark_xref", "search"): _XREF,
-    ("fields_date_page_user", "search"): _FIELDS,
+    ("footnote_mid_and_end", "search"): _OLD_NOT_FOUND,
+    ("ten_footnotes", "search"): _OLD_NOT_FOUND,
+    ("comments_point_and_range", "search"): _COMMENTS_FULL,
+    ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
+    ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
     ("image_picture1_offset0", "search"): _PICTURE1,
-    ("frame_as_and_at_char", "search"): "FRAMES-05: as-character/to-character frames duplicate or fail search match",
-    ("math_formulas", "search"): "FRAMES-10/11: paragraph with inline Math fails search match or alters spacing",
+    ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
+    ("math_formulas", "search"): _OLD_NOT_FOUND,
     ("text_spaces_and_tabs", "search"): _TABS,
-    ("text_escapes_and_breaks", "search"): _ESCAPES,
+    ("text_escapes_and_breaks", "search"): "WHITESPACE-11: paragraph with soft hyphen is not found by old_content",
     ("text_unicode_astral", "search"): _ASTRAL,
     ("empty_heading", "search"): _HEADING_SPACING,
     ("list_numbered_headings", "search"): _LIST_HEADINGS,
@@ -1237,68 +1211,69 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("style_non_ascii", "edit3"): _NON_ASCII_STYLE,
     ("numbered_style_numbering_off", "edit3"): _NUMBERING_OFF,
     ("frame_in_list_item", "edit3"): _FRAME_SPLIT,
-    ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or inserts paragraph",
-    ("word_contract_docx", "edit3"): "NOTES-04/06/R5: multi-block write across contract heading/REF field alters bookmark or field",
+    ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
+    ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
     ("word_sections_docx", "edit3"): "PAGE-02: multi-block write drops pageBreakBefore on paragraphs 2+",
-    ("word_shapes_docx", "edit3"): _WORD_SHAPES,
-    ("word_run_features_docx", "edit3"): _RUN_FEATURES,
-    ("word_bidi_docx", "edit3"): "SCRIPTS-05/06: multi-block write drops RTL writing mode and complex-script runs",
+    ("word_shapes_docx", "edit3"): _WORD_SHAPES_FULL,
+    ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
+    ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "edit3"): _SDT,
+    ("word_content_controls_docx", "edit3"): "NOTES-15: multi-block HTML write inside content control fails with MARKUP_IN_CONTROL",
     ("hier3_named_list", "edit3"): "LISTS-01: multi-block write of level-2 siblings drops NumberingLevel to 0",
     ("auto_list_alpha", "edit3"): "LISTS-03: multi-block write of automatic (a) list drops format and restart",
     ("apply_content_ol", "edit3"): "LISTS-02: multi-block write of automatic <ol> splits list numbering",
-    ("para_direct_props", "edit3"): "PARAGRAPH-02/SCRIPTS-08: multi-block write drops direct properties on paragraph 2",
-    ("para_style_names", "edit3"): _PARA_STYLE_NAMES,
+    ("para_direct_props", "edit3"): "PARAGRAPH-02: multi-block write drops direct paragraph properties on paragraph 2",
+    ("style_heading1_literal", "edit3"): _STYLE_H1,
+    ("style_p1_named", "edit3"): _STYLE_P1,
+    ("style_hex_dotted", "edit3"): _STYLE_HEX,
     ("para_bordered_pair", "edit3"): _BORDERED,
     ("para_whole_highlight", "edit3"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "edit3"): _FOOTNOTES,
-    ("ten_footnotes", "edit3"): _FOOTNOTES,
-    ("comments_point_and_range", "edit3"): _COMMENTS,
-    ("range_bookmark_xref", "edit3"): "NOTES-08: anchor range enclosing field refuses with OBJECT_IN_ANCHOR_RANGE",
-    ("fields_date_page_user", "edit3"): "NOTES-08: anchor range enclosing fields refuses with OBJECT_IN_ANCHOR_RANGE",
+    ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
+    ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
+    ("comments_point_and_range", "edit3"): _COMMENTS_FULL,
     ("image_picture1_offset0", "edit3"): _PICTURE1,
-    ("frame_as_and_at_char", "edit3"): "FRAMES-05: multi-block write over frames duplicates or drops frames",
+    ("frame_as_and_at_char", "edit3"): _FRAME_DUP,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
     ("page_breaks_seven", "edit3"): "PAGE-02: multi-block write drops PageDescName and PageNumberOffset on paragraph 2",
     ("text_spaces_and_tabs", "edit3"): _TABS,
     ("text_escapes_and_breaks", "edit3"): _ESCAPES,
     ("text_unicode_astral", "edit3"): _ASTRAL,
-    ("ruby_japanese", "edit3"): _RUBY_OKURIGANA,
     ("list_numbered_headings", "edit3"): _LIST_HEADINGS,
     # --- W4 range ---
     ("strikethrough", "range"): _STRIKE,
     ("superscript", "range"): _SUPER,
     ("style_non_ascii", "range"): _NON_ASCII_STYLE,
     ("numbered_style_numbering_off", "range"): _NUMBERING_OFF,
-    ("image_in_list_item", "range"): "FRAMES-05: range write of image in list item inserts an extra paragraph",
+    ("image_in_list_item", "range"): "FRAMES-02: range write of image in list item inserts an extra paragraph",
     ("word_legal_headings_docx", "range"): _OUTLINE_LEVEL,
-    ("word_shapes_docx", "range"): _WORD_SHAPES,
-    ("word_run_features_docx", "range"): _RUN_FEATURES,
+    ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
+    ("word_run_features_docx", "range"): "CHARACTER-02: range write drops run language and hidden text",
     ("word_cjk_ruby_docx", "range"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "range"): _SDT,
-    ("para_style_names", "range"): _PARA_STYLE_NAMES,
+    ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
+    ("style_heading1_literal", "range"): _STYLE_H1,
+    ("style_p1_named", "range"): _STYLE_P1,
+    ("style_hex_dotted", "range"): _STYLE_HEX,
     ("para_whole_highlight", "range"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "range"): _FOOTNOTES,
-    ("ten_footnotes", "range"): _FOOTNOTES,
-    ("comments_point_and_range", "range"): _COMMENTS,
-    ("range_bookmark_xref", "range"): _XREF,
-    ("fields_date_page_user", "range"): _FIELDS,
+    ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
+    ("ten_footnotes", "range"): _OLD_NOT_FOUND,
+    ("comments_point_and_range", "range"): _COMMENTS_DEL,
+    ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
+    ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
     ("image_picture1_offset0", "range"): _PICTURE1,
-    ("frame_as_and_at_char", "range"): "FRAMES-05: range write over frames fails search match or drops frames",
-    ("math_formulas", "range"): "FRAMES-10/11: range write over Math formula fails search match",
+    ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
+    ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("text_spaces_and_tabs", "range"): _TABS,
-    ("text_escapes_and_breaks", "range"): _ESCAPES,
+    ("text_escapes_and_breaks", "range"): "WHITESPACE-11: paragraph with soft hyphen is not found by old_content",
     ("text_unicode_astral", "range"): _ASTRAL,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
     ("empty_heading", "range"): _HEADING_SPACING,
     # --- W5 plain ---
-    ("word_contract_docx", "plain"): "ADDRESSING-04: lenient ASCII sentence match rewrites curly quotes and en-dash",
-    ("text_spaces_and_tabs", "plain"): "ADDRESSING-04: lenient ASCII sentence match rewrites tab to space",
-    ("comments_point_and_range", "plain"): "ADDRESSING-01/NOTES-03: length-changing plain edit across comment shifts characters",
+    ("word_contract_docx", "plain"): "ADDRESSING-04: lenient ASCII paragraph match rewrites curly quotes and en-dash",
+    ("text_spaces_and_tabs", "plain"): "ADDRESSING-04: lenient ASCII paragraph match rewrites tab to space",
+    ("comments_point_and_range", "plain"): "ADDRESSING-01: length-changing plain edit across comment shifts characters",
     # --- W6 selection (paragraph) ---
-    ("whole_paragraph_format", "paragraph"): "PARAGRAPH-06: whole-paragraph char formatting in data-lo-para is not applied",
+    ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("strikethrough", "paragraph"): _STRIKE,
     ("superscript", "paragraph"): _SUPER,
     ("tab", "paragraph"): _TABS,
@@ -1306,25 +1281,32 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("style_non_ascii", "paragraph"): _NON_ASCII_STYLE,
     ("numbered_style_numbering_off", "paragraph"): _NUMBERING_OFF,
     ("image_at_char", "paragraph"): "FRAMES-02: selected paragraph with AT_CHARACTER image adds an extra empty paragraph",
+    ("word_contract_docx", "paragraph"): _HEADING_BOOKMARK,
     ("word_legal_headings_docx", "paragraph"): _OUTLINE_LEVEL,
-    ("word_shapes_docx", "paragraph"): _WORD_SHAPES,
-    ("word_run_features_docx", "paragraph"): _RUN_FEATURES,
+    ("word_shapes_docx", "paragraph"): _WORD_SHAPES_FULL,
+    ("word_run_features_docx", "paragraph"): "CHARACTER-01: selection write drops Word character styles and run properties",
+    ("word_bidi_docx", "paragraph"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "paragraph"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "paragraph"): _SDT,
-    ("para_style_names", "paragraph"): _PARA_STYLE_NAMES,
+    ("word_content_controls_docx", "paragraph"): _HEADING_BOOKMARK,
+    ("list_in_cell_frame_footnote", "paragraph"): _FOOTNOTES_DEL,
+    ("style_heading1_literal", "paragraph"): _STYLE_H1,
+    ("style_p1_named", "paragraph"): _STYLE_P1,
+    ("style_hex_dotted", "paragraph"): _STYLE_HEX,
     ("para_whole_highlight", "paragraph"): _HIGHLIGHT,
-    ("footnote_mid_and_end", "paragraph"): _FOOTNOTES,
-    ("ten_footnotes", "paragraph"): _FOOTNOTES,
-    ("comments_point_and_range", "paragraph"): _COMMENTS,
-    ("range_bookmark_xref", "paragraph"): _XREF,
-    ("fields_date_page_user", "paragraph"): _FIELDS,
+    ("footnote_mid_and_end", "paragraph"): _FOOTNOTES_DEL,
+    ("ten_footnotes", "paragraph"): _FOOTNOTES_DEL,
+    ("comments_point_and_range", "paragraph"): _COMMENTS_DEL,
+    ("range_bookmark_xref", "paragraph"): _HEADING_BOOKMARK,
+    ("fields_date_page_user", "paragraph"): _FIELDS_DEL,
     ("image_picture1_offset0", "paragraph"): _PICTURE1,
-    ("frame_as_and_at_char", "paragraph"): "FRAMES-05: selection write over frames drops inline/char frames",
-    ("text_spaces_and_tabs", "paragraph"): _TABS,
+    ("frame_as_and_at_char", "paragraph"): "FRAMES-08: selection write drops inline and to-character frames",
+    ("sections_plain_hidden_lead", "paragraph"): "selection read of a hidden section returns empty content",
+    ("text_spaces_and_tabs", "paragraph"): "WHITESPACE-05: eight leading spaces become a tab on selection write",
     ("text_escapes_and_breaks", "paragraph"): _ESCAPES,
     ("text_unicode_astral", "paragraph"): _ASTRAL,
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     ("empty_heading", "paragraph"): _HEADING_SPACING,
+    ("toc_in_middle", "paragraph"): _HEADING_BOOKMARK,
     # --- W6 selection (list) ---
     ("simple_list", "list"): _LIST_SELECTION,
     ("nested_list", "list"): _LIST_SELECTION,
@@ -1336,7 +1318,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("start_value", "list"): _LIST_SELECTION,
     ("empty_list_item", "list"): _LIST_SELECTION,
     ("list_paragraph_style", "list"): _LIST_SELECTION,
-    ("numbered_style_numbering_off", "list"): "LISTS-11: numbered style item with numbering off becomes numbered on list selection write",
+    ("numbered_style_numbering_off", "list"): _NUMBERING_OFF,
     ("image_in_list_item", "list"): _LIST_SELECTION,
     ("frame_in_list_item", "list"): _LIST_SELECTION,
     ("word_lists_docx", "list"): _LIST_SELECTION,
@@ -1372,8 +1354,6 @@ def _case_doc(ctx: Any, case: Case) -> Iterator[Any]:
 def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
     problems: list[str] = []
     for case in cases:
-        if (op == "list" and not case.has_list) or op in case.skip_ops:
-            continue
         expected = XFAILS.get((case.name, op)) or _OP_XFAIL.get(op)
         try:
             with _case_doc(ctx, case) as doc:
@@ -1466,8 +1446,16 @@ def test_roundtrip_after_search_edit_uno(ctx: Any, doc: Any) -> None:
 
 @native_test
 @with_native_doc("writer")
+def test_roundtrip_table_cell_text_uno(ctx: Any, doc: Any) -> None:
+    """Narrow body-only guard: full write-back preserves table cell text even while table formatting is xfailed."""
+    _build_table(doc)
+    assert_roundtrip(ctx, doc, "full", wide=False)
+
+
+@native_test
+@with_native_doc("writer")
 def test_roundtrip_include_direct_detects_restatement_uno(ctx: Any, doc: Any) -> None:
-    """Optional ``include_direct=True`` catches a property restated from inherited to direct."""
+    """Optional ``include_direct=True`` catches paragraph and character properties restated as direct."""
     paras = _seed(doc, [("Standard", "Restatement check")])
     inherited_snap = snapshot(doc, include_direct=False)
     direct_snap = snapshot(doc, include_direct=True)
@@ -1475,6 +1463,11 @@ def test_roundtrip_include_direct_detects_restatement_uno(ctx: Any, doc: Any) ->
     paras[0].setPropertyValue("ParaAdjust", paras[0].getPropertyValue("ParaAdjust"))
     assert snapshot(doc, include_direct=False) == inherited_snap
     assert snapshot(doc, include_direct=True) != direct_snap
+    # Restate a character property's inherited value as direct formatting.
+    after_para_direct = snapshot(doc, include_direct=True)
+    _format(doc, paras[0], 0, 5, "CharWeight", 100.0)
+    assert snapshot(doc, include_direct=False) == inherited_snap
+    assert snapshot(doc, include_direct=True) != after_para_direct
 
 
 def _raise_on_write(path: Path) -> None:

@@ -611,7 +611,7 @@ def write_word_cjk_ruby(path: Path) -> None:
 
 
 def write_word_content_controls(path: Path) -> None:
-    """Word inline and block content controls, FORMTEXT, REF field, footnote, endnote and range comment."""
+    """Word inline and block content controls, FORMTEXT, REF field and footnote."""
     sdt_text = '<w:sdt><w:sdtPr><w:alias w:val="Client"/><w:tag w:val="client"/><w:id w:val="101"/><w:text/></w:sdtPr><w:sdtContent>' + run("Acme Ltd") + "</w:sdtContent></w:sdt>"
     sdt_date = (
         '<w:sdt><w:sdtPr><w:alias w:val="Signed"/><w:id w:val="103"/><w:date w:fullDate="2026-05-01T00:00:00Z">'

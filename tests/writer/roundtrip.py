@@ -8,7 +8,8 @@ Two entry points:
 - ``assert_roundtrip(ctx, doc, op="full")`` snapshots *doc*, runs the read-then-write cycle(s)
   for *op* (``"full"``, ``"search"``, ``"edit3"``, ``"range"``, ``"plain"``, ``"paragraph"``,
   ``"list"``, or ``"span"``), and asserts the snapshot is unchanged (or changed only in the
-  edited paragraph's text for ``"edit3"`` and ``"plain"``). Returns the number of write-backs run.
+  edited paragraph's text for ``"edit3"`` and ``"plain"``). Returns the number of write-backs run
+  (0 when *op* does not apply or hits a documented product guard that leaves the document intact).
 - ``@roundtrip`` decorates a ``@with_native_doc("writer")`` test to run ``assert_roundtrip`` on the
   document's final state.
 
@@ -17,13 +18,14 @@ Normalisations (and nothing else):
 - Autostyle names (``P1``, ``T1``) are omitted, and automatic numbering style names not present in
   the document's ``NumberingStyles`` family (other than ``"Outline"``) are normalised to ``"<auto>"``.
 - ``SoftPageBreak`` portions are skipped because they depend on layout.
-- ``uno.Enum`` values are compared by ``.value``; UNO structs are flattened to tuples; ``NaN`` is
-  normalised so equal ``NaN`` cell values compare equal.
+- ``uno.Enum`` and ``uno.Char`` values are compared by ``.value``; UNO structs are flattened to
+  tuples; ``NaN`` is normalised so equal ``NaN`` cell values compare equal.
 - Regenerated annotation ``Name``/``ParentName`` ids are omitted in favour of ``bool(ParentName)``.
 - Collection order of draw-page shapes, frames, graphics, embedded objects, comments and fields is
   sorted so object recreation order does not cause spurious diffs.
 - Direct-vs-inherited property state is excluded by default so restatement does not fail the main
-  check; pass ``include_direct=True`` to include ``(value, is_direct)`` pairs.
+  check; pass ``include_direct=True`` to record ``(value, is_direct)`` pairs for stateful paragraph
+  and character properties.
 """
 
 from __future__ import annotations
@@ -37,8 +39,13 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 import uno
+from com.sun.star.beans import UnknownPropertyException
+from com.sun.star.lang import Locale
+from com.sun.star.style import LineSpacing, TabStop
+from com.sun.star.table import BorderLine, BorderLine2
 
 from plugin.app import get_tools
+from plugin.doc.text_helpers import read_visible_body
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
 from tests.writer.doc_builders import body_elements, body_paragraphs
@@ -50,19 +57,6 @@ class RoundtripMismatchError(AssertionError):
     """Raised when a read-then-write cycle changes the document snapshot or fails unexpectedly."""
 
 
-_CHAR_BASIC = (
-    "CharWeight",
-    "CharPosture",
-    "CharUnderline",
-    "CharStrikeout",
-    "CharEscapement",
-    "CharHeight",
-    "CharFontName",
-    "CharColor",
-    "CharBackColor",
-    "CharStyleName",
-    "HyperLinkURL",
-)
 _CHAR = (
     "CharStyleName",
     "CharWeight",
@@ -96,21 +90,6 @@ _CHAR = (
     "CharHidden",
     "CharEmphasis",
 )
-_PARA_BASIC = (
-    "ParaStyleName",
-    "ParaAdjust",
-    "ParaLeftMargin",
-    "ParaRightMargin",
-    "ParaFirstLineIndent",
-    "ParaTopMargin",
-    "ParaBottomMargin",
-    "NumberingStyleName",
-    "NumberingLevel",
-    "ListLabelString",
-    "NumberingIsNumber",
-    "ParaIsNumberingRestart",
-)
-_PARA_BASIC_BATCH = _PARA_BASIC + ("ListId",)
 _PARA_PLAIN = (
     "ParaStyleName",
     "OutlineLevel",
@@ -142,6 +121,41 @@ _PARA_STATEFUL = (
     "SnapToGrid",
 )
 _PARA_BATCH = _PARA_PLAIN + _PARA_STATEFUL + ("ListId",)
+# Keys projected by ``wide=False`` from the single wide snapshot (used by ``@roundtrip`` on existing
+# feature tests outside ``test_roundtrip_uno.py``).
+_BASIC_CHAR_IDX = tuple(
+    _CHAR.index(name)
+    for name in (
+        "CharWeight",
+        "CharPosture",
+        "CharUnderline",
+        "CharStrikeout",
+        "CharEscapement",
+        "CharHeight",
+        "CharFontName",
+        "CharColor",
+        "CharBackColor",
+        "CharStyleName",
+        "HyperLinkURL",
+    )
+)
+_BASIC_PARA_KEYS = (
+    "text",
+    "ParaStyleName",
+    "ParaAdjust",
+    "ParaLeftMargin",
+    "ParaRightMargin",
+    "ParaFirstLineIndent",
+    "ParaTopMargin",
+    "ParaBottomMargin",
+    "NumberingStyleName",
+    "NumberingLevel",
+    "ListLabelString",
+    "NumberingIsNumber",
+    "ParaIsNumberingRestart",
+    "list",
+    "anchored",
+)
 _TABLE_PROPS = (
     "RepeatHeadline",
     "HeaderRowCount",
@@ -158,6 +172,11 @@ _CELL_PROPS = ("BackColor", "VertOrient", "NumberFormat")
 _CELL_BORDERS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _FIELD_KEY_PROPS = ("IsFixed", "IsDate", "SourceName", "ReferenceFieldPart", "NumberingType", "Offset", "Name")
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
+# Documented product guards that intentionally refuse an op without modifying the document.
+_GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
+    "full": frozenset({"DOCUMENT_INDEX", "HIDDEN_SECTION"}),
+    "edit3": frozenset({"OBJECT_IN_ANCHOR_RANGE"}),
+}
 _TABLE = "com.sun.star.text.TextTable"
 _PDIV = "<!--Next 'div' was a 'text:p'.-->"
 _TAG_RE = re.compile(r"<!--.*?-->|<(/?)([A-Za-z][A-Za-z0-9]*)\b[^>]*?(/?)>", re.S)
@@ -166,8 +185,14 @@ _WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _ASCII_FOLD = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2013": "-", "\u2014": "-", "\t": " "})
 
 
+def _border_line(line: BorderLine) -> tuple[Any, ...]:
+    if isinstance(line, BorderLine2):
+        return (line.Color, line.InnerLineWidth, line.OuterLineWidth, line.LineDistance, line.LineStyle, line.LineWidth)
+    return (line.Color, line.InnerLineWidth, line.OuterLineWidth, line.LineDistance, None, None)
+
+
 def _plain(value: Any) -> Any:
-    if isinstance(value, uno.Enum):
+    if isinstance(value, (uno.Enum, uno.Char)):
         return value.value
     if isinstance(value, float) and math.isnan(value):
         return "<nan>"
@@ -175,21 +200,21 @@ def _plain(value: Any) -> Any:
         return value
     if isinstance(value, (tuple, list)):
         return tuple(_plain(v) for v in value)
-    for names in (
-        ("Language", "Country", "Variant"),
-        ("Position", "Alignment", "FillChar"),
-        ("Mode", "Height"),
-        ("Color", "InnerLineWidth", "OuterLineWidth", "LineDistance", "LineStyle", "LineWidth"),
-    ):
-        if all(hasattr(value, n) for n in names):
-            return tuple(_plain(getattr(value, n)) for n in names)
-    return repr(value)[:80]
+    if isinstance(value, Locale):
+        return (value.Language, value.Country, value.Variant)
+    if isinstance(value, TabStop):
+        return (value.Position, _plain(value.Alignment), _plain(value.FillChar))
+    if isinstance(value, LineSpacing):
+        return (value.Mode, value.Height)
+    if isinstance(value, BorderLine):
+        return _border_line(value)
+    raise TypeError(f"Unsupported UNO value in snapshot: {type(value).__name__}: {value!r}")
 
 
 def _get(obj: Any, name: str) -> Any:
     try:
         return _plain(obj.getPropertyValue(name))
-    except Exception:
+    except UnknownPropertyException:
         return None
 
 
@@ -205,26 +230,23 @@ def _batch_tolerant(obj: Any, names: tuple[str, ...]) -> list[tuple[Any, bool]]:
     return out
 
 
-def _border_line(line: Any) -> tuple[Any, ...]:
-    return (
-        line.Color,
-        line.InnerLineWidth,
-        line.OuterLineWidth,
-        line.LineDistance,
-        getattr(line, "LineStyle", None),
-        getattr(line, "LineWidth", None),
-    )
-
-
 def _table_border(table: Any) -> tuple[Any, ...] | None:
     try:
         tb = table.getPropertyValue("TableBorder2")
-    except Exception:
+    except UnknownPropertyException:
         return None
     if tb is None:
         return None
-    sides = tuple((n, _border_line(getattr(tb, n))) for n in ("TopLine", "BottomLine", "LeftLine", "RightLine", "HorizontalLine", "VerticalLine"))
-    return sides + (("Distance", tb.Distance),)
+    sides = (
+        ("TopLine", _border_line(tb.TopLine)),
+        ("BottomLine", _border_line(tb.BottomLine)),
+        ("LeftLine", _border_line(tb.LeftLine)),
+        ("RightLine", _border_line(tb.RightLine)),
+        ("HorizontalLine", _border_line(tb.HorizontalLine)),
+        ("VerticalLine", _border_line(tb.VerticalLine)),
+        ("Distance", tb.Distance),
+    )
+    return sides
 
 
 def _object(obj: Any) -> tuple[Any, ...]:
@@ -261,18 +283,16 @@ def _paragraph(
     lists: dict[str, int],
     named_lists: frozenset[str],
     include_direct: bool,
-    wide: bool,
 ) -> dict[str, Any]:
     runs: list[tuple[Any, ...]] = []
     open_ruby: list[Any] | None = None
-    char_props = _CHAR if wide else _CHAR_BASIC
     portions = para.createEnumeration()
     while enum_has_more(portions):
         portion = portions.nextElement()
         kind = portion.getPropertyValue("TextPortionType")
         if kind == "SoftPageBreak":
             continue
-        if wide and kind == "Ruby":
+        if kind == "Ruby":
             if open_ruby is None:
                 vals = [v for v, _d in _batch_tolerant(portion, _RUBY_PROPS)]
                 open_ruby = ["Ruby", *vals, ""]
@@ -281,46 +301,32 @@ def _paragraph(
                 open_ruby = None
         elif kind == "Frame":
             runs.extend(("object", *obj) for obj in _contents(portion))
-        elif wide and kind == "Footnote":
+        elif kind == "Footnote":
             note = portion.getPropertyValue("Footnote")
             runs.append(("Footnote", note.getAnchor().getString(), note.getText().getString()))
-        elif wide and kind == "TextField":
+        elif kind == "TextField":
             field = portion.getPropertyValue("TextField")
             runs.append(("TextField", _field_services(field), field.getPresentation(False)))
-        elif wide and kind == "Annotation":
+        elif kind == "Annotation":
             field = portion.getPropertyValue("TextField")
             runs.append(("Annotation", _get(field, "Author"), _get(field, "Content"), bool(_get(field, "ParentName"))))
         elif kind != "Text":
-            if wide:
-                runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
-            else:
-                runs.append((kind,))
+            runs.append((kind, portion.getString(), _get(portion, "IsStart"), _get(portion, "IsCollapsed")))
         elif portion.getString():
             text = portion.getString()
             if open_ruby is not None:
                 open_ruby[-1] += text
-            look = tuple(v for v, _d in _batch_tolerant(portion, char_props))
+            look = tuple((v, d) if include_direct else v for v, d in _batch_tolerant(portion, _CHAR))
             if runs and runs[-1][:2] == ("text", look):
                 runs[-1] = ("text", look, runs[-1][2] + text)
             else:
                 runs.append(("text", look, text))
 
-    if not wide:
-        batch = _batch_tolerant(para, _PARA_BASIC_BATCH)
-        out: dict[str, Any] = {"text": para.getString()}
-        for name, (val, _direct) in zip(_PARA_BASIC, batch[: len(_PARA_BASIC)]):
-            out[name] = val
-        list_id = batch[len(_PARA_BASIC)][0]
-        out["list"] = lists.setdefault(list_id, len(lists)) if list_id else None
-        out["runs"] = runs
-        out["anchored"] = _contents(para)
-        return out
-
     batch = _batch_tolerant(para, _PARA_BATCH)
     plain_count = len(_PARA_PLAIN)
     stateful_end = plain_count + len(_PARA_STATEFUL)
 
-    out = {"text": para.getString()}
+    out: dict[str, Any] = {"text": para.getString()}
     for name, (val, _direct) in zip(_PARA_PLAIN, batch[:plain_count]):
         if name == "NumberingStyleName" and val and val != "Outline" and val not in named_lists:
             val = "<auto>"
@@ -342,12 +348,9 @@ def _table(
     lists: dict[str, int],
     named_lists: frozenset[str],
     include_direct: bool,
-    wide: bool,
 ) -> dict[str, Any]:
-    if not wide:
-        return {"table": [(name, table.getCellByName(name).getString()) for name in table.getCellNames()]}
     cell_names = tuple(table.getCellNames())
-    cells: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+    cells: list[tuple[str, str, dict[str, Any], list[dict[str, Any]]]] = []
     for name in cell_names:
         cell = table.getCellByName(name)
         cprops: dict[str, Any] = {p: _get(cell, p) for p in _CELL_PROPS}
@@ -357,9 +360,9 @@ def _table(
         cprops["formula"] = cell.getFormula()
         cprops["value"] = _plain(cell.getValue())
         cprops["ctype"] = cell.getType().value
-        cells.append((name, cprops, _elements(cell, lists, named_lists, include_direct, wide)))
+        cells.append((name, cell.getString(), cprops, _elements(cell, lists, named_lists, include_direct)))
     seps_raw = table.getPropertyValue("TableColumnSeparators") or ()
-    out: dict[str, Any] = {
+    return {
         "table": table.getName(),
         "rows": table.getRows().getCount(),
         "cols": table.getColumns().getCount(),
@@ -369,7 +372,6 @@ def _table(
         "TableBorder2": _table_border(table),
         "cells": cells,
     }
-    return out
 
 
 def _elements(
@@ -377,24 +379,20 @@ def _elements(
     lists: dict[str, int],
     named_lists: frozenset[str],
     include_direct: bool,
-    wide: bool = True,
 ) -> list[dict[str, Any]]:
     body: list[dict[str, Any]] = []
     for item in body_elements(text):
         if item.supportsService(_TABLE):
-            body.append(_table(item, lists, named_lists, include_direct, wide))
+            body.append(_table(item, lists, named_lists, include_direct))
         else:
-            body.append(_paragraph(item, lists, named_lists, include_direct, wide))
+            body.append(_paragraph(item, lists, named_lists, include_direct))
     return body
 
 
 def _is_range_anchor(anchor: Any) -> bool:
     if anchor.getString():
         return True
-    try:
-        return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
-    except Exception:
-        return False
+    return not anchor.getText().createTextCursorByRange(anchor).isCollapsed()
 
 
 def _page_regions(
@@ -435,27 +433,53 @@ def _page_regions(
             for prop in props:
                 region = style.getPropertyValue(prop)
                 if region is not None:
-                    out[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct, True)
+                    out[f"{style_name}/{prop}"] = _elements(region, lists, named_lists, include_direct)
     return out
+
+
+def _project_basic_runs(runs: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    projected: list[tuple[Any, ...]] = []
+    for run in runs:
+        if run[0] == "text":
+            look = tuple(run[1][i] for i in _BASIC_CHAR_IDX)
+            if projected and projected[-1][:2] == ("text", look):
+                projected[-1] = ("text", look, projected[-1][2] + run[2])
+            else:
+                projected.append(("text", look, run[2]))
+        elif run[0] == "object":
+            projected.append(run)
+        else:
+            projected.append((run[0],))
+    return projected
+
+
+def _project_basic(snap: dict[str, Any]) -> dict[str, Any]:
+    """Project a wide snapshot down to the original body-only shape for ``wide=False``."""
+    body: list[dict[str, Any]] = []
+    for item in snap["body"]:
+        if "table" in item:
+            body.append({"table": [(name, text) for name, text, _cprops, _els in item["cells"]]})
+        else:
+            entry = {key: item[key] for key in _BASIC_PARA_KEYS}
+            entry["runs"] = _project_basic_runs(item["runs"])
+            body.append(entry)
+    return {"body": body, "redlines": snap["redlines"]}
 
 
 def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> dict[str, Any]:
     """Return a normalised structural snapshot of *doc*.
 
-    When *include_direct* is ``True``, stateful paragraph properties are recorded as
-    ``(value, is_direct)`` pairs so restatement between style and direct formatting is detected.
-    Pass ``wide=False`` for the lightweight body-only snapshot used by ``@roundtrip`` on existing
-    feature tests outside the identity suite.
+    When *include_direct* is ``True``, stateful paragraph properties and character run properties
+    are recorded as ``(value, is_direct)`` pairs so restatement between style and direct formatting
+    is detected. Pass ``wide=False`` to project the snapshot down to the lightweight body-only
+    contract used by ``@roundtrip`` on existing feature tests outside the identity suite.
     """
     lists: dict[str, int] = {}
-    if not wide:
-        return {"body": _elements(doc.getText(), lists, frozenset(), False, False), "redlines": doc.getRedlines().getCount()}
     named_lists = frozenset(doc.getStyleFamilies().getByName("NumberingStyles").getElementNames())
-    body = _elements(doc.getText(), lists, named_lists, include_direct, True)
+    body = _elements(doc.getText(), lists, named_lists, include_direct)
 
     notes: list[tuple[str, str, list[dict[str, Any]]]] = []
-    for kind, getter in (("Footnotes", "getFootnotes"), ("Endnotes", "getEndnotes")):
-        coll = getattr(doc, getter)()
+    for kind, coll in (("Footnotes", doc.getFootnotes()), ("Endnotes", doc.getEndnotes())):
         for idx in range(coll.getCount()):
             note = coll.getByIndex(idx)
             notes.append((kind, note.getLabel(), _elements(note.getText(), lists, named_lists, include_direct)))
@@ -498,7 +522,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     for idx in range(page.getCount()):
         shp = page.getByIndex(idx)
         shp_type = shp.getShapeType()
-        shp_text = shp.getString() if hasattr(shp, "getString") else ""
+        shp_text = shp.getString() if shp.supportsService("com.sun.star.drawing.Text") else ""
         shapes_list.append((shp_type, _get(shp, "AnchorType"), shp_text))
     shapes = tuple(sorted(shapes_list, key=repr))
 
@@ -527,7 +551,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
     cur = doc.getText().createTextCursor()
     first_page_style = _get(cur, "PageStyleName")
 
-    return {
+    wide_snap = {
         "body": body,
         "notes": notes,
         "bookmarks": bookmarks,
@@ -543,6 +567,7 @@ def snapshot(doc: Any, *, include_direct: bool = False, wide: bool = True) -> di
         "page_regions": _page_regions(doc, body, first_page_style, lists, named_lists, include_direct),
         "redlines": doc.getRedlines().getCount(),
     }
+    return wide_snap if wide else _project_basic(wide_snap)
 
 
 def _walk(a: Any, b: Any, path: str, out: list[str]) -> None:
@@ -568,17 +593,6 @@ def _differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     diffs: list[str] = []
     _walk(before, after, "", diffs)
     return diffs
-
-
-def _text_only(para: Any) -> str:
-    """Join only ``Text`` portions of *para* (omitting footnote labels, fields and comment anchors)."""
-    out: list[str] = []
-    portions = para.createEnumeration()
-    while enum_has_more(portions):
-        portion = portions.nextElement()
-        if portion.getPropertyValue("TextPortionType") == "Text":
-            out.append(portion.getString())
-    return "".join(out)
 
 
 def _content_str(content: Any) -> str:
@@ -626,10 +640,13 @@ def _block_span_for(
         if holds:
             chosen = min(holds, key=lambda x: x["depth"])
     if chosen is None:
-        # Match against tag-stripped text (normalising nbsp) when inline markup splits *needle*.
+        # Match against tag-stripped text (stripping ruby readings and normalising whitespace)
+        # when inline markup splits *needle* or HTML normalises leading/tab spaces.
+        norm_ws = re.sub(r"[ \t]+", " ", norm_needle).strip()
         for el in candidates:
-            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", html[el["start"]:el["end"]])).replace("\xa0", " ")
-            if norm_needle in plain:
+            chunk = re.sub(r"<(?:rt|rp)\b[^>]*>.*?</(?:rt|rp)>", "", html[el["start"]:el["end"]], flags=re.S)
+            plain = html_mod.unescape(re.sub(r"<[^>]+>", "", chunk)).replace("\xa0", " ")
+            if norm_needle in plain or (norm_ws and norm_ws in re.sub(r"[ \t]+", " ", plain).strip()):
                 chosen = el
                 break
     if chosen is None and len(norm_needle.strip()) >= 8:
@@ -734,46 +751,24 @@ def _with_para_text_edit(snap: dict[str, Any], body_idx: int, old: str, new: str
 
 
 def _search_write(ctx: Any, doc: Any, para: Any, content: Any) -> dict[str, Any]:
-    shown = para.getString()
-    wrote = TestingFactory.execute_tool(
-        doc, ctx, "apply_content", {"target": "search", "old_content": shown, "content": content}, doc_type="writer"
+    return TestingFactory.execute_tool(
+        doc, ctx, "apply_content", {"target": "search", "old_content": para.getString(), "content": content}, doc_type="writer"
     )
-    if wrote.get("code") == "OLD_CONTENT_NOT_FOUND":
-        plain = _text_only(para)
-        if plain and plain != shown:
-            wrote = TestingFactory.execute_tool(
-                doc, ctx, "apply_content", {"target": "search", "old_content": plain, "content": content}, doc_type="writer"
-            )
-    return wrote
 
 
-def _para_offsets(ctx: Any, doc: Any, target_idx: int) -> tuple[int, int] | None:
-    elements = body_elements(doc.getText())
-    target_text = elements[target_idx].getString()
-    res = TestingFactory.execute_tool(
-        doc, ctx, "search", {"pattern": target_text, "return_offsets": True}, doc_type="writer"
-    )
-    for match in res.get("ranges") or []:
-        if "start" in match and "end" in match:
-            return int(match["start"]), int(match["end"])
-    pos = 0
-    for idx, el in enumerate(elements):
-        if el.supportsService(_TABLE):
-            return None
-        s = el.getString()
-        if idx == target_idx:
-            return pos, pos + len(s)
-        pos += len(s) + 1
-    return None
+def _para_offsets(doc: Any, para: Any) -> tuple[int, int] | None:
+    """Return ``(start, end)`` of *para* in ``get_content``'s ``document_length`` space."""
+    _text, offsets, _struck = read_visible_body(doc, [para.getStart(), para.getEnd()])
+    start, end = offsets
+    if start is None or end is None:
+        return None
+    return start, end
 
 
-def _ranges(op: RoundTripOp, before: dict[str, Any], host: str | None) -> list[tuple[int, int, int]]:
+def _ranges(op: RoundTripOp, before: dict[str, Any]) -> list[tuple[int, int, int]]:
     body = before["body"]
     paras = _body_para_indices(before)
     if op == "paragraph":
-        if host is not None:
-            idx = _pick_host_index(before, host)
-            return [(idx, idx, 0)] if idx is not None else []
         return [(i, i, 0) for i in paras]
     if op == "list":
         groups: dict[int, list[int]] = {}
@@ -797,12 +792,19 @@ def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: d
         raise RoundtripMismatchError(f"{op} write-back of {label} changed it:\n" + "\n".join(changed[:30]) + tail)
 
 
+def _is_expected_guard(op: RoundTripOp, result: dict[str, Any]) -> bool:
+    return result.get("status") != "ok" and result.get("code") in _GUARD_CODES.get(op, frozenset())
+
+
 def _run_full(ctx: Any, doc: Any, before: dict[str, Any], include_direct: bool, wide: bool) -> int:
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
     _require_ok("full", "read", read)
     wrote = TestingFactory.execute_tool(
         doc, ctx, "apply_content", {"target": "full_document", "content": read["content"]}, doc_type="writer"
     )
+    if _is_expected_guard("full", wrote):
+        _check_diff("full", f"guarded refusal ({wrote.get('code')})", before, snapshot(doc, include_direct=include_direct, wide=wide))
+        return 0
     _require_ok("full", "write", wrote)
     _check_diff("full", "the document", before, snapshot(doc, include_direct=include_direct, wide=wide), _content_str(read.get("content")))
     return 1
@@ -816,7 +818,7 @@ def _run_search(ctx: Any, doc: Any, before: dict[str, Any], host: str | None, in
     _require_ok("search", "read", read)
     html = _content_str(read.get("content"))
     para = body_elements(doc.getText())[idx]
-    needle = host if host is not None else (para.getString() or _text_only(para))
+    needle = host if host is not None else para.getString()
     span = _block_span_for(html, needle)
     if span is None:
         raise RoundtripMismatchError(f"search could not locate block for {needle!r} in read:\n{html[:600]}")
@@ -881,6 +883,9 @@ def _run_edit3(
         },
         doc_type="writer",
     )
+    if _is_expected_guard("edit3", wrote):
+        _check_diff("edit3", f"guarded refusal ({wrote.get('code')})", before, snapshot(doc, include_direct=include_direct))
+        return 0
     _require_ok("edit3", "write", wrote)
     after = snapshot(doc, include_direct=include_direct)
     expected = _with_para_text_edit(before, idx, old_word, new_word)
@@ -892,14 +897,14 @@ def _run_range(ctx: Any, doc: Any, before: dict[str, Any], host: str | None, inc
     idx = _pick_host_index(before, host)
     if idx is None:
         return 0
-    span = _para_offsets(ctx, doc, idx)
+    para = body_elements(doc.getText())[idx]
+    span = _para_offsets(doc, para)
     if span is None:
         return 0
     read = TestingFactory.execute_tool(
         doc, ctx, "get_content", {"scope": "range", "start": span[0], "end": span[1]}, doc_type="writer"
     )
     _require_ok("range", "read", read)
-    para = body_elements(doc.getText())[idx]
     wrote = _search_write(ctx, doc, para, read["content"])
     _require_ok("range", "write", wrote)
     _check_diff("range", f"range[{span[0]}:{span[1]}]", before, snapshot(doc, include_direct=include_direct), _content_str(read.get("content")))
@@ -912,16 +917,17 @@ def _run_plain(
     before: dict[str, Any],
     host: str | None,
     edit_word: tuple[str, str] | None,
-    plain_sentence: tuple[str, str, str, str] | None,
+    plain_paragraph: tuple[str, str, str, str] | None,
     include_direct: bool,
 ) -> int:
+    """Plain-text edit of one word, plus an ASCII-folded whole-paragraph needle when applicable."""
     idx = _pick_host_index(before, host)
     if idx is None:
         return 0
     para_text = before["body"][idx]["text"]
     all_texts = [p.getString() for p in body_paragraphs(doc.getText())]
     pair = _pick_word(para_text, all_texts, edit_word)
-    if pair is None and plain_sentence is None:
+    if pair is None and plain_paragraph is None:
         return 0
     writes = 0
     cur_snap = before
@@ -936,26 +942,26 @@ def _run_plain(
         _check_diff("plain", f"word {old_word!r}->{new_word!r}", expected, cur_snap)
         writes += 1
 
-    # Sentence-level ASCII needle check: explicit pair or auto-derived when paragraph holds smart punctuation/tabs.
-    sentence_spec = plain_sentence
-    if sentence_spec is None:
+    # Whole-paragraph ASCII-folded needle: explicit pair or auto-derived when paragraph holds smart quotes, dashes or tabs.
+    para_spec = plain_paragraph
+    if para_spec is None:
         live_text = cur_snap["body"][idx]["text"]
         folded = live_text.translate(_ASCII_FOLD)
         if folded != live_text:
             live_all = [e["text"] for e in cur_snap["body"] if "table" not in e]
             spair = _pick_word(live_text, live_all, None)
             if spair is not None and spair[0] in folded:
-                sentence_spec = (folded, folded.replace(spair[0], spair[1], 1), spair[0], spair[1])
-    if sentence_spec is not None:
-        ascii_old, ascii_new, doc_old, doc_new = sentence_spec
-        sent_idx = next((i for i in _body_para_indices(cur_snap) if doc_old in cur_snap["body"][i]["text"]), idx)
+                para_spec = (folded, folded.replace(spair[0], spair[1], 1), spair[0], spair[1])
+    if para_spec is not None:
+        ascii_old, ascii_new, doc_old, doc_new = para_spec
+        target_idx = next((i for i in _body_para_indices(cur_snap) if doc_old in cur_snap["body"][i]["text"]), idx)
         wrote = TestingFactory.execute_tool(
             doc, ctx, "apply_content", {"target": "search", "old_content": ascii_old, "content": ascii_new}, doc_type="writer"
         )
-        _require_ok("plain", "sentence write", wrote)
-        expected = _with_para_text_edit(cur_snap, sent_idx, doc_old, doc_new)
+        _require_ok("plain", "paragraph write", wrote)
+        expected = _with_para_text_edit(cur_snap, target_idx, doc_old, doc_new)
         after = snapshot(doc, include_direct=include_direct)
-        _check_diff("plain", f"sentence {ascii_old!r}", expected, after)
+        _check_diff("plain", f"paragraph {ascii_old!r}", expected, after)
         writes += 1
     return writes
 
@@ -965,10 +971,9 @@ def _run_selection(
     doc: Any,
     op: RoundTripOp,
     before: dict[str, Any],
-    host: str | None,
     include_direct: bool,
 ) -> int:
-    targets = _ranges(op, before, host)
+    targets = _ranges(op, before)
     for selected in targets:
         _select(doc, *selected)
         tool_ctx = pinned_writer_tool_context(doc, ctx)
@@ -1003,14 +1008,14 @@ def assert_roundtrip(
         return _run_range(ctx, doc, before, host, include_direct)
     if op == "plain":
         return _run_plain(ctx, doc, before, host, edit_word, plain_sentence, include_direct)
-    return _run_selection(ctx, doc, op, before, host, include_direct)
+    return _run_selection(ctx, doc, op, before, include_direct)
 
 
 def roundtrip(test: Callable[..., None]) -> Callable[[Any, Any], None]:
     """Decorator under ``@with_native_doc("writer")`` that asserts ``full`` round-trip after the test.
 
-    Uses ``wide=False`` so existing feature tests outside ``test_roundtrip_uno.py`` keep their
-    original body-level contract while full structural gaps remain tracked in ``XFAILS``.
+    Projects to ``wide=False`` so existing feature tests outside ``test_roundtrip_uno.py`` keep
+    their original body-level contract while full structural gaps remain tracked in ``XFAILS``.
     """
 
     @functools.wraps(test)
