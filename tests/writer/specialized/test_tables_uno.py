@@ -2667,3 +2667,65 @@ def test_table_set_cell_beside_objects_keeps_alignment_and_refuses_overwrite_uno
     assert "TextField" in ref_fld.get("message", ""), ref_fld
     assert c2.getString() == "Signed by Jane Roe on account"
     assert _non_annotation_field_count() == 2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_refuses_bookmark_delete_and_host_or_value_cell_objects_uno(ctx, doc):
+    """table_set_cell refuses deleting a bookmark or overwriting objects in nested-host or VALUE cells."""
+    from plugin.writer.specialized.tables import TableSetCell
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 3)
+    text.insertTextContent(text.getStart(), tbl, False)
+    tbl.setName("GuardCells")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    # A1: range bookmark -> empty replace refuses naming the bookmark.
+    a1 = tbl.getCellByName("A1")
+    a1.setString("Bookmarked cell")
+    c = a1.createTextCursor()
+    c.gotoStart(False)
+    c.gotoEnd(True)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("CellMark")
+    a1.insertTextContent(c, bm, True)
+    r_bm = set_cell.execute_safe(tool_ctx, name="GuardCells", cell="A1", text="")
+    assert r_bm.get("code") == "OBJECT_IN_REPLACE_RANGE", r_bm
+    assert "CellMark" in r_bm.get("message", ""), r_bm
+    assert doc.getBookmarks().hasByName("CellMark")
+    assert a1.getString() == "Bookmarked cell"
+
+    # B1: host cell with a nested table AND a comment in its host paragraph -> refuses naming comment.
+    b1 = tbl.getCellByName("B1")
+    b1.setString("Host text")
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.setPropertyValue("Author", "Alice")
+    ann.setPropertyValue("Content", "note")
+    bc = b1.createTextCursor()
+    bc.gotoStart(False)
+    bc.goRight(4, False)
+    b1.insertTextContent(bc, ann, False)
+    inner = doc.createInstance("com.sun.star.text.TextTable")
+    inner.initialize(1, 1)
+    b1.insertTextContent(b1.getEnd(), inner, False)
+    r_host = set_cell.execute_safe(tool_ctx, name="GuardCells", cell="B1", text="Changed host")
+    assert r_host.get("code") == "OBJECT_IN_REPLACE_RANGE", r_host
+    assert "Alice" in r_host.get("message", ""), r_host
+    assert doc.getTextTables().getCount() == 2
+
+    # C1: VALUE cell with a comment -> refuses naming comment.
+    c1 = tbl.getCellByName("C1")
+    c1.setValue(42.0)
+    ann2 = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann2.setPropertyValue("Author", "Bob")
+    ann2.setPropertyValue("Content", "price note")
+    c1.insertTextContent(c1.getStart(), ann2, False)
+    r_val = set_cell.execute_safe(tool_ctx, name="GuardCells", cell="C1", text="99")
+    assert r_val.get("code") == "OBJECT_IN_REPLACE_RANGE", r_val
+    assert "Bob" in r_val.get("message", ""), r_val
+    assert c1.getValue() == 42.0

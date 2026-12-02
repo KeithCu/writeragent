@@ -1118,7 +1118,9 @@ def _block_redline_spans(
                 if ptype in ("Text", "SoftPageBreak"):
                     offset += len(portion.getString())
                 elif ptype == "Bookmark" and bookmark_offsets is not None:
-                    bookmark_offsets.add(offset)
+                    bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
+                    if not bm_name.startswith("_mcp_") and bm_name != "_GoBack":
+                        bookmark_offsets.add(offset)
                 elif ptype == "Redline":
                     kind = str(portion.RedlineType)
                     author = str(portion.RedlineAuthor)
@@ -1348,21 +1350,33 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
 
 
 def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> tuple[SubEdit, bool]:
-    """Return ``(effective_sub_edit, needs_whole)`` for a sub-edit near a bookmark boundary.
+    """Return ``(effective_sub_edit, needs_whole)`` for an unrecorded sub-edit near a bookmark.
 
+    Called only when ``bm_offsets`` is populated (unrecorded edits in ``record_preserve_replace``;
+    recorded edits keep ``bm_offsets=None`` so tracked deletes never lose bookmarks).
     Whitespace-split tokens absorb trailing punctuation (``"Goods"`` -> ``"Goods,"``), so an
     append-shaped sub-edit ending at an interior bookmark offset is trimmed to its pure
     insertion. Punctuation or whitespace at an interior bookmark offset stays surgical because
     bare ``insertString`` leaves mark ends outside in ``SwTextNode::Update``; insertions at
     the replaced range's edges and alphanumeric continuations route to ``_whole()`` so
-    ``_replace_untracked`` can expand. ``bm_offsets`` does not distinguish range starts, range
-    ends, or point marks, which is safe because a bare ``insertString`` keeps all three outside.
+    ``_replace_untracked`` can expand. Deletions touching a bookmark offset under Writer's
+    half-open rule (``old_start <= off < old_end``, plus ``off == old_end == old_len`` for
+    paragraph end) and replacements strictly spanning a bookmark offset also route to
+    ``_whole()`` because an unrecorded delete over a point mark or whole range mark removes it
+    in ``isDeleteMark`` (``sw/source/core/doc/docbm.cxx:975-1029``), so ``_replace_untracked``
+    must inspect and refuse when needed.
     """
     if se.old_start == se.old_end:
         if se.old_start not in bm_offsets:
             return se, False
         interior_punct = 0 < se.old_start < old_len and bool(se.new_text) and not se.new_text[0].isalnum()
         return se, not interior_punct
+    if not se.new_text and any(
+        se.old_start <= off < se.old_end or off == se.old_end == old_len for off in bm_offsets
+    ):
+        return se, True
+    if any(se.old_start < off < se.old_end for off in bm_offsets):
+        return se, True
     if se.old_end in bm_offsets and se.old_end < old_len and se.new_text.startswith(se.old_text):
         suffix = se.new_text[len(se.old_text) :]
         if suffix and not suffix[0].isalnum():
@@ -1448,8 +1462,9 @@ def record_preserve_replace(
     if result.is_surgical and not result.sub_edits:
         return html_import_styles.FORMATTING_UNCHANGED
 
-    # Keep interior punctuation inserts surgical and route replaced-range edge or alphanumeric
-    # bookmark edits to _whole(); see _trim_bookmark_sub_edit.
+    # Unrecorded only (bm_offsets is None while recording, so recorded edits stay surgical):
+    # keep interior punctuation inserts surgical and route replaced-range edge, alphanumeric,
+    # or bookmark-deleting/crossing edits to _whole(); see _trim_bookmark_sub_edit.
     sub_edits = result.sub_edits
     needs_whole_for_bm = False
     if bm_offsets is not None:

@@ -501,10 +501,14 @@ Create/delete of nested `TextTable`s is implemented (`table_insert` with `parent
   helper stays in this shipped file, not `specialized.tables`). Cell images are copied
   across body range reads, header/footer reads, and page-style clones, leaving out cell
   images Accept All removes.
-- **`apply_content` and `insert_at_target` use `edit_lock` (`tables.py`) as the single protection guard, refusing a host-cell wipe, table-start/non-text selection, or any hidden or protected section.**
+- **`apply_content` and `insert_at_target` use `edit_lock` (`tables.py`) as the single protection guard, refusing a host-cell wipe, table-start/non-text selection, protected or linked sections, or (for replacements) hidden sections.**
   Search/replace and selection clear raise if the range lives in a cell that hosts a nested
-  table. Use `table_set_cell` / `table_*`. `edit_lock` checks `section_lock` (start, end, or
-  enclosed protected non-index section; linked and index sections at start/end) and protected
+  table. Use `table_set_cell` / `table_*`. `edit_lock` checks `section_lock` (backed by
+  `html_import.inventory_range_objects`: always refusing a protected section or protected
+  index at an endpoint, an enclosed protected non-index section, and a linked section at an
+  endpoint; and refusing only with `replacing=True` hidden or conditional sections, any
+  unprotected index at an endpoint or any enclosed index, enclosed linked sections, nested
+  sections, and section-boundary crossings) and protected
   cells with their host cells for `apply_content` (`search`, `selection` including object-selected
   carets, `end`, `beginning`, `start_anchor`/`end_anchor`, `dry_run`), `insert_at_target` (field,
   index, TOC entry, mail-merge field, frame, and OLE inserts), and Writer table mutations
