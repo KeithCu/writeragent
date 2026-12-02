@@ -856,6 +856,36 @@ def _has_border_line(line: Any) -> bool:
     )
 
 
+def _uno_prop(obj: Any, prop: str, default: Any) -> Any:
+    return uno_read(lambda: obj.getPropertyValue(prop), default)
+
+
+def _cell_has_formatting(tbl: Any, cell_name: str) -> bool:
+    cell = uno_read(lambda: tbl.getCellByName(cell_name), None)
+    if cell is None:
+        return False
+    if uno_read(lambda: cell.getType().value, "") in ("VALUE", "FORMULA"):
+        return True
+    cell_bc = _uno_prop(cell, "BackColor", -1)
+    if isinstance(cell_bc, int) and cell_bc != -1:
+        return True
+    if any(
+        _has_border_line(_uno_prop(cell, bp, None))
+        for bp in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
+    ):
+        return True
+    for para in iter_elements(uno_read(lambda: cell.createEnumeration(), None)):
+        if supports_service(para, "com.sun.star.text.TextTable"):
+            return True
+        pstyle = _uno_prop(para, "ParaStyleName", "")
+        if isinstance(pstyle, str) and pstyle and pstyle not in ("Table Contents", "Standard"):
+            return True
+        padj = _uno_prop(para, "ParaAdjust", _PARA_ADJUST_LEFT)
+        if isinstance(padj, int) and padj not in (_PARA_ADJUST_LEFT, _PARA_ADJUST_START):
+            return True
+    return False
+
+
 def _table_has_formatting(tbl: Any) -> bool:
     """True when *tbl* has formatting or cell types that our HTML write-back drops.
 
@@ -887,43 +917,20 @@ def _table_has_formatting(tbl: Any) -> bool:
     if isinstance(ho, int) and ho not in (_HORI_LEFT, _HORI_FULL):
         return True
     tb = uno_read(lambda: tbl.getPropertyValue("TableBorder2"), None)
-    if tb is not None and any(
-        _has_border_line(line)
-        for line in uno_read(
+    if tb is not None:
+        default_lines: tuple[Any, ...] = ()
+        lines = uno_read(
             lambda: (tb.TopLine, tb.BottomLine, tb.LeftLine, tb.RightLine, tb.HorizontalLine, tb.VerticalLine),
-            (),
+            default_lines,
         )
-    ):
-        return True
+        if any(_has_border_line(line) for line in lines):
+            return True
     cell_names: list[Any] = uno_read(lambda: list(tbl.getCellNames()), [])
     rows = uno_read(lambda: tbl.getRows().getCount(), 0)
     cols = uno_read(lambda: tbl.getColumns().getCount(), 0)
     if isinstance(rows, int) and rows > 0 and (not isinstance(cols, int) or cols <= 0 or len(cell_names) != rows * cols):
         return True
-    for cell_name in cell_names:
-        cell = uno_read(lambda cn=cell_name: tbl.getCellByName(cn), None)
-        if cell is None:
-            continue
-        if uno_read(lambda c=cell: c.getType().value, "") in ("VALUE", "FORMULA"):
-            return True
-        cell_bc = uno_read(lambda c=cell: c.getPropertyValue("BackColor"), -1)
-        if isinstance(cell_bc, int) and cell_bc != -1:
-            return True
-        if any(
-            _has_border_line(uno_read(lambda c=cell, b=bp: c.getPropertyValue(b), None))
-            for bp in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
-        ):
-            return True
-        for para in iter_elements(uno_read(lambda c=cell: c.createEnumeration(), None)):
-            if supports_service(para, "com.sun.star.text.TextTable"):
-                return True
-            pstyle = uno_read(lambda p=para: p.getPropertyValue("ParaStyleName"), "")
-            if isinstance(pstyle, str) and pstyle and pstyle not in ("Table Contents", "Standard"):
-                return True
-            padj = uno_read(lambda p=para: p.getPropertyValue("ParaAdjust"), _PARA_ADJUST_LEFT)
-            if isinstance(padj, int) and padj not in (_PARA_ADJUST_LEFT, _PARA_ADJUST_START):
-                return True
-    return False
+    return any(_cell_has_formatting(tbl, cell_name) for cell_name in cell_names)
 
 
 def _table_formatting_object(tbl: Any) -> RangeObject | None:
@@ -1049,7 +1056,7 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         return any(
             isinstance(val, int) and val != 0
             for val in (
-                uno_read(lambda p=prop: sec.getPropertyValue(p), 0)
+                _uno_prop(sec, prop, 0)
                 for prop in ("SectionLeftMargin", "SectionRightMargin")
             )
         )

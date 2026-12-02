@@ -1112,7 +1112,7 @@ _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty pa
 _LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an a_<num>__<title> bookmark"
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
-# full: frame_in_list_item, frame_at_paragraph, frame_as_and_at_char, custom_shape_text, table,
+# full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
 #   table_rich_heading, table_number_formula, table_merged_header, table_nested_and_multipar,
 #   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
 #   word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes,
@@ -1129,6 +1129,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("numbered_style_numbering_off", "full"): _NUMBERING_OFF,
     ("image_as_char", "full"): _IMAGE_SPACING,
     ("image_at_char", "full"): _IMAGE_SPACING,
+    ("frame_at_paragraph", "full"): _FRAME_SPLIT,
     ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",  # first of several; also HEADINGS-04, HEADINGS-05
     ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _RUBY_ATTRS,
