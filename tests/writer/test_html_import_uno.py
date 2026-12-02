@@ -34,12 +34,14 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import assert_roundtrip, roundtrip
+from com.sun.star.awt import Size
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
 from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 
 def _ruby_portions(doc: Any) -> list[tuple[str, str, str | None]]:
@@ -5350,3 +5352,57 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         if loaded is not None:
             TestingFactory.close_doc(loaded)
         os.unlink(docx_path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_empty_paragraph_in_imported_text_frame_leaves_no_wa_empty_token_uno(ctx: Any, doc: Any) -> None:
+    """Empty paragraphs inside existing and newly imported text frames never retain [[WA-EMPTY:...]] tokens."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+
+    # 1. Brand-new floating <div> frame containing a blank paragraph (<p>&nbsp;</p>) and an empty table cell.
+    new_frame_html = (
+        '<p>Intro.</p>'
+        '<div style="width:3in; float:left; position:relative; left:0cm;" id="FreshBox">'
+        '<p>First line</p><p>&nbsp;</p><p>Third line</p>'
+        '<table><tr><td>A1</td><td>&nbsp;</td></tr></table>'
+        '</div>'
+        '<p>Outro.</p>'
+    )
+    res = apply_tool.execute(tctx, target="full_document", content=new_frame_html)
+    assert res.get("status") == "ok", res
+    assert "[[WA-" not in doc.getText().getString()
+    frames = doc.getTextFrames()
+    assert frames.getCount() >= 1
+    for name in frames.getElementNames():
+        ftext = frames.getByName(name).getText().getString()
+        assert "[[WA-" not in ftext, (name, ftext)
+
+    # 2. Existing frame with a blank line round-tripped via get_content -> full_document.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc2:
+        tctx2 = native_writer_tool_context(doc2, ctx)
+        reset_body(doc2, ctx, "Host paragraph.")
+        frame = doc2.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        sz = Size()
+        sz.Width, sz.Height = 4000, 2000
+        frame.setSize(sz)
+        doc2.getText().insertTextContent(doc2.getText().getStart(), frame, False)
+        frame.setName("BlankBox")
+        ft = frame.getText()
+        fc = ft.createTextCursor()
+        ft.insertString(fc, "First line", False)
+        ft.insertControlCharacter(fc, PARAGRAPH_BREAK, False)
+        ft.insertControlCharacter(fc, PARAGRAPH_BREAK, False)
+        ft.insertString(fc, "Third line", False)
+
+        read = GetDocumentContent().execute(tctx2, scope="full")
+        res2 = apply_tool.execute(tctx2, target="full_document", content=read["content"])
+        assert res2.get("status") == "ok", res2
+        restored = doc2.getTextFrames().getByName("BlankBox").getText()
+        assert "[[WA-" not in restored.getString()
+        assert [p.getString() for p in body_paragraphs(restored)] == ["First line", "", "Third line"]

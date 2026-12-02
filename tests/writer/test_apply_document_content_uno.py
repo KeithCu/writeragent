@@ -9,6 +9,7 @@ import uno
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
     TestingFactory,
+    logo_32_path,
     native_writer_tool_context,
     pinned_writer_tool_context,
     with_native_doc,
@@ -29,6 +30,7 @@ from tests.writer.doc_builders import (
     tagged_runs,
 )
 from tests.writer.roundtrip import roundtrip
+from com.sun.star.awt import Size
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
@@ -3665,3 +3667,275 @@ def test_locked_undo_refusal_leaves_show_changes_off_uno(ctx, doc):
         assert doc.getText().getString() == text_before
         assert undo_titles(doc) == titles_before
         assert doc.getPropertyValue("ShowChanges") is False
+
+
+def _host_block(content: str | list[str], needle: str) -> str:
+    """Return the block in *content* (string or block list) containing *needle*."""
+    if isinstance(content, list):
+        return next(b for b in content if needle in b)
+    start = content.index("<!--Next 'div' was a 'text:p'.-->")
+    end = content.index('\n\n<p data-lo-style="Standard">Tail', start)
+    block = content[start:end]
+    assert needle in block
+    return block
+
+
+def _seed_host_doc(doc):
+    _clear_body(doc)
+    text = doc.getText()
+    cur = text.createTextCursor()
+    for idx, line in enumerate((
+        "Intro paragraph one.",
+        "The HOST paragraph holds the object here.",
+        "Tail paragraph three.",
+    )):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, line, False)
+    return body_paragraphs(text)
+
+
+def _add_text_frame(doc, rng, anchor, name="Box1", width=4000, height=1500):
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", anchor)
+    sz = Size()
+    sz.Width, sz.Height = width, height
+    frame.setSize(sz)
+    frame.setPropertyValue("HoriOrient", 2)
+    frame.setPropertyValue("LeftMargin", 201)
+    rng.getText().insertTextContent(rng, frame, False)
+    frame.setName(name)
+    return frame
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_block_rewrite_keeps_frames_shapes_and_math_without_duplicating_uno(ctx, doc):
+    """Host-paragraph search block writes keep frames (with list, table, or caption), shapes, and math once."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    host = "The HOST paragraph holds the object here."
+
+    # 1. Paragraph-anchored frame holding a table (must neither duplicate Table1 nor fail has_table).
+    paras = _seed_host_doc(doc)
+    frame = _add_text_frame(doc, paras[1].getStart(), AT_PARAGRAPH, name="TabBox", width=6000, height=2500)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    frame.getText().insertTextContent(frame.getText().getStart(), tbl, False)
+    tbl.getCellByName("A1").setString("cell A1")
+
+    read = get_tool.execute(tctx, scope="full")
+    block = _host_block(read["content"], "HOST")
+    res = apply_tool.execute(tctx, target="search", old_content=host, content=block)
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Intro paragraph one.", host, "Tail paragraph three."]
+    assert list(doc.getTextFrames().getElementNames()) == ["TabBox"]
+    assert list(doc.getTextTables().getElementNames()) == ["Table1"]
+
+    # 2. Caption frame holding a picture and SetExpression sequence field.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc2:
+        tctx2 = native_writer_tool_context(doc2, ctx)
+        paras2 = _seed_host_doc(doc2)
+        cap = _add_text_frame(doc2, paras2[1].getStart(), AT_PARAGRAPH, name="CapBox", width=3500, height=2600)
+        ft = cap.getText()
+        fc = ft.createTextCursor()
+        fc.setPropertyValue("ParaStyleName", "Illustration")
+        pic = doc2.createInstance("com.sun.star.text.TextGraphicObject")
+        pic.setPropertyValue("AnchorType", AS_CHARACTER)
+        pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(str(logo_32_path())))
+        psz = Size()
+        psz.Width, psz.Height = 1000, 1000
+        pic.setSize(psz)
+        ft.insertTextContent(fc, pic, False)
+        pic.setName("CapPic")
+        ft.insertString(fc, "Figure ", False)
+        master = doc2.getTextFieldMasters().getByName("com.sun.star.text.fieldmaster.SetExpression.Figure")
+        fld = doc2.createInstance("com.sun.star.text.textfield.SetExpression")
+        fld.attachTextFieldMaster(master)
+        fld.setPropertyValue("NumberingType", 4)
+        fld.setPropertyValue("Content", "Figure+1")
+        ft.insertTextContent(fc, fld, False)
+        ft.insertString(fc, ": Caption text", False)
+        doc2.getTextFields().refresh()
+
+        read2 = get_tool.execute(tctx2, scope="full")
+        block2 = _host_block(read2["content"], "HOST")
+        res2 = apply_tool.execute(tctx2, target="search", old_content=host, content=block2)
+        assert res2.get("status") == "ok", res2
+        assert body_texts(doc2.getText()) == ["Intro paragraph one.", host, "Tail paragraph three."]
+        assert list(doc2.getTextFrames().getElementNames()) == ["CapBox"]
+        assert list(doc2.getGraphicObjects().getElementNames()) == ["CapPic"]
+
+    # 3. Paragraph-anchored RectangleShape with text and paragraph-anchored Math formula.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc3:
+        tctx3 = native_writer_tool_context(doc3, ctx)
+        paras3 = _seed_host_doc(doc3)
+        rect = doc3.createInstance("com.sun.star.drawing.RectangleShape")
+        rsz = Size()
+        rsz.Width, rsz.Height = 3000, 1200
+        rect.setSize(rsz)
+        rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        rect.setName("Shape1")
+        doc3.getText().insertTextContent(paras3[1].getStart(), rect, False)
+        rect.setString("Shape words")
+
+        formula = doc3.createInstance("com.sun.star.text.TextEmbeddedObject")
+        formula.setPropertyValue("CLSID", "078B7ABA-54FC-457F-8551-6147e776a997")
+        formula.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        doc3.getText().insertTextContent(paras3[1].getStart(), formula, False)
+        formula.Model.setPropertyValue("Formula", "a^2 + b^2")
+
+        read3 = get_tool.execute(tctx3, scope="full")
+        block3 = _host_block(read3["content"], "HOST")
+        res3 = apply_tool.execute(tctx3, target="search", old_content=host, content=block3)
+        assert res3.get("status") == "ok", res3
+        assert body_texts(doc3.getText()) == ["Intro paragraph one.", host, "Tail paragraph three."]
+        assert doc3.getTextFrames().getCount() == 0
+        assert doc3.getEmbeddedObjects().getCount() == 1
+        assert doc3.getDrawPage().getCount() == 2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_rewrite_keeps_frames_all_anchors_and_body_list_slots_uno(ctx, doc):
+    """full_document preserves AT_PARAGRAPH (with list), AT_CHARACTER, AS_CHARACTER, and AT_PAGE frames."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+
+    paras = _seed_host_doc(doc)
+    # AT_PARAGRAPH frame holding a named list (LISTS-07: must not stamp list style onto body paragraphs).
+    f_para = _add_text_frame(doc, paras[0].getStart(), AT_PARAGRAPH, name="ListBox", width=5000, height=2000)
+    ft = f_para.getText()
+    fc = ft.createTextCursor()
+    ft.insertString(fc, "Frame item one", False)
+    fc.gotoStartOfParagraph(False)
+    fc.setPropertyValue("ParaStyleName", "Frame contents")
+    fc.setPropertyValue("NumberingStyleName", "Numbering 123")
+    ft.insertControlCharacter(fc, 0, False)
+    ft.insertString(fc, "Frame item two", False)
+
+    # AS_CHARACTER frame mid-paragraph in paras[1].
+    as_cur = doc.getText().createTextCursorByRange(paras[1].getStart())
+    as_cur.goRight(8, False)
+    f_as = _add_text_frame(doc, as_cur, AS_CHARACTER, name="InlineBox", width=3000, height=1200)
+    f_as.getText().setString("Inline frame text")
+
+    # AT_PAGE frame.
+    f_page = _add_text_frame(doc, paras[0].getStart(), AT_PARAGRAPH, name="PageBox", width=3000, height=1200)
+    f_page.setPropertyValue("AnchorType", AT_PAGE)
+    f_page.getText().setString("Page frame text")
+
+    read = get_tool.execute(tctx, scope="full")
+    res = apply_tool.execute(tctx, target="full_document", content=read["content"])
+    assert res.get("status") == "ok", res
+
+    after_paras = body_paragraphs(doc.getText())
+    assert [p.getString() for p in after_paras] == [
+        "Intro paragraph one.",
+        "The HOST paragraph holds the object here.",
+        "Tail paragraph three.",
+    ]
+    # No body paragraph picked up the frame's style or numbering (LISTS-07).
+    assert all(p.getPropertyValue("NumberingStyleName") == "" for p in after_paras)
+    assert all(p.getPropertyValue("ParaStyleName") == "Standard" for p in after_paras)
+
+    frames = doc.getTextFrames()
+    assert set(frames.getElementNames()) == {"ListBox", "InlineBox", "PageBox"}
+    restored_list_box = frames.getByName("ListBox")
+    assert restored_list_box.getPropertyValue("AnchorType").value == "AT_PARAGRAPH"
+    assert restored_list_box.getPropertyValue("HoriOrient") == 2
+    assert restored_list_box.getSize().Height >= 1900
+    assert restored_list_box.getText().createEnumeration().nextElement().getPropertyValue("ParaStyleName") == "Frame contents"
+    assert frames.getByName("InlineBox").getPropertyValue("AnchorType").value == "AS_CHARACTER"
+    assert frames.getByName("PageBox").getPropertyValue("AnchorType").value == "AT_PAGE"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_at_character_object_at_paragraph_edge_leaves_no_empty_paragraph_uno(ctx, doc):
+    """Rewriting a paragraph with an AT_CHARACTER picture at offset 0 or shape at end leaves 3 paragraphs."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    host = "The HOST paragraph holds the object here."
+
+    # 1. AT_CHARACTER picture at offset 0.
+    paras = _seed_host_doc(doc)
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.setPropertyValue("AnchorType", AT_CHARACTER)
+    pic.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(str(logo_32_path())))
+    psz = Size()
+    psz.Width, psz.Height = 1000, 1000
+    pic.setSize(psz)
+    doc.getText().insertTextContent(paras[1].getStart(), pic, False)
+    pic.setName("EdgePic")
+
+    read = get_tool.execute(tctx, scope="full")
+    block = _host_block(read["content"], "HOST")
+    res = apply_tool.execute(tctx, target="search", old_content=host, content=block)
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Intro paragraph one.", host, "Tail paragraph three."]
+    anc = doc.getGraphicObjects().getByName("EdgePic").getAnchor()
+    anc_cur = doc.getText().createTextCursorByRange(anc.getStart())
+    anc_cur.gotoStartOfParagraph(True)
+    assert anc_cur.getString() == ""
+    anc_cur.gotoEndOfParagraph(True)
+    assert anc_cur.getString() == host
+
+    # 2. AT_CHARACTER drawing shape at the paragraph end (how Word floating text boxes load).
+    with TestingFactory.native_doc(ctx, reuse=False) as doc2:
+        tctx2 = native_writer_tool_context(doc2, ctx)
+        paras2 = _seed_host_doc(doc2)
+        shape = doc2.createInstance("com.sun.star.drawing.CustomShape")
+        ssz = Size()
+        ssz.Width, ssz.Height = 2500, 1000
+        shape.setSize(ssz)
+        shape.setPropertyValue("AnchorType", AT_CHARACTER)
+        shape.setName("WordBox")
+        doc2.getText().insertTextContent(paras2[1].getEnd(), shape, False)
+
+        res2 = apply_tool.execute(
+            tctx2,
+            target="search",
+            old_content=host,
+            content=f'<p data-lo-style="Standard">{host}</p>',
+        )
+        assert res2.get("status") == "ok", res2
+        assert body_texts(doc2.getText()) == ["Intro paragraph one.", host, "Tail paragraph three."]
+        s_anc = doc2.getDrawPage().getByIndex(0).getAnchor()
+        s_cur = doc2.getText().createTextCursorByRange(s_anc.getStart())
+        s_cur.gotoStartOfParagraph(False)
+        s_cur.gotoEndOfParagraph(True)
+        assert s_cur.getString() == host
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_draw_layer_picture_refusal_names_draw_layer_uno(ctx, doc):
+    """A draw-layer GraphicObjectShape refusal names it accurately instead of saying it does not exist."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    paras = _seed_host_doc(doc)
+    shape = doc.createInstance("com.sun.star.drawing.GraphicObjectShape")
+    shape.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(str(logo_32_path())))
+    shape.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    ssz = Size()
+    ssz.Width, ssz.Height = 2000, 1200
+    shape.setSize(ssz)
+    shape.setName("RotPic")
+    doc.getText().insertTextContent(paras[1].getStart(), shape, False)
+
+    read = GetDocumentContent().execute(tctx, scope="full")
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=read["content"])
+    assert res.get("status") == "error", res
+    msg = res.get("message", "")
+    assert "RotPic" in msg and "drawing-layer picture" in msg and "target='search'" in msg, msg

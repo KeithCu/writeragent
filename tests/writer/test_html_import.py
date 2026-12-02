@@ -366,7 +366,7 @@ def test_insert_inline_at_cursor_paints_ruby_instead_of_gluing_the_reading():
          patch.object(
              field_restore,
              "find_tokens",
-             side_effect=lambda _t, prefix, _re: [(hit_cur, m)] if prefix.startswith("[[WA-RUBY:") else [],
+             side_effect=lambda _t, prefix, _re, **_kw: [(hit_cur, m)] if prefix.startswith("[[WA-RUBY:") else [],
          ):
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<ruby>漢字<rt>かんじ</rt></ruby>")
     imported = frag.call_args.args[1]
@@ -1156,7 +1156,7 @@ class TestWriterMathPreservation:
         # r"\nabla" has 1 backslash, r"\n" has 1 backslash.
         test_content = r"<p>Equation: \[\nabla \cdot \mathbf{E}\]</p> and a newline: \nHello."
 
-        def fake_find_tokens(text_obj, prefix, token_re):
+        def fake_find_tokens(text_obj, prefix, token_re, **_kwargs):
             if not prefix.startswith("[[WA-MATH:"):
                 return []
             tok_cursor = MagicMock()
@@ -2932,3 +2932,39 @@ def test_insert_content_at_position_refuses_when_undo_locked():
     assert exc_info.value.code == "UNDO_UNAVAILABLE"
     assert str(exc_info.value) == undo_unavailable_message("this insert")
     mock_end.assert_not_called()
+
+
+def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
+    from types import SimpleNamespace
+    from plugin.writer.html_import import _drop_leftover_paragraph, non_text_portion_type
+    from tests.testing_utils import FakeUnoEnum
+
+    def _make_para(anchor_value):
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = lambda p: SimpleNamespace(value=anchor_value) if p == "AnchorType" else None
+        portion = MagicMock()
+        portion.getPropertyValue.side_effect = lambda p: "Frame" if p == "TextPortionType" else None
+        portion.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum([obj])
+        para = MagicMock()
+        para.createEnumeration.side_effect = lambda: FakeUnoEnum([portion])
+        return para
+
+    at_char_para = _make_para("AT_CHARACTER")
+    as_char_para = _make_para("AS_CHARACTER")
+
+    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=True) is None
+    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=False) == "Frame"
+    assert non_text_portion_type(as_char_para, ignore_markers=True, ignore_at_char_frames=True) == "Frame"
+
+    # _drop_leftover_paragraph joins backward for AT_CHARACTER, and returns early for AS_CHARACTER.
+    for para, expect_join in ((at_char_para, True), (as_char_para, False)):
+        leftover = MagicMock()
+        leftover.isStartOfParagraph.return_value = True
+        leftover.getString.side_effect = ["", "\n"]
+        leftover.goLeft.return_value = True
+        leftover.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
+        _drop_leftover_paragraph(leftover, merge_forward_after_table=False)
+        if expect_join:
+            leftover.setString.assert_called_once_with("")
+        else:
+            leftover.setString.assert_not_called()

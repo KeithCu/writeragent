@@ -232,14 +232,14 @@ def test_restore_image_placeholders_passes_name():
     kept = [_kept()]
     with patch.object(image_placeholders, "_deleted_by_the_edit", return_value=True) as mock_deleted:
         image_placeholders._restore_image_placeholders(model, kept)
-    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name)
+    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name, kind="image")
 
     # Missing marker case:
     model = MagicMock()
     model.findFirst.return_value = None
     with patch.object(image_placeholders, "_deleted_by_the_edit", return_value=False) as mock_deleted:
         image_placeholders._restore_image_placeholders(model, kept)
-    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name)
+    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name, kind="image")
 
 
 
@@ -614,3 +614,151 @@ def test_keep_placeholder_images_restores_on_clean_exit():
             assert swapped == "<p>swapped</p>"
 
     restore.assert_called_once_with(model, kept_sentinel)
+
+
+def _frame_doc(frames=(), shapes=(), embedded=()):
+    from types import SimpleNamespace
+
+    model = MagicMock()
+    model.getGraphicObjects.return_value.hasByName.return_value = False
+    frame_map = {}
+    for name, anchor in frames:
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        frame_map[name] = obj
+    tf = model.getTextFrames.return_value
+    tf.hasByName.side_effect = lambda name: name in frame_map
+    tf.getByName.side_effect = lambda name: frame_map[name]
+
+    shape_objs = []
+    for name, shape_type, anchor in shapes:
+        s = MagicMock()
+        s.getName.return_value = name
+        s.getShapeType.return_value = shape_type
+        s.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        shape_objs.append(s)
+    dp = model.getDrawPage.return_value
+    dp.getCount.return_value = len(shape_objs)
+    dp.getByIndex.side_effect = lambda idx: shape_objs[idx]
+
+    emb_map = {}
+    for name, anchor in embedded:
+        e = MagicMock()
+        e.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        emb_map[name] = e
+    em = model.getEmbeddedObjects.return_value
+    em.hasByName.side_effect = lambda name: name in emb_map
+    em.getByName.side_effect = lambda name: emb_map[name]
+    return model
+
+
+def test_capture_swaps_existing_text_frame_wrapper_and_drops_at_page():
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(frames=[("Box1", "AT_PARAGRAPH"), ("PageBox", "AT_PAGE")])
+    html = (
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="PageBox">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>Page text</p></div></div><div style="clear:both;">&nbsp;</div>\n'
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Box1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><div data-lo-style="Illustration"><span id="CapPic"><img src=""/></span>Figure 1</div></div></div>'
+        '<div style="clear:both;">&nbsp;</div>Host text.</div>'
+        '<div style="width:1in; float:left" id="BrandNew">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>New frame</p></div></div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert len(kept) == 1
+    assert isinstance(kept[0], _KeptFrame)
+    assert kept[0].name == "Box1" and kept[0].kind == "frame"
+    assert "PageBox" not in swapped and "Page text" not in swapped
+    assert "CapPic" not in swapped and "<img" not in swapped
+    assert kept[0].marker in swapped and "Host text." in swapped
+    assert 'id="BrandNew"' in swapped and "New frame" in swapped
+
+
+def test_capture_prefers_draw_shape_over_hidden_textbox_frame_and_handles_floating_math():
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(
+        frames=[("Shape1", "AT_PARAGRAPH")],
+        shapes=[("Shape1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH")],
+        embedded=[("Object1", "AT_PARAGRAPH")],
+    )
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Shape1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>Box</p></div></div><div style="clear:both;">&nbsp;</div>\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="Object1">$x = 1$ </div><div style="clear:both;">&nbsp;</div>Host.</div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert [(k.name, k.kind) for k in kept if isinstance(k, _KeptFrame)] == [
+        ("Shape1", "shape"),
+        ("Object1", "embedded"),
+    ]
+    assert "$x = 1$" not in swapped and "Box" not in swapped and "Host." in swapped
+
+
+def test_restore_keeps_surviving_frame_and_pastes_deleted_frame():
+    from types import SimpleNamespace
+    from plugin.writer import image_placeholders
+    from plugin.writer.image_placeholders import _KeptFrame
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    found_kept = MagicMock()
+    found_del = MagicMock()
+    found_del.getString.return_value = "wa00000001frm1"
+    model.findFirst.side_effect = [found_kept, found_del]
+    xfer_del = MagicMock()
+    items = [
+        _KeptFrame("wa00000001frm0", "Box1", "frame", MagicMock(), SimpleNamespace(value="AT_PARAGRAPH"), MagicMock()),
+        _KeptFrame("wa00000001frm1", "Box2", "frame", MagicMock(), SimpleNamespace(value="AT_PARAGRAPH"), xfer_del),
+    ]
+    with patch.object(image_placeholders, "_deleted_by_the_edit", side_effect=[False, True]):
+        image_placeholders._restore_image_placeholders(model, items)
+
+    ctrl = model.getCurrentController.return_value
+    ctrl.insertTransferable.assert_called_once_with(xfer_del)
+    found_kept.setString.assert_called_once_with("")
+    found_del.setString.assert_called_once_with("")
+
+
+def test_restore_reattaches_drifted_at_character_image():
+    from plugin.writer import image_placeholders
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    found = model.findFirst.return_value
+    text = found.getText.return_value
+    text.compareRegionStarts.return_value = -1  # drifted after marker
+    kept_img = _kept("AT_CHARACTER")
+    kept_img.original.getAnchor.return_value.getText.return_value = text
+
+    with (
+        patch.object(image_placeholders, "_deleted_by_the_edit", return_value=False),
+        patch.object(image_placeholders, "uno_same", return_value=True),
+    ):
+        image_placeholders._restore_image_placeholders(model, [kept_img])
+
+    kept_img.original.attach.assert_called_once_with(found.getStart())
+    found.setString.assert_called_once_with("")
+
+
+def test_refuse_lost_images_names_draw_layer_picture_and_notes_floating_delete():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.image_placeholders import capture_placeholder_images
+
+    draw_model = _frame_doc(shapes=[("Shape1", "com.sun.star.drawing.GraphicObjectShape", "AT_PARAGRAPH")])
+    with pytest.raises(ToolExecutionError, match=r"drawing-layer picture.*target='search'"):
+        capture_placeholder_images(draw_model, '<div id="Shape1"><img src=""/></div>')
+
+    with pytest.raises(ToolExecutionError, match="image_delete"):
+        capture_placeholder_images(_graphics_doc(), _FRAME)
