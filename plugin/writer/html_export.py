@@ -48,6 +48,7 @@ from plugin.framework.uno_context import create_property_value, get_desktop, lo_
 from plugin.writer.math.math_mml_export import (
     OBJECT_REPLACEMENT,
     inject_exported_math_tex,
+    is_display_math_paragraph,
     portion_math_embed,
     substitute_math_placeholders,
 )
@@ -743,6 +744,7 @@ def _offset_window(start: int, end: int) -> tuple[Callable[[Any], bool], _Window
 
 
 def _copy_formula_runs(
+    para: Any,
     portions: list[tuple[Any, str]],
     trim_start: int,
     trim_end: int,
@@ -752,8 +754,8 @@ def _copy_formula_runs(
     math_records: list[tuple[str, str, bool]],
 ) -> None:
     """Copy formula, graphic, and text runs into *temp_text*, recording placeholders."""
-    # Standalone formula: paragraph has no other visible text.
-    display_block = not any(
+    # Standalone centered formula: paragraph is centered and has no other visible text.
+    display_block = is_display_math_paragraph(para) and not any(
         chunk.strip() and chunk != OBJECT_REPLACEMENT and not portion_math_embed(p)
         for p, chunk in portions
     )
@@ -865,7 +867,7 @@ def _copy_window_to_scratch(
             range_copy.clone_window_objects(model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
         else:
             _copy_formula_runs(
-                portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records
+                el, portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records
             )
             if trim_start == 0:
                 range_copy.clone_graphics(el, temp_doc, temp_text, temp_cursor, deletions)
@@ -951,6 +953,41 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
     return result
 
 
+def _doc_has_tab(doc: Any) -> bool | None:
+    """True when any paragraph in *doc* (body, tables, frames, notes, or shapes) contains a tab.
+
+    Called only when the flat-ODF sidecar did not run and the XHTML holds an 8-char
+    ``common/body.xsl:69`` run, to guard headings, lists, spans, and bare-span ``tabHandling``.
+    A read failure in this walk returns ``None`` so the caller keeps restoring tabs.
+    """
+    def _text_has_tab(text_obj: Any) -> bool:
+        for para, _state in iter_xtext_paragraphs(text_obj, DeletionState()):
+            if "\t" in para.getString():
+                return True
+        return False
+
+    def _scan() -> bool | None:
+        if _text_has_tab(doc.getText()):
+            return True
+        frames = doc.getTextFrames()
+        for name in frames.getElementNames():
+            if _text_has_tab(frames.getByName(name).getText()):
+                return True
+        for getter in (doc.getFootnotes, doc.getEndnotes):
+            notes = getter()
+            for idx in range(notes.getCount()):
+                if _text_has_tab(notes.getByIndex(idx).getText()):
+                    return True
+        page = doc.getDrawPage()
+        for idx in range(page.getCount()):
+            shape = page.getByIndex(idx)
+            if hasattr(shape, "getString") and "\t" in shape.getString():
+                return True
+        return False
+
+    return uno_read(_scan, None)
+
+
 def _export_semantic(
     doc: Any,
     *,
@@ -1001,6 +1038,9 @@ def _export_semantic(
         )
     else:
         maps = _AutostyleMaps()
+    has_tabs = maps.has_tabs
+    if has_tabs is None and ("\xa0 " * 4) in xhtml:
+        has_tabs = _doc_has_tab(doc)
     list_paragraphs = _list_paragraph_ids(live_doc) if live_doc is not None and has_lists else None
     return (
         xhtml_post.xhtml_to_semantic_html(
@@ -1009,7 +1049,7 @@ def _export_semantic(
             maps.overrides,
             maps.list_styles,
             list_restarts=maps.list_restarts,
-            has_tabs=maps.has_tabs,
+            has_tabs=has_tabs,
             list_paragraphs=list_paragraphs,
             paragraph_styles=paragraph_styles or None,
             section_names=section_names or None,

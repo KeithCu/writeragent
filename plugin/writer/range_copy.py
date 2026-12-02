@@ -28,6 +28,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.writer.math.math_mml_export import (
     OBJECT_REPLACEMENT,
+    is_display_math_paragraph,
     portion_math_embed,
     read_starmath,
 )
@@ -86,7 +87,11 @@ def _copy_math_or_text(
         if emb is not None:
             raw = parent_el.getString()
             stripped = raw.replace(OBJECT_REPLACEMENT, "").strip()
-            ph = record_math_placeholder(math_records, emb, display_block=stripped == "")
+            ph = record_math_placeholder(
+                math_records,
+                emb,
+                display_block=stripped == "" and is_display_math_paragraph(parent_el),
+            )
             dest_text.insertString(dest_cursor, ph, False)
             return ph
     chunk = uno_read(lambda: portion.getString(), "")

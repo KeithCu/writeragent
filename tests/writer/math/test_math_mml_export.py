@@ -396,3 +396,72 @@ def test_iter_writer_math_objects_skips_math_in_multi_paragraph_deletion() -> No
 
     hits = list(iter_writer_math_objects(model))
     assert [h.starmath for h in hits] == ["x + 1"]
+
+
+def test_inject_strips_frame_comment_and_trailing_space() -> None:
+    from plugin.writer.math import math_mml_export as exp
+
+    html = (
+        '<div data-lo-style="Standard">The HOST value (\n'
+        "<!--Next 'span' is a draw:frame. -->\n"
+        '<span id="Object1"><math xmlns="http://www.w3.org/1998/Math/MathML">'
+        "<msup><mi>a</mi><mn>2</mn></msup></math> </span>) is here.</div>"
+    )
+    with patch.object(exp, "iter_writer_math_objects", return_value=[_Hit(display_block=False, embed_name="Object1")]):
+        out = inject_math_tex_into_html(object(), object(), html)
+    assert out == '<div data-lo-style="Standard">The HOST value (<span id="Object1">$a^{2}$</span>) is here.</div>'
+
+
+def test_inline_math_uses_paren_delimiters_when_dollar_would_fail_segmenter() -> None:
+    from plugin.writer.math import math_mml_export as exp
+    from plugin.writer.math.html_math_segment import segment_html_with_mixed_math
+
+    assert wrap_latex_delimiters("a^2", display_block=False, prev_char="e") == r"\(a^2\)"
+    assert wrap_latex_delimiters("x", display_block=False, next_char="2") == r"\(x\)"
+    assert wrap_latex_delimiters("2x + 1", display_block=False) == r"\(2x + 1\)"
+    assert wrap_latex_delimiters("a^2", display_block=False, prev_char=" ") == "$a^2$"
+
+    p1, p2, p3 = chr(0xE000), chr(0xE001), chr(0xE002)
+    html = f"<p>value{p1} and {p2}2 and {p3}</p>"
+    records = [(p1, "a^2", False), (p2, "x", False), (p3, "2x", False)]
+
+    with patch.object(
+        exp.MathExportBatch,
+        "convert_starmath_to_latex",
+        side_effect=lambda s: exp.MathExportResult(True, s, None),
+    ):
+        out = exp.substitute_math_placeholders(html, records, object())
+
+    assert out == r"<p>value\(a^2\) and \(x\)2 and \(2x\)</p>"
+    tex_segs = [s.text for s in segment_html_with_mixed_math(out) if s.kind == "tex"]
+    assert tex_segs == ["a^2", "x", "2x"]
+
+
+def test_iter_writer_math_objects_display_block_requires_center_alignment() -> None:
+    from unittest.mock import MagicMock
+    from plugin.writer.math.math_mml_convert import MATH_CLSID, PARA_CENTER
+    from plugin.writer.math.math_mml_export import iter_writer_math_objects
+    from tests.testing_utils import FakeUnoPara, FakeUnoPortion
+
+    def _frame(formula: str, name: str) -> FakeUnoPortion:
+        emb = MagicMock()
+        emb.CLSID = MATH_CLSID
+        emb.getEmbeddedObject.return_value.Formula = formula
+        emb.getName.return_value = name
+        fp = FakeUnoPortion("Frame")
+        fp.createContentEnumeration = lambda _svc: FakeUnoEnum([emb])
+        return fp
+
+    left_para = FakeUnoPara([_frame("E = m c^2", "Obj1")], ParaAdjust=0)
+    center_para = FakeUnoPara([_frame("a^2 + b^2", "Obj2")], ParaAdjust=PARA_CENTER)
+    body = MagicMock()
+    body.createEnumeration.side_effect = lambda: FakeUnoEnum([left_para, center_para])
+    model = MagicMock()
+    model.getText.return_value = body
+    model.getRedlines.return_value.hasElements.return_value = False
+
+    hits = list(iter_writer_math_objects(model))
+    assert [(h.embed_name, h.display_block) for h in hits] == [
+        ("Obj1", False),
+        ("Obj2", True),
+    ]
