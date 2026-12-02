@@ -5462,7 +5462,23 @@ def test_range_bookmarks_survive_full_search_and_selection_writeback_uno(ctx: An
     doc.getTextFields().refresh()
     assert bms.getByName("_Ref777").getAnchor().getString() == "Payment conditions"
     assert bms.hasByName(toc_bm)
+    assert toc_bm not in list(bms.getElementNames())
     assert "As set out in Payment conditions" in body_texts(body)[2]
+
+    # 3b. Adding a paragraph under a single-paragraph heading (omitting anchors) keeps _Ref777
+    # on the heading alone and keeps the TOC target as a cross-reference bookmark.
+    r_add_para = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content="Payment conditions",
+        content=['<h2 data-lo-style="Heading2">Payment conditions</h2><p>Added sentence.</p>'],
+    )
+    assert r_add_para.get("status") == "ok", r_add_para
+    doc.getTextFields().refresh()
+    assert bms.getByName("_Ref777").getAnchor().getString() == "Payment conditions"
+    assert bms.hasByName(toc_bm)
+    assert toc_bm not in list(bms.getElementNames())
+    assert "As set out in Payment conditions" in body_texts(body)[3]
 
     # 4. W2 on mid-paragraph range bookmark preserves exact sub-paragraph span ("beta gamma").
     full2 = get_tool.execute(tctx, scope="full")["content"]
@@ -5579,3 +5595,16 @@ def test_duplicate_bookmark_id_dropped_with_warning_uno(ctx: Any, doc: Any) -> N
     assert res_range.get("status") == "ok", res_range
     assert list(doc.getBookmarks().getElementNames()) == ["Existing"]
     assert any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" for w in res_range.get("warnings", [])), res_range
+
+    # Track Changes on: replacing a bookmarked paragraph while echoing its anchor strips the
+    # duplicate id quietly (bookmark stays on the struck text, no Copy 1, no false warning).
+    doc.setPropertyValue("RecordChanges", True)
+    res_tc = tool.execute(
+        tctx,
+        target="search",
+        old_content="First paragraph.",
+        content=['<p><a id="Existing"/>Revised first paragraph.</p>'],
+    )
+    assert res_tc.get("status") == "ok", res_tc
+    assert list(doc.getBookmarks().getElementNames()) == ["Existing"]
+    assert not any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" for w in res_tc.get("warnings", [])), res_tc

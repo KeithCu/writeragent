@@ -31,12 +31,12 @@ from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, com
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
+    DeletionState,
     TrackedDeletions,
     clear_direct_numbering,
     go_right,
     held_redlines,
     iter_elements,
-    iter_portions,
     iter_table_paragraphs,
     language_at_start,
     live_insert_range,
@@ -55,6 +55,7 @@ from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
 from . import field_restore, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes
 from .html_export import strip_html_boilerplate
+from .range_copy import attach_bookmark, bookmark_portion_kind, iter_paragraph_bookmarks
 from .math.html_math_segment import (
     MathSegment,
     html_fragment_contains_mixed_math,
@@ -394,6 +395,8 @@ class _SavedBookmark(NamedTuple):
     covers_whole_para: bool
     at_para_start: bool
     covers_whole_range: bool
+    outline_level: int = 0
+    range_para_count: int = 0
 
 
 def _existing_bookmark_checker(
@@ -421,55 +424,44 @@ def _collect_para_bookmarks(
     para_index: int,
     open_ranges: dict[str, tuple[int, int]],
     closed: list[tuple[str, bool, int, int, int, int]],
+    state: DeletionState | None = None,
 ) -> int:
-    """Walk *para*'s portions and record point and range bookmarks; return *para* text length."""
-    offset = 0
-    enum = uno_read(lambda: para.createEnumeration(), None)
-    if enum is None:
-        return 0
-    for portion, ptype in iter_portions(enum):
-        if ptype is None:
-            break
-        if ptype == "Bookmark":
-            bm_obj = uno_read(lambda: portion.getPropertyValue("Bookmark"), None)
-            name = uno_read(lambda: bm_obj.getName(), "") if bm_obj is not None else ""
-            if not name:
-                continue
-            is_collapsed = bool(uno_read(lambda: portion.getPropertyValue("IsCollapsed"), True))
-            if is_collapsed:
-                closed.append((name, False, para_index, offset, para_index, offset))
-            elif bool(uno_read(lambda: portion.getPropertyValue("IsStart"), True)):
-                open_ranges[name] = (para_index, offset)
-            else:
-                start = open_ranges.pop(name, None)
-                if start is not None:
-                    closed.append((name, True, start[0], start[1], para_index, offset))
-            continue
-        chunk = uno_read(lambda: portion.getString(), "")
-        if chunk:
-            offset += len(chunk)
+    """Record point and range bookmarks in *para* via ``iter_paragraph_bookmarks``; return length."""
+    marks, offset = iter_paragraph_bookmarks(para, state=state)
+    for bm in marks:
+        if bm.kind == "point":
+            closed.append((bm.name, False, para_index, bm.offset, para_index, bm.offset))
+        elif bm.kind == "start":
+            open_ranges[bm.name] = (para_index, bm.offset)
+        else:
+            start = open_ranges.pop(bm.name, None)
+            if start is not None:
+                closed.append((bm.name, True, start[0], start[1], para_index, bm.offset))
     return offset
 
 
-def _bookmarks_in_range(rng: Any) -> tuple[list[_SavedBookmark], int]:
-    """Snapshot bookmarks wholly inside *rng* (body paragraphs and table cells) and body paragraph count."""
+def _bookmarks_in_range(rng: Any) -> list[_SavedBookmark]:
+    """Snapshot bookmarks wholly inside *rng* (body paragraphs and table cells)."""
     enum = uno_read(lambda: rng.createEnumeration(), None)
     if enum is None:
-        return [], 0
+        return []
     # (name, is_range, start_para, start_off, end_para, end_off)
     closed: list[tuple[str, bool, int, int, int, int]] = []
     open_body: dict[str, tuple[int, int]] = {}
+    body_state = DeletionState()
     para_lens: list[int] = []
+    para_levels: list[int] = []
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
-            for cell_para, _state in iter_table_paragraphs(el):
+            for cell_para, cell_state in iter_table_paragraphs(el):
                 cell_open: dict[str, tuple[int, int]] = {}
-                _collect_para_bookmarks(cell_para, -1, cell_open, closed)
+                _collect_para_bookmarks(cell_para, -1, cell_open, closed, state=cell_state)
             continue
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
         idx = len(para_lens)
-        para_lens.append(_collect_para_bookmarks(el, idx, open_body, closed))
+        para_lens.append(_collect_para_bookmarks(el, idx, open_body, closed, state=body_state))
+        para_levels.append(int(uno_read(lambda p=el: p.getPropertyValue("OutlineLevel"), 0) or 0))
 
     para_count = len(para_lens)
     saved: list[_SavedBookmark] = []
@@ -485,9 +477,11 @@ def _bookmarks_in_range(rng: Any) -> tuple[list[_SavedBookmark], int]:
             and so == 0
             and eo == para_lens[sp]
         )
+        # Only multi-paragraph ranges span across paragraph-count changes; a single-paragraph
+        # bookmark stays attached to one paragraph instead of stretching over added paragraphs.
         covers_range = (
             is_range
-            and para_count > 0
+            and para_count > 1
             and sp == 0
             and so == 0
             and ep == para_count - 1
@@ -501,9 +495,11 @@ def _bookmarks_in_range(rng: Any) -> tuple[list[_SavedBookmark], int]:
                 covers_whole_para=covers_para,
                 at_para_start=sp >= 0 and so == 0,
                 covers_whole_range=covers_range,
+                outline_level=para_levels[sp] if 0 <= sp < para_count else 0,
+                range_para_count=para_count,
             )
         )
-    return saved, para_count
+    return saved
 
 
 def _dispose_bookmarks(model: Any, names: Iterable[str]) -> None:
@@ -519,35 +515,15 @@ def _dispose_bookmarks(model: Any, names: Iterable[str]) -> None:
             )
 
 
-def _attach_bookmark(model: Any, bm_text: Any, cursor: Any, name: str, *, absorb: bool) -> bool:
-    """Create and attach a bookmark named *name* onto *cursor* (``absorb=True`` for ranges).
-
-    ``SwXBookmark::attachToRangeEx`` (``sw/source/core/unocore/unobkm.cxx:210-220``) upgrades
-    ``__RefHeading__`` and ``__RefNumPara__`` names back to cross-reference bookmarks when
-    *cursor* covers offset 0 or the whole paragraph.
-    """
-    bm = uno_read(lambda: model.createInstance("com.sun.star.text.Bookmark"), None)
-    if bm is None:
-        return False
-    bm.setName(name)
-    try:
-        bm_text.insertTextContent(cursor, bm, absorb)
-        return True
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.debug("_attach_bookmark: failed for %r", name, exc_info=True)
-        return False
-
-
 def _place_bookmarks(
     model: Any,
     text_obj: Any,
     targets: Sequence[html_import_styles.BookmarkRangeTarget],
     nonce: str,
-) -> int:
-    """Replace ``[[WA-BM:<nonce>:S/E:<idx>]]`` tokens with real range bookmarks."""
+) -> list[str]:
+    """Replace ``[[WA-BM:<nonce>:S/E:<idx>]]`` tokens with range bookmarks; return unplaced names."""
     if not targets:
-        return 0
+        return []
     hits = field_restore.find_tokens(
         text_obj,
         html_import_styles.bookmark_token_prefix(nonce),
@@ -569,21 +545,37 @@ def _place_bookmarks(
         else:
             ends[idx] = pos
     placed = 0
+    unplaced: list[str] = []
     for target in targets:
         start_pos = starts.get(target.idx)
         end_pos = ends.get(target.idx)
         if start_pos is None or end_pos is None:
+            unplaced.append(target.name)
             continue
         bm_text = start_pos.getText()
         if not uno_same(bm_text, end_pos.getText()):
+            unplaced.append(target.name)
             continue
-        span = bm_text.createTextCursorByRange(start_pos.getStart())
-        span.gotoRange(end_pos.getStart(), True)
-        if _attach_bookmark(model, bm_text, span, target.name, absorb=True):
+        if attach_bookmark(model, bm_text, start_pos, end_pos, target.name):
             placed += 1
+        else:
+            unplaced.append(target.name)
     if placed:
         best_effort(lambda: model.getTextFields().refresh(), "_place_bookmarks: refresh text fields failed")
-    return placed
+    return unplaced
+
+
+def _pick_matching_para(new_paras: Sequence[Any], outline_level: int) -> Any:
+    """Pick the single new paragraph best matching a replaced paragraph's outline level."""
+    if outline_level > 0:
+        levels = [int(uno_read(lambda p=p: p.getPropertyValue("OutlineLevel"), 0) or 0) for p in new_paras]
+        for para, lvl in zip(new_paras, levels):
+            if lvl == outline_level:
+                return para
+        for para, lvl in zip(new_paras, levels):
+            if lvl > 0:
+                return para
+    return new_paras[0]
 
 
 def _restore_omitted_replaced_bookmarks(
@@ -592,7 +584,6 @@ def _restore_omitted_replaced_bookmarks(
     anchor: Any,
     end_cursor: Any,
     saved: Sequence[_SavedBookmark],
-    old_para_count: int,
 ) -> None:
     """Restore whole-paragraph or paragraph-start bookmarks from a replaced range if omitted in the new HTML."""
     if not saved:
@@ -612,23 +603,26 @@ def _restore_omitted_replaced_bookmarks(
     ]
     if not new_paras:
         return
+    old_para_count = saved[0].range_para_count
     restored = 0
     for bm in missing:
         if len(new_paras) == old_para_count and 0 <= bm.para_index < len(new_paras):
             para = new_paras[bm.para_index]
             if bm.covers_whole_para:
-                cur = text_obj.createTextCursorByRange(para.getStart())
-                cur.gotoRange(para.getEnd(), True)
-                if _attach_bookmark(model, text_obj, cur, bm.name, absorb=True):
+                if attach_bookmark(model, text_obj, para.getStart(), para.getEnd(), bm.name):
                     restored += 1
             elif bm.at_para_start and not bm.is_range:
-                cur = text_obj.createTextCursorByRange(para.getStart())
-                if _attach_bookmark(model, text_obj, cur, bm.name, absorb=False):
+                if attach_bookmark(model, text_obj, para.getStart(), None, bm.name):
                     restored += 1
         elif bm.covers_whole_range:
-            cur = text_obj.createTextCursorByRange(new_paras[0].getStart())
-            cur.gotoRange(new_paras[-1].getEnd(), True)
-            if _attach_bookmark(model, text_obj, cur, bm.name, absorb=True):
+            if attach_bookmark(model, text_obj, new_paras[0].getStart(), new_paras[-1].getEnd(), bm.name):
+                restored += 1
+        elif (bm.covers_whole_para or (bm.at_para_start and not bm.is_range)) and (
+            old_para_count == 1 or bm.para_index == 0
+        ):
+            para = _pick_matching_para(new_paras, bm.outline_level)
+            end_rng = para.getEnd() if bm.covers_whole_para else None
+            if attach_bookmark(model, text_obj, para.getStart(), end_rng, bm.name):
                 restored += 1
     if restored:
         best_effort(
@@ -830,18 +824,25 @@ def _finish_html_import(
     marked_tabs: bool = False,
     bookmark_ranges: Sequence[html_import_styles.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
-) -> None:
-    """Run post-import ruby, field, empty/tab, bookmark-range, and space restoration."""
+) -> list[str]:
+    """Run post-import ruby, field, empty/tab, bookmark-range, and space restoration.
+
+    Returns names of range bookmarks that could not be placed.
+    """
     _place_ruby(text_obj, ruby_spans, nonce)
     field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
     if marked_empty:
         _clear_empty_paragraph_marks(text_obj, nonce)
     if marked_tabs:
         _restore_tab_marks(text_obj, nonce)
-    if bookmark_ranges:
+    unplaced_bms = (
         _place_bookmarks(model, text_obj, bookmark_ranges, nonce)
+        if bookmark_ranges
+        else []
+    )
     if normalize_nbsp:
         _normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
+    return unplaced_bms
 
 
 def _table_count(model: Any) -> int | None:
@@ -1112,6 +1113,7 @@ def _insert_mixed_or_plain_html(
     *,
     apply_styles: bool = True,
     replaced_bookmarks: frozenset[str] = frozenset(),
+    struck_bookmarks: frozenset[str] = frozenset(),
 ) -> html_import_styles.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
@@ -1145,6 +1147,7 @@ def _insert_mixed_or_plain_html(
         clean,
         nonce,
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
+        struck_bookmarks=struck_bookmarks,
     )
     clean = prepared_bm.html
     has_table = "<table" in clean.lower()
@@ -1206,7 +1209,7 @@ def _insert_mixed_or_plain_html(
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     failures.extend(html_import_styles.declared_para_names(skipped_paras))
     # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-    _finish_html_import(
+    unplaced_bms = _finish_html_import(
         model,
         text_obj,
         ruby_spans,
@@ -1226,6 +1229,7 @@ def _insert_mixed_or_plain_html(
         list_style_tokens=list(dict.fromkeys(s for s in block_list_styles if s)),
         math=math_entries,
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
+        unplaced_bookmarks=unplaced_bms,
         added_content=added_content,
         tables_added=tables_added,
     )
@@ -1512,14 +1516,14 @@ def _prep_inline_html(
     model: Any,
     *,
     replaced_bookmarks: frozenset[str] = frozenset(),
+    struck_bookmarks: frozenset[str] = frozenset(),
 ) -> tuple[
     str,
     list[html_ruby.ImportRubySpan],
     list[MathSegment],
     str,
     bool,
-    list[html_import_styles.BookmarkRangeTarget],
-    list[str],
+    html_import_styles.PreparedBookmarks,
 ]:
     nonce = uuid.uuid4().hex[:8]
     inline_html = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
@@ -1531,16 +1535,9 @@ def _prep_inline_html(
         inline_html,
         nonce,
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
+        struck_bookmarks=struck_bookmarks,
     )
-    return (
-        prepared_bm.html,
-        ruby_spans,
-        formulas,
-        nonce,
-        marked_tabs,
-        prepared_bm.ranges,
-        prepared_bm.dropped_duplicates,
-    )
+    return prepared_bm.html, ruby_spans, formulas, nonce, marked_tabs, prepared_bm
 
 
 def _edge_inline_ws(run: str) -> str:
@@ -1590,6 +1587,7 @@ def insert_inline_at_cursor(
     content: str,
     *,
     duplicate_bookmarks_out: list[str] | None = None,
+    unplaced_bookmarks_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Insert inline *content* at a collapsed *cursor* without splitting its paragraph.
 
@@ -1608,16 +1606,16 @@ def insert_inline_at_cursor(
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
             return []
-        inline_html, ruby_spans, formulas, nonce, marked_tabs, bm_ranges, dropped_bms = _prep_inline_html(
+        inline_html, ruby_spans, formulas, nonce, marked_tabs, prepared_bm = _prep_inline_html(
             swapped, model
         )
-        if duplicate_bookmarks_out is not None and dropped_bms:
-            duplicate_bookmarks_out.extend(dropped_bms)
+        if duplicate_bookmarks_out is not None and prepared_bm.dropped_duplicates:
+            duplicate_bookmarks_out.extend(prepared_bm.dropped_duplicates)
         text = cursor.getText()
         start_anchor = _insert_start_anchor(text, cursor)
         _insert_raw_inline_html(model, text, cursor, inline_html)
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-        _finish_html_import(
+        unplaced_bms = _finish_html_import(
             model,
             text,
             ruby_spans,
@@ -1625,9 +1623,11 @@ def insert_inline_at_cursor(
             end=cursor,
             after_anchor=start_anchor,
             marked_tabs=marked_tabs,
-            bookmark_ranges=bm_ranges,
+            bookmark_ranges=prepared_bm.ranges,
             normalize_nbsp="\xa0" in inline_html,
         )
+        if unplaced_bookmarks_out is not None and unplaced_bms:
+            unplaced_bookmarks_out.extend(unplaced_bms)
         return _place_formulas(model, ctx, text, formulas, nonce)
 
 
@@ -1693,6 +1693,7 @@ def _import_and_drop_leftover(
     apply_styles: bool = True,
     merge_forward_after_table: bool = True,
     replaced_bookmarks: frozenset[str] = frozenset(),
+    struck_bookmarks: frozenset[str] = frozenset(),
 ) -> html_import_styles.WriteReport:
     """Import *content* into an emptied range and drop the leftover empty paragraph.
 
@@ -1708,6 +1709,7 @@ def _import_and_drop_leftover(
         content,
         apply_styles=apply_styles,
         replaced_bookmarks=replaced_bookmarks,
+        struck_bookmarks=struck_bookmarks,
     )
     # The import added nothing (<p></p>): the emptied paragraph is what the content asked for.
     if report.added_content:
@@ -2045,8 +2047,10 @@ def _replace_whole_paragraphs(
         # Before the delete: on the emptied paragraph this reset cannot be undone, and
         # Undo would bring the old text back without its font, size and language.
         reset_direct_char_formatting(text_obj.createTextCursorByRange(rng), kept_char)
-    saved_bookmarks, old_para_count = _bookmarks_in_range(rng) if not recording else ([], 0)
-    replaced_bm_names = frozenset(b.name for b in saved_bookmarks)
+    saved_bookmarks = _bookmarks_in_range(rng)
+    range_bm_names = frozenset(b.name for b in saved_bookmarks)
+    replaced_bm_names = frozenset() if recording else range_bm_names
+    struck_bm_names = range_bm_names if recording else frozenset()
     with _deletion_author(model, doomed, strict=True):
         doomed.setString("")
     if not recording and replaced_bm_names:
@@ -2115,12 +2119,11 @@ def _replace_whole_paragraphs(
         content,
         apply_styles=apply_styles,
         replaced_bookmarks=replaced_bm_names,
+        struck_bookmarks=struck_bm_names,
     )
     _restore_host_para_props(model, text_obj, anchor, cursor, host_style, kept_para, content)
     if not recording and saved_bookmarks:
-        _restore_omitted_replaced_bookmarks(
-            model, text_obj, anchor, cursor, saved_bookmarks, old_para_count
-        )
+        _restore_omitted_replaced_bookmarks(model, text_obj, anchor, cursor, saved_bookmarks)
     return report
 
 
@@ -2154,13 +2157,20 @@ def _insert_inline(model: Any, ctx: Any, cursor: Any, content: str) -> html_impo
     are reported as unapplied on the returned ``WriteReport``.
     """
     dropped_bms: list[str] = []
+    unplaced_bms: list[str] = []
     math_entries = insert_inline_at_cursor(
-        model, ctx, cursor, content, duplicate_bookmarks_out=dropped_bms
+        model,
+        ctx,
+        cursor,
+        content,
+        duplicate_bookmarks_out=dropped_bms,
+        unplaced_bookmarks_out=unplaced_bms,
     )
     return html_import_styles.WriteReport(
         unapplied_para=html_import_styles.unapplied_para_names_for_content(content),
         math=math_entries,
         duplicate_bookmarks=dropped_bms,
+        unplaced_bookmarks=unplaced_bms,
     )
 
 
@@ -2590,8 +2600,10 @@ def replace_full_document(
         reset_first = one_paragraph and not recording
         if reset_first:
             reset_direct_char_formatting(cursor, language)
-        saved_bookmarks, _old_count = _bookmarks_in_range(cursor) if not recording else ([], 0)
-        replaced_bm_names = frozenset(b.name for b in saved_bookmarks)
+        saved_bookmarks = _bookmarks_in_range(cursor)
+        range_bm_names = frozenset(b.name for b in saved_bookmarks)
+        replaced_bm_names = frozenset() if recording else range_bm_names
+        struck_bm_names = range_bm_names if recording else frozenset()
         with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
             cursor.setString("")
         if not recording and replaced_bm_names:
@@ -2616,7 +2628,12 @@ def replace_full_document(
             if not reset_first:
                 reset_direct_char_formatting(cursor, language)
         return _import_and_drop_leftover(
-            model, ctx, cursor, content, replaced_bookmarks=replaced_bm_names
+            model,
+            ctx,
+            cursor,
+            content,
+            replaced_bookmarks=replaced_bm_names,
+            struck_bookmarks=struck_bm_names,
         )
 
 
@@ -2662,12 +2679,25 @@ def replace_single_range_with_content(
             # Imported at call time: styles.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through edit_review.
             from .styles import apply_paragraph_style_preserving_direct_char
             recording = record_changes.is_recording_changes(model)
-            saved_bms, _old_cnt = _bookmarks_in_range(text_range) if not recording else ([], 0)
-            replaced_bm_names = frozenset(b.name for b in saved_bms)
+            saved_bms = _bookmarks_in_range(text_range)
+            range_bm_names = frozenset(b.name for b in saved_bms)
+            replaced_bm_names = frozenset() if recording else range_bm_names
+            struck_bm_names = range_bm_names if recording else frozenset()
             with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
+            inline_html, ruby_spans, formulas, nonce, marked_tabs, prepared_bm = _prep_inline_html(
+                prepared,
+                model,
+                replaced_bookmarks=replaced_bm_names,
+                struck_bookmarks=struck_bm_names,
+            )
+            # Only dispose surviving bookmarks that the replacement HTML actually recreates, so a
+            # point bookmark at a mid-paragraph range end (kept by MarkManager::isDeleteMark,
+            # sw/source/core/doc/docbm.cxx:994-995) survives when the new HTML omits its anchor.
             if not recording and replaced_bm_names:
-                _dispose_bookmarks(model, replaced_bm_names)
+                to_dispose = replaced_bm_names & prepared_bm.claimed
+                if to_dispose:
+                    _dispose_bookmarks(model, to_dispose)
             # While recording, the cursor still spans the struck text, and InsertFile
             # (SwUnoCursorHelper::InsertFile, sw/source/core/unocore/unocrsrhelper.cxx) runs
             # DeleteAndJoin on a selection before it reads the file. That second recorded deletion
@@ -2680,13 +2710,10 @@ def replace_single_range_with_content(
             # the insert point) can end up after it too; [anchor, cursor] still lies in
             # the host paragraph, and apply_paragraph_style_preserving_direct_char expands
             # to whole paragraphs.
-            inline_html, ruby_spans, formulas, nonce, marked_tabs, bm_ranges, dropped_bms = (
-                _prep_inline_html(prepared, model, replaced_bookmarks=replaced_bm_names)
-            )
             start_anchor = _insert_start_anchor(text_obj, cursor)
             _insert_raw_inline_html(model, text_obj, cursor, inline_html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-            _finish_html_import(
+            unplaced_bms = _finish_html_import(
                 model,
                 text_obj,
                 ruby_spans,
@@ -2694,7 +2721,7 @@ def replace_single_range_with_content(
                 end=cursor,
                 after_anchor=start_anchor,
                 marked_tabs=marked_tabs,
-                bookmark_ranges=bm_ranges,
+                bookmark_ranges=prepared_bm.ranges,
                 normalize_nbsp="\xa0" in inline_html,
             )
             # Re-apply the saved paragraph style (the HTML import can demote Heading -> body).
@@ -2717,7 +2744,8 @@ def replace_single_range_with_content(
             return html_import_styles.WriteReport(
                 unapplied_para=html_import_styles.declared_para_names(skipped),
                 math=math_entries,
-                duplicate_bookmarks=dropped_bms,
+                duplicate_bookmarks=prepared_bm.dropped_duplicates,
+                unplaced_bookmarks=unplaced_bms,
             )
 
         # A whole-paragraph range has no leftover text in host paragraphs, so data-lo-style
@@ -2855,8 +2883,10 @@ def replace_xtext_with_html(
     """
     nonce = uuid.uuid4().hex[:8]
     recording = record_changes.is_recording_changes(model)
-    saved_bms, _old_cnt = _bookmarks_in_range(text_obj) if not recording else ([], 0)
-    replaced_bm_names = frozenset(b.name for b in saved_bms)
+    saved_bms = _bookmarks_in_range(text_obj)
+    range_bm_names = frozenset(b.name for b in saved_bms)
+    replaced_bm_names = frozenset() if recording else range_bm_names
+    struck_bm_names = range_bm_names if recording else frozenset()
     html, region_images = image_placeholders.capture_region_images(model, text_obj, html)
     html = html_import_styles.normalize_character_references(html)
     html = html_import_styles.expand_prose_escapes(html)
@@ -2869,6 +2899,7 @@ def replace_xtext_with_html(
         clean,
         nonce,
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bm_names),
+        struck_bookmarks=struck_bm_names,
     )
     clean = prepared_bm.html
     block_styles = extracted.styles
@@ -2923,7 +2954,7 @@ def replace_xtext_with_html(
                 list_ids=block_list_ids,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
-        _finish_html_import(
+        report.unplaced_bookmarks.extend(_finish_html_import(
             model,
             text_obj,
             ruby_spans,
@@ -2933,7 +2964,7 @@ def replace_xtext_with_html(
             marked_tabs=marked_tabs,
             bookmark_ranges=prepared_bm.ranges,
             normalize_nbsp="\xa0" in prepared,
-        )
+        ))
         if leftover is not None:
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.
@@ -3249,9 +3280,10 @@ def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
             # leave adjacent Text portions in one contiguous editable segment.
             if kind == "Bookmark":
                 has_bookmarks = True
-                if portion.getPropertyValue("IsCollapsed"):
+                bm_kind = bookmark_portion_kind(portion)
+                if bm_kind == "point":
                     point_bms.add(offset)
-                elif not portion.getPropertyValue("IsStart"):
+                elif bm_kind == "end":
                     range_bm_ends.add(offset)
             continue
         else:

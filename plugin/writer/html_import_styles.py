@@ -876,6 +876,7 @@ class WriteReport:
     links_retargeted: int = 0
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
     duplicate_bookmarks: list[str] = field(default_factory=list)
+    unplaced_bookmarks: list[str] = field(default_factory=list)
     tables_added: int | None = None
     formatting: FormattingOutcome = FORMATTING_KEPT
 
@@ -895,6 +896,7 @@ class WriteReport:
         self.list_style_tokens = list(dict.fromkeys(self.list_style_tokens + other.list_style_tokens))
         self.math.extend(other.math)
         self.duplicate_bookmarks = list(dict.fromkeys(self.duplicate_bookmarks + other.duplicate_bookmarks))
+        self.unplaced_bookmarks = list(dict.fromkeys(self.unplaced_bookmarks + other.unplaced_bookmarks))
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
         self.note_formatting(other.formatting)
 
@@ -1047,6 +1049,17 @@ def attach_write_report(
             ),
         })
 
+    if report.unplaced_bookmarks:
+        deduped_lost = list(dict.fromkeys(report.unplaced_bookmarks))
+        names = ", ".join(repr(n) for n in deduped_lost)
+        diags.append({
+            "code": "BOOKMARK_RANGE_LOST",
+            "message": (
+                f"Could not place range bookmark(s) {names} after HTML import "
+                "(start or end marker was missing or crossed text boundaries)."
+            ),
+        })
+
     return append_warnings(result, diags)
 
 
@@ -1118,8 +1131,9 @@ _ODF_LI_END_RE = re.compile(
 #   1. create-heading-anchor2 (body.xsl:1242-1270): <hN><a id="a_…"><span…>N.</span></a>Title</hN>
 #   2. text:h in mode list-item-children (body.xsl:2636-2685):
 #      <hN ...>[list-label span]<a id="a_<label>_<title>">...title...</a><span class="odfLiEnd"/>…</hN>
-# Stripping (1) and unwrapping (2) keeps the heading text while preventing StarWriter from
-# minting a_… bookmarks or duplicating chapter numbers.
+# Stripping (1) (the outline style restores the chapter number on import) and unwrapping (2)
+# keeps the heading text while preventing StarWriter from minting a_… bookmarks or duplicating
+# chapter numbers.
 _EXPORT_HEADING_ANCHOR_RE = re.compile(
     r'(<h[1-6]\b[^>]*>)\s*<a id="(a_[^"]*)">\s*<span\b[^>]*?(?:/>|>([^<]*)</span>)\s*</a>'
 )
@@ -1355,11 +1369,12 @@ class BookmarkRangeTarget(NamedTuple):
 
 
 class PreparedBookmarks(NamedTuple):
-    """HTML rewritten for import, range bookmarks to restore, and dropped duplicate names."""
+    """HTML rewritten for import, range bookmarks to restore, dropped duplicates, and claimed names."""
 
     html: str
     ranges: list[BookmarkRangeTarget]
     dropped_duplicates: list[str]
+    claimed: frozenset[str] = frozenset()
 
 
 def _strip_named_attrs(start_tag: str, names: frozenset[str]) -> str:
@@ -1369,6 +1384,9 @@ def _strip_named_attrs(start_tag: str, names: frozenset[str]) -> str:
     )
 
 
+_DropKind = Literal["struck", "duplicate"]
+
+
 @final
 class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
     def __init__(
@@ -1376,16 +1394,18 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
         nonce: str,
         remaining_ends: dict[str, int],
         is_existing: Callable[[str], bool] | None,
+        struck_bookmarks: frozenset[str] = frozenset(),
     ) -> None:
         super().__init__()
         self._nonce = nonce
         self._remaining_ends = remaining_ends
         self._is_existing = is_existing
+        self._struck = struck_bookmarks
         self._open_ranges: dict[str, int] = {}
-        self._claimed: set[str] = set()
+        self.claimed: set[str] = set()
         self._dropped_set: set[str] = set()
         self._span_dropped: list[bool] = []
-        self._pending_anchor: tuple[str, list[tuple[str, str | None]], str, bool, bool] | None = None
+        self._pending_anchor: tuple[str, list[tuple[str, str | None]], str, _DropKind | None, bool] | None = None
         self.ranges: list[BookmarkRangeTarget] = []
         self.dropped_duplicates: list[str] = []
 
@@ -1394,14 +1414,20 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
             self._dropped_set.add(name)
             self.dropped_duplicates.append(name)
 
-    def _collides(self, name: str) -> bool:
-        return bool(name and self._is_existing is not None and self._is_existing(name))
+    def _drop_kind(self, name: str) -> _DropKind | None:
+        if not name:
+            return None
+        if name in self._struck:
+            return "struck"
+        if name in self.claimed or (self._is_existing is not None and self._is_existing(name)):
+            return "duplicate"
+        return None
 
     def _open_range(self, name: str) -> str:
         idx = len(self.ranges)
         self.ranges.append(BookmarkRangeTarget(idx, name))
         self._open_ranges[name] = idx
-        self._claimed.add(name)
+        self.claimed.add(name)
         return bookmark_start_token(self._nonce, idx)
 
     def _close_range(self, name: str) -> str:
@@ -1413,19 +1439,25 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
     def _flush_pending_anchor(self) -> None:
         if self._pending_anchor is None:
             return
-        raw, attrs, _bm_id, is_dup, _is_range = self._pending_anchor
+        raw, attrs, _bm_id, _drop_kind, _is_range = self._pending_anchor
         self._pending_anchor = None
-        self._out.append(self._strip_colliding_attrs("a", raw, attrs) if is_dup else raw)
+        self._out.append(self._strip_colliding_attrs("a", raw, attrs))
 
     def _strip_colliding_attrs(self, tag: str, raw: str, attrs: list[tuple[str, str | None]]) -> str:
-        if self._is_existing is None:
-            return raw
         drop: set[str] = set()
+        kept: set[str] = set()
         for k, v in attrs:
             kl = k.lower()
-            if (kl == "id" or (tag == "a" and kl == "name")) and v and self._collides(v):
-                self._record_duplicate(v)
-                drop.add(kl)
+            if (kl == "id" or (tag == "a" and kl == "name")) and v:
+                kind = self._drop_kind(v)
+                if kind == "struck":
+                    drop.add(kl)
+                elif kind == "duplicate":
+                    self._record_duplicate(v)
+                    drop.add(kl)
+                else:
+                    kept.add(v)
+        self.claimed.update(kept)
         return _strip_named_attrs(raw, frozenset(drop)) if drop else raw
 
     def handle_data(self, data: str) -> None:
@@ -1460,15 +1492,14 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
             self._span_dropped.append(False)
         if t == "a" and "href" not in attr_map:
             bm_id = attr_map.get("id", "")
-            is_dup = self._collides(bm_id)
+            drop_kind = self._drop_kind(bm_id)
             is_range = (
                 bool(bm_id)
-                and not is_dup
-                and bm_id not in self._claimed
+                and drop_kind is None
                 and self._remaining_ends.get(bm_id, 0) > 0
             )
-            if is_dup or is_range:
-                self._pending_anchor = (raw, attrs, bm_id, is_dup, is_range)
+            if drop_kind is not None or is_range:
+                self._pending_anchor = (raw, attrs, bm_id, drop_kind, is_range)
                 return
         self._out.append(self._strip_colliding_attrs(t, raw, attrs))
 
@@ -1484,10 +1515,12 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
             return
         if t == "a" and "href" not in attr_map:
             bm_id = attr_map.get("id", "")
-            if self._collides(bm_id):
-                self._record_duplicate(bm_id)
+            drop_kind = self._drop_kind(bm_id)
+            if drop_kind is not None:
+                if drop_kind == "duplicate":
+                    self._record_duplicate(bm_id)
                 return
-            if bm_id and bm_id not in self._claimed and self._remaining_ends.get(bm_id, 0) > 0:
+            if bm_id and self._remaining_ends.get(bm_id, 0) > 0:
                 self._out.append(self._open_range(bm_id))
                 return
         self._out.append(self._strip_colliding_attrs(t, raw, attrs))
@@ -1495,10 +1528,11 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
         if t == "a" and self._pending_anchor is not None:
-            _raw, _attrs, bm_id, is_dup, is_range = self._pending_anchor
+            _raw, _attrs, bm_id, drop_kind, is_range = self._pending_anchor
             self._pending_anchor = None
-            if is_dup:
-                self._record_duplicate(bm_id)
+            if drop_kind is not None:
+                if drop_kind == "duplicate":
+                    self._record_duplicate(bm_id)
                 return
             if is_range:
                 self._out.append(self._open_range(bm_id))
@@ -1519,27 +1553,37 @@ def prepare_bookmarks_for_import(
     nonce: str,
     *,
     is_existing_bookmark: Callable[[str], bool] | None = None,
+    struck_bookmarks: frozenset[str] = frozenset(),
 ) -> PreparedBookmarks:
-    """Tokenize range bookmarks and drop bookmark ids that already exist outside the replaced range."""
+    """Tokenize range bookmarks and drop colliding or struck-text bookmark ids.
+
+    Names in *struck_bookmarks* (Track Changes on, still sitting on the struck old
+    text of the replaced block) are stripped silently so LibreOffice does not mint
+    ``… Copy 1`` without warning that they exist elsewhere.
+    """
     if not html:
         return PreparedBookmarks(html, [], [])
     has_end = "data-lo-bookmark-end" in html
-    if not has_end:
-        if is_existing_bookmark is None:
-            return PreparedBookmarks(html, [], [])
-        low = html.lower()
-        if "id=" not in low and "name=" not in low:
-            return PreparedBookmarks(html, [], [])
+    low = html.lower()
+    if not has_end and "id=" not in low and "name=" not in low:
+        return PreparedBookmarks(html, [], [])
     remaining_ends: dict[str, int] = {}
     if has_end:
         for m in _BOOKMARK_END_ATTR_RE.finditer(html):
             name = html_mod.unescape(m.group(2))
             if name:
                 remaining_ends[name] = remaining_ends.get(name, 0) + 1
-    rewriter = _BookmarkImportRewriter(nonce, remaining_ends, is_existing_bookmark)
+    rewriter = _BookmarkImportRewriter(
+        nonce, remaining_ends, is_existing_bookmark, struck_bookmarks=struck_bookmarks
+    )
     rewriter.feed(html)
     rewriter.close()
-    return PreparedBookmarks(rewriter.result(), rewriter.ranges, rewriter.dropped_duplicates)
+    return PreparedBookmarks(
+        rewriter.result(),
+        rewriter.ranges,
+        rewriter.dropped_duplicates,
+        frozenset(rewriter.claimed),
+    )
 
 
 _LINK_TARGET_ADVICE = (

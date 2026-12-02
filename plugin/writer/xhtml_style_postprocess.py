@@ -445,6 +445,8 @@ def parse_fodt_bookmark_ranges(fodt: str) -> dict[str, BookmarkRangeSpec]:
         scope = (frame_depth, note_depth)
         if skip_depth == 0 and para_depth.get(scope, 0) > 0 and m.start() > pos:
             chunk = body[pos:m.start()]
+            if DELETED_MARK in chunk:
+                chunk = chunk.replace(DELETED_MARK, "")
             if chunk:
                 add_visible(scope, len(_html.unescape(chunk)))
         pos = m.end()
@@ -605,13 +607,20 @@ class _OpenBlock:
 class _ActiveBookmark:
     name: str
     frame_depth: int
+    start_out: int
     remaining_breaks: int
     remaining_chars: int
     at_para_end: bool
 
 
 _LIST_LABEL_STYLE_RE = re.compile(r"display:block;float:(?:left|right);min-width:")
+# filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:633-645 (createTabIndent) wraps text after
+# a tab in <span style="position:absolute;left:...cm;"> when the paragraph has 1-2 tab stops.
+_TAB_SPAN_STYLE_RE = re.compile(r"position:absolute;left:")
 _HEADING_TAG_SET = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+_PARA_CLOSE_TAGS = frozenset({"</p>", "</h1>", "</h2>", "</h3>", "</h4>", "</h5>", "</h6>"})
+_CONTAINER_TAG_RE = re.compile(r"^</?(?:ul|ol|li|div)(?:\s[^>]*)?>$", re.IGNORECASE)
+_RESET_NBSP_TAGS = BLOCK_TAGS | frozenset({"div", "table", "tr", "td", "th", "br", "hr", "ul", "ol"})
 
 
 def _bookmark_end_tag(name: str) -> str:
@@ -627,6 +636,283 @@ def _is_non_body_span(attrs: list[tuple[str, str | None]]) -> bool:
     if "annotation_style_by_filter" in cls.split():
         return True
     return bool(_LIST_LABEL_STYLE_RE.search(_attr_value(attrs, "style")))
+
+
+def _advance_visible_index(data: str, pos: int, count: int) -> int:
+    """Return index in *data* after consuming *count* characters excluding CR/LF."""
+    if "\n" not in data and "\r" not in data:
+        return pos + count
+    i = pos
+    seen = 0
+    n = len(data)
+    while i < n and seen < count:
+        if data[i] not in ("\n", "\r"):
+            seen += 1
+        i += 1
+    return i
+
+
+def _insert_rescued_end(out: list[str], start_out: int, end_tag: str) -> int:
+    """Place *end_tag* before the preceding paragraph close tag (never before *start_out*)."""
+    idx = len(out) - 1
+    while idx > start_out:
+        token = out[idx].strip()
+        if not token or _CONTAINER_TAG_RE.match(token):
+            idx -= 1
+            continue
+        if token.lower() in _PARA_CLOSE_TAGS:
+            out.insert(idx, end_tag)
+            return idx
+        break
+    out.append(end_tag)
+    return len(out) - 1
+
+
+@final
+class _BookmarkEndTracker:
+    """Place ``<span data-lo-bookmark-end="..."/>`` markers using flat-ODF range specs."""
+
+    def __init__(self, ranges: dict[str, BookmarkRangeSpec] | None) -> None:
+        self._ranges: dict[str, BookmarkRangeSpec] = ranges or {}
+        self._active: list[_ActiveBookmark] = []
+        self._emitted: list[tuple[int, int, str]] = []
+        self._frame_depth = 0
+        self._skip_depth = 0
+        self._skip_odf_li_nbsp = False
+        self._pending_anchor: tuple[str, int] | None = None
+        self._heading_just_opened = False
+        self._in_heading_num_anchor = False
+
+    def _activate(self, name: str, start_out: int) -> None:
+        spec = self._ranges.get(name)
+        if spec is None:
+            return
+        self._active.append(
+            _ActiveBookmark(
+                name=name,
+                frame_depth=self._frame_depth,
+                start_out=start_out,
+                remaining_breaks=spec.para_breaks,
+                remaining_chars=spec.char_count,
+                at_para_end=spec.at_para_end,
+            )
+        )
+
+    def _flush_ready(self, out: list[str], *, at_para_end: bool = False) -> None:
+        if not self._active:
+            return
+        done_indices: list[int] = []
+        for idx, bm in enumerate(self._active):
+            if bm.frame_depth != self._frame_depth or bm.remaining_breaks != 0:
+                continue
+            if at_para_end or (not bm.at_para_end and bm.remaining_chars <= 0):
+                done_indices.append(idx)
+        for idx in reversed(done_indices):
+            bm = self._active.pop(idx)
+            end_tag = _bookmark_end_tag(bm.name)
+            self._emitted.append((len(out), bm.start_out, end_tag))
+            out.append(end_tag)
+
+    def _advance(self, count: int, out: list[str]) -> None:
+        if not self._active or self._skip_depth > 0 or count <= 0:
+            return
+        for bm in self._active:
+            if (
+                bm.frame_depth == self._frame_depth
+                and bm.remaining_breaks == 0
+                and not bm.at_para_end
+            ):
+                bm.remaining_chars -= count
+        self._flush_ready(out)
+
+    def _li_end(self, out: list[str]) -> None:
+        self._flush_ready(out, at_para_end=True)
+        self._skip_odf_li_nbsp = True
+
+    def emit_text(self, data: str, out: list[str]) -> None:
+        if not self._ranges:
+            out.append(data)
+            return
+        self._pending_anchor = None
+        if data.strip():
+            self._heading_just_opened = False
+        if not self._active or self._skip_depth > 0:
+            if self._skip_odf_li_nbsp and data:
+                self._skip_odf_li_nbsp = False
+            out.append(data)
+            return
+        if self._skip_odf_li_nbsp:
+            self._skip_odf_li_nbsp = False
+            if data.startswith("\xa0"):
+                out.append("\xa0")
+                data = data[1:]
+                if not data:
+                    return
+        # body.xsl:572,584,592 emits '\n' after tab spans and around <br/>; ignore CR/LF
+        # when counting visible characters so mid-paragraph bookmark ends stay aligned.
+        pos = 0
+        n = len(data)
+        while True:
+            eligible = [
+                bm for bm in self._active
+                if bm.frame_depth == self._frame_depth
+                and bm.remaining_breaks == 0
+                and not bm.at_para_end
+            ]
+            if not eligible:
+                break
+            rem_vis = (n - pos) - data.count("\n", pos) - data.count("\r", pos)
+            due = [bm.remaining_chars for bm in eligible if bm.remaining_chars <= rem_vis]
+            if not due:
+                break
+            step = max(0, min(due))
+            if step > 0:
+                next_pos = _advance_visible_index(data, pos, step)
+                out.append(data[pos:next_pos])
+                pos = next_pos
+                for bm in eligible:
+                    bm.remaining_chars -= step
+            self._flush_ready(out)
+        if pos < n:
+            out.append(data[pos:])
+            rem_vis = (n - pos) - data.count("\n", pos) - data.count("\r", pos)
+            if rem_vis > 0:
+                for bm in self._active:
+                    if (
+                        bm.frame_depth == self._frame_depth
+                        and bm.remaining_breaks == 0
+                        and not bm.at_para_end
+                    ):
+                        bm.remaining_chars -= rem_vis
+
+    def char_ref(self, *, is_nbsp: bool, out: list[str]) -> None:
+        if not self._ranges:
+            return
+        self._pending_anchor = None
+        self._heading_just_opened = False
+        if self._skip_odf_li_nbsp and is_nbsp:
+            self._skip_odf_li_nbsp = False
+            return
+        self._skip_odf_li_nbsp = False
+        self._advance(1, out)
+
+    def emit_starttag(
+        self,
+        t: str,
+        attrs: list[tuple[str, str | None]],
+        tag_html: str,
+        out: list[str],
+        *,
+        is_para_block: bool = False,
+        enter_box: bool = False,
+    ) -> None:
+        if not self._ranges:
+            out.append(tag_html)
+            return
+        self._pending_anchor = None
+        if enter_box:
+            self._frame_depth += 1
+        if t in _RESET_NBSP_TAGS:
+            self._skip_odf_li_nbsp = False
+        if t == "span":
+            if _is_odf_li_end(attrs):
+                self._li_end(out)
+            if self._skip_depth > 0 or self._in_heading_num_anchor or _is_non_body_span(attrs):
+                self._skip_depth += 1
+            self._heading_just_opened = False
+            out.append(tag_html)
+            if self._skip_depth == 0 and _TAB_SPAN_STYLE_RE.search(_attr_value(attrs, "style")):
+                self._advance(1, out)
+            return
+        if t == "a" and not _attr_value(attrs, "href"):
+            bm_id = _attr_value(attrs, "id")
+            if self._heading_just_opened and bm_id.startswith("a_"):
+                self._in_heading_num_anchor = True
+            elif bm_id in self._ranges:
+                self._pending_anchor = (bm_id, len(out))
+        self._heading_just_opened = t in _HEADING_TAG_SET
+        out.append(tag_html)
+        if is_para_block:
+            self._flush_ready(out)
+
+    def emit_startendtag(
+        self,
+        t: str,
+        attrs: list[tuple[str, str | None]],
+        tag_html: str,
+        out: list[str],
+    ) -> None:
+        if not self._ranges:
+            out.append(tag_html)
+            return
+        self._pending_anchor = None
+        self._heading_just_opened = False
+        if t == "span" and _is_odf_li_end(attrs):
+            self._li_end(out)
+        start_out = len(out)
+        out.append(tag_html)
+        if t == "a" and not _attr_value(attrs, "href"):
+            bm_id = _attr_value(attrs, "id")
+            if bm_id in self._ranges:
+                self._activate(bm_id, start_out)
+
+    def close_anchor(self, tag: str, out: list[str]) -> None:
+        self._in_heading_num_anchor = False
+        pending = self._pending_anchor
+        self._pending_anchor = None
+        out.append("</%s>" % tag)
+        if pending is not None:
+            self._activate(pending[0], pending[1])
+
+    def on_endtag(self, t: str, *, exit_box: bool = False) -> None:
+        if not self._ranges:
+            return
+        self._pending_anchor = None
+        if t == "span" and self._skip_depth > 0:
+            self._skip_depth -= 1
+        if t in _RESET_NBSP_TAGS:
+            self._skip_odf_li_nbsp = False
+        if exit_box:
+            self._frame_depth = max(0, self._frame_depth - 1)
+
+    def block_closed(
+        self,
+        out: list[str],
+        *,
+        is_para_block: bool,
+        deleted_from: int | None = None,
+    ) -> None:
+        if not self._ranges:
+            return
+        if deleted_from is not None:
+            rescued: list[tuple[int, str]] = []
+            kept_emitted: list[tuple[int, int, str]] = []
+            for out_idx, start_out, end_tag in self._emitted:
+                if out_idx < deleted_from:
+                    kept_emitted.append((out_idx, start_out, end_tag))
+                elif start_out < deleted_from:
+                    rescued.append((start_out, end_tag))
+            self._emitted = kept_emitted
+            self._active = [bm for bm in self._active if bm.start_out < deleted_from]
+            if is_para_block:
+                still_active: list[_ActiveBookmark] = []
+                for bm in self._active:
+                    if bm.frame_depth == self._frame_depth and bm.remaining_breaks == 0:
+                        rescued.append((bm.start_out, _bookmark_end_tag(bm.name)))
+                        continue
+                    if bm.frame_depth == self._frame_depth and bm.remaining_breaks > 0:
+                        bm.remaining_breaks -= 1
+                    still_active.append(bm)
+                self._active = still_active
+            for start_out, end_tag in rescued:
+                idx = _insert_rescued_end(out, start_out, end_tag)
+                self._emitted.append((idx, start_out, end_tag))
+            return
+        if is_para_block:
+            self._flush_ready(out, at_para_end=True)
+            for bm in self._active:
+                if bm.frame_depth == self._frame_depth and bm.remaining_breaks > 0:
+                    bm.remaining_breaks -= 1
 
 
 @final
@@ -647,7 +933,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _list_styles: dict[str, str]
     _list_restarts: dict[int, int]
     _list_paragraphs: list[tuple[str, str | None]]
-    _bookmark_ranges: dict[str, BookmarkRangeSpec]
+    _bookmarks: _BookmarkEndTracker
     _restore_tabs: bool
     _li_index: int
     _list_para_index: int
@@ -657,14 +943,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _norm: dict[str, str]
     _open: list[str]
     _box_next: bool
-    _frame_depth: int
     _block_stack: list[_OpenBlock]
-    _active_bookmarks: list[_ActiveBookmark]
-    _pending_bm_anchor: str | None
-    _skip_bm_span_depth: int
-    _skip_odf_li_nbsp: bool
-    _heading_just_opened: bool
-    _in_heading_num_anchor: bool
 
     def __init__(
         self,
@@ -686,7 +965,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._list_styles = autostyle_list_styles or {}
         self._list_restarts = list_restarts or {}
         self._list_paragraphs = list_paragraphs or []
-        self._bookmark_ranges = bookmark_ranges or {}
+        self._bookmarks = _BookmarkEndTracker(bookmark_ranges)
         self._restore_tabs = has_tabs is not False
         self._li_index = 0
         self._list_para_index = 0
@@ -694,14 +973,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._prev_char = ""
         self._open = []
         self._box_next = False
-        self._frame_depth = 0
         self._block_stack = []
-        self._active_bookmarks = []
-        self._pending_bm_anchor = None
-        self._skip_bm_span_depth = 0
-        self._skip_odf_li_nbsp = False
-        self._heading_just_opened = False
-        self._in_heading_num_anchor = False
         # Map a named paragraph rule's fingerprint -> list of its compact tokens.
         self._named_fingerprint: dict[str, list[str]] = {}
         # Map a compact token -> set of distinct UNO names that compact to it. When more than
@@ -853,95 +1125,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
         # template, so a frame's title falls through as text in the wrapper after the text-box div closes.
         return bool(self._open and self._open[-1] == "after_box")
 
-    def _activate_bookmark(self, name: str) -> None:
-        spec = self._bookmark_ranges.get(name)
-        if spec is None:
-            return
-        self._active_bookmarks.append(
-            _ActiveBookmark(
-                name=name,
-                frame_depth=self._frame_depth,
-                remaining_breaks=spec.para_breaks,
-                remaining_chars=spec.char_count,
-                at_para_end=spec.at_para_end,
-            )
-        )
-
-    def _flush_ready_bookmarks(self, *, at_para_end: bool = False) -> None:
-        if not self._active_bookmarks:
-            return
-        done_indices: list[int] = []
-        for idx, bm in enumerate(self._active_bookmarks):
-            if bm.frame_depth != self._frame_depth or bm.remaining_breaks != 0:
-                continue
-            if at_para_end or (not bm.at_para_end and bm.remaining_chars <= 0):
-                done_indices.append(idx)
-        for idx in reversed(done_indices):
-            self._out.append(_bookmark_end_tag(self._active_bookmarks[idx].name))
-            del self._active_bookmarks[idx]
-
-    def _emit_data_with_bookmarks(self, data: str) -> None:
-        if not self._active_bookmarks or self._skip_bm_span_depth > 0:
-            self._out.append(data)
-            return
-        if self._skip_odf_li_nbsp:
-            self._skip_odf_li_nbsp = False
-            if data.startswith("\xa0"):
-                self._out.append("\xa0")
-                data = data[1:]
-                if not data:
-                    return
-        pos = 0
-        n = len(data)
-        while True:
-            eligible = [
-                bm for bm in self._active_bookmarks
-                if bm.frame_depth == self._frame_depth
-                and bm.remaining_breaks == 0
-                and not bm.at_para_end
-            ]
-            if not eligible:
-                break
-            due = [bm.remaining_chars for bm in eligible if bm.remaining_chars <= n - pos]
-            if not due:
-                break
-            step = max(0, min(due))
-            if step > 0:
-                self._out.append(data[pos:pos + step])
-                pos += step
-                for bm in eligible:
-                    bm.remaining_chars -= step
-            self._flush_ready_bookmarks()
-        rem = n - pos
-        if rem > 0:
-            self._out.append(data[pos:])
-            for bm in self._active_bookmarks:
-                if (
-                    bm.frame_depth == self._frame_depth
-                    and bm.remaining_breaks == 0
-                    and not bm.at_para_end
-                ):
-                    bm.remaining_chars -= rem
-
-    def _advance_single_char_bookmarks(self) -> None:
-        if not self._active_bookmarks or self._skip_bm_span_depth > 0:
-            return
-        for bm in self._active_bookmarks:
-            if (
-                bm.frame_depth == self._frame_depth
-                and bm.remaining_breaks == 0
-                and not bm.at_para_end
-            ):
-                bm.remaining_chars -= 1
-        self._flush_ready_bookmarks()
-
     def handle_data(self, data: str) -> None:
         # crosshair: off
         if self._in_frame_after_box():
             return
-        self._pending_bm_anchor = None
-        if data.strip():
-            self._heading_just_opened = False
         if DELETED_MARK in data:
             # DELETED_MARK is a Unicode noncharacter (U+FDD0), assumed absent from live user text.
             # Skip ul/ol containers so the mark only drops the struck item/paragraph, not the whole list.
@@ -956,50 +1143,36 @@ class _SemanticTransformer(HtmlPassthroughParser):
             data = _restore_exported_tabs(data, prev_char=self._prev_char)
         if data:
             self._prev_char = data[-1]
-        self._emit_data_with_bookmarks(data)
+        self._bookmarks.emit_text(data, self._out)
 
     def handle_entityref(self, name: str) -> None:
         # crosshair: off
         if self._in_frame_after_box():
             return
-        self._pending_bm_anchor = None
-        self._heading_just_opened = False
         self._prev_char = "\xa0" if name == "nbsp" else "x"
         super().handle_entityref(name)
-        if self._skip_odf_li_nbsp and name == "nbsp":
-            self._skip_odf_li_nbsp = False
-            return
-        self._skip_odf_li_nbsp = False
-        self._advance_single_char_bookmarks()
+        self._bookmarks.char_ref(is_nbsp=(name == "nbsp"), out=self._out)
 
     def handle_charref(self, name: str) -> None:
         # crosshair: off
         if self._in_frame_after_box():
             return
-        self._pending_bm_anchor = None
-        self._heading_just_opened = False
         is_nbsp = name.lower() in ("160", "xa0")
         self._prev_char = "\xa0" if is_nbsp else "x"
         super().handle_charref(name)
-        if self._skip_odf_li_nbsp and is_nbsp:
-            self._skip_odf_li_nbsp = False
-            return
-        self._skip_odf_li_nbsp = False
-        self._advance_single_char_bookmarks()
+        self._bookmarks.char_ref(is_nbsp=is_nbsp, out=self._out)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # crosshair: off
         raw = self.get_starttag_text() or ("<%s>" % tag)
         t = tag.lower()
-        self._pending_bm_anchor = None
+        enter_box = False
         if t in ("div", "span"):
-            if self._box_next:
-                self._frame_depth += 1
+            enter_box = self._box_next
             self._open.append("box" if self._box_next else "")
             self._box_next = False
-        if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "br", "hr", "ul", "ol"):
+        if t in _RESET_NBSP_TAGS:
             self._prev_char = ""
-            self._skip_odf_li_nbsp = False
         # A list paragraph is a direct child of <li> outside tables; odf2xhtml emits it as
         # <p> or, when it holds a frame (e.g. an image), as a bare-class <div>. Frame
         # wrappers and paragraphs inside text frames sit deeper and are not list paragraphs.
@@ -1008,10 +1181,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
             and bool(self._block_stack)
             and self._block_stack[-1].tag == "li"
         )
+        is_para_block = False
+        tag_html = raw
         if t == "table":
             self._table_depth += 1
-            self._heading_just_opened = False
-            self._out.append(raw)
         elif t in BLOCK_TAGS or (
             t == "div" and (in_list_item or _PARA_CLASS_RE.search(_attr_value(attrs, "class")))
         ):
@@ -1023,101 +1196,65 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 self._li_index += 1
                 if start_val is not None:
                     raw = inject_attr(raw, ' data-lo-list-restart="%d"' % start_val)
-            self._heading_just_opened = t in _HEADING_TAG_SET
             self._block_stack.append(_OpenBlock(t, len(self._out)))
-            self._out.append(self._rewrite_block(raw, attrs, in_list=in_list_item))
-            if t != "li":
-                self._flush_ready_bookmarks()
+            tag_html = self._rewrite_block(raw, attrs, in_list=in_list_item)
+            is_para_block = t != "li"
         elif t in ("ul", "ol"):
-            self._heading_just_opened = False
             self._block_stack.append(_OpenBlock(t, len(self._out)))
-            self._out.append(raw)
         elif t == "div":
             # Track every div so an inner </div> cannot pop an outer <div class="paragraph-X"> early.
-            self._heading_just_opened = False
             self._block_stack.append(_OpenBlock(t, len(self._out), is_block=False))
-            self._out.append(raw)
         elif t == "span":
-            if _is_odf_li_end(attrs):
-                self._flush_ready_bookmarks(at_para_end=True)
-                self._skip_odf_li_nbsp = True
-            if (
-                self._skip_bm_span_depth > 0
-                or self._in_heading_num_anchor
-                or _is_non_body_span(attrs)
-            ):
-                self._skip_bm_span_depth += 1
-            self._heading_just_opened = False
-            self._out.append(self._rewrite_span(raw, attrs))
-        else:
-            if t == "a" and not _attr_value(attrs, "href"):
-                bm_id = _attr_value(attrs, "id")
-                if self._heading_just_opened and bm_id.startswith("a_"):
-                    self._in_heading_num_anchor = True
-                elif bm_id in self._bookmark_ranges:
-                    self._pending_bm_anchor = bm_id
-            self._heading_just_opened = False
-            self._out.append(raw)
+            tag_html = self._rewrite_span(raw, attrs)
+        self._bookmarks.emit_starttag(
+            t, attrs, tag_html, self._out, is_para_block=is_para_block, enter_box=enter_box
+        )
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # crosshair: off
         t = tag.lower()
-        self._pending_bm_anchor = None
         if t in ("div", "span") and self._box_next:
             self._box_next = False
             if self._open:
                 self._open[-1] = "after_box"
-        if t == "span" and _is_odf_li_end(attrs):
-            self._flush_ready_bookmarks(at_para_end=True)
-            self._skip_odf_li_nbsp = True
-        self._heading_just_opened = False
-        self._out.append(self.get_starttag_text() or ("<%s/>" % tag))
-        if t == "a" and not _attr_value(attrs, "href"):
-            bm_id = _attr_value(attrs, "id")
-            if bm_id in self._bookmark_ranges:
-                self._activate_bookmark(bm_id)
+        tag_html = self.get_starttag_text() or ("<%s/>" % tag)
+        self._bookmarks.emit_startendtag(t, attrs, tag_html, self._out)
 
     def handle_endtag(self, tag: str) -> None:
         # crosshair: off
         t = tag.lower()
         if t == "a":
-            self._in_heading_num_anchor = False
-            pending = self._pending_bm_anchor
-            self._pending_bm_anchor = None
-            self._out.append("</%s>" % tag)
-            if pending is not None:
-                self._activate_bookmark(pending)
+            self._bookmarks.close_anchor(tag, self._out)
             return
-        self._pending_bm_anchor = None
-        if t == "span" and self._skip_bm_span_depth > 0:
-            self._skip_bm_span_depth -= 1
         if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "ul", "ol"):
             self._prev_char = ""
-            self._skip_odf_li_nbsp = False
+        exit_box = False
         if t in ("div", "span") and self._open:
             closed = self._open.pop()
             if closed == "box":
-                self._frame_depth = max(0, self._frame_depth - 1)
+                exit_box = True
                 if self._open:
                     self._open[-1] = "after_box"
+        self._bookmarks.on_endtag(t, exit_box=exit_box)
         if t == "table" and self._table_depth > 0:
             self._table_depth -= 1
         if self._block_stack and self._block_stack[-1].tag == t:
             entry = self._block_stack.pop()
+            is_para_block = entry.is_block and entry.tag not in ("li", "ul", "ol")
             # Drop the block only at its end tag so inner spans and list labels go with it.
             # Propagating lost_child collapses an emptied <li>/<ul>/<ol> while keeping live empty lists.
             if entry.is_block and (
                 entry.deleted or (entry.lost_child and not "".join(self._out[entry.start + 1:]).strip())
             ):
                 del self._out[entry.start:]
+                self._bookmarks.block_closed(
+                    self._out, is_para_block=is_para_block, deleted_from=entry.start
+                )
                 if self._block_stack:
                     self._block_stack[-1].lost_child = True
                 return
-            if entry.is_block and entry.tag not in ("li", "ul", "ol"):
-                self._flush_ready_bookmarks(at_para_end=True)
-                for bm in self._active_bookmarks:
-                    if bm.frame_depth == self._frame_depth and bm.remaining_breaks > 0:
-                        bm.remaining_breaks -= 1
+            if is_para_block:
+                self._bookmarks.block_closed(self._out, is_para_block=True)
         self._out.append("</%s>" % tag)
 
 

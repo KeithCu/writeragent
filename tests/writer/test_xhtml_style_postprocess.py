@@ -1278,3 +1278,93 @@ def test_bookmark_ranges_skip_list_labels_and_place_end_before_odf_li_end():
     )
     out = xhtml_to_semantic_html(xhtml, bookmark_ranges=parse_fodt_bookmark_ranges(fodt))
     assert '<span data-lo-bookmark-end="_RefList"/><span class="odfLiEnd"/>' in out, out
+
+
+def test_bookmark_ranges_across_and_ending_in_deleted_paragraphs():
+    from plugin.writer.xhtml_style_postprocess import (
+        DELETED_MARK,
+        parse_fodt_bookmark_ranges,
+        xhtml_to_semantic_html,
+    )
+
+    # A range bookmark spanning a struck middle paragraph must end on the third paragraph
+    # (not spill onto the fourth), and one ending inside a struck paragraph rescues its end
+    # marker onto the preceding live paragraph.
+    fodt = (
+        "<office:document><office:body><office:text>"
+        '<text:p><text:bookmark-start text:name="Across"/>Clause one.</text:p>'
+        f"<text:p>{DELETED_MARK}</text:p>"
+        '<text:p>Clause three.<text:bookmark-end text:name="Across"/></text:p>'
+        "<text:p>Next clause.</text:p>"
+        '<text:p><text:bookmark-start text:name="EndsInDel"/>Live lead.</text:p>'
+        f'<text:p>{DELETED_MARK}<text:bookmark-end text:name="EndsInDel"/></text:p>'
+        "<text:p>After deleted.</text:p>"
+        "</office:text></office:body></office:document>"
+    )
+    xhtml = (
+        "<html><body>"
+        '<p><a id="Across"/>Clause one.</p>'
+        f"<p>{DELETED_MARK}</p>"
+        "<p>Clause three.</p>"
+        "<p>Next clause.</p>"
+        '<p><a id="EndsInDel"/>Live lead.</p>'
+        f"<p>{DELETED_MARK}</p>"
+        "<p>After deleted.</p>"
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, bookmark_ranges=parse_fodt_bookmark_ranges(fodt))
+    assert (
+        '<p><a id="Across"/>Clause one.</p>'
+        '<p>Clause three.<span data-lo-bookmark-end="Across"/></p>'
+        "<p>Next clause.</p>"
+    ) in out, out
+    assert (
+        '<p><a id="EndsInDel"/>Live lead.<span data-lo-bookmark-end="EndsInDel"/></p>'
+        "<p>After deleted.</p>"
+    ) in out, out
+
+
+def test_bookmark_ranges_mid_paragraph_with_tabs_and_line_breaks():
+    from plugin.writer.xhtml_style_postprocess import (
+        parse_fodt_bookmark_ranges,
+        xhtml_to_semantic_html,
+    )
+
+    fodt = (
+        "<office:document><office:body><office:text>"
+        '<text:p><text:bookmark-start text:name="TabPos"/>Supplier<text:tab/>'
+        'shall deliver<text:bookmark-end text:name="TabPos"/> the Goods.</text:p>'
+        '<text:p><text:bookmark-start text:name="TabNbsp"/>Supplier<text:tab/>'
+        'shall deliver<text:bookmark-end text:name="TabNbsp"/> the Goods.</text:p>'
+        '<text:p><text:bookmark-start text:name="TabZero"/>Supplier<text:tab/>'
+        'shall deliver<text:bookmark-end text:name="TabZero"/> the Goods.</text:p>'
+        '<text:p><text:bookmark-start text:name="BrMark"/>Line 1<text:line-break/>'
+        'Line 2<text:bookmark-end text:name="BrMark"/> tail.</text:p>'
+        "</office:text></office:body></office:document>"
+    )
+    # Match body.xsl:546-590: 1-2 tab stops emit position:absolute span + \n, >=3 stops emit
+    # <span>&#160;...</span> + \n, 0 stops emit four "\xa0 " pairs, and <br/> is followed by \n.
+    zero_tab = "\xa0 " * 4
+    xhtml = (
+        "<html><body>"
+        '<p><a id="TabPos"/>Supplier<span style="position:absolute;left:3cm;">shall deliver the Goods.</span>\n</p>'
+        '<p><a id="TabNbsp"/>Supplier<span>&#160;shall deliver the Goods.</span>\n</p>'
+        f'<p><a id="TabZero"/>Supplier{zero_tab}shall deliver the Goods.</p>'
+        '<p><a id="BrMark"/>Line 1<br/>\nLine 2 tail.</p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, bookmark_ranges=parse_fodt_bookmark_ranges(fodt))
+    assert (
+        '<a id="TabPos"/>Supplier<span style="position:absolute;left:3cm;">shall deliver'
+        '<span data-lo-bookmark-end="TabPos"/> the Goods.</span>'
+    ) in out, out
+    assert (
+        '<a id="TabNbsp"/>Supplier<span>&#160;shall deliver'
+        '<span data-lo-bookmark-end="TabNbsp"/> the Goods.</span>'
+    ) in out, out
+    assert (
+        '<a id="TabZero"/>Supplier\tshall deliver<span data-lo-bookmark-end="TabZero"/> the Goods.'
+    ) in out, out
+    assert (
+        '<a id="BrMark"/>Line 1<br/>\nLine 2<span data-lo-bookmark-end="BrMark"/> tail.'
+    ) in out, out

@@ -1542,3 +1542,36 @@ def test_prepare_bookmarks_for_import_ranges_and_duplicates():
 
     res = attach_write_report({"status": "ok"}, WriteReport(duplicate_bookmarks=dup_prep.dropped_duplicates))
     assert any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" and "Existing" in w["message"] for w in res["warnings"])
+
+    # Repeated bookmark id within a single write payload keeps the first and strips the second.
+    repeat_html = (
+        '<p><a id="SameRange"/>first<span data-lo-bookmark-end="SameRange"/></p>'
+        '<p><a id="SameRange"/>second</p>'
+        '<p><a id="SamePoint"/>one</p>'
+        '<p><a id="SamePoint"/>two</p>'
+    )
+    repeat_prep = prepare_bookmarks_for_import(repeat_html, "n3")
+    assert repeat_prep.html == (
+        f"<p>{bookmark_start_token('n3', 0)}first{bookmark_end_token('n3', 0)}</p>"
+        "<p>second</p>"
+        '<p><a id="SamePoint"/>one</p>'
+        "<p>two</p>"
+    )
+    assert [(r.idx, r.name) for r in repeat_prep.ranges] == [(0, "SameRange")]
+    assert repeat_prep.dropped_duplicates == ["SameRange", "SamePoint"]
+
+    # Track Changes on: bookmarks sitting on the struck text of the replaced block are stripped
+    # silently without warning that they exist elsewhere in the document.
+    struck_prep = prepare_bookmarks_for_import(
+        '<p><a id="StruckRef"/>Clause<span data-lo-bookmark-end="StruckRef"/> and <a id="Elsewhere"/>x</p>',
+        "n4",
+        is_existing_bookmark=lambda name: name in {"StruckRef", "Elsewhere"},
+        struck_bookmarks=frozenset({"StruckRef"}),
+    )
+    assert struck_prep.html == "<p>Clause and x</p>"
+    assert struck_prep.ranges == []
+    assert struck_prep.dropped_duplicates == ["Elsewhere"]
+
+    # Unplaced range bookmarks produce a BOOKMARK_RANGE_LOST diagnostic warning.
+    lost_res = attach_write_report({"status": "ok"}, WriteReport(unplaced_bookmarks=["LostBm"]))
+    assert any(w["code"] == "BOOKMARK_RANGE_LOST" and "LostBm" in w["message"] for w in lost_res["warnings"])
