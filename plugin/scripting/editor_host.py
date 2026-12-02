@@ -364,13 +364,16 @@ class DeferredEditorResult:
 
     ``start(deliver)`` runs the venv wait off the UI-thread save path so the dialog stays
     responsive. ``deliver`` is called once with the same dict a synchronous ``on_save`` would have
-    returned.
+    returned. ``stop`` cancels the run and is wired to the editor's Stop button for as long as the
+    result is pending.
     """
 
     _start: _EditorStart
+    stop: Callable[[], None] | None
 
-    def __init__(self, start: _EditorStart) -> None:
+    def __init__(self, start: _EditorStart, *, stop: Callable[[], None] | None = None) -> None:
         self._start = start
+        self.stop = stop
 
     def start(self, deliver: _EditorDeliver) -> None:
         self._start(deliver)
@@ -392,6 +395,7 @@ class EditorSessionState:
     pending_load: dict[str, Any] | None = None
     pending_on_save: EditorSaveCallback | None = None
     pending_on_closed: Callable[[], None] | None = None
+    stop_run: Callable[[], None] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def _clear_pending(self) -> None:
@@ -913,7 +917,10 @@ class PersistentEditor:
                 else:
                     result = {"type": "saved", "ok": True}
                 if isinstance(result, DeferredEditorResult):
+                    captured.stop_run = result.stop
+
                     def deliver(payload: dict[str, Any]) -> None:
+                        captured.stop_run = None
                         if not isinstance(payload, dict):
                             payload = error_frame(_("Script execution failed."))
                         try:
@@ -924,6 +931,7 @@ class PersistentEditor:
                     try:
                         result.start(deliver)
                     except Exception as e:
+                        captured.stop_run = None
                         log.exception("Editor run failed to start")
                         _send_save(error_frame(str(e), e))
                     # This path is Monaco Run (action="run"). pending_load is applied
@@ -956,6 +964,19 @@ class PersistentEditor:
                 self._save_token = None
                 captured._clear_pending()
             self._report_marshal_failure(lambda payload: self.send(payload, session=captured), isinstance(exc, TimeoutError), (_("Saving the script timed out."), _("Saving the script failed.")), "save handler")
+
+    def _on_stop_run(self, msg: dict[str, Any]) -> None:
+        state = self.resolve_incoming(msg)
+        if state is None:
+            return
+
+        def _stop() -> None:
+            stop = state.stop_run
+            if stop is not None:
+                stop()
+
+        # Marshal to the UI thread so stop_run stays owned by the same thread as _handle_save and deliver.
+        self._run_on_main(_stop, "Editor stop handler")
 
     def _on_close(self, msg: dict[str, Any]) -> None:
         log.info("editor_host: received closed")
@@ -990,6 +1011,7 @@ class PersistentEditor:
             "closed": self._on_close,
             "dirty": self._on_dirty,
             "save": self._on_save,
+            "stop_run": self._on_stop_run,
             "ask_unsaved": self._on_ask_unsaved,
             **dict.fromkeys(SCRIPT_PICKER_MESSAGE_TYPES, self._on_picker),
         }

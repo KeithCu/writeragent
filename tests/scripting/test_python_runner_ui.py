@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.framework import queue_executor as qe
+from plugin.framework.send_cancellation import SendCancellation
 from plugin.scripting import python_runner as pr
 from plugin.scripting import python_runner_ui as ui
 from plugin.scripting.document_scripts import (
@@ -186,7 +187,7 @@ def test_start_native_script_run_worker_splits_main_and_venv():
             script_session_id=None,
         )
 
-    def _run(prepared):
+    def _run(prepared, *, cancel=None):
         order.append("venv")
         assert prepared.code == "result = 1" and prepared.bindings is None
         return {"status": "ok", "result": 1, "stdout": ""}
@@ -646,6 +647,7 @@ def _setup_dialog_and_listeners(doc=None, code="result = 1"):
     inst._closed = False
     inst._active_script_name = ""
     inst._suppress_select = False
+    inst._run_cancel = None
 
     dlg = MagicMock()
     code_ctrl = MagicMock()
@@ -1321,3 +1323,109 @@ def test_refresh_script_dropdown_uses_doc_type_default_or_saved(service_name: st
         inst._refresh_script_dropdown()
 
     assert inst._active_script_name == expected
+
+
+def test_run_button_becomes_stop_and_stop_cancels_the_run():
+    inst, controls, trigger = _setup_dialog_and_listeners()
+    lbl = controls["InstructionLbl"]
+    btn_run = controls["BtnRun"]
+    captured: dict[str, Any] = {}
+
+    def _capture_run(ctx, doc, code, *, on_complete, cancel=None, **kwargs):
+        captured["on_complete"] = on_complete
+        captured["cancel"] = cancel
+
+    with (
+        patch.object(inst, "_save_current_script", return_value=ui._ScriptSaveResult(None, None)),
+        patch.object(pr, "start_native_script_run", side_effect=_capture_run) as mock_start,
+        patch.object(ui, "msgbox") as mock_msgbox,
+    ):
+        trigger("BtnRun")
+        btn_run.setText.assert_called_with("Stop")
+        cancel = captured["cancel"]
+        assert cancel is not None
+        assert cancel.is_cancelled() is False
+
+        trigger("BtnRun")
+        assert cancel.is_cancelled() is True
+        lbl.setText.assert_called_with("Stopping...")
+        mock_start.assert_called_once()
+
+        captured["on_complete"]({"ok": False, "stopped": True, "message": "Script stopped."})
+
+    mock_msgbox.assert_not_called()
+    assert lbl.setText.call_args.args[0] == "Script stopped."
+    assert btn_run.setText.call_args.args[0] == "Run"
+    assert inst._run_cancel is None
+
+
+def test_run_start_failure_restores_run_button():
+    inst, controls, trigger = _setup_dialog_and_listeners()
+    btn_run = controls["BtnRun"]
+
+    with (
+        patch.object(inst, "_save_current_script", return_value=ui._ScriptSaveResult(None, None)),
+        patch.object(pr, "start_native_script_run", side_effect=RuntimeError("pool dead")),
+        patch.object(ui, "msgbox") as mock_msgbox,
+    ):
+        trigger("BtnRun")
+
+    mock_msgbox.assert_called_once()
+    assert btn_run.setText.call_args.args[0] == "Run"
+    assert inst._run_cancel is None
+
+
+def test_start_native_script_run_passes_cancel_to_venv_wait():
+    ctx = MagicMock()
+    doc = MagicMock()
+    scope = SendCancellation()
+    seen_cancel: list[Any] = []
+    completed: list[dict[str, Any]] = []
+
+    def _prepare(passed_ctx, passed_doc, code, *, data_range=None, pin_token=None):
+        return pr.PreparedScript(
+            ctx=passed_ctx,
+            doc=passed_doc,
+            code=code,
+            t0=0.0,
+            bindings=None,
+            py_data=None,
+            session_id="rps:doc",
+            script_session_id=None,
+        )
+
+    def _run(prepared, *, cancel=None):
+        seen_cancel.append(cancel)
+        return {"status": "error", "code": "CANCELLED", "message": "Python worker stopped by user"}
+
+    def _inline(func, *args, **kwargs):
+        func()
+        return MagicMock()
+
+    with (
+        _deliver_posted_native_run(),
+        patch.object(pr, "run_in_background", side_effect=_inline),
+        patch("plugin.scripting.python_runner._prepare_rps_execution", side_effect=_prepare),
+        patch("plugin.scripting.python_runner._run_prepared_rps", side_effect=_run),
+    ):
+        pr.start_native_script_run(ctx, doc, "result = 1", on_complete=completed.append, cancel=scope)
+
+    assert seen_cancel == [scope]
+    assert len(completed) == 1
+    assert completed[0]["ok"] is False
+    assert completed[0]["stopped"] is True
+
+
+def test_report_run_outcome_stopped_has_no_msgbox():
+    ctx = MagicMock()
+    lbl = MagicMock()
+    outcome = {"ok": False, "stopped": True, "message": "Script stopped. (took 1.00s)"}
+
+    with (
+        patch.object(ui, "msgbox") as mock_msgbox,
+        patch.object(ui, "set_control_text") as mock_set_text,
+    ):
+        ui._report_run_outcome(ctx, lbl, outcome)
+
+    mock_msgbox.assert_not_called()
+    mock_set_text.assert_not_called()
