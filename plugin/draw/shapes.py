@@ -43,7 +43,7 @@ from plugin.writer.search import shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.styles import para_adjust_to_uno
 from . import layout
-from .bridge import DrawBridge, page_box, page_size
+from .bridge import DrawBridge, page_box, page_size, printable_size
 from .base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
 from .tree import (
     custom_geometry_is_empty,
@@ -960,7 +960,14 @@ _ARROWHEAD_PROPERTIES: dict[str, Any] = {
 
 class UpsertShape(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert"
-    description: str = "Create or edit a shape on a page. When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when other shapes sit between fields."
+    description: str = (
+        "Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name; "
+        "empty when editing an unnamed shape), `index`, `page`, and `bbox` when readable. "
+        "When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when "
+        "other shapes sit between fields. Call page_get_info for paper size, margins, and printable area. "
+        "Polygon example: action='create', shape_type='polygon', "
+        "points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none'."
+    )
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
@@ -982,13 +989,20 @@ class UpsertShape(_AnyDocumentShapeTool):
             "points": {
                 "type": "array",
                 "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
-                "description": "Corner [x, y] pairs in 1/100 mm for polygon shapes; replaces x, y, width and height.",
+                "description": (
+                    "Corner [x, y] pairs in 1/100 mm for polygon (and line) shapes; replaces x, y, width and height, "
+                    "and uses the same origin as x/y (Writer default 'margin' is inside the margins; pass origin='page' for paper-edge coordinates)."
+                ),
             },
             "closed": {"type": "boolean", "description": "polygon only: true (default) closes the outline, false draws an open line. Create only."},
             "origin": {
                 "type": "string",
                 "enum": ["margin", "page"],
-                "description": "Writer: 'margin' (default) puts (0,0) inside the page margins, 'page' at the paper corner. Draw and Impress always measure from the paper corner. Create only.",
+                "description": (
+                    "Writer: 'margin' (default) puts (0,0) at the top-left of the printable area inside the margins, "
+                    "'page' puts (0,0) at the paper corner. Draw and Impress always measure from the paper corner. "
+                    "Applies to both x/y and points. Create only."
+                ),
             },
             "z": {
                 "type": ["string", "integer"],
@@ -1008,7 +1022,15 @@ class UpsertShape(_AnyDocumentShapeTool):
             "transparency": {"type": "integer", "description": "Fill transparency in percent (0 opaque, 100 invisible)."},
             "line_color": color_param("Line border color"),
             "line_width": {"type": "integer", "description": "Line width, 1/100 mm"},
-            "line_style": {"type": "string", "enum": ["solid", "none"], "description": "'none' removes the outline even when line_color or line_width is passed."},
+            "line_style": {
+                "type": "string",
+                "enum": ["solid", "none"],
+                "description": (
+                    "Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the "
+                    "stroke/outline even when line_color or line_width is passed (which otherwise imply 'solid'; "
+                    "those properties may still be stored on the shape, but no outline is drawn)."
+                ),
+            },
             "line_transparency": {"type": "integer", "description": "Line transparency in percent (0 opaque, 100 invisible)."},
             **_ARROWHEAD_PROPERTIES,
             "text_color": color_param("Text character color"),
@@ -2383,8 +2405,7 @@ class PageGetInfo(_AnyDocumentShapeTool):
 
         paper = info["paper"]
         margins = info["margins"]
-        pw = max(0, paper["width"] - margins["left"] - margins["right"])
-        ph = max(0, paper["height"] - margins["top"] - margins["bottom"])
+        pw, ph = printable_size(info)
         px, py = (0, 0) if origin == "margin" else (margins["left"], margins["top"])
         printable = {"x": px, "y": py, "width": pw, "height": ph}
 

@@ -1356,3 +1356,19 @@ def test_page_box_writer_fallback_and_draw_borders():
         "paper": {"width": 28000, "height": 21000},
         "margins": {"left": 1000, "right": 1000, "top": 500, "bottom": 500},
     }
+
+
+def test_printable_size_subtracts_margins_and_clamps_to_zero():
+    from plugin.draw.bridge import printable_size
+
+    letter = {
+        "paper": {"width": 21590, "height": 27940},
+        "margins": {"left": 2540, "right": 2540, "top": 2540, "bottom": 2540},
+    }
+    assert printable_size(letter) == (16510, 22860)
+
+    oversized = {
+        "paper": {"width": 10000, "height": 10000},
+        "margins": {"left": 6000, "right": 5000, "top": 7000, "bottom": 4000},
+    }
+    assert printable_size(oversized) == (0, 0)

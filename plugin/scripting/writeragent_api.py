@@ -2498,7 +2498,7 @@ class _ShapeProxy:
         return _result(call_host_tool("shape_ungroup", index=index, name=name, page=page))
 
     def upsert(self, action: str, *, index: int | str | None = None, name: str | None = None, page: int | None = None, shape_type: str | None = None, x: int | None = None, y: int | None = None, width: int | None = None, height: int | None = None, points: list[list[float]] | None = None, closed: bool | None = None, origin: str | None = None, z: str | int | None = None, flip_h: bool | None = None, flip_v: bool | None = None, text: str | None = None, fill_color: str | int | None = None, fill_style: str | None = None, gradient: list[str | int] | None = None, gradient_angle: float | None = None, transparency: int | None = None, line_color: str | int | None = None, line_width: int | None = None, line_style: str | None = None, line_transparency: int | None = None, line_start: str | None = None, line_end: str | None = None, text_color: str | int | None = None, font_size: float | None = None, font_name: str | None = None, bold: bool | None = None, italic: bool | None = None, h_align: str | None = None, v_align: str | None = None, wrap_text: bool | None = None, corner_radius: int | None = None, rotation_angle: float | None = None, rotation_origin: str | list[float] | None = None) -> _Item:
-        """Create or edit a shape on a page. When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when other shapes sit between fields.
+        """Create or edit a shape on a page. Returns a dict with `name` (the assigned or existing shape Name; empty when editing an unnamed shape), `index`, `page`, and `bbox` when readable. When filling a paper-form blank, edit by shape Name from shape_get_tree — draw-page index shifts when other shapes sit between fields. Call page_get_info for paper size, margins, and printable area. Polygon example: action='create', shape_type='polygon', points=[[0, 0], [5000, 0], [2500, 4000]], origin='page', fill_color='#FF6600', line_style='none'.
 
         Args:
             action (required): Action to perform: 'create' a new shape, or 'edit' an existing one. One of: create, edit.
@@ -2510,9 +2510,9 @@ class _ShapeProxy:
             y (optional): Y position, 1/100 mm (required for action='create' unless points is passed).
             width (optional): Width, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point).
             height (optional): Height, 1/100 mm (required for action='create' unless points is passed; negative values are allowed, and for lines x,y is the start point).
-            points (optional): Corner [x, y] pairs in 1/100 mm for polygon shapes; replaces x, y, width and height.
+            points (optional): Corner [x, y] pairs in 1/100 mm for polygon (and line) shapes; replaces x, y, width and height, and uses the same origin as x/y (Writer default 'margin' is inside the margins; pass origin='page' for paper-edge coordinates).
             closed (optional): polygon only: true (default) closes the outline, false draws an open line. Create only.
-            origin (optional): Writer: 'margin' (default) puts (0,0) inside the page margins, 'page' at the paper corner. Draw and Impress always measure from the paper corner. Create only. One of: margin, page.
+            origin (optional): Writer: 'margin' (default) puts (0,0) at the top-left of the printable area inside the margins, 'page' puts (0,0) at the paper corner. Draw and Impress always measure from the paper corner. Applies to both x/y and points. Create only. One of: margin, page.
             z (optional): Stacking slot among the shape's siblings: 'front', 'back', or a 0-based position; the other shapes shift. In Writer, integer slots count hidden text-box frames (the returned index does not); 'front' and 'back' always work.
             flip_h (optional): Mirror a preset shape horizontally in place (custom shapes only).
             flip_v (optional): Mirror a preset shape vertically in place (custom shapes only).
@@ -2524,7 +2524,7 @@ class _ShapeProxy:
             transparency (optional): Fill transparency in percent (0 opaque, 100 invisible).
             line_color (optional): Line border color.
             line_width (optional): Line width, 1/100 mm.
-            line_style (optional): 'none' removes the outline even when line_color or line_width is passed. One of: solid, none.
+            line_style (optional): Outline style: sets UNO LineStyle ('solid' or 'none'). 'none' sets LineStyle=NONE to remove the stroke/outline even when line_color or line_width is passed (which otherwise imply 'solid'; those properties may still be stored on the shape, but no outline is drawn). One of: solid, none.
             line_transparency (optional): Line transparency in percent (0 opaque, 100 invisible).
             line_start (optional): Arrowhead at the start of a line or connector ('none' clears). One of: none, arrow.
             line_end (optional): Arrowhead at the end of a line or connector ('none' clears). One of: none, arrow.
