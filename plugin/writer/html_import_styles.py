@@ -1481,6 +1481,16 @@ def declared_para_names(*css_lists: Iterable[str | None]) -> list[str]:
     return [name for css_list in css_lists for css in css_list if css for name in _declaration_names(css)]
 
 
+_EXIT_LIST_HEADING_PARA_PROPS = (
+    "ParaAdjust",
+    "ParaBottomMargin",
+    "ParaFirstLineIndent",
+    "ParaLeftMargin",
+    "ParaRightMargin",
+    "ParaTopMargin",
+)
+
+
 def _apply_para_props(para_obj: Any, mapped: dict[str, tuple[str, Any]]) -> list[str]:
     """Apply parsed UNO paragraph properties to one Writer paragraph (``SwXParagraph``).
 
@@ -1724,7 +1734,8 @@ def apply_block_lo_styles(
                     # SwDoc::DelNumRules (sw/source/core/doc/docnum.cxx:1488-1494) sets
                     # SetCountedInList(false) on outline-level paragraph styles, and UNO
                     # ignores NumberingIsNumber=True (unoobj.cxx:509). Re-applying the style
-                    # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns.
+                    # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns;
+                    # preserve direct alignment/margins (e.g. <h1 align="center">) across it.
                     if (
                         uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "") == "Outline"
                         and not uno_read(lambda: walk_cur.getPropertyValue("NumberingIsNumber"), True)
@@ -1733,12 +1744,24 @@ def apply_block_lo_styles(
                         if isinstance(prev_style, str) and prev_style and prev_style != "Standard":
                             cur = text_obj.createTextCursorByRange(walk_cur.getStart())
                             cur.gotoEndOfParagraph(True)
+                            para_obj = next(iter_elements(cur.createEnumeration()), None)
+                            saved_para = (
+                                {
+                                    name: para_obj.getPropertyValue(name)
+                                    for name in _EXIT_LIST_HEADING_PARA_PROPS
+                                    if para_obj.getPropertyState(name).value == "DIRECT_VALUE"
+                                }
+                                if para_obj is not None
+                                else {}
+                            )
                             apply_paragraph_style_preserving_direct_char(
                                 model, cur, "Standard", style_cache=style_cache,
                             )
                             apply_paragraph_style_preserving_direct_char(
                                 model, cur, prev_style, style_cache=style_cache,
                             )
+                            for prop_name, prop_val in saved_para.items():
+                                cur.setPropertyValue(prop_name, prop_val)
             except Exception as exc:
                 reraise_if_disposed(exc)
                 log.debug("exit_list: failed to clear inherited numbering", exc_info=True)

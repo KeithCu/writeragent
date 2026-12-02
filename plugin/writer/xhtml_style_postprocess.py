@@ -626,6 +626,11 @@ class _SemanticTransformer(HtmlPassthroughParser):
                     if not aligned:
                         self._list_ids_ok = False
                     else:
+                        if not list_style and meta.num_style:
+                            # Sidecar had no mapping for this named rule; emit it from the live
+                            # walk so write-back restores the named rule instead of treating
+                            # data-lo-list-id as an automatic list.
+                            list_style = meta.num_style
                         list_id = meta.list_id
                         list_level = meta.level
                         list_unnumbered = not meta.is_number

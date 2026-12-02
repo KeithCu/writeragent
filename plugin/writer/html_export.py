@@ -856,14 +856,15 @@ def is_list_rule(name: Any) -> bool:
     return isinstance(name, str) and bool(name) and name != "Outline"
 
 
-def named_list_styles(model: Any) -> frozenset[str]:
+def named_list_styles(model: Any, *, num_fam: Any = None) -> frozenset[str]:
     """Return the named ``NumberingStyles`` in *model*, excluding automatic list rules.
 
     ``getElementNames()`` skips ``IsAutoRule()`` (``sw/source/core/unocore/unostyle.cxx:325``),
-    whereas ``hasByName()`` calls ``FindNumRulePtr`` (``sw/source/core/uibase/app/docstyle.cxx:440``)
+    whereas ``hasByName()`` calls ``FindNumRulePtr`` (``sw/source/uibase/app/docstyle.cxx:440``)
     and returns True for automatic rules too.
     """
-    num_fam = uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
+    if num_fam is None:
+        num_fam = uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
     if num_fam is None:
         return frozenset()
     return frozenset(uno_read(lambda: list(num_fam.getElementNames()), []))
@@ -896,7 +897,7 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
         if num_style not in style_info:
             if num_styles is None:
                 num_styles = model.getStyleFamilies().getByName("NumberingStyles")
-                named_styles = named_list_styles(model)
+                named_styles = named_list_styles(model, num_fam=num_styles)
             if num_style in named_styles:
                 rules = num_styles.getByName(num_style).getPropertyValue("NumberingRules")
                 style_info[num_style] = (True, rules.getPropertyValue("DefaultListId"))

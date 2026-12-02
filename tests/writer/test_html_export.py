@@ -1491,6 +1491,7 @@ def test_list_paragraph_ids_skips_outline_and_reports_named_and_auto_lists():
         ListParagraphMeta("WWNum1", "listCustom", 2, True),
         ListParagraphMeta("", "listAuto1", 1, True),
     ]
+    families.getByName.assert_called_once_with("NumberingStyles")
 
 
 def test_export_semantic_walks_live_lists_for_automatic_lists_and_skips_without_lists():

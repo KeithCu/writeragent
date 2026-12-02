@@ -1122,13 +1122,17 @@ def test_append_after_list_clears_inherited_numbering_uno(ctx, doc):
             text.insertControlCharacter(cur, 0, False)
             text.insertString(cur, "Item two", False)
 
-            res_ch = ApplyDocumentContent().execute(tool_ctx, content="<h1>Closing</h1>", **kwargs)
+            res_ch = ApplyDocumentContent().execute(
+                tool_ctx, content='<h1 data-lo-para="text-align:center">Closing</h1>', **kwargs
+            )
             assert res_ch.get("status") == "ok", res_ch
             assert _para(doc, "Opening")["ListLabelString"] == "Chapter 1"
             ch_snap = _para(doc, "Closing")
             assert ch_snap["NumberingStyleName"] == "Outline", (kwargs, ch_snap)
             assert ch_snap["NumberingIsNumber"] is True, (kwargs, ch_snap)
             assert ch_snap["ListLabelString"] == "Chapter 2", (kwargs, ch_snap)
+            # ParagraphAdjust.CENTER == 3; survives the Outline reset + data-lo-para pass.
+            assert ch_snap["ParaAdjust"] == 3, (kwargs, ch_snap)
     finally:
         h1_style.setPropertyValue("NumberingStyleName", orig_h1_num)
         uno.invoke(cn, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", orig_cn_lvl0)))

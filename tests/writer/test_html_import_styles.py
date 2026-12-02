@@ -1598,6 +1598,52 @@ def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
     ]
 
 
+def test_apply_block_lo_styles_exit_list_outline_reset_preserves_direct_para_props():
+    from plugin.writer import html_import_styles
+    from tests.testing_utils import FakeUnoEnum
+
+    model = MagicMock()
+    model.getStyleFamilies.return_value.getByName.return_value = None
+    text = MagicMock()
+    walk_cur = MagicMock()
+    reset_cur = MagicMock()
+    direct_para = MagicMock()
+    direct_para.getPropertyState.return_value.value = "DIRECT_VALUE"
+
+    heading_para = MagicMock()
+    heading_para.getPropertyState.side_effect = lambda name: MagicMock(
+        value="DIRECT_VALUE" if name in ("ParaAdjust", "ParaLeftMargin") else "DEFAULT_VALUE"
+    )
+    heading_para.getPropertyValue.side_effect = lambda name: 3 if name == "ParaAdjust" else 500
+    reset_cur.createEnumeration.return_value = FakeUnoEnum([heading_para])
+
+    walk_cur.getPropertyValue.side_effect = [
+        "Numbering 123",  # initial cur_num (inherited list)
+        "Outline",  # NumberingStyleName after clear_direct_numbering
+        False,  # NumberingIsNumber after DelNumRules
+        "Heading 1",  # prev_style
+    ]
+    walk_cur.createEnumeration.return_value = FakeUnoEnum([direct_para])
+    walk_cur.gotoNextParagraph.return_value = False
+    text.createTextCursorByRange.side_effect = [walk_cur, reset_cur]
+
+    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as reapply:
+        html_import_styles.apply_block_lo_styles(
+            model,
+            text,
+            MagicMock(),
+            [None],
+            in_list=[False],
+            exit_list=True,
+        )
+
+    assert [c.args[2] for c in reapply.call_args_list] == ["Standard", "Heading 1"]
+    assert reset_cur.setPropertyValue.call_args_list == [
+        (("ParaAdjust", 3),),
+        (("ParaLeftMargin", 500),),
+    ]
+
+
 def test_mark_inline_tabs_marks_text_tabs_and_skips_html_indentation():
     from plugin.writer.html_import_styles import mark_inline_tabs, tab_token
 

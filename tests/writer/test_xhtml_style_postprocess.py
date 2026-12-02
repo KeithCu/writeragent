@@ -1062,7 +1062,7 @@ def test_list_paragraph_ids_dropped_when_misaligned():
             ListParagraphMeta("WWNumUnmapped", "listU", 1, True),
         ],
     )
-    assert 'data-lo-list-id="listU" data-lo-list-level="1">Unmapped</p>' in kept
+    assert 'data-lo-list="WWNumUnmapped" data-lo-list-id="listU" data-lo-list-level="1">Unmapped</p>' in kept
 
     known_in_unmapped = xhtml_to_semantic_html(
         unmapped_xhtml,
