@@ -735,7 +735,7 @@ def test_every_read_para_name_has_a_writer_or_is_listed_read_only():
     """
     from plugin.writer import xhtml_style_postprocess
 
-    read_names = {css for _odf, css in xhtml_style_postprocess._FODT_OVERRIDE_ATTRS}
+    read_names = xhtml_style_postprocess.READ_PARA_NAMES
     writers = set(html_import_styles._para_writers())
     read_only = html_import_styles._READ_ONLY_PARA_NAMES
     assert not writers & read_only
@@ -2039,3 +2039,118 @@ def test_protect_existing_escapes_large_span_is_linear():
     out = protect_existing_escapes(new, old)
     assert out.startswith("C:&#92;new ")
     assert "\\nZ" in out
+
+
+def test_parse_data_lo_para_highlight():
+    from plugin.writer.html_import_styles import parse_data_lo_para
+
+    props, dropped = parse_data_lo_para("highlight:#ffff00; char-background:#d9d9d9")
+    assert props == {
+        "highlight": ("CharHighlight", 0xFFFF00),
+        "char-background": ("CharBackColor", 0xD9D9D9),
+    }
+    assert dropped == []
+
+
+def test_apply_para_props_skips_highlight_when_run_has_background():
+    from plugin.writer.html_import_styles import _apply_para_props
+    from tests.testing_utils import FakeUnoEnum
+
+    class _State:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    def _make_para(
+        run_bg: int,
+        run_hl: int,
+        *,
+        para_bg: int = -1,
+        para_hl: int = -1,
+        para_bg_state: str = "DEFAULT_VALUE",
+        para_hl_state: str = "DEFAULT_VALUE",
+    ):
+        portion = MagicMock()
+        portion.getPropertyValue.side_effect = lambda p: "Text" if p == "TextPortionType" else None
+        portion.getPropertyValues.return_value = (run_bg, run_hl)
+        para = MagicMock()
+        para.getPropertyValues.return_value = (para_bg, para_hl)
+        para.getPropertyState.side_effect = lambda prop: _State(
+            para_bg_state if prop == "CharBackColor" else para_hl_state
+        )
+        para.createEnumeration.return_value = FakeUnoEnum([portion])
+        return para
+
+    plain_para = _make_para(-1, -1)
+    failed_plain = _apply_para_props(
+        plain_para,
+        {"margin-left": ("ParaLeftMargin", 500), "highlight": ("CharHighlight", 0xFFFF00)},
+    )
+    assert failed_plain == []
+    plain_para.setPropertyValue.assert_any_call("ParaLeftMargin", 500)
+    plain_para.setPropertyValue.assert_any_call("CharHighlight", 0xFFFF00)
+
+    # A style-inherited paragraph background does not suppress paragraph highlight.
+    style_bg_para = _make_para(
+        0xF0F0F0,
+        -1,
+        para_bg=0xF0F0F0,
+        para_bg_state="DEFAULT_VALUE",
+    )
+    failed_style_bg = _apply_para_props(
+        style_bg_para,
+        {"margin-left": ("ParaLeftMargin", 500), "highlight": ("CharHighlight", 0xFFFF00)},
+    )
+    assert failed_style_bg == []
+    style_bg_para.setPropertyValue.assert_any_call("ParaLeftMargin", 500)
+    style_bg_para.setPropertyValue.assert_any_call("CharHighlight", 0xFFFF00)
+
+    span_para = _make_para(0x00FF00, -1)
+    failed_span = _apply_para_props(
+        span_para,
+        {
+            "margin-left": ("ParaLeftMargin", 500),
+            "highlight": ("CharHighlight", 0xFFFF00),
+            "char-background": ("CharBackColor", 0xD9D9D9),
+        },
+    )
+    assert failed_span == ["highlight", "char-background"]
+    span_para.setPropertyValue.assert_called_once_with("ParaLeftMargin", 500)
+
+    hl_span_para = _make_para(-1, 0x00FF00)
+    failed_hl_span = _apply_para_props(
+        hl_span_para,
+        {
+            "margin-left": ("ParaLeftMargin", 500),
+            "highlight": ("CharHighlight", 0xFFFF00),
+            "char-background": ("CharBackColor", 0xD9D9D9),
+        },
+    )
+    assert failed_hl_span == ["highlight", "char-background"]
+    hl_span_para.setPropertyValue.assert_called_once_with("ParaLeftMargin", 500)
+
+
+def test_ruby_placeholders_before_mark_astral_keeps_real_base():
+    from plugin.writer.html_import_styles import astral_token_prefix, mark_astral_control_chars
+    from plugin.writer.html_ruby import ImportRubySpan, ruby_placeholders, ruby_token_prefix
+
+    html = "<p><ruby>\U0002000b<rt>じょう</rt></ruby></p>"
+    after_ruby, spans = ruby_placeholders(html, "n1")
+    after_astral, marked = mark_astral_control_chars(after_ruby, "n1")
+    assert marked is True
+    assert spans == [ImportRubySpan("\U0002000b", "じょう", 0)]
+    assert after_astral == f"<p>{ruby_token_prefix('n1')}0]]{astral_token_prefix('n1')}2000b]]</p>"
+
+
+def test_mark_astral_control_chars_preserves_low_control_planes_only():
+    from plugin.writer.html_import_styles import astral_token_prefix, mark_astral_control_chars
+
+    html = '<p data-lo-style="Standard">A\U0001f600B \U0002000b \U00010000</p><style>.x{content:"\U0002000b";}</style>'
+    marked, changed = mark_astral_control_chars(html, "n1")
+    assert changed is True
+    pfx = astral_token_prefix("n1")
+    assert f"<p data-lo-style=\"Standard\">A\U0001f600B {pfx}2000b]] {pfx}10000]]</p>" in marked
+    assert '<style>.x{content:"\U0002000b";}</style>' in marked
+
+    plain, plain_changed = mark_astral_control_chars("<p>A\U0001f600B</p>", "n1")
+    assert plain_changed is False
+    assert plain == "<p>A\U0001f600B</p>"
