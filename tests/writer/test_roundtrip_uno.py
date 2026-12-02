@@ -1095,7 +1095,6 @@ _PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-
 _SUPER = "CHARACTER-03: superscript is dropped on read/write"
 _NUMBERING_OFF = "LISTS-08: an unnumbered entry in a numbered style is written back numbered"
 _FRAME_SPLIT = "FRAMES-07: a paragraph-anchored text frame adds an extra paragraph and loses inner style"
-_FRAME_DUP = "FRAMES-05: writing a host paragraph block back duplicates or shifts its anchored frame"
 _AT_CHAR_IMG_SPLIT = "FRAMES-02: paragraph with AT_CHARACTER image adds an extra empty paragraph on block/selection write"
 _ASTRAL = "WHITESPACE-12: astral character U+2000B is deleted by HTML import"
 _RUBY_OKURIGANA = "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana"
@@ -1123,7 +1122,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): "LISTS-11: an empty list item gains a space on full write",
     ("numbered_style_numbering_off", "full"): _NUMBERING_OFF,
-    ("frame_in_list_item", "full"): _FRAME_SPLIT,
     ("image_as_char", "full"): _IMAGE_SPACING,
     ("image_at_char", "full"): _IMAGE_SPACING,
     ("frame_at_paragraph", "full"): _FRAME_SPLIT,
@@ -1149,7 +1147,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("table_merged_header", "full"): "TABLES-01: merged header table drops borders, width and name on full write",
     ("table_nested_and_multipar", "full"): "TABLES-11: fixed-width table grows and loses name on full write",
     ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
-    ("frame_as_and_at_char", "full"): "FRAMES-06: as-character frame dissolves into body paragraphs on full write",
     ("custom_shape_text", "full"): "FRAMES-01: drawing CustomShape is deleted on full write",
     ("page_breaks_seven", "full"): "PAGE-01: manual page/column breaks and PageDescName switches are dropped",
     ("text_spaces_and_tabs", "full"): "PARAGRAPH-02: direct ParaTabStops are dropped on full write",
@@ -1164,7 +1161,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("unnumbered_entry", "search"): "unnumbered list entry duplicates previous item on block search write",
     ("numbered_style_numbering_off", "search"): _NUMBERING_OFF,
     ("image_in_list_item", "search"): "FRAMES-02: image in list item adds an extra blank paragraph on block write",
-    ("frame_in_list_item", "search"): _FRAME_DUP,
     ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
@@ -1178,7 +1174,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("comments_point_and_range", "search"): _COMMENTS_FULL,
     ("range_bookmark_xref", "search"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "search"): _OLD_NOT_FOUND,
-    ("image_picture1_offset0", "search"): _AT_CHAR_IMG_SPLIT,
     ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
     ("math_formulas", "search"): _OLD_NOT_FOUND,
     ("text_unicode_astral", "search"): _ASTRAL,
@@ -1186,7 +1181,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("list_numbered_headings", "search"): _LIST_HEADINGS,
     # --- W3 edit3 ---
     ("numbered_style_numbering_off", "edit3"): _NUMBERING_OFF,
-    ("frame_in_list_item", "edit3"): _FRAME_SPLIT,
     ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
@@ -1222,7 +1216,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("comments_point_and_range", "range"): _COMMENTS_DEL,
     ("range_bookmark_xref", "range"): _OLD_NOT_FOUND,
     ("fields_date_page_user", "range"): _OLD_NOT_FOUND,
-    ("image_picture1_offset0", "range"): _AT_CHAR_IMG_SPLIT,
     ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
     ("math_formulas", "range"): _OLD_NOT_FOUND,
     ("text_unicode_astral", "range"): _ASTRAL,
@@ -1236,7 +1229,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("superscript", "paragraph"): _SUPER,
     ("headings", "paragraph"): _HEADING_SPACING,
     ("numbered_style_numbering_off", "paragraph"): _NUMBERING_OFF,
-    ("image_at_char", "paragraph"): "FRAMES-02: selected paragraph with AT_CHARACTER image adds an extra empty paragraph",
     ("word_contract_docx", "paragraph"): _HEADING_BOOKMARK,  # first of several; also ADDRESSING-06, NOTES-04, NOTES-08
     ("word_legal_headings_docx", "paragraph"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "paragraph"): _WORD_SHAPES_BLOCK,
@@ -1252,7 +1244,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("comments_point_and_range", "paragraph"): _COMMENTS_DEL,
     ("range_bookmark_xref", "paragraph"): _HEADING_BOOKMARK,
     ("fields_date_page_user", "paragraph"): _FIELDS_DEL,
-    ("image_picture1_offset0", "paragraph"): _AT_CHAR_IMG_SPLIT,
     ("frame_as_and_at_char", "paragraph"): "FRAMES-08: selection write drops inline and to-character frames",
     ("sections_plain_hidden_lead", "paragraph"): "selection read of a hidden section returns empty content",
     ("text_escapes_and_breaks", "paragraph"): _TRAILING_BR,

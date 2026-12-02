@@ -32,6 +32,7 @@ from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, com
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
+    FAILED,
     TrackedDeletions,
     clear_direct_numbering,
     go_right,
@@ -282,7 +283,7 @@ def _place_formulas(
     if not formulas:
         return []
     prefix = f"[[WA-MATH:{nonce}:"
-    hits = field_restore.find_tokens(text_obj, prefix, _MATH_TOKEN_RE)
+    hits = field_restore.find_tokens(text_obj, prefix, _MATH_TOKEN_RE, model=model)
     by_idx = {int(m.group(2)): cur for cur, m in hits}
     # Read before any split, because splitting for one display formula can leave
     # the next one alone in what was a heading.
@@ -348,12 +349,14 @@ def _insert_start_from_anchor(text_obj: Any, anchor: Any, cursor: Any) -> Any:
         return cursor
 
 
-def _place_ruby(text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str) -> None:
+def _place_ruby(
+    text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str, *, model: Any = None,
+) -> None:
     """Paint ``RubyText`` on the base text after each ``[[WA-RUBY:<nonce>:<i>]]`` token."""
     if not spans:
         return
     prefix = html_ruby.ruby_token_prefix(nonce)
-    hits = field_restore.find_tokens(text_obj, prefix, html_ruby.RUBY_TOKEN_RE)
+    hits = field_restore.find_tokens(text_obj, prefix, html_ruby.RUBY_TOKEN_RE, model=model)
     for cursor, m in hits:
         idx = int(m.group(2))
         if idx >= len(spans):
@@ -371,17 +374,17 @@ def _place_ruby(text_obj: Any, spans: list[html_ruby.ImportRubySpan], nonce: str
         log.warning("_place_ruby: found %d of %d ruby tokens", len(hits), len(spans))
 
 
-def _clear_empty_paragraph_marks(text_obj: Any, nonce: str) -> None:
+def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
     """Clear ``[[WA-EMPTY:<nonce>]]`` tokens inserted to preserve empty paragraphs."""
     token = html_import_styles.empty_paragraph_token(nonce)
-    for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token))):
+    for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("")
 
 
-def _restore_tab_marks(text_obj: Any, nonce: str) -> None:
+def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
     """Restore ``[[WA-TAB:<nonce>]]`` tokens back to literal tab characters."""
     token = html_import_styles.tab_token(nonce)
-    for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token))):
+    for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("\t")
 
 
@@ -566,6 +569,22 @@ def _normalize_imported_nbsp(
         log.debug("_normalize_imported_nbsp enumeration failed: %s", exc)
 
 
+def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None) -> None:
+    """Fail loudly if any empty-paragraph, tab, ruby, or field token survived post-import cleanup.
+
+    Runs inside the caller's undo-rollback guard so raising restores the document unchanged
+    rather than leaving a placeholder token visible to the user.
+    """
+    pattern = re.compile(
+        rf"\[\[WA-(?:EMPTY|TAB|RUBY|FIELD):{re.escape(nonce)}(?::[^\]]*)?\]\]"
+    )
+    leftover = field_restore.first_remaining_token(text_obj, pattern, model=model)
+    if leftover is FAILED:
+        raise ToolExecutionError("HTML import could not verify that all placeholder tokens were cleared.")
+    if isinstance(leftover, str):
+        raise ToolExecutionError(f"HTML import left placeholder token {leftover!r} in the document.")
+
+
 def _finish_html_import(
     model: Any,
     text_obj: Any,
@@ -579,14 +598,15 @@ def _finish_html_import(
     normalize_nbsp: bool = True,
 ) -> None:
     """Run post-import ruby placement, field restoration, empty/tab cleanup, and space restoration."""
-    _place_ruby(text_obj, ruby_spans, nonce)
+    _place_ruby(text_obj, ruby_spans, nonce, model=model)
     field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
     if marked_empty:
-        _clear_empty_paragraph_marks(text_obj, nonce)
+        _clear_empty_paragraph_marks(text_obj, nonce, model=model)
     if marked_tabs:
-        _restore_tab_marks(text_obj, nonce)
+        _restore_tab_marks(text_obj, nonce, model=model)
     if normalize_nbsp:
         _normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
+    _raise_if_import_tokens_left(text_obj, nonce, model=model)
 
 
 def _table_count(model: Any) -> int | None:
@@ -1182,6 +1202,7 @@ def range_replace_lock(
         if sec_lock is not None:
             return sec_lock
     carried_images = image_placeholders.carried_image_names(content, doc)
+    carried_frames = image_placeholders.carried_frame_ids(content)
     carried_fields = field_restore.carried_field_counts(content)
     carried_bookmarks = _carried_anchor_ids(content)
     carried_math = len(math_placeholders(content, "")[1]) if content else 0
@@ -1191,6 +1212,8 @@ def range_replace_lock(
         if obj.kind in _SECTION_LOCK_KINDS:
             continue
         if obj.kind == "image" and obj.name and obj.name in carried_images:
+            continue
+        if obj.kind in ("frame", "shape") and image_placeholders.carries_frame_object(carried_frames, obj.name):
             continue
         if obj.kind == "field" and obj.name and carried_fields[obj.name] > 0:
             carried_fields[obj.name] -= 1
@@ -1779,7 +1802,7 @@ def insert_html_at_cursor(
 ) -> html_import_styles.WriteReport:
     """Insert HTML or plain text at *cursor* (public API for tools)."""
     should_exit = bool(exit_list and _cursor_in_list(cursor))
-    with image_placeholders.keep_placeholder_images(model, unescaped_content) as content:
+    with image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content:
         return _insert_mixed_or_plain_html(
             model, ctx, cursor, content, apply_styles=apply_styles, exit_list=should_exit
         )
@@ -1856,9 +1879,13 @@ def _drop_leftover_paragraph(
     leftover.gotoEndOfParagraph(True)
     if leftover.getString() != "":
         return
-    # A trailing inline picture or formula stays in this paragraph and has no text.
+    # A trailing inline (AS_CHARACTER) picture or formula stays in this paragraph and has no
+    # text; an AT_CHARACTER object at a replaced paragraph edge (IsDestroyFrameAnchoredAtChar,
+    # sw/source/core/undo/undobj.cxx:1690) rides along onto the joined paragraph instead.
     if any(
-        paragraph_has_non_text_portion(para, ignore_markers=True, ignore_bookmarks=True)
+        paragraph_has_non_text_portion(
+            para, ignore_markers=True, ignore_bookmarks=True, ignore_at_char_frames=True,
+        )
         for para in iter_elements(leftover.createEnumeration())
     ):
         return
@@ -1983,11 +2010,23 @@ def _drop_empty_paragraph_before_table(text_obj: Any, import_start: Any) -> None
     first_para.dispose()
 
 
+def _portion_only_at_char_frames(portion: Any) -> bool:
+    """True when a Frame portion holds at least one anchored object and every one is AT_CHARACTER."""
+    contents = portion.createContentEnumeration("com.sun.star.text.TextContent")
+    saw_any = False
+    for obj in iter_elements(contents):
+        saw_any = True
+        if obj.getPropertyValue("AnchorType").value != "AT_CHARACTER":
+            return False
+    return saw_any
+
+
 def non_text_portion_type(
     para: Any,
     *,
     ignore_markers: bool = False,
     ignore_bookmarks: bool = False,
+    ignore_at_char_frames: bool = False,
 ) -> str | None:
     """First non-text ``TextPortionType`` in *para*, ``"unreadable"`` on read failure, or ``None``.
 
@@ -1997,8 +2036,11 @@ def non_text_portion_type(
     ``Redline`` and ``SoftPageBreak`` markers are ignored; *ignore_bookmarks* also
     ignores ``Bookmark`` portions (``_drop_leftover_paragraph`` joins the paragraph,
     which keeps its bookmarks, whereas ``_drop_empty_paragraph_before_table`` disposes
-    the paragraph and must keep user bookmarks). ``ReferenceMark`` and
-    ``DocumentIndexMark`` always count as content.
+    the paragraph and must keep user bookmarks); *ignore_at_char_frames* ignores
+    ``Frame`` portions whose anchored objects are all ``AT_CHARACTER`` (joining
+    backward moves them onto the preceding paragraph, whereas ``AS_CHARACTER`` objects
+    stay in their own paragraph). ``ReferenceMark`` and ``DocumentIndexMark`` always
+    count as content.
     """
     ignored: tuple[str, ...] = ("Text",)
     if ignore_markers:
@@ -2009,8 +2051,11 @@ def non_text_portion_type(
         portions = para.createEnumeration()
         for portion in iter_elements(portions):
             kind = portion.getPropertyValue("TextPortionType")
-            if kind not in ignored:
-                return str(kind)
+            if kind in ignored:
+                continue
+            if ignore_at_char_frames and kind == "Frame" and _portion_only_at_char_frames(portion):
+                continue
+            return str(kind)
     except Exception as exc:
         # Fail safe: an unreadable portion may be a frame, field, or image.
         reraise_if_disposed(exc)
@@ -2024,12 +2069,14 @@ def paragraph_has_non_text_portion(
     *,
     ignore_markers: bool = False,
     ignore_bookmarks: bool = False,
+    ignore_at_char_frames: bool = False,
 ) -> bool:
     """True when *para* holds an image, field, frame, or other non-text portion."""
     return non_text_portion_type(
         para,
         ignore_markers=ignore_markers,
         ignore_bookmarks=ignore_bookmarks,
+        ignore_at_char_frames=ignore_at_char_frames,
     ) is not None
 
 
@@ -2147,7 +2194,7 @@ def insert_inline_at_cursor(model: Any, ctx: Any, cursor: Any, content: str) -> 
     Plain text goes in with ``insertString``; inline markup is imported RAW (no ``<p>``),
     the same way ``replace_single_range_with_content`` handles inline replacements.
     """
-    with image_placeholders.keep_placeholder_images(model, content) as swapped:
+    with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
         # insertString writes literal text without an HTML parser, so decode complete
         # character references here while leaving incomplete ones like "&sect 2o" untouched.
         if not content_needs_html_import(swapped):
@@ -3093,9 +3140,16 @@ def insert_content_at_position(
     for ``'selection'`` when a ``data-lo-style`` attribute could not be applied due to a
     partial match.
     """
+    replaced_range = None
+    if position == "selection":
+        rng, rng_text, _cursor = _resolve_selection_range(model, selection)
+        if rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0:
+            replaced_range = without_trailing_break(rng)
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
-        image_placeholders.keep_placeholder_images(model, content) as swapped,
+        image_placeholders.keep_placeholder_images(
+            model, content, ctx=ctx, target_range=replaced_range,
+        ) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         recording = record_changes.is_recording_changes(model)
@@ -3181,7 +3235,9 @@ def replace_full_document(
     deletes them first with ``delete_leading_tables``; tables inside a leading
     section go with the section.
     """
-    with image_placeholders.keep_placeholder_images(model, content, pre_swapped=kept_images) as swapped:
+    with image_placeholders.keep_placeholder_images(
+        model, content, ctx=ctx, full_document=True, pre_swapped=kept_images,
+    ) as swapped:
         content = html_import_styles.normalize_character_references(swapped)
 
         text = model.getText()
@@ -3287,7 +3343,9 @@ def replace_single_range_with_content(
 
     Returns the WriteReport for this replacement.
     """
-    with image_placeholders.keep_placeholder_images(model, content) as swapped:
+    with image_placeholders.keep_placeholder_images(
+        model, content, ctx=ctx, target_range=text_range,
+    ) as swapped:
         prepared = html_import_styles.normalize_character_references(swapped)
         text_obj = text_range.getText()
 
