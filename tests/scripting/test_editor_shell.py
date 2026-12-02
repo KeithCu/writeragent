@@ -101,6 +101,7 @@ const win = {{
       notify_save: () => sent.push("save"),
       notify_save_script: () => sent.push("save_script"),
       notify_run: () => sent.push("run"),
+      notify_stop_run: () => sent.push("stop_run"),
       save_script: (name, code, origin, requested) => sent.push({{ type: "save_script", name, code, origin, requested: !!requested }}),
       request_scripts: () => sent.push("request_scripts"),
       select_script: (name) => sent.push({{ type: "select_script", name }}),
@@ -158,6 +159,7 @@ function snap(name) {{
     plainDisabled: !!el("chk-plain-text").disabled,
     dataBinding: el("data-binding-input").value,
     selectValue: el("script-select").value,
+    runLabel: el("btn-run").textContent,
     snaps,
   }}));
 }})();
@@ -926,3 +928,32 @@ def test_switch_script_prompts_when_dirty() -> None:
     assert save_out["selectValue"] == "C"
     assert save_out["text"] == "c0"
     assert save_out["dirty"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize(
+    "reply_frame",
+    [
+        '{type: "error", session_id: "s1", message: "Script stopped."}',
+        '{type: "saved", session_id: "s1"}',
+    ],
+    ids=["error", "saved"],
+)
+def test_editor_shell_run_button_is_stop_until_reply_and_stop_sends_stop_run(reply_frame: str) -> None:
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "x = 1", session_id: "s1"}});
+        sent.push({{label: el("btn-run").textContent}});
+        el("btn-run").click();
+        sent.push({{label: el("btn-run").textContent}});
+        el("btn-run").click();
+        await deliver({reply_frame});
+        """
+    )
+    assert out["sent"][:4] == [
+        {"label": "Run"},
+        "run",
+        {"label": "Stop"},
+        "stop_run",
+    ]
+    assert out["runLabel"] == "Run"

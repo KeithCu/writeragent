@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tests.scripting.python_runner_test_support import execute_and_insert_result
+from plugin.framework.errors import user_stopped_payload
+from plugin.framework.send_cancellation import SendCancellation
 from plugin.scripting import python_runner as pr
 from plugin.vision.vision_templates import get_vision_script_templates
 
@@ -695,3 +697,41 @@ def test_rps_finish_vision_undo_unavailable_on_insert_uses_user_message():
     assert out["ok"] is False
     assert undo_unavailable_user_message() in out["message"]
     assert "Do not repeat the call" not in out["message"]
+
+
+def test_rps_vision_stopped_outcome_and_cancel_forwarding():
+    scope = SendCancellation()
+    prepared = pr.PreparedVision(
+        t0=0.0,
+        doc=MagicMock(),
+        ctx=MagicMock(),
+        helper_name="extract_text",
+        params={"delete_source_image": True},
+    )
+    seen_cancel: list[object] = []
+
+    def fake_selection(_c, _d, *, helper, params=None, insert_into_document=True, cancel=None, on_exported=None, on_discovered=None):
+        del helper, params, insert_into_document, on_exported
+        seen_cancel.append(cancel)
+        on_discovered([("Img1", None)])
+        stopped = user_stopped_payload("Cancelled by user.")
+        stopped["individual_results"] = [
+            {"status": "ok", "helper": "extract_text", "html": "<p>first</p>", "image_name": "Img1", "discovered_index": 0}
+        ]
+        return stopped
+
+    with patch("plugin.scripting.python_runner.run_and_insert_vision_for_selection", side_effect=fake_selection):
+        response = pr._run_prepared_rps(prepared, cancel=scope)
+
+    assert seen_cancel == [scope]
+
+    with (
+        patch("plugin.scripting.python_runner.is_draw", return_value=False),
+        patch("plugin.scripting.python_runner.insert_vision_item", return_value="image_deleted"),
+    ):
+        out = pr._finish_vision_execution(prepared, response)
+
+    assert out["ok"] is False
+    assert out["stopped"] is True
+    assert out["message"].startswith("Script stopped. (took ")
+    assert "Source images deleted: 1." in out["message"]

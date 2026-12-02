@@ -41,6 +41,7 @@
   var followCodeRef = false;
   var requestedSave = false;
   var savePendingLoad = false;
+  var runInFlight = false;
 
   function t(key, fallback) {
     var value = ui[key];
@@ -111,11 +112,16 @@
     }
   }
 
-  function applyUiChrome() {
+  function setRunButtonRunning(on) {
+    runInFlight = !!on;
     var runBtn = document.getElementById("btn-run");
     if (runBtn) {
-      runBtn.textContent = t("run_label", "Run");
+      runBtn.textContent = runInFlight ? t("stop_label", "Stop") : t("run_label", "Run");
     }
+  }
+
+  function applyUiChrome() {
+    setRunButtonRunning(runInFlight);
 
     var saveBtn = document.getElementById("btn-save");
     if (saveBtn) {
@@ -220,6 +226,7 @@
       input.value = text || "";
     }
 
+    setRunButtonRunning(false);
     setSavePendingLoad(false);
     var code = msg.code || "";
     pendingCode = code || "";
@@ -328,6 +335,7 @@
                   // stamp later messages with the ended id.
                   continue;
                 }
+                setRunButtonRunning(false);
                 setSavePendingLoad(false);
                 var dataInput = getDataBindingInput();
                 var plainBox = getPlainTextCheckbox();
@@ -358,6 +366,7 @@
                   editor.setMarkers(msg.markers);
                 }
               } else if (msg.type === "error") {
+                setRunButtonRunning(false);
                 setSavePendingLoad(false);
                 setStatus(formatErrorMessage(msg), "error");
                 if (editor && Array.isArray(msg.markers)) {
@@ -409,10 +418,18 @@
   }
 
   document.getElementById("btn-run").addEventListener("click", function () {
+    if (runInFlight) {
+      if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_stop_run) {
+        window.pywebview.api.notify_stop_run(sessionId, currentMode, sessionTarget);
+      }
+      setStatus(t("stopping", "Stopping…"), "");
+      return;
+    }
     var code = getEditorCode();
     if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_run) {
       rememberSent(code);
       window.pywebview.api.notify_run(code, sessionId, currentMode, sessionTarget);
+      setRunButtonRunning(true);
       setStatus(t("running", "Running…"), "");
     }
   });

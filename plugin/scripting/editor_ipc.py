@@ -78,6 +78,8 @@ CHILD_TO_PARENT_TYPES = frozenset({
     "closed",
     "dirty",
     "save",
+    # Cancels an in-flight deferred run for this session; carries only the session envelope.
+    "stop_run",
     "ask_unsaved",
     "request_scripts",
     "select_script",

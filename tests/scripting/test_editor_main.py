@@ -407,3 +407,21 @@ def test_save_script_sends_requested_flag(monkeypatch):
         {"type": "save_script", "name": "MyScript", "code": "x = 1", "origin": "user", "requested": True},
         {"type": "save_script", "name": "MyScript", "code": "x = 2", "origin": "user", "requested": False},
     ]
+
+
+def test_notify_stop_run_writes_stamped_stop_run(monkeypatch):
+    _reset_state()
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(em, "write_message", lambda _stream, msg: written.append(dict(msg)))
+    api = em.EditorApi()
+
+    api.notify_stop_run("sid-42", "run_script", {"resource": "run_script"})
+
+    assert written == [
+        {
+            "type": "stop_run",
+            "session_id": "sid-42",
+            "mode": "run_script",
+            "target": {"resource": "run_script"},
+        }
+    ]

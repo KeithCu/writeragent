@@ -37,6 +37,7 @@ from plugin.scripting.editor_host import DeferredEditorResult, launch_monaco_edi
 from plugin.scripting.venv_worker import run_code_in_user_venv
 from plugin.framework.worker_pool import run_in_background
 from plugin.framework.queue_executor import main
+from plugin.framework.send_cancellation import SendCancellation
 from plugin.scripting.python_runner_ui import show_python_input_dialog
 from plugin.writer.html_import import insert_content_at_position, run_writer_mutation_with_optional_review
 from plugin.framework.doc_type import is_calc, is_writer, is_draw
@@ -71,6 +72,7 @@ from plugin.scripting.helper_domain import (
     rps_error_outcome,
     rps_insert_failed_outcome,
     rps_ok_outcome,
+    rps_stopped_outcome,
 )
 from plugin.vision.vision_common import merge_vision_params
 from plugin.vision.vision_egress import (
@@ -372,8 +374,16 @@ def _prepare_rps_execution(
     )
 
 
-def _run_prepared_rps(prepared: PreparedRun) -> dict[str, Any]:
-    """Blocking venv IPC. Callers must not touch the document model here."""
+def _run_prepared_rps(
+    prepared: PreparedRun,
+    *,
+    cancel: SendCancellation | None = None,
+) -> dict[str, Any]:
+    """Blocking venv IPC. Callers must not touch the document model here.
+
+    *cancel* is the dialog's Stop scope; the worker read loop maps a triggered
+    scope to response code ``CANCELLED``.
+    """
     if isinstance(prepared, PreparedVision):
         # run_and_insert_vision_for_selection safely marshals document operations to the main thread
         # while keeping the OCR wait, which can take minutes, on this background thread.
@@ -384,6 +394,7 @@ def _run_prepared_rps(prepared: PreparedRun) -> dict[str, Any]:
             helper=prepared.helper_name,
             params=prepared.params,
             insert_into_document=False,
+            cancel=cancel,
             on_discovered=found.extend,
         )
 
@@ -395,6 +406,7 @@ def _run_prepared_rps(prepared: PreparedRun) -> dict[str, Any]:
         bindings=prepared.bindings,
         session_id=prepared.session_id,
         script_session_id=prepared.script_session_id,
+        cancel=cancel,
     )
 
 
@@ -418,6 +430,11 @@ def _finish_vision_execution(prepared: PreparedVision, response: dict[str, Any])
 
     # A multi-image vision run that fails on image N must still insert results 1..N-1.
     if result.get("status") == "error":
+        if result.get("code") == "USER_STOPPED":
+            outcome = rps_stopped_outcome(t0=t0)
+            if note:
+                outcome["message"] = f"{outcome['message']} {note}"
+            return outcome
         return rps_error_outcome(vision_dialog_error_message(result, note), t0=t0)
 
     helper_name = prepared.helper_name
@@ -492,6 +509,9 @@ def _finish_script_execution(prepared: PreparedScript, response: dict[str, Any])
     formatted_time = format_elapsed_time(elapsed)
 
     if response.get("status") != "ok":
+        if response.get("code") == "CANCELLED":
+            log.info("Python script stopped by user")
+            return rps_stopped_outcome(t0=t0)
         error_msg = response.get("message", _("Unknown error"))
         log.error("Python script failed: %s", error_msg)
         return rps_error_outcome(str(error_msg), t0=t0)
@@ -559,6 +579,7 @@ def start_native_script_run(
     *,
     on_complete: Callable[[dict[str, Any]], None],
     data_range: str | None = None,
+    cancel: SendCancellation | None = None,
 ) -> None:
     """Run a script without blocking the UNO event thread.
 
@@ -571,7 +592,9 @@ def start_native_script_run(
     stay on the main thread (``main.call``). Only the venv IPC
     wait runs in the background. ``on_complete`` is posted back to the main
     thread. After the worker is scheduled, ``on_complete`` is called exactly
-    once on the main thread.
+    once on the main thread. Stop sets ``cancel``; the worker holding the pipe
+    lease decides whether the run ends ``CANCELLED`` or with its result, and
+    ``on_complete`` still fires exactly once.
     """
     def _native_script_run_worker() -> None:
         pin_token = pin_script_document(doc)
@@ -584,7 +607,7 @@ def start_native_script_run(
                     main.post(on_complete, prepared.outcome)
                     return
                 try:
-                    response = _run_prepared_rps(prepared)
+                    response = _run_prepared_rps(prepared, cancel=cancel)
                 except Exception as exc:
                     log.exception("native script run failed")
                     main.post(
@@ -660,6 +683,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         # start_native_script_run (the native Run button's prepare/finish split),
         # and the Monaco frame is delivered when that run finishes.
         _monaco_run_in_flight.add(run_key)
+        cancel = SendCancellation()
 
         def _start(deliver: Callable[[dict[str, Any]], None]) -> None:
             def _on_complete(outcome: dict[str, Any]) -> None:
@@ -667,12 +691,14 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
                 deliver(_monaco_editor_run_payload(outcome, run_ok_text, code))
 
             try:
-                start_native_script_run(ctx, doc, code, data_range=data_binding, on_complete=_on_complete)
+                start_native_script_run(
+                    ctx, doc, code, data_range=data_binding, on_complete=_on_complete, cancel=cancel
+                )
             except Exception:
                 _monaco_run_in_flight.discard(run_key)
                 raise
 
-        return DeferredEditorResult(_start)
+        return DeferredEditorResult(_start, stop=cancel.cancel)
 
     load_msg: dict[str, Any] = {
         "type": "load",

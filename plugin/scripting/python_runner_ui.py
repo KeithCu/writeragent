@@ -27,13 +27,13 @@ from typing import Any, Literal
 from plugin.framework.config import get_config, save
 from plugin.framework.errors import is_disposal, resolve_exception_message
 from plugin.framework.i18n import _
+from plugin.framework.send_cancellation import SendCancellation
 from plugin.framework.uno_listeners import BaseTopWindowListener, CallbackListener
 from plugin.framework.worker_pool import run_in_background
 from plugin.chatbot.dialogs import (
     confirm_unsaved_script_edit,
     load_writeragent_dialog_detail,
     msgbox,
-    set_control_enabled,
     set_control_text,
     show_approval_dialog,
 )
@@ -153,6 +153,7 @@ class NativePythonScriptDialog:
     _name_config_key: str
     _active_script_name: str = ""
     _suppress_select: bool = False
+    _run_cancel: SendCancellation | None = None
 
     def __init__(
         self,
@@ -174,6 +175,7 @@ class NativePythonScriptDialog:
         self._name_config_key = resolve_run_script_name_config_key(initial_doc)
         self._active_script_name = ""
         self._suppress_select = False
+        self._run_cancel = None
 
     def close(self, *, toolkit_teardown: bool = False) -> None:
         """Hide/dispose the dialog.
@@ -401,6 +403,10 @@ class NativePythonScriptDialog:
                 log.exception("Failed to change script selection")
 
         def _on_run() -> None:
+            if self._run_cancel is not None:
+                self._run_cancel.cancel()
+                set_control_text(dlg.getControl("InstructionLbl"), _("Stopping..."))
+                return
             btn_run = None
             lbl = None
             try:
@@ -417,12 +423,16 @@ class NativePythonScriptDialog:
                         msgbox(ctx, _("Save"), save_res.text)
 
                 btn_run = dlg.getControl("BtnRun")
-                set_control_enabled(btn_run, False)
+                # Stop and completion both run on the UI thread, so _run_cancel has one owner.
+                cancel = SendCancellation()
+                self._run_cancel = cancel
+                set_control_text(btn_run, _("Stop"))
 
                 if save_res.channel != "builtin":
                     set_control_text(lbl, _("Running..."))
 
                 def _on_complete(outcome: dict[str, Any]) -> None:
+                    self._run_cancel = None
                     if self._closed:
                         log.debug("native script dialog: run finished after close: %s", outcome)
                         return
@@ -433,15 +443,16 @@ class NativePythonScriptDialog:
                         elif save_res.channel == "builtin" and save_res.text:
                             set_control_text(lbl, save_res.text)
                     finally:
-                        set_control_enabled(btn_run, True)
+                        set_control_text(btn_run, _("Run"))
 
                 # Cycle: python_runner imports this module at its top.
                 from plugin.scripting.python_runner import start_native_script_run
 
-                start_native_script_run(ctx, doc, t, on_complete=_on_complete)
+                start_native_script_run(ctx, doc, t, on_complete=_on_complete, cancel=cancel)
             except Exception as e:
+                self._run_cancel = None
                 if btn_run is not None:
-                    set_control_enabled(btn_run, True)
+                    set_control_text(btn_run, _("Run"))
                 log.exception("Run failed in dialog")
                 msgbox(ctx, _("Error"), str(e))
                 if lbl is not None:
@@ -592,7 +603,8 @@ def show_python_input_dialog(
 def _report_run_outcome(ctx: Any, lbl: Any, outcome: dict[str, Any]) -> None:
     """Update native dialog status / msgboxes after Run."""
     if not outcome.get("ok"):
-        msgbox(ctx, _("Execution Error"), outcome.get("message") or _("Unknown error"))
+        if not outcome.get("stopped"):
+            msgbox(ctx, _("Execution Error"), outcome.get("message") or _("Unknown error"))
         return
     status_text = outcome.get("status_ok_text", _("Script executed successfully."))
     if outcome.get("no_output"):
