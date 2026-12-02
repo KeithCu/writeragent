@@ -435,7 +435,7 @@ def rps_error_outcome(
 
 
 def rps_stopped_outcome(*, t0: float) -> dict[str, Any]:
-    """Outcome for a run the user stopped: no insert, no error box."""
+    """Outcome for a run the user stopped: no success message and no Execution Error box. Results finished before Stop may already be inserted."""
     return {
         "ok": False,
         "stopped": True,

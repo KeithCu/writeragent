@@ -428,13 +428,14 @@ def _finish_vision_execution(prepared: PreparedVision, response: dict[str, Any])
 
     note = source_image_note(outcomes)
 
+    # A stop after image N keeps results 1..N (inserted above) and reports the run as stopped.
+    if result.get("stopped") or result.get("code") == "USER_STOPPED":
+        outcome = rps_stopped_outcome(t0=t0)
+        if note:
+            outcome["message"] = f"{outcome['message']} {note}"
+        return outcome
     # A multi-image vision run that fails on image N must still insert results 1..N-1.
     if result.get("status") == "error":
-        if result.get("code") == "USER_STOPPED":
-            outcome = rps_stopped_outcome(t0=t0)
-            if note:
-                outcome["message"] = f"{outcome['message']} {note}"
-            return outcome
         return rps_error_outcome(vision_dialog_error_message(result, note), t0=t0)
 
     helper_name = prepared.helper_name

@@ -735,3 +735,43 @@ def test_rps_vision_stopped_outcome_and_cancel_forwarding():
     assert out["stopped"] is True
     assert out["message"].startswith("Script stopped. (took ")
     assert "Source images deleted: 1." in out["message"]
+
+
+def test_rps_vision_stopped_early_multi_image_reports_stopped():
+    prepared = pr.PreparedVision(
+        t0=0.0,
+        doc=MagicMock(),
+        ctx=MagicMock(),
+        helper_name="extract_text",
+        params={"delete_source_image": True},
+    )
+    response = {
+        "vision_graphics": {},
+        "vision_selection_result": {
+            "status": "ok",
+            "stopped": True,
+            "partial": True,
+            "images_processed": 1,
+            "message": "Stopped after 1 of 2 images.",
+            "individual_results": [
+                {
+                    "status": "ok",
+                    "helper": "extract_text",
+                    "html": "<p>a</p>",
+                    "image_name": "Img1",
+                    "discovered_index": 0,
+                }
+            ],
+        },
+    }
+
+    with (
+        patch("plugin.scripting.python_runner.is_draw", return_value=False),
+        patch("plugin.scripting.python_runner.insert_vision_item", return_value="image_deleted") as mock_insert,
+    ):
+        out = pr._finish_vision_execution(prepared, response)
+
+    assert out["ok"] is False
+    assert out["stopped"] is True
+    assert "Source images deleted: 1." in out["message"]
+    mock_insert.assert_called_once()
