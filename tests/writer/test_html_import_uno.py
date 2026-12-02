@@ -5216,5 +5216,5 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         ]
     finally:
         if loaded is not None:
-            loaded.close(True)
+            TestingFactory.close_doc(loaded)
         os.unlink(docx_path)
