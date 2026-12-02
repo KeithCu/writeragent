@@ -218,3 +218,259 @@ def test_search_replace_long_needle_in_table_cell_uno(ctx, doc):
     assert res.get("status") == "ok", res
     assert res.get("replaced_count") == 1
     assert "Replacement cell sentence." in cell.getString()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_edge_space_needle_and_block_write_back_uno(ctx, doc):
+    """WHITESPACE-01, -02, -10: edge spaces bound matches, don't split blocks, and don't double exotic spaces."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from tests.writer.doc_builders import body_paragraphs, reset_body
+
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # WHITESPACE-01: padded needle matches bounded word, not substring inside 'office' or 'this'
+    reset_body(doc, ctx, "The office of the clerk KEY.")
+    res = tool.execute(tctx, target="search", old_content=" of ", content=" for ")
+    assert res["status"] == "ok", res
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["The office for the clerk KEY."]
+
+    reset_body(doc, ctx, "So is this: it is so.")
+    res_all = tool.execute(tctx, target="search", old_content=" is ", content=" was ", all_matches=True)
+    assert res_all["status"] == "ok", res_all
+    assert res_all["replaced_count"] == 2
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["So was this: it was so."]
+
+    # Edge spaces act as match context on deletion and stray-space replacement (never glue words)
+    reset_body(doc, ctx, "Primeiro paragrafo inteiro.")
+    res_del = tool.execute(tctx, target="search", old_content=" paragrafo ", content="")
+    assert res_del["status"] == "ok", res_del
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Primeiro inteiro."]
+
+    res_stray = tool.execute(tctx, target="search", old_content="Primeiro ", content="Um")
+    assert res_stray["status"] == "ok", res_stray
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Um inteiro."]
+
+    # WHITESPACE-02: paragraph with trailing/leading space written back as block HTML does not split
+    reset_body(doc, ctx, "Alpha before.", "KEY trail ", "Omega after.")
+    res_block = tool.execute(
+        tctx,
+        target="search",
+        old_content="KEY trail ",
+        content='<p data-lo-style="Standard">NEW trail </p>',
+    )
+    assert res_block["status"] == "ok", res_block
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Alpha before.", "NEW trail ", "Omega after."]
+
+    # Trimmed/HTML old_content against paragraph with trailing space also grows to full paragraph
+    reset_body(doc, ctx, "Alpha before.", "KEY trail ", "Omega after.")
+    res_trimmed = tool.execute(
+        tctx,
+        target="search",
+        old_content='<p data-lo-style="Standard">KEY trail </p>',
+        content='<p data-lo-style="Standard">NEW trail </p>',
+    )
+    assert res_trimmed["status"] == "ok", res_trimmed
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Alpha before.", "NEW trail ", "Omega after."]
+
+    # WHITESPACE-10: exotic edge spaces (U+202F) are not doubled
+    reset_body(doc, ctx, "Alpha before.", "prix\u202f: 10\u202f\u20ac KEY", "Omega after.")
+    res_nnbsp = tool.execute(tctx, target="search", old_content="\u202f: 10\u202f", content="\u202f: 12\u202f")
+    assert res_nnbsp["status"] == "ok", res_nnbsp
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == [
+        "Alpha before.",
+        "prix\u202f: 12\u202f\u20ac KEY",
+        "Omega after.",
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_lenient_match_preserves_document_characters_uno(ctx, doc):
+    """ADDRESSING-04: lenient match writes only the model's old_content->content diff."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from tests.writer.doc_builders import body_paragraphs, reset_body
+
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    reset_body(
+        doc,
+        ctx,
+        "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021.",
+        "Pay 10\xa0km or 5\u202f% of it.",
+        "The SUPPLIER shall pay the Buyer.",
+        "Name:\tJohn Smith",
+        "Rate:  5 percent  per year",
+        "The con\xadtract and the docu\xadment are binding.",
+    )
+
+    # Identity on folded quotes makes no edit
+    res_id = tool.execute(
+        tctx,
+        target="search",
+        old_content='"Supplier" means Acme\'s parent, 2020-2021.',
+        content='"Supplier" means Acme\'s parent, 2020-2021.',
+    )
+    assert res_id["status"] == "ok" and res_id["replaced_count"] == 0, res_id
+
+    # Edit on curly quotes + en dash keeps curly quotes and en dash
+    assert tool.execute(
+        tctx,
+        target="search",
+        old_content='"Supplier" means Acme\'s parent, 2020-2021.',
+        content='"Supplier" means Beta\'s parent, 2020-2021.',
+    )["status"] == "ok"
+
+    # NBSP + narrow NBSP kept
+    assert tool.execute(
+        tctx,
+        target="search",
+        old_content="Pay 10 km or 5 % of it.",
+        content="Pay 10 km or 6 % of it.",
+    )["status"] == "ok"
+
+    # Case kept on untouched word
+    assert tool.execute(
+        tctx,
+        target="search",
+        old_content="The Supplier shall pay the Buyer.",
+        content="The Supplier shall pay the Seller.",
+    )["status"] == "ok"
+
+    # Tab kept
+    assert tool.execute(
+        tctx,
+        target="search",
+        old_content="Name: John Smith",
+        content="Name: Jane Smith",
+    )["status"] == "ok"
+
+    # Double spaces kept
+    assert tool.execute(
+        tctx,
+        target="search",
+        old_content="Rate: 5 percent per year",
+        content="Rate: 6 percent per year",
+    )["status"] == "ok"
+
+    # Soft hyphens kept
+    assert tool.execute(
+        tctx,
+        target="search",
+        old_content="The contract and the document are binding.",
+        content="The contract and the document are final.",
+    )["status"] == "ok"
+
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == [
+        "\u201cSupplier\u201d means Beta\u2019s parent, 2020\u20132021.",
+        "Pay 10\xa0km or 6\u202f% of it.",
+        "The SUPPLIER shall pay the Seller.",
+        "Name:\tJane Smith",
+        "Rate:  6 percent  per year",
+        "The con\xadtract and the docu\xadment are final.",
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_soft_hyphen_multiparagraph_spaces_entities_and_nfc_uno(ctx, doc):
+    """WHITESPACE-11, -15, -16 & ADDRESSING-12, -13: soft hyphens, space runs/tabs, entities, NFC/NFD."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from tests.writer.doc_builders import body_paragraphs, reset_body
+
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # WHITESPACE-11: needle containing soft hyphen matches document text
+    reset_body(doc, ctx, "Alpha before.", "co\xadoperate KEY term", "Omega after.")
+    res_shy = tool.execute(tctx, target="search", old_content="co\xadoperate KEY", content="X")
+    assert res_shy["status"] == "ok", res_shy
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Alpha before.", "X term", "Omega after."]
+
+    # WHITESPACE-15: multi-paragraph needle with double space and tab matches
+    reset_body(doc, ctx, "Alpha before.", "a  b KEY term", "Omega after.")
+    res_dbl = tool.execute(tctx, target="search", old_content="Alpha before.\na  b KEY term", content="X")
+    assert res_dbl["status"] == "ok", res_dbl
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["X", "Omega after."]
+
+    reset_body(doc, ctx, "Alpha before.", "Name:\tKEY", "Omega after.")
+    res_tab = tool.execute(tctx, target="search", old_content="Alpha before.\nName:\tKEY", content="X")
+    assert res_tab["status"] == "ok", res_tab
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["X", "Omega after."]
+
+    # WHITESPACE-16 & ADDRESSING-13: entity-escaped needles match literal chars
+    reset_body(doc, ctx, "Fees for R&D and press <u> then.")
+    assert tool.execute(tctx, target="search", old_content="R&amp;D", content="R&amp;D work")["status"] == "ok"
+    assert tool.execute(tctx, target="search", old_content="press &lt;u&gt; then", content="hit &lt;u&gt; then")["status"] == "ok"
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Fees for R&D work and hit <u> then."]
+
+    # ADDRESSING-12: NFC/NFD cross-matching
+    reset_body(doc, ctx, "caf\xe9 and re\u0301sume\u0301 here.")
+    assert tool.execute(tctx, target="search", old_content="cafe\u0301 and", content="tea and")["status"] == "ok"
+    assert tool.execute(tctx, target="search", old_content="r\xe9sum\xe9 here", content="CV here")["status"] == "ok"
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["tea and CV here."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_overlapping_anchors_do_not_jump_to_later_occurrence_uno(ctx, doc):
+    """ADDRESSING-05: overlapping start/end anchors close on the same sentence or refuse with ANCHOR_OVERLAP."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from tests.writer.doc_builders import body_paragraphs, reset_body
+
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    paras = [
+        "1. Definitions",
+        "The Supplier shall deliver the Goods.",
+        "The Buyer shall pay the Price.",
+        "2. Payment",
+        "The Buyer shall pay the Price within thirty days.",
+        "Late: the Supplier must deliver the Goods.",
+        "End of agreement.",
+    ]
+    reset_body(doc, ctx, *paras)
+    res = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="The Supplier shall deliver",
+        end_anchor="deliver the Goods.",
+        content="The Vendor ships.",
+    )
+    assert res["status"] == "ok", res
+    got = [p.getString() for p in body_paragraphs(doc.getText())]
+    assert len(got) == 7, got
+    assert got[1] == "The Vendor ships."
+    assert got[3] == "2. Payment"
+    assert got[5] == "Late: the Supplier must deliver the Goods."
+
+    # Strictly contained end_anchor refuses with ANCHOR_OVERLAP instead of jumping ahead
+    res_ov = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="The Buyer shall pay the Price within",
+        end_anchor="Buyer",
+        content="X",
+    )
+    assert res_ov["status"] == "error", res_ov
+    assert res_ov["code"] == "ANCHOR_OVERLAP", res_ov
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == got
+
+    # Edge spaces in start_anchor/end_anchor act as match bounds (skip 'of' inside 'office')
+    reset_body(doc, ctx, "The office of the clerk.")
+    res_edge_anc = tool.execute(
+        tctx,
+        target="search",
+        start_anchor=" of ",
+        end_anchor=" clerk",
+        content=" for the manager",
+    )
+    assert res_edge_anc["status"] == "ok", res_edge_anc
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["The office for the manager."]

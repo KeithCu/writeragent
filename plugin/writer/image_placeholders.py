@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
 from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
+from . import xhtml_style_postprocess as xhtml_post
 from .math.math_mml_export import OBJECT_REPLACEMENT, MathExportBatch, read_starmath
 from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
 from .record_changes import is_recording_changes, record_changes
@@ -83,7 +84,6 @@ _FLOATING_MATH_RE = re.compile(
     + _FRAME_TAIL,
     re.IGNORECASE,
 )
-_XML_ID_UNSAFE_RE = re.compile(r"[\n&<>.,;: %()\[\]/\\+]")
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _BLOCK_TAG_RE = re.compile(
     r"</?(?:p|div|li|tr|td|th|h[1-6]|br|hr|table|ul|ol|blockquote|pre)\b[^>]*>",
@@ -188,25 +188,39 @@ def _read_picture(obj: Any, marker: str, name: str) -> _KeptImage:
     )
 
 
-def _refuse_lost_images(model: Any, missing: list[str]) -> NoReturn:
+def _refuse_lost_images(
+    model: Any,
+    missing: list[str],
+    ambiguous: list[tuple[str, list[str]]] | None = None,
+) -> NoReturn:
     embedded: list[str] = []
     draw_pics: list[str] = []
     unknown: list[str] = []
     if missing:
         objects = uno_read(lambda: model.getEmbeddedObjects(), None)
-        embedded_ids = _container_id_map(objects)
+        emb_map = (
+            xhtml_post.build_xhtml_id_map(uno_read(lambda: list(objects.getElementNames()), []))
+            if objects is not None
+            else {}
+        )
         draw_shapes = _draw_shapes_by_id(model, skip_frame_shape=True)
         for name in missing:
-            xhtml_id = _xhtml_object_id(name)
-            if xhtml_id in embedded_ids or (
-                objects is not None and uno_read(lambda n=name: objects.hasByName(n), False)
-            ):
-                embedded.append(name)
-            elif xhtml_id in draw_shapes:
-                draw_pics.append(name)
+            emb_matches = emb_map.get(name, [])
+            if emb_matches:
+                embedded.append(emb_matches[0] if len(emb_matches) == 1 else name)
+            elif name in draw_shapes:
+                shape_matches = draw_shapes[name]
+                draw_pics.append(shape_matches[0][0] if len(shape_matches) == 1 else name)
             else:
                 unknown.append(name)
     parts = ['The content has an image without its data (src=""), so it would be lost.']
+    if ambiguous:
+        for raw_id, names in ambiguous:
+            parts.append(
+                "Placeholder id %r matches more than one picture (%s), so this write cannot "
+                "tell them apart. Rename one of those pictures, or edit around them with target='search'."
+                % (raw_id, ", ".join(repr(n) for n in names))
+            )
     if embedded:
         parts.append(
             "It names %s, an embedded object (chart, spreadsheet, …) that a write cannot put back. "
@@ -219,7 +233,7 @@ def _refuse_lost_images(model: Any, missing: list[str]) -> NoReturn:
             "Edit around it (target='search'), or remove it with the shapes tools."
             % ", ".join(repr(n) for n in draw_pics)
         )
-    if unknown or (not embedded and not draw_pics):
+    if unknown or (not embedded and not draw_pics and not ambiguous):
         if unknown:
             parts.append("It names %s, which this document does not have." % ", ".join(repr(n) for n in unknown))
         parts.append(
@@ -292,10 +306,33 @@ def _named_in(container: Any, name: str) -> Any:
     )
 
 
-def _xhtml_object_id(name: str) -> str:
-    """Mirror odf2xhtml's ``@draw:name`` sanitizer (export/common/body.xsl:84-97)."""
-    safe = _XML_ID_UNSAFE_RE.sub("_", name)
-    return f"a_{safe}" if safe[:1] in "123456789" else safe
+def _xhtml_id_keys(name: str) -> tuple[str, ...]:
+    """Return every filter-emitted XHTML id form for *name* (26.8+, legacy, and exact)."""
+    return tuple(
+        dict.fromkeys((xhtml_post.encode_xhtml_id(name), xhtml_post.encode_xhtml_id(name, legacy=True), name))
+    )
+
+
+def _graphic_id_map(graphics: Any) -> dict[str, list[str]]:
+    if graphics is None:
+        return {}
+    names: list[str] = uno_read(lambda: list(graphics.getElementNames()), [])
+    return xhtml_post.build_xhtml_id_map(names)
+
+
+def _resolve_graphic(
+    graphics: Any,
+    id_map: dict[str, list[str]],
+    raw_id: str,
+) -> tuple[str | None, Any, list[str]]:
+    """Resolve a wrapper ``id`` through the filter name map to ``(real_name, obj, ambiguous)``."""
+    matches = id_map.get(raw_id, [])
+    if len(matches) > 1:
+        return None, None, matches
+    if len(matches) == 1:
+        real_name = matches[0]
+        return real_name, _named_in(graphics, real_name), []
+    return None, None, []
 
 
 def _container_id_map(container: Any) -> dict[str, list[tuple[str, Any]]]:
@@ -306,10 +343,11 @@ def _container_id_map(container: Any) -> dict[str, list[tuple[str, Any]]]:
     def _collect() -> dict[str, list[tuple[str, Any]]]:
         out: dict[str, list[tuple[str, Any]]] = {}
         for real_name in container.getElementNames():
-            if real_name:
-                out.setdefault(_xhtml_object_id(real_name), []).append(
-                    (real_name, container.getByName(real_name))
-                )
+            if not real_name:
+                continue
+            obj = container.getByName(real_name)
+            for key in _xhtml_id_keys(real_name):
+                out.setdefault(key, []).append((real_name, obj))
         return out
 
     return uno_read(_collect, {})
@@ -328,7 +366,8 @@ def _draw_shapes_by_id(model: Any, *, skip_frame_shape: bool = False) -> dict[st
                 continue
             real_name = shape.getName()
             if real_name:
-                out.setdefault(_xhtml_object_id(real_name), []).append((real_name, shape))
+                for key in _xhtml_id_keys(real_name):
+                    out.setdefault(key, []).append((real_name, shape))
         return out
 
     return uno_read(_collect, {})
@@ -375,7 +414,7 @@ def _resolve_unique_id(
     if exactly one candidate is anchored there; otherwise log and return None so the wrapper is
     left unswapped rather than refusing a plain edit.
     """
-    matches = id_map.get(_xhtml_object_id(raw_id))
+    matches = id_map.get(raw_id)
     if matches:
         if len(matches) == 1:
             return matches[0]
@@ -506,12 +545,11 @@ def _exported_frame_inners(model: Any, ctx: Any) -> dict[str, str]:
         if tag_end is None:
             continue
         inner = "" if inner_self_closing else exported[match.end():tag_end]
-        key = _xhtml_object_id(raw_id)
-        if key in by_id or key in dup_ids:
-            by_id.pop(key, None)
-            dup_ids.add(key)
+        if raw_id in by_id or raw_id in dup_ids:
+            by_id.pop(raw_id, None)
+            dup_ids.add(raw_id)
         else:
-            by_id[key] = inner
+            by_id[raw_id] = inner
     return by_id
 
 
@@ -728,9 +766,8 @@ def _capture_frame_wrappers(
                 end = tail.end()
             # Prefer a non-FrameShape on the draw page so a shape with an attached TextBox
             # is kept as its owning shape rather than its hidden frame.
-            xhtml_key = _xhtml_object_id(raw_id)
             kind: FrameKind
-            if xhtml_key in draw_shapes:
+            if raw_id in draw_shapes:
                 resolved = _resolve_unique_id(
                     raw_id, draw_shapes, target_range=target_range, kind_label="shape",
                 )
@@ -750,7 +787,7 @@ def _capture_frame_wrappers(
             if anchor is None:
                 continue
             if not _frame_inner_unchanged(
-                obj, kind, inner_html, get_exported_inner=lambda k=xhtml_key: _exported_inner_for(k),
+                obj, kind, inner_html, get_exported_inner=lambda k=raw_id: _exported_inner_for(k),
             ):
                 continue
             chunks.append(swapped[pos:match.start()])
@@ -868,26 +905,31 @@ def capture_placeholder_images(
     if not _EMPTY_IMG_RE.search(swapped):
         return swapped, kept
     graphics = uno_read(lambda: model.getGraphicObjects(), None)
+    id_map = _graphic_id_map(graphics)
     kept_imgs: list[_KeptImage] = []
     missing: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
 
     def _swap(match: re.Match[str]) -> str:
-        name = html_mod.unescape(match.group(2))
-        obj = _named_in(graphics, name)
-        if obj is None:
-            missing.append(name)
+        raw_id = html_mod.unescape(match.group(2))
+        real_name, obj, amb = _resolve_graphic(graphics, id_map, raw_id)
+        if amb:
+            ambiguous[raw_id] = amb
+            return match.group(0)
+        if obj is None or real_name is None:
+            missing.append(raw_id)
             return match.group(0)
         marker = "wa%simg%d" % (nonce, len(kept_imgs))
         kept_imgs.append(
-            _read_picture(obj, marker, name)._replace(
+            _read_picture(obj, marker, real_name)._replace(
                 in_replaced_range=full_document or _obj_in_range_paragraphs(obj, target_range)
             )
         )
         return marker
 
     swapped = _IMAGE_PLACEHOLDER_RE.sub(_swap, swapped)
-    if missing or _EMPTY_IMG_RE.search(swapped):
-        _refuse_lost_images(model, missing)
+    if ambiguous or missing or _EMPTY_IMG_RE.search(swapped):
+        _refuse_lost_images(model, missing, list(ambiguous.items()))
     linked: set[str] = set()
 
     def _note_link(match: re.Match[str]) -> str:
@@ -904,28 +946,34 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
     """Unwrap exported image frames in *html* and tag each ``<img>`` with a unique name.
 
     Runs BEFORE the region is cleared so data-less placeholders (``src=""``) can
-    read their picture from *model* and unknown data-less images can be refused
-    before anything changes.
+    read their picture from *model* and unknown or colliding data-less images can
+    be refused before anything changes.
     """
     if not html or "<img" not in html.lower():
         return html, []
     graphics = uno_read(lambda: model.getGraphicObjects(), None)
+    id_map = _graphic_id_map(graphics)
     images: list[_RegionImage] = []
     missing: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
     nonce = uuid.uuid4().hex[:8]
 
     def _swap(match: re.Match[str]) -> str:
-        name = html_mod.unescape(match.group(2))
+        raw_id = html_mod.unescape(match.group(2))
         img = match.group("img")
         no_data = bool(_EMPTY_IMG_RE.search(img))
-        obj = _named_in(graphics, name)
-        if no_data and obj is None:
-            missing.append(name)
+        real_name, obj, amb = _resolve_graphic(graphics, id_map, raw_id)
+        if amb and no_data:
+            ambiguous[raw_id] = amb
             return match.group(0)
+        if no_data and (obj is None or real_name is None):
+            missing.append(raw_id)
+            return match.group(0)
+        resolved_name = real_name if real_name is not None else raw_id
         marker = "wa%simg%d" % (nonce, len(images))
         if obj is not None:
             pic_obj: Any = obj
-            kept = _read_picture(pic_obj, marker, name)
+            kept = _read_picture(pic_obj, marker, resolved_name)
             in_region = (
                 kept.anchor.value != "AT_PAGE"
                 and uno_read(lambda: uno_same(pic_obj.getAnchor().getText(), text_obj), False) is True
@@ -933,7 +981,7 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
         else:
             kept = None
             in_region = False
-        images.append(_RegionImage(marker, name, kept, no_data, in_region))
+        images.append(_RegionImage(marker, resolved_name, kept, no_data, in_region))
         if no_data:
             # StarWriter creates no graphic for <img src="">, so supply a 1x1 PNG stand-in
             # for the import and swap the original graphic back in restore_region_images.
@@ -950,8 +998,8 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
         return '<img name="%s" border="0"' % marker + img[4:]
 
     swapped = _FRAME_IMAGE_RE.sub(_swap, html)
-    if missing or _EMPTY_IMG_RE.search(swapped):
-        _refuse_lost_images(model, missing)
+    if ambiguous or missing or _EMPTY_IMG_RE.search(swapped):
+        _refuse_lost_images(model, missing, list(ambiguous.items()))
     linked: set[str] = set()
     for m in _LINKED_REGION_IMGS_RE.finditer(swapped):
         linked.update(_MARKER_RE.findall(m.group(0)))
@@ -1020,7 +1068,7 @@ _CONTAINER_GETTERS: dict[Literal["image", "frame", "embedded"], Callable[[Any], 
 
 def _exists_in_model(model: Any, name: str, kind: KeptKind) -> bool:
     if kind == "shape":
-        shapes = _draw_shapes_by_id(model, skip_frame_shape=True).get(_xhtml_object_id(name), ())
+        shapes = _draw_shapes_by_id(model, skip_frame_shape=True).get(name, ())
         return any(real_name == name for real_name, _obj in shapes)
     return bool(_CONTAINER_GETTERS[kind](model).hasByName(name))
 

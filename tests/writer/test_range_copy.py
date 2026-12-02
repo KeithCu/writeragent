@@ -950,15 +950,35 @@ def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(
     assert merged_pairs == [("C1", "C2"), ("A2", "B2")]
 
 
-def test_xref_href_matches_odf2xhtml_translate_and_digit_prefix():
-    assert rc._xref_href("Signature Block", 2, 0) == "#Signature_Block"
-    assert rc._xref_href("Clause.4(a)", 2, 0) == "#Clause_4_a_"
-    assert rc._xref_href("9Lead", 2, 0) == "#a_9Lead"
+def test_xref_href_matches_full_read_and_odf2xhtml_id_encoding(monkeypatch):
+    monkeypatch.setattr(rc, "lo_version_below", lambda *_args: False)
+    # Bookmark refs (source_kind=2) keep real bookmark names to match raw <a id="..."/>.
+    assert rc._xref_href("Signature Block", 2, 0) == "#Signature Block"
+    assert rc._xref_href("Clause.4(a)", 2, 0) == "#Clause.4(a)"
+    assert rc._xref_href("9Lead", 2, 0) == "#9Lead"
     assert rc._xref_href("0Lead", 2, 0) == "#0Lead"
     assert rc._xref_href("", 2, 0) == ""
+    # Reference marks (0) and sequence refs (1) match common/body.xsl sanitize-id + a_ prefix.
+    assert rc._xref_href("Signature Block", 0, 0) == "#Signature_Block"
+    assert rc._xref_href("Clause.4(a)", 0, 0) == "#Clause_4_a_"
+    assert rc._xref_href("9Lead", 0, 0) == "#a_9Lead"
+    assert rc._xref_href("0Lead", 0, 0) == "#0Lead"
+    assert rc._xref_href("Ünïcode", 0, 0) == "#_n_code"
     assert rc._xref_href("Exhibit", 1, 1) == "#refExhibit1"
     assert rc._xref_href("Heading 1", 5, 0) == ""
     assert rc._xref_href("", 3, 2) == ""
+
+
+def test_xref_href_picks_legacy_or_sanitize_id_by_host_version(monkeypatch):
+    monkeypatch.setattr(rc, "lo_version_below", lambda *_args: True)
+    assert rc._xref_href("Ünïcode", 0, 0) == "#Ünïcode"
+    assert rc._xref_href("Ilustración", 1, 1) == "#refIlustración1"
+    assert rc._xref_href("9-Lead", 0, 0) == "#a_9-Lead"
+
+    monkeypatch.setattr(rc, "lo_version_below", lambda *_args: False)
+    assert rc._xref_href("Ünïcode", 0, 0) == "#_n_code"
+    assert rc._xref_href("Ilustración", 1, 1) == "#refIlustraci_n1"
+    assert rc._xref_href("9-Lead", 0, 0) == "#a_9_Lead"
 
 
 def test_live_scratch_field_services_matches_header_field_specs():
@@ -1062,7 +1082,7 @@ def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
     ):
         rc.clone_window_objects(src_doc, para, portions, dest_doc, dest_text, 0, 12, TrackedDeletions(MagicMock()))
 
-    # Reverse order: GetReference at [6..12) gets mapped HyperLinkURL first, then Footnote at [0..1).
-    cursors[0].setPropertyValue.assert_called_once_with("HyperLinkURL", "#a_9_Clause")
+    # Reverse order: GetReference at [6..12) gets real bookmark HyperLinkURL first, then Footnote at [0..1).
+    cursors[0].setPropertyValue.assert_called_once_with("HyperLinkURL", "#9 Clause")
     mock_fn.assert_called_once()
     assert mock_fn.call_args.kwargs["absorb"] is True

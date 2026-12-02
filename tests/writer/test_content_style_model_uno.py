@@ -13,10 +13,13 @@
 # File filter + pure string post-process; write path resolves compact tokens -> UNO names.
 # See docs/writer/html-style-model-plan.md.
 import uno  # noqa: F401
+from com.sun.star.awt import Size
+from com.sun.star.table import BorderLine2
+from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_PARAGRAPH
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import logo_32_path, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 import plugin.writer.html_export as fmt
 from tests.writer.doc_builders import accept_all_changes, body_paragraphs, reject_all_changes
@@ -227,27 +230,34 @@ def test_write_div_wrapper_does_not_desync_styles_uno(ctx, doc):
 @with_native_doc("writer")
 @roundtrip
 def test_write_ambiguous_token_falls_back_to_standard_uno(ctx, doc):
-    """Issue 2: a literal style named 'Heading1' coexisting with built-in 'Heading 1' makes the
-    token 'Heading1' ambiguous; the resolver must fail safe to 'Standard', never silently pick
-    one of them."""
+    """Exact name wins when 'Heading 1' and literal 'Heading1' coexist (so both round-trip
+    after read emits exact names), while a space-free token with no exact match ('AB' for
+    'A B' and 'A  B') is still ambiguous and fails safe to 'Standard'."""
     fam = doc.getStyleFamilies().getByName("ParagraphStyles")
-    created = False
-    if not fam.hasByName("Heading1"):
-        st = doc.createInstance("com.sun.star.style.ParagraphStyle")
-        fam.insertByName("Heading1", st)
-        created = True
+    created = []
+    for name in ("Heading1", "A B", "A  B"):
+        if not fam.hasByName(name):
+            st = doc.createInstance("com.sun.star.style.ParagraphStyle")
+            fam.insertByName(name, st)
+            created.append(name)
     try:
-        res = ApplyDocumentContent().execute(
+        res_exact = ApplyDocumentContent().execute(
             native_writer_tool_context(doc, ctx), target="full_document",
-            content='<p data-lo-style="Heading1">x</p>')
-        assert res.get("status") == "ok", res
+            content='<h1 data-lo-style="Heading 1">h</h1><p data-lo-style="Heading1">lit</p>')
+        assert res_exact.get("status") == "ok", res_exact
+        assert _para_pairs(doc) == [("Heading 1", "h"), ("Heading1", "lit")]
+
+        res_ambig = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document",
+            content='<p data-lo-style="AB">x</p>')
+        assert res_ambig.get("status") == "ok", res_ambig
         text = doc.getText()
         applied = text.createTextCursorByRange(text.getStart()).getPropertyValue("ParaStyleName")
         assert applied == "Standard", "ambiguous token resolved to %r instead of Standard" % applied
     finally:
-        # Restore the shared document's style set.
-        if created and fam.hasByName("Heading1"):
-            fam.removeByName("Heading1")
+        for name in created:
+            if fam.hasByName(name):
+                fam.removeByName(name)
 
 
 @native_test
@@ -1037,3 +1047,203 @@ def test_astral_style_name_round_trip_and_lone_surrogate_intake_uno(ctx, doc):
     assert res_bad["code"] == "VALIDATION_ERROR", res_bad
     assert "U+D83D" in res_bad["message"], res_bad
     assert _para_pairs(doc) == [("Standard", "Alpha plain."), (style_name, "Bravo styled.")]
+
+
+def _insert_named_picture(doc, ctx, cursor, name: str, anchor=AT_PARAGRAPH, width: int = 1500, height: int = 1000):
+    gp = ctx.ServiceManager.createInstanceWithContext("com.sun.star.graphic.GraphicProvider", ctx)
+    pv = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
+    pv.Name = "URL"
+    pv.Value = uno.systemPathToFileUrl(str(logo_32_path()))
+    pic = doc.createInstance("com.sun.star.text.TextGraphicObject")
+    pic.Graphic = gp.queryGraphic((pv,))
+    pic.AnchorType = anchor
+    pic.setSize(Size(width, height))
+    pic.setName(name)
+    doc.getText().insertTextContent(cursor, pic, False)
+    return pic
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_picture_1_and_colliding_picture_names_roundtrip_uno(ctx, doc):
+    """FRAMES-03 + FRAMES-04: Word 'Picture 1' round-trips; colliding 'Pic 1' + 'Pic_1' refuses cleanly."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    text.insertString(cur, "Intro paragraph.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Host ", False)
+    _insert_named_picture(doc, ctx, cur, "Picture 1", anchor=AS_CHARACTER, width=1200, height=1200)
+    text.insertString(cur, " paragraph.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Tail paragraph.", False)
+
+    exported = fmt.document_to_content(doc, ctx, scope="full", include_images=False)
+    assert 'id="Picture_1"' in exported, exported
+
+    tctx = native_writer_tool_context(doc, ctx)
+    res_w1 = ApplyDocumentContent().execute(tctx, target="full_document", content=exported)
+    assert res_w1.get("status") == "ok", res_w1
+    graphics = doc.getGraphicObjects()
+    assert list(graphics.getElementNames()) == ["Picture 1"], list(graphics.getElementNames())
+
+    # FRAMES-04: adding a colliding pair ('Pic 1' beside 'Pic_1') must refuse instead of swapping pictures.
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Collision host.", False)
+    _insert_named_picture(doc, ctx, cur, "Pic 1", anchor=AT_PARAGRAPH, width=1000, height=1000)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Collision tail.", False)
+    _insert_named_picture(doc, ctx, cur, "Pic_1", anchor=AT_PARAGRAPH, width=2000, height=500)
+
+    exported_col = fmt.document_to_content(doc, ctx, scope="full", include_images=False)
+    res_col = ApplyDocumentContent().execute(tctx, target="full_document", content=exported_col)
+    assert res_col.get("status") == "error", res_col
+    assert "'Pic 1'" in res_col["message"] and "'Pic_1'" in res_col["message"], res_col
+    assert sorted(doc.getGraphicObjects().getElementNames()) == ["Pic 1", "Pic_1", "Picture 1"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_name_map_paragraph_styles_roundtrip_uno(ctx, doc):
+    """PARAGRAPH-03/05/07/08/09 + CHARACTER-01 (part): style names resolve through the filter map."""
+    pfam = doc.getStyleFamilies().getByName("ParagraphStyles")
+
+    def _mk_pstyle(name: str, parent: str = "Standard", margin: int = 1500, bordered: bool = False):
+        st = doc.createInstance("com.sun.star.style.ParagraphStyle")
+        st.setParentStyle(parent)
+        st.setPropertyValue("ParaLeftMargin", margin)
+        if bordered:
+            line = BorderLine2()
+            line.LineWidth = 35
+            for side in ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder"):
+                st.setPropertyValue(side, line)
+        pfam.insertByName(name, st)
+
+    # Unused Heading1 alongside built-in Heading 1 (PARAGRAPH-03)
+    _mk_pstyle("Heading1", margin=1000)
+    # Bordered style on adjacent paragraphs (PARAGRAPH-05)
+    _mk_pstyle("Boxed Note", "Text body", margin=1200, bordered=True)
+    # Non-ASCII style beside its ASCII prefix (PARAGRAPH-07)
+    _mk_pstyle("Titre", margin=1400)
+    _mk_pstyle("Titre Été", margin=2200)
+    # Hex-lookalike dotted style beside the %-style it shares a CSS suffix with (PARAGRAPH-08)
+    _mk_pstyle("Art.25.Text", margin=1600)
+    _mk_pstyle("Art%Text", margin=2400)
+    # Named style P1 (PARAGRAPH-09)
+    _mk_pstyle("P1", margin=1800)
+
+    # Non-ASCII character style (CHARACTER-01 part)
+    cfam = doc.getStyleFamilies().getByName("CharacterStyles")
+    cst = doc.createInstance("com.sun.star.style.CharacterStyle")
+    cst.setPropertyValue("CharWeight", 150.0)
+    cfam.insertByName("Définition", cst)
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+
+    rows = [
+        ("Heading 1", "Chapter One"),
+        ("Boxed Note", "Boxed first."),
+        ("Boxed Note", "Boxed second."),
+        ("Titre", "Ascii prefix."),
+        ("Titre Été", "Non ascii styled."),
+        ("Art.25.Text", "Dotted hex."),
+        ("Art%Text", "Percent hex."),
+        ("P1", "Named P1 para."),
+    ]
+    for idx, (style_name, para_text) in enumerate(rows):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("ParaStyleName", style_name)
+        text.insertString(cur, para_text, False)
+    # Apply non-ASCII character style to "styled" in the Titre Été paragraph.
+    target_para = _para_by_text(doc, "Non ascii styled.")
+    c = text.createTextCursorByRange(target_para.getStart())
+    c.goRight(len("Non ascii "), False)
+    c.goRight(len("styled"), True)
+    c.setPropertyValue("CharStyleName", "Définition")
+
+    exported = fmt.document_to_content(doc, ctx, scope="full")
+    assert 'data-lo-style="Heading 1"' in exported, exported
+    assert 'data-lo-style="BoxedNote"' in exported, exported
+    assert "_border" not in exported, exported
+    assert 'data-lo-style="TitreÉté"' in exported, exported
+    assert "paragraph-Titre" not in exported, exported
+    assert 'data-lo-style="Art.25.Text"' in exported, exported
+    assert 'data-lo-style="Art%Text"' in exported, exported
+    assert 'data-lo-style="P1"' in exported, exported
+    assert 'font-weight:bold' in exported, exported
+
+    tctx = native_writer_tool_context(doc, ctx)
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=exported)
+    assert res.get("status") == "ok", res
+    assert _para_pairs(doc) == rows
+    assert _para_by_text(doc, "Chapter One").getPropertyValue("OutlineLevel") == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_name_map_sections_and_bookmark_xrefs_roundtrip_uno(ctx, doc):
+    """PAGE-07 + NOTES-07 (link half): section ids and bookmark cross-reference hrefs keep real names."""
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    text.insertString(cur, "Intro paragraph.", False)
+
+    sec_names = ["Sec.One", "Sec (2)", "Sec & Co", "6Sec", "Séc7", "Sec_One"]
+    for sname in sec_names:
+        cur.gotoEnd(False)
+        text.insertControlCharacter(cur, 0, False)
+        sec_start = cur.getEnd()
+        text.insertString(cur, f"Body of {sname}.", False)
+        sec_cur = text.createTextCursorByRange(sec_start)
+        sec_cur.gotoRange(cur.getEnd(), True)
+        sec = doc.createInstance("com.sun.star.text.TextSection")
+        sec.setName(sname)
+        text.insertTextContent(sec_cur, sec, True)
+
+    # Bookmark cross-references with spaces and leading digits (NOTES-07 link half).
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Target paragraph.", False)
+    bm_para = _para_by_text(doc, "Target paragraph.")
+    for bm_name in ("Signature Block", "9Lead"):
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName(bm_name)
+        bc = text.createTextCursorByRange(bm_para.getStart())
+        bc.gotoEndOfParagraph(True)
+        text.insertTextContent(bc, bm, True)
+
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "See ", False)
+    for idx, bm_name in enumerate(("Signature Block", "9Lead")):
+        if idx:
+            text.insertString(cur, " and ", False)
+        ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+        ref.setPropertyValue("SourceName", bm_name)
+        ref.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
+        ref.setPropertyValue("ReferenceFieldPart", 2)  # TEXT
+        text.insertTextContent(cur, ref, False)
+    doc.getTextFields().refresh()
+
+    exported = fmt.document_to_content(doc, ctx, scope="full")
+    for sname in sec_names:
+        escaped = sname.replace("&", "&amp;")
+        assert f'id="{escaped}"' in exported, (sname, exported)
+    assert 'href="#Signature Block"' in exported, exported
+    assert 'href="#9Lead"' in exported, exported
+
+    tctx = native_writer_tool_context(doc, ctx)
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=exported)
+    assert res.get("status") == "ok", res
+    warnings = res.get("warnings") or []
+    assert not any(w.get("code") == "LINK_TARGET_NOT_FOUND" for w in warnings), warnings
+    assert sorted(doc.getTextSections().getElementNames()) == sorted(sec_names), (
+        list(doc.getTextSections().getElementNames()),
+        exported,
+    )

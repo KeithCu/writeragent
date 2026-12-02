@@ -145,7 +145,7 @@ See **Phase 0: Filter probe** at the bottom of this doc for the active probe wor
 
 | Condition | String-only rule |
 |-----------|------------------|
-| Class suffix is **not** `P` + digits (e.g. `Standard`, `Heading_20_1`) | `compact_lo_style_name(decode_lo_css_class_suffix(suffix))` → `data-lo-style` |
+| Class suffix matches an encoded real style name in `ParagraphStyles` (including `_borderStart/_borderSides/_borderEnd` suffixes and non-ASCII names) | Look up the real name via `encode_css_style_suffix` → `data-lo-style` (exact name when compact form collides, else `compact_lo_style_name`) |
 | Class is `paragraph-P*` and CSS matches **exactly one** named `paragraph-*` rule in the same export | Map to that rule's compact name |
 | Class is `paragraph-P*` and no unique CSS match | **Omit** `data-lo-style`; write path treats missing attribute as default body style |
 | Multiple named rules share the same CSS as the autostyle | Omit + debug log |
@@ -166,15 +166,12 @@ See **Phase 0: Filter probe** at the bottom of this doc for the active probe wor
 
 3. **Inline char autostyles:** Replace `class="text-T1"` (and other `text-*`) with `style="..."` from the map. Remove empty `class` on spans.
 
-4. **Decode named paragraph classes → compact token:** Reverse ODF encoding, then remove all spaces for the agent-facing attribute:
+4. **Resolve named classes & XHTML ids via the filter name map:** Instead of regex-decoding filter escapes, encode the document's real UNO names (`ParagraphStyles`, `NumberingStyles`, `TextSections`, `Bookmarks`, `GraphicObjects`) with the LibreOffice filter rules (`encode_odf_style_name`, `encode_css_style_suffix`, `encode_xhtml_id`) and look exported suffixes/ids up in those maps. Colliding compact tokens (e.g. `Heading 1` beside literal `Heading1`) emit the exact UNO name so both round-trip; a data-less image placeholder (`src=""`) whose id matches more than one picture (e.g. `Pic 1` beside `Pic_1`) refuses cleanly instead of swapping pictures, whereas an image carrying its own data is inserted as a new image.
 
    ```python
-   def decode_lo_css_class_suffix(suffix: str) -> str:
-       return re.sub(
-           r"_([0-9a-fA-F]{2})_",
-           lambda m: chr(int(m.group(1), 16)),
-           suffix,
-       )
+   def encode_odf_style_name(name: str) -> str: ...  # mirrors xmluconv.cxx encodeStyleName
+   def encode_css_style_suffix(name: str) -> str: ... # + body.xsl translate()
+   def encode_xhtml_id(name: str) -> str: ...         # mirrors common/body.xsl sanitize-id + a_
 
    def compact_lo_style_name(uno_name: str) -> str:
        """Agent-facing token: no spaces (Heading 1 → Heading1)."""
@@ -287,7 +284,7 @@ These are intentional trade-offs in v1. Tests document the behavior ([`test_xhtm
 | **Partial edits** (`beginning` / `end`) | Content inserted; `data-lo-style` **applied** after absorb prep (beginning: LO inserts before current para; end: `PARAGRAPH_BREAK` into empty trailing when absorb para has text) | Prefer `beginning`/`end` for styled append/prepend; `apply_style` to restyle existing text | — |
 | **Partial edits** (`search` / `selection`) | Content inserted; `data-lo-style` applied when range covers whole paragraphs (with Track Changes on or off); partial matches skip style and warn | `apply_style` to restyle partial matches | — |
 | **Dual export cost** | Full reads run both XHTML and Flat ODF exports (and when pending tracked deletions cross a paragraph break or wholly strike a paragraph, or when a section has `IsVisible` false, rewrite Flat ODF and reload a hidden scratch document before XHTML export). Range and selection exports skip Flat ODF when slice XHTML has no `paragraph-P<n>` class | `scope=range`, `get_tree`, `search` before full reads | Cached UNO paragraph-style index; drop FODT on `scope=full` |
-| **Token collision** (two UNO names compact to same token, e.g. `Heading 1` + literal `Heading1`) | Read omits token; write falls back to `Standard` | Use tokens exactly as returned; avoid duplicate style names | Per-document disambiguation or spaced-token policy |
+| **Token collision** (two UNO names compact to same token, e.g. `Heading 1` + literal `Heading1`) | Read emits exact UNO names when a compact token collides across `ParagraphStyles`; write resolves exact name first, and falls back to `Standard` only when a compact token has no exact match and >1 compact candidates (e.g. `AB` for `A B` + `A  B`) | Use tokens exactly as returned | Resolved via filter name map |
 | **Unresolvable autostyle** (no FODT map, ambiguous fingerprint) | No `data-lo-style`; write treats as default body | Accept as Standard on rewrite | UNO `ParaStyleName` index as authoritative fallback |
 | **XHTML export failure** | Falls back to legacy StarWriter HTML (inline CSS, no tokens; fallback hides pending deletions via a copy without tracked changes; warning recommends range reads) | — | Log/monitor; same as pre-v1 read |
 | **Symmetric XHTML write** | Not supported (probe C: 0 body paragraphs on test LO) | Always StarWriter import + UNO style apply | Unlikely to revisit |
@@ -320,9 +317,9 @@ These are intentional trade-offs in v1. Tests document the behavior ([`test_xhtm
 
 ### Compact style tokens (agent ↔ UNO)
 
-- **Read:** `data-lo-style="Heading1"` — always space-free.
+- **Read:** `data-lo-style="Heading1"` — space-free unless two styles compact to the same token.
 - **Write:** resolve compact token against `ParagraphStyles` in the target document; apply the matched UNO name.
-- **Collision rule:** if two paragraph styles compact to the same token (rare), **read** omits `data-lo-style` for both; **write** resolves only when exactly one UNO name matches (exact name or unique compact match), else falls back to `Standard`. Prompt: use tokens exactly as returned by `get_content`.
+- **Collision rule:** if two paragraph styles in `ParagraphStyles` compact to the same space-free token (even if one is unused), **read** emits their exact UNO names instead of the colliding compact form; **write** checks exact match first, then unique compact match, falling back to `Standard` only for an ambiguous compact token with no exact match. Prompt: use tokens exactly as returned by `get_content`.
 
 ### Localization
 
