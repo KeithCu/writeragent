@@ -3,7 +3,10 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native UNO coverage for nested Writer text-table relationships."""
+import base64
 import contextlib
+import os
+import tempfile
 
 import uno  # noqa: F401
 
@@ -2524,10 +2527,6 @@ def test_raise_if_protected_cells_skips_header_table_uno(ctx, doc):
 @with_native_doc("writer", reuse=False)
 def test_table_set_cell_beside_objects_keeps_alignment_and_refuses_overwrite_uno(ctx, doc):
     """table_set_cell keeps comments, pictures, frames, footnotes, and fields aligned and refuses overwriting them."""
-    import base64
-    import os
-    import tempfile
-
     doc.setPropertyValue("RecordChanges", False)
     tbl = insert_named_table(doc, "ObjCells", 2, 3)
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")

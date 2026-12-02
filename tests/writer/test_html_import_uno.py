@@ -7,7 +7,9 @@
 import os
 import re
 import shutil
+import tempfile
 from typing import Any
+import zipfile
 
 import uno  # noqa: F401
 
@@ -4816,6 +4818,46 @@ def test_plain_replace_across_comment_keeps_alignment_and_comment_uno(ctx: Any, 
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_plain_replace_names_content_control_past_comment_uno(ctx: Any, doc: Any) -> None:
+    """When portion text diverges from range text, the error names ContentControl rather than an earlier comment."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import replace_preserving_format
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("Lead  mid CTRL tail")
+
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(len("Lead "), False)
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.setPropertyValue("Author", "Reviewer")
+    ann.setPropertyValue("Content", "Earlier comment")
+    text.insertTextContent(cur, ann, False)
+
+    sel = text.createTextCursor()
+    sel.gotoStart(False)
+    sel.goRight(len("Lead  mid "), False)
+    sel.goRight(len("CTRL"), True)
+    cc = doc.createInstance("com.sun.star.text.ContentControl")
+    text.insertTextContent(sel, cc, True)
+
+    span = text.createTextCursor()
+    span.gotoStart(False)
+    span.gotoEnd(True)
+    try:
+        replace_preserving_format(doc, span, span.getString().replace("tail", "end"))
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE", exc
+        assert "ContentControl" in str(exc), exc
+        assert "Annotation" not in str(exc), exc
+    else:
+        raise AssertionError("expected OBJECT_IN_REPLACE_RANGE for ContentControl")
+    assert body_texts(text) == ["Lead  mid CTRL tail"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(ctx: Any, doc: Any) -> None:
     """Plain multi-paragraph replace keeps paragraph breaks, styles, fields, and 2-digit footnotes."""
     from plugin.doc.text_helpers import iter_elements
@@ -4938,6 +4980,33 @@ def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(c
     assert [(p.getString(), p.getPropertyValue("ParaStyleName")) for p in paras] == [
         ("Intro.", "Standard"),
         ("This applies to Y.", "Standard"),
+    ]
+
+    # Equal paragraph count with a dropped Heading 2 keeps Standard style on the shifted body text.
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    for idx, (line, style) in enumerate(
+        [("Intro.", "Standard"), ("Scope", "Heading 2"), ("Body.", "Standard"), ("Tail.", "Standard")]
+    ):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("ParaStyleName", style)
+        text.insertString(cur, line, False)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Intro.\nScope\nBody.\nTail.",
+        content="Intro.\nBody.\nAppendix.\nTail.",
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(doc.getText())
+    assert [(p.getString(), p.getPropertyValue("ParaStyleName")) for p in paras] == [
+        ("Intro.", "Standard"),
+        ("Body.", "Standard"),
+        ("Appendix.", "Standard"),
+        ("Tail.", "Standard"),
     ]
 
     # Address block with soft break (Shift+Enter) followed by merged body paragraphs succeeds;
@@ -5076,24 +5145,24 @@ def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(c
 @with_native_doc("writer", reuse=False)
 def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: Any, doc: Any) -> None:
     """Plain replace over a range bookmark keeps its full extent, and Word contract edits stay aligned."""
-    import os
-    import tempfile
-    import zipfile
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
     tctx = native_writer_tool_context(doc, ctx)
     tool = ApplyDocumentContent()
+    base_sent = "The Supplier shall deliver the Goods to the Buyer."
 
-    # 1. UNO range bookmark over "the Goods": both direct and surrounding plain replaces keep extent.
-    for old_s, new_s in (
-        ("the Goods", "the Products"),
-        ("deliver the Goods to", "deliver the Products to"),
-        ("the Goods", "the Goodz"),
-        ("the Goods", "the Goods and Services"),
+    # 1. UNO range bookmark over "the Goods": edge/word edits expand it; interior punctuation/prefix stay outside.
+    for old_s, new_s, expected_bm in (
+        ("the Goods", "the Products", "the Products"),
+        ("deliver the Goods to", "deliver the Products to", "the Products"),
+        ("the Goods", "the Goodz", "the Goodz"),
+        ("the Goods", "the Goods and Services", "the Goods and Services"),
+        ("deliver the Goods to", "deliver the Goods, as amended, to", "the Goods"),
+        ("deliver the Goods to", "deliver all the Goods to", "the Goods"),
     ):
         doc.setPropertyValue("RecordChanges", False)
         text = doc.getText()
-        text.setString("The Supplier shall deliver the Goods to the Buyer.")
+        text.setString(base_sent)
         bms = doc.getBookmarks()
         for name in bms.getElementNames():
             bms.getByName(name).dispose()
@@ -5107,8 +5176,8 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
 
         res = tool.execute(tctx, target="search", old_content=old_s, content=new_s)
         assert res.get("status") == "ok", (old_s, new_s, res)
-        expected_bm = new_s if old_s == "the Goods" else "the Products"
         assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == expected_bm, (old_s, new_s)
+        assert body_texts(text) == [base_sent.replace(old_s, new_s, 1)], (old_s, new_s)
 
     # 2. Hand-built Word .docx contract (addressing.md fixture 7): heading bookmark + REF + range comment.
     w_ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'

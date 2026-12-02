@@ -2837,6 +2837,7 @@ class _ParsedPara(NamedTuple):
     barriers: list[_ObjectBarrier]
     has_bookmarks: bool = False
     point_bookmark_offsets: frozenset[int] = frozenset()
+    range_bookmark_ends: frozenset[int] = frozenset()
 
 
 class _SpanOp(NamedTuple):
@@ -2863,6 +2864,7 @@ def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
     cur_start = 0
     has_bookmarks = False
     point_bms: set[int] = set()
+    range_bm_ends: set[int] = set()
 
     def _flush() -> None:
         nonlocal cur_runs, cur_offsets
@@ -2889,6 +2891,8 @@ def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
                 has_bookmarks = True
                 if portion.getPropertyValue("IsCollapsed"):
                     point_bms.add(offset)
+                elif not portion.getPropertyValue("IsStart"):
+                    range_bm_ends.add(offset)
             continue
         else:
             _flush()
@@ -2902,7 +2906,16 @@ def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
                 parts.append(ptext)
                 offset += len(ptext)
     _flush()
-    return _ParsedPara(para, portions, "".join(parts), segments, barriers, has_bookmarks, frozenset(point_bms))
+    return _ParsedPara(
+        para,
+        portions,
+        "".join(parts),
+        segments,
+        barriers,
+        has_bookmarks,
+        frozenset(point_bms),
+        frozenset(range_bm_ends),
+    )
 
 
 def _enumerate_parsed_paragraphs(text: Any, target_range: Any) -> list[_ParsedPara] | None:
@@ -2929,6 +2942,20 @@ def _enumerate_parsed_paragraphs(text: Any, target_range: Any) -> list[_ParsedPa
     return parsed or None
 
 
+def _common_affix_lengths(old: str, new: str) -> tuple[int, int]:
+    """Return ``(prefix, suffix)`` character counts shared by *old* and *new* without overlap."""
+    old_len = len(old)
+    new_len = len(new)
+    limit = min(old_len, new_len)
+    cp = 0
+    while cp < limit and old[cp] == new[cp]:
+        cp += 1
+    cs = 0
+    while cs < limit - cp and old[old_len - 1 - cs] == new[new_len - 1 - cs]:
+        cs += 1
+    return cp, cs
+
+
 def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
     """Plan untracked edits for one paragraph without mutating the document.
 
@@ -2948,22 +2975,21 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
             return _ParaPlan(parsed, [_SpanOp(seg, None, 0, len(old_text), new_text)])
         # Bookmarked paragraph: trim common prefix/suffix so unchanged runs around a range
         # bookmark stay untouched and edits inside the bookmark keep its full extent.
-        old_len = len(old_text)
-        new_len = len(new_text)
-        limit = min(old_len, new_len)
-        cp = 0
-        while cp < limit and old_text[cp] == new_text[cp]:
-            cp += 1
-        cs = 0
-        while cs < limit - cp and old_text[old_len - 1 - cs] == new_text[new_len - 1 - cs]:
-            cs += 1
-        return _ParaPlan(parsed, [_SpanOp(seg, None, cp, old_len - cs, new_text[cp : new_len - cs])])
+        cp, cs = _common_affix_lengths(old_text, new_text)
+        return _ParaPlan(parsed, [_SpanOp(seg, None, cp, len(old_text) - cs, new_text[cp : len(new_text) - cs])])
 
+    cp, cs = _common_affix_lengths(old_text, new_text)
+    old_mid = old_text[cp : len(old_text) - cs]
+    new_mid = new_text[cp : len(new_text) - cs]
     ops: list[_SpanOp] = []
-    matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+    matcher = difflib.SequenceMatcher(None, old_mid, new_mid, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             continue
+        i1 += cp
+        i2 += cp
+        j1 += cp
+        j2 += cp
         new_sub = new_text[j1:j2]
         for barrier in parsed.barriers:
             if barrier.end > barrier.start:
@@ -2998,6 +3024,7 @@ def _apply_span_op(
     op: _SpanOp,
     *,
     point_bookmark_offsets: frozenset[int] = frozenset(),
+    range_bookmark_ends: frozenset[int] = frozenset(),
 ) -> None:
     """Apply one planned edit inside a contiguous Text segment (or at a collapsed anchor)."""
     if op.segment is None:
@@ -3015,12 +3042,21 @@ def _apply_span_op(
             r_start, r_end = run_offsets[idx]
             local_pos = i1 - r_start
             cur = text.createTextCursorByRange(runs[idx].getStart())
-            if i1 == r_end and new_sub and not new_sub[0].isalnum() and runs[idx].getPropertyValue("HyperLinkURL"):
-                # A letter or digit continues the reference ("12" -> "123" stays linked), while
-                # punctuation or whitespace starts new text (", as amended,") outside the link hint.
-                _advance(cur, local_pos)
-                text.insertString(cur, new_sub, False)
-                return
+            if i1 == r_end and new_sub and not new_sub[0].isalnum():
+                if runs[idx].getPropertyValue("HyperLinkURL"):
+                    # A letter or digit continues the link ("12" -> "123"), while punctuation
+                    # or whitespace starts new text outside the link hint.
+                    _advance(cur, local_pos)
+                    text.insertString(cur, new_sub, False)
+                    return
+                if i1 in range_bookmark_ends and i1 < len(old_text) and idx + 1 < len(runs):
+                    # SwTextNode::InsertText expands a range bookmark when inserting at its end;
+                    # rewriting the next run's first character with inside_run=False inserts
+                    # after that character (strictly past the bookmark end) before deleting it.
+                    next_cur = text.createTextCursorByRange(runs[idx + 1].getStart())
+                    next_ch = old_text[i1]
+                    _replace_run_text(text, next_cur, next_ch, new_sub + next_ch, inside_run=False)
+                    return
             if local_pos > 1:
                 _advance(cur, local_pos - 1)
             prev_ch = old_text[i1 - 1]
@@ -3048,13 +3084,7 @@ def _apply_span_op(
         if old_seg == rep:
             _advance(main_cursor, seg_len)
         else:
-            limit = min(seg_len, len(rep))
-            p = 0
-            while p < limit and old_seg[p] == rep[p]:
-                p += 1
-            s = 0
-            while s < limit - p and old_seg[seg_len - 1 - s] == rep[len(rep) - 1 - s]:
-                s += 1
+            p, s = _common_affix_lengths(old_seg, rep)
             if p == seg_len and not s and not rep[seg_len].isalnum() and runs[idx].getPropertyValue("HyperLinkURL"):
                 _advance(main_cursor, seg_len)
                 text.insertString(main_cursor, rep[seg_len:], False)
@@ -3091,6 +3121,7 @@ def _apply_para_plan(text: Any, plan: _ParaPlan) -> None:
             plan.parsed.text,
             op,
             point_bookmark_offsets=plan.parsed.point_bookmark_offsets,
+            range_bookmark_ends=plan.parsed.range_bookmark_ends,
         )
 
 
@@ -3150,17 +3181,6 @@ def _replace_untracked_multi_para(
     line_counts = [t.count("\n") + 1 for t in para_texts]
     new_lines = new_text.split("\n")
 
-    if sum(line_counts) == len(new_lines):
-        plans: list[_ParaPlan] = []
-        off = 0
-        for p, lc in zip(parsed_paras, line_counts):
-            target_str = "\n".join(new_lines[off : off + lc])
-            off += lc
-            plans.append(_plan_paragraph_edits(p, target_str))
-        for plan in reversed(plans):
-            _apply_para_plan(text, plan)
-        return
-
     # Trim unchanged leading and trailing paragraphs first (matching each paragraph's own
     # embedded soft breaks verbatim) so an untouched paragraph containing Shift+Enter breaks
     # does not block merging or splitting later paragraphs.
@@ -3190,10 +3210,20 @@ def _replace_untracked_multi_para(
     mid_new = new_lines[lead_l : len(new_lines) - trail_l]
 
     if any("\n" in p.text for p in mid_paras):
-        # Both paragraph breaks and manual line breaks (Shift+Enter) serialize as "\n"
-        # in plain text, so when the total line count changes inside a paragraph that
-        # holds a manual line break, plain text cannot tell which breaks are paragraph
-        # boundaries.
+        # Both paragraph breaks and manual line breaks (Shift+Enter) serialize as "\n" in
+        # plain text, so paragraph boundaries are ambiguous inside a paragraph that holds a
+        # manual line break. The positional plan handles equal total line counts; changed
+        # counts raise AMBIGUOUS_LINE_BREAK.
+        if sum(line_counts) == len(new_lines):
+            plans: list[_ParaPlan] = []
+            off = 0
+            for p, lc in zip(parsed_paras, line_counts):
+                target_str = "\n".join(new_lines[off : off + lc])
+                off += lc
+                plans.append(_plan_paragraph_edits(p, target_str))
+            for plan in reversed(plans):
+                _apply_para_plan(text, plan)
+            return
         raise ToolExecutionError(
             "Cannot replace across these paragraphs because one of them contains a manual "
             "line break and the line count changed, so paragraph boundaries are ambiguous; "
@@ -3425,9 +3455,11 @@ def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: st
     if joined != old_text:
         # A portion whose getString() omits text present in range.getString()
         # (for example ContentControl or InContentMetadata) makes offsets diverge.
-        for p in parsed_paras:
-            if p.barriers:
-                raise _object_in_replace_error(p.barriers[0].kind)
+        kinds = [b.kind for p in parsed_paras for b in p.barriers]
+        if kinds:
+            raise _object_in_replace_error(
+                next((k for k in kinds if k in ("ContentControl", "InContentMetadata")), kinds[0])
+            )
         raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
     if len(parsed_paras) == 1:

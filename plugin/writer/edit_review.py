@@ -1392,16 +1392,20 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     # existing whole-block recorded path while untracked bookmarked edits stay surgical.
     bm_offsets: set[int] | None = None if is_recording_changes(doc) else set()
     spans = _block_redline_spans(found, bookmark_offsets=bm_offsets)
+    old_vis = found.getString()
     result = _visible_sub_edits(
-        found.getString(), new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
+        old_vis, new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
     )
     if result.is_surgical and not result.sub_edits:
         return html_import_styles.FORMATTING_UNCHANGED
 
     # A bare insertString at a range bookmark's boundary lands outside the bookmark in
-    # SwTextNode::Update, so route pure-insertion sub-edits that land on a bookmark offset
-    # to _whole(), where _replace_untracked rewrites the neighbouring character inside the
-    # bookmark so its extent expands.
+    # SwTextNode::Update, so route pure-insertion sub-edits at a bookmark offset — and
+    # sub-edits ending at an interior bookmark offset (where a word token absorbs trailing
+    # punctuation like "Goods" -> "Goods,") — to _whole(). There _replace_untracked
+    # expands the bookmark at the replaced range's edges or when a letter or digit
+    # continues the word, while punctuation or whitespace at an interior bookmark end
+    # stays outside to match recorded mode.
     if (
         spans is None
         or not result.is_surgical
@@ -1409,7 +1413,11 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
         or any(_touches_pending_change(se, spans) for se in result.sub_edits)
         or (
             bm_offsets is not None
-            and any(se.old_start == se.old_end and se.old_start in bm_offsets for se in result.sub_edits)
+            and any(
+                (se.old_start == se.old_end and se.old_start in bm_offsets)
+                or (se.old_end in bm_offsets and se.old_end < len(old_vis))
+                for se in result.sub_edits
+            )
         )
     ):
         return _whole()

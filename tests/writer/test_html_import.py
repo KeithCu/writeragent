@@ -1907,6 +1907,14 @@ def test_parse_paragraph_tracks_bookmarks_without_creating_barriers():
     assert [r.getString() for r in parsed.segments[0].runs] == ["Definitions"]
 
 
+def test_common_affix_lengths():
+    from plugin.writer.html_import import _common_affix_lengths
+
+    assert _common_affix_lengths("abcXdef", "abcYdef") == (3, 3)
+    assert _common_affix_lengths("aaa", "aaaa") == (3, 0)
+    assert _common_affix_lengths("", "x") == (0, 0)
+
+
 def test_plan_paragraph_edits_aligns_across_objects_and_refuses_crossing():
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
@@ -1998,6 +2006,19 @@ def test_plan_paragraph_edits_aligns_across_objects_and_refuses_crossing():
     with pytest.raises(ToolExecutionError, match="LineBreak") as exc_info:
         _plan_paragraph_edits(p_lb, "TopBottom")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Long shared prefix before a field barrier keeps planned offsets paragraph-relative.
+    p_long = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("x" * 3000, "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" tail", "Text"),
+        ],
+    )
+    long_plan = _plan_paragraph_edits(p_long, "x" * 3000 + "12.3 end")
+    assert long_plan.ops[0].i1 >= p_long.barriers[0].end
+    _assert_segment_edit(long_plan, p_long.segments[1], "x" * 3000 + "12.3 end")
 
 
 def test_replace_untracked_refuses_divergent_portion_and_preflights_multi_para():
