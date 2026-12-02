@@ -2932,3 +2932,167 @@ def test_insert_content_at_position_refuses_when_undo_locked():
     assert exc_info.value.code == "UNDO_UNAVAILABLE"
     assert str(exc_info.value) == undo_unavailable_message("this insert")
     mock_end.assert_not_called()
+
+
+def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamps():
+    from plugin.writer.html_import import _capture_absorb_style_stamp, _clear_stamped_style_attrs
+
+    class _State:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    class _Style:
+        def __init__(self, name: str, values: dict[str, Any], direct: set[str], parent: str = "", follow: str = "") -> None:
+            self.name = name
+            self._values = values
+            self._direct = direct
+            self._parent = parent
+            self._follow = follow or name
+
+        def getPropertyValue(self, prop: str) -> Any:
+            if prop == "FollowStyle":
+                return self._follow
+            return self._values.get(prop)
+
+        def getPropertyState(self, prop: str) -> _State:
+            return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def getParentStyle(self) -> str:
+            return self._parent
+
+    class _Fam:
+        def __init__(self, styles: dict[str, _Style]) -> None:
+            self._styles = styles
+
+        def getElementNames(self) -> tuple[str, ...]:
+            return tuple(self._styles.keys())
+
+        def getByName(self, name: str) -> _Style:
+            return self._styles[name]
+
+    base_vals = {
+        "CharHeight": 12.0,
+        "CharHeightAsian": 12.0,
+        "CharHeightComplex": 12.0,
+        "CharPosture": "NONE",
+        "CharPostureAsian": "NONE",
+        "CharPostureComplex": "NONE",
+        "CharColor": -1,
+        "CharWeight": 100.0,
+        "CharWeightAsian": 100.0,
+        "CharWeightComplex": 100.0,
+        "CharFontName": "Serif",
+        "CharFontNameAsian": "Serif",
+        "CharFontNameComplex": "Serif",
+        "ParaAdjust": 0,
+    }
+    lead = _Style(
+        "Big Lead",
+        {**base_vals, "CharHeight": 20.0, "CharPosture": "ITALIC", "CharColor": 0x336699, "ParaAdjust": 3},
+        {"CharHeight", "CharPosture", "CharColor", "ParaAdjust"},
+        parent="Standard",
+        follow="Big Lead",
+    )
+    body = _Style("Text body", base_vals, set(), parent="Standard")
+    std = _Style("Standard", base_vals, set())
+    fam = _Fam({"Big Lead": lead, "Text body": body, "Standard": std})
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    model.getStyleFamilies.return_value.getByName.return_value = fam
+
+    # Cursor has ParaStyleName="Big Lead" and a direct CharColor override (must not be captured).
+    cursor = MagicMock()
+    cursor.getPropertyValue.return_value = "Big Lead"
+    cursor.isEndOfParagraph.return_value = True
+    cursor.getPropertyState.side_effect = lambda n: _State("DIRECT_VALUE" if n == "CharColor" else "DEFAULT_VALUE")
+
+    stamped = _capture_absorb_style_stamp(model, cursor)
+    assert stamped == {"CharHeight": 20.0, "CharPosture": "ITALIC", "ParaAdjust": 3}
+
+    # Imported Text body paragraph got CharHeight=20.0 and ParaAdjust=3 stamped, plus an explicit
+    # CharPosture="OBLIQUE" (different from stamped "ITALIC") that must stay untouched.
+    reset_props: list[str] = []
+
+    class _Para:
+        def __init__(self, style_name: str, vals: dict[str, Any], direct: set[str]) -> None:
+            self._style = style_name
+            self._vals = vals
+            self._direct = direct
+
+        def getPropertyValue(self, prop: str) -> Any:
+            if prop == "ParaStyleName":
+                return self._style
+            return self._vals.get(prop)
+
+        def getPropertyState(self, prop: str) -> _State:
+            return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
+            reset_props.extend(names)
+
+    para_body = _Para(
+        "Text body",
+        {**base_vals, "CharHeight": 20.0, "CharPosture": "OBLIQUE", "ParaAdjust": 3},
+        {"CharHeight", "CharPosture", "ParaAdjust"},
+    )
+    walk_cur = MagicMock()
+    walk_cur.gotoNextParagraph.return_value = False
+    para_cur = MagicMock()
+    para_cur.createEnumeration.return_value = FakeUnoEnum([para_body])
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
+
+    _clear_stamped_style_attrs(model, text_obj, MagicMock(), None, stamped)
+    assert reset_props == ["CharHeight", "ParaAdjust"]
+
+
+def test_replace_full_document_resets_style_and_does_not_stamp_language():
+    from plugin.writer import html_import
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    text = MagicMock()
+    model.getText.return_value = text
+    cursor = MagicMock()
+    cursor.getPropertyValue.return_value = "Big Lead"
+    text.createTextCursor.return_value = cursor
+    probe = MagicMock()
+    probe.gotoNextParagraph.return_value = True  # multi-paragraph doc
+    text.createTextCursorByRange.return_value = probe
+    text.createEnumeration.return_value = FakeUnoEnum([])
+
+    with patch.object(html_import, "reset_direct_char_formatting") as mock_reset_char, \
+         patch.object(html_import, "_drop_absorb_paragraph_props") as mock_drop, \
+         patch.object(html_import, "_import_and_drop_leftover", return_value=MagicMock()):
+        html_import.replace_full_document(model, MagicMock(), "<p>One</p><p>Two</p>")
+
+    mock_drop.assert_called_once_with(cursor)
+    cursor.setPropertyValue.assert_any_call("ParaStyleName", "Standard")
+    mock_reset_char.assert_called_once_with(cursor, {})
+
+
+def test_clear_region_untracked_resets_direct_char_and_style():
+    from plugin.writer import html_import
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    p1, p2 = MagicMock(), MagicMock()
+    p1.supportsService.return_value = False
+    p2.supportsService.return_value = False
+    text = MagicMock()
+    text.createEnumeration.return_value = FakeUnoEnum([p1, p2])
+    cursor = MagicMock()
+    cursor.getPropertyValue.return_value = "CustomLead"
+    text.createTextCursor.return_value = cursor
+
+    with patch.object(html_import, "reset_direct_char_formatting") as mock_reset_char, \
+         patch.object(html_import, "_drop_absorb_paragraph_props") as mock_drop:
+        out_cur, leftover, old_style = html_import._clear_region(model, text)
+
+    assert out_cur is cursor
+    assert leftover is None
+    assert old_style == "CustomLead"
+    mock_drop.assert_called_once_with(cursor)
+    cursor.setPropertyValue.assert_any_call("ParaStyleName", "Standard")
+    mock_reset_char.assert_called_once_with(cursor, {})

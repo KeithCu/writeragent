@@ -15,6 +15,7 @@ import tempfile
 
 import uno
 
+from plugin.doc.text_helpers import iter_elements
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import (
@@ -27,7 +28,7 @@ from plugin.tests.testing_utils import (
 )
 from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
 from tests.writer.doc_builders import body_shape, list_redline_types
-from com.sun.star.awt.FontSlant import ITALIC
+from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
@@ -2354,3 +2355,121 @@ def test_header_docinfo_fixed_and_docstat_fields_roundtrip_uno(ctx, doc):
         assert tf.getPropertyValue("NumberingType") == 2
     pres = restored[4].getPresentation(False)
     assert pres in ("I", "II"), f"Unexpected ParagraphCount presentation: {pres!r}"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_set_does_not_bleed_last_paragraph_font_or_custom_style_uno(ctx, doc):
+    """page_set_header_footer_text clears leftover char formatting and custom style before import (PAGE-10, PARAGRAPH-04)."""
+
+    def _runs(text_obj):
+        out = []
+        for para in iter_elements(text_obj.createEnumeration()):
+            if not para.supportsService("com.sun.star.text.Paragraph"):
+                continue
+            row = [
+                (
+                    r.getString(),
+                    float(r.getPropertyValue("CharHeight")),
+                    float(r.getPropertyValue("CharWeight")),
+                )
+                for r in iter_elements(para.createEnumeration())
+                if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+            ]
+            out.append(row)
+        return out
+
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+
+    # 1. Whole-paragraph 8pt on line 2 must not bleed onto 12pt line 1.
+    header.setString("Acme LLP")
+    cur = header.createTextCursor()
+    cur.gotoEnd(False)
+    header.insertControlCharacter(cur, 0, False)
+    header.insertString(cur, "1 Main Street, Springfield", False)
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    cur.setPropertyValue("CharHeight", 8.0)
+    before_h1 = _runs(header)[0][0][1]
+    assert before_h1 > 8.0
+
+    got = _get(doc, ctx, "header")
+    assert got["status"] == "ok", got
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    after1 = _runs(_region_text(doc, "header"))
+    assert after1[0][0][1] == before_h1, after1
+
+    # 2. Trailing 8pt run on line 2 round-trips without bleeding onto line 1 or the prefix of line 2.
+    header = _region_text(doc, "header")
+    header.setString("")
+    cur = header.createTextCursor()
+    cur.setAllPropertiesToDefault()
+    header.insertString(cur, "Acme LLP", False)
+    header.insertControlCharacter(cur, 0, False)
+    header.insertString(cur, "1 Main Street, Springfield", False)
+    cur.gotoEnd(False)
+    cur.goLeft(len("Springfield"), True)
+    cur.setPropertyValue("CharHeight", 8.0)
+
+    got2 = _get(doc, ctx, "header")
+    assert got2["status"] == "ok", got2
+    res2 = _set(doc, ctx, "header", got2["content"])
+    assert res2["status"] == "ok", res2
+    after2 = _runs(_region_text(doc, "header"))
+    assert after2 == [
+        [("Acme LLP", before_h1, 100.0)],
+        [("1 Main Street, ", before_h1, 100.0), ("Springfield", 8.0, 100.0)],
+    ], after2
+
+    # 3. Bold last paragraph must not bleed bold onto line 1.
+    header = _region_text(doc, "header")
+    header.setString("")
+    cur = header.createTextCursor()
+    cur.setAllPropertiesToDefault()
+    header.insertString(cur, "Acme LLP", False)
+    header.insertControlCharacter(cur, 0, False)
+    header.insertString(cur, "Bold disclaimer", False)
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    cur.setPropertyValue("CharWeight", 150.0)
+
+    got3 = _get(doc, ctx, "header")
+    assert got3["status"] == "ok", got3
+    res3 = _set(doc, ctx, "header", got3["content"])
+    assert res3["status"] == "ok", res3
+    after3 = _runs(_region_text(doc, "header"))
+    assert after3[0][0][2] == 100.0, after3
+
+    # 4. Custom header style with FollowStyle == self does not stamp size/slant/colour onto a Header paragraph.
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    lead = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    fam.insertByName("HeaderLead", lead)
+    lead.setParentStyle("Header")
+    lead.setPropertyValue("FollowStyle", "HeaderLead")
+    lead.setPropertyValue("CharHeight", 20.0)
+    lead.setPropertyValue("CharPosture", ITALIC)
+    lead.setPropertyValue("CharColor", 0x336699)
+
+    header = _region_text(doc, "header")
+    header.setString("")
+    cur = header.createTextCursor()
+    cur.setAllPropertiesToDefault()
+    cur.setPropertyValue("ParaStyleName", "HeaderLead")
+    header.insertString(cur, "Firm Name", False)
+    header.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", "Header")
+    header.insertString(cur, "Address line", False)
+
+    got4 = _get(doc, ctx, "header")
+    assert got4["status"] == "ok", got4
+    res4 = _set(doc, ctx, "header", got4["content"])
+    assert res4["status"] == "ok", res4
+    paras4 = [p for p in iter_elements(_region_text(doc, "header").createEnumeration()) if p.getString()]
+    assert len(paras4) == 2, [p.getString() for p in paras4]
+    assert paras4[1].getPropertyValue("ParaStyleName") == "Header"
+    assert float(paras4[1].getPropertyValue("CharHeight")) == before_h1
+    assert paras4[1].getPropertyValue("CharPosture") == SLANT_NONE
+    assert int(paras4[1].getPropertyValue("CharColor")) == -1
