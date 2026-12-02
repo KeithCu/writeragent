@@ -1213,7 +1213,7 @@ def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, do
 @with_native_doc("writer")
 @roundtrip
 def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import _without_trailing_break
+    from plugin.writer.html_import import without_trailing_break
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -1233,14 +1233,14 @@ def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, do
     keep_after = _find_first(doc, "Keep after")
     rng = text.createTextCursorByRange(text.getStart())
     rng.gotoRange(keep_after.getStart(), True)
-    assert _without_trailing_break(rng) is rng
+    assert without_trailing_break(rng) is rng
 
     # Plain "Replace me\n" range trims the trailing break
     _seed_three_paras(doc)
     found = _find_first(doc, "Replace me")
     plain_rng = text.createTextCursorByRange(found.getStart())
     plain_rng.gotoNextParagraph(True)
-    trimmed = _without_trailing_break(plain_rng)
+    trimmed = without_trailing_break(plain_rng)
     assert trimmed is not plain_rng
     assert trimmed.getString() == "Replace me"
 
@@ -1740,7 +1740,7 @@ def test_full_document_keeps_trailing_inline_formula_paragraph_uno(ctx: Any, doc
 @with_native_doc("writer")
 @roundtrip
 def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ctx: Any, doc: Any) -> None:
-    """Replacing a bookmarked heading with Track Changes off leaves no empty leftover paragraph."""
+    """HTML replace over a range-bookmarked heading refuses untracked; carried point-bookmark replace drops the leftover paragraph."""
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -1767,14 +1767,37 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         cur.setPropertyValue("ParaStyleName", "Standard")
         text.insertString(cur, "Body text", False)
 
-        res = ApplyDocumentContent().execute(
+        # Untracked HTML replace over a range bookmark refuses naming it so cross-references are not broken.
+        res_refused = ApplyDocumentContent().execute(
             tctx,
             target="search",
             old_content="Target Heading",
             content=['<h1 data-lo-style="Heading 1">Renamed Heading</h1>'],
         )
+        assert res_refused.get("status") == "error", res_refused
+        assert res_refused.get("code") == "OBJECT_IN_REPLACE_RANGE", res_refused
+        assert "__RefHeading___1" in res_refused.get("message", ""), res_refused
+        assert doc.getBookmarks().hasByName("__RefHeading___1")
+        assert body_texts(doc.getText()) == ["Target Heading", "Body text"]
+
+        # Carrying a point bookmark in HTML replaces the heading cleanly with no empty leftover paragraph.
+        # (Use a normal name because Writer promotes __RefHeading___* to a full-paragraph CrossRefHeadingBookmark.)
+        doc.getBookmarks().getByName("__RefHeading___1").dispose()
+        pt_cur = text.createTextCursor()
+        pt_cur.gotoStart(False)
+        pt_bm = doc.createInstance("com.sun.star.text.Bookmark")
+        pt_bm.setName("bm_heading")
+        text.insertTextContent(pt_cur, pt_bm, False)
+
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Target Heading",
+            content=['<h1 data-lo-style="Heading 1"><a id="bm_heading"/>Renamed Heading</h1>'],
+        )
         assert res.get("status") == "ok", res
         assert body_texts(doc.getText()) == ["Renamed Heading", "Body text"]
+        assert doc.getBookmarks().hasByName("bm_heading")
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)

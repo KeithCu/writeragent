@@ -1352,6 +1352,10 @@ def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> 
             return se, False
         interior_punct = 0 < se.old_start < old_len and bool(se.new_text) and not se.new_text[0].isalnum()
         return se, not interior_punct
+    if not se.new_text and any(se.old_start <= off <= se.old_end for off in bm_offsets):
+        return se, True
+    if any(se.old_start < off < se.old_end for off in bm_offsets):
+        return se, True
     if se.old_end in bm_offsets and se.old_end < old_len and se.new_text.startswith(se.old_text):
         suffix = se.new_text[len(se.old_text) :]
         if suffix and not suffix[0].isalnum():

@@ -26,7 +26,7 @@ import uno
 from plugin.doc.text_helpers import FAILED, go_right, iter_elements, iter_portions
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
-from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE
+from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title
 
 log = logging.getLogger("writeragent.writer")
 
@@ -158,6 +158,29 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
 
     prop_str = ("|" + "|".join(props)) if props else ""
     return f"[[WA-FIELD:{field_nonce}:{title}{prop_str}]]"
+
+
+def restorable_field_title(field: Any) -> str:
+    """Return the HEADER_FIELD_SPECS span title for live UNO *field*, or '' if unsupported."""
+    if field is None:
+        return ""
+    return uno_read(lambda: header_field_title(field) or "", "")
+
+
+def carried_field_titles(html: str) -> frozenset[str]:
+    """Return restorable field span titles carried in *html*."""
+    if not html or not _FIELD_SPAN_OPEN_RE.search(html):
+        return frozenset()
+    found: set[str] = set()
+    for m in _FIELD_SPAN_OPEN_RE.finditer(html):
+        for attr_m in _ATTR_RE.finditer(m.group(0)):
+            if attr_m.group(1).lower() == "title":
+                val = attr_m.group(2) if attr_m.group(2) is not None else attr_m.group(3)
+                title = html_unescape(val).strip().lower()
+                if title in _FIELD_TITLE_TO_SERVICE:
+                    found.add(title)
+                break
+    return frozenset(found)
 
 
 def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:

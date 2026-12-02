@@ -217,6 +217,13 @@ def _graphic_named(graphics: Any, name: str) -> Any:
     )
 
 
+def carried_image_names(content: str) -> frozenset[str]:
+    """Return unescaped picture names carried as frame wrappers in *content*."""
+    if not content or "<img" not in content.lower():
+        return frozenset()
+    return frozenset(html_mod.unescape(m.group(2)) for m in _FRAME_IMAGE_RE.finditer(content))
+
+
 def capture_placeholder_images(model: Any, content: str) -> tuple[str, list[_KeptImage]]:
     """Swap each data-less image wrapper that names a picture of *model* for a text marker.
 

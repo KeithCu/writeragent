@@ -2367,7 +2367,7 @@ def test_paragraph_break_helpers_handle_crlf(brk):
     from plugin.writer.html_import import (
         _delete_preceding_break,
         _drop_leftover_paragraph,
-        _without_trailing_break,
+        without_trailing_break,
     )
 
     cur = MagicMock()
@@ -2396,7 +2396,7 @@ def test_paragraph_break_helpers_handle_crlf(brk):
     end.goLeft.return_value = True
     end.getString.return_value = brk
     text.createTextCursorByRange.side_effect = [start, end]
-    assert _without_trailing_break(rng) is start
+    assert without_trailing_break(rng) is start
 
 
 def test_drop_leftover_paragraph_keeps_break_of_trailing_bare_content():
@@ -2932,3 +2932,309 @@ def test_insert_content_at_position_refuses_when_undo_locked():
     assert exc_info.value.code == "UNDO_UNAVAILABLE"
     assert str(exc_info.value) == undo_unavailable_message("this insert")
     mock_end.assert_not_called()
+
+
+def _fake_enum(items):
+    it = iter(items)
+    buf = []
+
+    class _Enum:
+        def hasMoreElements(self):
+            if buf:
+                return True
+            try:
+                buf.append(next(it))
+                return True
+            except StopIteration:
+                return False
+
+        def nextElement(self):
+            return buf.pop(0) if buf else next(it)
+
+    return _Enum()
+
+
+def _fake_portion(kind: str, text: str = "", **props):
+    p = MagicMock()
+    p.getString.return_value = text
+    p.getPropertyValue.side_effect = lambda k: kind if k == "TextPortionType" else props.get(k)
+    if "contents" in props:
+        p.createContentEnumeration.side_effect = lambda _svc: _fake_enum(props["contents"])
+    else:
+        p.createContentEnumeration.side_effect = lambda _svc: _fake_enum([])
+    return p
+
+
+def _fake_frame_obj(service: str, name: str, *, clsid: str = ""):
+    obj = MagicMock()
+    obj.getName.return_value = name
+    obj.supportsService.side_effect = lambda s: s == service
+    obj.CLSID = clsid
+    return obj
+
+
+def _fake_para(portions, anchored=()):
+    para = MagicMock()
+    para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
+    para.createEnumeration.side_effect = lambda: _fake_enum(portions)
+    para.createContentEnumeration.side_effect = lambda _svc: _fake_enum(anchored)
+    return para
+
+
+def _fake_range_for_paras(paras, *, collapsed: bool = False):
+    text = MagicMock()
+    text.compareRegionStarts.return_value = 0 if collapsed else 1
+    rng = MagicMock()
+    rng.getText.return_value = text
+    cur = MagicMock()
+    cur.createEnumeration.side_effect = lambda: _fake_enum(paras)
+    text.createTextCursorByRange.return_value = cur
+    return rng
+
+
+def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
+    from plugin.writer import html_import
+
+    ann_field = MagicMock()
+    ann_field.getPropertyValue.side_effect = lambda k: "Alice" if k == "Author" else ""
+    bm_user = MagicMock()
+    bm_user.getName.return_value = "_Ref100"
+    bm_mcp = MagicMock()
+    bm_mcp.getName.return_value = "_mcp_abc123"
+    fn = MagicMock()
+    fn.supportsService.return_value = False
+    page_field = MagicMock()
+    page_field.supportsService.side_effect = lambda s: s == "com.sun.star.text.textfield.PageNumber"
+    xref_field = MagicMock()
+    xref_field.supportsService.return_value = False
+
+    frame_obj = _fake_frame_obj("com.sun.star.text.TextFrame", "Box1")
+    chart_obj = _fake_frame_obj(
+        "com.sun.star.text.TextEmbeddedObject",
+        "Object1",
+        clsid="12DCAE26-281F-416F-a234-c3086127382e",
+    )
+    pic_obj = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "SigPic")
+    at_para_pic = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "LogoPara")
+
+    para = _fake_para(
+        [
+            _fake_portion("Text", "Alpha "),
+            _fake_portion("Annotation", "", TextField=ann_field),
+            _fake_portion("Bookmark", "", Bookmark=bm_user),
+            _fake_portion("Bookmark", "", Bookmark=bm_mcp),
+            _fake_portion("Footnote", "1", Footnote=fn),
+            _fake_portion("TextField", "1", TextField=page_field),
+            _fake_portion("TextField", "Clause 4", TextField=xref_field),
+            _fake_portion("ContentControl", ""),
+            _fake_portion("TextFieldStart", ""),
+            _fake_portion("Frame", "", contents=[frame_obj, chart_obj, pic_obj]),
+        ],
+        anchored=[at_para_pic],
+    )
+    rng = _fake_range_for_paras([para])
+
+    items = html_import.inventory_range_objects(None, rng, check_sections=False)
+    kinds = [(obj.kind, obj.name) for obj in items]
+    assert kinds == [
+        ("comment", "Alice"),
+        ("bookmark", "_Ref100"),
+        ("footnote", ""),
+        ("field", "page-number"),
+        ("field", ""),
+        ("content_control", ""),
+        ("form_field", ""),
+        ("frame", "Box1"),
+        ("chart", "Object1"),
+        ("image", "SigPic"),
+    ]
+    # _mcp_* transient heading locators are skipped; AT_PARAGRAPH objects require opt-in flag.
+    assert not any(obj.name == "_mcp_abc123" for obj in items)
+    assert not any(obj.name == "LogoPara" for obj in items)
+
+    with_para = html_import.inventory_range_objects(
+        None, rng, check_sections=False, include_paragraph_anchored=True
+    )
+    assert any(obj.kind == "image" and obj.name == "LogoPara" for obj in with_para)
+
+
+def test_range_replace_lock_allows_carried_wrappers_and_refuses_uncarried_objects():
+    from plugin.writer import html_import
+
+    pic_obj = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "Pic1")
+    page_field = MagicMock()
+    page_field.supportsService.side_effect = lambda s: s == "com.sun.star.text.textfield.PageNumber"
+    pt_bm = MagicMock()
+    pt_bm.getName.return_value = "pt_mark"
+    rng = _fake_range_for_paras(
+        [
+            _fake_para(
+                [
+                    _fake_portion("Frame", "", contents=[pic_obj]),
+                    _fake_portion("TextField", "1", TextField=page_field),
+                    _fake_portion("Bookmark", "", Bookmark=pt_bm, IsCollapsed=True),
+                ]
+            )
+        ]
+    )
+
+    # Without wrappers, picture, field, and point bookmark are refused and named.
+    lock = html_import.range_replace_lock(None, [rng], content="<p>plain</p>", check_sections=False)
+    assert lock is not None
+    assert lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Pic1" in lock.message and "page-number" in lock.message and "pt_mark" in lock.message
+
+    # With anchor error code, code switches to OBJECT_IN_ANCHOR_RANGE.
+    anc_lock = html_import.range_replace_lock(
+        None, [rng], content="plain", code="OBJECT_IN_ANCHOR_RANGE", check_sections=False
+    )
+    assert anc_lock is not None and anc_lock.code == "OBJECT_IN_ANCHOR_RANGE"
+
+    # Carrying the image wrapper, restorable field span, and point-bookmark anchor allows the write.
+    carried = '<p><a id="pt_mark"/><span id="Pic1"><img src=""/></span> <span title="page-number">1</span></p>'
+    assert html_import.range_replace_lock(None, [rng], content=carried, check_sections=False) is None
+
+    # A range bookmark is still refused even if HTML carries <a id="...">, because import collapses it.
+    rng_bm = MagicMock()
+    rng_bm.getName.return_value = "rng_mark"
+    rng_with_span = _fake_range_for_paras(
+        [_fake_para([_fake_portion("Bookmark", "", Bookmark=rng_bm, IsCollapsed=False)])]
+    )
+    span_lock = html_import.range_replace_lock(
+        None, [rng_with_span], content='<p><a id="rng_mark"/>text</p>', check_sections=False
+    )
+    assert span_lock is not None and span_lock.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "rng_mark" in span_lock.message
+
+
+def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing():
+    from plugin.writer import html_import
+
+    def _make_section(
+        name: str,
+        *,
+        protected: bool = False,
+        visible: bool = True,
+        linked: bool = False,
+        doc_index: Any = None,
+        anchor_text: Any = None,
+        parent: Any = None,
+    ):
+        sec = MagicMock()
+        sec.getName.return_value = name
+        sec.getParentSection.return_value = parent
+        anchor = MagicMock()
+        anchor.getText.return_value = anchor_text
+        sec.getAnchor.return_value = anchor
+        file_link = MagicMock(FileURL="file:///src.odt" if linked else "")
+        props = {
+            "IsProtected": protected,
+            "IsVisible": visible,
+            "FileLink": file_link,
+            "DDECommandType": "",
+            "DocumentIndex": doc_index,
+        }
+        sec.getPropertyValue.side_effect = lambda k: props[k]
+        return sec
+
+    body_text = MagicMock()
+    body_text.compareRegionStarts.side_effect = lambda a, b: 1
+    body_text.compareRegionEnds.side_effect = lambda a, b: -1
+
+    def _doc_with(sec_map):
+        doc = MagicMock()
+        secs = MagicMock()
+        secs.hasElements.return_value = True
+        secs.getElementNames.return_value = tuple(sec_map.keys())
+        secs.getByName.side_effect = sec_map.__getitem__
+        doc.getTextSections.return_value = secs
+        return doc
+
+    def _rng(start_sec=None, end_sec=None):
+        start = MagicMock()
+        start.getPropertyValue.side_effect = lambda k: start_sec if k == "TextSection" else None
+        end = MagicMock()
+        end.getPropertyValue.side_effect = lambda k: end_sec if k == "TextSection" else None
+        r = MagicMock()
+        r.getStart.return_value = start
+        r.getEnd.return_value = end
+        r.getText.return_value = body_text
+        return r
+
+    # 1. Enclosed TOC -> DOCUMENT_INDEX (HEADINGS-06).
+    toc_idx = MagicMock()
+    toc_idx.getName.return_value = "Table of Contents1"
+    toc_sec = _make_section(
+        "Table of Contents1", protected=True, doc_index=toc_idx, anchor_text=body_text
+    )
+    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
+        lock_toc = html_import.section_lock(_doc_with({"Table of Contents1": toc_sec}), _rng())
+    assert lock_toc is not None
+    assert lock_toc.code == "DOCUMENT_INDEX"
+    assert "Table of Contents1" in lock_toc.message
+
+    # 2. Range running into a hidden section -> HIDDEN_SECTION when replacing=True (PAGE-04).
+    hid_sec = _make_section("SecHide", visible=False, anchor_text=body_text)
+    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
+        assert html_import.section_lock(_doc_with({"SecHide": hid_sec}), _rng(None, hid_sec), replacing=False) is None
+        lock_hid = html_import.section_lock(_doc_with({"SecHide": hid_sec}), _rng(None, hid_sec), replacing=True)
+    assert lock_hid is not None
+    assert lock_hid.code == "HIDDEN_SECTION"
+    assert "SecHide" in lock_hid.message
+
+    # 3. Enclosed linked section -> LINKED_SECTION (PAGE-05).
+    lnk_sec = _make_section("SecLink", linked=True, anchor_text=body_text)
+    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
+        lock_lnk = html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng())
+    assert lock_lnk is not None
+    assert lock_lnk.code == "LINKED_SECTION"
+    assert "SecLink" in lock_lnk.message
+
+    # 4. Crossing a plain section boundary -> SECTION_BOUNDARY when replacing=True, None when False (PAGE-05).
+    plain_sec = _make_section("SecPlain", anchor_text=body_text)
+    body_text_no_enclose = MagicMock()
+    body_text_no_enclose.compareRegionStarts.side_effect = lambda a, b: 1 if b is r_end else -1
+    r_start = MagicMock()
+    r_start.getPropertyValue.return_value = None
+    r_end = MagicMock()
+    r_end.getPropertyValue.side_effect = lambda k: plain_sec if k == "TextSection" else None
+    cross_rng = MagicMock()
+    cross_rng.getStart.return_value = r_start
+    cross_rng.getEnd.return_value = r_end
+    cross_rng.getText.return_value = body_text_no_enclose
+    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
+        assert html_import.section_lock(_doc_with({"SecPlain": plain_sec}), cross_rng, replacing=False) is None
+        lock_cross = html_import.section_lock(_doc_with({"SecPlain": plain_sec}), cross_rng, replacing=True)
+    assert lock_cross is not None
+    assert lock_cross.code == "SECTION_BOUNDARY"
+    assert "SecPlain" in lock_cross.message
+
+
+def test_plan_paragraph_edits_refuses_deleting_or_crossing_bookmark():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    bm = MagicMock()
+    bm.getName.return_value = "_Ref500"
+    portions = [
+        _fake_portion("Text", "Alpha "),
+        _fake_portion("Bookmark", "", Bookmark=bm, IsCollapsed=False, IsStart=True),
+        _fake_portion("Text", "the Goods"),
+        _fake_portion("Bookmark", "", Bookmark=bm, IsCollapsed=False, IsStart=False),
+        _fake_portion("Text", " tail"),
+    ]
+    parsed = html_import._parse_paragraph(MagicMock(), portions)
+
+    # Editing inside the bookmark stays allowed.
+    plan = html_import._plan_paragraph_edits(parsed, "Alpha the Products tail")
+    assert plan.ops
+
+    # Deleting the whole bookmarked range refuses naming _Ref500.
+    with pytest.raises(ToolExecutionError, match="_Ref500") as exc_del:
+        html_import._plan_paragraph_edits(parsed, "")
+    assert exc_del.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Replacing across both ends of the bookmark refuses naming _Ref500.
+    with pytest.raises(ToolExecutionError, match="_Ref500") as exc_cross:
+        html_import._plan_paragraph_edits(parsed, "Replaced")
+    assert exc_cross.value.code == "OBJECT_IN_REPLACE_RANGE"
