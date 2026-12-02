@@ -646,3 +646,17 @@ def test_vision_text_score_on_general_and_device_on_advanced() -> None:
     assert "lang" not in by_id
     assert by_id["label_quality"].get(f"{{{_DLG_NS}}}left") == by_id["label_ocr_backend"].get(f"{{{_DLG_NS}}}left")
     assert by_id["quality"].get(f"{{{_DLG_NS}}}left") == by_id["ocr_backend"].get(f"{{{_DLG_NS}}}left")
+
+
+def test_max_web_research_steps_sits_beside_max_tool_rounds(tmp_path: Path) -> None:
+    """Max Web Research Steps shares the first Sidebar Settings row to the right of Max Tool Rounds."""
+    xdl_path, _ = _generate_settings_xdl(tmp_path)
+    root = ET.parse(xdl_path).getroot()
+    by_id = {ctrl_id: el for el in root.iter() if (ctrl_id := el.get(f"{{{_DLG_NS}}}id"))}
+    rounds = by_id["chatbot__max_tool_rounds"]
+    steps = by_id["chatbot__max_web_research_steps"]
+    steps_label = by_id["label_chatbot__max_web_research_steps"]
+    assert steps.get(f"{{{_DLG_NS}}}page") == rounds.get(f"{{{_DLG_NS}}}page")
+    assert steps.get(f"{{{_DLG_NS}}}top") == rounds.get(f"{{{_DLG_NS}}}top")
+    rounds_right = int(rounds.get(f"{{{_DLG_NS}}}left") or 0) + int(rounds.get(f"{{{_DLG_NS}}}width") or 0)
+    assert rounds_right < int(steps_label.get(f"{{{_DLG_NS}}}left") or 0) < int(steps.get(f"{{{_DLG_NS}}}left") or 0)

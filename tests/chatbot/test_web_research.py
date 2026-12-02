@@ -1978,3 +1978,48 @@ def test_web_research_agent_keeps_partial_observations_and_step_budget():
     assert agent.run("q") == "ok"
     assert "results for alpha" in seen[1]
     assert "1 step(s) used" in seen[1]
+
+
+@pytest.mark.parametrize(
+    "deep, expected_steps",
+    [
+        pytest.param(False, 7, id="quick-uses-max-web-research-steps"),
+        pytest.param(True, 19, id="deep-keeps-max-tool-rounds"),
+    ],
+)
+def test_web_research_step_cap_config_key(deep: bool, expected_steps: int) -> None:
+    """Quick web research reads chatbot.max_web_research_steps; deep keeps chatbot.max_tool_rounds."""
+    from plugin.chatbot.web_research import WebResearchTool
+
+    ctx = _web_research_ctx()
+    captured: dict[str, int] = {}
+
+    def _fake_shallow(_ctx, _q, _hist, agent_params, **_kwargs):
+        captured["max_steps"] = agent_params.max_steps
+        return "ok"
+
+    def _fake_deep(_ctx, query_str, agent_params):
+        captured["max_steps"] = agent_params.max_steps
+        return "deep ok", query_str
+
+    def _cfg(key: str):
+        values = {
+            "chatbot.max_web_research_steps": 7,
+            "chatbot.max_tool_rounds": 19,
+            "chat_max_tokens": 2048,
+            "chatbot.web_research_browser": "off",
+        }
+        return values.get(key, 0)
+
+    with (
+        patch("plugin.framework.config.get_config", side_effect=_cfg),
+        patch("plugin.framework.config.get_api_config", return_value={"endpoint": "https://example.invalid/v1", "model": "m"}),
+        patch("plugin.chatbot.web_research.resolve_research_locale", return_value=("en_US", "english")),
+        patch("plugin.chatbot.web_research.resolve_context_window", return_value=32_768),
+        patch("plugin.chatbot.web_research._run_web_agent", side_effect=_fake_shallow),
+        patch("plugin.chatbot.web_research._run_deep_web_research", side_effect=_fake_deep),
+    ):
+        res = WebResearchTool().execute(ctx, query="step cap check", deep=deep)
+
+    assert res["status"] == "ok"
+    assert captured["max_steps"] == expected_steps

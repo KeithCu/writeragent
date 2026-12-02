@@ -680,6 +680,7 @@ def _web_research_cfg_get(**overrides):
         "chatbot.deep_research_concurrency": 10,
         "chatbot.deep_research_max_sub_queries": 10,
         "chatbot.max_tool_rounds": 10,
+        "chatbot.max_web_research_steps": 10,
         "chatbot.deep_research_quality_threshold": 0.5,
         "chatbot.web_cache_validity_days": 7,
         "chatbot.web_research_cache_jaccard_percent": 80,

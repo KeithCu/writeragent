@@ -16,6 +16,19 @@ config:
     max: 200
     widget: number
     label: Max Tool Rounds
+    inline: true
+
+  max_web_research_steps:
+    type: int
+    default: 10
+    min: 1
+    max: 200
+    widget: number
+    label: Max Web Research Steps
+    helper: "Step limit for quick web research. Deep research uses Max Tool Rounds."
+    label_x: 220
+    label_width: 130
+    x: 352
 
   extend_selection_max_tokens:
     type: int
