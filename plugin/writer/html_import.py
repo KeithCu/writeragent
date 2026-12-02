@@ -1546,7 +1546,10 @@ class _IsolateInlineImportCursor:
     to the surviving neighbour's direct look instead, applied to un-overridden imported runs,
     and both markers are removed afterward. When the deletion emptied the whole paragraph,
     *deleted_keep* supplies the uniform direct look captured before clearing and no markers
-    are inserted.
+    are inserted. Implemented as a class rather than ``@contextmanager`` because generator
+    context managers rewrite PyUNO exceptions via ``exc.__traceback__``
+    (``docs/framework/exception-policy.md``, enforced by
+    ``test_no_generator_contextmanager_in_uno_packages``).
     """
 
     def __init__(
@@ -2109,6 +2112,10 @@ def _insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str
     trail = _edge_inline_ws(inline_html[len(inline_html.rstrip()):])
     if lead:
         text.insertString(cursor, lead, False)
+    # SwHTMLParser::NextToken skips unknown start tags (like <mark>, <abbr>, <time>) before
+    # <body> as header metadata; prefixing <body> exits header mode without adding a paragraph.
+    if not core.lower().startswith("<body"):
+        core = f"<body>{core}"
     insert_html_fragment_at_cursor(cursor, core, wrap=False, advance=True)
     if trail:
         anchor = _insert_start_anchor(text, cursor)
