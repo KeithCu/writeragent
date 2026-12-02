@@ -1614,7 +1614,7 @@ class ApplyDocumentContent(ToolBase):
             if refused is not None:
                 return refused
             # Leave check_table_formatting=False here: selection write-back preserves merged
-            # tables (TABLES-05) and a selection spanning a table reports SELECTION_SPANS_TABLE.
+            # tables (TABLES-05); an enclosed formatted table on selection stays unrefused (follow-up).
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,

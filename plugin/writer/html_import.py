@@ -795,7 +795,7 @@ _HORI_LEFT = 3  # text::HoriOrientation::LEFT (StarWriter HTML import default)
 _HORI_FULL = 6  # text::HoriOrientation::FULL (TextTable.initialize default)
 _PARA_ADJUST_LEFT = 0
 _PARA_ADJUST_START = 5  # SvxAdjust::ParaStart (include/editeng/svxenum.hxx:79)
-_IMPORT_DEFAULT_BORDER = 18  # 0.05pt thin line set by TextTable.initialize
+_IMPORT_DEFAULT_BORDER = 18  # 0.18 mm (~0.5 pt) thin line set by TextTable.initialize
 
 
 def _direct_page_break(elem: Any, *, include_page_desc: bool = True) -> tuple[str, str] | None:
@@ -1059,7 +1059,7 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         elif doc_idx is not None:
             idx_name = _index_name(doc_idx, name)
             _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
-        elif _section_has_layout(section):
+        if _section_has_layout(section):
             _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
 
     text = uno_read(lambda: text_range.getText(), None)
@@ -1099,20 +1099,20 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
             # A nested plain section whose parent surrounds the range would be deleted while
             # its outer section survives; when its parent is also wholly enclosed (e.g.
             # Select-All over an unprotected body), both stay informational so whole-body
-            # replacement still succeeds. Check layout before nested_section so a nested
-            # formatted section is still caught under full_document=True.
+            # replacement still succeeds. Keep layout independent of nested_section so
+            # nested_section continues to block search/selection replaces.
             parent = uno_read(lambda: section.getParentSection(), None)
-            if _section_has_layout(section):
-                _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
-            elif parent is not None and uno_read(
+            if parent is not None and uno_read(
                 lambda: parent.getName() in start_names and parent.getName() in end_names, False
             ):
                 _add(RangeObject("nested_section", f"nested section {name!r}", name, "SECTION_BOUNDARY"))
             else:
                 _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
+            if _section_has_layout(section):
+                _add(RangeObject("formatted_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
 
     if start_names != end_names:
-        reported_names = {obj.name for obj in out}
+        reported_names = {obj.name for obj in out if obj.kind != "formatted_section"}
         for sec_name in dict.fromkeys((*start_names, *end_names)):
             if (sec_name in start_names) != (sec_name in end_names) and sec_name not in reported_names:
                 _add(RangeObject("section_boundary", f"section {sec_name!r}", sec_name, "SECTION_BOUNDARY"))

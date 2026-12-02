@@ -4268,6 +4268,53 @@ def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted
     assert res_sec.get("code") == "SECTION_BOUNDARY", res_sec
     assert "SecCols" in res_sec.get("message", ""), res_sec
 
+    # 2b. Search crossing into a two-column section (and enclosing a nested two-column section) refuses.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before cols"), ("Standard", "Cols one"), ("Standard", "Cols two")])
+    paras = body_paragraphs(text)
+    sec_cur = text.createTextCursorByRange(paras[1].getStart())
+    sec_cur.gotoRange(paras[2].getEnd(), True)
+    sec_b = doc.createInstance("com.sun.star.text.TextSection")
+    sec_b.setName("SecColsCross")
+    text.insertTextContent(sec_cur, sec_b, True)
+    tc_b = sec_b.getPropertyValue("TextColumns")
+    tc_b.setColumnCount(2)
+    sec_b.setPropertyValue("TextColumns", tc_b)
+    res_cross = tool.execute(
+        tctx,
+        target="search",
+        old_content="Before cols\nCols one",
+        content=["<p>Before cols</p>", "<p>Cols 1ne</p>"],
+    )
+    assert res_cross.get("code") == "SECTION_BOUNDARY", res_cross
+    assert "SecColsCross" in res_cross.get("message", ""), res_cross
+
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Outer one"), ("Standard", "Inner cols"), ("Standard", "Outer two")])
+    paras = body_paragraphs(text)
+    outer_cur = text.createTextCursorByRange(paras[0].getStart())
+    outer_cur.gotoRange(paras[2].getEnd(), True)
+    sec_outer = doc.createInstance("com.sun.star.text.TextSection")
+    sec_outer.setName("SecOuter")
+    text.insertTextContent(outer_cur, sec_outer, True)
+    paras = body_paragraphs(text)
+    inner_cur = text.createTextCursorByRange(paras[1].getStart())
+    inner_cur.gotoRange(paras[1].getEnd(), True)
+    sec_inner = doc.createInstance("com.sun.star.text.TextSection")
+    sec_inner.setName("SecInnerCols")
+    text.insertTextContent(inner_cur, sec_inner, True)
+    tc_i = sec_inner.getPropertyValue("TextColumns")
+    tc_i.setColumnCount(2)
+    sec_inner.setPropertyValue("TextColumns", tc_i)
+    res_nested = tool.execute(
+        tctx,
+        target="search",
+        old_content="Outer one\nInner cols\nOuter two",
+        content=["<p>Outer one</p>", "<p>Inner 1</p>", "<p>Outer two</p>"],
+    )
+    assert res_nested.get("code") == "SECTION_BOUNDARY", res_nested
+    assert "SecInnerCols" in res_nested.get("message", ""), res_nested
+
     # 3a. TABLES-10: RepeatHeadline alone is refused by full_document.
     _clear_body(doc)
     seed_styled_body(doc, [("Standard", "Before table"), ("Standard", "After table")])
