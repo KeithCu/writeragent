@@ -153,7 +153,8 @@ def test_stderr_drain_prevents_pipe_deadlock():
         out += chunk
     proc.wait(timeout=5)
     assert out.startswith(b"ok:hello")
-    assert len(drain.text()) >= 128 * 1024
+    # The child has exited, so stderr is at EOF; wait for the drain thread to read the rest.
+    assert len(drain.finish_text(timeout=5.0)) >= 128 * 1024
 
 def test_async_process_start_error():
     ap = AsyncProcess(["/path/to/nonexistent/executable/xyz123"])
