@@ -399,6 +399,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         raw = self.get_starttag_text() or ("<%s>" % tag)
         t = tag.lower()
         if self._box_div_depth > 0:
+            self._box_next = False
             if t == "div":
                 self._box_div_depth += 1
             para = self._para_of(attrs)
@@ -451,17 +452,18 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s/>" % tag)
         t = tag.lower()
-        if self._box_next:
-            self._box_next = False
-            if t == "div":
-                self._out.append(_strip_data_lo_attrs(raw))
-                return
         if self._box_div_depth > 0:
+            self._box_next = False
             para = self._para_of(attrs)
             if para is not None:
                 self.skipped_para.append(para)
             self._out.append(_strip_data_lo_attrs(raw))
             return
+        if self._box_next:
+            self._box_next = False
+            if t == "div":
+                self._out.append(_strip_data_lo_attrs(raw))
+                return
         if t in _CONTENT_TAGS:
             self._mark_filled()
         if self._table_depth == 0 and t == "hr":
@@ -489,6 +491,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         if self._box_div_depth > 0:
             if t == "div":
                 self._box_div_depth -= 1
+                if self._box_div_depth == 0:
+                    self._box_next = False
             self._out.append("</%s>" % tag)
             return
         if t == "table" and self._table_depth > 0:

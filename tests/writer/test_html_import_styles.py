@@ -1468,3 +1468,16 @@ def test_extract_block_lo_styles_skips_draw_textbox_blocks():
     assert extracted.list_styles == [None, None]
     summary = summarize_written_blocks(html)
     assert summary["paragraph_count"] == 2
+
+    # A nested draw:text-box inside an unswapped outer box must not leak _box_next to a later body <div>.
+    nested_html = (
+        '<div data-lo-style="Standard">'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p data-lo-style="Framecontents">Outer</p>'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p data-lo-style="Framecontents">Inner</p></div>'
+        '</div>Host.</div>'
+        '<div data-lo-style="Heading1">Next body block.</div>'
+    )
+    nested_extracted = extract_block_lo_styles(nested_html)
+    assert nested_extracted.styles == ["Standard", "Heading1"]

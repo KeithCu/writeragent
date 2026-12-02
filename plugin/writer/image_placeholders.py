@@ -21,13 +21,17 @@ import html as html_mod
 import logging
 import re
 import uuid
-from typing import Any, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, NoReturn
 
-from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions
+from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_elements
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import uno_same
+from plugin.framework.uno_context import supports_service, uno_same
+from .math.math_mml_export import OBJECT_REPLACEMENT, convert_starmath_to_latex, read_starmath
 from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
 from .record_changes import is_recording_changes, record_changes
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 log = logging.getLogger("writeragent.writer")
 
@@ -47,6 +51,8 @@ log = logging.getLogger("writeragent.writer")
 # in the pattern catches it, so the edit is not refused as "an image without its data".
 # _FRAME_IMAGE_RE shares FRAME_HEAD for header/footer writes (data-less or with data),
 # and html_export._FRAME_IMG_AHEAD shares it to match picture frames on export.
+# Leading newlines are optional because page-anchored frames and standalone lifted blocks
+# (such as a frame starting an exported fragment) appear at offset 0 with no prior newline.
 FRAME_HEAD = (
     r"(?:\n?<!--Next 'div' is emulating the top height of a draw:frame\.-->\s*"
     r'(?:<div style="height:[^"]*">(?:\s|&nbsp;|\xa0)*</div>)?)?'
@@ -71,11 +77,18 @@ _TEXTBOX_OPEN_RE = re.compile(
 _FLOATING_MATH_RE = re.compile(
     FRAME_HEAD
     + r'<div\b[^>]*\bid="([^"]+)"[^>]*>\s*'
-    + r'(?:\$\$[\s\S]*?\$\$|\$[^$]+\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))'
+    + r'(?P<math>\$\$[\s\S]*?\$\$|\$[^$]+\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\))'
     + r"\s*</div>"
     + _FRAME_TAIL,
     re.IGNORECASE,
 )
+_XML_ID_UNSAFE_RE = re.compile(r"[\n&<>.,;: %()\[\]/\\+]")
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_BLOCK_TAG_RE = re.compile(
+    r"</?(?:p|div|li|tr|td|th|h[1-6]|br|hr|table|ul|ol|blockquote|pre)\b[^>]*>",
+    re.IGNORECASE,
+)
+_ANY_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _frame_image_re(img: str) -> re.Pattern[str]:
@@ -129,10 +142,14 @@ class _KeptImage(NamedTuple):
     linked: bool = False
 
 
+FrameKind = Literal["frame", "shape", "embedded"]
+KeptKind = Literal["image", "frame", "shape", "embedded"]
+
+
 class _KeptFrame(NamedTuple):
     marker: str
     name: str
-    kind: str  # "frame", "shape", or "embedded"
+    kind: FrameKind
     original: Any
     anchor: Any
     transferable: Any
@@ -174,11 +191,15 @@ def _refuse_lost_images(model: Any, missing: list[str]) -> NoReturn:
     unknown: list[str] = []
     if missing:
         objects = uno_read(lambda: model.getEmbeddedObjects(), None)
-        draw_shapes = _draw_shapes_by_name(model, skip_frame_shape=True)
+        embedded_ids = _container_id_map(objects)
+        draw_shapes = _draw_shapes_by_id(model, skip_frame_shape=True)
         for name in missing:
-            if objects is not None and uno_read(lambda n=name: objects.hasByName(n), False):
+            xhtml_id = _xhtml_object_id(name)
+            if xhtml_id in embedded_ids or (
+                objects is not None and uno_read(lambda n=name: objects.hasByName(n), False)
+            ):
                 embedded.append(name)
-            elif name in draw_shapes:
+            elif xhtml_id in draw_shapes:
                 draw_pics.append(name)
             else:
                 unknown.append(name)
@@ -268,23 +289,210 @@ def _named_in(container: Any, name: str) -> Any:
     )
 
 
-def _draw_shapes_by_name(model: Any, *, skip_frame_shape: bool = False) -> dict[str, Any]:
-    """Return ``{name: shape}`` for shapes on *model*'s draw page (empty on failure)."""
-    def _collect() -> dict[str, Any]:
+def _xhtml_object_id(name: str) -> str:
+    """Mirror odf2xhtml's ``@draw:name`` sanitizer (export/common/body.xsl:84-97)."""
+    safe = _XML_ID_UNSAFE_RE.sub("_", name)
+    return f"a_{safe}" if safe[:1] in "123456789" else safe
+
+
+def _container_id_map(container: Any) -> dict[str, list[tuple[str, Any]]]:
+    """Return ``{xhtml_id: [(real_name, obj), ...]}`` for a named UNO container."""
+    if container is None:
+        return {}
+
+    def _collect() -> dict[str, list[tuple[str, Any]]]:
+        out: dict[str, list[tuple[str, Any]]] = {}
+        for real_name in container.getElementNames():
+            if real_name:
+                out.setdefault(_xhtml_object_id(real_name), []).append(
+                    (real_name, container.getByName(real_name))
+                )
+        return out
+
+    return uno_read(_collect, {})
+
+
+def _draw_shapes_by_id(model: Any, *, skip_frame_shape: bool = False) -> dict[str, list[tuple[str, Any]]]:
+    """Return ``{xhtml_id: [(real_name, shape), ...]}`` for shapes on *model*'s draw page."""
+    def _collect() -> dict[str, list[tuple[str, Any]]]:
         page = model.getDrawPage()
         if page is None:
             return {}
-        out: dict[str, Any] = {}
+        out: dict[str, list[tuple[str, Any]]] = {}
         for idx in range(page.getCount()):
             shape = page.getByIndex(idx)
             if skip_frame_shape and shape.getShapeType() == "FrameShape":
                 continue
-            name = shape.getName()
-            if name and name not in out:
-                out[name] = shape
+            real_name = shape.getName()
+            if real_name:
+                out.setdefault(_xhtml_object_id(real_name), []).append((real_name, shape))
         return out
 
     return uno_read(_collect, {})
+
+
+def _resolve_unique_id(
+    raw_id: str,
+    id_map: dict[str, list[tuple[str, Any]]],
+    *,
+    container: Any = None,
+    kind_label: str = "frame",
+) -> tuple[str, Any] | None:
+    """Resolve exported XHTML *raw_id* to ``(real_name, obj)``; refuse ambiguous collisions."""
+    matches = id_map.get(_xhtml_object_id(raw_id))
+    if matches:
+        if len(matches) > 1:
+            names = ", ".join(repr(n) for n, _obj in matches)
+            raise ToolExecutionError(
+                f"Cannot keep {kind_label} id {raw_id!r} because multiple objects map to it ({names}). "
+                "Rename one of them so every frame and shape has a unique name."
+            )
+        return matches[0]
+    if container is not None:
+        obj = _named_in(container, raw_id)
+        if obj is not None:
+            return raw_id, obj
+    return None
+
+
+def _normalize_plain_text(text: str) -> str:
+    return " ".join(text.replace(OBJECT_REPLACEMENT, "").split())
+
+
+def _html_plain_text(inner_html: str) -> str:
+    """Extract normalized plain text from a frame wrapper's inner HTML."""
+    from .html_import_styles import strip_export_list_labels  # cycle: html_import_styles -> html_export -> image_placeholders
+
+    text = _HTML_COMMENT_RE.sub("", inner_html)
+    text = strip_export_list_labels(text)
+    text = _BLOCK_TAG_RE.sub(" ", text)
+    text = _ANY_TAG_RE.sub("", text)
+    return _normalize_plain_text(html_mod.unescape(text))
+
+
+def _xtext_plain_text(xtext: Any) -> str:
+    """Return normalized plain text of *xtext*, descending into tables and nested frames."""
+    blocks: list[str] = []
+
+    def _walk(container_text: Any) -> None:
+        enum = uno_read(lambda t=container_text: t.createEnumeration(), None)
+        yielded = False
+        if enum is not None:
+            for el in iter_elements(enum):
+                yielded = True
+                if supports_service(el, "com.sun.star.text.TextTable"):
+                    for cell_name in uno_read(lambda tbl=el: tbl.getCellNames(), ()):
+                        cell = uno_read(lambda tbl=el, cn=cell_name: tbl.getCellByName(cn), None)
+                        if cell is not None:
+                            _walk(cell)
+                    continue
+                p_enum = uno_read(lambda p=el: p.createEnumeration(), None)
+                saw_portion = False
+                para_chunks: list[str] = []
+                if p_enum is not None:
+                    for portion in iter_elements(p_enum):
+                        saw_portion = True
+                        ptype = uno_read(lambda p=portion: p.getPropertyValue("TextPortionType"), "")
+                        if ptype == "Frame":
+                            if para_chunks:
+                                blocks.append("".join(para_chunks))
+                                para_chunks = []
+                            f_enum = uno_read(
+                                lambda p=portion: p.createContentEnumeration("com.sun.star.text.TextContent"),
+                                None,
+                            )
+                            for content_obj in iter_elements(f_enum):
+                                if supports_service(content_obj, "com.sun.star.text.TextFrame"):
+                                    child_text = uno_read(lambda o=content_obj: o.getText(), None)
+                                    if child_text is not None:
+                                        _walk(child_text)
+                        else:
+                            chunk = uno_read(lambda p=portion: p.getString(), "")
+                            if chunk:
+                                para_chunks.append(chunk)
+                if para_chunks:
+                    blocks.append("".join(para_chunks))
+                elif not saw_portion:
+                    chunk = uno_read(lambda p=el: p.getString(), "")
+                    if chunk:
+                        blocks.append(chunk)
+        if not yielded:
+            raw = uno_read(lambda t=container_text: t.getString(), "")
+            if raw:
+                blocks.append(raw)
+
+    _walk(xtext)
+    return _normalize_plain_text(" ".join(blocks))
+
+
+def _frame_inner_unchanged(obj: Any, kind: FrameKind, inner_html: str) -> bool:
+    """True when a text frame or text shape's written inner HTML matches its live UNO text."""
+    xtext = None
+    if kind == "shape" and uno_read(lambda: obj.getPropertyValue("TextBox"), False) is True:
+        tb = uno_read(lambda: obj.getPropertyValue("TextBoxContent"), None)
+        if tb is not None:
+            xtext = uno_read(lambda: tb.getText(), None)
+    if xtext is None:
+        xtext = uno_read(lambda: obj.getText(), None)
+    if xtext is None:
+        return False
+    return _html_plain_text(inner_html) == _xtext_plain_text(xtext)
+
+
+def _strip_math_delimiters(tex: str) -> str:
+    raw = html_mod.unescape(tex).strip()
+    for open_d, close_d in (("$$", "$$"), (r"\[", r"\]"), (r"\(", r"\)"), ("$", "$")):
+        if raw.startswith(open_d) and raw.endswith(close_d) and len(raw) >= len(open_d) + len(close_d):
+            raw = raw[len(open_d):-len(close_d)]
+            break
+    return " ".join(raw.split())
+
+
+def _floating_math_unchanged(obj: Any, raw_math_html: str, ctx: Any) -> bool:
+    """True when a floating math wrapper's TeX still matches the embedded object's formula."""
+    written = _strip_math_delimiters(raw_math_html)
+    starmath = read_starmath(obj)
+    if not starmath:
+        return False
+    if written == " ".join(starmath.split()):
+        return True
+    if ctx is None:
+        return False
+    res = convert_starmath_to_latex(ctx, starmath)
+    return bool(res.ok and res.latex is not None and written == " ".join(res.latex.split()))
+
+
+_FRAME_SERVICES: dict[Literal["frame", "embedded"], str] = {
+    "frame": "com.sun.star.text.TextFrame",
+    "embedded": "com.sun.star.text.TextEmbeddedObject",
+}
+
+
+def _selection_is_target(controller: Any, target: Any, *, name: str, kind: FrameKind) -> bool:
+    """True when *controller*'s live selection actually moved to *target*.
+
+    SwXTextView::select returns True even when GotoFly fails (such as a frame in hidden text
+    or a hidden tracked deletion; sw/source/uibase/uno/unotxvw.cxx:175-183).
+    SwXTextView::getSelection returns a single-item ShapeCollection for drawing shapes, and
+    returns a SwXTextFrame / SwXTextEmbeddedObject wrapper whose identity can differ from
+    the caller's proxy (unotxvw.cxx:256-335), so fly and OLE selections also match by their
+    unique Writer container name.
+    """
+    sel = uno_read(lambda: controller.getSelection(), None)
+    if sel is None:
+        return False
+    if uno_read(lambda: uno_same(sel, target), False) is True:
+        return True
+    if kind == "shape":
+        return (
+            supports_service(sel, "com.sun.star.drawing.ShapeCollection")
+            and uno_read(lambda: sel.getCount(), 0) == 1
+            and uno_read(lambda: uno_same(sel.getByIndex(0), target), False) is True
+        )
+    return (
+        supports_service(sel, _FRAME_SERVICES[kind])
+        and uno_read(lambda: sel.getName(), None) == name
+    )
 
 
 def _matching_tag_end(html: str, tag: str, start_pos: int, depth: int) -> int | None:
@@ -301,52 +509,63 @@ def _matching_tag_end(html: str, tag: str, start_pos: int, depth: int) -> int | 
 
 
 def _capture_frame_wrappers(
-    model: Any, content: str, nonce: str,
+    model: Any, content: str, nonce: str, *, ctx: Any = None,
 ) -> tuple[str, list[_KeptFrame]]:
-    """Swap text-frame, text-shape, and floating-math wrappers naming existing objects for markers.
+    """Swap unchanged text-frame, text-shape, and floating-math wrappers for markers.
 
-    Runs before image-placeholder swapping so an image inside a caption frame or a nested
-    frame travels with its outer frame rather than being treated as a standalone body image.
-    Page-anchored wrappers are dropped outright without a marker so they neither duplicate
-    nor leave a leading empty paragraph.
+    Runs before image-placeholder swapping so an image inside an unchanged caption frame or
+    nested frame travels with its outer frame rather than being treated as a standalone body
+    image. Wrappers whose inner text or formula was edited are left untouched so the edit
+    imports normally instead of being silently discarded. Page-anchored wrappers with
+    unchanged content are dropped outright without a marker so they neither duplicate nor
+    leave a leading empty paragraph.
     """
-    pending: list[tuple[str, str, str, Any, Any]] = []
+    pending: list[tuple[str, str, FrameKind, Any, Any]] = []
     swapped = content
 
     if "draw:text-box" in swapped:
         text_frames = uno_read(lambda: model.getTextFrames(), None)
-        draw_shapes = _draw_shapes_by_name(model, skip_frame_shape=True)
+        frame_ids = _container_id_map(text_frames)
+        draw_shapes = _draw_shapes_by_id(model, skip_frame_shape=True)
         chunks: list[str] = []
         pos = 0
         for match in _TEXTBOX_OPEN_RE.finditer(swapped):
             if match.start() < pos:
                 continue
             tag = match.group(1).lower()
-            name = html_mod.unescape(match.group(2))
+            raw_id = html_mod.unescape(match.group(2))
             inner_self_closing = match.group(0).rstrip().endswith("/>")
             depth = (1 if inner_self_closing else 2) if tag == "div" else 1
-            end = _matching_tag_end(swapped, tag, match.end(), depth)
-            if end is None:
+            tag_end = _matching_tag_end(swapped, tag, match.end(), depth)
+            if tag_end is None:
                 continue
+            inner_html = "" if inner_self_closing else swapped[match.end():tag_end]
+            end = tag_end
             tail = _FRAME_TAIL_RE.match(swapped, end)
             if tail is not None:
                 end = tail.end()
             # Prefer a non-FrameShape on the draw page so a shape with an attached TextBox
             # is kept as its owning shape rather than its hidden frame.
-            if name in draw_shapes:
-                kind, obj = "shape", draw_shapes[name]
+            resolved = _resolve_unique_id(raw_id, draw_shapes, kind_label="shape")
+            kind: FrameKind
+            if resolved is not None:
+                real_name, obj = resolved
+                kind = "shape"
             else:
-                obj = _named_in(text_frames, name)
+                resolved = _resolve_unique_id(raw_id, frame_ids, container=text_frames, kind_label="frame")
+                if resolved is None:
+                    continue
+                real_name, obj = resolved
                 kind = "frame"
-            if obj is None:
-                continue
             anchor = uno_read(lambda target=obj: target.getPropertyValue("AnchorType"), None)
             if anchor is None:
+                continue
+            if not _frame_inner_unchanged(obj, kind, inner_html):
                 continue
             chunks.append(swapped[pos:match.start()])
             if anchor.value != "AT_PAGE":
                 marker = "wa%sfrm%d" % (nonce, len(pending))
-                pending.append((marker, name, kind, obj, anchor))
+                pending.append((marker, real_name, kind, obj, anchor))
                 chunks.append(marker)
             pos = end
         if chunks:
@@ -355,19 +574,23 @@ def _capture_frame_wrappers(
 
     if "is a draw:frame." in swapped and _FLOATING_MATH_RE.search(swapped):
         embedded = uno_read(lambda: model.getEmbeddedObjects(), None)
+        embedded_ids = _container_id_map(embedded)
 
         def _swap_math(match: re.Match[str]) -> str:
-            name = html_mod.unescape(match.group(1))
-            obj = _named_in(embedded, name)
-            if obj is None:
+            raw_id = html_mod.unescape(match.group(1))
+            resolved = _resolve_unique_id(raw_id, embedded_ids, container=embedded, kind_label="formula")
+            if resolved is None:
                 return match.group(0)
+            real_name, obj = resolved
             anchor = uno_read(lambda target=obj: target.getPropertyValue("AnchorType"), None)
             if anchor is None or anchor.value == "AS_CHARACTER":
+                return match.group(0)
+            if not _floating_math_unchanged(obj, match.group("math"), ctx):
                 return match.group(0)
             if anchor.value == "AT_PAGE":
                 return ""
             marker = "wa%sfrm%d" % (nonce, len(pending))
-            pending.append((marker, name, "embedded", obj, anchor))
+            pending.append((marker, real_name, "embedded", obj, anchor))
             return marker
 
         swapped = _FLOATING_MATH_RE.sub(_swap_math, swapped)
@@ -379,9 +602,11 @@ def _capture_frame_wrappers(
     controller = uno_read(lambda: model.getCurrentController(), None)
     if controller is not None:
         with KeepViewSelection(controller):
-            for idx, (_marker, _name, _kind, obj, _anchor) in enumerate(pending):
-                def _grab(target: Any = obj) -> Any:
+            for idx, (_marker, name, kind, obj, _anchor) in enumerate(pending):
+                def _grab(target: Any = obj, target_name: str = name, target_kind: FrameKind = kind) -> Any:
                     controller.select(target)
+                    if not _selection_is_target(controller, target, name=target_name, kind=target_kind):
+                        return None
                     return controller.getTransferable()
 
                 transferables[idx] = uno_read(_grab, None)
@@ -393,8 +618,10 @@ def _capture_frame_wrappers(
     return swapped, kept_frames
 
 
-def capture_placeholder_images(model: Any, content: str) -> tuple[str, list[KeptPlaceholder]]:
-    """Swap data-less image wrappers and existing frame wrappers in *content* for text markers.
+def capture_placeholder_images(
+    model: Any, content: str, *, ctx: Any = None,
+) -> tuple[str, list[KeptPlaceholder]]:
+    """Swap data-less image wrappers and unchanged frame wrappers in *content* for text markers.
 
     Runs BEFORE the edit deletes anything: pictures and frame transferables are captured now,
     while the originals still exist (with review off, deleting their paragraph disposes of them).
@@ -408,7 +635,7 @@ def capture_placeholder_images(model: Any, content: str) -> tuple[str, list[Kept
     ):
         return content, []
     nonce = uuid.uuid4().hex[:8]
-    swapped, kept_frames = _capture_frame_wrappers(model, content, nonce)
+    swapped, kept_frames = _capture_frame_wrappers(model, content, nonce, ctx=ctx)
     kept: list[KeptPlaceholder] = list(kept_frames)
     if not _EMPTY_IMG_RE.search(swapped):
         return swapped, kept
@@ -552,20 +779,21 @@ def restore_region_images(model: Any, images: list[_RegionImage]) -> None:
         )
 
 
-def _exists_in_model(model: Any, name: str, kind: str) -> bool:
+_CONTAINER_GETTERS: dict[Literal["image", "frame", "embedded"], Callable[[Any], Any]] = {
+    "image": lambda m: m.getGraphicObjects(),
+    "frame": lambda m: m.getTextFrames(),
+    "embedded": lambda m: m.getEmbeddedObjects(),
+}
+
+
+def _exists_in_model(model: Any, name: str, kind: KeptKind) -> bool:
     if kind == "shape":
-        return name in _draw_shapes_by_name(model, skip_frame_shape=True)
-    container = (
-        model.getGraphicObjects()
-        if kind == "image"
-        else model.getTextFrames()
-        if kind == "frame"
-        else model.getEmbeddedObjects()
-    )
-    return bool(container.hasByName(name))
+        shapes = _draw_shapes_by_id(model, skip_frame_shape=True).get(_xhtml_object_id(name), ())
+        return any(real_name == name for real_name, _obj in shapes)
+    return bool(_CONTAINER_GETTERS[kind](model).hasByName(name))
 
 
-def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: str = "image") -> bool:
+def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: KeptKind = "image") -> bool:
     """True when the edit removed *original*: missing from its container or disposed
     (review off), or Accept All would remove it under a pending tracked deletion (review on).
     Anything else stays in place and must not be duplicated, e.g. a search replace of the text
@@ -599,19 +827,39 @@ def _deleted_by_the_edit(model: Any, original: Any, name: str, *, kind: str = "i
     return table is not None and table_is_all_deleted(model, table)
 
 
+def _same_paragraph(range_a: Any, range_b: Any) -> bool:
+    """True when *range_a* and *range_b* start in the same paragraph of the same XText."""
+    def _check() -> bool:
+        text_a = range_a.getText()
+        text_b = range_b.getText()
+        if uno_same(text_a, text_b) is not True:
+            return False
+        cur_a = text_a.createTextCursorByRange(range_a.getStart())
+        cur_b = text_b.createTextCursorByRange(range_b.getStart())
+        cur_a.gotoStartOfParagraph(False)
+        cur_b.gotoStartOfParagraph(False)
+        return bool(text_a.compareRegionStarts(cur_a, cur_b) == 0)
+
+    return uno_read(_check, False) is True
+
+
 def _reattach_if_drifted(model: Any, item: KeptPlaceholder, found: Any) -> None:
-    """Snap a surviving AT_CHARACTER fly back to its marker offset after a leftover-paragraph join."""
+    """Snap a surviving AT_CHARACTER fly back to its marker offset after a leftover-paragraph join.
+
+    Skipped while Track Changes is recording because Writer's SetFlyFrameAttr anchor move is
+    untracked, so Reject All would not return the fly to its prior offset (FRAMES-02 therefore
+    remains open while recording). Restricted to anchors still in *found*'s paragraph so
+    writing a block elsewhere never steals an AT_CHARACTER object from its original paragraph.
+    """
     if item.anchor.value != "AT_CHARACTER" or is_recording_changes(model):
         return
     # SwXShape::attach re-adds to the DrawPage rather than re-anchoring an existing shape.
     if isinstance(item, _KeptFrame) and item.kind == "shape":
         return
     cur_anchor = uno_read(lambda: item.original.getAnchor(), None)
-    if cur_anchor is None:
+    if cur_anchor is None or not _same_paragraph(cur_anchor, found):
         return
     found_text = found.getText()
-    if uno_read(lambda: uno_same(cur_anchor.getText(), found_text), False) is not True:
-        return
     if uno_read(lambda: found_text.compareRegionStarts(cur_anchor.getStart(), found.getStart()), 0) == 0:
         return
     try:
@@ -629,15 +877,27 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
     # Resolve every marker first so a missing marker raises with nothing half-restored;
     # restore only on the normal path (the failure path deliberately does not insert objects,
     # because callers run under an atomic undo).
-    plans: list[tuple[KeptPlaceholder, Any, bool]] = []
+    plans: list[tuple[KeptPlaceholder, Any, bool, bool]] = []
     for item in kept:
-        kind = item.kind if isinstance(item, _KeptFrame) else "image"
+        kind: KeptKind = item.kind if isinstance(item, _KeptFrame) else "image"
         search.SearchString = item.marker
         found = model.findFirst(search)
-        insert = (
+        deleted = (
             item.anchor.value != "AT_PAGE"
             and _deleted_by_the_edit(model, item.original, item.name, kind=kind)
         )
+        insert = deleted
+        # A surviving frame written into a different paragraph (such as copying a box to
+        # target='end' or after another clause) pastes a copy there while leaving the original.
+        if (
+            not insert
+            and found is not None
+            and isinstance(item, _KeptFrame)
+            and item.anchor.value != "AT_PAGE"
+        ):
+            cur_anchor = uno_read(lambda orig=item.original: orig.getAnchor(), None)
+            if cur_anchor is not None and not _same_paragraph(cur_anchor, found):
+                insert = True
         if found is None:
             if insert:
                 raise ToolExecutionError(f"Kept {kind} {item.name!r} marker not found after import")
@@ -645,16 +905,16 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
             continue
         if insert and isinstance(item, _KeptFrame) and item.transferable is None:
             raise ToolExecutionError(f"Kept {kind} {item.name!r} could not be captured for restore")
-        plans.append((item, found, insert))
+        plans.append((item, found, insert, deleted))
 
-    needs_controller = any(insert and isinstance(item, _KeptFrame) for item, _found, insert in plans)
+    needs_controller = any(insert and isinstance(item, _KeptFrame) for item, _found, insert, _deleted in plans)
     controller = uno_read(lambda: model.getCurrentController(), None) if needs_controller else None
     if needs_controller and controller is None:
         raise ToolExecutionError("Document view controller unavailable to restore kept frame")
 
     selection_guard: Any = KeepViewSelection(controller) if needs_controller else contextlib.nullcontext()
     with selection_guard:
-        for item, found, insert in plans:
+        for item, found, insert, deleted in plans:
             if not insert:
                 # The original is still where it was (page-anchored, or outside what the edit
                 # replaced): snap any drifted AT_CHARACTER anchor back, apply any link change,
@@ -666,6 +926,11 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
                 continue
             if isinstance(item, _KeptFrame):
                 assert controller is not None
+                before_names = (
+                    set(uno_read(lambda: model.getTextFrames().getElementNames(), ()))
+                    if deleted and item.kind == "frame"
+                    else None
+                )
                 controller.select(found)
                 if is_recording_changes(model):
                     # Keep the pasted frame's untouched internal text out of Track Changes.
@@ -673,6 +938,16 @@ def _restore_image_placeholders(model: Any, kept: list[KeptPlaceholder]) -> None
                         controller.insertTransferable(item.transferable)
                 else:
                     controller.insertTransferable(item.transferable)
+                if before_names is not None:
+                    after_names = set(uno_read(lambda: model.getTextFrames().getElementNames(), ()))
+                    added = after_names - before_names
+                    if len(added) == 1:
+                        new_name = next(iter(added))
+                        if new_name != item.name:
+                            try:
+                                model.getTextFrames().getByName(new_name).setName(item.name)  # taken while pending deletion
+                            except Exception as exc:
+                                reraise_if_disposed(exc)
                 if found.getString() == item.marker:
                     found.setString("")
                 continue
@@ -715,6 +990,7 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
 
     _model: Any
     _content: str
+    _ctx: Any
     _pre_swapped: tuple[str, list[KeptPlaceholder]] | None
     _kept: list[KeptPlaceholder]
 
@@ -723,10 +999,12 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
         model: Any,
         content: str,
         *,
+        ctx: Any = None,
         pre_swapped: tuple[str, list[KeptPlaceholder]] | None = None,
     ) -> None:
         self._model = model
         self._content = content
+        self._ctx = ctx
         self._pre_swapped = pre_swapped
         self._kept = []
 
@@ -734,7 +1012,7 @@ class keep_placeholder_images:  # Named like a function: callers write ``with ke
         swapped, self._kept = (
             self._pre_swapped
             if self._pre_swapped is not None
-            else capture_placeholder_images(self._model, self._content)
+            else capture_placeholder_images(self._model, self._content, ctx=self._ctx)
         )
         return swapped
 

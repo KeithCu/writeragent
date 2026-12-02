@@ -2968,3 +2968,19 @@ def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
             leftover.setString.assert_called_once_with("")
         else:
             leftover.setString.assert_not_called()
+
+
+def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import field_restore, html_import
+
+    nonce = "abc12345"
+    token = f"[[WA-EMPTY:{nonce}]]"
+    fake_match = MagicMock()
+    fake_match.group.return_value = token
+    with patch.object(field_restore, "find_tokens", return_value=[(MagicMock(), fake_match)]):
+        with pytest.raises(ToolExecutionError, match=r"WA-EMPTY:abc12345"):
+            html_import._raise_if_import_tokens_left(MagicMock(), nonce, model=MagicMock())
+
+    with patch.object(field_restore, "find_tokens", return_value=[]):
+        html_import._raise_if_import_tokens_left(MagicMock(), nonce, model=MagicMock())

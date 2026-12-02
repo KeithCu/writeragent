@@ -622,40 +622,58 @@ def _frame_doc(frames=(), shapes=(), embedded=()):
     model = MagicMock()
     model.getGraphicObjects.return_value.hasByName.return_value = False
     frame_map = {}
-    for name, anchor in frames:
+    for spec in frames:
+        name, anchor = spec[0], spec[1]
+        body_text = spec[2] if len(spec) > 2 else ""
         obj = MagicMock()
         obj.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        obj.getText.return_value.createEnumeration.return_value = None
+        obj.getText.return_value.getString.return_value = body_text
         frame_map[name] = obj
     tf = model.getTextFrames.return_value
+    tf.getElementNames.return_value = list(frame_map.keys())
     tf.hasByName.side_effect = lambda name: name in frame_map
     tf.getByName.side_effect = lambda name: frame_map[name]
 
     shape_objs = []
-    for name, shape_type, anchor in shapes:
+    for spec in shapes:
+        name, shape_type, anchor = spec[0], spec[1], spec[2]
+        body_text = spec[3] if len(spec) > 3 else ""
         s = MagicMock()
         s.getName.return_value = name
         s.getShapeType.return_value = shape_type
-        s.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        s.getPropertyValue.side_effect = lambda p, a=anchor: (
+            SimpleNamespace(value=a) if p == "AnchorType" else (False if p == "TextBox" else None)
+        )
+        s.getText.return_value.createEnumeration.return_value = None
+        s.getText.return_value.getString.return_value = body_text
         shape_objs.append(s)
     dp = model.getDrawPage.return_value
     dp.getCount.return_value = len(shape_objs)
     dp.getByIndex.side_effect = lambda idx: shape_objs[idx]
 
     emb_map = {}
-    for name, anchor in embedded:
+    for spec in embedded:
+        name, anchor = spec[0], spec[1]
+        formula = spec[2] if len(spec) > 2 else ""
         e = MagicMock()
         e.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        e.getEmbeddedObject.return_value.Formula = formula
         emb_map[name] = e
     em = model.getEmbeddedObjects.return_value
+    em.getElementNames.return_value = list(emb_map.keys())
     em.hasByName.side_effect = lambda name: name in emb_map
     em.getByName.side_effect = lambda name: emb_map[name]
+
+    ctrl = model.getCurrentController.return_value
+    ctrl.select.side_effect = lambda target: setattr(ctrl.getSelection, "return_value", target)
     return model
 
 
 def test_capture_swaps_existing_text_frame_wrapper_and_drops_at_page():
     from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
 
-    model = _frame_doc(frames=[("Box1", "AT_PARAGRAPH"), ("PageBox", "AT_PAGE")])
+    model = _frame_doc(frames=[("Box1", "AT_PARAGRAPH", "Figure 1"), ("PageBox", "AT_PAGE", "Page text")])
     html = (
         '<!--Next \'div\' is a draw:frame. -->\n'
         '<div style="width:1in; float:left" id="PageBox">\n'
@@ -685,9 +703,9 @@ def test_capture_prefers_draw_shape_over_hidden_textbox_frame_and_handles_floati
     from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
 
     model = _frame_doc(
-        frames=[("Shape1", "AT_PARAGRAPH")],
-        shapes=[("Shape1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH")],
-        embedded=[("Object1", "AT_PARAGRAPH")],
+        frames=[("Shape1", "AT_PARAGRAPH", "Box")],
+        shapes=[("Shape1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "Box")],
+        embedded=[("Object1", "AT_PARAGRAPH", "x = 1")],
     )
     html = (
         '<div data-lo-style="Standard">\n'
@@ -706,59 +724,85 @@ def test_capture_prefers_draw_shape_over_hidden_textbox_frame_and_handles_floati
     assert "$x = 1$" not in swapped and "Box" not in swapped and "Host." in swapped
 
 
-def test_restore_keeps_surviving_frame_and_pastes_deleted_frame():
-    from types import SimpleNamespace
-    from plugin.writer import image_placeholders
-    from plugin.writer.image_placeholders import _KeptFrame
+def test_capture_leaves_edited_frame_or_floating_math_unswapped():
+    from plugin.writer.image_placeholders import capture_placeholder_images
 
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    found_kept = MagicMock()
-    found_del = MagicMock()
-    found_del.getString.return_value = "wa00000001frm1"
-    model.findFirst.side_effect = [found_kept, found_del]
-    xfer_del = MagicMock()
-    items = [
-        _KeptFrame("wa00000001frm0", "Box1", "frame", MagicMock(), SimpleNamespace(value="AT_PARAGRAPH"), MagicMock()),
-        _KeptFrame("wa00000001frm1", "Box2", "frame", MagicMock(), SimpleNamespace(value="AT_PARAGRAPH"), xfer_del),
+    model = _frame_doc(
+        frames=[("Box1", "AT_PARAGRAPH", "DRAFT")],
+        embedded=[("Object1", "AT_PARAGRAPH", "x = 1")],
+    )
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Box1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>FINAL</p></div></div><div style="clear:both;">&nbsp;</div>\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="Object1">$x = 2$ </div><div style="clear:both;">&nbsp;</div>Host.</div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert kept == []
+    assert "FINAL" in swapped and "$x = 2$" in swapped
+
+
+def test_capture_resolves_translated_ids_and_refuses_duplicate_names():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(
+        frames=[("Text Box 1", "AT_PARAGRAPH", "Inside")],
+        embedded=[("1st Formula", "AT_PARAGRAPH", "y = 3")],
+    )
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="Text_Box_1"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside</p></div></div>'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="a_1st_Formula">$y = 3$ </div>Host.</div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert [(k.name, k.kind) for k in kept if isinstance(k, _KeptFrame)] == [
+        ("Text Box 1", "frame"),
+        ("1st Formula", "embedded"),
     ]
-    with patch.object(image_placeholders, "_deleted_by_the_edit", side_effect=[False, True]):
-        image_placeholders._restore_image_placeholders(model, items)
+    assert "Inside" not in swapped and "$y = 3$" not in swapped
 
+    dup_model = _frame_doc(
+        shapes=[
+            ("Box 1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "A"),
+            ("Box 1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "B"),
+        ],
+    )
+    with pytest.raises(ToolExecutionError, match="multiple objects map to it"):
+        capture_placeholder_images(
+            dup_model,
+            '<div id="Box_1"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>A</p></div></div>',
+        )
+
+
+def test_capture_stores_none_transferable_when_select_does_not_reach_target():
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(frames=[("HiddenBox", "AT_PARAGRAPH", "Secret")])
     ctrl = model.getCurrentController.return_value
-    ctrl.insertTransferable.assert_called_once_with(xfer_del)
-    found_kept.setString.assert_called_once_with("")
-    found_del.setString.assert_called_once_with("")
+    # Simulate GotoFly failing: select() succeeds silently while getSelection() stays on another object.
+    ctrl.select.side_effect = None
+    ctrl.getSelection.return_value = MagicMock()
 
-
-def test_restore_reattaches_drifted_at_character_image():
-    from plugin.writer import image_placeholders
-
-    model = MagicMock()
-    model.getPropertyValue.return_value = False
-    found = model.findFirst.return_value
-    text = found.getText.return_value
-    text.compareRegionStarts.return_value = -1  # drifted after marker
-    kept_img = _kept("AT_CHARACTER")
-    kept_img.original.getAnchor.return_value.getText.return_value = text
-
-    with (
-        patch.object(image_placeholders, "_deleted_by_the_edit", return_value=False),
-        patch.object(image_placeholders, "uno_same", return_value=True),
-    ):
-        image_placeholders._restore_image_placeholders(model, [kept_img])
-
-    kept_img.original.attach.assert_called_once_with(found.getStart())
-    found.setString.assert_called_once_with("")
+    html = '<div id="HiddenBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Secret</p></div></div>'
+    _swapped, kept = capture_placeholder_images(model, html)
+    assert len(kept) == 1 and isinstance(kept[0], _KeptFrame)
+    assert kept[0].transferable is None
+    ctrl.getTransferable.assert_not_called()
 
 
 def test_refuse_lost_images_names_draw_layer_picture_and_notes_floating_delete():
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.image_placeholders import capture_placeholder_images
 
-    draw_model = _frame_doc(shapes=[("Shape1", "com.sun.star.drawing.GraphicObjectShape", "AT_PARAGRAPH")])
+    draw_model = _frame_doc(shapes=[("Picture 1", "com.sun.star.drawing.GraphicObjectShape", "AT_PARAGRAPH")])
     with pytest.raises(ToolExecutionError, match=r"drawing-layer picture.*target='search'"):
-        capture_placeholder_images(draw_model, '<div id="Shape1"><img src=""/></div>')
+        capture_placeholder_images(draw_model, '<div id="Picture_1"><img src=""/></div>')
 
     with pytest.raises(ToolExecutionError, match="image_delete"):
         capture_placeholder_images(_graphics_doc(), _FRAME)

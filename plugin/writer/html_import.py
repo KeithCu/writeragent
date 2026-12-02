@@ -566,6 +566,17 @@ def _normalize_imported_nbsp(
         log.debug("_normalize_imported_nbsp enumeration failed: %s", exc)
 
 
+def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None) -> None:
+    """Fail loudly if any empty-paragraph, tab, ruby, or field token survived post-import cleanup."""
+    pattern = re.compile(
+        rf"\[\[WA-(?:EMPTY|TAB|RUBY|FIELD):{re.escape(nonce)}(?::[^\]]*)?\]\]"
+    )
+    leftovers = field_restore.find_tokens(text_obj, "[[WA-", pattern, model=model)
+    if leftovers:
+        sample = leftovers[0][1].group(0)
+        raise ToolExecutionError(f"HTML import left placeholder token {sample!r} in the document.")
+
+
 def _finish_html_import(
     model: Any,
     text_obj: Any,
@@ -587,6 +598,7 @@ def _finish_html_import(
         _restore_tab_marks(text_obj, nonce, model=model)
     if normalize_nbsp:
         _normalize_imported_nbsp(model, text_obj, end=end, after_anchor=after_anchor)
+    _raise_if_import_tokens_left(text_obj, nonce, model=model)
 
 
 def _table_count(model: Any) -> int | None:
@@ -976,7 +988,7 @@ def insert_html_at_cursor(
     apply_styles: bool = True,
 ) -> html_import_styles.WriteReport:
     """Insert HTML or plain text at *cursor* (public API for tools)."""
-    with image_placeholders.keep_placeholder_images(model, unescaped_content) as content:
+    with image_placeholders.keep_placeholder_images(model, unescaped_content, ctx=ctx) as content:
         return _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
 
 
@@ -1328,7 +1340,7 @@ def insert_inline_at_cursor(model: Any, ctx: Any, cursor: Any, content: str) -> 
     Plain text goes in with ``insertString``; inline markup is imported RAW (no ``<p>``),
     the same way ``replace_single_range_with_content`` handles inline replacements.
     """
-    with image_placeholders.keep_placeholder_images(model, content) as swapped:
+    with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
         # insertString writes literal text without an HTML parser, so decode complete
         # character references here while leaving incomplete ones like "&sect 2o" untouched.
         if not content_needs_html_import(swapped):
@@ -2136,7 +2148,7 @@ def insert_content_at_position(
     """
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
-        image_placeholders.keep_placeholder_images(model, content) as swapped,
+        image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         recording = record_changes.is_recording_changes(model)
@@ -2219,7 +2231,7 @@ def replace_full_document(
     deletes them first with ``delete_leading_tables``; tables inside a leading
     section go with the section.
     """
-    with image_placeholders.keep_placeholder_images(model, content, pre_swapped=kept_images) as swapped:
+    with image_placeholders.keep_placeholder_images(model, content, ctx=ctx, pre_swapped=kept_images) as swapped:
         content = html_import_styles.normalize_character_references(swapped)
 
         text = model.getText()
@@ -2319,7 +2331,7 @@ def replace_single_range_with_content(
 
     Returns the WriteReport for this replacement.
     """
-    with image_placeholders.keep_placeholder_images(model, content) as swapped:
+    with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
         prepared = html_import_styles.normalize_character_references(swapped)
         text_obj = text_range.getText()
 
