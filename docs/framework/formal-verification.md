@@ -513,7 +513,7 @@ Maintain a `verification_status.json` file tracking which components have been v
 36. **`plugin/calc/excel_py_convert/resolve_refs.py`** — `resolve_dep` ([`tests/calc/test_resolve_refs.py`](../../tests/calc/test_resolve_refs.py))
 37. **`plugin/mcp_server/wire_types.py`** — `parse_jsonrpc_request`, `is_jsonrpc_notification`, `initialize_result`, `call_tool_result_image` ([`tests/mcp_server/test_wire_types.py`](../../tests/mcp_server/test_wire_types.py))
 38. **`plugin/writer/word_diff_split.py`** — `tokenize`, `split_change` ([`tests/writer/test_word_diff_split.py`](../../tests/writer/test_word_diff_split.py))
-39. **`plugin/writer/xhtml_style_postprocess.py`** — `decode_lo_css_class_suffix`, `compact_lo_style_name`, `parse_fodt_autostyles`, `parse_style_block`
+39. **`plugin/writer/xhtml_style_postprocess.py`** — `encode_odf_style_name`, `compact_lo_style_name`, `parse_fodt_autostyles`, `parse_style_block`
 40. **`plugin/calc/calc_addin_data.py`** — `_unwrap_cell`, `finalize_python_data`, `calc_addin_data_to_python` ([`tests/calc/test_calc_addin_data.py`](../../tests/calc/test_calc_addin_data.py))
 41. **`plugin/scripting/audio_silence_detector.py`** — `pcm_energy_int16` (pytest `@deal` / Hypothesis; CrossHair `# crosshair: off` — deep check-all run 32877875221 hung on the RMS post) ([`tests/scripting/test_audio_silence_detector.py`](../../tests/scripting/test_audio_silence_detector.py))
 42. **`plugin/framework/color.py`** — `parse_color_to_uno_int` (moved from `plugin/doc/visual_helpers.py`; tested in [`tests/framework/test_color.py`](../../tests/framework/test_color.py))

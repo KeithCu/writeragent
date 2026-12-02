@@ -82,7 +82,6 @@ Each operation has one `@native_test` (`test_roundtrip_{full,paragraph,list,span
 - `SUPERSCRIPT`: superscript is dropped on read.
 - `TAB`: a tab in unformatted text reads back as a no-break space.
 - `PARA_WIDE_CHAR`: formatting over a whole paragraph reads back only in `data-lo-para`, which writes do not apply.
-- `NON_ASCII_STYLE`: a style name with non-ASCII letters reads back without `data-lo-style`.
 - `ADJACENT_IDS`: adjacent lists with separate list ids are written back as one list.
 - `STYLE_NUMBERING`: an item of a numbered paragraph style reads back as a list item without its style.
 - `NUMBERING_OFF`: a paragraph whose numbered style has numbering switched off is written back numbered.

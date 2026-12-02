@@ -63,6 +63,18 @@ def _run_range_export(
     temp_text.createTextCursor.return_value = temp_cursor
     styles = MagicMock()
     styles.hasByName.return_value = has_style
+    elems = list(elements) if elements is not None else [_para("Standard"), _para("Standard")]
+    style_names = list(
+        dict.fromkeys(
+            ["Standard", "Text body"]
+            + [
+                el.getPropertyValue("ParaStyleName")
+                for el in elems
+                if not el.supportsService("com.sun.star.text.TextTable")
+            ]
+        )
+    )
+    styles.getElementNames.return_value = style_names
     temp_doc.getStyleFamilies.return_value.getByName.return_value = styles
     if set_style_raises:
         def _set(name: str, value: object) -> None:
@@ -71,7 +83,6 @@ def _run_range_export(
 
         temp_cursor.setPropertyValue.side_effect = _set
 
-    elems = list(elements) if elements is not None else [_para("Standard"), _para("Standard")]
     text = MagicMock()
     text.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
     source = MagicMock()
@@ -903,8 +914,29 @@ def test_range_export_skips_flat_odf_when_no_autostyle():
         autostyle_return=_AutostyleMaps(parents={"P1": "Standard"}, overrides={"P1": "color:red"}, has_ruby=False),
         passthrough_semantic=False,
     )
-    autostyle_mock2.assert_called_once_with(temp_doc2, None)
+    autostyle_mock2.assert_called_once()
+    assert autostyle_mock2.call_args.args == (temp_doc2, None)
     assert '<p data-lo-style="Standard" data-lo-para="color:red">Hello</p>' in out_auto
+
+
+def test_picture_urls_maps_exported_ids_and_skips_collisions():
+    from plugin.writer.html_export import _picture_urls
+
+    doc = MagicMock()
+    graphics = doc.getGraphicObjects.return_value
+    graphics.getElementNames.return_value = ("Picture 1", "Pic 2", "Pic_2")
+
+    def _get(name: str) -> MagicMock:
+        g = MagicMock()
+        g.getPropertyValue.return_value = f"https://example.org/{name.replace(' ', '_')}"
+        return g
+
+    graphics.getByName.side_effect = _get
+    urls = _picture_urls(doc)
+    assert urls["Picture_1"] == "https://example.org/Picture_1"
+    assert urls["Picture 1"] == "https://example.org/Picture_1"
+    # Colliding exported id "Pic_2" is omitted instead of silently picking one picture.
+    assert "Pic_2" not in urls
 
 
 def test_stripping():
@@ -1408,7 +1440,7 @@ def test_full_read_with_pending_deletions_reads_a_hidden_copy():
     copy_a = MagicMock()
     read_docs: list[object] = []
 
-    def fake_export(doc, _ctx, deletions, _live_doc=None):
+    def fake_export(doc, _ctx, deletions, _live_doc=None, **_kwargs):
         read_docs.append(doc)
         assert deletions is True
         return "<p>Copy</p>", False

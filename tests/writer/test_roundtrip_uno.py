@@ -42,7 +42,6 @@ STRIKE = "strikethrough is dropped on read"
 SUPERSCRIPT = "superscript is dropped on read"
 TAB = "a tab in unformatted text reads back as a no-break space"
 PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply"
-NON_ASCII_STYLE = "a style name with non-ASCII letters reads back without data-lo-style"
 ADJACENT_IDS = "adjacent lists with separate list ids are written back as one list"
 STYLE_NUMBERING = "an item of a numbered paragraph style reads back as a list item without its style"
 NUMBERING_OFF = "a paragraph whose numbered style has numbering switched off is written back numbered"
@@ -272,7 +271,7 @@ CASES: tuple[Case, ...] = (
     Case("style_dot", build=_style_case("Clause.1")),
     Case("style_spaces", build=_style_case("My Clause Style")),
     Case("style_apostrophe", build=_style_case("Client’s Style")),
-    Case("style_non_ascii", build=_style_case("Ünïcode Ştyle"), xfail={"full": NON_ASCII_STYLE, "paragraph": NON_ASCII_STYLE}),
+    Case("style_non_ascii", build=_style_case("Ünïcode Ştyle")),
     Case("style_literal_escape", build=_style_case("A_20_B")),
     Case(
         "simple_list",
