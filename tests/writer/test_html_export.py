@@ -1718,6 +1718,9 @@ def test_is_legacy_fallback_html_detects_markers_and_signatures():
     assert hx.is_legacy_fallback_html('<p class="rtl-ctl">Text</p>') is True
     assert hx.is_legacy_fallback_html('<p data-lo-style="Textbody">Body</p>') is False
     assert hx.is_legacy_fallback_html('<p class="normal">Body</p>') is False
+    assert hx.is_legacy_fallback_html("<p>Use data-lo-fallback to identify legacy output.</p>") is False
+    assert hx.is_legacy_fallback_html('<p>Set class="western" on it.</p>') is False
+    assert hx.is_legacy_fallback_html('<p>The class="sdfootnoteanc" anchor</p>') is False
     assert hx.is_legacy_fallback_html("") is False
 
 

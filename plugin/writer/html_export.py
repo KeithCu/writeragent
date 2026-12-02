@@ -325,14 +325,15 @@ _FALLBACK_BLOCK_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Match either the explicit marker or StarWriter-only signatures (e.g. if the marker was stripped or from an older read;
-# StarWriter adds -western/-cjk/-ctl script suffixes to classes, which the XHTML read never emits).
+# Match either the explicit marker or StarWriter-only signatures inside HTML start tags (e.g. if the marker was stripped
+# or from an older read; StarWriter adds -western/-cjk/-ctl script suffixes to classes, which the XHTML read never emits).
+# Confining matches to start tags avoids refusing ordinary text that merely names the marker or a class.
 _LEGACY_FALLBACK_SIGNATURE_RE = re.compile(
     r"""(?ix)
-    \bdata-lo-fallback\b
+    <[a-z][^<>]*\sdata-lo-fallback\b
     | <sdfield\b
-    | \bclass\s*=\s*["'][^"']*\bsd(?:footnote|endnote)(?:anc|sym)\b
-    | \bclass\s*=\s*["'][^"']*\b(?:western|cjk|ctl)\b
+    | <[a-z][^<>]*\bclass\s*=\s*["'][^"']*\bsd(?:footnote|endnote)(?:anc|sym)\b
+    | <[a-z][^<>]*\bclass\s*=\s*["'][^"']*\b(?:western|cjk|ctl)\b
     """
 )
 
