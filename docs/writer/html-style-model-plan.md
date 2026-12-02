@@ -317,7 +317,7 @@ These are intentional trade-offs in v1. Tests document the behavior ([`test_xhtm
 
 ### Compact style tokens (agent ↔ UNO)
 
-- **Read:** `data-lo-style="Heading1"` — always space-free.
+- **Read:** `data-lo-style="Heading1"` — space-free unless two styles compact to the same token.
 - **Write:** resolve compact token against `ParagraphStyles` in the target document; apply the matched UNO name.
 - **Collision rule:** if two paragraph styles in `ParagraphStyles` compact to the same space-free token (even if one is unused), **read** emits their exact UNO names instead of the colliding compact form; **write** checks exact match first, then unique compact match, falling back to `Standard` only for an ambiguous compact token with no exact match. Prompt: use tokens exactly as returned by `get_content`.
 

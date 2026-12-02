@@ -8,7 +8,7 @@
 #
 # Pure string/CSS post-processing of LibreOffice "XHTML Writer File" output into the
 # agent-facing semantic HTML described in docs/writer/html-style-model-plan.md (read path):
-#   - named paragraph styles  -> data-lo-style="<compact token>" (no spaces: "Heading1")
+#   - named paragraph styles  -> data-lo-style="<compact token>" (space-free unless two styles compact to the same token)
 #   - direct character overrides (text-* synthetic classes) -> inline style="..."
 #   - synthetic paragraph-* autostyle classes (P1, P2, ...) -> name from FODT Pn->parent map
 #     (when supplied), else CSS fingerprint, else omitted
@@ -87,10 +87,10 @@ def encode_odf_style_name(name: str) -> str:
     keeping valid XML name characters raw and escaping every other unit as
     ``_<lowercase-hex>_`` (astral characters become a surrogate escape pair).
     """
-    # crosshair: off
+    # crosshair: off — UTF-16 encode and per-code-unit loop over unbounded input
     if type(name) is not str:
         return ""
-    raw = name.encode("utf-16-le")
+    raw = name.encode("utf-16-le", "surrogatepass")
     out: list[str] = []
     for pos in range(0, len(raw), 2):
         c = raw[pos] | (raw[pos + 1] << 8)
@@ -120,7 +120,6 @@ def encode_odf_style_name(name: str) -> str:
 
 def encode_css_style_suffix(name: str) -> str:
     """Encode a UNO style name the way ``odf2xhtml`` writes its CSS class suffix."""
-    # crosshair: off
     return encode_odf_style_name(name).translate(_STYLE_CLASS_TRANS)
 
 
@@ -143,7 +142,6 @@ def _sanitize_xhtml_id(text: str) -> str:
 
 def encode_xhtml_id(name: str) -> str:
     """Encode a UNO object, section, or bookmark name as ``common/body.xsl`` writes ``id``/``href``."""
-    # crosshair: off
     if type(name) is not str or not name:
         return ""
     # XPath boolean(number(substring(., 1, 1))) is true for ASCII '1'-'9' (not '0').
@@ -162,11 +160,12 @@ def _encode_xhtml_id_legacy(name: str) -> str:
 def build_xhtml_id_map(names: Iterable[str]) -> dict[str, list[str]]:
     """Map every filter-emitted XHTML ``id`` / fragment form back to matching real UNO names.
 
-    Indexes both the current LibreOffice ``sanitize-id`` form and the legacy 17-character
-    ``translate()`` form, plus the exact real name, so lookups work across LibreOffice
-    versions and detect collisions (list length > 1) instead of silently picking one.
+    Indexes both the LibreOffice 26.8+ ``sanitize-id`` form and the pre-26.8 17-character
+    ``translate()`` form, plus the exact real name, so read/lookup works across LibreOffice
+    versions and detects collisions (list length > 1) instead of silently picking one.
+    (By contrast, ``range_copy._xref_href`` has no UNO context to probe the host version and
+    emits the current 26.8+ ``sanitize-id`` form for reference marks and sequences.)
     """
-    # crosshair: off
     mapping: dict[str, list[str]] = {}
     for name in dict.fromkeys(names):
         if not name:
@@ -179,7 +178,6 @@ def build_xhtml_id_map(names: Iterable[str]) -> dict[str, list[str]]:
 
 def has_xhtml_id_collision(names: Iterable[str]) -> bool:
     """True when two distinct names encode to the same XHTML id."""
-    # crosshair: off
     seen: set[str] = set()
     for name in dict.fromkeys(names):
         if not name:
@@ -193,7 +191,6 @@ def has_xhtml_id_collision(names: Iterable[str]) -> bool:
 
 def ambiguous_css_style_odf_names(names: Iterable[str]) -> dict[str, set[str]]:
     """Return ``{css_suffix: {odf_name, ...}}`` for CSS suffixes shared by >1 real style name."""
-    # crosshair: off
     by_css: dict[str, set[str]] = {}
     for name in dict.fromkeys(names):
         if not name:
@@ -219,7 +216,7 @@ def _has_para_class(classes: str) -> bool:
 @deal.post(lambda result: isinstance(result, str) and " " not in result)
 def compact_lo_style_name(uno_name: str) -> str:
     """Agent-facing token: drop spaces (``Heading 1`` -> ``Heading1``)."""
-    # crosshair: off
+    # crosshair: off — string replacement over unbounded input
     if type(uno_name) is not str:
         return ""
     return uno_name.replace(" ", "")
@@ -228,7 +225,7 @@ def compact_lo_style_name(uno_name: str) -> str:
 @deal.post(lambda result: isinstance(result, bool))
 def xhtml_has_paragraph_autostyle(xhtml: str) -> bool:
     """True when body contains at least one paragraph-P<digits> autostyle class."""
-    # crosshair: off
+    # crosshair: off — regex search over unbounded XHTML
     if type(xhtml) is not str:
         return False
     match = _BODY_RE.search(xhtml)
@@ -421,7 +418,6 @@ def parse_fodt_list_styles(
 
 def parse_fodt_section_names(fodt: str) -> list[str]:
     """Return ``text:section/@text:name`` values in body order (outside tracked deletions)."""
-    # crosshair: off
     text = fodt if type(fodt) is str else ""
     if "<text:section" not in text:
         return []
@@ -439,7 +435,6 @@ def parse_fodt_ambiguous_para_styles(
     Used only when two named styles encode to the same XHTML CSS suffix (e.g. ``Art.25.Text``
     and ``Art%Text`` both become ``Art_25_Text``), where flat ODF still distinguishes them.
     """
-    # crosshair: off
     if not ambiguous_css_to_odf or type(fodt) is not str:
         return {}
     odf_to_css = {odf: css for css, odfs in ambiguous_css_to_odf.items() for odf in odfs}
@@ -629,7 +624,6 @@ class _OpenBlock:
 
 def _replace_attr_value(start_tag: str, attr_name: str, new_value: str) -> str:
     """Replace *attr_name*'s value in *start_tag* with already-escaped *new_value*."""
-    # crosshair: off
     return re.sub(
         rf'(\s+{re.escape(attr_name)}=)(["\']).*?\2',
         lambda m: f'{m.group(1)}"{new_value}"',
@@ -663,7 +657,6 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _list_para_index: int
     _list_ids_ok: bool
     _prev_char: str
-    _has_style_list: bool
     _odf_to_name: dict[str, str]
     _css_to_names: dict[str, list[str]]
     _colliding_compacts: set[str]
@@ -714,7 +707,6 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._box_next = False
         self._block_stack = []
         self._norm = norm_map
-        self._has_style_list = paragraph_styles is not None
         self._odf_to_name = {}
         self._css_to_names = {}
         self._fodt_ambiguous_styles = fodt_ambiguous_styles or {}
@@ -731,13 +723,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
         # one style produces the same space-free token (e.g. "Heading 1" and literal "Heading1"),
         # _style_token emits the exact UNO name instead of the colliding compact form.
         compact_names: dict[str, set[str]] = {}
-        if paragraph_styles is not None:
-            for name in dict.fromkeys(paragraph_styles):
-                if not name:
-                    continue
-                self._odf_to_name[encode_odf_style_name(name)] = name
-                self._css_to_names.setdefault(encode_css_style_suffix(name), []).append(name)
-                compact_names.setdefault(compact_lo_style_name(name), set()).add(name)
+        for name in dict.fromkeys(paragraph_styles or ()):
+            if not name:
+                continue
+            self._odf_to_name[encode_odf_style_name(name)] = name
+            self._css_to_names.setdefault(encode_css_style_suffix(name), []).append(name)
+            compact_names.setdefault(compact_lo_style_name(name), set()).add(name)
         self._colliding_compacts = {t for t, names in compact_names.items() if len(names) > 1}
 
         # Map a named paragraph rule's CSS fingerprint -> list of its agent-facing tokens.
@@ -746,68 +737,56 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if not cls.startswith("paragraph-"):
                 continue
             suffix = cls[len("paragraph-"):]
-            if self._has_style_list:
-                matches = self._css_to_names.get(suffix)
-                if matches and len(matches) == 1:
-                    self._named_fingerprint.setdefault(norm, []).append(self._style_token(matches[0]))
-            elif suffix not in self._autostyle_parents and suffix not in self._autostyle_overrides and "_" not in suffix:
-                self._named_fingerprint.setdefault(norm, []).append(self._style_token(suffix))
+            matches = self._css_to_names.get(suffix)
+            if matches and len(matches) == 1:
+                self._named_fingerprint.setdefault(norm, []).append(self._style_token(matches[0]))
 
     def _style_token(self, real_name: str) -> str:
         compact = compact_lo_style_name(real_name)
         return real_name if compact in self._colliding_compacts else compact
 
     def _is_named_style(self, suffix: str) -> bool:
-        if self._has_style_list:
-            return suffix in self._css_to_names
-        return suffix not in self._autostyle_parents and suffix not in self._autostyle_overrides
+        return suffix in self._css_to_names
 
     def _paragraph_token(self, suffix: str) -> str | None:
         """``data-lo-style`` token for a paragraph class *suffix*, or ``None``.
 
         Named styles are looked up by encoding the document's real style names with the
-        filter rule. Automatic styles (not in the named map) resolve via the flat-ODF
-        parent map first, falling back to CSS fingerprint matching.
-        """
-        # crosshair: off
-        if self._has_style_list:
-            matches = self._css_to_names.get(suffix)
-            if matches is not None:
-                if len(matches) == 1:
-                    return self._style_token(matches[0])
-                idx = self._ambig_seen.get(suffix, 0)
-                self._ambig_seen[suffix] = idx + 1
-                seq = self._fodt_ambiguous_styles.get(suffix)
-                if seq is not None:
-                    if idx < len(seq):
-                        resolved = self._odf_to_name.get(seq[idx])
-                        if resolved is not None:
-                            return self._style_token(resolved)
-                    self._ambig_styles_ok = False
-                return None
-            parent = self._autostyle_parents.get(suffix)
-            if parent:
-                real_parent = self._odf_to_name.get(parent)
-                if real_parent is not None:
-                    return self._style_token(real_parent)
-            norm = self._norm.get("paragraph-" + suffix)
-            fp_matches = self._named_fingerprint.get(norm) if norm else None
-            if fp_matches and len(fp_matches) == 1:
-                return fp_matches[0]
-            return None
+        filter rule. For automatic styles (not in the named map), the flat-ODF parent map
+        (when supplied) is authoritative: the XHTML export flattens the parent away, so the
+        autostyle CSS often matches no named rule (the common case after a StarWriter HTML
+        import), whereas the .fodt export keeps the parent and ``Pn`` is the same name in
+        both exports — so the real style name is recovered. CSS fingerprint is the fallback
+        when there is no FODT map.
 
-        # Standalone pure-string mode (no UNO style list supplied): accept autostyle parents
-        # or unencoded literal suffixes without guessing hex escapes.
-        if suffix in self._autostyle_parents or suffix in self._autostyle_overrides:
-            parent = self._autostyle_parents.get(suffix)
-            if parent:
-                return self._style_token(parent)
-            norm = self._norm.get("paragraph-" + suffix)
-            fp_matches = self._named_fingerprint.get(norm) if norm else None
-            if fp_matches and len(fp_matches) == 1:
-                return fp_matches[0]
+        Whole-paragraph direct overrides travel separately in ``data-lo-para``;
+        which properties a write applies, and on which targets, is described once
+        in the comment above ``_FODT_OVERRIDE_ATTRS``.
+        """
+        matches = self._css_to_names.get(suffix)
+        if matches is not None:
+            if len(matches) == 1:
+                return self._style_token(matches[0])
+            idx = self._ambig_seen.get(suffix, 0)
+            self._ambig_seen[suffix] = idx + 1
+            seq = self._fodt_ambiguous_styles.get(suffix)
+            if seq is not None:
+                if idx < len(seq):
+                    resolved = self._odf_to_name.get(seq[idx])
+                    if resolved is not None:
+                        return self._style_token(resolved)
+                self._ambig_styles_ok = False
             return None
-        return self._style_token(suffix) if "_" not in suffix else None
+        parent = self._autostyle_parents.get(suffix)
+        if parent:
+            real_parent = self._odf_to_name.get(parent)
+            if real_parent is not None:
+                return self._style_token(real_parent)
+        norm = self._norm.get("paragraph-" + suffix)
+        fp_matches = self._named_fingerprint.get(norm) if norm else None
+        if fp_matches and len(fp_matches) == 1:
+            return fp_matches[0]
+        return None
 
     @property
     def list_ids_aligned(self) -> bool:
@@ -936,6 +915,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         matches = self._bookmark_id_map.get(frag, [])
         if len(matches) == 1:
             return _replace_attr_value(raw, "href", "#" + _html.escape(matches[0], quote=True))
+        # When two bookmarks collide on the same sanitized XHTML id, leave href sanitized
+        # instead of guessing (unlike range_copy._xref_href kind 2, which sees SourceName).
         return raw
 
     def _rewrite_span(self, raw: str, attrs: list[tuple[str, str | None]]) -> str:
@@ -1194,6 +1175,9 @@ def xhtml_to_semantic_html(
     *autostyle_parents* — ``{Pn: parent_style_name}``, *autostyle_overrides* —
     ``{Pn: css}``, *autostyle_list_styles* — ``{style: uno_list_style_name}``, and
     *list_restarts* — ``{li_index: start_value}``, all from the paired flat-ODF export.
+    The parent recovers the base style name after a StarWriter write→read when the CSS
+    fingerprint fails; overrides are emitted as ``data-lo-para``, named list styles on
+    list items as ``data-lo-list``, and restarts as ``data-lo-list-restart`` outside tables.
     *has_tabs* is False when the flat-ODF sidecar contains no ``<text:tab``, skipping the
     8-char tab-run mapping so 8 leading spaces at paragraph start stay spaces.
     *list_paragraphs* — ``[(NumberingStyleName, ListId | None), ...]`` from the live body

@@ -327,7 +327,7 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
         img = match.group("img")
         no_data = bool(_EMPTY_IMG_RE.search(img))
         real_name, obj, amb = _resolve_graphic(graphics, id_map, raw_id)
-        if amb:
+        if amb and no_data:
             ambiguous[raw_id] = amb
             return match.group(0)
         if no_data and (obj is None or real_name is None):

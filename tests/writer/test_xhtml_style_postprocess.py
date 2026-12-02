@@ -76,6 +76,7 @@ def test_encode_odf_style_name_and_css_suffix():
     assert encode_odf_style_name("Заголовок") == "Заголовок"
     assert encode_odf_style_name("A\U0001f600B") == "A_d83d__de00_B"
     assert encode_odf_style_name("A\U0002000bB") == "A_d840__dc0b_B"
+    assert encode_odf_style_name("A\ud83dB") == "A_d83d_B"
     assert encode_odf_style_name(b"") == ""  # type: ignore[arg-type]
     assert encode_odf_style_name(None) == ""  # type: ignore[arg-type]
 
@@ -333,7 +334,7 @@ def test_div_is_a_transparent_container_on_read():
     assert "div" not in BLOCK_TAGS
     xhtml = ('<html><head><style>.paragraph-Caption{ font-style:italic; }</style></head>'
              '<body><div><p class="paragraph-Caption">x</p></div></body></html>')
-    out = xhtml_to_semantic_html(xhtml)
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=["Caption"])
     assert '<div>' in out, out                       # wrapper preserved verbatim
     assert 'data-lo-style="Caption"' in out, out      # token landed on the <p>, not the <div>
     assert "data-lo-style" not in out.split("<p", 1)[0], out  # nothing on the <div> itself
@@ -408,7 +409,7 @@ def test_paragraph_div_holding_a_frame_gets_its_style():
     xhtml = ('<html><head><style>.paragraph-Standard { }</style></head><body>'
              '<div class="paragraph-Standard"><div class="graphic-fr1" id="Assinatura">'
              '<img src=""/></div>Pelotas.</div><div style="margin:0">x</div></body></html>')
-    out = xhtml_to_semantic_html(xhtml)
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=["Standard"])
     assert '<div data-lo-style="Standard">' in out, out
     assert 'class="graphic-fr1" id="Assinatura"' in out, out
     assert '<div style="margin:0">' in out, out
@@ -716,7 +717,7 @@ def test_xhtml_to_semantic_html_deleted_mark():
         '<p class="paragraph-Standard">\xa0</p>'
         "</body></html>"
     )
-    out = xhtml_to_semantic_html(raw_xhtml)
+    out = xhtml_to_semantic_html(raw_xhtml, paragraph_styles=["Standard", "Heading 1"])
     assert DELETED_MARK not in out
     assert "data-lo-deleted" not in out
     assert out == (
@@ -1416,3 +1417,14 @@ def test_section_div_ids_and_bookmark_hrefs_restored_from_name_maps():
     )
     assert '<div class="section-Sect1" id="Sec.One">' in out_sec, out_sec
     assert '<div class="section-Sect2" id="Sec_One">' in out_sec, out_sec
+
+
+def test_missing_paragraph_styles_does_not_guess_tokens():
+    """Without a UNO ParagraphStyles list, no paragraph class is guessed as a named style."""
+    xhtml = (
+        "<html><head><style>.paragraph-P1{ font-size:12pt; }.paragraph-Standard{ font-size:12pt; }</style></head>"
+        '<body><p class="paragraph-P1">auto</p><p class="paragraph-Standard">std</p></body></html>'
+    )
+    out = xhtml_to_semantic_html(xhtml)
+    assert "data-lo-style" not in out, out
+    assert "paragraph-" not in out, out

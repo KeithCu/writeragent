@@ -679,3 +679,14 @@ def test_capture_placeholder_images_refuses_colliding_picture_ids(names, exporte
         capture_region_images(model, MagicMock(), html)
     reg_msg = str(reg_exc.value)
     assert all(repr(n) in reg_msg for n in names), reg_msg
+
+    # When the <img> already carries inline data (include_images=True), colliding ids do not
+    # lose image data: skip layout lookup and keep the image with its inline payload.
+    with_data = f'<div id="{exported_id}"><img src="data:image/png;base64,AA=="/></div>'
+    swapped, images = capture_region_images(model, MagicMock(), with_data)
+    assert len(images) == 1
+    assert images[0].name == exported_id
+    assert images[0].kept is None
+    assert images[0].no_data is False
+    assert images[0].in_region is False
+    assert 'src="data:image/png;base64,AA=="' in swapped

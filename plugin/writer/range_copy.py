@@ -520,7 +520,10 @@ def _xref_href(source_name: str, source_kind: int, sequence_number: int) -> str:
     Bookmark references (``source_kind == 2``) keep the real bookmark name because
     ``xhtml/body.xsl:3299`` writes bookmark ``id`` raw and ``xhtml_to_semantic_html``
     restores bookmark-ref ``href`` to match. Reference marks (0) and sequences (1)
-    write sanitized ``id`` values via ``common/body.xsl``, so they use ``encode_xhtml_id``.
+    write sanitized ``id`` values via ``common/body.xsl``, so they use ``encode_xhtml_id``
+    (the current LibreOffice 26.8+ ``sanitize-id`` form, since this pure-string helper has
+    no UNO context to probe the host version; read-side lookup in ``build_xhtml_id_map``
+    additionally indexes the pre-26.8 17-character ``translate()`` form).
     """
     if not source_name:
         return ""
