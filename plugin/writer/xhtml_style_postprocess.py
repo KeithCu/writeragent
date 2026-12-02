@@ -58,6 +58,18 @@ _TRAILING_EMPTY_P_RE = re.compile(
 _BODY_AUTOSTYLE_RE = re.compile(r"\bparagraph-P\d+(?![A-Za-z0-9_\-])")
 
 
+# SvXMLUnitConverter::encodeStyleName (xmloff/source/core/xmluconv.cxx:829-919) escapes each
+# UTF-16 sal_Unicode unit as _<hex>_, so a non-BMP character arrives as two adjacent escapes
+# (e.g. _d83d__de00_ for U+1F600). Match high+low pairs first so they join into one character.
+_HEX_PAIR_PATTERN = r"_([dD][89abAB][0-9a-fA-F]{2})__([dD][c-fC-F][0-9a-fA-F]{2})_"
+_LO_ESCAPE_RE = re.compile(_HEX_PAIR_PATTERN + r"|_([0-9a-fA-F]{1,4})_")
+_CSS_SUFFIX_RE = re.compile(_HEX_PAIR_PATTERN + r"|_([0-9a-fA-F]{1,4})_|_")
+
+
+def _join_surrogate_pair(hi_hex: str, lo_hex: str) -> str:
+    return chr(0x10000 + ((int(hi_hex, 16) - 0xD800) << 10) + (int(lo_hex, 16) - 0xDC00))
+
+
 @deal.post(lambda result: isinstance(result, str))
 def decode_lo_css_class_suffix(suffix: str) -> str:
     """Reverse ODF URL-style encoding in a style name (``Heading_20_1`` -> ``Heading 1``)."""
@@ -66,23 +78,33 @@ def decode_lo_css_class_suffix(suffix: str) -> str:
     # Plain str only — CrossHair LazyIntSymbolicStr is isinstance(str) but breaks re.sub.
     if type(suffix) is not str:
         return ""
-    return re.sub(r"_([0-9a-fA-F]{1,4})_", lambda m: chr(int(m.group(1), 16)), suffix)
+
+    def _replace(m: re.Match[str]) -> str:
+        if m.group(1):
+            return _join_surrogate_pair(m.group(1), m.group(2))
+        cp = int(m.group(3), 16)
+        return m.group(0) if 0xD800 <= cp <= 0xDFFF else chr(cp)
+
+    return _LO_ESCAPE_RE.sub(_replace, suffix)
 
 
 def _decode_css_class_suffix(suffix: str) -> str:
     """Decode a CSS class suffix, also reversing ``odf2xhtml``'s ``.`` -> ``_`` translate."""
     # body.xsl translates '.' to '_' after encodeStyleName has already _<hex>_-escaped literal '_',
     # so any '_' not part of a _<hex>_ escape was originally '.'. Control characters (< U+0020)
-    # never appear in style names, so _<hex>_ below 0x20 is treated as two dots around the hex text
-    # (e.g. Heading_20_1_1_1 -> Heading 1.1.1); _20_ and up remain ambiguous (A.20.B -> A B, x.41.y -> xAy).
+    # and unpaired surrogates (U+D800..U+DFFF) never appear in style names, so those single
+    # _<hex>_ forms are treated as two dots around the hex text (e.g. Heading_20_1_1_1 ->
+    # Heading 1.1.1); _20_ and up remain ambiguous (A.20.B -> A B, x.41.y -> xAy).
     def _replace(m: re.Match[str]) -> str:
-        hex_part = m.group(1)
+        if m.group(1):
+            return _join_surrogate_pair(m.group(1), m.group(2))
+        hex_part = m.group(3)
         if not hex_part:
             return "."
         cp = int(hex_part, 16)
-        return f".{hex_part}." if cp < 0x20 else chr(cp)
+        return f".{hex_part}." if cp < 0x20 or 0xD800 <= cp <= 0xDFFF else chr(cp)
 
-    return re.sub(r"_([0-9a-fA-F]{1,4})_|_", _replace, suffix)
+    return _CSS_SUFFIX_RE.sub(_replace, suffix)
 
 
 @deal.post(lambda result: isinstance(result, str) and " " not in result)

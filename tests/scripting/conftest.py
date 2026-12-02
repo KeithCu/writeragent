@@ -7,6 +7,14 @@ import sys
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_live_doc_for_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep wa.help() document-free by default so mock uno does not inject a fake canvas header."""
+    import plugin.scripting.host_rpc as host_rpc
+
+    monkeypatch.setattr(host_rpc, "get_ctx", lambda: None)
+
+
 @pytest.fixture
 def alias_import_state():
     """Save and restore sys.meta_path and writeragent.* sys.modules entries."""

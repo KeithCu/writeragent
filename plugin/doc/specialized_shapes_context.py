@@ -31,18 +31,20 @@ if TYPE_CHECKING:
 
 def _format_writer_canvas(doc: Any) -> str:
     # Lazy: cross-app — the Draw bridge is only loaded when formatting canvas context.
-    from plugin.draw.bridge import page_box
+    from plugin.draw.bridge import page_box, printable_size
 
     info = page_box(doc)
     if info is None:
         return ""
     paper = info["paper"]
     m = info["margins"]
+    pw, ph = printable_size(info)
     orient = "landscape" if info["landscape"] else "portrait"
     return (
         " Document canvas (Writer): "
         f"page style '{info['style']}'; paper {paper['width']} x {paper['height']} ({orient}); "
-        f"margins L/R/T/B {m['left']}/{m['right']}/{m['top']}/{m['bottom']} (1/100 mm). "
+        f"margins L/R/T/B {m['left']}/{m['right']}/{m['top']}/{m['bottom']} (1/100 mm); "
+        f"printable area {pw} x {ph} (1/100 mm). "
         "For page-anchored shapes, (0,0) is relative to the printable page area (inside margins), not the paper edge. "
         "Pass origin='page' to shape_upsert to measure from the paper edge."
     )

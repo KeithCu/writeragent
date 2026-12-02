@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import re
 import threading
 import functools
 from collections import OrderedDict
@@ -57,12 +58,12 @@ _MAX_CACHED_SOURCE_CHARS = 65536
 
 
 @deal.pre(lambda module, authorized_imports: _deal_sandbox_imports_ok(authorized_imports))
-@deal.post(lambda result: result is None or isinstance(result, str))
+@deal.post(lambda result: result is None or (isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str)))
 def validate_sandbox_ast(
     module: ast.Module,
     authorized_imports: Sequence[str],
-) -> str | None:
-    """Return an error message if *module* violates sandbox policy, else ``None``."""
+) -> tuple[str, int | None] | None:
+    """Return ``(error_message, lineno)`` if *module* violates sandbox policy, else ``None``."""
     # AST walk on a symbolic module hangs deep check.
     # crosshair: off
     effective_blocked = tuple(active_blocked_imports())
@@ -72,30 +73,32 @@ def validate_sandbox_ast(
             node_type = type(node)
             # ExceptHandler is handled inside evaluate_try rather than in evaluate_ast.
             if node_type not in _HANDLERS and node_type is not ast.ExceptHandler:
-                return f"{node.__class__.__name__} is not supported."
+                lineno = node.lineno
+                return f"{node.__class__.__name__} is not supported on line {lineno}.", lineno
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.decorator_list:
-            return "Decorators are not supported in the sandbox"
+            lineno = node.decorator_list[0].lineno
+            return f"Decorators are not supported in the sandbox on line {lineno}.", lineno
         if isinstance(node, ast.Import):
             for alias in node.names:
                 # import_authorized checks writeragent.X as plugin.X and refuses an alias whose
                 # plugin module is not listed, before AliasImporter can load a host-only module.
                 if not import_authorized(alias.name, authorized_imports, blocked_imports=effective_blocked):
                     # Keep the message short. Never leak the blocklist or extras.
-                    return f"Import of {alias.name} is not allowed."
+                    return f"Import of {alias.name} is not allowed.", None
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 # Relative imports (from . import x) are not supported in the sandbox.
-                return "Relative imports are not allowed."
+                return "Relative imports are not allowed.", None
             module_name = node.module or ""
             if not import_authorized(module_name, authorized_imports, blocked_imports=effective_blocked):
                 # Keep the message short. Never leak the blocklist or extras.
-                return f"Import from {module_name} is not allowed."
+                return f"Import from {module_name} is not allowed.", None
             for alias in node.names:
                 if alias.name != "*" and is_forbidden_dunder_attribute(alias.name):
-                    return f"Forbidden access to dunder attribute: {alias.name}"
+                    return f"Forbidden access to dunder attribute: {alias.name}", None
         elif isinstance(node, ast.Attribute):
             if is_forbidden_dunder_attribute(node.attr):
-                return f"Forbidden access to dunder attribute: {node.attr}"
+                return f"Forbidden access to dunder attribute: {node.attr}", None
     return None
 
 
@@ -137,6 +140,27 @@ def _cache_key(
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+_LINE_NUMBER_RE = re.compile(r" on line (\d+)\.")
+_PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
+
+
+def rejection_lineno(message: str) -> int | None:
+    """Extract the 1-based line number from a static sandbox rejection header."""
+    # crosshair: off
+    first_line = message.splitlines()[0] if message else ""
+    match = _LINE_NUMBER_RE.search(first_line)
+    return int(match.group(1)) if match else None
+
+
+def _format_line_context(header: str, source_line: str, offset: int | None = None) -> str:
+    # crosshair: off
+    line_text = source_line.rstrip("\r\n")
+    if offset is None:
+        return f"{header}\n{line_text}" if line_text else header
+    caret = (" " * (offset - 1) + "^") if offset else "^"
+    return f"{header}\n{line_text}\n{caret}" if line_text else f"{header}\n{caret}"
+
+
 def _format_syntax_error(exc: SyntaxError) -> str:
     # crosshair: off
     # offset is 1-based. Spacing by offset puts the caret one column to the
@@ -145,13 +169,8 @@ def _format_syntax_error(exc: SyntaxError) -> str:
     # None; "line None" and a caret are not a location.
     if exc.lineno is None:
         return f"Code parsing failed due to: {type(exc).__name__}: {exc}"
-    text = exc.text or ""
-    offset = exc.offset or 0
-    caret = (" " * (offset - 1) + "^") if offset else "^"
-    return (
-        f"Code parsing failed on line {exc.lineno} due to: {type(exc).__name__}: {exc}\n"
-        f"{text}{caret}"
-    )
+    header = f"Code parsing failed on line {exc.lineno} due to: {type(exc).__name__}: {exc}"
+    return _format_line_context(header, exc.text or "", exc.offset or 0)
 
 
 def _build_entry(
@@ -172,8 +191,16 @@ def _build_entry(
                 error=f"Code parsing failed due to: {type(exc).__name__}: {exc}",
             )
         compile(module, "<sandbox>", "exec", dont_inherit=True)
-        validation_error = validate_sandbox_ast(module, authorized_imports)
-        return HotEntry(module=module, error=validation_error)
+        rejection = validate_sandbox_ast(module, authorized_imports)
+        if rejection is None:
+            return HotEntry(module=module, error=None)
+        msg, lineno = rejection
+        if lineno is not None:
+            # str.splitlines also breaks on form feed and Unicode separators, which CPython's tokenizer does not count as line ends.
+            lines = _PHYSICAL_LINE_END_RE.split(code)
+            if 1 <= lineno <= len(lines):
+                msg = _format_line_context(msg, lines[lineno - 1])
+        return HotEntry(module=module, error=msg)
     except SyntaxError as exc:
         return HotEntry(module=None, error=_format_syntax_error(exc))
     except RecursionError:

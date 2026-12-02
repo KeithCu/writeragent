@@ -879,6 +879,12 @@ def page_box(doc: Any, page: Any = None) -> dict[str, Any] | None:
     }
 
 
+def printable_size(info: dict[str, Any]) -> tuple[int, int]:
+    """Printable width and height in 1/100 mm for a ``page_box`` result (paper minus margins, never negative)."""
+    paper, m = info["paper"], info["margins"]
+    return max(0, paper["width"] - m["left"] - m["right"]), max(0, paper["height"] - m["top"] - m["bottom"])
+
+
 _NOTES_SHAPE_TYPE = "com.sun.star.presentation.NotesShape"
 
 

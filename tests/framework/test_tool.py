@@ -2112,3 +2112,110 @@ def test_prepare_tool_call_ambiguous_enum_lists_options() -> None:
     assert prepared.error is not None
     assert prepared.error["code"] == "VALIDATION_ERROR"
     assert "Valid options" in prepared.error["message"]
+
+
+def test_prepare_tool_call_rejects_lone_surrogates() -> None:
+    import json
+    from types import SimpleNamespace
+    from plugin.framework.tool import ToolBase, prepare_tool_call
+
+    class _TextTool(ToolBase):
+        name = "text_probe"
+        description = "Probe tool."
+        parameters = {
+            "type": "object",
+            "properties": {
+                "content": {"type": ["string", "array"], "items": {"type": "string"}},
+                "items": {"type": "array", "items": {"type": "string"}},
+                "meta": {"type": "object"},
+            },
+        }
+
+        def execute(self, ctx, **kwargs):
+            return {"status": "ok"}
+
+    tool = _TextTool()
+    ctx = SimpleNamespace(doc_type="writer", caller="chat")
+
+    # Top-level lone high surrogate (as returned by json.loads for a cut-off emoji escape).
+    bad_text = json.loads('"Hello \\ud83d world"')
+    prepared = prepare_tool_call(tool, ctx, "text_probe", {"content": bad_text})
+    assert prepared.error is not None
+    assert prepared.error["code"] == "VALIDATION_ERROR"
+    assert "content" in prepared.error["message"]
+    assert "U+D83D" in prepared.error["message"]
+    assert "\ufffd" not in prepared.error["message"]
+    json.dumps(prepared.error, ensure_ascii=False).encode("utf-8")
+
+    # Nested list item carrying a surrogateescape-style low surrogate.
+    prepared_list = prepare_tool_call(tool, ctx, "text_probe", {"content": ["ok", "bad \udc80"]})
+    assert prepared_list.error is not None
+    assert prepared_list.error["code"] == "VALIDATION_ERROR"
+    assert "content[1]" in prepared_list.error["message"]
+    assert "U+DC80" in prepared_list.error["message"]
+
+    # Adjacent surrogate code points in Python str (still invalid UTF-8 / crashes PyUNO).
+    prepared_pair = prepare_tool_call(tool, ctx, "text_probe", {"content": chr(0xD83D) + chr(0xDE00)})
+    assert prepared_pair.error is not None
+    assert prepared_pair.error["code"] == "VALIDATION_ERROR"
+
+    # JSON-stringified array decoded during coerce_call_args.
+    prepared_coerced = prepare_tool_call(tool, ctx, "text_probe", {"items": '["ok", "\\ud83d"]'})
+    assert prepared_coerced.error is not None
+    assert prepared_coerced.error["code"] == "VALIDATION_ERROR"
+    assert "items[1]" in prepared_coerced.error["message"]
+
+    # Dict key containing a lone surrogate must not leak into the UTF-8 error payload.
+    prepared_key = prepare_tool_call(tool, ctx, "text_probe", {"meta": {"\ud83d": "v"}})
+    assert prepared_key.error is not None
+    assert prepared_key.error["code"] == "VALIDATION_ERROR"
+    json.dumps(prepared_key.error, ensure_ascii=False).encode("utf-8")
+
+    # Dropped unknown parameter values never reach UNO and do not fail the call.
+    ok_ignored = prepare_tool_call(tool, ctx, "text_probe", {"content": "ok", "stray": "\ud83d"})
+    assert ok_ignored.error is None
+    assert ok_ignored.ignored == ["stray"]
+
+    # Deeply nested structures are scanned iteratively without RecursionError.
+    deep: object = "\ud83d"
+    for _depth in range(1500):
+        deep = [deep]
+    prepared_deep = prepare_tool_call(tool, ctx, "text_probe", {"meta": {"nested": deep}})
+    assert prepared_deep.error is not None
+    assert prepared_deep.error["code"] == "VALIDATION_ERROR"
+    assert "U+D83D" in prepared_deep.error["message"]
+
+    # Valid supplementary characters pass through untouched.
+    ok_prepared = prepare_tool_call(tool, ctx, "text_probe", {"content": "A\U0001f600B \U0002000b"})
+    assert ok_prepared.error is None
+    assert ok_prepared.kwargs["content"] == "A\U0001f600B \U0002000b"
+
+
+def test_tool_registry_execute_blocks_lone_surrogate_before_execute() -> None:
+    from plugin.framework.tool import ToolBase, ToolContext, ToolRegistry
+
+    called = False
+
+    class _SentinelTool(ToolBase):
+        name = "surrogate_sentinel"
+        description = "Must not run when arguments hold a lone surrogate."
+        parameters = {
+            "type": "object",
+            "properties": {"content": {"type": "string"}},
+            "required": ["content"],
+        }
+
+        def execute(self, ctx, **kwargs):
+            nonlocal called
+            called = True
+            return {"status": "ok"}
+
+    reg = ToolRegistry(services=None)
+    reg.register(_SentinelTool())
+    ctx = ToolContext(doc=None, ctx=None, doc_type="writer", services=None, caller="chat")
+
+    res = reg.execute("surrogate_sentinel", ctx, content="Hello \ud83d world")
+    assert res["status"] == "error"
+    assert res["code"] == "VALIDATION_ERROR"
+    assert "U+D83D" in res["message"]
+    assert called is False

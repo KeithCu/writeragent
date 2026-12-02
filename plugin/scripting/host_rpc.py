@@ -32,7 +32,7 @@ import inspect
 import logging
 from typing import TYPE_CHECKING, Any, Callable
 
-from plugin.framework.errors import resolve_exception_message
+from plugin.framework.errors import resolve_exception_message, uno_read
 from plugin.framework.ipc import DEFAULT_MAX_PAYLOAD_BYTES, IpcFrameError, pack_pickle_frame
 from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
@@ -266,15 +266,46 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
     return "\n".join(blocks).rstrip() + "\n"
 
 
+def _live_shape_help_header(script_session_id: str | None) -> str:
+    """Return live page size, margins, and printable area for ``wa.help()``, or ``''`` when unreadable or unmarshalable."""
+    if in_sync_host_dispatch() and not main.is_current():
+        # Main thread is waiting on this sync dispatch, so main.call would deadlock.
+        return ""
+
+    def _read() -> str:
+        try:
+            # Lazy: cross-domain — LibrePy builds omit doc/specialized_shapes_context.
+            from plugin.doc.specialized_shapes_context import format_shapes_canvas_context
+        except ImportError:
+            return ""
+
+        def _read_canvas() -> str:
+            uno_ctx = get_ctx()
+            if uno_ctx is None:
+                return ""
+            doc = _script_target_doc(uno_ctx, script_session_id)
+            if doc is None:
+                return ""
+            return format_shapes_canvas_context(doc).strip()
+
+        return _read_canvas()
+
+    return uno_read(lambda: main.call(_read), "")
+
+
 def format_script_api_help(
     name: str | None = None,
     *,
     allowed_tools: frozenset[str] | None = None,
+    shape_header: Callable[[], str] | None = None,
 ) -> str:
     """Return generated signature/docstring help for ``wa.help()``.
 
     Shares ``_format_proxy_entry`` with ``format_script_api_catalog`` so the
-    runtime help output cannot drift from the prompt catalog.
+    runtime help output cannot drift from the prompt catalog. When *shape_header*
+    is provided, it is called once for ``shape``/``page`` help (or the top-level
+    listing when those namespaces are available) so scripts see the live page
+    size, margins, and printable area instead of guessing (for example A4 on US Letter).
     """
     api = writeragent_api_module()
     methods = _proxy_methods_by_tool(api) if api is not None else {}
@@ -305,6 +336,14 @@ def format_script_api_help(
         by_qualified[f"color.{fn_name}"] = ("color", fn)
         ns_methods.setdefault("color", []).append(fn_name)
 
+    def _with_shape_header(body: str, *, include_fallback: bool = False) -> str:
+        header = shape_header().strip() if shape_header is not None else ""
+        if header:
+            return f"{header}\n\n{body}"
+        if include_fallback:
+            return f"{body}\nCall wa.page.get_info() for live page size, margins, and printable area."
+        return body
+
     if name is None or not name.strip():
         if not ns_methods:
             return "No writeragent APIs are available in this Python tool domain."
@@ -314,7 +353,10 @@ def format_script_api_help(
         ]
         for ns in sorted(ns_methods):
             lines.append(f"{ns}: {', '.join(sorted(ns_methods[ns]))}")
-        return "\n".join(lines)
+        body = "\n".join(lines)
+        if "shape" in ns_methods or "page" in ns_methods:
+            return _with_shape_header(body)
+        return body
 
     target = name.strip()
     if target.startswith("wa."):
@@ -322,15 +364,18 @@ def format_script_api_help(
     elif target.startswith("writeragent."):
         target = target[12:]
 
-    if target in by_qualified:
-        ns, method = by_qualified[target]
-        return _format_proxy_entry(ns, method)
-    if target in by_tool:
-        ns, method = by_tool[target]
-        return _format_proxy_entry(ns, method)
+    if target in by_qualified or target in by_tool:
+        ns, method = by_qualified[target] if target in by_qualified else by_tool[target]
+        entry = _format_proxy_entry(ns, method)
+        if ns in ("shape", "page"):
+            return _with_shape_header(entry)
+        return entry
     if target in ns_methods:
         method_list = ", ".join(sorted(ns_methods[target]))
-        return f"{target}: {method_list}\nCall wa.help('{target}.<method>') for signature and arguments."
+        body = f"{target}: {method_list}\nCall wa.help('{target}.<method>') for signature and arguments."
+        if target in ("shape", "page"):
+            return _with_shape_header(body, include_fallback=True)
+        return body
 
     candidates = sorted(set(by_qualified) | set(ns_methods))
     close = difflib.get_close_matches(target, candidates, n=5, cutoff=0.4)
@@ -395,9 +440,11 @@ def execute_tool(
     payload = args or {}
     if tool_name == WRITERAGENT_HELP_TOOL:
         raw_name = payload.get("name")
+        help_name = raw_name if isinstance(raw_name, str) else None
         return format_script_api_help(
-            raw_name if isinstance(raw_name, str) else None,
+            help_name,
             allowed_tools=allowed_tools,
+            shape_header=lambda: _live_shape_help_header(script_session_id),
         )
     if tool_name in _NAMED_SCRIPT_TOOLS:
         # Inside a synchronous host dispatch off the main thread, the main thread

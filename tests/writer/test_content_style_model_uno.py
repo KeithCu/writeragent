@@ -985,3 +985,55 @@ def test_hr_in_empty_container_and_blockquote_table_keep_styles_uno(ctx, doc):
         ("Quotations", "x"),
         ("Heading 1", "After"),
     ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_astral_style_name_round_trip_and_lone_surrogate_intake_uno(ctx, doc):
+    """Astral paragraph style name round-trips without lone surrogates, and tool intake rejects lone surrogates before UNO."""
+    import json
+    from plugin.framework.tool import ToolRegistry
+
+    style_name = "A\U0001f600B"
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    style = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    style.setParentStyle("Standard")
+    style.setPropertyValue("ParaLeftMargin", 1500)
+    fam.insertByName(style_name, style)
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.setPropertyValue("ParaStyleName", "Standard")
+    text.insertString(cur, "Alpha plain.", False)
+    text.insertControlCharacter(cur, 0, False)  # PARAGRAPH_BREAK
+    cur.setPropertyValue("ParaStyleName", style_name)
+    text.insertString(cur, "Bravo styled.", False)
+
+    exported = fmt.document_to_content(doc, ctx, scope="full")
+    exported.encode("utf-8")
+    assert f'data-lo-style="{style_name}"' in exported, ascii(exported)
+
+    reg = ToolRegistry(services=None)
+    reg.register(ApplyDocumentContent())
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # Full write-back (W1) resolves the astral style name without crashing PyUNO.
+    res_full = reg.execute("apply_content", tctx, target="full_document", content=exported)
+    assert res_full["status"] == "ok", res_full
+    assert _para_pairs(doc) == [("Standard", "Alpha plain."), (style_name, "Bravo styled.")]
+
+    # Search write-back (W2) of the astral block also preserves the style.
+    block = next(line for line in exported.splitlines() if "Bravo styled." in line)
+    res_search = reg.execute("apply_content", tctx, target="search", old_content="Bravo styled.", content=block)
+    assert res_search["status"] == "ok", res_search
+    assert _para_pairs(doc) == [("Standard", "Alpha plain."), (style_name, "Bravo styled.")]
+
+    # A lone surrogate from JSON (cut-off emoji escape) is rejected at intake before reaching UNO.
+    bad = json.loads('"Hello \\ud83d world"')
+    res_bad = reg.execute("apply_content", tctx, target="search", old_content="Bravo", content=bad)
+    assert res_bad["status"] == "error", res_bad
+    assert res_bad["code"] == "VALIDATION_ERROR", res_bad
+    assert "U+D83D" in res_bad["message"], res_bad
+    assert _para_pairs(doc) == [("Standard", "Alpha plain."), (style_name, "Bravo styled.")]
