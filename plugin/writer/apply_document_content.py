@@ -44,7 +44,7 @@ from plugin.writer.edit_review import (
 )
 from plugin.writer.target_resolver import covering_cursors, request_insert_range
 from plugin.doc.compound_undo import commit_or_rollback
-from plugin.writer.record_changes import inside_insertion_by, redline_spans
+from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.search import replace_text_in_shape
 from plugin.writer.specialized.tables import (
@@ -238,7 +238,8 @@ def _raise_if_document_index(doc: Any) -> None:
             f"Document has a table of contents or other index ({names}) that "
             "target='full_document' would turn into plain text; nothing was changed. "
             "Edit the text around it with target='search' (old_content, or start_anchor "
-            "and end_anchor outside the index), then refresh the index with index_update_all.",
+            "and end_anchor that are both before or both after the index), then refresh "
+            "the index with index_update_all.",
             code="DOCUMENT_INDEX",
         )
 
@@ -312,10 +313,11 @@ def _match_is_whole_cell(found: Any, cell: Any, cell_text: str) -> bool:
 
 
 def _empty_replacement_clears_table(table: Any, matches: list[Any]) -> bool:
-    """True when every cell is empty or fully covered by *matches*.
+    """True when every cell is empty (text and objects) or fully covered by *matches*.
 
-    Unreadable cells and hosted nested tables return False so the caller edits
-    text instead of guessing which table to remove.
+    Unreadable cells, hosted nested tables, and cells holding a picture, frame, shape,
+    chart, field, note, comment, bookmark, or control return False so the caller edits
+    text instead of deleting a table that still carries content.
     """
     cell_names: list[Any] = uno_read(lambda: list(table.getCellNames()), [])
     if not cell_names:
@@ -324,6 +326,10 @@ def _empty_replacement_clears_table(table: Any, matches: list[Any]) -> bool:
     for cell_name in cell_names:
         cell = uno_read(lambda: table.getCellByName(cell_name), None)
         if cell is None or cell_hosted_table_names(cell):
+            return False
+        if html_import.inventory_range_objects(
+            None, cell, check_sections=False, include_paragraph_anchored=True
+        ):
             return False
         # Raw text, pending deletions included: a cell that still holds a pending change is
         # not an empty shell, so an empty replacement must not delete the whole table.
@@ -374,28 +380,6 @@ def _range_contains_table(text_range: Any) -> bool:
         if elem is not None and supports_service(elem, "com.sun.star.text.TextTable"):
             return True
     return False
-
-
-_OBJECT_PORTIONS = {"Footnote": "footnote or endnote", "TextField": "field"}
-
-
-def _range_object_kind(text_range: Any) -> str | None:
-    """Label of the first footnote, endnote or field inside *text_range* (paragraph enumeration is
-    clipped to the range, SwXTextCursor::createEnumeration in unoobj.cxx), else None."""
-    enum = uno_read(lambda: text_range.createEnumeration(), None)
-    if enum is None:
-        return None
-    for elem in iter_elements(enum):
-        if supports_service(elem, "com.sun.star.text.TextTable"):
-            continue
-        p_enum = uno_read(lambda: elem.createEnumeration(), None)
-        if p_enum is None:
-            continue
-        for portion in iter_elements(p_enum):
-            kind = uno_read(lambda: portion.getPropertyValue("TextPortionType"), None)
-            if kind in _OBJECT_PORTIONS:
-                return _OBJECT_PORTIONS[kind]
-    return None
 
 
 def build_search_replace_response(
@@ -1052,13 +1036,20 @@ class ApplyDocumentContent(ToolBase):
             if refuse_unrecorded
             else [None] * len(shown)
         )
+        replacing_preview = params.position == "replace"
         for idx, found in enumerate(shown):
             loc, text = _match_snippet(found)
             row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
             if row_codes[idx] is not None:
                 row["edit_refused"] = row_codes[idx]
-            elif (lock := edit_lock(ctx.doc, found)) is not None:
+            elif (lock := edit_lock(ctx.doc, found, replacing=replacing_preview)) is not None:
                 row["edit_refused"] = lock.code
+            elif refuse_unrecorded and not params.use_preserve and (
+                obj_lock := html_import.range_replace_lock(
+                    ctx.doc, [found], content=params.content, check_sections=False
+                )
+            ) is not None:
+                row["edit_refused"] = obj_lock.code
             if rewrites_outline:
                 # The override is one destination for the match execute would edit.
                 # Other rows show automatic substitution only.
@@ -1131,6 +1122,14 @@ class ApplyDocumentContent(ToolBase):
                 code := search_mod.unrecorded_replace_refusals(ctx.doc, deletions, [selected])[0]
             ) is not None:
                 selected_match["edit_refused"] = code
+            elif (lock := edit_lock(ctx.doc, selected, replacing=replacing_preview)) is not None:
+                selected_match["edit_refused"] = lock.code
+            elif refuse_unrecorded and not params.use_preserve and (
+                obj_lock := html_import.range_replace_lock(
+                    ctx.doc, [selected], content=params.content, check_sections=False
+                )
+            ) is not None:
+                selected_match["edit_refused"] = obj_lock.code
             if rewrites_outline:
                 selected_match.update(self._outline_match_fields(selected, params.plain, params.override))
             result["selected_match"] = selected_match
@@ -1488,6 +1487,17 @@ class ApplyDocumentContent(ToolBase):
             # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
             # on in __enter__; and before delete_leading_tables changes anything.
             html_import.raise_if_pending_changes_untracked(ctx.doc)
+            if not is_recording_changes(ctx.doc):
+                obj_lock = html_import.range_replace_lock(
+                    ctx.doc,
+                    list(covering_cursors(ctx.doc.getText())),
+                    content=content,
+                    check_sections=False,
+                    recurse_tables=True,
+                    include_paragraph_anchored=True,
+                )
+                if obj_lock is not None:
+                    raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
 
             # Delete-then-import inside one undo group: a failed import or a missing
             # table rolls the cleared document back.
@@ -1579,23 +1589,40 @@ class ApplyDocumentContent(ToolBase):
         # collapsed position (not the selection range itself) survives the replace.
         rng, after_object = request_insert_range(ctx)
         # Frame or object selections raise in getText(); let them fall through to SELECTION_NOT_TEXT.
-        if rng is not None and uno_read(lambda: rng.getText(), None) is not None:
-            if (lock := edit_lock(ctx.doc, rng)) is not None:
+        sel_text = uno_read(lambda: rng.getText(), None) if rng is not None else None
+        non_collapsed = (
+            rng is not None
+            and sel_text is not None
+            and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
+        )
+        check_rng = uno_read(lambda: html_import.without_trailing_break(rng), rng) if non_collapsed else rng
+        if sel_text is not None and check_rng is not None:
+            if (lock := edit_lock(ctx.doc, check_rng, replacing=non_collapsed)) is not None:
                 return lock.error()
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
-        # erases a struck span or splits another author's pending insertion. A caret is exempt:
-        # overlap checks are half-open, so a caret strictly inside a redline counts as overlapping,
-        # yet a caret insert erases nothing.
+        # erases a struck span, splits another author's pending insertion, or deletes objects in
+        # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
         own_format = False
-        if rng is not None and uno_read(lambda: rng.getText().compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False):
+        if non_collapsed and check_rng is not None:
+            recorded_sel = edit_is_recorded(ctx.doc)
             refused, own_format = search_mod.replace_refusal(
                 ctx.doc,
-                rng,
-                recorded=edit_is_recorded(ctx.doc),
+                check_rng,
+                recorded=recorded_sel,
                 selection=True,
             )
             if refused is not None:
                 return refused
+            if not recorded_sel and (
+                obj_lock := html_import.range_replace_lock(
+                    ctx.doc,
+                    [check_rng],
+                    content=content,
+                    check_sections=False,
+                    recurse_tables=True,
+                )
+            ) is not None:
+                return obj_lock.error()
         anchor = collapsed_anchor(rng) if rng is not None else None
         headings = headings_if_touched(ctx.doc, [rng]) if rng is not None else None
 
@@ -1814,15 +1841,18 @@ class ApplyDocumentContent(ToolBase):
                 code := search_mod.unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
             ) is not None:
                 res = make_tool_error(search_mod.UNRECORDED_REFUSAL_MESSAGES[code], code=code)
-            elif (lock := edit_lock(doc, found)) is not None:
+            elif (lock := edit_lock(doc, found, replacing=True)) is not None:
                 res = lock.error()
-            elif not recorded and (kind := _range_object_kind(found)) is not None:
-                res = self._tool_error(
-                    f"The range from start_anchor through end_anchor contains a {kind} that reads do not show; "
-                    "with Track Changes off, replacing the range would delete it. "
-                    "Choose anchors that leave it outside the range, or ask the user to turn on Track Changes.",
+            elif not recorded and (
+                obj_lock := html_import.range_replace_lock(
+                    doc,
+                    [found],
+                    content=params.content,
                     code="OBJECT_IN_ANCHOR_RANGE",
+                    check_sections=False,
                 )
+            ) is not None:
+                res = obj_lock.error()
             else:
                 _kept, format_refusal, own_format = search_mod.format_change_check(doc, [found], recorded)
                 if format_refusal is not None:
@@ -1861,21 +1891,27 @@ class ApplyDocumentContent(ToolBase):
             if deletions is not None
             else [None] * len(picked)
         )
+        replacing = params.position == "replace"
         uncrossed: list[Any] = []
         refused: list[str] = []
         locks: list[html_import.EditLock] = []
         for r, code in zip(picked, refusals):
             if code is not None:
                 refused.append(code)
-            elif (lock := edit_lock(doc, r)) is not None:
+            elif (lock := edit_lock(doc, r, replacing=replacing)) is not None:
                 locks.append(lock)
+            elif replacing and not recorded and not params.use_preserve and (
+                obj_lock := html_import.range_replace_lock(
+                    doc, [r], content=params.content, check_sections=False
+                )
+            ) is not None:
+                locks.append(obj_lock)
             else:
                 uncrossed.append(r)
         crossing = refused.count("MATCH_CROSSES_DELETION")
         inserted = refused.count("MATCH_IN_PENDING_INSERTION")
         # A match over another author's pending formatting change is skipped the same way (all_matches)
         # or refused (a single match).
-        replacing = params.position == "replace"
         editable, format_refusal, own_format = search_mod.format_change_check(
             doc, uncrossed, recorded and replacing, skip_crossing=params.all_matches
         )
@@ -1993,7 +2029,9 @@ class ApplyDocumentContent(ToolBase):
             elif position != "after":
                 # A block import at the start of the match's paragraph adds paragraphs before it
                 # without merging, the same as target='beginning'.
-                rep = html_import.insert_html_at_cursor(doc, ctx.ctx, insert_cursor, content)
+                rep = html_import.insert_html_at_cursor(
+                    doc, ctx.ctx, insert_cursor, content, exit_list=True
+                )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)

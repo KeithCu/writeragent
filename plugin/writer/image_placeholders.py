@@ -66,6 +66,7 @@ def _frame_image_re(img: str) -> re.Pattern[str]:
 
 _IMAGE_PLACEHOLDER_RE = _frame_image_re(r'<img\b[^>]*\bsrc=""[^>]*>')
 _FRAME_IMAGE_RE = _frame_image_re(r"(?P<img><img\b[^>]*>)")
+_IMG_SRC_ATTR_RE = re.compile(r"\ssrc\s*=", re.IGNORECASE)
 _EMPTY_IMG_RE = re.compile(r'<img\b[^>]*\bsrc\s*=\s*(["\'])\s*\1', re.IGNORECASE)
 _LINK_PROPS = ("HyperLinkURL", "HyperLinkName", "HyperLinkTarget")
 _MARKER_PAT = r"wa[0-9a-f]{8}img\d+"
@@ -236,6 +237,35 @@ def _graphic_named(graphics: Any, name: str) -> Any:
         lambda: graphics.getByName(name) if graphics is not None and graphics.hasByName(name) else None,
         None,
     )
+
+
+def carried_image_names(content: str, model: Any = None) -> frozenset[str]:
+    """Return unescaped picture names carried as frame wrappers in *content*.
+
+    When *model* is provided, wrapper ``id`` values are resolved through ``_graphic_id_map``
+    so filter-encoded names (such as ``Picture_1`` for ``Picture 1``) match live objects,
+    while ambiguous collisions stay unresolved.
+    """
+    if not content or "<img" not in content.lower():
+        return frozenset()
+    # StarWriter inserts nothing for an <img> with no src/data (sw/source/filter/html/htmlgrin.cxx:465),
+    # so such a wrapper does not carry the picture; \s in _IMG_SRC_ATTR_RE keeps data-src out.
+    raw_ids = [
+        html_mod.unescape(m.group(2))
+        for m in _FRAME_IMAGE_RE.finditer(content)
+        if _IMG_SRC_ATTR_RE.search(m.group("img"))
+    ]
+    if not raw_ids or model is None:
+        return frozenset(raw_ids)
+    id_map = _graphic_id_map(uno_read(lambda: model.getGraphicObjects(), None))
+    resolved: set[str] = set()
+    for raw_id in raw_ids:
+        matches = id_map.get(raw_id, [])
+        if len(matches) == 1:
+            resolved.add(matches[0])
+        elif not matches:
+            resolved.add(raw_id)
+    return frozenset(resolved)
 
 
 def _graphic_id_map(graphics: Any) -> dict[str, list[str]]:

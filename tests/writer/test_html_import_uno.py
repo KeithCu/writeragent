@@ -1213,7 +1213,7 @@ def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, do
 @with_native_doc("writer")
 @roundtrip
 def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import _without_trailing_break
+    from plugin.writer.html_import import without_trailing_break
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -1233,14 +1233,14 @@ def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, do
     keep_after = _find_first(doc, "Keep after")
     rng = text.createTextCursorByRange(text.getStart())
     rng.gotoRange(keep_after.getStart(), True)
-    assert _without_trailing_break(rng) is rng
+    assert without_trailing_break(rng) is rng
 
     # Plain "Replace me\n" range trims the trailing break
     _seed_three_paras(doc)
     found = _find_first(doc, "Replace me")
     plain_rng = text.createTextCursorByRange(found.getStart())
     plain_rng.gotoNextParagraph(True)
-    trimmed = _without_trailing_break(plain_rng)
+    trimmed = without_trailing_break(plain_rng)
     assert trimmed is not plain_rng
     assert trimmed.getString() == "Replace me"
 
@@ -1740,7 +1740,7 @@ def test_full_document_keeps_trailing_inline_formula_paragraph_uno(ctx: Any, doc
 @with_native_doc("writer")
 @roundtrip
 def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ctx: Any, doc: Any) -> None:
-    """Replacing a bookmarked heading with Track Changes off leaves no empty leftover paragraph."""
+    """Replacing a cross-referenced heading (__RefHeading__) works untracked without a leftover paragraph; a plain range bookmark refuses."""
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -1767,6 +1767,18 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         cur.setPropertyValue("ParaStyleName", "Standard")
         text.insertString(cur, "Body text", False)
 
+        def _crossref_para_text(bm_name: str) -> str:
+            # CrossRefBookmark::IsExpanded() is always false (crossrefbookmark.hxx:49), so
+            # getAnchor() is collapsed at offset 0 of its heading paragraph.
+            anchor = doc.getBookmarks().getByName(bm_name).getAnchor()
+            assert anchor.getString() == ""
+            pcur = anchor.getText().createTextCursorByRange(anchor.getStart())
+            assert pcur.isStartOfParagraph()
+            pcur.gotoEndOfParagraph(True)
+            return str(pcur.getString())
+
+        # Single-paragraph HTML replace keeps CrossRefHeadingBookmark on the renamed heading
+        # and drops the leftover empty paragraph cleanly.
         res = ApplyDocumentContent().execute(
             tctx,
             target="search",
@@ -1775,6 +1787,45 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         )
         assert res.get("status") == "ok", res
         assert body_texts(doc.getText()) == ["Renamed Heading", "Body text"]
+        assert doc.getBookmarks().hasByName("__RefHeading___1")
+        assert _crossref_para_text("__RefHeading___1") == "Renamed Heading"
+
+        # Two-block HTML replace re-anchors CrossRefHeadingBookmark on the first imported block
+        # (the heading), not on the trailing body paragraph.
+        res_two = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Renamed Heading",
+            content=['<h1 data-lo-style="Heading 1">Fees</h1>', "<p>All fees are net 30.</p>"],
+        )
+        assert res_two.get("status") == "ok", res_two
+        assert body_texts(doc.getText()) == ["Fees", "All fees are net 30.", "Body text"]
+        assert doc.getBookmarks().hasByName("__RefHeading___1")
+        assert _crossref_para_text("__RefHeading___1") == "Fees"
+
+        # By contrast, a plain user range bookmark on a heading IS deleted/collapsed by HTML replace,
+        # so untracked HTML replace refuses naming it.
+        doc.getBookmarks().getByName("__RefHeading___1").dispose()
+        u_cur = text.createTextCursor()
+        u_cur.gotoStart(False)
+        u_cur.gotoEndOfParagraph(True)
+        u_bm = doc.createInstance("com.sun.star.text.Bookmark")
+        u_bm.setName("UserHeadingMark")
+        text.insertTextContent(u_cur, u_bm, True)
+
+        res_refused = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Fees",
+            content=['<h1 data-lo-style="Heading 1">Other Heading</h1>'],
+        )
+        assert res_refused.get("status") == "error", res_refused
+        assert res_refused.get("code") == "OBJECT_IN_REPLACE_RANGE", res_refused
+        assert "UserHeadingMark" in res_refused.get("message", ""), res_refused
+        assert doc.getBookmarks().hasByName("UserHeadingMark")
+        assert body_texts(doc.getText()) == ["Fees", "All fees are net 30.", "Body text"]
+        # Remove the range bookmark before @roundtrip's full_document write-back.
+        doc.getBookmarks().getByName("UserHeadingMark").dispose()
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -5350,3 +5401,73 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         if loaded is not None:
             TestingFactory.close_doc(loaded)
         os.unlink(docx_path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
+    """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import replace_preserving_format
+
+    def _clear_bookmarks() -> None:
+        bms = doc.getBookmarks()
+        for name in bms.getElementNames():
+            bms.getByName(name).dispose()
+
+    def _span(start: int, length: int) -> Any:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        if start:
+            cur.goRight(start, False)
+        cur.goRight(length, True)
+        return cur
+
+    # 1. Point bookmark at offset 2 inside "abcd": short replacement empties its run and is refused.
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("abcd")
+    _clear_bookmarks()
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(2, False)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("BM")
+    text.insertTextContent(bm_cur, bm, True)
+
+    try:
+        replace_preserving_format(doc, _span(0, 4), "X")
+        raise AssertionError("expected ToolExecutionError")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
+    assert body_texts(text) == ["abcd"]
+    assert doc.getBookmarks().hasByName("BM")
+
+    assert replace_preserving_format(doc, _span(0, 4), "WXYZ") is True
+    assert body_texts(text) == ["WXYZ"]
+    assert doc.getBookmarks().hasByName("BM")
+
+    # 2. Range bookmark over "cde" inside "abcdef": deleting "c" shrinks it; deleting "cde" refuses.
+    text.setString("abcdef")
+    _clear_bookmarks()
+    bm2 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm2.setName("BM")
+    text.insertTextContent(_span(2, 3), bm2, True)
+
+    assert replace_preserving_format(doc, _span(2, 1), "") is True
+    assert body_texts(text) == ["abdef"]
+    assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "de"
+
+    text.setString("abcdef")
+    _clear_bookmarks()
+    bm3 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm3.setName("BM")
+    text.insertTextContent(_span(2, 3), bm3, True)
+
+    try:
+        replace_preserving_format(doc, _span(2, 3), "")
+        raise AssertionError("expected ToolExecutionError")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
+    assert doc.getBookmarks().hasByName("BM")

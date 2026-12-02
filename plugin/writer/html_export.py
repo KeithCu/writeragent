@@ -944,35 +944,73 @@ def _copy_window_to_scratch(
     return (copied_ruby, math_records) if added_any else None
 
 
-def _list_paragraph_ids(model: Any) -> list[tuple[str, str | None]]:
-    """Return ``(NumberingStyleName, ListId | None)`` per body paragraph inside a list.
+def is_list_rule(name: Any) -> bool:
+    """True when *name* is a Writer list numbering rule (non-empty and not ``"Outline"``).
+
+    Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``)
+    and ``sw/source/core/doc/number.cxx:83`` (``SwNumRule::GetOutlineRuleName``).
+    """
+    return isinstance(name, str) and bool(name) and name != "Outline"
+
+
+def named_list_styles(model: Any, *, num_fam: Any = None) -> frozenset[str]:
+    """Return the named ``NumberingStyles`` in *model*, excluding automatic list rules.
+
+    ``getElementNames()`` skips ``IsAutoRule()`` (``sw/source/core/unocore/unostyle.cxx:325``),
+    whereas ``hasByName()`` calls ``FindNumRulePtr`` (``sw/source/uibase/app/docstyle.cxx:440``)
+    and returns True for automatic rules too.
+    """
+    if num_fam is None:
+        num_fam = uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
+    if num_fam is None:
+        return frozenset()
+    return frozenset(uno_read(lambda: list(num_fam.getElementNames()), []))
+
+
+def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
+    """Return live ``ListParagraphMeta`` per body paragraph inside a list.
 
     Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``),
     which puts a paragraph inside ``text:list`` when its numbering rule is neither empty
     nor ``"Outline"`` (``sw/source/core/doc/number.cxx:83`` ``SwNumRule::GetOutlineRuleName``).
-    Tables are skipped (table lists do not carry ``data-lo-list-id``). A ``ListId`` matching
-    the style's ``DefaultListId`` is reported as ``None`` because setting the style alone
-    already places the paragraph in that default list.
+    Tables are skipped (table lists do not carry ``data-lo-list*``). For a named list style,
+    a ``ListId`` matching its ``DefaultListId`` is reported as ``None`` because setting the
+    style alone places the paragraph in that default list. Automatic list styles (not in
+    ``NumberingStyles``) report ``num_style=""`` and always carry their ``ListId`` so write-back
+    can rejoin the existing automatic rule without creating a named style.
     """
     num_styles: Any = None
-    default_ids: dict[str, str | None] = {}
-    result: list[tuple[str, str | None]] = []
+    named_styles: frozenset[str] = frozenset()
+    style_info: dict[str, tuple[bool, str | None]] = {}
+    result: list[xhtml_post.ListParagraphMeta] = []
     for el in iter_elements(model.getText().createEnumeration()):
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
-        num_style, list_id = el.getPropertyValues(("NumberingStyleName", "ListId"))
-        if not num_style or num_style == "Outline":
+        num_style, list_id, level, is_number = el.getPropertyValues(
+            ("NumberingStyleName", "ListId", "NumberingLevel", "NumberingIsNumber")
+        )
+        if not is_list_rule(num_style):
             continue
-        if num_style not in default_ids:
+        if num_style not in style_info:
             if num_styles is None:
                 num_styles = model.getStyleFamilies().getByName("NumberingStyles")
-            if num_styles.hasByName(num_style):
+                named_styles = named_list_styles(model, num_fam=num_styles)
+            if num_style in named_styles:
                 rules = num_styles.getByName(num_style).getPropertyValue("NumberingRules")
-                default_ids[num_style] = rules.getPropertyValue("DefaultListId")
+                style_info[num_style] = (True, rules.getPropertyValue("DefaultListId"))
             else:
-                default_ids[num_style] = None
-        default_id = default_ids[num_style]
-        result.append((num_style, None if not list_id or list_id == default_id else list_id))
+                style_info[num_style] = (False, None)
+        is_named, default_id = style_info[num_style]
+        reported_style = num_style if is_named else ""
+        reported_id = None if not list_id or (is_named and list_id == default_id) else list_id
+        result.append(
+            xhtml_post.ListParagraphMeta(
+                reported_style,
+                reported_id,
+                int(level or 0),
+                bool(is_number),
+            )
+        )
     return result
 
 
@@ -990,12 +1028,15 @@ def _export_semantic(
     runs when there are autostyles to name, when CSS style suffixes or section ids
     collide, or when the caller needs the ruby flag (the full read skips a portion
     walk with it). has_ruby is None when the sidecar did not run, and finish() then
-    walks portions itself. *live_doc* is the user's document for full-body ``ListId``
-    walks; *name_doc* supplies the document's real style, section, and bookmark names
-    for the filter name map (including unused styles on scratch-copy reads). The
+    walks portions itself. *live_doc* is the user's document; scratch copies
+    regenerate ``ListId`` on import (``xmloff/source/text/XMLTextListBlockContext.cxx``),
+    so list identity, level, and unnumbered state are walked on *live_doc*.
+    *name_doc* supplies the document's real style, section, and bookmark names for
+    the filter name map (including unused styles on scratch-copy reads). The
     function raises on export failure, and each caller owns its fallback.
     """
     xhtml = _export_xhtml(doc)
+    has_lists = "<ol" in xhtml or "<ul" in xhtml
     source = name_doc if name_doc is not None else (live_doc if live_doc is not None else doc)
     paragraph_styles = _collection_names(lambda: source.getStyleFamilies().getByName("ParagraphStyles"))
     numbering_styles = _collection_names(lambda: source.getStyleFamilies().getByName("NumberingStyles"))
@@ -1010,8 +1051,7 @@ def _export_semantic(
     if (
         read_ruby
         or xhtml_post.xhtml_has_paragraph_autostyle(xhtml)
-        or "<ol" in xhtml
-        or "<ul" in xhtml
+        or has_lists
         or ambiguous_para_css
         or section_collision
     ):
@@ -1024,13 +1064,7 @@ def _export_semantic(
         )
     else:
         maps = _AutostyleMaps()
-    # Empty-string entries in list_styles are only markers that block the parent fallback;
-    # only walk live_doc when at least one style maps to a named UNO list style.
-    list_paragraphs = (
-        _list_paragraph_ids(live_doc)
-        if live_doc is not None and any(maps.list_styles.values())
-        else None
-    )
+    list_paragraphs = _list_paragraph_ids(live_doc) if live_doc is not None and has_lists else None
     return (
         xhtml_post.xhtml_to_semantic_html(
             xhtml,
@@ -1490,7 +1524,7 @@ def _format_uno_datetime(dt: Any) -> str | None:
     return f"{dt.Year:04d}-{dt.Month:02d}-{dt.Day:02d}T{dt.Hours:02d}:{dt.Minutes:02d}:{dt.Seconds:02d}"
 
 
-def _header_field_title(field: Any) -> str | None:
+def header_field_title(field: Any) -> str | None:
     """Return the exported span title for *field*, else None."""
     for title, spec in HEADER_FIELD_SPECS.items():
         if not field.supportsService(spec.service):
@@ -1577,7 +1611,7 @@ def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
             if uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") == "TextField":
                 try:
                     tf = portion.getPropertyValue("TextField")
-                    title = _header_field_title(tf)
+                    title = header_field_title(tf)
                 except Exception as e:
                     log.debug("extract_header_fields TextField title read failed: %s", e)
                     continue

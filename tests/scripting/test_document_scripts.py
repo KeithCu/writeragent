@@ -525,14 +525,13 @@ def test_resolve_run_script_selection_uses_config_default():
 
 
 def test_resolve_run_script_selection_falls_back_to_first_name():
-    doc = MagicMock()
     saved = {"Alpha": "a = 1", "Beta": "b = 2"}
     with patch("plugin.framework.config.get_config", return_value="Missing"), patch(
         "plugin.scripting.document_scripts.resolve_run_script_name_config_key",
         return_value="last_python_script_name_writer",
     ), patch("plugin.framework.config.save") as mock_set:
         name, code = resolve_run_script_selection(
-            doc, build_xdl_script_picker_state(doc, saved)
+            None, build_xdl_script_picker_state(None, saved)
         )
     assert name == "Alpha"
     assert code == "a = 1"
@@ -601,7 +600,7 @@ def test_build_scripts_list_message_includes_selected_script_name_when_empty():
         return_value="last_python_script_name_writer",
     ):
         msg = build_scripts_list_message(session_doc=doc, session_doc_url=None)
-    assert msg["selected_script_name"] == "Alpha"
+    assert msg["selected_script_name"] == "[Samples] Penguin E-Bike"
 
 
 def test_build_scripts_list_message_stale_when_url_changes():
@@ -1490,6 +1489,7 @@ def _mock_doc_for_service(service_name: str) -> MagicMock:
     "service_name",
     [
         "com.sun.star.text.TextDocument",
+        "com.sun.star.sheet.SpreadsheetDocument",
         "com.sun.star.drawing.DrawingDocument",
         "com.sun.star.presentation.PresentationDocument",
     ],
@@ -1521,17 +1521,14 @@ def test_build_scripts_list_includes_samples_section_and_matches_disk(service_na
         assert save_selected_script(doc, first_display, "x", allow_builtin_skip=False) == read_only_helper_message()
 
 
-def test_samples_section_excluded_for_calc_none_and_librepy():
+def test_samples_section_excluded_for_none_and_librepy():
     assert supports_samples_manual(None) is False
 
-    calc_doc = _mock_doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
-    with patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""), patch(
-        "plugin.framework.config.save"
+    for service_name in (
+        "com.sun.star.text.TextDocument",
+        "com.sun.star.sheet.SpreadsheetDocument",
+        "com.sun.star.drawing.DrawingDocument",
     ):
-        calc_msg = build_scripts_list_message(session_doc=calc_doc, session_doc_url=None)
-    assert all(s["id"] != "samples" for s in calc_msg["sections"])
-
-    for service_name in ("com.sun.star.text.TextDocument", "com.sun.star.drawing.DrawingDocument"):
         doc = _mock_doc_for_service(service_name)
         with patch("plugin.scripting.host_rpc.writeragent_api_module", return_value=None), patch(
             "plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""
@@ -1539,6 +1536,50 @@ def test_samples_section_excluded_for_calc_none_and_librepy():
             assert supports_samples_manual(doc) is False
             msg = build_scripts_list_message(session_doc=doc, session_doc_url=None)
         assert all(s["id"] != "samples" for s in msg["sections"])
+
+
+@pytest.mark.parametrize(
+    ("service_name", "expected_default"),
+    [
+        ("com.sun.star.text.TextDocument", "[Samples] Penguin E-Bike"),
+        ("com.sun.star.sheet.SpreadsheetDocument", "[Samples] LowPolySunset"),
+        ("com.sun.star.drawing.DrawingDocument", "[Samples] LowPolySunset"),
+        ("com.sun.star.presentation.PresentationDocument", "[Samples] LowPolySunset"),
+    ],
+)
+def test_resolve_run_script_selection_first_run_default_by_doc_type(service_name: str, expected_default: str):
+    doc = _mock_doc_for_service(service_name)
+    saved = {"Alpha": "a = 1"}
+    with patch("plugin.framework.config.get_config", return_value=""), patch(
+        "plugin.framework.config.save"
+    ) as mock_save:
+        name, code = resolve_run_script_selection(
+            doc, build_xdl_script_picker_state(doc, saved)
+        )
+    assert name == expected_default
+    assert code == get_sample_script_templates()[expected_default.removeprefix("[Samples] ")]
+    mock_save.assert_called_once()
+
+
+def test_resolve_run_script_selection_saved_wins_and_missing_falls_back_to_default():
+    writer_doc = _mock_doc_for_service("com.sun.star.text.TextDocument")
+    saved = {"Alpha": "a = 1"}
+    picker_state = build_xdl_script_picker_state(writer_doc, saved)
+
+    with patch("plugin.framework.config.get_config", return_value="Alpha"):
+        name, code = resolve_run_script_selection(writer_doc, picker_state)
+    assert name == "Alpha"
+    assert code == "a = 1"
+
+    calc_doc = _mock_doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
+    calc_picker_state = build_xdl_script_picker_state(calc_doc, saved)
+    with patch("plugin.framework.config.get_config", return_value="Missing"), patch(
+        "plugin.framework.config.save"
+    ) as mock_save:
+        name, code = resolve_run_script_selection(calc_doc, calc_picker_state)
+    assert name == "[Samples] LowPolySunset"
+    assert code == get_sample_script_templates()["LowPolySunset"]
+    mock_save.assert_called_once_with({"last_python_script_name_calc": "[Samples] LowPolySunset"})
 
 
 def test_sample_scripts_compile_and_obey_invariants():
