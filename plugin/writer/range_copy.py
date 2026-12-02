@@ -108,7 +108,7 @@ def _copy_math_or_text(
 # HyperLink* is not a Char* style. The temp copy is setString, which drops the
 # source portion's URL, so the XHTML filter would export the TOC line with no
 # href. Full-document export does not use this list; it filters the real model.
-# RubyText / RubyIsAbove / RubyAdjust are omitted on purpose: they live on the
+# RubyText / RubyPosition / RubyAdjust / RubyCharStyleName are omitted on purpose: they live on the
 # empty Ruby *start* mark, not the visible Text run (_visible_portions skips
 # empty marks). Painting them from the Text run copies None. Recreating live
 # ruby on the temp doc would still glue in XHTML (no text:ruby rule). Range
