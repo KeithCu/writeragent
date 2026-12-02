@@ -1100,8 +1100,7 @@ _AT_CHAR_IMG_SPLIT = "FRAMES-02: paragraph with AT_CHARACTER image adds an extra
 _ASTRAL = "WHITESPACE-12: astral character U+2000B is deleted by HTML import"
 _RUBY_OKURIGANA = "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana"
 _RUBY_ATTRS = "SCRIPTS-03: Word ruby alignment and char style are dropped on write-back"
-_ESCAPES = "WHITESPACE-03: expand_escapes rewrites literal \\n and \\t in existing text"
-_TABS = "WHITESPACE-04: tabs degrade to no-break space or vanish on read"
+_TRAILING_BR = "WHITESPACE-06: trailing line break is dropped or split on write-back"
 _HIGHLIGHT = "PARAGRAPH-06: whole-paragraph highlight converts to paragraph background-color"
 _OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
 _COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
@@ -1121,7 +1120,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
     ("strikethrough", "full"): _STRIKE,
     ("superscript", "full"): _SUPER,
-    ("tab", "full"): _TABS,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): "LISTS-11: an empty list item gains a space on full write",
     ("numbered_style_numbering_off", "full"): _NUMBERING_OFF,
@@ -1130,7 +1128,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("image_at_char", "full"): _IMAGE_SPACING,
     ("frame_at_paragraph", "full"): _FRAME_SPLIT,
     ("table", "full"): "TABLES-09: table is renamed to Table1 (and borders/width reset) on full write",
-    ("word_contract_docx", "full"): "NOTES-02: contract comment becomes [ANNOTATION: ...] text on full write",  # first of several; also HEADINGS-05, NOTES-04, NOTES-06, WHITESPACE-04
+    ("word_contract_docx", "full"): "NOTES-02: contract comment becomes [ANNOTATION: ...] text on full write",  # first of several; also HEADINGS-05, NOTES-04, NOTES-06
     ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",  # first of several; also HEADINGS-04, HEADINGS-05
     ("word_sections_docx", "full"): "PAGE-01: page breaks and section switches are dropped on full write",  # first of several; also PAGE-06
     ("word_shapes_docx", "full"): _WORD_SHAPES_DROP,  # also FRAMES-02
@@ -1153,10 +1151,9 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
     ("frame_as_and_at_char", "full"): "FRAMES-06: as-character frame dissolves into body paragraphs on full write",
     ("custom_shape_text", "full"): "FRAMES-01: drawing CustomShape is deleted on full write",
-    ("math_formulas", "full"): "FRAMES-10: inline Math formulas gain surrounding spaces on full write",
     ("page_breaks_seven", "full"): "PAGE-01: manual page/column breaks and PageDescName switches are dropped",
-    ("text_spaces_and_tabs", "full"): "WHITESPACE-05: eight leading spaces become a tab on full write",
-    ("text_escapes_and_breaks", "full"): _ESCAPES,
+    ("text_spaces_and_tabs", "full"): "PARAGRAPH-02: direct ParaTabStops are dropped on full write",
+    ("text_escapes_and_breaks", "full"): _TRAILING_BR,
     ("text_unicode_astral", "full"): _ASTRAL,
     ("empty_heading", "full"): "HEADINGS-01: empty heading is deleted on full write",
     ("list_numbered_headings", "full"): _LIST_HEADINGS,
@@ -1184,8 +1181,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("image_picture1_offset0", "search"): _AT_CHAR_IMG_SPLIT,
     ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
     ("math_formulas", "search"): _OLD_NOT_FOUND,
-    ("text_spaces_and_tabs", "search"): _TABS,
-    ("text_escapes_and_breaks", "search"): "WHITESPACE-11: paragraph with soft hyphen is not found by old_content",
     ("text_unicode_astral", "search"): _ASTRAL,
     ("empty_heading", "search"): _HEADING_SPACING,
     ("list_numbered_headings", "search"): _LIST_HEADINGS,
@@ -1196,21 +1191,17 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
     ("word_sections_docx", "edit3"): "PAGE-02: multi-block write drops pageBreakBefore on paragraphs 2+",
-    ("word_shapes_docx", "edit3"): _WORD_SHAPES_DROP,
     ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
     ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _RUBY_ATTRS,
-    ("word_content_controls_docx", "edit3"): "NOTES-15: multi-block HTML write inside content control fails with MARKUP_IN_CONTROL",
     ("para_direct_props", "edit3"): "PARAGRAPH-02: multi-block write drops direct paragraph properties on paragraph 2",
     ("para_whole_highlight", "edit3"): _HIGHLIGHT,
     ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
-    ("comments_point_and_range", "edit3"): _COMMENTS_FULL,
-    ("frame_as_and_at_char", "edit3"): _FRAME_DUP,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
     ("page_breaks_seven", "edit3"): "PAGE-02: multi-block write drops PageDescName and PageNumberOffset on paragraph 2",
-    ("text_spaces_and_tabs", "edit3"): _TABS,
-    ("text_escapes_and_breaks", "edit3"): _ESCAPES,
+    ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
+    ("text_escapes_and_breaks", "edit3"): _TRAILING_BR,
     ("text_unicode_astral", "edit3"): _ASTRAL,
     ("list_numbered_headings", "edit3"): _LIST_HEADINGS,
     # --- W4 range ---
@@ -1234,8 +1225,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("image_picture1_offset0", "range"): _AT_CHAR_IMG_SPLIT,
     ("frame_as_and_at_char", "range"): _OLD_NOT_FOUND,
     ("math_formulas", "range"): _OLD_NOT_FOUND,
-    ("text_spaces_and_tabs", "range"): _TABS,
-    ("text_escapes_and_breaks", "range"): "WHITESPACE-11: paragraph with soft hyphen is not found by old_content",
     ("text_unicode_astral", "range"): _ASTRAL,
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
     ("empty_heading", "range"): _HEADING_SPACING,
@@ -1245,7 +1234,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("strikethrough", "paragraph"): _STRIKE,
     ("superscript", "paragraph"): _SUPER,
-    ("tab", "paragraph"): _TABS,
     ("headings", "paragraph"): _HEADING_SPACING,
     ("numbered_style_numbering_off", "paragraph"): _NUMBERING_OFF,
     ("image_at_char", "paragraph"): "FRAMES-02: selected paragraph with AT_CHARACTER image adds an extra empty paragraph",
@@ -1267,8 +1255,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("image_picture1_offset0", "paragraph"): _AT_CHAR_IMG_SPLIT,
     ("frame_as_and_at_char", "paragraph"): "FRAMES-08: selection write drops inline and to-character frames",
     ("sections_plain_hidden_lead", "paragraph"): "selection read of a hidden section returns empty content",
-    ("text_spaces_and_tabs", "paragraph"): "WHITESPACE-05: eight leading spaces become a tab on selection write",
-    ("text_escapes_and_breaks", "paragraph"): _ESCAPES,
+    ("text_escapes_and_breaks", "paragraph"): _TRAILING_BR,
     ("text_unicode_astral", "paragraph"): _ASTRAL,
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     ("empty_heading", "paragraph"): _HEADING_SPACING,

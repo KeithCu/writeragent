@@ -2483,3 +2483,21 @@ def test_header_set_does_not_bleed_last_paragraph_font_or_custom_style_uno(ctx, 
     assert res5["status"] == "ok", res5
     elems5 = list(iter_elements(_region_text(doc, "header").createEnumeration()))
     assert elems5[-1].getPropertyValue("ParaStyleName") == "Header left"
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_tabs_roundtrip_uno(ctx, doc):
+    """Header tabs exported via body.xsl tabHandling round-trip as tabs with no trailing space."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Acme LLP\tDraft\tPage 1")
+
+    got = _get(doc, ctx, "header")
+    assert got["status"] == "ok", got
+    assert "Acme LLP\tDraft\tPage 1" in got["content"], got["content"]
+
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    assert style.getPropertyValue("HeaderText").getString() == "Acme LLP\tDraft\tPage 1"

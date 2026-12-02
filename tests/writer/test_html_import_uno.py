@@ -34,6 +34,7 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import assert_roundtrip, roundtrip
+from com.sun.star.awt import Size
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
@@ -41,6 +42,7 @@ from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
 from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 
 def _ruby_portions(doc: Any) -> list[tuple[str, str, str | None]]:
@@ -1214,7 +1216,7 @@ def test_selection_ending_at_next_paragraph_start_applies_style_uno(ctx: Any, do
 @with_native_doc("writer")
 @roundtrip
 def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, doc: Any) -> None:
-    from plugin.writer.html_import import _without_trailing_break
+    from plugin.writer.html_import import without_trailing_break
 
     text = doc.getText()
     cur = text.createTextCursor()
@@ -1234,14 +1236,14 @@ def test_without_trailing_break_leaves_range_ending_after_table_uno(ctx: Any, do
     keep_after = _find_first(doc, "Keep after")
     rng = text.createTextCursorByRange(text.getStart())
     rng.gotoRange(keep_after.getStart(), True)
-    assert _without_trailing_break(rng) is rng
+    assert without_trailing_break(rng) is rng
 
     # Plain "Replace me\n" range trims the trailing break
     _seed_three_paras(doc)
     found = _find_first(doc, "Replace me")
     plain_rng = text.createTextCursorByRange(found.getStart())
     plain_rng.gotoNextParagraph(True)
-    trimmed = _without_trailing_break(plain_rng)
+    trimmed = without_trailing_break(plain_rng)
     assert trimmed is not plain_rng
     assert trimmed.getString() == "Replace me"
 
@@ -1741,7 +1743,7 @@ def test_full_document_keeps_trailing_inline_formula_paragraph_uno(ctx: Any, doc
 @with_native_doc("writer")
 @roundtrip
 def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ctx: Any, doc: Any) -> None:
-    """Replacing a bookmarked heading with Track Changes off leaves no empty leftover paragraph."""
+    """Replacing a cross-referenced heading (__RefHeading__) works untracked without a leftover paragraph; a plain range bookmark refuses."""
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -1768,6 +1770,18 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         cur.setPropertyValue("ParaStyleName", "Standard")
         text.insertString(cur, "Body text", False)
 
+        def _crossref_para_text(bm_name: str) -> str:
+            # CrossRefBookmark::IsExpanded() is always false (crossrefbookmark.hxx:49), so
+            # getAnchor() is collapsed at offset 0 of its heading paragraph.
+            anchor = doc.getBookmarks().getByName(bm_name).getAnchor()
+            assert anchor.getString() == ""
+            pcur = anchor.getText().createTextCursorByRange(anchor.getStart())
+            assert pcur.isStartOfParagraph()
+            pcur.gotoEndOfParagraph(True)
+            return str(pcur.getString())
+
+        # Single-paragraph HTML replace keeps CrossRefHeadingBookmark on the renamed heading
+        # and drops the leftover empty paragraph cleanly.
         res = ApplyDocumentContent().execute(
             tctx,
             target="search",
@@ -1776,6 +1790,45 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         )
         assert res.get("status") == "ok", res
         assert body_texts(doc.getText()) == ["Renamed Heading", "Body text"]
+        assert doc.getBookmarks().hasByName("__RefHeading___1")
+        assert _crossref_para_text("__RefHeading___1") == "Renamed Heading"
+
+        # Two-block HTML replace re-anchors CrossRefHeadingBookmark on the first imported block
+        # (the heading), not on the trailing body paragraph.
+        res_two = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Renamed Heading",
+            content=['<h1 data-lo-style="Heading 1">Fees</h1>', "<p>All fees are net 30.</p>"],
+        )
+        assert res_two.get("status") == "ok", res_two
+        assert body_texts(doc.getText()) == ["Fees", "All fees are net 30.", "Body text"]
+        assert doc.getBookmarks().hasByName("__RefHeading___1")
+        assert _crossref_para_text("__RefHeading___1") == "Fees"
+
+        # By contrast, a plain user range bookmark on a heading IS deleted/collapsed by HTML replace,
+        # so untracked HTML replace refuses naming it.
+        doc.getBookmarks().getByName("__RefHeading___1").dispose()
+        u_cur = text.createTextCursor()
+        u_cur.gotoStart(False)
+        u_cur.gotoEndOfParagraph(True)
+        u_bm = doc.createInstance("com.sun.star.text.Bookmark")
+        u_bm.setName("UserHeadingMark")
+        text.insertTextContent(u_cur, u_bm, True)
+
+        res_refused = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Fees",
+            content=['<h1 data-lo-style="Heading 1">Other Heading</h1>'],
+        )
+        assert res_refused.get("status") == "error", res_refused
+        assert res_refused.get("code") == "OBJECT_IN_REPLACE_RANGE", res_refused
+        assert "UserHeadingMark" in res_refused.get("message", ""), res_refused
+        assert doc.getBookmarks().hasByName("UserHeadingMark")
+        assert body_texts(doc.getText()) == ["Fees", "All fees are net 30.", "Body text"]
+        # Remove the range bookmark before @roundtrip's full_document write-back.
+        doc.getBookmarks().getByName("UserHeadingMark").dispose()
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -5753,6 +5806,338 @@ def test_inline_and_partial_selection_html_replace_does_not_spread_bold_uno(ctx:
             ("fast", "DejaVu Sans", 11.0, 150.0),
             (" brown fox.", "DejaVu Sans", 11.0, 100.0),
         ], runs5
+
+        # 5. Whole-paragraph inline replace (search and selection) on a direct DejaVu Sans 11 host
+        # keeps host font/size while dropping partial run-local bold.
+        def _runs_full(para: Any) -> list[tuple[str, str, float, float]]:
+            return [
+                (
+                    r.getString(),
+                    str(r.getPropertyValue("CharFontName")),
+                    float(r.getPropertyValue("CharHeight")),
+                    float(r.getPropertyValue("CharWeight")),
+                )
+                for r in iter_elements(para.createEnumeration())
+                if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+            ]
+
+        res6 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="The fast brown fox.",
+            content="The <b>quick</b> fox.",
+        )
+        assert res6.get("status") == "ok", res6
+        assert _runs_full(body_paragraphs(text)[0]) == [
+            ("The ", "DejaVu Sans", 11.0, 100.0),
+            ("quick", "DejaVu Sans", 11.0, 150.0),
+            (" fox.", "DejaVu Sans", 11.0, 100.0),
+        ], _runs_full(body_paragraphs(text)[0])
+
+        sel_all = text.createTextCursor()
+        sel_all.gotoStart(False)
+        sel_all.gotoEnd(True)
+        doc.getCurrentController().select(sel_all)
+        res7 = ApplyDocumentContent().execute(
+            tctx,
+            target="selection",
+            content="A <b>swift</b> hare.",
+        )
+        assert res7.get("status") == "ok", res7
+        assert _runs_full(body_paragraphs(text)[0]) == [
+            ("A ", "DejaVu Sans", 11.0, 100.0),
+            ("swift", "DejaVu Sans", 11.0, 150.0),
+            (" hare.", "DejaVu Sans", 11.0, 100.0),
+        ], _runs_full(body_paragraphs(text)[0])
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_paragraph_tabs_all_shapes_and_eight_leading_spaces_roundtrip_uno(ctx: Any, doc: Any) -> None:
+    """Paragraph tabs (0, 1, 2, 3 stops; leading/trailing/double/after-break) round-trip and 8 leading spaces stay spaces."""
+    import uno
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    def _stops(*positions: int) -> Any:
+        items = []
+        for pos in positions:
+            ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+            ts.Position = pos
+            ts.Alignment = uno.Enum("com.sun.star.style.TabAlign", "LEFT")
+            ts.DecimalChar = "."
+            ts.FillChar = " "
+            items.append(ts)
+        return uno.Any("[]com.sun.star.style.TabStop", tuple(items))
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    lines = [
+        "Name:\tNoStops",
+        "Left\tOneStop\tExtra",
+        "1.1\tTwoStops\tCol3",
+        "A\tThreeStops",
+        "\tLeadTab",
+        "Double\t\tTab",
+        "TrailTab\t",
+        "\t",
+        "        LeadEightOnly",
+        "        eight\tTabbedLine",
+    ]
+    for idx, line in enumerate(lines):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, line, False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Line1", False)
+    text.insertControlCharacter(cur, 1, False)  # LINE_BREAK
+    text.insertString(cur, "\tAfterBreak", False)
+
+    paras = body_paragraphs(text)
+    uno.invoke(paras[1], "setPropertyValue", ("ParaTabStops", _stops(4000)))
+    uno.invoke(paras[2], "setPropertyValue", ("ParaTabStops", _stops(3000, 7000)))
+    uno.invoke(paras[3], "setPropertyValue", ("ParaTabStops", _stops(2000, 4000, 6000)))
+
+    expected = lines + ["Line1\n\tAfterBreak"]
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # Range read of the 8-leading-spaces paragraph must not turn spaces into a tab.
+    start = sum(len(s) + 1 for s in expected[:8])
+    end = start + len(expected[8])
+    rng = GetDocumentContent().execute(tctx, scope="range", start=start, end=end)
+    assert rng.get("status") == "ok", rng
+    assert "\t" not in rng["content"], rng["content"]
+
+    full = GetDocumentContent().execute(tctx, scope="full")
+    assert full.get("status") == "ok", full
+    wrote = ApplyDocumentContent().execute(tctx, target="full_document", content=full["content"])
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == expected
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_literal_backslashes_and_trailing_empties_roundtrip_uno(ctx: Any, doc: Any) -> None:
+    """Existing \\n, \\t, \\(...\\), and trailing empty paragraphs survive full_document and search writes."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    initial = [
+        "C:\\new\\table.txt KEY path",
+        "write \\(x\\) inline KEY tex",
+        "",
+        "",
+    ]
+    for idx, line in enumerate(initial):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        if line:
+            text.insertString(cur, line, False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    got = GetDocumentContent().execute(tctx, scope="full")
+    assert got.get("status") == "ok", got
+    assert "C:&#92;new&#92;table.txt" in got["content"], got["content"]
+    assert "&#92;(x\\)" in got["content"], got["content"]
+
+    w1 = ApplyDocumentContent().execute(tctx, target="full_document", content=got["content"])
+    assert w1.get("status") == "ok", w1
+    assert body_texts(doc.getText()) == initial
+    assert doc.getEmbeddedObjects().getCount() == 0
+
+    # Plain-text search edit echoing existing escapes keeps backslashes literal and edits only KEY.
+    w5_path = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="C:\\new\\table.txt KEY path",
+        content="C:\\new\\table.txt NEW path",
+    )
+    assert w5_path.get("status") == "ok", w5_path
+    w5_tex = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="write \\(x\\) inline KEY tex",
+        content="write \\(x\\) inline NEW tex",
+    )
+    assert w5_tex.get("status") == "ok", w5_tex
+    assert body_texts(doc.getText()) == [
+        "C:\\new\\table.txt NEW path",
+        "write \\(x\\) inline NEW tex",
+        "",
+        "",
+    ]
+    assert doc.getEmbeddedObjects().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_math_inline_spacing_delimiters_and_left_alignment_roundtrip_uno(ctx: Any, doc: Any) -> None:
+    """Inline math adds no spaces across rounds, stays math after letters on range read, and keeps left alignment."""
+    from plugin.tests.testing_utils import pinned_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+    from plugin.writer.math.math_mml_convert import PARA_CENTER, insert_writer_math_formula
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "The value (", False)
+    insert_writer_math_formula(doc, cur, "a^2", display_block=False)
+    text.insertString(cur, ") holds.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Next value", False)
+    insert_writer_math_formula(doc, cur, "b^2", display_block=False)
+    text.insertString(cur, " here.", False)
+    text.insertControlCharacter(cur, 0, False)
+    # Left-aligned standalone formula (Standard alignment, not centered).
+    insert_writer_math_formula(doc, cur, "E = m c^2", display_block=False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    adj_before = body_paragraphs(doc.getText())[2].getPropertyValue("ParaAdjust")
+    assert adj_before != PARA_CENTER
+
+    # Two full-document rounds: no spaces added inside parens, left-aligned standalone formula stays non-centered.
+    for _round in range(2):
+        full = GetDocumentContent().execute(tctx, scope="full")
+        assert full.get("status") == "ok", full
+        res = ApplyDocumentContent().execute(tctx, target="full_document", content=full["content"])
+        assert res.get("status") == "ok", res
+    assert body_texts(doc.getText())[0] == "The value () holds."
+    assert body_paragraphs(doc.getText())[2].getPropertyValue("ParaAdjust") == adj_before
+    assert doc.getEmbeddedObjects().getCount() == 3
+
+    # Range read of "Next value<formula> here." emits \(...\) and writes back as a live Math object.
+    p0_len = len(body_texts(doc.getText())[0])
+    p1_text = body_texts(doc.getText())[1]
+    rng = GetDocumentContent().execute(tctx, scope="range", start=p0_len + 1, end=p0_len + 1 + len(p1_text))
+    assert rng.get("status") == "ok", rng
+    assert r"value\(" in rng["content"], rng["content"]
+
+    sel_cur = doc.getText().createTextCursorByRange(body_paragraphs(doc.getText())[1].getStart())
+    sel_cur.gotoRange(body_paragraphs(doc.getText())[1].getEnd(), True)
+    doc.getCurrentController().select(sel_cur)
+    sel_ctx = pinned_writer_tool_context(doc, ctx)
+    sel_got = GetDocumentContent().execute(sel_ctx, scope="selection")
+    assert sel_got.get("status") == "ok", sel_got
+    sel_res = ApplyDocumentContent().execute(sel_ctx, target="selection", content=sel_got["content"])
+    assert sel_res.get("status") == "ok", sel_res
+    assert body_texts(doc.getText())[1] == "Next value here."
+    assert doc.getEmbeddedObjects().getCount() == 3
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, doc: Any) -> None:
+    """A tab inside a text frame stays a tab alongside 8 leading spaces, and range reads keep 8 leading bold spaces."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "        LeadEightOnly", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("CharWeight", BOLD)
+    text.insertString(cur, "        BoldEightOnly", False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Host paragraph", False)
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(4000, 1500))
+    text.insertTextContent(body_paragraphs(text)[2].getEnd(), frame, False)
+    frame.getText().setString("Name\tValue")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    full = GetDocumentContent().execute(tctx, scope="full")
+    assert full.get("status") == "ok", full
+    assert "Name\tValue" in full["content"], full["content"]
+    assert "\tLeadEightOnly" not in full["content"], full["content"]
+
+    # Range read over the bold 8-leading-spaces paragraph (no tab in the range) keeps all 8 spaces.
+    p0_len = len("        LeadEightOnly")
+    p1_len = len("        BoldEightOnly")
+    rng = GetDocumentContent().execute(tctx, scope="range", start=p0_len + 1, end=p0_len + 1 + p1_len)
+    assert rng.get("status") == "ok", rng
+    assert "\t" not in rng["content"], rng["content"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
+    """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import replace_preserving_format
+
+    def _clear_bookmarks() -> None:
+        bms = doc.getBookmarks()
+        for name in bms.getElementNames():
+            bms.getByName(name).dispose()
+
+    def _span(start: int, length: int) -> Any:
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        if start:
+            cur.goRight(start, False)
+        cur.goRight(length, True)
+        return cur
+
+    # 1. Point bookmark at offset 2 inside "abcd": short replacement empties its run and is refused.
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("abcd")
+    _clear_bookmarks()
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(2, False)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("BM")
+    text.insertTextContent(bm_cur, bm, True)
+
+    try:
+        replace_preserving_format(doc, _span(0, 4), "X")
+        raise AssertionError("expected ToolExecutionError")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
+    assert body_texts(text) == ["abcd"]
+    assert doc.getBookmarks().hasByName("BM")
+
+    assert replace_preserving_format(doc, _span(0, 4), "WXYZ") is True
+    assert body_texts(text) == ["WXYZ"]
+    assert doc.getBookmarks().hasByName("BM")
+
+    # 2. Range bookmark over "cde" inside "abcdef": deleting "c" shrinks it; deleting "cde" refuses.
+    text.setString("abcdef")
+    _clear_bookmarks()
+    bm2 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm2.setName("BM")
+    text.insertTextContent(_span(2, 3), bm2, True)
+
+    assert replace_preserving_format(doc, _span(2, 1), "") is True
+    assert body_texts(text) == ["abdef"]
+    assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "de"
+
+    text.setString("abcdef")
+    _clear_bookmarks()
+    bm3 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm3.setName("BM")
+    text.insertTextContent(_span(2, 3), bm3, True)
+
+    try:
+        replace_preserving_format(doc, _span(2, 3), "")
+        raise AssertionError("expected ToolExecutionError")
+    except ToolExecutionError as exc:
+        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
+    assert doc.getBookmarks().hasByName("BM")

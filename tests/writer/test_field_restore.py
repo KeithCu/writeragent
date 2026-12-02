@@ -1,3 +1,4 @@
+from collections import Counter
 from unittest.mock import MagicMock, patch
 import pytest
 
@@ -5,6 +6,7 @@ from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
 from plugin.writer.field_restore import (
     _FIELD_TITLE_TO_SERVICE,
     _insert_restored_field,
+    carried_field_counts,
     restore_field_placeholders,
     rewrite_exported_field_spans,
 )
@@ -157,6 +159,16 @@ def test_insert_restored_field_author_fullname_flag():
 )
 def test_rewrite_exported_field_spans_preserves_header_field_attributes(span: str, expected_token: str) -> None:
     assert rewrite_exported_field_spans(f"<p>{span}</p>", nonce="test1234") == f"<p>{expected_token}</p>"
+
+
+def test_carried_field_counts_matches_rewritable_spans():
+    assert carried_field_counts(
+        '<p><span title="page-number">1<span title="page-count">9</span></span></p>'
+    ) == Counter({"page-number": 1})
+    assert carried_field_counts('<p><span title="page-count">9</p>') == Counter()
+    assert carried_field_counts(
+        '<p><span title="page-number">1</span> of <span title="page-number">2</span></p>'
+    ) == Counter({"page-number": 2})
 
 
 def test_restore_field_placeholders_creates_mapped_services():

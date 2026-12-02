@@ -14,11 +14,12 @@ restore them back into live UNO text fields afterwards.
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections import Counter
 from html import unescape as html_unescape
 import logging
 import re
 import uuid
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from urllib.parse import quote as url_quote, unquote as url_unquote
 
 import uno
@@ -26,7 +27,10 @@ import uno
 from plugin.doc.text_helpers import FAILED, go_right, iter_elements, iter_portions
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
-from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE
+from .html_export import HEADER_FIELD_SPECS, UNO_DATETIME_RE, header_field_title
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 log = logging.getLogger("writeragent.writer")
 
@@ -160,22 +164,24 @@ def _field_token(field_nonce: str, title: str, attrs: dict[str, str]) -> str:
     return f"[[WA-FIELD:{field_nonce}:{title}{prop_str}]]"
 
 
-def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
-    """Replace XHTML field spans with placeholders the HTML import will keep."""
+def restorable_field_title(field: Any) -> str:
+    """Return the HEADER_FIELD_SPECS span title for live UNO *field*, or '' if unsupported."""
+    if field is None:
+        return ""
+    return uno_read(lambda: header_field_title(field) or "", "")
+
+
+def _iter_rewritable_field_spans(html: str) -> Iterator[tuple[int, int, str, dict[str, str]]]:
+    """Yield ``(start, end, title, attrs)`` for each closed restorable field span not nested inside an earlier yielded span (the spans the rewrite replaces)."""
     if not html or not _FIELD_SPAN_OPEN_RE.search(html):
-        return html
+        return
 
-    field_nonce = nonce if nonce is not None else uuid.uuid4().hex[:8]
-
-    out_chunks = []
     pos = 0
-
     for m in _FIELD_SPAN_OPEN_RE.finditer(html):
         if m.start() < pos:
             continue
         tag_str = m.group(0)
-        # Parse attributes with lowercased names
-        attrs = {}
+        attrs: dict[str, str] = {}
         for attr_m in _ATTR_RE.finditer(tag_str):
             name = attr_m.group(1).lower()
             val = attr_m.group(2) if attr_m.group(2) is not None else attr_m.group(3)
@@ -186,18 +192,31 @@ def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
             continue
 
         is_self_closing = tag_str[:-1].rstrip().endswith("/")
-        if is_self_closing:
-            end: int | None = m.end()
-        else:
-            end = _matching_span_end(html, m.end())
+        end: int | None = m.end() if is_self_closing else _matching_span_end(html, m.end())
         if end is None:
             continue
 
-        tok = _field_token(field_nonce, title, attrs)
-        out_chunks.append(html[pos:m.start()])
-        out_chunks.append(tok)
+        yield m.start(), end, title, attrs
         pos = end
 
+
+def carried_field_counts(html: str) -> Counter[str]:
+    """Return counts of restorable field spans carried in *html*, keyed by title."""
+    return Counter(title for _start, _end, title, _attrs in _iter_rewritable_field_spans(html))
+
+
+def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
+    """Replace XHTML field spans with placeholders the HTML import will keep."""
+    if not html or not _FIELD_SPAN_OPEN_RE.search(html):
+        return html
+
+    field_nonce = nonce if nonce is not None else uuid.uuid4().hex[:8]
+    out_chunks: list[str] = []
+    pos = 0
+    for start, end, title, attrs in _iter_rewritable_field_spans(html):
+        out_chunks.append(html[pos:start])
+        out_chunks.append(_field_token(field_nonce, title, attrs))
+        pos = end
     out_chunks.append(html[pos:])
     return "".join(out_chunks)
 

@@ -38,6 +38,7 @@ from plugin.framework.url_utils import path_to_file_url
 from plugin.writer.math.math_mml_convert import (
     MATH_CLSID,
     MATH_ROOT_RE,
+    PARA_CENTER,
     exception_message,
     math_root,
 )
@@ -55,6 +56,9 @@ _MATH_CLSID_NORM = MATH_CLSID.lower()
 # (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl;
 # filter/source/xslt/odf2xhtml/export/common/body.xsl @draw:name | @text:id | @xml:id).
 _WRAPPER_ID_RE = re.compile(r'<(?:span|div)\b[^>]*\bid="([^"]+)"[^>]*>', re.IGNORECASE)
+# filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:1074-1076 emits a comment flanked by
+# newlines before an inline draw:frame span; StarWriter import turns those newlines into a space.
+_MATH_FRAME_COMMENT_RE = re.compile(r"\n?<!--Next 'span' is a draw:frame\. -->\n?$")
 _XML_ID_UNSAFE_RE = re.compile(r"[\n&<>.,;: %()\[\]/\\+]")
 
 
@@ -186,17 +190,37 @@ def convert_starmath_to_latex(ctx: Any, starmath: str) -> MathExportResult:
         return b.convert_starmath_to_latex(starmath)
 
 
-def wrap_latex_delimiters(latex: str, *, display_block: bool) -> str:
-    """Wrap TeX for ``apply_content`` / chat (``$…$`` vs ``$$…$$``)."""
+def _inline_dollar_unsafe(inner: str, prev_char: str, next_char: str) -> bool:
+    """True when ``$inner$`` between *prev_char* and *next_char* would be rejected as currency or a bad closer."""
+    return (
+        prev_char.isalnum()
+        or next_char.isdigit()
+        or not inner
+        or inner[0].isspace()
+        or inner[0].isdigit()
+        or inner[0] in ".,"
+    )
+
+
+def wrap_latex_delimiters(
+    latex: str,
+    *,
+    display_block: bool,
+    prev_char: str = "",
+    next_char: str = "",
+) -> str:
+    """Wrap TeX for ``apply_content`` / chat (``$…$``, ``\\(…\\)``, or ``$$…$$``)."""
     inner = latex.strip()
     if inner.startswith("$$") and inner.endswith("$$"):
         return inner
     if inner.startswith("$") and inner.endswith("$") and not inner.startswith("$$"):
-        if not display_block:
+        if not display_block and not _inline_dollar_unsafe(inner[1:-1], prev_char, next_char):
             return inner
         inner = inner[1:-1].strip()
     if display_block:
         return f"$${inner}$$"
+    if _inline_dollar_unsafe(inner, prev_char, next_char):
+        return f"\\({inner}\\)"
     return f"${inner}$"
 
 
@@ -211,12 +235,27 @@ def _failure_markup(error: str | None, starmath: str) -> str:
 
 
 def _formula_replacement(
-    result: MathExportResult, starmath: str, *, display_block: bool
+    result: MathExportResult,
+    starmath: str,
+    *,
+    display_block: bool,
+    prev_char: str = "",
+    next_char: str = "",
 ) -> str:
     """TeX when the export worked, otherwise a non-TeX marker."""
     if result.ok and result.latex:
-        return wrap_latex_delimiters(result.latex, display_block=display_block)
+        return wrap_latex_delimiters(
+            result.latex,
+            display_block=display_block,
+            prev_char=prev_char,
+            next_char=next_char,
+        )
     return _failure_markup(result.error_message, starmath)
+
+
+def is_display_math_paragraph(para: Any) -> bool:
+    """True when *para* is centered, matching what display-block formula import sets."""
+    return uno_read(lambda: para.getPropertyValue("ParaAdjust"), None) == PARA_CENTER
 
 
 def iter_writer_math_objects(model: Any) -> Iterator[WriterMathHit]:
@@ -266,7 +305,8 @@ def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
             wrapper = wrappers[next_wrapper - 1] if next_wrapper else None
             hit: WriterMathHit | None = None
             # The gap check keeps an earlier formula's wrapper from claiming this <math>.
-            if wrapper is not None and "<" not in html[wrapper.end() : match.start()]:
+            direct_wrapper = wrapper is not None and "<" not in html[wrapper.end() : match.start()]
+            if direct_wrapper and wrapper is not None:
                 hit = by_id.pop(_xhtml_id(wrapper.group(1)), None)
             if hit is None and order_pairing:
                 hit = hits[index]
@@ -276,17 +316,64 @@ def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
                 res = batch.convert_starmath_to_latex(hit.starmath)
             if not res.ok:
                 failures += 1
-            parts.append(html[pos : match.start()])
+            if direct_wrapper and wrapper is not None and wrapper.start() >= pos:
+                parts.append(_MATH_FRAME_COMMENT_RE.sub("", html[pos : wrapper.start()]))
+                parts.append(html[wrapper.start() : match.start()])
+            else:
+                parts.append(html[pos : match.start()])
+            prev_char = html[match.start() - 1] if match.start() > 0 else ""
+            # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:1086 appends one trailing
+            # ASCII space inside the math frame <span>; drop it so round-trips do not add spaces.
+            next_pos = match.end() + 1 if html.startswith(" </span>", match.end()) else match.end()
+            next_char = html[next_pos] if next_pos < len(html) else ""
             parts.append(
-                _formula_replacement(res, hit.starmath if hit else "", display_block=display_block)
+                _formula_replacement(
+                    res,
+                    hit.starmath if hit else "",
+                    display_block=display_block,
+                    prev_char=prev_char,
+                    next_char=next_char,
+                )
             )
-            pos = match.end()
+            pos = next_pos
     parts.append(html[pos:])
     if failures:
         log.warning(
             "inject_math_tex_into_html: %d formula(s) could not be exported to TeX", failures
         )
     return "".join(parts)
+
+
+def _replace_math_target(
+    content: str,
+    target: str,
+    res: MathExportResult,
+    starmath: str,
+    *,
+    display_block: bool,
+) -> str:
+    if target not in content:
+        return content
+    out: list[str] = []
+    pos = 0
+    step = len(target)
+    while True:
+        idx = content.find(target, pos)
+        if idx < 0:
+            out.append(content[pos:])
+            return "".join(out)
+        end = idx + step
+        out.append(content[pos:idx])
+        out.append(
+            _formula_replacement(
+                res,
+                starmath,
+                display_block=display_block,
+                prev_char=content[idx - 1] if idx > 0 else "",
+                next_char=content[end] if end < len(content) else "",
+            )
+        )
+        pos = end
 
 
 def substitute_math_placeholders(
@@ -301,11 +388,11 @@ def substitute_math_placeholders(
     with MathExportBatch(ctx) as batch:
         for placeholder, starmath, display_block in math_records:
             res = batch.convert_starmath_to_latex(starmath)
-            wrapped = _formula_replacement(res, starmath, display_block=display_block)
-
             code = ord(placeholder)
             for target in (placeholder, f"&#x{code:x};", f"&#x{code:X};", f"&#{code};"):
-                content = content.replace(target, wrapped)
+                content = _replace_math_target(
+                    content, target, res, starmath, display_block=display_block
+                )
     return content
 
 
@@ -340,7 +427,7 @@ def selected_math_embeds(doc: Any) -> list[Any]:
     found: list[Any] = []
 
     def _add(obj: Any) -> None:
-        if obj is None or not _is_math_embed(obj):
+        if obj is None or not is_math_embed(obj):
             return
         if any(uno_same(obj, existing) for existing in found):
             return
@@ -351,7 +438,7 @@ def selected_math_embeds(doc: Any) -> list[Any]:
         return []
 
     _add(sel)
-    embed_objects = [obj for _name, obj in _iter_named_embeds(doc) if _is_math_embed(obj)]
+    embed_objects = [obj for _name, obj in _iter_named_embeds(doc) if is_math_embed(obj)]
 
     # A single selected OLE frame or table cursor has no getCount (unotxvw.cxx SwXTextView::getSelection).
     for i in range(uno_read(lambda: sel.getCount(), 0)):
@@ -395,7 +482,7 @@ def lookup_math_embed(doc: Any, name: str) -> Any | None:
         return container.getByName(name)
 
     obj = uno_read(_find, None)
-    return obj if _is_math_embed(obj) else None
+    return obj if is_math_embed(obj) else None
 
 
 def _math_embeds_in_text_range(range_obj: Any, embed_objects: list[Any]) -> list[Any]:
@@ -422,7 +509,7 @@ def _math_embeds_in_text_range(range_obj: Any, embed_objects: list[Any]) -> list
     return found
 
 
-def _is_math_embed(obj: Any) -> bool:
+def is_math_embed(obj: Any) -> bool:
     # A non-frame object raises AttributeError; uno_read treats it as not an embed.
     return uno_read(lambda: str(obj.CLSID or ""), "").lower() == _MATH_CLSID_NORM
 
@@ -444,7 +531,7 @@ def portion_math_embed(portion: Any) -> Any | None:
         None,
     )
     for obj in iter_elements(enum):
-        if obj is not None and _is_math_embed(obj):
+        if obj is not None and is_math_embed(obj):
             return obj
     return None
 
@@ -472,7 +559,7 @@ def _math_hits_in_paragraph(para: Any, state: DeletionState) -> list[WriterMathH
         if chunk.strip() and chunk != OBJECT_REPLACEMENT:
             non_ws_text = True
 
-    display_block = bool(embeds) and not non_ws_text
+    display_block = bool(embeds) and not non_ws_text and is_display_math_paragraph(para)
     return [
         WriterMathHit(
             starmath=read_starmath(emb),
