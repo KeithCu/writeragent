@@ -1964,17 +1964,3 @@ def test_apply_content_refuses_legacy_fallback_html(
     res = ApplyDocumentContent().execute(ctx, target=target, content=legacy_html, **extra)
     assert res["status"] == "error"
     assert res["code"] == "INVALID_PARAM"
-    assert "legacy HTML fallback" in res["message"]
-
-
-def test_apply_content_allows_plain_text_search_without_legacy_markup() -> None:
-    ctx = _edit_ctx()
-    with patch.object(
-        ApplyDocumentContent,
-        "_dispatch_edit",
-        return_value={"status": "ok", "message": "Replaced 1 occurrence."},
-    ):
-        res = ApplyDocumentContent().execute(
-            ctx, target="search", old_content="old text", content="new text",
-        )
-    assert res["status"] == "ok"

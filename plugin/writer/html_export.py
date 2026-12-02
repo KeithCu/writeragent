@@ -319,17 +319,20 @@ class _hidden_copy_showing_changes:
                 temp_buf.__exit__(exc_type, exc, tb)
 
 
+# Mark every block tag from the legacy StarWriter export so even a single lifted <p> is refused on write-back.
 _FALLBACK_BLOCK_TAG_RE = re.compile(
     r"<(p|h[1-6]|li|ol|ul|table|div|blockquote|pre)(?=[\s>/])(?![^>]*\bdata-lo-fallback\b)",
     re.IGNORECASE,
 )
 
+# Match either the explicit marker or StarWriter-only signatures (e.g. if the marker was stripped or from an older read;
+# StarWriter adds -western/-cjk/-ctl script suffixes to classes, which the XHTML read never emits).
 _LEGACY_FALLBACK_SIGNATURE_RE = re.compile(
     r"""(?ix)
     \bdata-lo-fallback\b
     | <sdfield\b
     | \bclass\s*=\s*["'][^"']*\bsd(?:footnote|endnote)(?:anc|sym)\b
-    | \bclass\s*=\s*["'][^"']*(?:\b|-)(?:western|cjk|ctl)\b
+    | \bclass\s*=\s*["'][^"']*\b(?:western|cjk|ctl)\b
     """
 )
 

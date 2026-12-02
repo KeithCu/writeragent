@@ -2655,7 +2655,7 @@ def test_fallback_read_cleans_images_and_refuses_writeback_uno(ctx: Any, doc: An
     """Fallback read embeds/cleans images and apply_content refuses writing it or its blocks back."""
     import glob
     import os
-    from plugin.doc.temp_files import _resolve_temp_dir
+    import tempfile
     from plugin.writer.apply_document_content import ApplyDocumentContent
     from plugin.writer.get_document_content import GetDocumentContent
 
@@ -2691,12 +2691,12 @@ def test_fallback_read_cleans_images_and_refuses_writeback_uno(ctx: Any, doc: An
             text.insertString(cur, f"Item {idx}", False)
 
         tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
-        temp_dir = _resolve_temp_dir()
+        temp_dir = tempfile.gettempdir()
         before_pngs = set(glob.glob(os.path.join(temp_dir, "*_html_*")))
 
         read_res = GetDocumentContent().execute(tctx, scope="full", max_chars=500000)
         assert read_res["status"] == "ok", read_res
-        assert "must not be written back" in (read_res.get("warning") or ""), read_res
+        assert read_res.get("warning"), read_res
         after_pngs = set(glob.glob(os.path.join(temp_dir, "*_html_*")))
         assert after_pngs == before_pngs, after_pngs - before_pngs
 

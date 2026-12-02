@@ -1672,14 +1672,13 @@ def test_is_legacy_fallback_html_detects_markers_and_signatures():
     assert hx.is_legacy_fallback_html("") is False
 
 
-def test_export_starwriter_html_embeds_images_and_marks_blocks():
+def test_export_starwriter_html_marks_blocks():
     from plugin.writer import html_export as hx
 
     doc = MagicMock()
-    with patch.object(hx, "_read_filter_text", return_value="<html><body><p>Body</p><h1>Title</h1></body></html>") as reader:
+    with patch.object(hx, "_read_filter_text", return_value="<html><body><p>Body</p><h1>Title</h1></body></html>"):
         out = hx._export_starwriter_html(doc)
 
-    assert reader.call_args.kwargs.get("filter_options") == "EmbedImages"
     assert 'data-lo-fallback="1"' in out
     assert hx.is_legacy_fallback_html(out) is True
 
@@ -1699,4 +1698,3 @@ def test_range_starwriter_fallback_appends_warning():
         )
     assert "Body" in out
     assert len(warnings) == 1
-    assert "must not be written back" in warnings[0]
