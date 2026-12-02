@@ -894,6 +894,11 @@ def test_space_after_inline_frame_is_plain_space():
     )
     assert "</span> x</p>" in mid
 
+    math_mid = xhtml_to_semantic_html(
+        '<html><body><p>word <span id="Obj1"><math><mi>x</mi></math> </span>\xa0tail.</p></body></html>'
+    )
+    assert "</math> </span> tail.</p>" in math_mid
+
     for body in (
         '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0&amp; Co</p>',
         '<p><span id="Logo"><img src="data:image/png;base64,AA=="/></span>\xa0 two</p>',
@@ -916,6 +921,9 @@ def test_xhtml_to_semantic_html_maps_exported_tab_run_to_tab():
         f'<p>Span boundary: a <b>{tab8}b</b></p>'
         f'<p>Odd nine: a{tab8}\xa0b</p>'
         f'<p>{tab8}Leading eight</p>'
+        f'<p>Term{tab8}3</p>'
+        f'<h1>{tab8}Heading tab</h1>'
+        f'<ul><li><p>{tab8}List tab</p></li></ul>'
         f'<p title="{tab8}">Attr untouched</p>'
         f'</body></html>'
     )
@@ -926,13 +934,19 @@ def test_xhtml_to_semantic_html_maps_exported_tab_run_to_tab():
     assert f"Nine spaces: a {tab8}b" in out
     assert f"Span boundary: a <b>{tab8}b</b>" in out
     assert f"Odd nine: a{tab8}\xa0b" in out
-    # Without sidecar (or when has_tabs=True), paragraph-start 8*k spaces share the tab bytes.
-    assert "<p>\tLeading eight</p>" in out
+    # Direct non-list <p> text skips paragraph-start 8*k spaces, while mid-paragraph index tabs still restore.
+    assert f"<p>{tab8}Leading eight</p>" in out
+    assert "<p>Term\t3</p>" in out
+    assert "<h1>\tHeading tab</h1>" in out
+    assert "<ul><li><p>\tList tab</p></li></ul>" in out
     assert f'title="{tab8}"' in out
 
-    # When the sidecar confirms the document has no <text:tab>, 8 leading spaces stay spaces.
-    no_tabs = xhtml_to_semantic_html(f"<html><body><p>{tab8}Leading eight</p></body></html>", has_tabs=False)
-    assert no_tabs == f"<p>{tab8}Leading eight</p>"
+    # When has_tabs=False, 8 leading spaces in headings, spans, and lists also stay spaces.
+    no_tabs = xhtml_to_semantic_html(
+        f"<html><body><h1>{tab8}Leading</h1><p><span>{tab8}Span</span></p></body></html>",
+        has_tabs=False,
+    )
+    assert no_tabs == f"<h1>{tab8}Leading</h1><p><span>{tab8}Span</span></p>"
 
 
 def test_parse_fodt_list_restarts_tracks_continue_vs_restart():
@@ -1525,6 +1539,62 @@ def test_bookmark_ranges_mid_paragraph_with_tabs_and_line_breaks():
     assert (
         '<a id="BrMark"/>Line 1<br/>\nLine 2<span data-lo-bookmark-end="BrMark"/> tail.'
     ) in out, out
+
+
+def test_xhtml_to_semantic_html_restores_tab_handling_shapes_b_and_c():
+    tab8 = "\xa0 " * 4
+    xhtml = (
+        "<html><head><style>.text-T1{ font-weight:bold; }</style></head><body>"
+        '<p class="paragraph-Standard">Name:<span>\xa0Value</span>\n\n\n</p>'
+        '<p class="paragraph-Header">Acme LLP<span>\xa0Draft</span>\n<span>\xa0Page 1</span>\n\n\n\n</p>'
+        '<p class="paragraph-Standard">Left<span style="position:absolute;left:4.001cm;">Mid</span>\n'
+        '<span style="position:absolute;left:3.001cm;text-align:right;">Right</span>\n\n\n\n</p>'
+        '<p class="paragraph-Standard">Double<span style="position:absolute;left:4cm;"/>\n'
+        '<span style="position:absolute;left:3cm;">End</span>\n\n\n</p>'
+        '<p class="paragraph-Standard"><span>&#160;</span>\n</p>'
+        '<p class="paragraph-Standard">Line1<br/>\nLine2<span>\xa0AfterBr</span>\n<br/>\n<span>\xa0AfterBr2</span>\n\n\n\n</p>'
+        f'<p class="paragraph-Standard">{tab8}eight<span>\xa0tabbed</span>\n\n\n</p>'
+        f'<p class="paragraph-Standard">Mix<span>\xa0<span class="text-T1">bold{tab8}inner</span></span>\n\n\n</p>'
+        '<table><tr><td><p class="paragraph-Table_20_Contents">a<span>\xa0b</span>\n\n\n</p></td></tr></table>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=["Standard", "Header", "Table Contents"])
+    assert '<p data-lo-style="Standard">Name:\tValue</p>' in out, out
+    assert '<p data-lo-style="Header">Acme LLP\tDraft\tPage 1</p>' in out, out
+    assert '<p data-lo-style="Standard">Left\tMid\tRight</p>' in out, out
+    assert '<p data-lo-style="Standard">Double\t\tEnd</p>' in out, out
+    assert '<p data-lo-style="Standard">\t</p>' in out, out
+    assert '<p data-lo-style="Standard">Line1<br/>Line2\tAfterBr<br/>\tAfterBr2</p>' in out, out
+    assert f'<p data-lo-style="Standard">{tab8}eight\ttabbed</p>' in out, out
+    assert '<p data-lo-style="Standard">Mix\t<span style="font-weight:bold">bold\tinner</span></p>' in out, out
+    assert "<td><p>a\tb</p></td>" in out, out
+
+
+def test_xhtml_to_semantic_html_escapes_literal_backslashes_and_keeps_trailing_empties():
+    xhtml = (
+        "<html><body>"
+        '<p class="paragraph-Standard">C:\\new\\table.txt and C:\\Users\\Alice</p>'
+        '<p class="paragraph-Standard">write \\(x\\) and \\[y\\] inline</p>'
+        '<p class="paragraph-Standard"><math xmlns="http://www.w3.org/1998/Math/MathML"><mtext>\\new</mtext></math></p>'
+        '<p class="paragraph-Standard">\xa0</p>'
+        '<p class="paragraph-Standard">\xa0</p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=["Standard"])
+    assert "C:&#92;new&#92;table.txt and C:\\Users\\Alice" in out, out
+    assert "write &#92;(x\\) and &#92;[y\\] inline" in out, out
+    assert "<mtext>\\new</mtext>" in out, out
+    assert out.count('<p data-lo-style="Standard">\xa0</p>') == 2, out
+
+    # A blank document (sole empty <p>) still returns empty string; a tab-only paragraph stays.
+    assert xhtml_to_semantic_html('<html><body><p class="paragraph-Standard">\xa0</p></body></html>') == ""
+    assert (
+        xhtml_to_semantic_html(
+            '<html><body><p class="paragraph-Standard"><span>\xa0</span>\n</p></body></html>',
+            paragraph_styles=["Standard"],
+        )
+        == '<p data-lo-style="Standard">\t</p>'
+    )
 
 
 def test_merged_border_classes_resolve_named_and_auto_styles():

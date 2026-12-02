@@ -664,7 +664,7 @@ def get_page_style_properties(doc: Any, style_name: str = "Standard") -> dict[st
 _STYLE_PROPERTY = {
     "type": "string",
     "default": "Standard",
-    "description": "The name of the page style (e.g., 'Standard' or 'Default Style').",
+    "description": "The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).",
 }
 
 

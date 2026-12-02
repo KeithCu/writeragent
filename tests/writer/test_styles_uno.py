@@ -75,12 +75,10 @@ def test_create_conditional_style_uno(ctx, doc):
     tool = StyleCreate()
     res = tool.execute(tool_ctx, style=style_name, family="ParagraphStyles", conditional_rules=rules)
 
-    # In PyUNO, ParaStyleConditions is a read-only property (attribute = 1)
-    # and cannot be modified programmatically in a real Writer instance.
-    # Therefore, the execution should fail with an error because we explicitly
-    # enforce that conditional styles shouldn't be silently dropped.
-    assert res["status"] == "error", f"Tool should have failed: {res}"
-    assert "Failed to apply conditional rules" in res["message"]
+    assert res["status"] == "ok", f"Tool failed: {res.get('message') or res}"
+    style = doc.getStyleFamilies().getByName("ParagraphStyles").getByName(style_name)
+    conds = style.getPropertyValue("ParaStyleConditions")
+    assert any(nv.Name == "Table" and nv.Value == "Heading 1" for nv in conds), conds
 
 
 @native_test
