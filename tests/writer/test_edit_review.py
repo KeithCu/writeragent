@@ -1026,6 +1026,75 @@ def test_block_redline_spans_clean_multi_para_and_field():
     assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]])) == []
     assert _block_redline_spans(_Block([["Text"], ["Text"]])) is None
     assert _block_redline_spans(_Block([["Text", "TextField", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Annotation", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Frame", "Text"]])) is None
+
+
+def test_block_redline_spans_ignores_zero_length_bookmarks():
+    from plugin.writer.edit_review import _BlockChange, _block_redline_spans
+
+    bookmarked = _Block([[
+        _BlockPortion("Text", "See "),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", "Definitions"),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", " here."),
+    ]])
+    # Tracked mode (bookmark_offsets=None) keeps bookmarked blocks on the whole-block path.
+    assert _block_redline_spans(bookmarked) is None
+    bm_offsets: set[int] = set()
+    assert _block_redline_spans(bookmarked, bookmark_offsets=bm_offsets) == []
+    assert bm_offsets == {4, 15}
+
+    with_redline = _Block([[
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", "Alpha "),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
+        _BlockPortion("Text", "BETA"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+    ]])
+    bm_offsets2: set[int] = set()
+    assert _block_redline_spans(with_redline, bookmark_offsets=bm_offsets2) == [
+        _BlockChange(6, 10, "Insert", "Alice")
+    ]
+    assert bm_offsets2 == {0, 6}
+
+
+def test_trim_bookmark_sub_edit_routing():
+    from plugin.writer.edit_review import _trim_bookmark_sub_edit
+    from plugin.writer.word_diff_split import SubEdit
+
+    bm_offsets = {27, 36}
+    # Punctuation append at interior bookmark end trims to pure insertion and stays surgical.
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods,"), bm_offsets, 50) == (
+        SubEdit(36, 36, "", ","),
+        False,
+    )
+    # Alphanumeric append at interior bookmark end routes to _whole() to expand the mark.
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Goods123"), bm_offsets, 50) == (
+        SubEdit(31, 36, "Goods", "Goods123"),
+        True,
+    )
+    # Unrelated edit or non-append word replacement stays surgical.
+    assert _trim_bookmark_sub_edit(SubEdit(0, 3, "The", "This"), bm_offsets, 50) == (
+        SubEdit(0, 3, "The", "This"),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(31, 36, "Goods", "Products"), bm_offsets, 50) == (
+        SubEdit(31, 36, "Goods", "Products"),
+        False,
+    )
+    # Pure insertion of punctuation at interior bookmark offset stays surgical; edge insertion goes to _whole().
+    assert _trim_bookmark_sub_edit(SubEdit(36, 36, "", ","), bm_offsets, 50) == (
+        SubEdit(36, 36, "", ","),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(9, 9, "", " and Services"), {0, 9}, 9) == (
+        SubEdit(9, 9, "", " and Services"),
+        True,
+    )
 
 
 def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():

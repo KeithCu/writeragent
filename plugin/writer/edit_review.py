@@ -1083,13 +1083,19 @@ class _BlockChange(NamedTuple):
     author: str
 
 
-def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
+def _block_redline_spans(
+    found: Any, *, bookmark_offsets: set[int] | None = None
+) -> list[_BlockChange] | None:
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
-    Offsets are code points, as ``goRight`` and ``split_change`` count them. A field, footnote
-    or ruby portion makes ``getString()`` diverge from cursor stops, so None sends the caller to
-    the whole-block replace. Redline portions are zero-length marks; the text they bracket comes
-    as ``Text`` portions. ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and
+    Offsets are code points, as ``goRight`` and ``split_change`` count them. A field, footnote,
+    comment, frame or ruby portion makes ``getString()`` diverge from cursor stops, so None sends
+    the caller to the whole-block replace. Redline portions are zero-length marks; the text they
+    bracket comes as ``Text`` portions. When *bookmark_offsets* is a set (untracked replaces),
+    zero-length ``Bookmark`` portions are skipped and their code-point offsets are recorded in
+    *bookmark_offsets* so bookmarked paragraphs stay on the surgical path without changing
+    recorded-mode behavior (where *bookmark_offsets* is ``None`` and bookmarks fall through to
+    ``_whole()``). ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and
     ``lcl_ExportRedline`` (``unoportenum.cxx:1149``) clip redline portions to *found*: a change
     starting before *found* runs from 0 and one ending after *found* runs to the end; a change
     covering all of *found* leaves no portion and is not listed (callers' write guards decide
@@ -1110,6 +1116,8 @@ def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
                 ptype = str(portion.TextPortionType)
                 if ptype in ("Text", "SoftPageBreak"):
                     offset += len(portion.getString())
+                elif ptype == "Bookmark" and bookmark_offsets is not None:
+                    bookmark_offsets.add(offset)
                 elif ptype == "Redline":
                     kind = str(portion.RedlineType)
                     author = str(portion.RedlineAuthor)
@@ -1123,7 +1131,7 @@ def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
                                 break
                         spans.append(_BlockChange(start, offset, kind, author))
                 else:
-                    return None  # field / footnote / ruby -> offsets diverge
+                    return None  # field / footnote / ruby / bookmark (when tracked) -> offsets diverge
         if seen != 1:
             return None
         for start, kind, author in open_redlines:
@@ -1328,6 +1336,30 @@ def attach_edited_context(result: Any, doc: Any, anchor: Any | None) -> dict[str
     return result
 
 
+def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> tuple[SubEdit, bool]:
+    """Return ``(effective_sub_edit, needs_whole)`` for a sub-edit near a bookmark boundary.
+
+    Whitespace-split tokens absorb trailing punctuation (``"Goods"`` -> ``"Goods,"``), so an
+    append-shaped sub-edit ending at an interior bookmark offset is trimmed to its pure
+    insertion. Punctuation or whitespace at an interior bookmark offset stays surgical because
+    bare ``insertString`` leaves mark ends outside in ``SwTextNode::Update``; insertions at
+    the replaced range's edges and alphanumeric continuations route to ``_whole()`` so
+    ``_replace_untracked`` can expand. ``bm_offsets`` does not distinguish range starts, range
+    ends, or point marks, which is safe because a bare ``insertString`` keeps all three outside.
+    """
+    if se.old_start == se.old_end:
+        if se.old_start not in bm_offsets:
+            return se, False
+        interior_punct = 0 < se.old_start < old_len and bool(se.new_text) and not se.new_text[0].isalnum()
+        return se, not interior_punct
+    if se.old_end in bm_offsets and se.old_end < old_len and se.new_text.startswith(se.old_text):
+        suffix = se.new_text[len(se.old_text) :]
+        if suffix and not suffix[0].isalnum():
+            return SubEdit(se.old_end, se.old_end, "", suffix), False
+        return se, True
+    return se, False
+
+
 def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, new_text: str,
                             review: bool) -> html_import_styles.FormattingOutcome:
     """Replace *found* with *new_text* while preserving formatting, splitting into surgical
@@ -1380,18 +1412,37 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                 original_preview=_preview(original), proposed_preview=_preview(new_text))
         return outcome_fmt
 
-    spans = _block_redline_spans(found)
+    # Keep Bookmark portions transparent only when untracked so Track Changes on keeps its
+    # existing whole-block recorded path while untracked bookmarked edits stay surgical.
+    bm_offsets: set[int] | None = None if is_recording_changes(doc) else set()
+    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets)
+    old_vis = found.getString()
     result = _visible_sub_edits(
-        found.getString(), new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
+        old_vis, new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
     )
     if result.is_surgical and not result.sub_edits:
         return html_import_styles.FORMATTING_UNCHANGED
+
+    # Keep interior punctuation inserts surgical and route replaced-range edge or alphanumeric
+    # bookmark edits to _whole(); see _trim_bookmark_sub_edit.
+    sub_edits = result.sub_edits
+    needs_whole_for_bm = False
+    if bm_offsets is not None:
+        trimmed_edits: list[SubEdit] = []
+        for se in sub_edits:
+            trimmed_se, needs_whole = _trim_bookmark_sub_edit(se, bm_offsets, len(old_vis))
+            if needs_whole:
+                needs_whole_for_bm = True
+                break
+            trimmed_edits.append(trimmed_se)
+        sub_edits = trimmed_edits
 
     if (
         spans is None
         or not result.is_surgical
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
         or any(_touches_pending_change(se, spans) for se in result.sub_edits)
+        or needs_whole_for_bm
     ):
         return _whole()
 
@@ -1408,7 +1459,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
             return None
         return sub
 
-    for se in result.sub_edits:
+    for se in sub_edits:
         if _select_verified(se) is None:
             # split_change offsets count code points, as goRight does (breakiterator_unicode.cxx
             # nextCharacters). A mismatch (field, hidden text) falls back to a whole-block replace.
@@ -1418,7 +1469,7 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     undo_title = next_surgical_undo_title()
 
     def do_surgical() -> None:
-        for se in sorted(result.sub_edits, key=lambda e: e.old_start, reverse=True):
+        for se in sorted(sub_edits, key=lambda e: e.old_start, reverse=True):
             def apply_se(se: Any = se) -> None:
                 sub = _select_verified(se)
                 if sub is None:

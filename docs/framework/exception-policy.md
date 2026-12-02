@@ -78,6 +78,8 @@ Code constants remain string literals across call sites. Two warning codes in `h
 | `MATCH_CROSSES_FORMAT_CHANGE` | error | Recorded `apply_document_content.py` replace (single search match, anchor range, non-collapsed `target="selection"`, or `target="full_document"` covering the body and its tables including leading tables), `insert_at_target` (`target="search"` with `replace_match=True`), `index_refresh_toc_entry`, and `table_set_cell` overlapping another author's pending `Format` redline, which the tracked deletion would delete or trim; `all_matches` skips such matches instead | None |
 | `TABLE_IN_ANCHOR_RANGE` | error | `apply_document_content.py` | None |
 | `OBJECT_IN_ANCHOR_RANGE` | error | Unrecorded `start_anchor`/`end_anchor` replace whose range contains a footnote, endnote or field (`apply_document_content.py`) | None |
+| `OBJECT_IN_REPLACE_RANGE` | error | Unrecorded in-place plain-text replace (`replace_preserving_format`, serving `apply_content`, `table_set_cell`, and `index_refresh_toc_entry`) whose changed span crosses or modifies a non-text portion such as a comment, field, footnote, anchored frame, or content control, naming the portion (`html_import.py`) | None |
+| `AMBIGUOUS_LINE_BREAK` | error | Unrecorded multi-paragraph plain-text replace where the line count changes inside a paragraph containing a manual line break (Shift+Enter), making paragraph boundaries ambiguous (`html_import.py`) | None |
 | `TABLE_BLOCK_IN_CELL` | error | Block HTML inserted in table cell (`html_import.py`) | None |
 | `TABLE_INSERT_FAILED` | error | Table creation or insertion failed (`html_import.py`) | None |
 | `MARKUP_IN_CONTROL` | error | Formatted HTML import inside a content control or input field (`html_import.py`) | None |
