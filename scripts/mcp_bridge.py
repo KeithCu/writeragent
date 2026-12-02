@@ -71,9 +71,7 @@ def parse_response(raw: str) -> dict:
 
 def post_to_lo(body: dict, timeout: float = _HTTP_TIMEOUT) -> dict:
     """POST one JSON-RPC message to the LibreOffice MCP server and return the parsed envelope."""
-    # ensure_ascii=False so a lone surrogate raises UnicodeEncodeError here instead of
-    # being escaped as \uD800..\uDFFF and decoded back into a surrogate inside LibreOffice.
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         MCP_URL,
         data=data,
@@ -112,6 +110,8 @@ def _lone_surrogate_error(obj: object) -> str | None:
     stdin uses ``surrogateescape`` so malformed UTF-8 bytes do not crash the read loop, and
     ``json.loads`` accepts lone ``\\uD800``..``\\uDFFF`` escapes. Reject them before HTTP
     forwarding because PyUNO segfaults on lone surrogates (Python 3.13+).
+    Pure-stdlib script; cannot import ``plugin.framework.tool_schema.lone_surrogate_error``—keep
+    the error message in step with it.
     """
     try:
         json.dumps(obj, ensure_ascii=False).encode("utf-8")

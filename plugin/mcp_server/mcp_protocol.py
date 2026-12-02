@@ -806,10 +806,6 @@ class MCPProtocolHandler:
         if arg_document_url:
             document_url = arg_document_url
 
-        surrogate_err = lone_surrogate_error({"name": tool_name, "document_url": document_url})
-        if surrogate_err is not None:
-            raise ValueError(surrogate_err)
-
         # tool_find is advertised only in direct_discovery mode, so calling it by name is refused in the other modes.
         mode = self._tool_exposure_mode()
         if tool_name == "tool_find" and mode != "direct_discovery":
@@ -864,13 +860,8 @@ class MCPProtocolHandler:
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
             return (400, wire_types.jsonrpc_failure(_echoable_jsonrpc_id(msg), wire_types.INVALID_REQUEST, "Invalid JSON-RPC 2.0 request"))
 
-        # Reject lone surrogates on JSON-RPC envelope fields and non-tool methods before
-        # touching UNO or echoing them into UTF-8 JSON replies; tools/call arguments go
-        # through prepare_tool_call so the caller gets a standard tool VALIDATION_ERROR.
-        envelope = {k: v for k, v in msg.items() if k != "params"} if msg.get("method") == "tools/call" else msg
-        surrogate_err = lone_surrogate_error(envelope, subject="JSON-RPC request")
-        if surrogate_err is None and document_url is not None:
-            surrogate_err = lone_surrogate_error({"document_url": document_url})
+        # Reject lone surrogates anywhere in the JSON-RPC message before dispatch (matching the stdio bridge).
+        surrogate_err = lone_surrogate_error(msg, subject="JSON-RPC request")
         if surrogate_err is not None:
             if wire_types.is_jsonrpc_notification(msg):
                 return None

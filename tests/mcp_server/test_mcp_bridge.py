@@ -292,8 +292,3 @@ def test_handle_request_allows_valid_astral_unicode():
     }
     out = bridge.handle_request(msg, poster=_up)
     assert out["result"]["echo"] == "tools/call"
-
-
-def test_post_to_lo_refuses_lone_surrogate():
-    with pytest.raises(UnicodeEncodeError):
-        bridge.post_to_lo({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"t": "\ud83d"}})

@@ -57,29 +57,25 @@ def find_lone_surrogate(value: Any, path: str = "") -> tuple[str, int] | None:
     segfaults LibreOffice on Python 3.13+ if any Python ``str`` carrying U+D800..U+DFFF
     reaches a UNO call.
     """
-    if isinstance(value, str):
-        if not value.isascii():
-            match = _LONE_SURROGATE_RE.search(value)
-            if match is not None:
-                return path, ord(match.group(0))
-        return None
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if isinstance(key, str):
-                key_hit = find_lone_surrogate(key, path)
-                if key_hit is not None:
-                    return key_hit
-            child_path = f"{path}.{key}" if path else str(key)
-            hit = find_lone_surrogate(item, child_path)
-            if hit is not None:
-                return hit
-        return None
-    if isinstance(value, (list, tuple)):
-        for idx, item in enumerate(value):
-            hit = find_lone_surrogate(item, f"{path}[{idx}]")
-            if hit is not None:
-                return hit
-        return None
+    stack: list[tuple[Any, str]] = [(value, path)]
+    while stack:
+        cur, cur_path = stack.pop()
+        if isinstance(cur, str):
+            if not cur.isascii():
+                match = _LONE_SURROGATE_RE.search(cur)
+                if match is not None:
+                    return cur_path, ord(match.group(0))
+        elif isinstance(cur, dict):
+            # Push reversed (value before key) so keys are checked before their child paths
+            # in insertion order without risking RecursionError on deeply nested JSON.
+            for key, item in reversed(list(cur.items())):
+                child_path = f"{cur_path}.{key}" if cur_path else str(key)
+                stack.append((item, child_path))
+                if isinstance(key, str):
+                    stack.append((key, cur_path))
+        elif isinstance(cur, (list, tuple)):
+            for idx in range(len(cur) - 1, -1, -1):
+                stack.append((cur[idx], f"{cur_path}[{idx}]"))
     return None
 
 

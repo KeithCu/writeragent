@@ -579,7 +579,7 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     ``WriterAgentToolCallingAgent`` skips smolagents' own ``validate_tool_arguments``
     for adapters, so sub-agents get the same coercion, unknown-key drop, and
     ``VALIDATION_ERROR`` payload. Steps: allow-list filter, optional-null drop,
-    ``coerce_call_args``, ``tool.validate()``, then schema defaults.
+    ``coerce_call_args``, ``lone_surrogate_error``, ``tool.validate()``, then schema defaults.
     """
     # Restrict kwargs to this tool's schema so extra keys (e.g. image_model
     # from API/LLM) do not cause "Unknown parameter" validation errors.
@@ -590,19 +590,6 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     props = call_properties(schema) or {}
     kwargs = without_unknown_kwargs(schema, tool_kwargs)
     ignored: list[str] = sorted(k for k in tool_kwargs if k not in kwargs)
-
-    # Common context for all error details
-    common_details: dict[str, Any] = {"tool_name": tool_name}
-    if caller:
-        common_details["caller"] = caller
-    if doc_type:
-        common_details["doc_type"] = doc_type
-
-    # Reject lone surrogates before coercion/validation (and again after coercion in case
-    # coerce_call_args parsed a JSON-encoded array/object containing \uD800..\uDFFF).
-    surrogate_err = lone_surrogate_error(tool_kwargs, subject="Tool arguments")
-    if surrogate_err is not None:
-        return PreparedToolCall(kwargs, ignored, common_details, make_tool_error(surrogate_err, code="VALIDATION_ERROR", **common_details))
 
     required = required_keys(schema)
     if any(v is None and k not in required for k, v in kwargs.items()):
@@ -615,6 +602,14 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
 
     kwargs = coerce_call_args(props, kwargs)
 
+    # Common context for all error details
+    common_details: dict[str, Any] = {"tool_name": tool_name}
+    if caller:
+        common_details["caller"] = caller
+    if doc_type:
+        common_details["doc_type"] = doc_type
+
+    # Run after coercion, because coerce_call_args can json.loads a stringified array or object into a lone surrogate.
     surrogate_err = lone_surrogate_error(kwargs, subject="Tool arguments")
     if surrogate_err is not None:
         return PreparedToolCall(kwargs, ignored, common_details, make_tool_error(surrogate_err, code="VALIDATION_ERROR", **common_details))

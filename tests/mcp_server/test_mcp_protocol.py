@@ -1337,25 +1337,14 @@ def test_process_jsonrpc_rejects_lone_surrogates_without_running_tool():
     protocol.queue_executor = MagicMock()
     protocol.queue_executor.call.side_effect = lambda fn, *a, **kw: fn(*a, **{k: v for k, v in kw.items() if k not in ("timeout", "bound_scope")})
 
-    # tools/call argument lone surrogate -> VALIDATION_ERROR tool result (isError=True), execute not called.
-    status, resp = protocol._process_jsonrpc(
+    # Whole-message surrogate gate rejects tools/call arguments, document_url, and non-tool params with INVALID_PARAMS (-32602).
+    for bad_msg in (
         {
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
             "params": {"name": "probe_text", "arguments": {"content": "Hello \ud83d world"}},
-        }
-    )
-    assert status == 200
-    assert resp["result"]["isError"] is True
-    payload = json.loads(resp["result"]["content"][0]["text"])
-    assert payload["code"] == "VALIDATION_ERROR"
-    assert "U+D83D" in payload["message"]
-    assert called is False
-    json.dumps(resp, ensure_ascii=False).encode("utf-8")
-
-    # tools/call popped document_url and non-tool prompts/get params -> INVALID_PARAMS (-32602).
-    for bad_msg in (
+        },
         {
             "jsonrpc": "2.0",
             "id": 2,
@@ -1371,6 +1360,16 @@ def test_process_jsonrpc_rejects_lone_surrogates_without_running_tool():
     ):
         status, resp = protocol._process_jsonrpc(bad_msg)
         assert status == 400
+        assert resp["id"] == bad_msg["id"]
         assert resp["error"]["code"] == INVALID_PARAMS
         assert "U+D83D" in resp["error"]["message"]
         json.dumps(resp, ensure_ascii=False).encode("utf-8")
+    assert called is False
+
+    # Notifications with lone surrogates are dropped; a surrogate request id is cleared in the error reply.
+    assert protocol._process_jsonrpc({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"reason": "\ud83d"}}) is None
+    status, resp = protocol._process_jsonrpc({"jsonrpc": "2.0", "id": "\ud83d", "method": "ping"})
+    assert status == 400
+    assert resp["id"] is None
+    assert resp["error"]["code"] == INVALID_PARAMS
+    json.dumps(resp, ensure_ascii=False).encode("utf-8")

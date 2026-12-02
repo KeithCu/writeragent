@@ -2171,6 +2171,20 @@ def test_prepare_tool_call_rejects_lone_surrogates() -> None:
     assert prepared_key.error["code"] == "VALIDATION_ERROR"
     json.dumps(prepared_key.error, ensure_ascii=False).encode("utf-8")
 
+    # Dropped unknown parameter values never reach UNO and do not fail the call.
+    ok_ignored = prepare_tool_call(tool, ctx, "text_probe", {"content": "ok", "stray": "\ud83d"})
+    assert ok_ignored.error is None
+    assert ok_ignored.ignored == ["stray"]
+
+    # Deeply nested structures are scanned iteratively without RecursionError.
+    deep: object = "\ud83d"
+    for _depth in range(1500):
+        deep = [deep]
+    prepared_deep = prepare_tool_call(tool, ctx, "text_probe", {"meta": {"nested": deep}})
+    assert prepared_deep.error is not None
+    assert prepared_deep.error["code"] == "VALIDATION_ERROR"
+    assert "U+D83D" in prepared_deep.error["message"]
+
     # Valid supplementary characters pass through untouched.
     ok_prepared = prepare_tool_call(tool, ctx, "text_probe", {"content": "A\U0001f600B \U0002000b"})
     assert ok_prepared.error is None
