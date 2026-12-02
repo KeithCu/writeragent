@@ -4340,6 +4340,50 @@ def test_block_selection_trims_one_char_boundary_breaks_uno(ctx: Any, doc: Any) 
 
 
 @native_test
+@with_native_doc("writer")
+@roundtrip
+def test_block_selection_across_empty_paragraph_preserves_neighbours_uno(ctx: Any, doc: Any) -> None:
+    """Block selection from end of First across an empty paragraph to start of Third replaces only the empty paragraph."""
+    from plugin.writer.html_import import insert_content_at_position
+
+    def _select_across_empty_para() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "First", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Third", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEndOfParagraph(False)
+        end = _find_first(doc, "Third")
+        sel.gotoRange(end.getStart(), True)
+        doc.getCurrentController().select(sel)
+
+    _select_across_empty_para()
+    insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
+    assert body_texts(doc.getText()) == ["First", "X", "Third"]
+
+    try:
+        _select_across_empty_para()
+        doc.setPropertyValue("RecordChanges", True)
+        insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["First", "X", "Third"]
+
+        _select_across_empty_para()
+        doc.setPropertyValue("RecordChanges", True)
+        insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
+        reject_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["First", "", "Third"]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 @roundtrip
 def test_recorded_partial_block_replace_authors_deletion_separately_uno(ctx: Any, doc: Any) -> None:

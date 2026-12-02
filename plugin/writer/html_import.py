@@ -2364,7 +2364,7 @@ def _insert_mixed_or_plain_html(
         # This target does not apply paragraph formatting, so every declaration is unapplied.
         failures = html_import_styles.declared_para_names(extracted.paras)
     elif masked:
-        skipped_paras = [*skipped_paras, *(extracted.paras[i] for i in sorted(masked) if extracted.paras[i])]
+        skipped_paras = [*skipped_paras, *(p for i in sorted(masked) if (p := extracted.paras[i]))]
     # Parked cursor lives in this range's XText (which may be a cell, frame,
     # header, or footer, not just the body text) and lands right after the
     # imported content.
@@ -2895,6 +2895,9 @@ def without_trailing_break(rng: Any, *, trim_boundary_breaks: bool = False) -> A
     Directly after a table the crossed text is the whole table, and at the
     start of the text ``goLeft`` returns False. Neither is a lone ``"\\n"``, so
     *rng* is returned unchanged. The caller passes only a non-collapsed range.
+    When both trims meet inside one empty paragraph, the result is that
+    paragraph's collapsed start, so the block write replaces the empty
+    paragraph instead of joining its neighbours.
     """
     text = rng.getText()
     start = text.createTextCursorByRange(rng.getStart())
@@ -2916,7 +2919,7 @@ def without_trailing_break(rng: Any, *, trim_boundary_breaks: bool = False) -> A
     if not (trimmed_start or trimmed_end):
         return rng
     if not trim_boundary_breaks or text.compareRegionStarts(start, end) == 1 or (
-        not trimmed_start and start.isStartOfParagraph() and text.compareRegionStarts(start, end) == 0
+        start.isStartOfParagraph() and text.compareRegionStarts(start, end) == 0
     ):
         start.gotoRange(end.getStart(), True)
         return start
