@@ -1342,8 +1342,10 @@ def _trim_bookmark_sub_edit(se: SubEdit, bm_offsets: set[int], old_len: int) -> 
     Whitespace-split tokens absorb trailing punctuation (``"Goods"`` -> ``"Goods,"``), so an
     append-shaped sub-edit ending at an interior bookmark offset is trimmed to its pure
     insertion. Punctuation or whitespace at an interior bookmark offset stays surgical because
-    bare ``insertString`` leaves mark ends outside in ``SwTextNode::Update``; edge insertions
-    and alphanumeric continuations route to ``_whole()`` so ``_replace_untracked`` can expand.
+    bare ``insertString`` leaves mark ends outside in ``SwTextNode::Update``; insertions at
+    the replaced range's edges and alphanumeric continuations route to ``_whole()`` so
+    ``_replace_untracked`` can expand. ``bm_offsets`` does not distinguish range starts, range
+    ends, or point marks, which is safe because a bare ``insertString`` keeps all three outside.
     """
     if se.old_start == se.old_end:
         if se.old_start not in bm_offsets:
@@ -1421,11 +1423,8 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
     if result.is_surgical and not result.sub_edits:
         return html_import_styles.FORMATTING_UNCHANGED
 
-    # Pure insertions at a range bookmark's edges and alphanumeric continuations route to _whole()
-    # so _replace_untracked can expand the bookmark. Append-shaped sub-edits at an interior
-    # bookmark offset (where whitespace tokens absorb trailing punctuation, e.g. "Goods" ->
-    # "Goods,") are trimmed to pure insertions; punctuation or whitespace at an interior bookmark
-    # offset stays surgical because bare insertString leaves mark ends outside in SwTextNode::Update.
+    # Keep interior punctuation inserts surgical and route replaced-range edge or alphanumeric
+    # bookmark edits to _whole(); see _trim_bookmark_sub_edit.
     sub_edits = result.sub_edits
     needs_whole_for_bm = False
     if bm_offsets is not None:

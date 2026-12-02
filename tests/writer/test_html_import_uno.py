@@ -5217,6 +5217,31 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
     ]
     assert bold_texts == ["Supplier"], bold_texts
 
+    # 1c. Direct replace_preserving_format over an interior bookmark end keeps punctuation outside.
+    from plugin.writer.html_import import replace_preserving_format
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString(base_sent)
+    bms = doc.getBookmarks()
+    for name in bms.getElementNames():
+        bms.getByName(name).dispose()
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(len("The Supplier shall deliver "), False)
+    bm_cur.goRight(len("the Goods"), True)
+    bm3 = doc.createInstance("com.sun.star.text.Bookmark")
+    bm3.setName("GoodsDef")
+    text.insertTextContent(bm_cur, bm3, True)
+
+    span = text.createTextCursor()
+    span.gotoStart(False)
+    span.goRight(len("The Supplier shall "), False)
+    span.goRight(len("deliver the Goods to"), True)
+    assert replace_preserving_format(doc, span, "deliver the Goods, as amended, to") is True
+    assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == "the Goods"
+    assert body_texts(text) == ["The Supplier shall deliver the Goods, as amended, to the Buyer."]
+
     # 2. Hand-built Word .docx contract (addressing.md fixture 7): heading bookmark + REF + range comment.
     w_ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
     doc_xml = (
