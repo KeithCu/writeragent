@@ -213,15 +213,14 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 text_changed = True
 
         def _edit() -> None:
-            if "text" in kwargs:
+            if text_changed:
                 raise_if_pending_changes_untracked(
                     ctx.doc,
                     note,
                     rewrite="rewriting the note",
                     advice="To rewrite it, ask the user to turn on Track Changes or the record/wait review mode first, or to resolve those changes.",
                 )
-                if text_changed:
-                    note.setString(kwargs["text"])
+                note.setString(kwargs["text"])
             if "label" in kwargs:
                 note.setLabel(kwargs["label"])
 

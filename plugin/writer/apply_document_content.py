@@ -564,6 +564,38 @@ _ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
 }
 
 
+def _reset_value_cell(
+    session: EditReviewSession,
+    doc: Any,
+    cell: Any,
+    report: html_import_styles.WriteReport,
+    *,
+    use_preserve: bool,
+    original: str,
+    plain: str,
+) -> None:
+    """Validate and reset a number or formula cell to plain text so .odt reload keeps the edit."""
+    blockers = html_import.plain_text_blockers(doc, cell, check_formatting=False)
+    if blockers:
+        cell_name = uno_read(lambda: cell.CellName, "")
+        label = f"Cell {cell_name}" if cell_name else "This cell"
+        raise ToolExecutionError(
+            f"{label} holds a number or formula, so Writer can only store plain text there "
+            f"(found {', '.join(blockers)}). Nothing was changed; send plain text instead.",
+            code="RICH_CONTENT_NOT_SUPPORTED",
+        )
+    # SwXCell::setString (sw_setString, sw/source/core/unocore/unotbl.cxx) clears
+    # RES_BOXATR_VALUE and RES_BOXATR_FORMULA so .odt reload does not revert to the old
+    # number or formula, at the cost of flattening runs inside the cell.
+    session.record_mutation(
+        lambda: cell.setString(cell.getString()),
+        original_preview=original,
+        proposed_preview=plain,
+    )
+    if use_preserve:
+        report.note_formatting(html_import_styles.FORMATTING_REMAPPED)
+
+
 class ApplyDocumentContent(ToolBase):
     """Insert or replace content in the document.
 
@@ -847,7 +879,8 @@ class ApplyDocumentContent(ToolBase):
                        report: html_import_styles.WriteReport,
                        old_text: str | None = None,
                        fix_outline: bool = True,
-                       has_table: bool = False) -> list[dict[str, Any]]:
+                       has_table: bool = False,
+                       value_cells: list[Any] | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
 
         *batch* is the all_matches loop, which already holds the undo context and the
@@ -884,12 +917,28 @@ class ApplyDocumentContent(ToolBase):
             if cell is not None and is_value_cell:
                 cell_name = uno_read(lambda: cell.CellName, "")
                 label = f"Cell {cell_name}" if cell_name else "This cell"
+                recording = is_recording_changes(doc)
                 html_import.guard_value_or_formula_cell(
                     doc,
                     cell,
-                    recording=is_recording_changes(doc),
+                    recording=recording,
                     cell_label=label,
                 )
+                if not recording:
+                    span = cell.createTextCursor()
+                    span.gotoStart(False)
+                    span.gotoEnd(True)
+                    codes = search_mod.unrecorded_replace_refusals(
+                        doc, TrackedDeletions(doc), [span]
+                    )
+                    if codes[0] is not None:
+                        raise ToolExecutionError(
+                            f"{label} holds a number or formula, so editing it rewrites the whole cell. "
+                            "With Track Changes off, that would remove the pending tracked change in it "
+                            "without review. Nothing was changed; ask the user to turn on Track Changes "
+                            "or resolve the pending change first.",
+                            code=codes[0],
+                        )
 
             def replace_html() -> None:
                 rep = html_import.replace_single_range_with_content(
@@ -913,16 +962,20 @@ class ApplyDocumentContent(ToolBase):
                     session, doc,
                     replace_html,
                     original_preview=original, proposed_preview=plain)
-            # The in-place replace runs first to preserve run formatting where possible;
-            # SwXCell::setString (sw_setString, unotbl.cxx) then runs as a second mutation to
-            # clear RES_BOXATR_VALUE and RES_BOXATR_FORMULA (so .odt reload does not revert to the
-            # old number), at the cost of flattening runs inside a number or formula cell.
             if cell is not None and is_value_cell and fmt != html_import_styles.FORMATTING_UNCHANGED:
-                session.record_mutation(
-                    lambda: cell.setString(cell.getString()),
-                    original_preview=original,
-                    proposed_preview=plain,
-                )
+                if batch:
+                    if value_cells is not None and not any(uno_same(c, cell) for c in value_cells):
+                        value_cells.append(cell)
+                else:
+                    _reset_value_cell(
+                        session,
+                        doc,
+                        cell,
+                        report,
+                        use_preserve=use_preserve,
+                        original=original,
+                        plain=plain,
+                    )
             reports = (
                 restore_links(doc, anchor, snapshot, plain, override)
                 if needs_fix and snapshot is not None
@@ -1723,6 +1776,7 @@ class ApplyDocumentContent(ToolBase):
             nonlocal count, tracked_delete
             with session:
                 grow_block = params.grows_block_over_edge_space
+                value_cells: list[Any] = []
                 for found in reversed(ranges):
                     if doomed_names and _table_and_name(found)[1] in doomed_names:
                         continue
@@ -1735,9 +1789,19 @@ class ApplyDocumentContent(ToolBase):
                         content=params.content, ctx=ctx,
                         track_reviewable=params.track_reviewable, override=params.override, batch=True,
                         plain=params.plain, report=report, old_text=params.old_text,
-                        has_table=params.has_table)
+                        has_table=params.has_table, value_cells=value_cells)
                     link_reports.extend(reports)
                     count += 1
+                for cell in value_cells:
+                    _reset_value_cell(
+                        session,
+                        doc,
+                        cell,
+                        report,
+                        use_preserve=params.use_preserve,
+                        original=cell.getString(),
+                        plain=params.plain,
+                    )
                 if doomed:
                     tracked_delete = record_table_deletions(session, doc, ctx, doomed)
                 # The same content goes into every match, so a match cannot reorder headings without repeating their titles.

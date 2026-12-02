@@ -4229,3 +4229,135 @@ def test_plain_text_list_newline_rules_uno(ctx, doc):
     res_end = tool.execute(tctx, target="end", content=["One", "", "Two"])
     assert res_end.get("status") == "ok", res_end
     assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Hello world", "One", "Two"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx, doc):
+    """Value-cell reset runs once per cell in all_matches, refuses rich results, and drops the kept-formatting claim."""
+    from plugin.writer import apply_document_content as adc_mod
+    from plugin.writer import html_import_styles
+
+    doc.setPropertyValue("RecordChanges", False)
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _make_table_doc():
+        _clear_body(doc)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(2, 2)
+        doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+        return tbl
+
+    # (a) all_matches resets once per cell after all matches are replaced.
+    tbl = _make_table_doc()
+    tbl.getCellByName("A1").setValue(123123)
+    res_all = tool.execute(
+        tctx, target="search", old_content="123", content="9", all_matches=True
+    )
+    assert res_all.get("status") == "ok", res_all
+    assert res_all.get("replaced_count") == 2, res_all
+    cell_a1 = tbl.getCellByName("A1")
+    assert cell_a1.getString() == "99"
+    assert cell_a1.getType().value == "TEXT"
+
+    # (b) Picture in replacement refuses with RICH_CONTENT_NOT_SUPPORTED and rolls back.
+    tbl = _make_table_doc()
+    tbl.getCellByName("A1").setValue(500)
+    png_b64 = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    res_img = tool.execute(
+        tctx,
+        target="search",
+        old_content="500",
+        content=f'<p>600 <img src="data:image/png;base64,{png_b64}" width="10" height="10"/></p>',
+    )
+    assert res_img.get("status") == "error", res_img
+    assert res_img.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_img
+    a1 = tbl.getCellByName("A1")
+    assert a1.getString() == "500", (a1.getValue(), a1.getString(), a1.getType().value)
+    assert doc.getGraphicObjects().getCount() == 0
+
+    # (c) Hyperlink in replacement refuses with RICH_CONTENT_NOT_SUPPORTED and rolls back.
+    tbl = _make_table_doc()
+    tbl.getCellByName("A1").setValue(500)
+    res_link = tool.execute(
+        tctx,
+        target="search",
+        old_content="500",
+        content='<p><a href="http://example.com/">600</a></p>',
+    )
+    assert res_link.get("status") == "error", res_link
+    assert res_link.get("code") == "RICH_CONTENT_NOT_SUPPORTED", res_link
+    assert tbl.getCellByName("A1").getString() == "500"
+
+    # (d) Formatting claim is dropped on value cells, kept on plain text cells.
+    tbl = _make_table_doc()
+    tbl.getCellByName("A1").setValue(500)
+    tbl.getCellByName("B1").setString("plain")
+    orig_fn = adc_mod.record_preserve_replace
+
+    def _wrapped(*args, **kwargs):
+        orig_fn(*args, **kwargs)
+        return html_import_styles.FORMATTING_KEPT
+
+    adc_mod.record_preserve_replace = _wrapped
+    try:
+        res_val = tool.execute(tctx, target="search", old_content="500", content="600")
+        assert res_val.get("status") == "ok", res_val
+        assert "(formatting preserved)" not in res_val.get("message", ""), res_val
+
+        res_txt = tool.execute(tctx, target="search", old_content="plain", content="other")
+        assert res_txt.get("status") == "ok", res_txt
+        assert "(formatting preserved)" in res_txt.get("message", ""), res_txt
+    finally:
+        adc_mod.record_preserve_replace = orig_fn
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_value_cell_refuses_untracked_replace_over_pending_changes_uno(ctx, doc):
+    """Untracked search replace in a value cell refuses when the cell holds a pending deletion or foreign insertion."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    # Deletion elsewhere in the value cell.
+    _clear_body(doc)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setValue(1234)
+    cur = cell.createTextCursor()
+    cur.gotoEnd(False)
+    cur.goLeft(1, True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    res_del = tool.execute(tctx, target="search", old_content="12", content="99")
+    assert res_del.get("status") == "error", res_del
+    assert res_del.get("code") == "MATCH_CROSSES_DELETION", res_del
+    assert doc.getRedlines().getCount() == 1
+    assert cell.getValue() == 1234
+
+    # Foreign insertion elsewhere in the value cell.
+    _clear_body(doc)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setValue(1234)
+    ins_cur = cell.createTextCursor()
+    ins_cur.gotoEnd(False)
+    with recording_as(doc, ctx, "Alice"):
+        cell.insertString(ins_cur, "5", False)
+
+    res_ins = tool.execute(tctx, target="search", old_content="12", content="99")
+    assert res_ins.get("status") == "error", res_ins
+    assert res_ins.get("code") == "MATCH_IN_PENDING_INSERTION", res_ins
+    assert doc.getRedlines().getCount() == 1
+    assert cell.getValue() == 1234

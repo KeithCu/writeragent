@@ -506,6 +506,14 @@ class SectionSetColumns(ToolWriterSectionBase):
             return section
 
         cols = section.getPropertyValue("TextColumns")
+        if spacing_mm is None and column_count == cols.getColumnCount():
+            return {
+                "status": "ok",
+                "section_name": name,
+                "column_count": column_count,
+                "spacing_mm": column_spacing_mm(cols),
+            }
+
         effective_spacing_mm = column_spacing_mm(cols) if spacing_mm is None else spacing_mm
 
         def mutate() -> None:
