@@ -4723,3 +4723,439 @@ def test_plain_text_inline_insert_and_search_replace_normalize_nbsp_uno(ctx: Any
         finally:
             doc.setPropertyValue("RecordChanges", False)
         assert body_texts(doc.getText()) == ["\xa0\xa0By: Bob"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_across_comment_keeps_alignment_and_comment_uno(ctx: Any, doc: Any) -> None:
+    """Plain search replace across a point or range comment stays aligned and refuses crossing an anchor."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    sent = "The Supplier shall deliver the Goods to the Buyer within ten days."
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _annotation_count() -> int:
+        count = 0
+        e = doc.getTextFields().createEnumeration()
+        while enum_has_more(e):
+            if e.nextElement().supportsService("com.sun.star.text.textfield.Annotation"):
+                count += 1
+        return count
+
+    def _seed_point() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString(sent)
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("The Supplier"), False)
+        ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+        ann.setPropertyValue("Author", "Reviewer")
+        ann.setPropertyValue("Content", "Check party")
+        text.insertTextContent(cur, ann, False)
+
+    # Point comment: edit after, far after, and right before the anchor.
+    _seed_point()
+    res = tool.execute(tctx, target="search", old_content="Supplier shall deliver", content="Supplier must deliver")
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["The Supplier must deliver the Goods to the Buyer within ten days."]
+    assert _annotation_count() == 1
+
+    _seed_point()
+    res = tool.execute(tctx, target="search", old_content=sent, content=sent.replace("ten", "thirty"))
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["The Supplier shall deliver the Goods to the Buyer within thirty days."]
+    assert _annotation_count() == 1
+
+    _seed_point()
+    res = tool.execute(tctx, target="search", old_content="The Supplier shall", content="The Vendor shall")
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["The Vendor shall deliver the Goods to the Buyer within ten days."]
+    assert _annotation_count() == 1
+
+    # Range comment on "shall deliver": edit after, inside, and crossing the end anchor.
+    def _seed_range() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString(sent)
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("The Supplier "), False)
+        cur.goRight(len("shall deliver"), True)
+        ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+        ann.setPropertyValue("Author", "Reviewer")
+        ann.setPropertyValue("Content", "Check verb")
+        text.insertTextContent(cur, ann, True)
+
+    _seed_range()
+    res = tool.execute(tctx, target="search", old_content=sent, content=sent.replace("ten", "thirty"))
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["The Supplier shall deliver the Goods to the Buyer within thirty days."]
+    assert _annotation_count() == 1
+
+    _seed_range()
+    res = tool.execute(tctx, target="search", old_content="shall deliver", content="must deliver")
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["The Supplier must deliver the Goods to the Buyer within ten days."]
+    assert _annotation_count() == 1
+
+    _seed_range()
+    ref = tool.execute(
+        tctx,
+        target="search",
+        old_content="The Supplier shall deliver the Goods",
+        content="The Supplier acts",
+    )
+    assert ref.get("status") == "error", ref
+    assert ref.get("code") == "OBJECT_IN_REPLACE_RANGE", ref
+    assert "Annotation" in ref.get("message", ""), ref
+    assert body_texts(doc.getText()) == [sent]
+    assert _annotation_count() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(ctx: Any, doc: Any) -> None:
+    """Plain multi-paragraph replace keeps paragraph breaks, styles, fields, and 2-digit footnotes."""
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _seed_styled_paras() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        lines = [
+            ("First clause ends here.", None),
+            ("Second clause starts here.", "Heading 2"),
+            ("Third clause.", None),
+            ("Tail.", None),
+        ]
+        for idx, (line, style) in enumerate(lines):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            if style:
+                cur.setPropertyValue("ParaStyleName", style)
+            else:
+                cur.setPropertyValue("ParaStyleName", "Standard")
+            text.insertString(cur, line, False)
+
+    old3 = "First clause ends here.\nSecond clause starts here.\nThird clause."
+
+    # Middle paragraph grows: paragraph count and Heading 2 style stay intact.
+    _seed_styled_paras()
+    res = tool.execute(tctx, target="search", old_content=old3, content=old3.replace("starts", "commences"))
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(doc.getText())
+    assert [p.getString() for p in paras] == [
+        "First clause ends here.",
+        "Second clause commences here.",
+        "Third clause.",
+        "Tail.",
+    ]
+    assert paras[1].getPropertyValue("ParaStyleName") == "Heading 2"
+
+    # First paragraph shrinks: all 4 paragraphs and Heading 2 style stay intact.
+    _seed_styled_paras()
+    res = tool.execute(tctx, target="search", old_content=old3, content=old3.replace("ends here", "ends"))
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(doc.getText())
+    assert [p.getString() for p in paras] == [
+        "First clause ends.",
+        "Second clause starts here.",
+        "Third clause.",
+        "Tail.",
+    ]
+    assert paras[1].getPropertyValue("ParaStyleName") == "Heading 2"
+
+    # List content form with length change.
+    _seed_styled_paras()
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content=old3,
+        content=["First clause ends here.", "Second clause commences here.", "Third clause."],
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [
+        "First clause ends here.",
+        "Second clause commences here.",
+        "Third clause.",
+        "Tail.",
+    ]
+
+    # Paragraph-count changes produce real paragraphs rather than manual line breaks.
+    _seed_styled_paras()
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="First clause ends here.\nSecond clause starts here.",
+        content="Combined first and second.",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Combined first and second.", "Third clause.", "Tail."]
+
+    _seed_styled_paras()
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="First clause ends here.\nSecond clause starts here.",
+        content="First clause ends here.\nInserted clause.\nSecond clause starts here.",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [
+        "First clause ends here.",
+        "Inserted clause.",
+        "Second clause starts here.",
+        "Third clause.",
+        "Tail.",
+    ]
+
+    # Multi-paragraph range with a User field in paragraph 2: edit after and before field.
+    def _seed_field_chain() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "Intro paragraph.", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "The Supplier shall deliver the Goods under Clause ", False)
+        master_name = "com.sun.star.text.fieldmaster.User.ClauseRefR2"
+        masters = doc.getTextFieldMasters()
+        master = masters.getByName(master_name) if masters.hasByName(master_name) else doc.createInstance(
+            "com.sun.star.text.fieldmaster.User"
+        )
+        if not masters.hasByName(master_name):
+            master.setPropertyValue("Name", "ClauseRefR2")
+        master.setPropertyValue("Content", "12.3")
+        fld = doc.createInstance("com.sun.star.text.textfield.User")
+        fld.attachTextFieldMaster(master)
+        text.insertTextContent(cur, fld, False)
+        text.insertString(cur, " within ten days.", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Closing paragraph.", False)
+
+    old_f = "Intro paragraph.\nThe Supplier shall deliver the Goods under Clause 12.3 within ten days."
+    _seed_field_chain()
+    res = tool.execute(tctx, target="search", old_content=old_f, content=old_f.replace("ten", "thirty"))
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [
+        "Intro paragraph.",
+        "The Supplier shall deliver the Goods under Clause 12.3 within thirty days.",
+        "Closing paragraph.",
+    ]
+    assert sum(1 for _ in iter_elements(doc.getTextFields().createEnumeration())) == 1
+
+    _seed_field_chain()
+    res = tool.execute(
+        tctx, target="search", old_content=old_f, content=old_f.replace("shall deliver", "shall promptly deliver")
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [
+        "Intro paragraph.",
+        "The Supplier shall promptly deliver the Goods under Clause 12.3 within ten days.",
+        "Closing paragraph.",
+    ]
+    assert sum(1 for _ in iter_elements(doc.getTextFields().createEnumeration())) == 1
+
+    # Regex across the field refuses naming TextField without deleting the field or later text.
+    _seed_field_chain()
+    ref = tool.execute(
+        tctx,
+        target="search",
+        old_content="Clause.*within",
+        content="Clause within",
+        regex=True,
+    )
+    assert ref.get("status") == "error", ref
+    assert ref.get("code") == "OBJECT_IN_REPLACE_RANGE", ref
+    assert "TextField" in ref.get("message", ""), ref
+    assert body_texts(doc.getText())[1] == "The Supplier shall deliver the Goods under Clause 12.3 within ten days."
+    assert sum(1 for _ in iter_elements(doc.getTextFields().createEnumeration())) == 1
+
+    # Two-digit footnote ("10") in a multi-paragraph replace.
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Notes: a b c d e f g h i", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Intro paragraph.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "The Supplier shall deliver the Goods within ten days.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Closing paragraph.", False)
+    p0 = body_paragraphs(text)[0]
+    for idx in range(9):
+        fc = text.createTextCursorByRange(p0.getStart())
+        fc.goRight(len("Notes: a") + idx * 3, False)
+        fn = doc.createInstance("com.sun.star.text.Footnote")
+        text.insertTextContent(fc, fn, False)
+        fn.setString(f"Note {idx + 1}.")
+    p2 = body_paragraphs(text)[2]
+    fc10 = text.createTextCursorByRange(p2.getStart())
+    fc10.goRight(len("The Supplier"), False)
+    fn10 = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(fc10, fn10, False)
+    fn10.setString("Tenth note.")
+    old_fn = "Intro paragraph.\nThe Supplier10 shall deliver the Goods within ten days."
+    res = tool.execute(tctx, target="search", old_content=old_fn, content=old_fn.replace("ten days", "thirty days"))
+    assert res.get("status") == "ok", res
+    assert body_texts(text)[1:] == [
+        "Intro paragraph.",
+        "The Supplier10 shall deliver the Goods within thirty days.",
+        "Closing paragraph.",
+    ]
+    assert doc.getFootnotes().getCount() == 10
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: Any, doc: Any) -> None:
+    """Plain replace over a range bookmark keeps its full extent, and Word contract edits stay aligned."""
+    import os
+    import tempfile
+    import zipfile
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    # 1. UNO range bookmark over "the Goods": both direct and surrounding plain replaces keep extent.
+    for old_s, new_s in (
+        ("the Goods", "the Products"),
+        ("deliver the Goods to", "deliver the Products to"),
+        ("the Goods", "the Goodz"),
+        ("the Goods", "the Goods and Services"),
+    ):
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("The Supplier shall deliver the Goods to the Buyer.")
+        bms = doc.getBookmarks()
+        for name in bms.getElementNames():
+            bms.getByName(name).dispose()
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("The Supplier shall deliver "), False)
+        cur.goRight(len("the Goods"), True)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName("GoodsDef")
+        text.insertTextContent(cur, bm, True)
+
+        res = tool.execute(tctx, target="search", old_content=old_s, content=new_s)
+        assert res.get("status") == "ok", (old_s, new_s, res)
+        expected_bm = new_s if old_s == "the Goods" else "the Products"
+        assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == expected_bm, (old_s, new_s)
+
+    # 2. Hand-built Word .docx contract (addressing.md fixture 7): heading bookmark + REF + range comment.
+    w_ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    doc_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:document {w_ns}><w:body>'
+        f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
+        f'<w:bookmarkStart w:id="1" w:name="_Ref100"/><w:r><w:t>Definitions</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>'
+        f'<w:p><w:r><w:t>Intro clause.</w:t></w:r></w:p>'
+        f'<w:p><w:r><w:t xml:space="preserve">The Supplier shall deliver within ten days, subject to Clause </w:t></w:r>'
+        f'<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        f'<w:r><w:instrText xml:space="preserve"> REF _Ref100 \\h </w:instrText></w:r>'
+        f'<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Definitions</w:t></w:r>'
+        f'<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        f'<w:r><w:t xml:space="preserve"> of this Agreement.</w:t></w:r></w:p>'
+        f'<w:p><w:r><w:t xml:space="preserve">The Buyer shall </w:t></w:r><w:commentRangeStart w:id="0"/>'
+        f'<w:r><w:t>pay the Price</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>'
+        f'<w:r><w:t xml:space="preserve"> within thirty days.</w:t></w:r></w:p>'
+        f'<w:p><w:r><w:t>End of agreement.</w:t></w:r></w:p>'
+        f'</w:body></w:document>'
+    )
+    comments_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:comments {w_ns}><w:comment w:id="0" w:author="Ana" w:date="2026-01-05T10:00:00Z" w:initials="A">'
+        f'<w:p><w:r><w:t>Check the amount.</w:t></w:r></w:p></w:comment></w:comments>'
+    )
+    styles_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:styles {w_ns}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+        f'<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>'
+        f'<w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style></w:styles>'
+    )
+    ct_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+        '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>'
+        '</Types>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        '</Relationships>'
+    )
+    drels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>'
+        '</Relationships>'
+    )
+
+    fd, docx_path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    loaded = None
+    try:
+        with zipfile.ZipFile(docx_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", ct_xml)
+            zf.writestr("_rels/.rels", rels_xml)
+            zf.writestr("word/document.xml", doc_xml)
+            zf.writestr("word/_rels/document.xml.rels", drels_xml)
+            zf.writestr("word/styles.xml", styles_xml)
+            zf.writestr("word/comments.xml", comments_xml)
+        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        hidden = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
+        hidden.Name = "Hidden"
+        hidden.Value = True
+        loaded = desktop.loadComponentFromURL(uno.systemPathToFileUrl(docx_path), "_blank", 0, (hidden,))
+        loaded.setPropertyValue("RecordChanges", False)
+        lctx = native_writer_tool_context(loaded, ctx)
+
+        # Rename bookmarked heading: _Ref100 and its REF field update cleanly.
+        r1 = tool.execute(lctx, target="search", old_content="Definitions", content="Defined terms")
+        assert r1.get("status") == "ok", r1
+        loaded.getTextFields().refresh()
+        assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined terms"
+        assert "Clause Defined terms of this Agreement." in body_texts(loaded.getText())[2]
+
+        # Sentence-level edit across the Word range comment.
+        r2 = tool.execute(
+            lctx,
+            target="search",
+            old_content="The Buyer shall pay the Price within thirty days.",
+            content="The Buyer shall pay the Price within sixty days.",
+        )
+        assert r2.get("status") == "ok", r2
+        assert body_texts(loaded.getText())[3] == "The Buyer shall pay the Price within sixty days."
+
+        # Two-paragraph plain edit across the REF field.
+        two_old = (
+            "Intro clause.\n"
+            "The Supplier shall deliver within ten days, subject to Clause Defined terms of this Agreement."
+        )
+        r3 = tool.execute(lctx, target="search", old_content=two_old, content=two_old.replace("ten", "thirty"))
+        assert r3.get("status") == "ok", r3
+        assert body_texts(loaded.getText())[1:5] == [
+            "Intro clause.",
+            "The Supplier shall deliver within thirty days, subject to Clause Defined terms of this Agreement.",
+            "The Buyer shall pay the Price within sixty days.",
+            "End of agreement.",
+        ]
+    finally:
+        if loaded is not None:
+            loaded.close(True)
+        os.unlink(docx_path)

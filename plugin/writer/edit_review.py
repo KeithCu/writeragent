@@ -1110,6 +1110,10 @@ def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
                 ptype = str(portion.TextPortionType)
                 if ptype in ("Text", "SoftPageBreak"):
                     offset += len(portion.getString())
+                elif ptype == "Bookmark":
+                    # Bookmark start/end portions are zero-length marks (0 chars, 0 cursor steps),
+                    # so bookmarked paragraphs stay on the surgical word-diff path.
+                    continue
                 elif ptype == "Redline":
                     kind = str(portion.RedlineType)
                     author = str(portion.RedlineAuthor)
@@ -1178,6 +1182,18 @@ def _visible_sub_edits(
         mapped.append(SubEdit(raw_start, raw_end, se.old_text, se.new_text))
 
     return SplitResult(result.mode, result.fraction_changed, mapped)
+
+
+def _range_has_bookmark(found: Any) -> bool:
+    """True when *found* (already verified single-paragraph) contains a Bookmark portion."""
+    def _scan() -> bool:
+        for para in iter_elements(found.createEnumeration()):
+            for portion in iter_elements(para.createEnumeration()):
+                if str(portion.TextPortionType) == "Bookmark":
+                    return True
+        return False
+
+    return uno_read(_scan, False)
 
 
 def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
@@ -1392,6 +1408,11 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
         or not result.is_surgical
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
         or any(_touches_pending_change(se, spans) for se in result.sub_edits)
+        or (
+            not is_recording_changes(doc)
+            and any(se.old_start == se.old_end for se in result.sub_edits)
+            and _range_has_bookmark(found)
+        )
     ):
         return _whole()
 

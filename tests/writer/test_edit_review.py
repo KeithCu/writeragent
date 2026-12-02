@@ -1026,6 +1026,32 @@ def test_block_redline_spans_clean_multi_para_and_field():
     assert _block_redline_spans(_Block([[_BlockPortion("Text", "hello "), _BlockPortion("Text", "world")]])) == []
     assert _block_redline_spans(_Block([["Text"], ["Text"]])) is None
     assert _block_redline_spans(_Block([["Text", "TextField", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Annotation", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Footnote", "Text"]])) is None
+    assert _block_redline_spans(_Block([["Text", "Frame", "Text"]])) is None
+
+
+def test_block_redline_spans_ignores_zero_length_bookmarks():
+    from plugin.writer.edit_review import _BlockChange, _block_redline_spans
+
+    bookmarked = _Block([[
+        _BlockPortion("Text", "See "),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", "Definitions"),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", " here."),
+    ]])
+    assert _block_redline_spans(bookmarked) == []
+
+    with_redline = _Block([[
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Text", "Alpha "),
+        _BlockPortion("Bookmark", ""),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=True),
+        _BlockPortion("Text", "BETA"),
+        _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
+    ]])
+    assert _block_redline_spans(with_redline) == [_BlockChange(6, 10, "Insert", "Alice")]
 
 
 def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():

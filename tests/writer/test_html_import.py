@@ -1791,10 +1791,11 @@ class _FakeReplacePara:
 
 
 class _FakeReplaceCursor:
-    def __init__(self, go_right_fn=None):
+    def __init__(self, go_right_fn=None, paras=None):
         self.moves = []
         self.writes = []
         self._go_right_fn = go_right_fn
+        self._paras = paras or []
 
     def goRight(self, n, expand):
         self.moves.append((n, expand))
@@ -1814,13 +1815,18 @@ class _FakeReplaceCursor:
     def getPropertyValue(self, _name):
         return None
 
+    def createEnumeration(self):
+        return FakeUnoEnum(self._paras)
+
 
 class _FakeReplaceText:
     def __init__(self, cursor=None):
         self.cursor = cursor or _FakeReplaceCursor()
         self.inserts = []
 
-    def createTextCursorByRange(self, _r):
+    def createTextCursorByRange(self, r):
+        if isinstance(r, _FakeReplaceRange):
+            self.cursor._paras = r._paras
         return self.cursor
 
     def insertString(self, *_args):
@@ -1831,7 +1837,10 @@ class _FakeReplaceRange:
     def __init__(self, text, string, paras=None):
         self._text = text
         self._string = string
-        self._paras = paras
+        if paras is None and string:
+            self._paras = [_FakeReplacePara([_FakeReplacePortion(string)])]
+        else:
+            self._paras = paras or []
 
     def getText(self):
         return self._text
@@ -1843,7 +1852,7 @@ class _FakeReplaceRange:
         return object()
 
     def createEnumeration(self):
-        return FakeUnoEnum(self._paras or [])
+        return FakeUnoEnum(self._paras)
 
 
 @pytest.mark.parametrize(
@@ -1879,6 +1888,151 @@ def test_replace_preserving_format_equal_string_is_noop():
     assert wrote is False
     assert text.cursor.moves == []
     assert text.cursor.writes == []
+
+
+def test_parse_paragraph_tracks_bookmarks_without_creating_barriers():
+    from plugin.writer.html_import import _parse_paragraph
+
+    portions = [
+        _FakeReplacePortion("", "Bookmark"),
+        _FakeReplacePortion("Definitions", "Text"),
+        _FakeReplacePortion("", "Bookmark"),
+    ]
+    parsed = _parse_paragraph(object(), portions)
+    assert parsed.text == "Definitions"
+    assert parsed.has_bookmarks is True
+    assert parsed.barriers == []
+    assert [r.getString() for r in parsed.segments[0].runs] == ["Definitions"]
+
+
+def test_plan_paragraph_edits_aligns_across_objects_and_refuses_crossing():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
+
+    def _assert_segment_edit(plan, expected_seg, expected_text):
+        assert plan.ops
+        assert all(op.segment is expected_seg for op in plan.ops)
+        reconstructed = plan.parsed.text
+        for op in plan.ops:
+            reconstructed = reconstructed[: op.i1] + op.new_sub + reconstructed[op.i2 :]
+        assert reconstructed == expected_text
+
+    # Point comment between Supplier and shall: edit after comment stays inside post-comment segment.
+    p_comment = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Supplier", "Text"),
+            _FakeReplacePortion("", "Annotation"),
+            _FakeReplacePortion(" shall deliver", "Text"),
+        ],
+    )
+    _assert_segment_edit(_plan_paragraph_edits(p_comment, "Supplier must deliver"), p_comment.segments[1], "Supplier must deliver")
+
+    # Edit crossing the comment anchor is refused naming Annotation.
+    with pytest.raises(ToolExecutionError, match="Annotation") as exc_info:
+        _plan_paragraph_edits(p_comment, "Deliver")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Multi-char field and 2-digit footnote: edits on either side stay in their Text segment;
+    # edits overlapping the object refuse naming TextField / Footnote.
+    p_field = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Under Clause ", "Text"),
+            _FakeReplacePortion("12.3", "TextField"),
+            _FakeReplacePortion(" within ten days.", "Text"),
+        ],
+    )
+    _assert_segment_edit(
+        _plan_paragraph_edits(p_field, "Under Clause 12.3 within thirty days."),
+        p_field.segments[1],
+        "Under Clause 12.3 within thirty days.",
+    )
+    with pytest.raises(ToolExecutionError, match="TextField") as exc_info:
+        _plan_paragraph_edits(p_field, "Under Clause 99.9 within ten days.")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    p_fn = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Price per unit", "Text"),
+            _FakeReplacePortion("10", "Footnote"),
+            _FakeReplacePortion(" (EUR)", "Text"),
+        ],
+    )
+    _assert_segment_edit(
+        _plan_paragraph_edits(p_fn, "Cost per unit10 (EUR)"),
+        p_fn.segments[0],
+        "Cost per unit10 (EUR)",
+    )
+    with pytest.raises(ToolExecutionError, match="Footnote") as exc_info:
+        _plan_paragraph_edits(p_fn, "Cost per unit (EUR)")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # As-character frame: crossing refuses naming Frame.
+    p_frame = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("object ", "Text"),
+            _FakeReplacePortion("", "Frame"),
+            _FakeReplacePortion(" inline", "Text"),
+        ],
+    )
+    with pytest.raises(ToolExecutionError, match="Frame") as exc_info:
+        _plan_paragraph_edits(p_frame, "replaced")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # Clearing LineBreak reports "" from portion.getString() but "\n" in range.getString().
+    p_lb = _parse_paragraph(
+        object(),
+        [
+            _FakeReplacePortion("Top", "Text"),
+            _FakeReplacePortion("", "LineBreak"),
+            _FakeReplacePortion("Bottom", "Text"),
+        ],
+    )
+    assert p_lb.text == "Top\nBottom"
+    _assert_segment_edit(_plan_paragraph_edits(p_lb, "Top\nLower"), p_lb.segments[1], "Top\nLower")
+    with pytest.raises(ToolExecutionError, match="LineBreak") as exc_info:
+        _plan_paragraph_edits(p_lb, "TopBottom")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_replace_untracked_refuses_divergent_portion_and_preflights_multi_para():
+    from unittest.mock import MagicMock, patch
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import as hi, record_changes
+
+    # ContentControl omits its inner text in portion.getString() while range.getString() includes it.
+    text = _FakeReplaceText()
+    cc_para = _FakeReplacePara([
+        _FakeReplacePortion("Client ", "Text"),
+        _FakeReplacePortion("", "ContentControl"),
+        _FakeReplacePortion(" signed.", "Text"),
+    ])
+    rng = _FakeReplaceRange(text, "Client Acme Ltd signed.", [cc_para])
+    with patch.object(record_changes, "is_recording_changes", return_value=False):
+        with pytest.raises(ToolExecutionError, match="ContentControl") as exc_info:
+            hi.replace_preserving_format(MagicMock(), rng, "Client Acme Ltd approved.")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert text.cursor.writes == []
+    assert text.inserts == []
+
+    # Multi-paragraph pre-flight: para 0 is editable, para 1 overwrites a TextField -> zero writes.
+    text2 = _FakeReplaceText()
+    para0 = _FakeReplacePara([_FakeReplacePortion("First line.", "Text")])
+    para1 = _FakeReplacePara([
+        _FakeReplacePortion("Clause ", "Text"),
+        _FakeReplacePortion("12.3", "TextField"),
+        _FakeReplacePortion(" applies.", "Text"),
+    ])
+    rng2 = _FakeReplaceRange(text2, "First line.\nClause 12.3 applies.", [para0, para1])
+    with patch.object(record_changes, "is_recording_changes", return_value=False):
+        with pytest.raises(ToolExecutionError, match="TextField") as exc_info2:
+            hi.replace_preserving_format(MagicMock(), rng2, "Changed first.\nClause 99.9 applies.")
+    assert exc_info2.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert text2.cursor.writes == []
+    assert text2.inserts == []
 
 
 def test_replace_preserving_format_atomic_when_split_author_false_even_in_undo_context():

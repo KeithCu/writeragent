@@ -2518,3 +2518,153 @@ def test_raise_if_protected_cells_skips_header_table_uno(ctx, doc):
     finally:
         hdr_tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
         body_tbl.getCellByName("A1").setPropertyValue("IsProtected", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_beside_objects_keeps_alignment_and_refuses_overwrite_uno(ctx, doc):
+    """table_set_cell keeps comments, pictures, frames, footnotes, and fields aligned and refuses overwriting them."""
+    import base64
+    import os
+    import tempfile
+
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = insert_named_table(doc, "ObjCells", 2, 3)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    def _annotation_count() -> int:
+        n = 0
+        e = doc.getTextFields().createEnumeration()
+        while enum_has_more(e):
+            if e.nextElement().supportsService("com.sun.star.text.textfield.Annotation"):
+                n += 1
+        return n
+
+    def _non_annotation_field_count() -> int:
+        n = 0
+        e = doc.getTextFields().createEnumeration()
+        while enum_has_more(e):
+            if not e.nextElement().supportsService("com.sun.star.text.textfield.Annotation"):
+                n += 1
+        return n
+
+    # A1: range comment on "clause" -> edit word after comment.
+    a1 = tbl.getCellByName("A1")
+    a1.setString("Reviewed clause text")
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.setPropertyValue("Author", "Al")
+    ann.setPropertyValue("Content", "check")
+    c = a1.createTextCursor()
+    c.gotoStart(False)
+    c.goRight(9, False)
+    c.goRight(6, True)
+    a1.insertTextContent(c, ann, True)
+    r = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="A1", text="Reviewed clause wording")
+    assert r.get("status") == "ok", r
+    assert a1.getString() == "Reviewed clause wording"
+    assert _annotation_count() == 1
+
+    # B1: as-character picture -> edit word after picture.
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAwMDAxMAAAAYGAQHq0s1OAAAAAElFTkSuQmCC"
+    )
+    b1 = tbl.getCellByName("B1")
+    b1.setString("Signature:  (authorised)")
+    fd, img_path = tempfile.mkstemp(suffix=".png")
+    os.write(fd, png)
+    os.close(fd)
+    try:
+        g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        g.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        g.setPropertyValue("AnchorType", AS_CHARACTER)
+        g.setPropertyValue("Width", 400)
+        g.setPropertyValue("Height", 400)
+        c = b1.createTextCursor()
+        c.gotoStart(False)
+        c.goRight(11, False)
+        b1.insertTextContent(c, g, False)
+    finally:
+        os.unlink(img_path)
+    r = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="B1", text="Signature:  (approved)")
+    assert r.get("status") == "ok", r
+    assert b1.getString() == "Signature:  (approved)"
+    assert doc.getGraphicObjects().getCount() == 1
+
+    # C1: as-character frame -> edit word before frame; crossing frame refuses naming Frame.
+    c1 = tbl.getCellByName("C1")
+    c1.setString("object  inline")
+    fr = doc.createInstance("com.sun.star.text.TextFrame")
+    fr.setPropertyValue("AnchorType", AS_CHARACTER)
+    c = c1.createTextCursor()
+    c.gotoStart(False)
+    c.goRight(7, False)
+    c1.insertTextContent(c, fr, False)
+    r = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="C1", text="thing  inline")
+    assert r.get("status") == "ok", r
+    assert c1.getString() == "thing  inline"
+    assert doc.getTextFrames().getCount() == 1
+    ref_fr = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="C1", text="replaced")
+    assert ref_fr.get("status") == "error", ref_fr
+    assert ref_fr.get("code") == "OBJECT_IN_REPLACE_RANGE", ref_fr
+    assert "Frame" in ref_fr.get("message", ""), ref_fr
+    assert c1.getString() == "thing  inline"
+    assert doc.getTextFrames().getCount() == 1
+
+    # A2: footnote -> edit word before and after footnote; dropping label refuses naming Footnote.
+    a2 = tbl.getCellByName("A2")
+    a2.setString("Price per unit (EUR)")
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    c = a2.createTextCursor()
+    c.gotoStart(False)
+    c.goRight(14, False)
+    a2.insertTextContent(c, fn, False)
+    fn.setString("Net of tax.")
+    r = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="A2", text="Cost per unit1 (EUR)")
+    assert r.get("status") == "ok", r
+    assert a2.getString() == "Cost per unit1 (EUR)"
+    assert doc.getFootnotes().getCount() == 1
+    r = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="A2", text="Cost per unit1 (USD)")
+    assert r.get("status") == "ok", r
+    assert a2.getString() == "Cost per unit1 (USD)"
+    assert doc.getFootnotes().getCount() == 1
+    ref_fn = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="A2", text="Cost per unit (USD)")
+    assert ref_fn.get("status") == "error", ref_fn
+    assert ref_fn.get("code") == "OBJECT_IN_REPLACE_RANGE", ref_fn
+    assert "Footnote" in ref_fn.get("message", ""), ref_fn
+    assert doc.getFootnotes().getCount() == 1
+
+    # B2: 1-char PageCount field -> edit before field keeps live field.
+    b2 = tbl.getCellByName("B2")
+    b2.setString("Total pages:  approx")
+    pf = doc.createInstance("com.sun.star.text.textfield.PageCount")
+    pf.setPropertyValue("NumberingType", 4)
+    c = b2.createTextCursor()
+    c.gotoStart(False)
+    c.goRight(13, False)
+    b2.insertTextContent(c, pf, False)
+    r = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="B2", text="Sum of pages: 1 approx")
+    assert r.get("status") == "ok", r
+    assert b2.getString() == "Sum of pages: 1 approx"
+    assert _non_annotation_field_count() == 1
+
+    # C2: multi-char Author field -> edit after field succeeds; editing field value refuses naming TextField.
+    c2 = tbl.getCellByName("C2")
+    c2.setString("Signed by  on behalf")
+    af = doc.createInstance("com.sun.star.text.textfield.Author")
+    af.setPropertyValue("IsFixed", True)
+    af.setPropertyValue("Content", "Jane Roe")
+    c = c2.createTextCursor()
+    c.gotoStart(False)
+    c.goRight(10, False)
+    c2.insertTextContent(c, af, False)
+    r = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="C2", text="Signed by Jane Roe on account")
+    assert r.get("status") == "ok", r
+    assert c2.getString() == "Signed by Jane Roe on account"
+    assert _non_annotation_field_count() == 2
+    ref_fld = set_cell.execute_safe(tool_ctx, name="ObjCells", cell="C2", text="Signed by John Doe on account")
+    assert ref_fld.get("status") == "error", ref_fld
+    assert ref_fld.get("code") == "OBJECT_IN_REPLACE_RANGE", ref_fld
+    assert "TextField" in ref_fld.get("message", ""), ref_fld
+    assert c2.getString() == "Signed by Jane Roe on account"
+    assert _non_annotation_field_count() == 2

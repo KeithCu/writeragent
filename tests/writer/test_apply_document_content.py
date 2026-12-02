@@ -1324,6 +1324,7 @@ def test_all_matches_outline_update_failure_reports_hyperlink_code():
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", return_value=snapshot), \
+         patch("plugin.writer.apply_document_content.record_preserve_replace", return_value=html_import_styles.FORMATTING_KEPT), \
          patch("plugin.writer.html_import.replace_single_range_with_content", return_value=html_import_styles.WriteReport()), \
          patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="Agent Edit"):
         um = ctx.doc.getUndoManager.return_value

@@ -2794,12 +2794,415 @@ def _replace_run_text(text: Any, main_cursor: Any, old: str, new: str, *, inside
     main_cursor.gotoRange(tail.getEnd(), False)
 
 
-def _step_replace_characters(text: Any, main_cursor: Any, old_text: str, new_text: str) -> None:
-    for old, new in zip(old_text, new_text):
-        if new == old:
-            _advance(main_cursor, 1)
+_HARMLESS_MARKER_PORTIONS = frozenset(("SoftPageBreak", "Bookmark", "Redline"))
+
+_NON_TEXT_PORTION_NAMES: dict[str, str] = {
+    "Annotation": "comment (Annotation)",
+    "AnnotationEnd": "comment (AnnotationEnd)",
+    "TextField": "field (TextField)",
+    "Footnote": "footnote or endnote (Footnote)",
+    "Frame": "inline frame or picture (Frame)",
+    "ReferenceMark": "reference mark (ReferenceMark)",
+    "DocumentIndexMark": "index mark (DocumentIndexMark)",
+    "ContentControl": "content control (ContentControl)",
+    "InContentMetadata": "metadata field (InContentMetadata)",
+    "Ruby": "ruby annotation (Ruby)",
+    "LineBreak": "line break (LineBreak)",
+    "TextFieldStart": "form field (TextFieldStart)",
+    "TextFieldSeparator": "form field (TextFieldSeparator)",
+    "TextFieldEnd": "form field (TextFieldEnd)",
+    "TextFieldStartEnd": "form field (TextFieldStartEnd)",
+}
+
+
+def _object_in_replace_error(kind: str) -> ToolExecutionError:
+    label = _NON_TEXT_PORTION_NAMES.get(kind, kind)
+    return ToolExecutionError(
+        f"Cannot replace text across a {label} in place without deleting or corrupting it; "
+        "narrow the edit so it stays on one side of that object, or use the dedicated tool.",
+        code="OBJECT_IN_REPLACE_RANGE",
+    )
+
+
+class _TextSegment(NamedTuple):
+    runs: list[Any]
+    offsets: list[tuple[int, int]]
+    start: int
+    end: int
+
+
+class _ObjectBarrier(NamedTuple):
+    kind: str
+    portion: Any
+    start: int
+    end: int
+
+
+class _ParsedPara(NamedTuple):
+    para: Any
+    portions: list[Any]
+    text: str
+    segments: list[_TextSegment]
+    barriers: list[_ObjectBarrier]
+    has_bookmarks: bool = False
+    point_bookmark_offsets: frozenset[int] = frozenset()
+
+
+class _SpanOp(NamedTuple):
+    segment: _TextSegment | None
+    anchor: Any | None
+    i1: int
+    i2: int
+    new_sub: str
+
+
+class _ParaPlan(NamedTuple):
+    parsed: _ParsedPara
+    ops: list[_SpanOp]
+
+
+def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
+    """Partition *portions* of one clipped paragraph into editable Text segments and object barriers."""
+    segments: list[_TextSegment] = []
+    barriers: list[_ObjectBarrier] = []
+    parts: list[str] = []
+    offset = 0
+    cur_runs: list[Any] = []
+    cur_offsets: list[tuple[int, int]] = []
+    cur_start = 0
+    has_bookmarks = False
+    point_bms: set[int] = set()
+
+    def _flush() -> None:
+        nonlocal cur_runs, cur_offsets
+        if cur_runs:
+            segments.append(_TextSegment(cur_runs, cur_offsets, cur_start, offset))
+            cur_runs = []
+            cur_offsets = []
+
+    for portion in portions:
+        kind = str(portion.getPropertyValue("TextPortionType") or "")
+        ptext = _normalize(portion.getString())
+        if kind == "Text":
+            if ptext:
+                if not cur_runs:
+                    cur_start = offset
+                cur_runs.append(portion)
+                cur_offsets.append((offset, offset + len(ptext)))
+                parts.append(ptext)
+                offset += len(ptext)
+        elif kind in _HARMLESS_MARKER_PORTIONS:
+            # Zero-length marks (0 chars in getString(), 0 cursor steps in goRight)
+            # leave adjacent Text portions in one contiguous editable segment.
+            if kind == "Bookmark":
+                has_bookmarks = True
+                if portion.getPropertyValue("IsCollapsed"):
+                    point_bms.add(offset)
+            continue
         else:
-            _replace_run_text(text, main_cursor, old, new, inside_run=False)
+            _flush()
+            # SwFormatLineBreak (TextPortionType == "LineBreak") reports "" from
+            # SwXTextPortion::getString() while SwASC_AttrIter::OutAttr
+            # (sw/source/filter/ascii/ascatr.cxx:151) emits "\n" in range.getString().
+            if kind == "LineBreak" and not ptext:
+                ptext = "\n"
+            barriers.append(_ObjectBarrier(kind, portion, offset, offset + len(ptext)))
+            if ptext:
+                parts.append(ptext)
+                offset += len(ptext)
+    _flush()
+    return _ParsedPara(para, portions, "".join(parts), segments, barriers, has_bookmarks, frozenset(point_bms))
+
+
+def _enumerate_parsed_paragraphs(text: Any, target_range: Any) -> list[_ParsedPara] | None:
+    """Enumerate clipped paragraphs and portions of *target_range*, or None if unreadable.
+
+    Enumerates a cursor created on *text* (``target_range.getText()``) rather than
+    *target_range* directly: ``SwXTextDocument::findFirst`` inside a table cell returns a
+    range whose ``createEnumeration`` yields the outer ``TextTable`` instead of the cell's
+    paragraph (``SwXParagraphEnumerationImpl::NextElement_Impl``, ``unoobj2.cxx:597``).
+    """
+    parsed: list[_ParsedPara] = []
+    try:
+        cursor = text.createTextCursorByRange(target_range)
+        for elem in iter_elements(cursor.createEnumeration()):
+            if supports_service(elem, "com.sun.star.text.TextTable"):
+                raise _object_in_replace_error("TextTable")
+            portions = list(iter_elements(elem.createEnumeration()))
+            parsed.append(_parse_paragraph(elem, portions))
+    except ToolExecutionError:
+        raise
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return None
+    return parsed or None
+
+
+def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
+    """Plan untracked edits for one paragraph without mutating the document.
+
+    Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the non-text
+    portion if any changed span crosses or modifies a non-text object barrier.
+    """
+    old_text = parsed.text
+    if old_text == new_text:
+        return _ParaPlan(parsed, [])
+    if not old_text:
+        anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
+        return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
+    if not parsed.barriers:
+        seg = parsed.segments[0]
+        if not parsed.has_bookmarks:
+            # Pure-text paragraph without bookmarks: map runs by position as before.
+            return _ParaPlan(parsed, [_SpanOp(seg, None, 0, len(old_text), new_text)])
+        # Bookmarked paragraph: trim common prefix/suffix so unchanged runs around a range
+        # bookmark stay untouched and edits inside the bookmark keep its full extent.
+        old_len = len(old_text)
+        new_len = len(new_text)
+        limit = min(old_len, new_len)
+        cp = 0
+        while cp < limit and old_text[cp] == new_text[cp]:
+            cp += 1
+        cs = 0
+        while cs < limit - cp and old_text[old_len - 1 - cs] == new_text[new_len - 1 - cs]:
+            cs += 1
+        return _ParaPlan(parsed, [_SpanOp(seg, None, cp, old_len - cs, new_text[cp : new_len - cs])])
+
+    ops: list[_SpanOp] = []
+    matcher = difflib.SequenceMatcher(None, old_text, new_text, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        new_sub = new_text[j1:j2]
+        for barrier in parsed.barriers:
+            if barrier.end > barrier.start:
+                if (i1 < barrier.end and barrier.start < i2) or (i1 == i2 and barrier.start < i1 < barrier.end):
+                    raise _object_in_replace_error(barrier.kind)
+            elif i1 < barrier.start < i2:
+                raise _object_in_replace_error(barrier.kind)
+        if i1 < i2:
+            owner = next((s for s in parsed.segments if s.start <= i1 and i2 <= s.end), None)
+            if owner is None:
+                raise _object_in_replace_error(parsed.barriers[0].kind)
+            ops.append(_SpanOp(owner, None, i1, i2, new_sub))
+        else:
+            owner = next((s for s in parsed.segments if s.start <= i1 <= s.end), None)
+            if owner is not None:
+                ops.append(_SpanOp(owner, None, i1, i2, new_sub))
+            else:
+                after_b = next((b for b in parsed.barriers if b.end == i1), None)
+                if after_b is not None:
+                    anchor = after_b.portion.getEnd()
+                else:
+                    before_b = next((b for b in parsed.barriers if b.start == i1), parsed.barriers[0])
+                    anchor = before_b.portion.getStart()
+                ops.append(_SpanOp(None, anchor, i1, i2, new_sub))
+    ops.reverse()
+    return _ParaPlan(parsed, ops)
+
+
+def _apply_span_op(
+    text: Any,
+    old_text: str,
+    op: _SpanOp,
+    *,
+    start_cursor: Any | None = None,
+    point_bookmark_offsets: frozenset[int] = frozenset(),
+) -> None:
+    """Apply one planned edit inside a contiguous Text segment (or at a collapsed anchor)."""
+    if op.segment is None:
+        cur = text.createTextCursorByRange(op.anchor)
+        text.insertString(cur, op.new_sub, False)
+        return
+
+    runs = op.segment.runs
+    run_offsets = op.segment.offsets
+    i1, i2, new_sub = op.i1, op.i2, op.new_sub
+
+    def _cursor_at_run(idx: int) -> Any:
+        if start_cursor is not None:
+            cur = text.createTextCursorByRange(start_cursor)
+            if run_offsets[idx][0]:
+                _advance(cur, run_offsets[idx][0])
+            return cur
+        return text.createTextCursorByRange(runs[idx].getStart())
+
+    if i1 == i2:
+        if i1 > run_offsets[0][0]:
+            idx = next(k for k, (rs, re_) in enumerate(run_offsets) if rs < i1 <= re_)
+            r_start, r_end = run_offsets[idx]
+            local_pos = i1 - r_start
+            cur = _cursor_at_run(idx)
+            if i1 == r_end and new_sub and not new_sub[0].isalnum() and runs[idx].getPropertyValue("HyperLinkURL"):
+                # A letter or digit continues the reference ("12" -> "123" stays linked), while
+                # punctuation or whitespace starts new text (", as amended,") outside the link hint.
+                _advance(cur, local_pos)
+                text.insertString(cur, new_sub, False)
+                return
+            if local_pos > 1:
+                _advance(cur, local_pos - 1)
+            prev_ch = old_text[i1 - 1]
+            _replace_run_text(text, cur, prev_ch, prev_ch + new_sub, inside_run=local_pos > 1)
+        else:
+            cur = _cursor_at_run(0)
+            first_ch = old_text[i1]
+            _replace_run_text(text, cur, first_ch, new_sub + first_ch, inside_run=False)
+        return
+
+    first = next(k for k, (_start, re_) in enumerate(run_offsets) if re_ > i1)
+    last = max(k for k, (rs, _end) in enumerate(run_offsets) if rs < i2)
+    main_cursor = _cursor_at_run(first)
+    for idx in range(first, last + 1):
+        r_start, r_end = run_offsets[idx]
+        seg_start = max(r_start, i1)
+        seg_end = min(r_end, i2)
+        rel = seg_start - i1
+        seg_len = seg_end - seg_start
+        # The last overlapping run absorbs any extra replacement length, keeping its formatting.
+        rep = new_sub[rel : rel + seg_len] if idx < last else new_sub[rel:]
+        old_seg = old_text[seg_start:seg_end]
+        if seg_start > r_start:
+            _advance(main_cursor, seg_start - r_start)
+        if old_seg == rep:
+            _advance(main_cursor, seg_len)
+        else:
+            limit = min(seg_len, len(rep))
+            p = 0
+            while p < limit and old_seg[p] == rep[p]:
+                p += 1
+            s = 0
+            while s < limit - p and old_seg[seg_len - 1 - s] == rep[len(rep) - 1 - s]:
+                s += 1
+            if p == seg_len and not s and not rep[seg_len].isalnum() and runs[idx].getPropertyValue("HyperLinkURL"):
+                _advance(main_cursor, seg_len)
+                text.insertString(main_cursor, rep[seg_len:], False)
+            else:
+                if p + s == seg_len:
+                    if p:
+                        p -= 1
+                    else:
+                        s -= 1
+                if p:
+                    _advance(main_cursor, p)
+                # MarkManager::deleteMarks (sw/source/core/doc/docbm.cxx:994-995) deletes a point
+                # bookmark when a deletion starts at its exact offset. Inserting at the mark first
+                # (inside_run=True) keeps the mark before the inserted text and shifts the old text
+                # strictly past it before deletion.
+                at_point_bm = (seg_start + p) in point_bookmark_offsets
+                _replace_run_text(
+                    text,
+                    main_cursor,
+                    old_seg[p : seg_len - s],
+                    rep[p : len(rep) - s],
+                    inside_run=(seg_start + p > r_start) or at_point_bm,
+                )
+                if s:
+                    _advance(main_cursor, s)
+        if idx < last and r_end > seg_end:
+            _advance(main_cursor, r_end - seg_end)
+
+
+def _apply_para_plan(text: Any, plan: _ParaPlan, *, start_cursor: Any | None = None) -> None:
+    for op in plan.ops:
+        _apply_span_op(
+            text,
+            plan.parsed.text,
+            op,
+            start_cursor=start_cursor,
+            point_bookmark_offsets=plan.parsed.point_bookmark_offsets,
+        )
+
+
+def _replace_untracked_multi_para(
+    text: Any, target_range: Any, parsed_paras: list[_ParsedPara], new_text: str
+) -> None:
+    """Replace a multi-paragraph range untracked, keeping paragraph breaks, styles, and objects."""
+    count = len(parsed_paras)
+    if not new_text:
+        for p in parsed_paras:
+            if p.barriers:
+                raise _object_in_replace_error(p.barriers[0].kind)
+        text.createTextCursorByRange(target_range).setString("")
+        return
+
+    para_texts = [p.text for p in parsed_paras]
+    line_counts = [t.count("\n") + 1 for t in para_texts]
+    new_lines = new_text.split("\n")
+
+    if sum(line_counts) == len(new_lines):
+        plans: list[_ParaPlan] = []
+        off = 0
+        for p, lc in zip(parsed_paras, line_counts):
+            target_str = "\n".join(new_lines[off : off + lc])
+            off += lc
+            plans.append(_plan_paragraph_edits(p, target_str))
+        for plan in reversed(plans):
+            _apply_para_plan(text, plan)
+        return
+
+    if any(lc > 1 for lc in line_counts):
+        raise _object_in_replace_error("LineBreak")
+
+    limit = min(count, len(new_lines))
+    lead = 0
+    while lead < limit and para_texts[lead] == new_lines[lead]:
+        lead += 1
+    trail = 0
+    while lead + trail < limit and para_texts[count - 1 - trail] == new_lines[len(new_lines) - 1 - trail]:
+        trail += 1
+
+    mid_indices = list(range(lead, count - trail))
+    mid_new = new_lines[lead : len(new_lines) - trail]
+
+    # Pre-flight validate all removed and modified paragraphs before any write.
+    if len(mid_new) < len(mid_indices):
+        for idx in mid_indices[len(mid_new) :]:
+            if parsed_paras[idx].barriers:
+                raise _object_in_replace_error(parsed_paras[idx].barriers[0].kind)
+    edit_pairs = list(zip(mid_indices, mid_new))
+    plans = [_plan_paragraph_edits(parsed_paras[idx], line) for idx, line in edit_pairs]
+
+    def _clipped_start(i: int) -> Any:
+        return target_range.getStart() if i == 0 else parsed_paras[i].para.getStart()
+
+    def _clipped_end(i: int) -> Any:
+        return target_range.getEnd() if i == count - 1 else parsed_paras[i].para.getEnd()
+
+    if len(mid_new) == 0:
+        if lead > 0:
+            del_cur = text.createTextCursorByRange(_clipped_end(lead - 1))
+            del_cur.gotoRange(_clipped_end(mid_indices[-1]), True)
+        else:
+            del_cur = text.createTextCursorByRange(_clipped_start(0))
+            del_cur.gotoRange(_clipped_start(count - trail), True)
+        del_cur.setString("")
+        return
+
+    if len(mid_new) < len(mid_indices):
+        for plan in reversed(plans):
+            _apply_para_plan(text, plan)
+        del_cur = text.createTextCursorByRange(_clipped_end(mid_indices[len(mid_new) - 1]))
+        del_cur.gotoRange(_clipped_end(mid_indices[-1]), True)
+        del_cur.setString("")
+        return
+
+    # len(mid_new) > len(mid_indices): insert extra real paragraphs before mutating existing ones.
+    extra_lines = mid_new[len(mid_indices) :]
+    if mid_indices or lead > 0:
+        anchor_idx = mid_indices[-1] if mid_indices else lead - 1
+        ins_cur = text.createTextCursorByRange(_clipped_end(anchor_idx))
+        for line in extra_lines:
+            text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
+            if line:
+                text.insertString(ins_cur, line, False)
+    else:
+        ins_cur = text.createTextCursorByRange(_clipped_start(0))
+        for line in extra_lines:
+            if line:
+                text.insertString(ins_cur, line, False)
+            text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
+    for plan in reversed(plans):
+        _apply_para_plan(text, plan)
 
 
 def whole_replace_keeps_formatting(target_range: Any) -> bool:
@@ -2923,74 +3326,39 @@ def _replace_recorded(
 def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: str) -> None:
     """Replace *old_text* with *new_text* in *target_range* without Track Changes.
 
-    Per-run position mapping is correct within one changed span; ``record_preserve_replace``
-    splits a block into such spans, so unchanged words are never remapped.
+    Walks clipped paragraphs and text portions so cursor steps never drift across comments,
+    fields, footnotes, inline frames, or paragraph breaks. Non-text portions outside the
+    changed span are left untouched; any edit that would cross or overwrite a non-text
+    portion is refused with ``OBJECT_IN_REPLACE_RANGE`` naming that portion.
     """
-    old_len = len(old_text)
-    new_len = len(new_text)
-
-    if old_len == 0:
+    if not old_text:
         cursor = text.createTextCursorByRange(target_range.getStart())
         text.insertString(cursor, new_text, False)
         return
 
     # Do not pump processEvents inside this edit. A queued tool or a keystroke
     # would run on the main thread, inside the caller's undo context.
-    main_cursor = text.createTextCursorByRange(target_range.getStart())
+    parsed_paras = _enumerate_parsed_paragraphs(text, target_range)
+    if not parsed_paras:
+        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
 
-    runs = _text_runs(target_range, in_redlines=False)
-    lengths = [len(run.getString()) for run in runs]
-    if sum(lengths) == old_len:
-        start = 0
-        for i, plen in enumerate(lengths):
-            stop = start + plen
-            old = old_text[start:stop]
-            # The last run takes all remaining new text, so a longer replacement keeps its formatting.
-            new = new_text[start:stop] if i + 1 < len(lengths) else new_text[start:]
-            start = stop
-            if old == new:
-                _advance(main_cursor, plen)
-                continue
-            limit = min(plen, len(new))
-            p = 0
-            while p < limit and old[p] == new[p]:
-                p += 1
-            s = 0
-            while s < limit - p and old[plen - 1 - s] == new[len(new) - 1 - s]:
-                s += 1
-            if p == plen and not s and not new[plen].isalnum() and runs[i].getPropertyValue("HyperLinkURL"):
-                # A letter or digit continues the reference ("12" -> "123" stays linked), while
-                # punctuation or whitespace starts new text (", as amended,") outside the link hint.
-                _advance(main_cursor, plen)
-                text.insertString(main_cursor, new[plen:], False)
-                continue
-            if p + s == plen:  # pure insertion: rewrite one neighbour so the insert point is inside the run
-                if p:
-                    p -= 1
-                else:
-                    s -= 1
-            if p:
-                _advance(main_cursor, p)
-            _replace_run_text(text, main_cursor, old[p : plen - s], new[p : len(new) - s], inside_run=p > 0)
-            if s:
-                _advance(main_cursor, s)
+    joined = "\n".join(p.text for p in parsed_paras)
+    if joined != old_text:
+        # A portion whose getString() omits text present in range.getString()
+        # (for example ContentControl or InContentMetadata) makes offsets diverge.
+        for p in parsed_paras:
+            if p.barriers:
+                raise _object_in_replace_error(p.barriers[0].kind)
+        raise ToolExecutionError(_ADVANCE_FAILED_MSG)
+
+    if len(parsed_paras) == 1:
+        only = parsed_paras[0]
+        plan = _plan_paragraph_edits(only, new_text)
+        start_cur = target_range.getStart() if not only.barriers else None
+        _apply_para_plan(text, plan, start_cursor=start_cur)
         return
 
-    # Fields and markers are crossed per portion, and paragraph breaks are in no run, so a
-    # range whose run lengths do not sum to old_len is stepped character by character.
-    overlap = min(old_len, new_len)
-    _step_replace_characters(text, main_cursor, old_text[:overlap], new_text[:overlap])
-
-    # Handle length changes.
-    if new_len > old_len:
-        # Extra chars inherit formatting from the predecessor.
-        text.insertString(main_cursor, new_text[old_len:], False)
-    elif old_len > new_len:
-        # Delete remaining original characters. go_right chunks and reports a short range,
-        # so a stop must fail loudly instead of silently under-deleting.
-        del_cursor = text.createTextCursorByRange(main_cursor)
-        _advance(del_cursor, old_len - new_len, True)
-        del_cursor.setString("")
+    _replace_untracked_multi_para(text, target_range, parsed_paras, new_text)
 
 
 def replace_preserving_format(
