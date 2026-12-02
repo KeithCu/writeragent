@@ -448,14 +448,15 @@ def _bookmarks_in_range(rng: Any) -> list[_SavedBookmark]:
     # (name, is_range, start_para, start_off, end_para, end_off)
     closed: list[tuple[str, bool, int, int, int, int]] = []
     open_body: dict[str, tuple[int, int]] = {}
+    # Bookmark names are unique per document, so matching start/end names belong to the same cell.
+    open_cells: dict[str, tuple[int, int]] = {}
     body_state = DeletionState()
     para_lens: list[int] = []
     para_levels: list[int] = []
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
             for cell_para, cell_state in iter_table_paragraphs(el):
-                cell_open: dict[str, tuple[int, int]] = {}
-                _collect_para_bookmarks(cell_para, -1, cell_open, closed, state=cell_state)
+                _collect_para_bookmarks(cell_para, -1, open_cells, closed, state=cell_state)
             continue
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
@@ -509,10 +510,7 @@ def _dispose_bookmarks(model: Any, names: Iterable[str]) -> None:
         return
     for name in names:
         if uno_read(lambda n=name: bookmarks.hasByName(n), False) is True:
-            best_effort(
-                lambda n=name: bookmarks.getByName(n).dispose(),
-                "_dispose_bookmarks: dispose failed",
-            )
+            bookmarks.getByName(name).dispose()
 
 
 def _place_bookmarks(
@@ -606,7 +604,10 @@ def _restore_omitted_replaced_bookmarks(
     old_para_count = saved[0].range_para_count
     restored = 0
     for bm in missing:
-        if len(new_paras) == old_para_count and 0 <= bm.para_index < len(new_paras):
+        if bm.covers_whole_range:
+            if attach_bookmark(model, text_obj, new_paras[0].getStart(), new_paras[-1].getEnd(), bm.name):
+                restored += 1
+        elif len(new_paras) == old_para_count and 0 <= bm.para_index < len(new_paras):
             para = new_paras[bm.para_index]
             if bm.covers_whole_para:
                 if attach_bookmark(model, text_obj, para.getStart(), para.getEnd(), bm.name):
@@ -614,9 +615,6 @@ def _restore_omitted_replaced_bookmarks(
             elif bm.at_para_start and not bm.is_range:
                 if attach_bookmark(model, text_obj, para.getStart(), None, bm.name):
                     restored += 1
-        elif bm.covers_whole_range:
-            if attach_bookmark(model, text_obj, new_paras[0].getStart(), new_paras[-1].getEnd(), bm.name):
-                restored += 1
         elif (bm.covers_whole_para or (bm.at_para_start and not bm.is_range)) and (
             old_para_count == 1 or bm.para_index == 0
         ):

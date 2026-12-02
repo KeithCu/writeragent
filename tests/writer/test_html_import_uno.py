@@ -5551,11 +5551,13 @@ def test_list_numbered_headings_mint_no_export_bookmarks_uno(ctx: Any, doc: Any)
             apply_tool = ApplyDocumentContent()
 
             full = get_tool.execute(lctx, scope="full")["content"]
-            svc_block = re.search(r"<h1\b[^>]*>.*?Services.*?</h1>", full, re.DOTALL)
+            svc_block = re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*?Services.*?</h1>", full, re.DOTALL)
             assert svc_block is not None, full
+            before_texts = body_texts(loaded.getText())
 
             r_w2 = apply_tool.execute(lctx, target="search", old_content="Services", content=[svc_block.group(0)])
             assert r_w2.get("status") == "ok", r_w2
+            assert body_texts(loaded.getText()) == before_texts
             assert list(loaded.getBookmarks().getElementNames()) == []
 
             r_w1 = apply_tool.execute(lctx, target="full_document", content=[full])
@@ -5608,3 +5610,65 @@ def test_duplicate_bookmark_id_dropped_with_warning_uno(ctx: Any, doc: Any) -> N
     assert res_tc.get("status") == "ok", res_tc
     assert list(doc.getBookmarks().getElementNames()) == ["Existing"]
     assert not any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" for w in res_tc.get("warnings", [])), res_tc
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: Any) -> None:
+    """A bookmark spanning the entire replaced selection survives even when paragraph count is unchanged."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    body = doc.getText()
+    body.setString("One.")
+    for text in ("Two.", "Three."):
+        body.insertControlCharacter(body.getEnd(), PARAGRAPH_BREAK, False)
+        body.insertString(body.getEnd(), text, False)
+
+    paras = body_paragraphs(body)
+    cursor = body.createTextCursorByRange(paras[0].getStart())
+    cursor.gotoRange(paras[1].getEnd(), True)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("Span")
+    body.insertTextContent(cursor, bm, True)
+
+    doc.getCurrentController().select(cursor)
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="selection",
+        content=["<p>Uno.</p><p>Dos.</p>"],
+    )
+    assert res.get("status") == "ok", res
+    assert doc.getBookmarks().hasByName("Span")
+    anchor_text = normalize_linebreaks(doc.getBookmarks().getByName("Span").getAnchor().getString())
+    assert anchor_text.startswith("Uno.") and anchor_text.endswith("Dos."), anchor_text
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -> None:
+    """A bookmark spanning multiple paragraphs inside a table cell is captured by _bookmarks_in_range."""
+    from plugin.writer.html_import import _bookmarks_in_range
+
+    body = doc.getText()
+    body.setString("Intro")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    body.insertTextContent(body.getEnd(), table, False)
+
+    cell_text = table.getCellByName("A1").getText()
+    cell_text.setString("X")
+    cell_text.insertControlCharacter(cell_text.getEnd(), PARAGRAPH_BREAK, False)
+    cell_text.insertString(cell_text.getEnd(), "Y", False)
+
+    cell_cur = cell_text.createTextCursor()
+    cell_cur.gotoStart(False)
+    cell_cur.gotoEnd(True)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("CellSpan")
+    cell_text.insertTextContent(cell_cur, bm, True)
+
+    cursor = body.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    assert "CellSpan" in [b.name for b in _bookmarks_in_range(cursor)]

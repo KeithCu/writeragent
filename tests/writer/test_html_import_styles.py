@@ -1492,6 +1492,11 @@ def test_strip_export_heading_numbers_unwraps_list_numbered_headings():
     plain_custom = '<h1><a id="a_custom">Custom</a></h1>'
     assert strip_export_heading_numbers(plain_custom) == plain_custom
 
+    mixed = '<h1><a id="a_custom">Custom</a></h1><h1 data-lo-list="WWNum1"><a id="a_2__Services">Services</a></h1>'
+    assert strip_export_heading_numbers(mixed) == (
+        '<h1><a id="a_custom">Custom</a></h1><h1 data-lo-list="WWNum1">Services</h1>'
+    )
+
 
 def test_prepare_bookmarks_for_import_ranges_and_duplicates():
     from plugin.writer.html_import_styles import (
@@ -1575,3 +1580,13 @@ def test_prepare_bookmarks_for_import_ranges_and_duplicates():
     # Unplaced range bookmarks produce a BOOKMARK_RANGE_LOST diagnostic warning.
     lost_res = attach_write_report({"status": "ok"}, WriteReport(unplaced_bookmarks=["LostBm"]))
     assert any(w["code"] == "BOOKMARK_RANGE_LOST" and "LostBm" in w["message"] for w in lost_res["warnings"])
+
+    # End-tag counting uses the HTML parser (spaces around '=', ignores comments) and fast-path catches 'id ='.
+    spaced = prepare_bookmarks_for_import('<p><a id="R"/>text<span data-lo-bookmark-end = "R"/></p>', "n4b")
+    assert [r.name for r in spaced.ranges] == ["R"]
+    commented = prepare_bookmarks_for_import('<p><a id="R"/>t<!-- <span data-lo-bookmark-end="R"/> --></p>', "n5")
+    assert commented.ranges == [] and '<a id="R"/>' in commented.html
+    spaced_id = prepare_bookmarks_for_import(
+        '<p>New <a id ="Existing"/>text</p>', "n6", is_existing_bookmark=lambda n: n == "Existing"
+    )
+    assert spaced_id.dropped_duplicates == ["Existing"]

@@ -1045,6 +1045,7 @@ def attach_write_report(
             "code": "BOOKMARK_DUPLICATE_IGNORED",
             "message": (
                 f"Ignored bookmark id(s) {names} because they already exist elsewhere in the document "
+                "or repeat an id used earlier in this write "
                 "(otherwise LibreOffice would create 'Copy 1' duplicate bookmarks)."
             ),
         })
@@ -1177,13 +1178,14 @@ def _unwrap_list_heading_anchors(html: str) -> str:
     """Unwrap ``<a id="a_...">title</a>`` anchors emitted on list-numbered headings."""
     out: list[str] = []
     pos = 0
+    search = 0
     while True:
-        m = _LIST_HEADING_ANCHOR_OPEN_RE.search(html, pos)
+        m = _LIST_HEADING_ANCHOR_OPEN_RE.search(html, search)
         if m is None:
             break
         close_span = _find_matching_anchor_end(html, m.end())
         if close_span is None:
-            pos = m.end()
+            search = m.end()
             continue
         close_start, close_end = close_span
         anchor_id = m.group(4)
@@ -1198,12 +1200,12 @@ def _unwrap_list_heading_anchors(html: str) -> str:
                 or _ODF_LI_END_AHEAD_RE.match(html, close_end) is not None
             )
         if not matched:
-            pos = m.end()
+            search = m.end()
             continue
         out.append(html[pos:m.start()])
         out.append(m.group(1))
         out.append(html[m.end():close_start])
-        pos = close_end
+        pos = search = close_end
     if not out:
         return html
     out.append(html[pos:])
@@ -1344,7 +1346,7 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
 # text tokens and recreated via UNO, while ids matching bookmarks outside the replaced range
 # are stripped so no "... Copy 1" bookmark is minted.
 BOOKMARK_TOKEN_RE = re.compile(r"\[\[WA-BM:([a-zA-Z0-9]+):([SE]):(\d+)\]\]")
-_BOOKMARK_END_ATTR_RE = re.compile(r'\bdata-lo-bookmark-end=(["\'])([^"\']*)\1', re.IGNORECASE)
+_ID_OR_NAME_ATTR_RE = re.compile(r"\b(?:id|name)\s*=", re.IGNORECASE)
 _ATTR_STRIP_RE = re.compile(r'\s+([\w:-]+)(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
 
 
@@ -1548,6 +1550,21 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
         super().close()
 
 
+@final
+class _BookmarkEndCounter(xhtml_post.HtmlPassthroughParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.counts: dict[str, int] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "span":
+            for k, v in attrs:
+                if k.lower() == "data-lo-bookmark-end" and v:
+                    self.counts[v] = self.counts.get(v, 0) + 1
+
+    handle_startendtag = handle_starttag
+
+
 def prepare_bookmarks_for_import(
     html: str,
     nonce: str,
@@ -1565,15 +1582,14 @@ def prepare_bookmarks_for_import(
     if not html:
         return PreparedBookmarks(html, [], [])
     has_end = "data-lo-bookmark-end" in html
-    low = html.lower()
-    if not has_end and "id=" not in low and "name=" not in low:
+    if not has_end and not _ID_OR_NAME_ATTR_RE.search(html):
         return PreparedBookmarks(html, [], [])
     remaining_ends: dict[str, int] = {}
     if has_end:
-        for m in _BOOKMARK_END_ATTR_RE.finditer(html):
-            name = html_mod.unescape(m.group(2))
-            if name:
-                remaining_ends[name] = remaining_ends.get(name, 0) + 1
+        counter = _BookmarkEndCounter()
+        counter.feed(html)
+        counter.close()
+        remaining_ends = counter.counts
     rewriter = _BookmarkImportRewriter(
         nonce, remaining_ends, is_existing_bookmark, struck_bookmarks=struck_bookmarks
     )
