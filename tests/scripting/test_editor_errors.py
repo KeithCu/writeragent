@@ -232,3 +232,14 @@ def test_editor_error_markers_use_final_exception_of_chain():
     markers = editor_error_markers(str(exc_info.value), exc_info.value.user_traceback, code)
     assert len(markers) == 1
     assert markers[0]["line"] == 4
+
+
+def test_editor_error_markers_blocked_statement_traceback() -> None:
+    tb = (
+        "Traceback (most recent call last):\n"
+        '  File "<sandbox>", line 2, in <module>\n'
+        "    global x\n"
+        "InterpreterError: Global is not supported on line 2."
+    )
+    markers = editor_error_markers("Global is not supported on line 2.", tb, "x = 1\nglobal x\nresult = 2")
+    assert markers == [{"line": 2, "message": "Global is not supported on line 2.", "severity": "error"}]
