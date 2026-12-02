@@ -567,7 +567,11 @@ def _normalize_imported_nbsp(
 
 
 def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None) -> None:
-    """Fail loudly if any empty-paragraph, tab, ruby, or field token survived post-import cleanup."""
+    """Fail loudly if any empty-paragraph, tab, ruby, or field token survived post-import cleanup.
+
+    Runs inside the caller's undo-rollback guard so raising restores the document unchanged
+    rather than leaving a placeholder token visible to the user.
+    """
     pattern = re.compile(
         rf"\[\[WA-(?:EMPTY|TAB|RUBY|FIELD):{re.escape(nonce)}(?::[^\]]*)?\]\]"
     )
@@ -2114,6 +2118,22 @@ def _insert_at_selection(
     )
 
 
+def _non_collapsed_selection_range(model: Any, selection: Any | None) -> Any | None:
+    """Return the live or explicit selection range when non-collapsed, else None."""
+    rng = selection
+    if rng is None:
+        controller = uno_read(lambda: model.getCurrentController(), None)
+        rng = live_insert_range(controller)[0] if controller is not None else None
+    if rng is None:
+        return None
+    rng_text = uno_read(lambda: rng.getText(), None)
+    if rng_text is None:
+        return None
+    if uno_read(lambda: rng_text.compareRegionStarts(rng.getStart(), rng.getEnd()), 0) == 0:
+        return None
+    return rng
+
+
 def insert_content_at_position(
     model: Any,
     ctx: Any,
@@ -2146,9 +2166,12 @@ def insert_content_at_position(
     for ``'selection'`` when a ``data-lo-style`` attribute could not be applied due to a
     partial match.
     """
+    replaced_range = _non_collapsed_selection_range(model, selection) if position == "selection" else None
     with (
         UndoStepOrRollback(model, _("WriterAgent: Insert result"), what="this insert"),
-        image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped,
+        image_placeholders.keep_placeholder_images(
+            model, content, ctx=ctx, target_range=replaced_range,
+        ) as swapped,
     ):
         prepared = html_import_styles.normalize_character_references(swapped)
         recording = record_changes.is_recording_changes(model)
@@ -2231,7 +2254,9 @@ def replace_full_document(
     deletes them first with ``delete_leading_tables``; tables inside a leading
     section go with the section.
     """
-    with image_placeholders.keep_placeholder_images(model, content, ctx=ctx, pre_swapped=kept_images) as swapped:
+    with image_placeholders.keep_placeholder_images(
+        model, content, ctx=ctx, full_document=True, pre_swapped=kept_images,
+    ) as swapped:
         content = html_import_styles.normalize_character_references(swapped)
 
         text = model.getText()
@@ -2331,7 +2356,9 @@ def replace_single_range_with_content(
 
     Returns the WriteReport for this replacement.
     """
-    with image_placeholders.keep_placeholder_images(model, content, ctx=ctx) as swapped:
+    with image_placeholders.keep_placeholder_images(
+        model, content, ctx=ctx, target_range=text_range,
+    ) as swapped:
         prepared = html_import_styles.normalize_character_references(swapped)
         text_obj = text_range.getText()
 

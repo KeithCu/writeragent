@@ -1468,7 +1468,9 @@ class ApplyDocumentContent(ToolBase):
         # Capture data-less image placeholders BEFORE clear_first deletes leading
         # tables: with review off (or own pending-insertion tables), deleting the
         # table disposes its pictures so they can no longer be read.
-        captured = image_placeholders.capture_placeholder_images(ctx.doc, content, ctx=ctx.ctx)
+        captured = image_placeholders.capture_placeholder_images(
+            ctx.doc, content, ctx=ctx.ctx, full_document=True,
+        )
         headings = document_headings(ctx.doc)
         numbered_before = _numbered_paragraph_count(ctx.doc)
 

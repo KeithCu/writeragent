@@ -745,8 +745,7 @@ def test_capture_leaves_edited_frame_or_floating_math_unswapped():
     assert "FINAL" in swapped and "$x = 2$" in swapped
 
 
-def test_capture_resolves_translated_ids_and_refuses_duplicate_names():
-    from plugin.framework.errors import ToolExecutionError
+def test_capture_resolves_translated_ids_and_leaves_ambiguous_names_unswapped():
     from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
 
     model = _frame_doc(
@@ -767,17 +766,36 @@ def test_capture_resolves_translated_ids_and_refuses_duplicate_names():
     ]
     assert "Inside" not in swapped and "$y = 3$" not in swapped
 
+    # Duplicate draw-shape names without a disambiguating target_range are left unswapped, never refused.
     dup_model = _frame_doc(
         shapes=[
-            ("Box 1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "A"),
-            ("Box 1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "B"),
+            ("Text Box 2", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "A"),
+            ("Text Box 2", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "B"),
         ],
     )
-    with pytest.raises(ToolExecutionError, match="multiple objects map to it"):
-        capture_placeholder_images(
-            dup_model,
-            '<div id="Box_1"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>A</p></div></div>',
-        )
+    dup_html = '<div id="Text_Box_2"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>A</p></div></div>'
+    dup_swapped, dup_kept = capture_placeholder_images(dup_model, dup_html)
+    assert dup_kept == []
+    assert dup_swapped == dup_html
+
+
+def test_markup_skeleton_detects_formatting_and_style_only_edits():
+    from plugin.writer.image_placeholders import _markup_skeleton
+
+    base = '<p class="P1" data-lo-style="Framecontents">DRAFT</p></div></div>'
+    same_layout_diff_class = '<p class="P9" data-lo-style="Framecontents">DRAFT</p></div></div>'
+    bolded = '<p class="P1" data-lo-style="Framecontents"><b>DRAFT</b></p></div></div>'
+    stronged = '<p class="P1" data-lo-style="Framecontents"><strong>DRAFT</strong></p></div></div>'
+    restyled = '<p class="P1" data-lo-style="Heading1">DRAFT</p></div></div>'
+    listed = '<ul><li><p data-lo-style="Framecontents">DRAFT</p></li></ul></div></div>'
+    colored = '<p data-lo-style="Framecontents"><span style="color:#ff0000">DRAFT</span></p></div></div>'
+
+    assert _markup_skeleton(base) == _markup_skeleton(same_layout_diff_class)
+    assert _markup_skeleton(bolded) == _markup_skeleton(stronged)
+    assert _markup_skeleton(base) != _markup_skeleton(bolded)
+    assert _markup_skeleton(base) != _markup_skeleton(restyled)
+    assert _markup_skeleton(base) != _markup_skeleton(listed)
+    assert _markup_skeleton(base) != _markup_skeleton(colored)
 
 
 def test_capture_stores_none_transferable_when_select_does_not_reach_target():

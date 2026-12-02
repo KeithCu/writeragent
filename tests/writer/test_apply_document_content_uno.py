@@ -4138,3 +4138,114 @@ def test_recorded_frame_write_accept_and_reject_uno(ctx, doc):
             assert doc.getTextFrames().getByName(names[0]).getText().getString() == "Box text"
         finally:
             doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_rewrite_adding_paragraph_keeps_frame_on_host_paragraph_uno(ctx, doc):
+    """A multi-paragraph search rewrite of a frame's host keeps one frame anchored in the host paragraph."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    host = "The HOST paragraph holds the object here."
+
+    paras = _seed_host_doc(doc)
+    box = _add_text_frame(doc, paras[1].getStart(), AT_PARAGRAPH, name="Box1", width=4000, height=1500)
+    box.getText().setString("Clause box")
+
+    read = get_tool.execute(tctx, scope="full")
+    block = _host_block(read["content"], "HOST")
+    res = apply_tool.execute(
+        tctx,
+        target="search",
+        old_content=host,
+        content=block + '<p data-lo-style="Standard">New para</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == [
+        "Intro paragraph one.",
+        host,
+        "New para",
+        "Tail paragraph three.",
+    ]
+    assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
+    anc = doc.getTextFrames().getByName("Box1").getAnchor()
+    anc_cur = doc.getText().createTextCursorByRange(anc.getStart())
+    anc_cur.gotoStartOfParagraph(False)
+    anc_cur.gotoEndOfParagraph(True)
+    assert anc_cur.getString() == host
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_duplicate_shape_names_not_refused_and_disambiguated_by_range_uno(ctx, doc):
+    """Duplicate SdrObject names ('Text Box 2') never refuse a write and disambiguate on targeted search edits."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    host = "The HOST paragraph holds the object here."
+
+    paras = _seed_host_doc(doc)
+    for para, label in ((paras[0], "First dup"), (paras[1], "Second dup")):
+        rect = doc.createInstance("com.sun.star.drawing.RectangleShape")
+        rsz = Size()
+        rsz.Width, rsz.Height = 3000, 1200
+        rect.setSize(rsz)
+        rect.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        rect.setName("Text Box 2")
+        doc.getText().insertTextContent(para.getStart(), rect, False)
+        rect.setString(label)
+
+    read = get_tool.execute(tctx, scope="full")
+    block = _host_block(read["content"], "HOST")
+
+    # 1. Search rewrite on paras[1] disambiguates by target_range and keeps both shapes without duplicating.
+    res = apply_tool.execute(tctx, target="search", old_content=host, content=block)
+    assert res.get("status") == "ok", res
+    rects = [
+        doc.getDrawPage().getByIndex(i)
+        for i in range(doc.getDrawPage().getCount())
+        if doc.getDrawPage().getByIndex(i).getShapeType() == "com.sun.star.drawing.RectangleShape"
+    ]
+    assert len(rects) == 2
+
+    # 2. full_document cannot disambiguate two identical names, so it leaves them unswapped instead of refusing.
+    res_full = apply_tool.execute(tctx, target="full_document", content=read["content"])
+    assert res_full.get("status") == "ok", res_full
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_rewrite_with_formatting_only_frame_edit_imports_format_uno(ctx, doc):
+    """A formatting-only edit inside a kept frame (such as bolding text) is not silently dropped."""
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    host = "The HOST paragraph holds the object here."
+
+    paras = _seed_host_doc(doc)
+    box = _add_text_frame(doc, paras[1].getStart(), AT_PARAGRAPH, name="Box1", width=4000, height=1500)
+    box.getText().setString("DRAFT")
+
+    read = get_tool.execute(tctx, scope="full")
+    block = _host_block(read["content"], "HOST")
+    bold_block = block.replace("DRAFT", "<b>DRAFT</b>")
+    res = apply_tool.execute(tctx, target="search", old_content=host, content=bold_block)
+    assert res.get("status") == "ok", res
+
+    has_bold_draft = False
+    frames = doc.getTextFrames()
+    for idx in range(frames.getCount()):
+        frame = frames.getByIndex(idx)
+        for para in iter_elements(frame.getText().createEnumeration()):
+            for portion in iter_elements(para.createEnumeration()):
+                if "DRAFT" in portion.getString() and portion.getPropertyValue("CharWeight") >= 150.0:
+                    has_bold_draft = True
+    assert has_bold_draft, "Expected bold 'DRAFT' imported into a frame"
