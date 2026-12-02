@@ -1985,7 +1985,9 @@ class ApplyDocumentContent(ToolBase):
             elif position != "after":
                 # A block import at the start of the match's paragraph adds paragraphs before it
                 # without merging, the same as target='beginning'.
-                rep = html_import.insert_html_at_cursor(doc, ctx.ctx, insert_cursor, content)
+                rep = html_import.insert_html_at_cursor(
+                    doc, ctx.ctx, insert_cursor, content, exit_list=True
+                )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)

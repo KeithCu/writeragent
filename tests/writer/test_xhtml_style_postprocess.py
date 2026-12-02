@@ -1026,15 +1026,19 @@ def test_parse_fodt_list_styles_and_emit_data_lo_list():
         "</body></html>"
     )
     out = xhtml_to_semantic_html(xhtml, autostyle_list_styles=list_map, paragraph_styles=["Standard"])
-    assert '<p class="P1" style="margin-left:0cm;" data-lo-list="WWNum1">Alpha</p>' in out
-    assert '<p class="P2" style="margin-left:0cm;" data-lo-list="List 1">Bullet</p>' in out
-    assert '<p class="P3" style="margin-left:0cm;">Auto</p>' in out
+    assert '<p class="P1" data-lo-list="WWNum1">Alpha</p>' in out
+    assert '<p class="P2" data-lo-list="List 1">Bullet</p>' in out
+    assert '<p class="P3">Auto</p>' in out
     assert '<p class="P1">Not in list</p>' in out
     assert '<p class="P1">In table</p>' in out
 
 
 def test_list_paragraph_ids_emit_data_lo_list_id():
-    from plugin.writer.xhtml_style_postprocess import parse_fodt_list_restarts, xhtml_to_semantic_html
+    from plugin.writer.xhtml_style_postprocess import (
+        ListParagraphMeta,
+        parse_fodt_list_restarts,
+        xhtml_to_semantic_html,
+    )
 
     fodt = (
         "<office:document><office:body><office:text>"
@@ -1063,11 +1067,11 @@ def test_list_paragraph_ids_emit_data_lo_list_id():
         "</body></html>"
     )
     list_paragraphs = [
-        ("WWNum1", None),
-        ("WWNum1", "listB"),
-        ("WWNum1", "listB"),
-        ("WWNum1", "listB"),
-        ("WWNum1", "listB"),
+        ListParagraphMeta("WWNum1", None, 0, True),
+        ListParagraphMeta("WWNum1", "listB", 0, True),
+        ListParagraphMeta("WWNum1", "listB", 0, False),
+        ListParagraphMeta("WWNum1", "listB", 0, True),
+        ListParagraphMeta("WWNum1", "listB", 1, True),
     ]
     out = xhtml_to_semantic_html(
         xhtml,
@@ -1080,15 +1084,15 @@ def test_list_paragraph_ids_emit_data_lo_list_id():
     assert (
         '<ol><li data-lo-list-restart="1">'
         '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B1</p>'
-        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B1b</p></li>'
+        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-unnumbered="true">B1b</p></li>'
     ) in out
     assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B2</p>' in out
-    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B2.1</p>' in out
+    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-level="1">B2.1</p>' in out
     assert '<p class="P1">Table item</p>' in out
 
 
 def test_list_paragraph_ids_dropped_when_misaligned():
-    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html
 
     xhtml = (
         "<html><body>"
@@ -1101,16 +1105,89 @@ def test_list_paragraph_ids_dropped_when_misaligned():
     too_few = xhtml_to_semantic_html(
         xhtml,
         autostyle_list_styles={"P1": "WWNum1"},
-        list_paragraphs=[("WWNum1", "listB")],
+        list_paragraphs=[ListParagraphMeta("WWNum1", "listB", 1, True)],
     )
     assert too_few == baseline
 
     style_mismatch = xhtml_to_semantic_html(
         xhtml,
         autostyle_list_styles={"P1": "WWNum1"},
-        list_paragraphs=[("WWNum1", "listB"), ("WWNum2", "listB")],
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNum2", "listB", 1, True),
+        ],
     )
     assert style_mismatch == baseline
+
+    auto_vs_named_mismatch = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("", "listAuto", 0, True),
+        ],
+    )
+    assert auto_vs_named_mismatch == baseline
+
+    # Unmapped sidecar style (list_style is None) accepts a live named style not seen in the
+    # sidecar map so level/id metadata are not dropped across the whole document, while a
+    # known sidecar style in an unmapped slot still trips alignment.
+    unmapped_xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1">Mapped</p></li>'
+        '<li><p class="P2">Unmapped</p></li></ol>'
+        "</body></html>"
+    )
+    kept = xhtml_to_semantic_html(
+        unmapped_xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNumUnmapped", "listU", 1, True),
+        ],
+    )
+    assert 'data-lo-list="WWNumUnmapped" data-lo-list-id="listU" data-lo-list-level="1">Unmapped</p>' in kept
+
+    known_in_unmapped = xhtml_to_semantic_html(
+        unmapped_xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNum1", "listB", 1, True),
+        ],
+    )
+    assert "data-lo-list-id" not in known_in_unmapped
+    assert "data-lo-list-level" not in known_in_unmapped
+
+
+def test_automatic_list_emits_id_level_unnumbered_and_strips_list_indent():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html
+
+    xhtml = (
+        "<html><body>"
+        "<ol>"
+        '<li><p class="P1" style="margin-left:0.7521cm;">Lead-in</p></li>'
+        '<li><p class="P1" style="margin-left:0.7521cm;">Top</p>'
+        '<ol><li><p class="P1" style="margin-right:1.25cm;">Sub</p></li></ol></li>'
+        "</ol>"
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P1": "Text_20_body"},
+        autostyle_list_styles={"P1": ""},
+        list_paragraphs=[
+            ListParagraphMeta("", "listAuto9", 0, False),
+            ListParagraphMeta("", "listAuto9", 0, True),
+            ListParagraphMeta("", "listAuto9", 1, True),
+        ],
+        paragraph_styles=["Text body"],
+    )
+    assert " style=" not in out
+    assert "data-lo-list=" not in out
+    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-unnumbered="true">Lead-in</p>' in out
+    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9">Top</p>' in out
+    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-level="1">Sub</p>' in out
 
 
 def test_list_item_paragraph_gets_style_and_para_tokens():
@@ -1164,6 +1241,8 @@ def test_css_class_suffix_dot_and_unicode_escapes():
 
 
 def test_autostyle_list_paragraph_inherits_parent_list_style():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
+
     xhtml = (
         "<html><body>"
         '<ol><li><p class="P1">Inherited</p></li></ol>'
@@ -1173,7 +1252,7 @@ def test_autostyle_list_paragraph_inherits_parent_list_style():
         xhtml,
         autostyle_parents={"P1": "Clause.Num"},
         autostyle_list_styles={"Clause.Num": "Numbering 123"},
-        list_paragraphs=[("Numbering 123", "listA")],
+        list_paragraphs=[ListParagraphMeta("Numbering 123", "listA")],
         paragraph_styles=["Clause.Num"],
     )
     assert 'data-lo-style="Clause.Num"' in out
@@ -1207,6 +1286,8 @@ def test_autostyle_with_own_automatic_list_does_not_inherit_parent_list_style():
 
 
 def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
+
     xhtml = (
         "<html><head><style>"
         ".paragraph-Framecontents{ font-size:10pt; }"
@@ -1223,7 +1304,10 @@ def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
         xhtml,
         autostyle_parents={"P2": "Standard"},
         autostyle_list_styles={"P2": "Numbering 123"},
-        list_paragraphs=[("Numbering 123", "listA"), ("Numbering 123", "listA")],
+        list_paragraphs=[
+            ListParagraphMeta("Numbering 123", "listA"),
+            ListParagraphMeta("Numbering 123", "listA"),
+        ],
         paragraph_styles=["Standard", "Framecontents"],
     )
     assert '<div class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">' in out

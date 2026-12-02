@@ -844,6 +844,11 @@ def make_paragraph_edge_range(is_start: bool, is_end: bool) -> MagicMock:
         ('<p data-lo-para="text-align:center">content</p>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
         ('<ol><li data-lo-list="Numbering 123">content</li></ol>', True, True, True, None),
         ('<ol><li data-lo-list="Numbering 123">content</li></ol>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
+        ('<ol><li data-lo-list-id="listAuto1">content</li></ol>', True, True, True, None),
+        ('<ol><li data-lo-list-id="listAuto1">content</li></ol>', False, False, False, "STYLE_IGNORED_PARTIAL_MATCH"),
+        ('<ol><li data-lo-list-level="1">content</li></ol>', True, True, True, None),
+        ('<ol><li data-lo-list-level="0">content</li></ol>', True, True, True, None),
+        ('<ol><li data-lo-list-unnumbered="true">content</li></ol>', True, True, True, None),
     ],
 )
 def test_lo_style_for_replaced_range(content, start_edge, end_edge, expected_apply, expected_note):

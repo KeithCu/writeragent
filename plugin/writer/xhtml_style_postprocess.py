@@ -36,7 +36,7 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING, final
+from typing import TYPE_CHECKING, NamedTuple, final
 
 from plugin.framework.deal_shim import deal
 
@@ -331,11 +331,28 @@ _FODT_LIST_WALK_RE = re.compile(
     r"<(/?)(table:table|text:list-item|text:list-header|text:list)(?=[\s/>])([^>]*?)(/?)>",
     re.IGNORECASE,
 )
+# filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2806 (create-list-style) translates
+# these characters to '_' when writing a list-item paragraph's class attribute.
+_LIST_CLASS_TRANS = str.maketrans(".,;: %()[]/+\\", "_____________")
+# filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2809-2818 (create-list-style) writes
+# the list level's indent as style="margin-(left|right):<n>cm;" on every list paragraph.
+# StarWriter HTML import turns a non-zero value into direct ParaLeftMargin on write-back;
+# real direct paragraph indents travel in data-lo-para instead.
+_LIST_INDENT_STYLE_RE = re.compile(r'\s+style=(["\'])margin-(?:left|right):[^"\']*;?\1')
 _FODT_SECTION_NAME_RE = re.compile(r'<text:section\b[^>]*\btext:name="([^"]*)"', re.IGNORECASE)
 _FODT_PARA_WALK_RE = re.compile(
     r"<(/?)(table:table|text:note|text:p|text:h)(?=[\s/>])([^>]*?)(/?)>",
     re.IGNORECASE,
 )
+
+
+class ListParagraphMeta(NamedTuple):
+    """Live UNO list metadata for one body list paragraph, in document order."""
+
+    num_style: str  # Named UNO NumberingStyleName, or "" for an automatic list style.
+    list_id: str | None = None  # Non-default ListId, or any ListId for an automatic list.
+    level: int = 0  # 0-based UNO NumberingLevel (0..9).
+    is_number: bool = True  # False for unnumbered entries / list headers (text:list-header).
 
 
 def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
@@ -685,8 +702,9 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
+    _known_list_styles: frozenset[str]
     _list_restarts: dict[int, int]
-    _list_paragraphs: list[tuple[str, str | None]]
+    _list_paragraphs: list[ListParagraphMeta]
     _restore_tabs: bool
     _li_index: int
     _list_para_index: int
@@ -725,7 +743,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         autostyle_list_styles: dict[str, str] | None = None,
         list_restarts: dict[int, int] | None = None,
         has_tabs: bool | None = None,
-        list_paragraphs: list[tuple[str, str | None]] | None = None,
+        list_paragraphs: list[ListParagraphMeta] | None = None,
         paragraph_styles: Iterable[str] | None = None,
         section_names: Iterable[str] | None = None,
         bookmark_names: Iterable[str] | None = None,
@@ -738,6 +756,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._autostyle_parents = autostyle_parents or {}
         self._autostyle_overrides = autostyle_overrides or {}
         self._list_styles = autostyle_list_styles or {}
+        self._known_list_styles = frozenset(v for v in self._list_styles.values() if v)
         self._list_restarts = list_restarts or {}
         self._list_paragraphs = list_paragraphs or []
         self._restore_tabs = has_tabs is not False
@@ -914,16 +933,40 @@ class _SemanticTransformer(HtmlPassthroughParser):
                         list_style = found
                         break
         list_id = None
+        list_level = 0
+        list_unnumbered = False
         if in_list:
             idx = self._list_para_index
             self._list_para_index += 1
-            if list_style and self._list_paragraphs:
-                if idx >= len(self._list_paragraphs) or self._list_paragraphs[idx][0] != list_style:
+            if self._list_paragraphs:
+                if idx >= len(self._list_paragraphs):
                     self._list_ids_ok = False
                 else:
-                    list_id = self._list_paragraphs[idx][1]
+                    meta = self._list_paragraphs[idx]
+                    # When the sidecar mapped this paragraph to a named list style, require
+                    # an exact match. Otherwise accept automatic lists (num_style == "") and
+                    # any named rule the sidecar never saw (so an unmapped named-list path
+                    # does not drop level/id metadata across the whole read).
+                    aligned = (
+                        meta.num_style == list_style
+                        if list_style
+                        else (not meta.num_style or meta.num_style not in self._known_list_styles)
+                    )
+                    if not aligned:
+                        self._list_ids_ok = False
+                    else:
+                        if not list_style and meta.num_style:
+                            # Sidecar had no mapping for this named rule; emit it from the live
+                            # walk so write-back restores the named rule instead of treating
+                            # data-lo-list-id as an automatic list.
+                            list_style = meta.num_style
+                        list_id = meta.list_id
+                        list_level = meta.level
+                        list_unnumbered = not meta.is_number
         # Strip every paragraph-* and merged-border class (top-level or cell) so it never leaks.
         raw = _strip_class_names(raw)
+        if in_list:
+            raw = _LIST_INDENT_STYLE_RE.sub("", raw)
         if token:
             raw = inject_attr(raw, ' data-lo-style="%s"' % _html.escape(token, quote=True))
         if para_css:
@@ -934,6 +977,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
             raw = inject_attr(raw, ' data-lo-list="%s"' % _html.escape(list_style, quote=True))
         if list_id:
             raw = inject_attr(raw, ' data-lo-list-id="%s"' % _html.escape(list_id, quote=True))
+        if list_level > 0:
+            raw = inject_attr(raw, ' data-lo-list-level="%d"' % list_level)
+        if list_unnumbered:
+            raw = inject_attr(raw, ' data-lo-list-unnumbered="true"')
         return raw
 
     def _rewrite_section_div(self, raw: str, attrs: list[tuple[str, str | None]]) -> str:
@@ -1395,7 +1442,7 @@ def xhtml_to_semantic_html(
     *,
     list_restarts: dict[int, int] | None = None,
     has_tabs: bool | None = None,
-    list_paragraphs: list[tuple[str, str | None]] | None = None,
+    list_paragraphs: list[ListParagraphMeta] | None = None,
     paragraph_styles: Iterable[str] | None = None,
     section_names: Iterable[str] | None = None,
     bookmark_names: Iterable[str] | None = None,
@@ -1417,9 +1464,11 @@ def xhtml_to_semantic_html(
     list items as ``data-lo-list``, and restarts as ``data-lo-list-restart`` outside tables.
     *has_tabs* is False when the flat-ODF sidecar contains no ``<text:tab``, skipping the
     8-char tab-run mapping so 8 leading spaces at paragraph start stay spaces.
-    *list_paragraphs* — ``[(NumberingStyleName, ListId | None), ...]`` from the live body
-    walk; non-default list ids are emitted as ``data-lo-list-id`` when aligned, or dropped
-    for the whole read if the export has extra list items (e.g. frames or footnotes).
+    *list_paragraphs* — ``ListParagraphMeta`` entries from the live body walk; emits
+    ``data-lo-list-id`` (for non-default named lists and all automatic-style lists),
+    ``data-lo-list-level`` (for nested levels > 0), and ``data-lo-list-unnumbered="true"``
+    (for unnumbered list entries) when aligned, or drops them for the whole read if the
+    export has extra list items (e.g. frames or footnotes).
     *fodt_sections* and *fodt_ambiguous_styles* disambiguate colliding section ids or CSS
     style suffixes when aligned with the body walk, and are dropped if misaligned.
     """
@@ -1436,7 +1485,7 @@ def xhtml_to_semantic_html(
     bookmark_tuple = tuple(bookmark_names) if bookmark_names is not None else None
 
     def run(
-        paragraphs: list[tuple[str, str | None]] | None,
+        paragraphs: list[ListParagraphMeta] | None,
         sections: list[str] | None,
         ambig_styles: dict[str, list[str]] | None,
     ) -> _SemanticTransformer:

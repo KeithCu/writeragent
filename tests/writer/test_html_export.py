@@ -1499,13 +1499,14 @@ def test_full_read_without_deletions_exports_the_model_itself():
     assert exp.call_args.args[2] is False
 
 
-def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
+def test_list_paragraph_ids_skips_outline_and_reports_named_and_auto_lists():
     from plugin.writer.html_export import _list_paragraph_ids
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
 
-    def _body_para(num_style, list_id):
+    def _body_para(num_style, list_id, level=0, is_number=True):
         p = MagicMock()
         p.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
-        p.getPropertyValues.return_value = (num_style, list_id)
+        p.getPropertyValues.return_value = (num_style, list_id, level, is_number)
         return p
 
     table = MagicMock()
@@ -1516,7 +1517,7 @@ def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
     num_style_obj = MagicMock()
     num_style_obj.getPropertyValue.side_effect = lambda name: rules if name == "NumberingRules" else None
     num_styles = MagicMock()
-    num_styles.hasByName.side_effect = lambda name: name == "WWNum1"
+    num_styles.getElementNames.return_value = ("WWNum1",)
     num_styles.getByName.side_effect = lambda name: num_style_obj
 
     families = MagicMock()
@@ -1526,28 +1527,33 @@ def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
         _body_para("", ""),
         _body_para("Outline", "outlineList"),
         table,
-        _body_para("WWNum1", "listDefault"),
-        _body_para("WWNum1", "listCustom"),
+        _body_para("WWNum1", "listDefault", level=0, is_number=False),
+        _body_para("WWNum1", "listCustom", level=2, is_number=True),
+        _body_para("5012235381", "listAuto1", level=1, is_number=True),
     ])
     model = MagicMock()
     model.getText.return_value = text
     model.getStyleFamilies.return_value = families
 
     assert _list_paragraph_ids(model) == [
-        ("WWNum1", None),
-        ("WWNum1", "listCustom"),
+        ListParagraphMeta("WWNum1", None, 0, False),
+        ListParagraphMeta("WWNum1", "listCustom", 2, True),
+        ListParagraphMeta("", "listAuto1", 1, True),
     ]
+    families.getByName.assert_called_once_with("NumberingStyles")
 
 
-def test_export_semantic_skips_list_walk_for_marker_only_list_styles():
+def test_export_semantic_walks_live_lists_for_automatic_lists_and_skips_without_lists():
     from plugin.writer import html_export as hx
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
 
     maps = hx._AutostyleMaps(list_styles={"P1": ""})
     live_doc = MagicMock()
+    auto_meta = [ListParagraphMeta("", "listAuto1", 0, True)]
     with (
         patch.object(hx, "_export_xhtml", return_value="<html><body><ul><li><p>Item</p></li></ul></body></html>"),
         patch.object(hx, "_autostyle_maps", return_value=maps),
-        patch.object(hx, "_list_paragraph_ids") as list_walk,
+        patch.object(hx, "_list_paragraph_ids", return_value=auto_meta) as list_walk,
         patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<ul><li>Item</li></ul>") as post,
     ):
         out, has_ruby = hx._export_semantic(
@@ -1558,8 +1564,19 @@ def test_export_semantic_skips_list_walk_for_marker_only_list_styles():
 
     assert out == "<ul><li>Item</li></ul>"
     assert has_ruby is None
-    list_walk.assert_not_called()
-    assert post.call_args.kwargs["list_paragraphs"] is None
+    list_walk.assert_called_once_with(live_doc)
+    assert post.call_args.kwargs["list_paragraphs"] == auto_meta
+
+    with (
+        patch.object(hx, "_export_xhtml", return_value="<html><body><p>Plain</p></body></html>"),
+        patch.object(hx, "_autostyle_maps", return_value=hx._AutostyleMaps()),
+        patch.object(hx, "_list_paragraph_ids") as no_list_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<p>Plain</p>") as post2,
+    ):
+        hx._export_semantic(MagicMock(), read_ruby=False, live_doc=live_doc)
+
+    no_list_walk.assert_not_called()
+    assert post2.call_args.kwargs["list_paragraphs"] is None
 
 
 def test_flat_odf_copy_failure_raises_and_restores_set_modified():
