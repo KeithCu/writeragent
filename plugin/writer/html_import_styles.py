@@ -28,6 +28,7 @@ from plugin.framework.errors import (
     uno_read,
 )
 from plugin.framework.html_stripper import escape_prose_angle_brackets
+from plugin.framework.uno_context import supports_service
 
 from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
 from .hyperlink_fixup import StaleReason
@@ -41,8 +42,13 @@ log = logging.getLogger("writeragent.writer")
 
 
 def _strip_data_lo_attrs(start_tag: str) -> str:
-    """Remove any data-lo-style, data-lo-para, data-lo-list, data-lo-list-restart, or data-lo-list-id attribute."""
-    return re.sub(r'\s+data-lo-(?:style|para|list(?:-restart|-id)?)=(?:"[^"]*"|\'[^\']*\')', "", start_tag)
+    """Remove any data-lo-style, data-lo-para, or data-lo-list* attribute."""
+    return re.sub(
+        r'\s+data-lo-(?:(?:style|para|list(?:-restart|-id|-level)?)=(?:"[^"]*"|\'[^\']*\')'
+        r'|list-unnumbered(?:=(?:"[^"]*"|\'[^\']*\'))?)',
+        "",
+        start_tag,
+    )
 
 
 def _declaration_names(css: str) -> list[str]:
@@ -245,8 +251,12 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self.list_styles: list[str | None] = []
         self.list_restarts: list[int | None] = []
         self.list_ids: list[str | None] = []
+        self.list_levels: list[int | None] = []
+        self.list_unnumbered: list[bool] = []
+        self.in_list: list[bool] = []
         self.filled: list[bool] = []
         self.skipped_para: list[str] = []
+        self._list_depth: int = 0
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
         self._open: list[_OpenBlock] = []
 
@@ -277,12 +287,40 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def _list_id_of(attrs: list[tuple[str, str | None]]) -> str | None:
         return (dict(attrs).get("data-lo-list-id") or "").strip() or None
 
+    @staticmethod
+    def _list_level_of(attrs: list[tuple[str, str | None]]) -> int | None:
+        raw = dict(attrs).get("data-lo-list-level")
+        if raw is None:
+            return None
+        try:
+            val = int(raw.strip())
+        except ValueError:
+            return None
+        # Writer's SwNumRule supports levels 0..MAXLEVEL-1 (sw/inc/numrule.hxx, MAXLEVEL = 10).
+        return val if 0 <= val <= 9 else None
+
+    @staticmethod
+    def _list_unnumbered_of(attrs: list[tuple[str, str | None]]) -> bool:
+        for k, v in attrs:
+            if k == "data-lo-list-unnumbered":
+                return v is None or v.strip().lower() in ("", "true", "1")
+        return False
+
     def _is_block(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
-        # A <div> is a transparent container -- except the one the read path gives a
-        # data-lo-style or data-lo-para: LibreOffice exports a paragraph holding a frame
-        # (an image) as <div class="paragraph-X">, and that div is one Writer paragraph on import too.
+        # A <div> is a transparent container -- except one the read path marks with a block
+        # data-lo-* attribute: LibreOffice exports a paragraph holding a frame (e.g. an image)
+        # as <div class="paragraph-X"> (or bare-class <div> inside <li>), which is one Writer
+        # paragraph on import too.
         return tag in xhtml_post.BLOCK_TAGS or (
-            tag == "div" and (self._style_of(attrs) is not None or self._para_of(attrs) is not None)
+            tag == "div"
+            and (
+                self._style_of(attrs) is not None
+                or self._para_of(attrs) is not None
+                or self._list_of(attrs) is not None
+                or self._list_id_of(attrs) is not None
+                or self._list_level_of(attrs) is not None
+                or self._list_unnumbered_of(attrs)
+            )
         )
 
     def _on_slot_created(self, slot_idx: int, tag: str, val: str | None) -> None:
@@ -302,6 +340,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         list_style: str | None = None,
         list_restart: int | None = None,
         list_id: str | None = None,
+        list_level: int | None = None,
+        list_unnumbered: bool = False,
+        in_list: bool = False,
     ) -> int:
         # <blockquote><p> and <li><p> take two slots but make ONE Writer
         # paragraph, so every later style lands one paragraph late ("2. DO
@@ -331,6 +372,12 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self.list_restarts[slot_idx] = list_restart
             if list_id is not None:
                 self.list_ids[slot_idx] = list_id
+            if list_level is not None:
+                self.list_levels[slot_idx] = list_level
+            if list_unnumbered:
+                self.list_unnumbered[slot_idx] = True
+            if in_list:
+                self.in_list[slot_idx] = True
             self._on_slot_shared(slot_idx, tag, style)
             return slot_idx
         slot_idx = len(self.styles)
@@ -339,6 +386,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self.list_styles.append(list_style)
         self.list_restarts.append(list_restart)
         self.list_ids.append(list_id)
+        self.list_levels.append(list_level)
+        self.list_unnumbered.append(list_unnumbered)
+        self.in_list.append(in_list)
         self.filled.append(False)
         self._on_slot_created(slot_idx, tag, style)
         return slot_idx
@@ -378,6 +428,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._list_of(attrs),
             self._list_restart_of(attrs),
             self._list_id_of(attrs),
+            self._list_level_of(attrs),
+            self._list_unnumbered_of(attrs),
         )
         # StarWriter always creates a Horizontal Line paragraph for <hr>.
         self.filled[slot_idx] = True
@@ -396,6 +448,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self.skipped_para.append(para)
             self._out.append(_strip_data_lo_attrs(raw))
             return
+        if self._table_depth == 0 and t in ("ol", "ul"):
+            self._list_depth += 1
         if self._table_depth == 0 and t == "hr":
             self._emit_hr(attrs, raw)
             return
@@ -419,6 +473,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._list_of(attrs),
             self._list_restart_of(attrs),
             self._list_id_of(attrs),
+            self._list_level_of(attrs),
+            self._list_unnumbered_of(attrs),
+            in_list=(t == "li" or self._list_depth > 0),
         )
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
@@ -439,6 +496,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
                 self._list_of(attrs),
                 self._list_restart_of(attrs),
                 self._list_id_of(attrs),
+                self._list_level_of(attrs),
+                self._list_unnumbered_of(attrs),
+                in_list=(t == "li" or self._list_depth > 0),
             )
             self._on_block_popped(_OpenBlock(t, False, slot_idx))
             self._out.append(_strip_data_lo_attrs(raw))
@@ -452,6 +512,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         t = tag.lower()
         if t == "table" and self._table_depth > 0:
             self._table_depth -= 1
+        elif self._table_depth == 0 and t in ("ol", "ul") and self._list_depth > 0:
+            self._list_depth -= 1
         elif self._table_depth == 0 and (t in xhtml_post.BLOCK_TAGS or t == "div"):
             # Pop up to and including the matching open element (tolerates an omitted </p>).
             for idx in range(len(self._open) - 1, -1, -1):
@@ -708,7 +770,7 @@ def summarize_written_blocks(
 
 
 class ExtractedBlockStyles(NamedTuple):
-    """Per-top-level-block style attributes extracted and stripped before HTML import."""
+    """Per-top-level-block style and list attributes extracted and stripped before HTML import."""
 
     html: str
     styles: list[str | None]
@@ -717,21 +779,37 @@ class ExtractedBlockStyles(NamedTuple):
     list_styles: list[str | None]
     list_restarts: list[int | None]
     list_ids: list[str | None]
+    list_levels: list[int | None]
+    list_unnumbered: list[bool]
+    in_list: list[bool]
+
+    def has_block_attrs(self) -> bool:
+        """True when any top-level block carries a paragraph or list data-lo-* attribute."""
+        return bool(
+            any(self.styles)
+            or any(self.paras)
+            or any(self.list_styles)
+            or any(self.list_restarts)
+            or any(self.list_ids)
+            or any(lvl is not None for lvl in self.list_levels)
+            or any(self.list_unnumbered)
+        )
 
 
-def extract_block_lo_styles(html: str) -> ExtractedBlockStyles:
-    """Return ``(clean_html, styles, para_css, skipped_para, list_styles, list_restarts, list_ids)`` per top-level block.
+def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> ExtractedBlockStyles:
+    """Return extracted per-top-level-block style and list attributes with data-lo-* stripped.
 
     Drops empty blocks before a non-empty one (StarWriter import makes no paragraph
     for them) and reports their ``data-lo-para`` in ``skipped_para``.
-    Short-circuits when none of ``data-lo-style``, ``data-lo-para``, ``data-lo-list``,
-    ``data-lo-list-restart``, or ``data-lo-list-id`` is present in the markup."""
+    Short-circuits when *track_lists* is False and none of ``data-lo-style``,
+    ``data-lo-para``, or ``data-lo-list*`` is present in the markup."""
     if not html or (
-        "data-lo-style" not in html
+        not track_lists
+        and "data-lo-style" not in html
         and "data-lo-para" not in html
         and "data-lo-list" not in html
     ):
-        return ExtractedBlockStyles(html, [], [], [], [], [], [])
+        return ExtractedBlockStyles(html, [], [], [], [], [], [], [], [], [])
     ex = _BlockLoStyleExtractor()
     ex.feed(html)
     ex.close()
@@ -749,6 +827,9 @@ def extract_block_lo_styles(html: str) -> ExtractedBlockStyles:
         [ex.list_styles[i] for i in keep_list],
         [ex.list_restarts[i] for i in keep_list],
         [ex.list_ids[i] for i in keep_list],
+        [ex.list_levels[i] for i in keep_list],
+        [ex.list_unnumbered[i] for i in keep_list],
+        [ex.in_list[i] for i in keep_list],
     )
 
 
@@ -1417,6 +1498,52 @@ def _apply_para_props(para_obj: Any, mapped: dict[str, tuple[str, Any]]) -> list
     return failed
 
 
+def collect_auto_list_rules(model: Any, text_obj: Any, html: str) -> dict[str, str]:
+    """Map ``ListId -> NumberingStyleName`` for existing automatic-style lists in *text_obj*.
+
+    Snapshot before a write clears paragraphs when *html* carries ``data-lo-list-id``.
+    LibreOffice keeps each automatic ``SwNumRule`` in ``SwDoc`` even after paragraphs are
+    removed, and ``SwNumRuleItem::PutValue`` (``sw/source/core/para/paratr.cxx:211``)
+    accepts its internal name, so re-applying ``("ListId", "NumberingStyleName")`` rejoins
+    the existing automatic list and keeps its formatting without creating a named style.
+    """
+    if not html or "data-lo-list-id" not in html:
+        return {}
+    num_fam = uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
+    # getElementNames() skips IsAutoRule() (unostyle.cxx:325), whereas hasByName()
+    # calls FindNumRulePtr (docstyle.cxx:440) and returns True for automatic rules too.
+    named_styles = (
+        frozenset(uno_read(lambda: list(num_fam.getElementNames()), []))
+        if num_fam is not None
+        else frozenset()
+    )
+    rules: dict[str, str] = {}
+    try:
+        enum = text_obj.createEnumeration()
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return {}
+    for el in iter_elements(enum):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        num_style, list_id = uno_read(
+            lambda e=el: e.getPropertyValues(("NumberingStyleName", "ListId")),
+            ("", ""),
+        )
+        if (
+            not isinstance(num_style, str)
+            or not num_style
+            or num_style == "Outline"
+            or not isinstance(list_id, str)
+            or not list_id
+            or list_id in rules
+        ):
+            continue
+        if num_style not in named_styles:
+            rules[list_id] = num_style
+    return rules
+
+
 def apply_block_lo_styles(
     model: Any,
     text_obj: Any,
@@ -1427,18 +1554,27 @@ def apply_block_lo_styles(
     list_styles: list[str | None] | None = None,
     list_restarts: list[int | None] | None = None,
     list_ids: list[str | None] | None = None,
+    list_levels: list[int | None] | None = None,
+    list_unnumbered: list[bool] | None = None,
+    in_list: list[bool] | None = None,
+    auto_list_rules: dict[str, str] | None = None,
+    exit_list: bool = False,
 ) -> list[str]:
-    """Apply each block's data-lo-style, data-lo-list, and data-lo-para to the inserted paragraphs.
+    """Apply each block's data-lo-style, data-lo-list*, and data-lo-para to the inserted paragraphs.
 
     Forward cursor walk from the insertion point avoids scanning the whole document.
     Compact tokens (``Heading1``) are resolved to UNO names; unknown styles fall back to
     'Standard' (per the style-model plan). Named list styles (``data-lo-list``) are restored
     after the paragraph style when present in ``NumberingStyles``; when ``data-lo-list-id``
     is present, ``ListId`` and ``NumberingStyleName`` are set together so the item stays in
-    that list (or starts a new list with that id when unknown). ``data-lo-list-restart``
-    (derived from the flat-ODF sidecar's ``text:start-value`` / non-continuing ``text:list``)
-    restarts numbering via ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1),
-    while interrupted lists without it continue naturally under the named list style.
+    that list (or starts a new list with that id when unknown). Automatic-style list items
+    carry ``data-lo-list-id`` without ``data-lo-list`` and resolve back to their existing
+    internal numbering rule via *auto_list_rules* without creating a named style.
+    ``data-lo-list-level`` sets ``NumberingLevel`` (0..9), ``data-lo-list-restart`` sets
+    ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1), and
+    ``data-lo-list-unnumbered`` sets ``NumberingIsNumber=False``. When *exit_list* is True,
+    inserted paragraphs whose source block is not inside a list clear numbering inherited
+    from a preceding list paragraph (excluding ``Outline`` chapter numbering).
     Para* properties are applied after the paragraph style so style application does not
     overwrite them. Returns CSS property names that could not be applied.
     """
@@ -1453,15 +1589,20 @@ def apply_block_lo_styles(
 
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     element_names: list[str] = uno_read(lambda: list(fam.getElementNames()), []) if fam is not None else []
-    para_list = paras if paras is not None else [None] * len(styles)
-    list_style_list = list_styles if list_styles is not None else [None] * len(styles)
-    list_restart_list = list_restarts if list_restarts is not None else [None] * len(styles)
-    list_id_list = list_ids if list_ids is not None else [None] * len(styles)
+    slot_count = len(styles)
+    para_list = paras if paras is not None else [None] * slot_count
+    list_style_list = list_styles if list_styles is not None else [None] * slot_count
+    list_restart_list = list_restarts if list_restarts is not None else [None] * slot_count
+    list_id_list = list_ids if list_ids is not None else [None] * slot_count
+    list_level_list = list_levels if list_levels is not None else [None] * slot_count
+    list_unnumbered_list = list_unnumbered if list_unnumbered is not None else [False] * slot_count
+    in_list_list = in_list if in_list is not None else [False] * slot_count
     num_fam = (
         uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
         if any(list_style_list)
         else None
     )
+    auto_rules: dict[str, str] = dict(auto_list_rules) if auto_list_rules else {}
     failed: list[str] = []
 
     try:
@@ -1474,10 +1615,12 @@ def apply_block_lo_styles(
 
     style_cache: dict[Any, Any] = {}
     reached_count = 0
+    # Plain-text inserts have no block slots (slot_count == 0); walk until the parked end
+    # cursor so exit_list clears inherited numbering on every inserted plain paragraph.
+    step_limit: int | None = None if (exit_list and slot_count == 0 and end is not None) else slot_count
+    idx = 0
 
-    for idx, (style, para_css, list_style, list_restart, list_id) in enumerate(
-        zip(styles, para_list, list_style_list, list_restart_list, list_id_list)
-    ):
+    while step_limit is None or idx < step_limit:
         # Stop at the first paragraph that does not start before the parked end cursor.
         try:
             if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
@@ -1486,6 +1629,15 @@ def apply_block_lo_styles(
             reraise_if_disposed(exc)
             break
 
+        has_slot = idx < slot_count
+        style = styles[idx] if has_slot else None
+        para_css = para_list[idx] if has_slot else None
+        list_style = list_style_list[idx] if has_slot else None
+        list_restart = list_restart_list[idx] if has_slot else None
+        list_id = list_id_list[idx] if has_slot else None
+        list_level = list_level_list[idx] if has_slot else None
+        is_unnumbered = list_unnumbered_list[idx] if has_slot else False
+        slot_in_list = in_list_list[idx] if has_slot else False
         reached_count = idx + 1
 
         if style:
@@ -1503,22 +1655,66 @@ def apply_block_lo_styles(
                     reraise_if_disposed(exc)
                     log.debug("data-lo-style: failed to apply %r", style, exc_info=True)
 
-        if list_style and num_fam is not None and uno_read(lambda: num_fam.hasByName(list_style), False):
+        has_named = bool(
+            list_style and num_fam is not None and uno_read(lambda: num_fam.hasByName(list_style), False)
+        )
+        if has_named or list_id or list_level is not None or list_restart is not None or is_unnumbered:
             try:
-                if list_id:
-                    # One call keeps the paragraph out of the style's default list (setting
-                    # NumberingStyleName alone first renumbers that list); an id the document does
-                    # not know creates a new list with that id (sw/source/core/txtnode/ndtxt.cxx FindList).
-                    walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, list_style))
+                in_applied_list = False
+                if has_named:
+                    if list_id:
+                        # One call keeps the paragraph out of the style's default list (setting
+                        # NumberingStyleName alone first renumbers that list); an id the document does
+                        # not know creates a new list with that id (sw/source/core/txtnode/ndtxt.cxx FindList).
+                        walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, list_style))
+                    else:
+                        walk_cur.setPropertyValue("NumberingStyleName", list_style)
+                    in_applied_list = True
+                elif list_id:
+                    auto_rule = auto_rules.get(list_id)
+                    if auto_rule:
+                        cur_lid, cur_num = uno_read(
+                            lambda: walk_cur.getPropertyValues(("ListId", "NumberingStyleName")),
+                            ("", ""),
+                        )
+                        if cur_lid != list_id or cur_num != auto_rule:
+                            walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, auto_rule))
+                        in_applied_list = True
+                    else:
+                        cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
+                        if isinstance(cur_num, str) and cur_num and cur_num != "Outline":
+                            auto_rules[list_id] = cur_num
+                            walk_cur.setPropertyValue("ListId", list_id)
+                            in_applied_list = True
                 else:
-                    walk_cur.setPropertyValue("NumberingStyleName", list_style)
-                if list_restart is not None:
-                    walk_cur.setPropertyValue("ParaIsNumberingRestart", True)
-                    if list_restart != 1:
-                        walk_cur.setPropertyValue("NumberingStartValue", list_restart)
+                    cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
+                    in_applied_list = isinstance(cur_num, str) and bool(cur_num) and cur_num != "Outline"
+
+                if in_applied_list:
+                    if list_level is not None:
+                        walk_cur.setPropertyValue("NumberingLevel", list_level)
+                    if list_restart is not None:
+                        walk_cur.setPropertyValue("ParaIsNumberingRestart", True)
+                        if list_restart != 1:
+                            walk_cur.setPropertyValue("NumberingStartValue", list_restart)
+                    if is_unnumbered:
+                        walk_cur.setPropertyValue("NumberingIsNumber", False)
             except Exception as exc:
                 reraise_if_disposed(exc)
-                log.debug("data-lo-list: failed to apply %r", list_style, exc_info=True)
+                log.debug("data-lo-list: failed to apply (%r, %r)", list_style, list_id, exc_info=True)
+        elif exit_list and not slot_in_list:
+            try:
+                cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
+                if isinstance(cur_num, str) and cur_num and cur_num != "Outline":
+                    if (
+                        not style
+                        or uno_read(lambda: walk_cur.getPropertyState("NumberingStyleName").value, "")
+                        == "DIRECT_VALUE"
+                    ):
+                        walk_cur.setPropertyValue("NumberingStyleName", "")
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                log.debug("exit_list: failed to clear inherited numbering", exc_info=True)
 
         if para_css:
             mapped, dropped = parse_data_lo_para(para_css)
@@ -1540,6 +1736,7 @@ def apply_block_lo_styles(
                 else:
                     failed.extend(_apply_para_props(para_obj, mapped))
 
+        idx += 1
         try:
             if not walk_cur.gotoNextParagraph(False):
                 break

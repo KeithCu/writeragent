@@ -761,3 +761,17 @@ def test_writer_specialized_sub_agent_gets_review_rules() -> None:
     assert writer_instr.count(WRITER_REVIEW_MODES_RULES) == 1
     assert WRITER_REVIEW_MODES_RULES not in build_specialized_sub_agent_instructions("Calc", "tracking")
     assert WRITER_REVIEW_MODES_RULES not in build_specialized_sub_agent_instructions("Draw", "shapes")
+
+
+def test_lists_prompt_rule_covers_nesting_auto_lists_and_avoids_reusable_id() -> None:
+    """Regression for LISTS-13: Lists rule covers data-lo-list-level and automatic lists, and omits literal new-list-1."""
+    from plugin.framework.prompts import SUB_AGENT_HTML_CONTENT_RULES
+
+    list_lines = [line for line in SUB_AGENT_HTML_CONTENT_RULES.splitlines() if line.startswith("- Lists:")]
+    assert len(list_lines) == 1
+    rule = list_lines[0]
+    assert "data-lo-list-level" in rule
+    assert "data-lo-list-id" in rule
+    assert "automatic-style" in rule
+    # Literal example id "new-list-1" caused models to reuse it across separate new lists (LISTS-13 / P4b).
+    assert "new-list-1" not in rule

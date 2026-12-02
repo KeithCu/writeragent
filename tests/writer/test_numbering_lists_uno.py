@@ -111,6 +111,7 @@ def _iter_paras(doc):
             "text": text,
             "ParaStyleName": str(el.getPropertyValue("ParaStyleName") or ""),
             "ParaAdjust": int(el.getPropertyValue("ParaAdjust") or 0),
+            "ParaLeftMargin": int(el.getPropertyValue("ParaLeftMargin") or 0),
             "NumberingStyleName": str(el.getPropertyValue("NumberingStyleName") or ""),
             "NumberingLevel": int(level),
             "ListId": str(el.getPropertyValue("ListId") or ""),
@@ -806,3 +807,289 @@ def test_list_item_with_inline_image_preserves_other_list_ids_uno(ctx, doc):
     finally:
         if os.path.exists(img_path):
             os.unlink(img_path)
+
+
+def _create_hierarchical_named_style(doc, name: str) -> None:
+    """Create a 3-level hierarchical named numbering style (1. / 1.1. / 1.1.1.)."""
+    num_styles = doc.getStyleFamilies().getByName("NumberingStyles")
+    if num_styles.hasByName(name):
+        return
+    style = doc.createInstance("com.sun.star.style.NumberingStyle")
+    num_styles.insertByName(name, style)
+    rules = style.getPropertyValue("NumberingRules")
+    for lvl in range(3):
+        props = list(rules.getByIndex(lvl))
+        fmt = ".".join(f"%{i + 1}%" for i in range(lvl + 1)) + "."
+        for pv in props:
+            if pv.Name == "NumberingType":
+                pv.Value = 4  # ARABIC
+            elif pv.Name == "ParentNumbering":
+                pv.Value = lvl + 1
+            elif pv.Name == "Suffix":
+                pv.Value = "."
+            elif pv.Name == "ListFormat":
+                pv.Value = fmt
+        uno.invoke(rules, "replaceByIndex", (lvl, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(props))))
+    style.setPropertyValue("NumberingRules", rules)
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_inner_list_subrange_rewrite_preserves_numbering_level_uno(ctx, doc):
+    """LISTS-01: Lifting an inner <ol> of sub-items and rewriting it preserves NumberingLevel and labels."""
+    from tests.writer.doc_builders import accept_all_changes
+
+    _create_hierarchical_named_style(doc, "ClausesR6")
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    items = (
+        ("Alpha clause", 0, "1."),
+        ("Bravo sub", 1, "1.1."),
+        ("Charlie sub", 1, "1.2."),
+        ("Delta sub", 1, "1.3."),
+        ("Echo clause", 0, "2."),
+        ("Foxtrot sub", 1, "2.1."),
+    )
+    for record in (False, True):
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        for idx, (body, lvl, _lbl) in enumerate(items):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            cur.setPropertyValue("NumberingStyleName", "ClausesR6")
+            cur.setPropertyValue("NumberingLevel", lvl)
+            text.insertString(cur, body, False)
+
+        read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+        assert read_res.get("status") == "ok", read_res
+        xhtml = read_res.get("content") or ""
+        assert 'data-lo-list-level="1"' in xhtml, xhtml
+
+        inner_match = next(
+            m.group(0)
+            for m in re.finditer(r"<ol\b[^>]*>(?:(?!</?ol\b).)*?</ol>", xhtml, re.DOTALL)
+            if "Charlie sub" in m.group(0)
+        )
+        doc.setPropertyValue("RecordChanges", record)
+        try:
+            res = ApplyDocumentContent().execute(
+                tool_ctx,
+                target="search",
+                old_content=inner_match,
+                content=inner_match.replace("Charlie sub", "Charlie sub edited"),
+            )
+            assert res.get("status") == "ok", res
+            if record:
+                accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        by_text = {p["text"]: p for p in _iter_paras(doc)}
+        expected = (
+            ("Alpha clause", 0, "1."),
+            ("Bravo sub", 1, "1.1."),
+            ("Charlie sub edited", 1, "1.2."),
+            ("Delta sub", 1, "1.3."),
+            ("Echo clause", 0, "2."),
+            ("Foxtrot sub", 1, "2.1."),
+        )
+        for body, lvl, lbl in expected:
+            snap = by_text[body]
+            assert snap["NumberingLevel"] == lvl, snap
+            assert snap["ListLabelString"] == lbl, snap
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_auto_list_subrange_and_full_roundtrip_preserve_identity_and_format_uno(ctx, doc):
+    """LISTS-02/03/10 & D6: Automatic lists keep ListId, custom format, restarts, and zero direct indent without becoming named styles."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+
+    # Part A (LISTS-02 + LISTS-10): HTML-created <ol>, lift items 2-4, edit item 3, write back.
+    res = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="full_document",
+        content=[
+            "<p>Intro</p>",
+            "<ol><li>One</li><li>Two</li><li>Three</li><li>Four</li><li>Five</li></ol>",
+            "<p>Outro</p>",
+        ],
+    )
+    assert res.get("status") == "ok", res
+    before_paras = {p["text"]: p for p in _iter_paras(doc)}
+    orig_lid = before_paras["One"]["ListId"]
+    num_styles = doc.getStyleFamilies().getByName("NumberingStyles")
+    assert before_paras["One"]["NumberingStyleName"] not in set(num_styles.getElementNames())
+
+    read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_res.get("status") == "ok", read_res
+    xhtml = read_res.get("content") or ""
+    assert f'data-lo-list-id="{orig_lid}"' in xhtml, xhtml
+    assert "data-lo-list=" not in xhtml, xhtml
+    assert "margin-left:" not in xhtml, xhtml
+
+    lis = re.findall(r"<li\b[^>]*>.*?</li>", xhtml, re.DOTALL)
+    middle = "".join(li for li in lis if any(w in li for w in ("Two", "Three", "Four")))
+    old_frag = f"<ol>{middle}</ol>"
+    edit_res = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="search",
+        old_content=old_frag,
+        content=old_frag.replace("Three", "Third"),
+    )
+    assert edit_res.get("status") == "ok", edit_res
+    after_a = {p["text"]: p for p in _iter_paras(doc)}
+    named_after_a = set(num_styles.getElementNames())
+    for idx, label in enumerate(("One", "Two", "Third", "Four", "Five"), start=1):
+        snap = after_a[label]
+        assert snap["ListId"] == orig_lid, snap
+        assert snap["ListLabelString"] == f"{idx}.", snap
+        assert snap["ParaLeftMargin"] == 0, snap
+        assert snap["NumberingStyleName"] not in named_after_a, snap
+
+    # Part B (LISTS-03): Custom automatic NumberingRules with (a) format, restart, start value, and interruption.
+    text = doc.getText()
+    text.setString("")
+    rules = doc.createInstance("com.sun.star.text.NumberingRules")
+    lvl0 = list(rules.getByIndex(0))
+    for pv in lvl0:
+        if pv.Name == "NumberingType":
+            pv.Value = 1  # CHARS_LOWER_LETTER
+        elif pv.Name == "Prefix":
+            pv.Value = "("
+        elif pv.Name == "Suffix":
+            pv.Value = ")"
+        elif pv.Name == "ListFormat":
+            pv.Value = "(%1%)"
+    uno.invoke(rules, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(lvl0))))
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingRules", rules)
+    text.insertString(cur, "Auto A", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Auto B", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("NumberingStyleName", "")
+    text.insertString(cur, "Interrupting paragraph", False)
+    auto_rule_name = _para(doc, "Auto A")["NumberingStyleName"]
+    auto_lid = _para(doc, "Auto A")["ListId"]
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValues(("ListId", "NumberingStyleName"), (auto_lid, auto_rule_name))
+    text.insertString(cur, "Auto C", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaIsNumberingRestart", True)
+    text.insertString(cur, "Auto Restart", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaIsNumberingRestart", True)
+    cur.setPropertyValue("NumberingStartValue", 5)
+    text.insertString(cur, "Auto Fifth", False)
+
+    read_b = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_b.get("status") == "ok", read_b
+    write_b = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=read_b["content"])
+    assert write_b.get("status") == "ok", write_b
+    after_b = {p["text"]: p for p in _iter_paras(doc)}
+    named_after_b = set(num_styles.getElementNames())
+    for body, lbl in (
+        ("Auto A", "(a)"),
+        ("Auto B", "(b)"),
+        ("Auto C", "(c)"),
+        ("Auto Restart", "(a)"),
+        ("Auto Fifth", "(e)"),
+    ):
+        snap = after_b[body]
+        assert snap["ListLabelString"] == lbl, snap
+        assert snap["ListId"] == auto_lid, snap
+        assert snap["NumberingStyleName"] not in named_after_b, snap
+
+
+@native_test
+@with_native_doc("writer")
+def test_append_after_list_clears_inherited_numbering_uno(ctx, doc):
+    """LISTS-04: Appending <p>, plain text, or <h2> after a list item clears inherited numbering; <ol> stays numbered."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+
+    for content, kwargs in (
+        ("<p>Closing paragraph</p>", {"target": "end"}),
+        ("Closing plain text", {"target": "end"}),
+        ("<h2>Closing heading</h2>", {"target": "end"}),
+        ("<p>After last item</p>", {"target": "search", "old_content": "Item two", "position": "after"}),
+    ):
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+        text.insertString(cur, "Item one", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Item two", False)
+
+        res = ApplyDocumentContent().execute(tool_ctx, content=content, **kwargs)
+        assert res.get("status") == "ok", res
+        paras = list(_iter_paras(doc))
+        last = paras[-1]
+        assert last["NumberingStyleName"] == "", (content, last)
+        assert last["ListLabelString"] == "", (content, last)
+
+    # HTML-made list at end + <p> and <ol> appended.
+    res = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="full_document",
+        content=["<p>Intro</p>", "<ol><li>One</li><li>Two</li></ol>"],
+    )
+    assert res.get("status") == "ok", res
+    res_p = ApplyDocumentContent().execute(tool_ctx, target="end", content="<p>Closing after auto</p>")
+    assert res_p.get("status") == "ok", res_p
+    closing = _para(doc, "Closing after auto")
+    assert closing["NumberingStyleName"] == "", closing
+    assert closing["ListLabelString"] == "", closing
+
+    # Appending an <ol> after a list still produces a numbered item.
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+    text.insertString(cur, "Item one", False)
+    res_ol = ApplyDocumentContent().execute(tool_ctx, target="end", content="<ol><li>Added item</li></ol>")
+    assert res_ol.get("status") == "ok", res_ol
+    added = _para(doc, "Added item")
+    assert added["NumberingStyleName"] != "", added
+    assert added["ListLabelString"] != "", added
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_leading_unnumbered_list_header_roundtrip_uno(ctx, doc):
+    """LISTS-08: A leading unnumbered list entry stays unnumbered across full read and write-back."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    for idx, (body, is_num) in enumerate((
+        ("Unnumbered lead-in", False),
+        ("Alpha one", True),
+        ("Alpha two", True),
+        ("Unnumbered middle", False),
+        ("Alpha three", True),
+    )):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+        cur.setPropertyValue("NumberingIsNumber", is_num)
+        text.insertString(cur, body, False)
+
+    read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_res.get("status") == "ok", read_res
+    assert 'data-lo-list-unnumbered="true"' in (read_res.get("content") or ""), read_res
+    write_res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=read_res["content"])
+    assert write_res.get("status") == "ok", write_res
+
+    by_text = {p["text"]: p for p in _iter_paras(doc)}
+    assert by_text["Unnumbered lead-in"]["NumberingIsNumber"] is False
+    assert by_text["Unnumbered lead-in"]["ListLabelString"] == ""
+    assert by_text["Alpha one"]["ListLabelString"] == "1."
+    assert by_text["Alpha two"]["ListLabelString"] == "2."
+    assert by_text["Unnumbered middle"]["NumberingIsNumber"] is False
+    assert by_text["Unnumbered middle"]["ListLabelString"] == ""
+    assert by_text["Alpha three"]["ListLabelString"] == "3."

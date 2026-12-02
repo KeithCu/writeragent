@@ -847,35 +847,52 @@ def _copy_window_to_scratch(
     return (copied_ruby, math_records) if added_any else None
 
 
-def _list_paragraph_ids(model: Any) -> list[tuple[str, str | None]]:
-    """Return ``(NumberingStyleName, ListId | None)`` per body paragraph inside a list.
+def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
+    """Return live ``ListParagraphMeta`` per body paragraph inside a list.
 
     Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``),
     which puts a paragraph inside ``text:list`` when its numbering rule is neither empty
     nor ``"Outline"`` (``sw/source/core/doc/number.cxx:83`` ``SwNumRule::GetOutlineRuleName``).
-    Tables are skipped (table lists do not carry ``data-lo-list-id``). A ``ListId`` matching
-    the style's ``DefaultListId`` is reported as ``None`` because setting the style alone
-    already places the paragraph in that default list.
+    Tables are skipped (table lists do not carry ``data-lo-list*``). For a named list style,
+    a ``ListId`` matching its ``DefaultListId`` is reported as ``None`` because setting the
+    style alone places the paragraph in that default list. Automatic list styles (not in
+    ``NumberingStyles``) report ``num_style=""`` and always carry their ``ListId`` so write-back
+    can rejoin the existing automatic rule without creating a named style.
     """
     num_styles: Any = None
-    default_ids: dict[str, str | None] = {}
-    result: list[tuple[str, str | None]] = []
+    named_styles: frozenset[str] = frozenset()
+    style_info: dict[str, tuple[bool, str | None]] = {}
+    result: list[xhtml_post.ListParagraphMeta] = []
     for el in iter_elements(model.getText().createEnumeration()):
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
-        num_style, list_id = el.getPropertyValues(("NumberingStyleName", "ListId"))
+        num_style, list_id, level, is_number = el.getPropertyValues(
+            ("NumberingStyleName", "ListId", "NumberingLevel", "NumberingIsNumber")
+        )
         if not num_style or num_style == "Outline":
             continue
-        if num_style not in default_ids:
+        if num_style not in style_info:
             if num_styles is None:
                 num_styles = model.getStyleFamilies().getByName("NumberingStyles")
-            if num_styles.hasByName(num_style):
+                # getElementNames() skips IsAutoRule() (unostyle.cxx:325), whereas hasByName()
+                # calls FindNumRulePtr (docstyle.cxx:440) and returns True for automatic rules too.
+                named_styles = frozenset(num_styles.getElementNames())
+            if num_style in named_styles:
                 rules = num_styles.getByName(num_style).getPropertyValue("NumberingRules")
-                default_ids[num_style] = rules.getPropertyValue("DefaultListId")
+                style_info[num_style] = (True, rules.getPropertyValue("DefaultListId"))
             else:
-                default_ids[num_style] = None
-        default_id = default_ids[num_style]
-        result.append((num_style, None if not list_id or list_id == default_id else list_id))
+                style_info[num_style] = (False, None)
+        is_named, default_id = style_info[num_style]
+        reported_style = num_style if is_named else ""
+        reported_id = None if not list_id or (is_named and list_id == default_id) else list_id
+        result.append(
+            xhtml_post.ListParagraphMeta(
+                reported_style,
+                reported_id,
+                int(level or 0),
+                bool(is_number),
+            )
+        )
     return result
 
 
@@ -893,24 +910,19 @@ def _export_semantic(
     flag (the full read skips a portion walk with it). has_ruby is None when the
     sidecar did not run, and finish() then walks portions itself. *live_doc* is
     the user's document; scratch copies regenerate ``ListId`` on import
-    (``xmloff/source/text/XMLTextListBlockContext.cxx``), so list identity is
-    walked on *live_doc*. The function raises on export failure, and each caller
-    owns its fallback.
+    (``xmloff/source/text/XMLTextListBlockContext.cxx``), so list identity,
+    level, and unnumbered state are walked on *live_doc*. The function raises on
+    export failure, and each caller owns its fallback.
     """
     xhtml = _export_xhtml(doc)
+    has_lists = "<ol" in xhtml or "<ul" in xhtml
     # Named list styles and list-restart markers live only in the flat-ODF sidecar (the XHTML
     # export strips style:list-style-name and text:continue-numbering), so list reads need it too.
-    if read_ruby or xhtml_post.xhtml_has_paragraph_autostyle(xhtml) or "<ol" in xhtml or "<ul" in xhtml:
+    if read_ruby or xhtml_post.xhtml_has_paragraph_autostyle(xhtml) or has_lists:
         maps = _autostyle_maps(doc, fodt)
     else:
         maps = _AutostyleMaps()
-    # Empty-string entries in list_styles are only markers that block the parent fallback;
-    # only walk live_doc when at least one style maps to a named UNO list style.
-    list_paragraphs = (
-        _list_paragraph_ids(live_doc)
-        if live_doc is not None and any(maps.list_styles.values())
-        else None
-    )
+    list_paragraphs = _list_paragraph_ids(live_doc) if live_doc is not None and has_lists else None
     return (
         xhtml_post.xhtml_to_semantic_html(
             xhtml,

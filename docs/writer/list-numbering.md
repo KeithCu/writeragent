@@ -49,24 +49,43 @@ project does not turn it on for these tests.
   numbering without adding trailing spaces.
 - List-item paragraphs in a full read also carry their `data-lo-style` and
   `data-lo-para` (resolved from the bare paragraph style class `odf2xhtml` emits on
-  list `<p>` elements), so write-back preserves their paragraph style and direct
-  paragraph formatting.
+  list `<p>` elements), with `odf2xhtml`'s list-indent `style="margin-(left|right):..."`
+  stripped so write-back does not turn list indentation into direct `ParaLeftMargin`.
 - Named list styles (such as `Numbering 123`, `Numbering abc`, `List 1`, or
   Word-origin `WWNum*` styles) are carried across read-then-write via `data-lo-list`
   (parsed from the flat-ODF sidecar, skipping automatic `L*` list styles and
   `Outline`) and re-applied as `NumberingStyleName` after HTML import. Interrupted
-  lists without `data-lo-list-restart` continue numbering under the named list style,
+  lists without `data-lo-list-restart` continue numbering under the list style,
   while `data-lo-list-restart` (from FODT `text:start-value` or a subsequent
   non-continuing `<text:list>`) sets `ParaIsNumberingRestart` (and
-  `NumberingStartValue` when greater than 1).
-- Items in a list other than their numbering style's default list (`DefaultListId`)
-  also carry `data-lo-list-id` from a live body-paragraph walk (the flat-ODF sidecar
-  and scratch copies regenerate `ListId` on import). If the export has extra list
-  items not seen by the body walk (such as lists in text frames or footnotes),
-  `data-lo-list-id` is omitted for the whole read. On write, `ListId` and
-  `NumberingStyleName` are set together so items stay in their list; an unknown
-  `data-lo-list-id` on every item of a list is how to start a new list with that id
-  (omitting `data-lo-list-id` joins the numbering style's default list).
+  `NumberingStartValue` when greater than 1) on both named and automatic lists.
+- A live body-paragraph walk collects `ListParagraphMeta` (`NumberingStyleName`,
+  `ListId`, `NumberingLevel`, `NumberingIsNumber`) whenever the exported XHTML
+  contains `<ol` or `<ul` (the flat-ODF sidecar and scratch copies regenerate
+  `ListId` on import):
+  - Named-style items outside their style's `DefaultListId` carry `data-lo-list-id`;
+    omitting `data-lo-list-id` joins that style's default list, and an unknown
+    `data-lo-list-id` starts a new list with that id.
+  - Automatic-style list items (toolbar lists, `NumberingRules`, or `<ol>`/`<ul>`
+    created by `apply_content`) carry `data-lo-list-id` without `data-lo-list`
+    (never converted to a named style). Before a write clears paragraphs,
+    `collect_auto_list_rules` snapshots `ListId -> NumberingStyleName` so write-back
+    rejoins the existing internal automatic `SwNumRule` and preserves its format,
+    bullets, and start value.
+  - Nested items (`NumberingLevel > 0`) carry `data-lo-list-level` (0-based, `0..9`),
+    so lifting an inner `<ol>`/`<ul>` and writing it back restores `NumberingLevel`
+    instead of flattening sub-items to level 0.
+  - Unnumbered list entries (`NumberingIsNumber=False`, including leading
+    `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
+    `NumberingIsNumber=False` on write-back.
+  - Table lists stay out of the token model; if the export has extra list items not
+    seen by the body walk (such as lists in text frames or footnotes), the live-walk
+    attributes are omitted for the whole read.
+- Block inserts next to or after a list (`target='end'`, `target='beginning'`,
+  `position='after'`, `position='before'`) clear inherited `NumberingStyleName`
+  (excluding `Outline` chapter numbering) on inserted paragraphs whose source block
+  is not inside `<ol>`/`<ul>`/`<li>`, so appending `<p>`, plain text, or headings
+  after a document that ends in a list does not number them.
 - `search("1.")` and `search("1.2")` return **0**.
   LibreOffice `XSearchable` does not see generated list labels. Search the
   item **text** instead.
