@@ -1277,6 +1277,7 @@ def plain_text_blockers(
     *,
     check_paragraphs: bool = True,
     check_formatting: bool = True,
+    include_paragraph_anchored: bool = True,
 ) -> list[str]:
     """Return human-readable labels for content in *text_obj* that is more than plain text."""
     blockers: list[str] = [
@@ -1286,7 +1287,7 @@ def plain_text_blockers(
             text_obj,
             check_sections=False,
             check_portions=True,
-            include_paragraph_anchored=True,
+            include_paragraph_anchored=include_paragraph_anchored,
         )
     ]
     enum = uno_read(lambda: text_obj.createEnumeration(), None)

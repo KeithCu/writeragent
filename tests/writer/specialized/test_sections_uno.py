@@ -598,6 +598,7 @@ def test_section_set_columns_preserves_spacing_when_omitted_uno(ctx, doc):
     assert updated["spacing_mm"] == 6.0
     cols = doc.getTextSections().getByName("ColsGap").getPropertyValue("TextColumns").getColumns()
     assert len(cols) == 3
+    assert cols[0].RightMargin + cols[1].LeftMargin == 600
 
 
 @native_test
@@ -638,4 +639,3 @@ def test_section_set_columns_omitted_spacing_same_count_preserves_custom_layout_
         for c in sec.getPropertyValue("TextColumns").getColumns()
     ]
     assert actual == expected
-    assert cols[0].RightMargin + cols[1].LeftMargin == 600

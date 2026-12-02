@@ -575,7 +575,10 @@ def _reset_value_cell(
     plain: str,
 ) -> None:
     """Validate and reset a number or formula cell to plain text so .odt reload keeps the edit."""
-    blockers = html_import.plain_text_blockers(doc, cell, check_formatting=False)
+    # The reset keeps AT_PARAGRAPH objects; only in-text content is flattened.
+    blockers = html_import.plain_text_blockers(
+        doc, cell, check_formatting=False, include_paragraph_anchored=False
+    )
     if blockers:
         cell_name = uno_read(lambda: cell.CellName, "")
         label = f"Cell {cell_name}" if cell_name else "This cell"
@@ -584,7 +587,8 @@ def _reset_value_cell(
             f"(found {', '.join(blockers)}). Nothing was changed; send plain text instead.",
             code="RICH_CONTENT_NOT_SUPPORTED",
         )
-    # SwXCell::setString (sw_setString, sw/source/core/unocore/unotbl.cxx) clears
+    # The in-place replace runs first to preserve run formatting where possible;
+    # SwXCell::setString (sw_setString, sw/source/core/unocore/unotbl.cxx) then clears
     # RES_BOXATR_VALUE and RES_BOXATR_FORMULA so .odt reload does not revert to the old
     # number or formula, at the cost of flattening runs inside the cell.
     session.record_mutation(
@@ -925,6 +929,9 @@ class ApplyDocumentContent(ToolBase):
                     cell_label=label,
                 )
                 if not recording:
+                    # The reset rewrites the whole cell, so a pending change anywhere in it would be
+                    # resolved unreviewed; raise_if_pending_changes_untracked cannot target an SwXCell
+                    # (_host_text walks out of it).
                     span = cell.createTextCursor()
                     span.gotoStart(False)
                     span.gotoEnd(True)
@@ -964,6 +971,8 @@ class ApplyDocumentContent(ToolBase):
                     original_preview=original, proposed_preview=plain)
             if cell is not None and is_value_cell and fmt != html_import_styles.FORMATTING_UNCHANGED:
                 if batch:
+                    # Reset once per cell after the loop: setString rewrites the whole cell and
+                    # would collapse the remaining match ranges in it.
                     if value_cells is not None and not any(uno_same(c, cell) for c in value_cells):
                         value_cells.append(cell)
                 else:

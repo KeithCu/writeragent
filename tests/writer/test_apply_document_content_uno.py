@@ -4361,3 +4361,47 @@ def test_value_cell_refuses_untracked_replace_over_pending_changes_uno(ctx, doc)
     assert res_ins.get("code") == "MATCH_IN_PENDING_INSERTION", res_ins
     assert doc.getRedlines().getCount() == 1
     assert cell.getValue() == 1234
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, doc):
+    """Plain search replace in a value cell keeps an AT_PARAGRAPH graphic anchored in the cell."""
+    import base64
+    import os
+    import tempfile
+
+    doc.setPropertyValue("RecordChanges", False)
+    _clear_body(doc)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setValue(500)
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    fd, img_path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    with open(img_path, "wb") as f:
+        f.write(png)
+    try:
+        g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+        g.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+        g.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        g.setPropertyValue("Width", 400)
+        g.setPropertyValue("Height", 400)
+        cell.insertTextContent(cell.getStart(), g, False)
+    finally:
+        os.unlink(img_path)
+
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="500",
+        content="600",
+    )
+    assert res.get("status") == "ok", res
+    assert cell.getString() == "600"
+    assert doc.getGraphicObjects().getCount() == 1

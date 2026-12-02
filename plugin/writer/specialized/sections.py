@@ -506,6 +506,8 @@ class SectionSetColumns(ToolWriterSectionBase):
             return section
 
         cols = section.getPropertyValue("TextColumns")
+        # apply_column_layout calls setColumnCount, which resets widths to equal
+        # (SvxXTextColumns::setColumnCount) and writes one gap into every gap.
         if spacing_mm is None and column_count == cols.getColumnCount():
             return {
                 "status": "ok",
