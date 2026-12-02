@@ -35,9 +35,16 @@ from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
-from plugin.framework.uno_context import enum_has_more, execute_dispatch, resolve_uno_context, supports_service, uno_same
+from plugin.framework.uno_context import execute_dispatch, resolve_uno_context, supports_service, uno_same
 from plugin.writer.edit_review import edit_is_recorded, flag_tracked, flag_untracked, record_write
-from plugin.writer.html_import import EditLock, in_header_footer, non_text_portion_type, replace_preserving_format, section_lock
+from plugin.writer.html_import import (
+    EditLock,
+    in_header_footer,
+    inventory_range_objects,
+    range_replace_lock,
+    replace_preserving_format,
+    section_lock,
+)
 from plugin.writer import review_authors
 from plugin.writer.record_changes import (
     RedlineSpan,
@@ -627,33 +634,23 @@ def _row_spanning_cells(table: Any, idx: int) -> list[tuple[str, int]]:
     return [(name, span) for name, span in spans if span > 1]
 
 
-_PORTION_LABELS = {
-    "Annotation": "a comment",
-    "Bookmark": "a bookmark",
-    "Frame": "a frame, image or shape",
-    "TextField": "a field",
-    "Footnote": "a footnote",
-}
-
-
 def _cell_content(cell: Any) -> str | None:
     """Short label for what *cell* holds, or ``None`` when empty.
 
     Raw text counts, so a pending tracked deletion is content: removing it would lose the
-    user's chance to reject it. AT_PARAGRAPH objects are not portions; only the paragraph's
-    content enumeration lists them (``SwXParagraph::createContentEnumeration``,
-    sw/source/core/unocore/unoparagraph.cxx). Nested tables are the caller's earlier check.
+    user's chance to reject it. Non-text portions and AT_PARAGRAPH objects come from the
+    shared ``inventory_range_objects`` owner so row/column deletes and empty-replace table
+    clearing agree on whether a cell is empty. Nested tables are the caller's earlier check.
     """
     # Writer getString() joins paragraphs with CRLF on Windows (SwUnoCursorHelper::GetTextFromPam).
     if normalize_linebreaks(cell.getString()).strip("\n"):
         return _TEXT_CONTENT
-    for para in iter_elements(cell.createEnumeration()):
-        kind = non_text_portion_type(para, ignore_markers=True)
-        if kind is not None:
-            return _PORTION_LABELS.get(kind, kind)
-        if enum_has_more(para.createContentEnumeration("com.sun.star.text.TextContent")):
-            return "a frame, image or shape"
-    return None
+    objs = inventory_range_objects(None, cell, check_sections=False, include_paragraph_anchored=True)
+    if not objs:
+        return None
+    label = objs[0].label
+    article = "an" if label[:1].lower() in "aeiou" else "a"
+    return f"{article} {label}"
 
 
 def _protected_cells(table: Any, names: list[str]) -> list[str]:
@@ -1025,7 +1022,12 @@ def _protected_with_hosts(doc: Any, table: Any, names: list[str], nesting: dict[
 
 
 def edit_lock(
-    doc: Any, text_range: Any, *, cells: "Sequence[str]" = (), table: Any = None
+    doc: Any,
+    text_range: Any,
+    *,
+    cells: "Sequence[str]" = (),
+    table: Any = None,
+    replacing: bool = False,
 ) -> EditLock | None:
     """The one protection guard. None when editing at *text_range* changes no protected content.
 
@@ -1040,7 +1042,9 @@ def edit_lock(
     and ``cell.getText().createTextCursorByRange(cell.getStart())`` returns ``None`` in UNO when
     a cell starts with a nested table.
     """
-    if doc.getTextSections().hasElements() is True and (lock := section_lock(doc, text_range)) is not None:
+    if doc.getTextSections().hasElements() is True and (
+        lock := section_lock(doc, text_range, replacing=replacing)
+    ) is not None:
         return lock
     if table is None:
         cursor = text_range.getText().createTextCursorByRange(text_range.getStart())
@@ -1410,7 +1414,7 @@ class TableSetCell(ToolWriterTableBase):
                 result["nested_tables"] = nested
             if result["old_text"] == normalize_linebreaks(new):
                 return result
-            if (lock := edit_lock(ctx.doc, cell, cells=(cell_name,), table=table)) is not None:
+            if (lock := edit_lock(ctx.doc, cell, cells=(cell_name,), table=table, replacing=True)) is not None:
                 return lock.error()
             pos = writer_cell_position(cell_name)
             if pos is not None and _row_pending_deletion(ctx.doc, table, pos[1]):
@@ -1430,9 +1434,12 @@ class TableSetCell(ToolWriterTableBase):
                     # setString on a host cell wipes nested TextTables, so only host paragraphs are
                     # written and those paragraphs are what is checked.
                     if not recording:
+                        hosts = list(host_paragraphs(cell))
                         _refuse_unrecorded_cell_write(
-                            ctx.doc, uno_ctx, deletions, list(host_paragraphs(cell)), cell_name, name
+                            ctx.doc, uno_ctx, deletions, hosts, cell_name, name
                         )
+                        if (obj_lock := range_replace_lock(ctx.doc, hosts, check_sections=False)) is not None:
+                            raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
                     set_host_paragraphs(cell, new)
                     return
                 spans = redline_spans(ctx.doc) if recording else []
@@ -1455,6 +1462,8 @@ class TableSetCell(ToolWriterTableBase):
                 if cell.getType().value in ("VALUE", "FORMULA"):
                     if recording:
                         raise ToolExecutionError(_NUMBER_CELL_REFUSAL % (cell_name, name), code="CELL_VALUE_NOT_TRACKABLE")
+                    if (obj_lock := range_replace_lock(ctx.doc, [cell], check_sections=False)) is not None:
+                        raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
                     cell.setString(new)
                 else:
                     # One atomic op authored once, as index_refresh_toc_entry does: a cell replace

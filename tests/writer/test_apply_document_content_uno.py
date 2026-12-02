@@ -29,6 +29,7 @@ from tests.writer.doc_builders import (
     tagged_runs,
 )
 from tests.writer.roundtrip import roundtrip
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PAGE, AT_PARAGRAPH
 
 
@@ -3665,3 +3666,533 @@ def test_locked_undo_refusal_leaves_show_changes_off_uno(ctx, doc):
         assert doc.getText().getString() == text_before
         assert undo_titles(doc) == titles_before
         assert doc.getPropertyValue("ShowChanges") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_object_guard_refuses_across_all_replace_paths_uno(ctx, doc):
+    """Unrecorded selection, anchor, HTML old_content, regex, and full_document refuse and name objects."""
+    from plugin.doc.text_helpers import iter_elements
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    chart_clsid = "12DCAE26-281F-416F-a234-c3086127382e"
+
+    def _seed(kind: str):
+        doc.setPropertyValue("RecordChanges", False)
+        _clear_body(doc)
+        bms = doc.getBookmarks()
+        for name in list(bms.getElementNames()):
+            bms.getByName(name).dispose()
+        text.setString("Alpha beta gamma delta.")
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.goRight(len("Alpha "), False)
+        if kind == "comment":
+            ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+            ann.setPropertyValue("Author", "Alice")
+            ann.setPropertyValue("Content", "check")
+            text.insertTextContent(cur, ann, False)
+            return lambda: sum(
+                1 for f in iter_elements(doc.getTextFields().createEnumeration())
+                if f.supportsService("com.sun.star.text.textfield.Annotation")
+            ), "Alice"
+        if kind == "bookmark":
+            cur.goRight(len("beta"), True)
+            bm = doc.createInstance("com.sun.star.text.Bookmark")
+            bm.setName("_Ref4711")
+            text.insertTextContent(cur, bm, True)
+            return lambda: int(doc.getBookmarks().hasByName("_Ref4711")), "_Ref4711"
+        if kind == "footnote":
+            fn = doc.createInstance("com.sun.star.text.Footnote")
+            text.insertTextContent(cur, fn, False)
+            fn.setString("note body")
+            return lambda: doc.getFootnotes().getCount(), "Footnote"
+        if kind == "field":
+            fld = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+            text.insertTextContent(cur, fld, False)
+            return lambda: sum(1 for _ in iter_elements(doc.getTextFields().createEnumeration())), "TextField"
+        if kind == "content_control":
+            cur.goRight(len("beta"), True)
+            cc = doc.createInstance("com.sun.star.text.ContentControl")
+            text.insertTextContent(cur, cc, True)
+            return lambda: 1, "ContentControl"
+        if kind == "frame_aschar":
+            fr = doc.createInstance("com.sun.star.text.TextFrame")
+            fr.setName("BoxAsChar")
+            fr.setPropertyValue("AnchorType", AS_CHARACTER)
+            text.insertTextContent(cur, fr, False)
+            return lambda: doc.getTextFrames().getCount(), "BoxAsChar"
+        if kind == "frame_atchar":
+            fr = doc.createInstance("com.sun.star.text.TextFrame")
+            fr.setName("BoxAtChar")
+            fr.setPropertyValue("AnchorType", AT_CHARACTER)
+            text.insertTextContent(cur, fr, False)
+            return lambda: doc.getTextFrames().getCount(), "BoxAtChar"
+        if kind == "chart":
+            ch = doc.createInstance("com.sun.star.text.TextEmbeddedObject")
+            ch.setPropertyValue("CLSID", chart_clsid)
+            ch.setPropertyValue("AnchorType", AS_CHARACTER)
+            text.insertTextContent(cur, ch, False)
+            return lambda: doc.getEmbeddedObjects().getCount(), "embedded object"
+        raise AssertionError(kind)
+
+    with review_mode("off"):
+        for kind in ("comment", "bookmark", "footnote", "field", "content_control", "frame_aschar", "frame_atchar", "chart"):
+            count_fn, token = _seed(kind)
+            before_text = text.getString()
+            assert count_fn() == 1, kind
+
+            # 1. Selection replace (non-collapsed)
+            sel = text.createTextCursor()
+            sel.gotoStart(False)
+            sel.gotoEnd(True)
+            doc.getCurrentController().select(sel)
+            res_sel = tool.execute(tctx, target="selection", content="<p>Replaced</p>")
+            assert res_sel.get("code") == "OBJECT_IN_REPLACE_RANGE", (kind, res_sel)
+            assert token in res_sel.get("message", ""), (kind, token, res_sel)
+            assert count_fn() == 1 and text.getString() == before_text, kind
+
+            # 2. Anchors replace
+            res_anc = tool.execute(tctx, target="search", start_anchor="Alpha", end_anchor="delta.", content="Replaced")
+            assert res_anc.get("code") == "OBJECT_IN_ANCHOR_RANGE", (kind, res_anc)
+            assert token in res_anc.get("message", ""), (kind, token, res_anc)
+            assert count_fn() == 1 and text.getString() == before_text, kind
+
+            # 3. full_document replace
+            res_full = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+            assert res_full.get("code") == "OBJECT_IN_REPLACE_RANGE", (kind, res_full)
+            assert token in res_full.get("message", ""), (kind, token, res_full)
+            assert count_fn() == 1 and text.getString() == before_text, kind
+
+            # 4. regex HTML replace across the object
+            res_rex = tool.execute(tctx, target="search", old_content="Alpha.*delta\\.", content="<b>Replaced</b>", regex=True)
+            assert res_rex.get("code") == "OBJECT_IN_REPLACE_RANGE", (kind, res_rex)
+            assert token in res_rex.get("message", ""), (kind, token, res_rex)
+            assert count_fn() == 1 and text.getString() == before_text, kind
+
+        # 5. Literal old_content HTML replace over comment, bookmark, and AT_CHARACTER frame
+        for kind in ("comment", "bookmark", "frame_atchar"):
+            count_fn, token = _seed(kind)
+            before_text = text.getString()
+            res_html = tool.execute(
+                tctx,
+                target="search",
+                old_content="Alpha beta gamma",
+                content="Alpha <b>BETA</b> gamma",
+            )
+            assert res_html.get("code") == "OBJECT_IN_REPLACE_RANGE", (kind, res_html)
+            assert token in res_html.get("message", ""), (kind, token, res_html)
+            assert count_fn() == 1 and text.getString() == before_text, kind
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_replace_enclosing_toc_refused_uno(ctx, doc):
+    """HEADINGS-06: anchors or selection enclosing a table of contents refuse with DOCUMENT_INDEX."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    doc.setPropertyValue("RecordChanges", False)
+    _clear_body(doc)
+
+    cur = text.createTextCursor()
+    for idx, (line, style) in enumerate(
+        [("Doc title", "Standard"), ("", "Standard"), ("Alpha chapter", "Heading 1"), ("Body alpha.", "Text body")]
+    ):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("ParaStyleName", style)
+        text.insertString(cur, line, False)
+    paras = body_paragraphs(text)
+    toc = doc.createInstance("com.sun.star.text.ContentIndex")
+    toc.setPropertyValue("Title", "Table of Contents")
+    toc.setPropertyValue("CreateFromOutline", True)
+    text.insertTextContent(paras[1].getStart(), toc, False)
+    toc.update()
+    assert doc.getDocumentIndexes().getCount() == 1
+
+    with review_mode("off"):
+        # 1. Anchors on either side of the TOC
+        res_anc = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="Doc title",
+            end_anchor="Body alpha.",
+            content="<p>Replaced</p>",
+        )
+        assert res_anc.get("code") == "DOCUMENT_INDEX", res_anc
+        assert doc.getDocumentIndexes().getCount() == 1
+
+        # 2. Selection spanning the TOC: replace refuses DOCUMENT_INDEX, while non-replace formatting succeeds.
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        doc.getCurrentController().select(sel)
+        res_sel = tool.execute(tctx, target="selection", content="<p>Replaced</p>")
+        assert res_sel.get("code") == "DOCUMENT_INDEX", res_sel
+        assert doc.getDocumentIndexes().getCount() == 1
+
+        from plugin.writer.styles import StyleFormatText
+
+        res_fmt = StyleFormatText().execute(
+            tctx, target="selection", properties={"CharFontName": "Liberation Sans", "CharHeight": 11}
+        )
+        assert res_fmt.get("status") == "ok", res_fmt
+        assert doc.getDocumentIndexes().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_replace_hidden_linked_and_section_boundary_refused_uno(ctx, doc):
+    """PAGE-04 and PAGE-05: crossing into/enclosing hidden, linked, or plain sections refuses cleanly."""
+    import os
+    import tempfile
+    from plugin.framework.uno_context import create_property_value
+    from plugin.tests.testing_utils import TestingFactory
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    with review_mode("off"):
+        # 1. PAGE-04: range crossing into a hidden section refuses with HIDDEN_SECTION.
+        doc.setPropertyValue("RecordChanges", False)
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        for idx, line in enumerate(["Before hide", "Hidden one", "Hidden two", "After hide"]):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+        paras = body_paragraphs(text)
+        sec_cur = text.createTextCursorByRange(paras[1].getStart())
+        sec_cur.gotoRange(paras[2].getEnd(), True)
+        sec_hide = doc.createInstance("com.sun.star.text.TextSection")
+        sec_hide.setName("SecHide")
+        sec_hide.setPropertyValue("IsVisible", False)
+        text.insertTextContent(sec_cur, sec_hide, True)
+
+        res_into_hide = tool.execute(
+            tctx,
+            target="search",
+            old_content="Before hide\nHidden one",
+            content=["<p>Ahead of hide</p>", "<p>Hidden one</p>"],
+        )
+        assert res_into_hide.get("code") == "HIDDEN_SECTION", res_into_hide
+        assert "SecHide" in res_into_hide.get("message", ""), res_into_hide
+        assert doc.getTextSections().getByName("SecHide").getPropertyValue("IsVisible") is False
+
+        res_enclose_hide = tool.execute(
+            tctx,
+            target="search",
+            start_anchor="Before hide",
+            end_anchor="After hide",
+            content="<p>Replaced</p>",
+        )
+        assert res_enclose_hide.get("code") == "HIDDEN_SECTION", res_enclose_hide
+        assert "SecHide" in res_enclose_hide.get("message", ""), res_enclose_hide
+
+        # 2. PAGE-05: range crossing into or out of a plain section refuses with SECTION_BOUNDARY.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        for idx, line in enumerate(["Intro para", "Plain one", "Plain two", "Tail para"]):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+        paras = body_paragraphs(text)
+        sec_cur = text.createTextCursorByRange(paras[1].getStart())
+        sec_cur.gotoRange(paras[2].getEnd(), True)
+        sec_plain = doc.createInstance("com.sun.star.text.TextSection")
+        sec_plain.setName("SecPlain")
+        text.insertTextContent(sec_cur, sec_plain, True)
+
+        res_into = tool.execute(
+            tctx,
+            target="search",
+            old_content="Intro para\nPlain one",
+            content=["<p>Intro para</p>", "<p>Plain 1ne</p>"],
+        )
+        assert res_into.get("code") == "SECTION_BOUNDARY", res_into
+        assert "SecPlain" in res_into.get("message", ""), res_into
+
+        res_out = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain two\nTail para",
+            content=["<p>Plain 2wo</p>", "<p>Tail para</p>"],
+        )
+        assert res_out.get("code") == "SECTION_BOUNDARY", res_out
+        assert "SecPlain" in res_out.get("message", ""), res_out
+
+        # Editing strictly inside the plain section still succeeds.
+        res_inside = tool.execute(
+            tctx,
+            target="search",
+            old_content="Plain one",
+            content="Plain 1ne",
+        )
+        assert res_inside.get("status") == "ok", res_inside
+
+        # 3. PAGE-05: range enclosing a linked section refuses with LINKED_SECTION.
+        fd, src_path = tempfile.mkstemp(suffix=".odt")
+        os.close(fd)
+        src_url = uno.systemPathToFileUrl(src_path)
+        try:
+            with TestingFactory.native_doc(ctx, doc_type="writer", reuse=False) as source:
+                source.getText().setString("Linked source text.")
+                source.storeToURL(src_url, (create_property_value("FilterName", "writer8"),))
+            _clear_body(doc)
+            cur = text.createTextCursor()
+            for idx, line in enumerate(["Before link", "Holder", "After link"]):
+                if idx:
+                    text.insertControlCharacter(cur, 0, False)
+                text.insertString(cur, line, False)
+            paras = body_paragraphs(text)
+            sec_cur = text.createTextCursorByRange(paras[1].getStart())
+            sec_cur.gotoRange(paras[1].getEnd(), True)
+            sec_lnk = doc.createInstance("com.sun.star.text.TextSection")
+            sec_lnk.setName("SecLink")
+            text.insertTextContent(sec_cur, sec_lnk, True)
+            link = uno.createUnoStruct("com.sun.star.text.SectionFileLink")
+            link.FileURL = src_url
+            link.FilterName = "writer8"
+            sec_lnk.setPropertyValue("FileLink", link)
+
+            res_lnk = tool.execute(
+                tctx,
+                target="search",
+                start_anchor="Before link",
+                end_anchor="After link",
+                content="<p>Replaced</p>",
+            )
+            assert res_lnk.get("code") == "LINKED_SECTION", res_lnk
+            assert "SecLink" in res_lnk.get("message", ""), res_lnk
+            assert doc.getTextSections().hasByName("SecLink")
+        finally:
+            if os.path.exists(src_path):
+                os.unlink(src_path)
+
+        # 4. PAGE-05-nested: replacing across a nested plain section inside an outer section refuses.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        for idx, line in enumerate(["Outer one", "Inner one", "Outer two"]):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+        paras = body_paragraphs(text)
+        outer_cur = text.createTextCursorByRange(paras[0].getStart())
+        outer_cur.gotoRange(paras[2].getEnd(), True)
+        sec_outer = doc.createInstance("com.sun.star.text.TextSection")
+        sec_outer.setName("SecOuter")
+        text.insertTextContent(outer_cur, sec_outer, True)
+
+        paras = body_paragraphs(text)
+        inner_cur = text.createTextCursorByRange(paras[1].getStart())
+        inner_cur.gotoRange(paras[1].getEnd(), True)
+        sec_inner = doc.createInstance("com.sun.star.text.TextSection")
+        sec_inner.setName("SecInner")
+        text.insertTextContent(inner_cur, sec_inner, True)
+
+        res_nested = tool.execute(
+            tctx,
+            target="search",
+            old_content="Outer one\nInner one\nOuter two",
+            content=["<p>Outer one</p>", "<p>Inner 1ne</p>", "<p>Outer two</p>"],
+        )
+        assert res_nested.get("code") == "SECTION_BOUNDARY", res_nested
+        assert "SecInner" in res_nested.get("message", ""), res_nested
+        assert doc.getTextSections().hasByName("SecInner")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_empty_replace_keeps_table_with_picture_or_frame_cell_uno(ctx, doc):
+    """TABLES-07: clearing the only text in a table keeps the table when another cell holds a picture or frame."""
+    import os
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    img_path = _write_tiny_png()
+    try:
+        with review_mode("off"):
+            for mode in ("pic_aschar", "pic_atpara", "frame_aschar"):
+                doc.setPropertyValue("RecordChanges", False)
+                _clear_body(doc)
+                tbl = doc.createInstance("com.sun.star.text.TextTable")
+                tbl.initialize(1, 2)
+                text.insertTextContent(text.getStart(), tbl, False)
+                tbl.getCellByName("A1").setString("Signature:")
+                b1 = tbl.getCellByName("B1")
+                b1.setString("")
+                if mode.startswith("pic_"):
+                    g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+                    g.setName("SigPic")
+                    g.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+                    g.setPropertyValue("AnchorType", AS_CHARACTER if mode == "pic_aschar" else AT_PARAGRAPH)
+                    g.setPropertyValue("Width", 400)
+                    g.setPropertyValue("Height", 400)
+                    b1.insertTextContent(b1.getStart(), g, False)
+                else:
+                    fr = doc.createInstance("com.sun.star.text.TextFrame")
+                    fr.setName("SigFrame")
+                    fr.setPropertyValue("AnchorType", AS_CHARACTER)
+                    b1.insertTextContent(b1.getStart(), fr, False)
+
+                res = tool.execute(tctx, target="search", old_content="Signature:", content="")
+                assert res.get("status") == "ok", (mode, res)
+                assert "table_deleted" not in res, (mode, res)
+                assert doc.getTextTables().getCount() == 1, mode
+                assert tbl.getCellByName("A1").getString() == "", mode
+                if mode.startswith("pic_"):
+                    assert doc.getGraphicObjects().getCount() == 1, mode
+                else:
+                    assert doc.getTextFrames().getCount() == 1, mode
+    finally:
+        if os.path.exists(img_path):
+            os.unlink(img_path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_bookmark_boundaries_and_goback_uno(ctx, doc):
+    """Plain-text replaces respect half-open point-bookmark bounds, exempt _GoBack, and refuse range-bookmark drops."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    def _seed(body: str) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        _clear_body(doc)
+        bms = doc.getBookmarks()
+        for name in list(bms.getElementNames()):
+            bms.getByName(name).dispose()
+        text.setString(body)
+
+    def _add_point_bm(name: str, offset: int) -> None:
+        c = text.createTextCursor()
+        c.gotoStart(False)
+        if offset:
+            c.goRight(offset, False)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName(name)
+        text.insertTextContent(c, bm, False)
+
+    def _add_range_bm(name: str, start: int, length: int) -> None:
+        c = text.createTextCursor()
+        c.gotoStart(False)
+        if start:
+            c.goRight(start, False)
+        c.goRight(length, True)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName(name)
+        text.insertTextContent(c, bm, True)
+
+    with review_mode("off"):
+        # 1. Word's _GoBack point bookmark never blocks ordinary deletes (start, inside, or after).
+        for pos in (3, 5, 7):
+            _seed("Do not pay today.")
+            _add_point_bm("_GoBack", pos)
+            res = tool.execute(tctx, target="search", old_content="Do not pay today.", content="Do pay today.")
+            assert res.get("status") == "ok", (pos, res)
+            assert body_texts(text) == ["Do pay today."]
+
+        # 2. User point bookmark strictly at i2 (right after deleted "not ", mid-paragraph) survives in Writer.
+        _seed("Do not pay today.")
+        _add_point_bm("KeepAfterNot", 7)
+        res_keep = tool.execute(tctx, target="search", old_content="Do not pay today.", content="Do pay today.")
+        assert res_keep.get("status") == "ok", res_keep
+        assert body_texts(text) == ["Do pay today."]
+        assert doc.getBookmarks().hasByName("KeepAfterNot")
+
+        # 3. User point bookmark at i1 (start of deleted "not ") or inside it refuses naming the bookmark.
+        for pos in (3, 5):
+            _seed("Do not pay today.")
+            _add_point_bm("AtOrInNot", pos)
+            res_ref = tool.execute(tctx, target="search", old_content="Do not pay today.", content="Do pay today.")
+            assert res_ref.get("code") == "OBJECT_IN_REPLACE_RANGE", (pos, res_ref)
+            assert "AtOrInNot" in res_ref.get("message", ""), res_ref
+            assert doc.getBookmarks().hasByName("AtOrInNot")
+            assert body_texts(text) == ["Do not pay today."]
+
+        # 4. User point bookmark at paragraph end (i2 == para_len) is deleted by Writer's lcl_Lower, so refuse.
+        _seed("Do pay today.")
+        _add_point_bm("AtParaEnd", len("Do pay today."))
+        res_end = tool.execute(tctx, target="search", old_content="Do pay today.", content="Do pay")
+        assert res_end.get("code") == "OBJECT_IN_REPLACE_RANGE", res_end
+        assert "AtParaEnd" in res_end.get("message", ""), res_end
+        assert doc.getBookmarks().hasByName("AtParaEnd")
+        assert body_texts(text) == ["Do pay today."]
+
+        # 5. Range bookmark: editing inside succeeds, while deleting or strictly crossing both ends refuses.
+        _seed("Alpha the Goods tail")
+        _add_range_bm("_Ref500", len("Alpha "), len("the Goods"))
+        res_in = tool.execute(tctx, target="search", old_content="Alpha the Goods tail", content="Alpha the Products tail")
+        assert res_in.get("status") == "ok", res_in
+        assert doc.getBookmarks().getByName("_Ref500").getAnchor().getString() == "the Products"
+
+        res_del = tool.execute(tctx, target="search", old_content="Alpha the Products tail", content="Alpha  tail")
+        assert res_del.get("code") == "OBJECT_IN_REPLACE_RANGE", res_del
+        assert "_Ref500" in res_del.get("message", ""), res_del
+        assert doc.getBookmarks().hasByName("_Ref500")
+
+        res_cross = tool.execute(tctx, target="search", old_content="Alpha the Products tail", content="Replaced")
+        assert res_cross.get("code") == "OBJECT_IN_REPLACE_RANGE", res_cross
+        assert "_Ref500" in res_cross.get("message", ""), res_cross
+        assert doc.getBookmarks().hasByName("_Ref500")
+
+
+@native_test
+@with_native_doc("writer")
+def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_uno(ctx, doc):
+    import base64
+    import os
+    import tempfile
+    from plugin.framework.config import get_config, save
+    from plugin.writer.html_export import document_to_content
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    tctx = native_writer_tool_context(doc, ctx)
+    flag = "doc.agent_edit_review_mode"
+    prev = get_config(flag)
+    try:
+        save({flag: "off"})
+        _clear_body(doc)
+        text = doc.getText()
+        cur = text.createTextCursor()
+        text.insertString(cur, "First para.", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        para2_start = cur.getEnd()
+        text.insertString(cur, "Second para.", False)
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        text.insertString(cur, "Third para.", False)
+
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+            f.write(png)
+            img_path = f.name
+        try:
+            g = doc.createInstance("com.sun.star.text.TextGraphicObject")
+            g.setPropertyValue("GraphicURL", uno.systemPathToFileUrl(img_path))
+            g.setPropertyValue("AnchorType", AT_PARAGRAPH)
+            g.setPropertyValue("Width", 500)
+            g.setPropertyValue("Height", 500)
+            g.setName("Pic1")
+            text.insertTextContent(para2_start, g, False)
+        finally:
+            os.unlink(img_path)
+
+        res_err = ApplyDocumentContent().execute(tctx, target="full_document", content="<p>New body.</p>")
+        assert res_err.get("status") == "error", res_err
+        assert res_err.get("code") == "OBJECT_IN_REPLACE_RANGE", res_err
+        assert "Pic1" in res_err.get("message", ""), res_err
+        assert doc.getGraphicObjects().getCount() == 1
+
+        carried = document_to_content(doc, ctx, scope="full", include_images=False)
+        res_ok = ApplyDocumentContent().execute(tctx, target="full_document", content=carried)
+        assert res_ok.get("status") == "ok", res_ok
+        assert doc.getGraphicObjects().getCount() == 1
+    finally:
+        save({flag: prev})
