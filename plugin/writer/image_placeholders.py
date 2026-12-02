@@ -222,6 +222,8 @@ def carried_image_names(content: str) -> frozenset[str]:
     """Return unescaped picture names carried as frame wrappers in *content*."""
     if not content or "<img" not in content.lower():
         return frozenset()
+    # StarWriter inserts nothing for an <img> with no src/data (sw/source/filter/html/htmlgrin.cxx:465),
+    # so such a wrapper does not carry the picture; \s in _IMG_SRC_ATTR_RE keeps data-src out.
     return frozenset(
         html_mod.unescape(m.group(2))
         for m in _FRAME_IMAGE_RE.finditer(content)

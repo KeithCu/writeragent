@@ -898,6 +898,8 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         # IsCurrentlyVisible so conditional sections are also guarded even when currently shown:
         # their condition can flip.
         is_vis = bool(uno_read(lambda: section.getPropertyValue("IsVisible"), True))
+        # Kinds that lock every caller (protected, linked) come before hidden_section, which
+        # locks only replacements, so a hidden section still reports its stronger lock.
         if is_prot:
             if doc_idx is not None:
                 _add(RangeObject("index", f"index {name!r}", name, "PROTECTED_SECTION"))
@@ -933,6 +935,8 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         is_prot = bool(uno_read(lambda: section.getPropertyValue("IsProtected"), False))
         # Same deliberate IsVisible check as above for conditional sections.
         is_vis = bool(uno_read(lambda: section.getPropertyValue("IsVisible"), True))
+        # Kinds that lock every caller (protected) come before replace-only hidden_section
+        # so a hidden protected section still reports PROTECTED_SECTION.
         if doc_idx is not None:
             idx_name = _index_name(doc_idx, name)
             _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
@@ -1128,7 +1132,11 @@ _ANCHOR_ID_RE = re.compile(r'<a\b[^>]*?\s(?:id|name)\s*=\s*["\']([^"\']+)["\']',
 
 
 def _carried_anchor_ids(content: str) -> frozenset[str]:
-    """Bookmark names carried as ``<a id="...">`` / ``<a name="...">`` in replacement HTML."""
+    """Bookmark names carried as ``<a id="...">`` / ``<a name="...">`` in replacement HTML.
+
+    ``_ANCHOR_ID_RE`` requires whitespace before ``id``/``name`` so ``data-id`` (which creates
+    no bookmark) is excluded.
+    """
     if not content or "<a" not in content.lower():
         return frozenset()
     return frozenset(html_lib.unescape(m.group(1)) for m in _ANCHOR_ID_RE.finditer(content))
@@ -1151,6 +1159,9 @@ def range_replace_lock(
     reported with their dedicated codes (``DOCUMENT_INDEX``, ``HIDDEN_SECTION``,
     ``PROTECTED_SECTION``, ``LINKED_SECTION``, ``SECTION_BOUNDARY``); inline objects that
     *content* does not carry back are refused with *code* naming every distinct object found.
+    Fields and formulas are matched per instance because import recreates one object per
+    carried span or formula; ruby stays a boolean because Writer reports both a start and an
+    end ``Ruby`` portion per annotation.
     """
     objects: list[RangeObject] = []
     for rng in ranges:
@@ -3279,7 +3290,7 @@ class _BookmarkSpan(NamedTuple):
     label: str
     start: int
     end: int
-    whole: bool = True
+    whole: bool = True  # False when one end lies outside this clipped paragraph
 
 
 class _ParsedPara(NamedTuple):
@@ -3413,6 +3424,8 @@ def _check_bookmark_edit_hazard(parsed: _ParsedPara, i1: int, i2: int, new_sub: 
     """
     end_is_para_end = parsed.ends_at_para_end and i2 == len(parsed.text)
     for bm in parsed.bookmarks:
+        # Partial spans have their other end outside this clip: port enumeration includes marks at
+        # both clip edges (unoportenum.cxx:599-607), so an in-clip edit only shrinks the bookmark.
         if not bm.whole:
             continue
         if bm.start == bm.end:

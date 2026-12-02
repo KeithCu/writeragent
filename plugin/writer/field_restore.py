@@ -172,7 +172,7 @@ def restorable_field_title(field: Any) -> str:
 
 
 def _iter_rewritable_field_spans(html: str) -> Iterator[tuple[int, int, str, dict[str, str]]]:
-    """Yield ``(start, end, title, attrs)`` for each non-nested, closed restorable field span."""
+    """Yield ``(start, end, title, attrs)`` for each closed restorable field span not nested inside an earlier yielded span (the spans the rewrite replaces)."""
     if not html or not _FIELD_SPAN_OPEN_RE.search(html):
         return
 

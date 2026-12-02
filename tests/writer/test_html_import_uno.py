@@ -5445,6 +5445,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
     assert doc.getBookmarks().hasByName("BM")
 
     assert replace_preserving_format(doc, _span(0, 4), "WXYZ") is True
+    assert body_texts(text) == ["WXYZ"]
     assert doc.getBookmarks().hasByName("BM")
 
     # 2. Range bookmark over "cde" inside "abcdef": deleting "c" shrinks it; deleting "cde" refuses.
