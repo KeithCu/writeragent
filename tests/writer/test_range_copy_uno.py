@@ -667,7 +667,7 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     full = GetDocumentContent().execute(tool_ctx, scope="full")
     assert full.get("status") == "ok", full
-    assert 'href="#a_9_Clause"' in full["content"], full["content"]
+    assert 'href="#9 Clause"' in full["content"], full["content"]
     seq_href = f'href="#refExhibit{seq_val}"'
     assert seq_href in full["content"], full["content"]
 
@@ -677,9 +677,9 @@ def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc:
         tool_ctx, scope="range", start=first_two_len, end=full["document_length"]
     )
     assert rng.get("status") == "ok", rng
-    assert "See Exhibit 3 end." in rng["content"], rng["content"]
-    assert "See Exhibit 1 end." not in rng["content"], rng["content"]
-    assert 'href="#a_9_Clause"' in rng["content"], rng["content"]
+    assert "See Exhibit 3 end." in rng["content"], rng
+    assert "See Exhibit 1 end." not in rng["content"], rng
+    assert 'href="#9 Clause"' in rng["content"], rng["content"]
     assert seq_href in rng["content"], rng["content"]
     assert 'href="#Exhibit"' not in rng["content"], rng["content"]
     assert "Error: Reference source not found" not in rng["content"], rng["content"]

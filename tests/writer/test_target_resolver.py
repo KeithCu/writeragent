@@ -106,7 +106,7 @@ def test_search_miss_includes_closest_mismatch(monkeypatch):
     monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: None)
     monkeypatch.setattr(
         "plugin.writer.target_resolver.search_mod.search_closest_mismatch",
-        lambda doc, s, lenient=True: {"message": "closest match starts 'needle…', differs at character 3: l vs x", "closest_match": "needle…", "diff_at": 3},
+        lambda doc, s, lenient=True, hay=None: {"message": "closest match starts 'needle…', differs at character 3: l vs x", "closest_match": "needle…", "diff_at": 3},
     )
     with pytest.raises(ValueError) as exc_info:
         resolve_target_cursor(ctx, "search", "needle")
