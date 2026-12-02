@@ -745,12 +745,13 @@ class RangeObject(NamedTuple):
       ``reference_mark``, ``index_mark``, ``metadata``, ``ruby``.
     - Always-blocking section hazards: ``index`` (protected index at an endpoint),
       ``protected_section``, ``linked_section`` (at an endpoint).
-    - Replace-only section hazards (enforced when ``replacing=True``): ``enclosed_index``,
+    - Replace-only section hazards (enforced when ``replacing=True``): ``replace_index``
+      (an unprotected index at an endpoint, or any index enclosed by the range),
       ``hidden_section``, ``enclosed_linked_section``, ``section_boundary``,
-      ``nested_section`` (plain section with a parent section wholly enclosed by the range).
+      ``nested_section`` (plain section whose parent section surrounds the range).
     - Informational only (recorded in the inventory, does not block on its own):
-      ``enclosed_section`` (top-level unprotected, visible, unlinked plain section wholly
-      enclosed by the range).
+      ``enclosed_section`` (unprotected, visible, unlinked plain section wholly
+      enclosed by the range, including a nested one whose parent is also wholly enclosed).
 
     ``label`` names the object for tool messages; ``name`` is the underlying
     object/section/field-title name when known.
@@ -768,7 +769,7 @@ _EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
 _CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
 _SECTION_LOCK_KINDS = frozenset((
     "index",
-    "enclosed_index",
+    "replace_index",
     "protected_section",
     "hidden_section",
     "linked_section",
@@ -908,7 +909,7 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
             _add(RangeObject("linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
         elif doc_idx is not None:
             idx_name = _index_name(doc_idx, name)
-            _add(RangeObject("enclosed_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
+            _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
 
     text = uno_read(lambda: text_range.getText(), None)
     if text is None or uno_read(lambda: text.compareRegionStarts(start, end), 0) == 0:
@@ -934,7 +935,7 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         is_vis = bool(uno_read(lambda: section.getPropertyValue("IsVisible"), True))
         if doc_idx is not None:
             idx_name = _index_name(doc_idx, name)
-            _add(RangeObject("enclosed_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
+            _add(RangeObject("replace_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
         elif not is_vis:
             _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
         elif is_prot:
@@ -942,10 +943,14 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         elif _is_linked(section):
             _add(RangeObject("enclosed_linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
         elif name not in start_names and name not in end_names:
-            # A nested plain section enclosed by a replace inside its parent section would be
-            # deleted; a top-level unprotected plain section enclosed by Select-All is kept
-            # informational so replacing the whole unprotected body still succeeds.
-            if uno_read(lambda: section.getParentSection(), None) is not None:
+            # A nested plain section whose parent surrounds the range would be deleted while
+            # its outer section survives; when its parent is also wholly enclosed (e.g.
+            # Select-All over an unprotected body), both stay informational so whole-body
+            # replacement still succeeds.
+            parent = uno_read(lambda: section.getParentSection(), None)
+            if parent is not None and uno_read(
+                lambda: parent.getName() in start_names and parent.getName() in end_names, False
+            ):
                 _add(RangeObject("nested_section", f"nested section {name!r}", name, "SECTION_BOUNDARY"))
             else:
                 _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
@@ -1069,7 +1074,7 @@ def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: boo
                 "the next index update rebuilds from the headings; nothing was changed. Edit the "
                 "heading itself, or change one row with index_refresh_toc_entry, "
                 "index_insert_toc_entry or index_delete_toc_entry."))
-        if replacing and obj.kind == "enclosed_index":
+        if replacing and obj.kind == "replace_index":
             return EditLock("DOCUMENT_INDEX", obj.name, (
                 f"The edit spans or encloses the index {obj.name!r} (such as a table of contents), which "
                 "replacing would delete or turn into plain text; nothing was changed. Edit text on one "
@@ -1462,7 +1467,11 @@ def _starts_new_page(cursor: Any) -> bool:
 
 
 def _drop_leftover_paragraph(
-    leftover: Any, *, merge_forward_after_table: bool, model: Any = None
+    leftover: Any,
+    *,
+    merge_forward_after_table: bool,
+    model: Any = None,
+    first_imported: Any = None,
 ) -> None:
     """Drop the empty paragraph *leftover* left at the import point.
 
@@ -1517,15 +1526,19 @@ def _drop_leftover_paragraph(
         # Deleting the preceding break spans two paragraphs, so Writer's isDeleteMark
         # (sw/source/core/doc/docbm.cxx:1025-1029) drops CrossRefHeadingBookmark /
         # CrossRefNumItemBookmark from the empty leftover paragraph; re-anchor them at
-        # offset 0 of the joined paragraph so existing GetReference fields keep resolving.
+        # offset 0 of the first imported paragraph so existing GetReference fields keep
+        # pointing at the heading even when the replacement HTML adds trailing blocks.
         bms = uno_read(lambda: model.getBookmarks(), None)
         if bms is not None:
-            leftover.gotoStartOfParagraph(False)
+            target_cur = leftover.getText().createTextCursorByRange(
+                first_imported.getStart() if first_imported is not None else leftover.getStart()
+            )
+            target_cur.gotoStartOfParagraph(False)
             for bm_name in crossref_bms:
                 if not uno_read(lambda: bms.hasByName(bm_name), True):
                     bm = model.createInstance("com.sun.star.text.Bookmark")
                     bm.setName(bm_name)
-                    leftover.getText().insertTextContent(leftover, bm, False)
+                    leftover.getText().insertTextContent(target_cur, bm, False)
     if joined or not merge_forward_after_table or not at_paragraph_start:
         return
     # Joining backward keeps bookmarks, whereas merging forward deletes the
@@ -1871,10 +1884,12 @@ def _import_and_drop_leftover(
     paragraph, leaving a blank paragraph behind unless dropped.
     """
     text_obj = cursor.getText()
+    start_anchor = _insert_start_anchor(text_obj, cursor)
     leftover = text_obj.createTextCursorByRange(cursor.getStart())
     report = _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
     # The import added nothing (<p></p>): the emptied paragraph is what the content asked for.
     if report.added_content:
+        first_imported = _insert_start_from_anchor(text_obj, start_anchor, cursor)
         # Untracked: the leftover break is part of the fresh absorb paragraph, and a tracked
         # delete of it joins paragraphs on Accept. When merge_forward_after_table is True and
         # content has a table, the helper merges the leftover forward into the first deleted
@@ -1884,6 +1899,7 @@ def _import_and_drop_leftover(
                 leftover,
                 merge_forward_after_table=merge_forward_after_table and "<table" in content.lower(),
                 model=model,
+                first_imported=first_imported,
             )
     return report
 

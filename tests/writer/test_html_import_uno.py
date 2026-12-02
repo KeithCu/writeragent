@@ -1767,7 +1767,17 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         cur.setPropertyValue("ParaStyleName", "Standard")
         text.insertString(cur, "Body text", False)
 
-        # Single-paragraph HTML replace keeps CrossRefHeadingBookmark in Writer (docbm.cxx:1025-1029)
+        def _crossref_para_text(bm_name: str) -> str:
+            # CrossRefBookmark::IsExpanded() is always false (crossrefbookmark.hxx:49), so
+            # getAnchor() is collapsed at offset 0 of its heading paragraph.
+            anchor = doc.getBookmarks().getByName(bm_name).getAnchor()
+            assert anchor.getString() == ""
+            pcur = anchor.getText().createTextCursorByRange(anchor.getStart())
+            assert pcur.isStartOfParagraph()
+            pcur.gotoEndOfParagraph(True)
+            return str(pcur.getString())
+
+        # Single-paragraph HTML replace keeps CrossRefHeadingBookmark on the renamed heading
         # and drops the leftover empty paragraph cleanly.
         res = ApplyDocumentContent().execute(
             tctx,
@@ -1778,6 +1788,20 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         assert res.get("status") == "ok", res
         assert body_texts(doc.getText()) == ["Renamed Heading", "Body text"]
         assert doc.getBookmarks().hasByName("__RefHeading___1")
+        assert _crossref_para_text("__RefHeading___1") == "Renamed Heading"
+
+        # Two-block HTML replace re-anchors CrossRefHeadingBookmark on the first imported block
+        # (the heading), not on the trailing body paragraph.
+        res_two = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Renamed Heading",
+            content=['<h1 data-lo-style="Heading 1">Fees</h1>', "<p>All fees are net 30.</p>"],
+        )
+        assert res_two.get("status") == "ok", res_two
+        assert body_texts(doc.getText()) == ["Fees", "All fees are net 30.", "Body text"]
+        assert doc.getBookmarks().hasByName("__RefHeading___1")
+        assert _crossref_para_text("__RefHeading___1") == "Fees"
 
         # By contrast, a plain user range bookmark on a heading IS deleted/collapsed by HTML replace,
         # so untracked HTML replace refuses naming it.
@@ -1792,14 +1816,14 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         res_refused = ApplyDocumentContent().execute(
             tctx,
             target="search",
-            old_content="Renamed Heading",
+            old_content="Fees",
             content=['<h1 data-lo-style="Heading 1">Other Heading</h1>'],
         )
         assert res_refused.get("status") == "error", res_refused
         assert res_refused.get("code") == "OBJECT_IN_REPLACE_RANGE", res_refused
         assert "UserHeadingMark" in res_refused.get("message", ""), res_refused
         assert doc.getBookmarks().hasByName("UserHeadingMark")
-        assert body_texts(doc.getText()) == ["Renamed Heading", "Body text"]
+        assert body_texts(doc.getText()) == ["Fees", "All fees are net 30.", "Body text"]
         # Remove the range bookmark before @roundtrip's full_document write-back.
         doc.getBookmarks().getByName("UserHeadingMark").dispose()
     finally:

@@ -2,7 +2,7 @@
 import itertools
 from contextlib import contextmanager
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
@@ -418,7 +418,9 @@ def test_full_document_in_review_mode_imports_into_a_fresh_paragraph(content, ex
     cursor = text.createTextCursor.return_value
     text.insertControlCharacter.assert_called_once_with(cursor, 0, False)
     cursor.goLeft.assert_called_once_with(1, False)
-    drop_leftover.assert_called_once_with(leftover, merge_forward_after_table=expected_merge, model=model)
+    drop_leftover.assert_called_once_with(
+        leftover, merge_forward_after_table=expected_merge, model=model, first_imported=ANY
+    )
 
 
 def test_full_document_without_review_imports_in_place():
@@ -3224,20 +3226,15 @@ def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing(
     assert lock_cross.code == "SECTION_BOUNDARY"
     assert "SecPlain" in lock_cross.message
 
-    # 5. Enclosed nested plain section -> SECTION_BOUNDARY when replacing=True, None when False (PAGE-05-nested).
+    # 5. Enclosed nested plain section -> SECTION_BOUNDARY when replacing inside its parent,
+    # None when replacing=False or when its parent is also wholly enclosed (Select-All) (PAGE-05-nested).
     outer_sec = _make_section("SecOuter", anchor_text=body_text)
     inner_sec = _make_section("SecInner", anchor_text=body_text, parent=outer_sec)
+    nested_doc = _doc_with({"SecOuter": outer_sec, "SecInner": inner_sec})
     with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        assert html_import.section_lock(
-            _doc_with({"SecOuter": outer_sec, "SecInner": inner_sec}),
-            _rng(outer_sec, outer_sec),
-            replacing=False,
-        ) is None
-        lock_nested = html_import.section_lock(
-            _doc_with({"SecOuter": outer_sec, "SecInner": inner_sec}),
-            _rng(outer_sec, outer_sec),
-            replacing=True,
-        )
+        assert html_import.section_lock(nested_doc, _rng(outer_sec, outer_sec), replacing=False) is None
+        lock_nested = html_import.section_lock(nested_doc, _rng(outer_sec, outer_sec), replacing=True)
+        assert html_import.section_lock(nested_doc, _rng(None, None), replacing=True) is None
     assert lock_nested is not None
     assert lock_nested.code == "SECTION_BOUNDARY"
     assert "SecInner" in lock_nested.message

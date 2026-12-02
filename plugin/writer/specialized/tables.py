@@ -646,7 +646,11 @@ def _cell_content(cell: Any) -> str | None:
     if normalize_linebreaks(cell.getString()).strip("\n"):
         return _TEXT_CONTENT
     objs = inventory_range_objects(None, cell, check_sections=False, include_paragraph_anchored=True)
-    return objs[0].label if objs else None
+    if not objs:
+        return None
+    label = objs[0].label
+    article = "an" if label[:1].lower() in "aeiou" else "a"
+    return f"{article} {label}"
 
 
 def _protected_cells(table: Any, names: list[str]) -> list[str]:
