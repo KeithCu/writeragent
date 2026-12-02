@@ -1239,16 +1239,20 @@ def _typed_property_value(prop_name: str, value: Any) -> Any:
     """Wrap sequence-of-struct values in uno.Any so PyUNO passes a typed sequence."""
     if prop_name == "ParaTabStops" and isinstance(value, tuple):
         return uno_any("[]com.sun.star.style.TabStop", value)
+    if prop_name == "ParaStyleConditions" and isinstance(value, tuple):
+        return uno_any("[]com.sun.star.beans.NamedValue", value)
     return value
 
 
 def _set_style_property(style: Any, prop_name: str, value: Any) -> None:
     """setPropertyValue that also handles sequence-of-struct properties.
 
-    PyUNO passes a Python tuple of structs as a generic sequence, and Writer refuses it
-    for ParaTabStops with a bare IllegalArgumentException. The property needs the
-    typed sequence ``[]com.sun.star.style.TabStop``, which only uno.invoke with a
-    uno.Any can express (a plain uno.Any argument is rejected outside uno.invoke).
+    PyUNO passes a Python tuple of structs as a generic sequence, which Writer refuses
+    with a bare IllegalArgumentException for ``ParaTabStops`` and ``ParaStyleConditions``
+    (``SwXStyle::SetPropertyValue<FN_UNO_PARA_STYLE_CONDITIONS>`` at
+    ``sw/source/core/unocore/unostyle.cxx:1876`` requires ``Sequence<NamedValue>``).
+    Both need a typed sequence via ``uno.invoke`` with ``uno.Any`` (a plain ``uno.Any``
+    argument is rejected outside ``uno.invoke``).
     """
     typed = _typed_property_value(prop_name, value)
     if typed is not value:
@@ -2531,7 +2535,7 @@ class StyleCreate(ToolWriterStyleBase):
         "properties": {
             "style": {"type": "string", "description": "Name of the new style."},
             "family": enum_param(_TEXT_STYLE_FAMILIES, "Style family.", default="ParagraphStyles"),
-            "parent_style": {"type": "string", "description": "Name of the style to inherit from (e.g. 'Standard', 'Default Paragraph Style')."},
+            "parent_style": {"type": "string", "description": "Name of the style to inherit from (programmatic name, e.g. 'Standard', 'Text body')."},
             "property_updates": {
                 "type": "object",
                 "description": "Initial properties to set on the style.",
@@ -2539,7 +2543,7 @@ class StyleCreate(ToolWriterStyleBase):
             },
             "conditional_rules": {
                 "type": "array",
-                "description": "Optional conditional rules (ParagraphStyles only).",
+                "description": "Optional conditional rules (ParagraphStyles only; rewriting such a paragraph with apply_content sets the condition's result style directly).",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -2613,7 +2617,7 @@ class StyleCreate(ToolWriterStyleBase):
                     nv.Name = rule["context"]
                     nv.Value = rule["target_style"]
                     conditions.append(nv)
-                new_style.setPropertyValue("ParaStyleConditions", tuple(conditions))
+                _set_style_property(new_style, "ParaStyleConditions", tuple(conditions))
             except Exception as cond_err:
                 if is_disposal(cond_err):
                     raise

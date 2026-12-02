@@ -4196,3 +4196,36 @@ def test_full_document_refuses_uncarried_at_paragraph_image_and_allows_carried_u
         assert doc.getGraphicObjects().getCount() == 1
     finally:
         save({flag: prev})
+
+
+@native_test
+@with_native_doc("writer")
+def test_plain_text_list_newline_rules_uno(ctx, doc):
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    reset_body(doc, ctx, "Hello world")
+    res_anchor = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Hello",
+        end_anchor="world",
+        content=["One", "Two"],
+    )
+    assert res_anchor.get("status") == "ok", res_anchor
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["One", "Two"]
+
+    reset_body(doc, ctx, "Hello world")
+    res_search = tool.execute(
+        tctx,
+        target="search",
+        old_content="world",
+        content=["One", "", "Two"],
+    )
+    assert res_search.get("status") == "ok", res_search
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Hello One\n\nTwo"]
+
+    reset_body(doc, ctx, "Hello world")
+    res_end = tool.execute(tctx, target="end", content=["One", "", "Two"])
+    assert res_end.get("status") == "ok", res_end
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Hello world", "One", "Two"]

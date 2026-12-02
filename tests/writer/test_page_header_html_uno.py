@@ -2354,3 +2354,21 @@ def test_header_docinfo_fixed_and_docstat_fields_roundtrip_uno(ctx, doc):
         assert tf.getPropertyValue("NumberingType") == 2
     pres = restored[4].getPresentation(False)
     assert pres in ("I", "II"), f"Unexpected ParagraphCount presentation: {pres!r}"
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_tabs_roundtrip_uno(ctx, doc):
+    """Header tabs exported via body.xsl tabHandling round-trip as tabs with no trailing space."""
+    style, _name = _style(doc)
+    style.setPropertyValue("HeaderIsOn", True)
+    header = style.getPropertyValue("HeaderText")
+    header.setString("Acme LLP\tDraft\tPage 1")
+
+    got = _get(doc, ctx, "header")
+    assert got["status"] == "ok", got
+    assert "Acme LLP\tDraft\tPage 1" in got["content"], got["content"]
+
+    res = _set(doc, ctx, "header", got["content"])
+    assert res["status"] == "ok", res
+    assert style.getPropertyValue("HeaderText").getString() == "Acme LLP\tDraft\tPage 1"
