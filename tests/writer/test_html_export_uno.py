@@ -2647,3 +2647,76 @@ def test_full_read_with_pending_deletions_leaves_document_unchanged_uno(ctx: Any
     restored = para_styles()
     assert restored[1] == ("Text body", "This whole clause is struck."), restored
     assert doc.getBookmarks().hasByName("BM_struck"), doc.getBookmarks().getElementNames()
+
+
+@native_test(timeout=90)
+@with_native_doc("writer")
+def test_fallback_read_cleans_images_and_refuses_writeback_uno(ctx: Any, doc: Any) -> None:
+    """Fallback read embeds/cleans images and apply_content refuses writing it or its blocks back."""
+    import glob
+    import os
+    from plugin.doc.temp_files import _resolve_temp_dir
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+
+    # Footnote paragraph
+    text.insertString(cur, "Footnote anchor here.", False)
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    fn.setLabel("1")
+    text.insertTextContent(cur, fn, False)
+    fn.getText().setString("Footnote body.")
+    text.insertControlCharacter(cur, 0, False)
+
+    # Page number field paragraph
+    text.insertString(cur, "Page field: ", False)
+    pg = doc.createInstance("com.sun.star.text.TextField.PageNumber")
+    text.insertTextContent(cur, pg, False)
+    text.insertControlCharacter(cur, 0, False)
+
+    # Inline picture
+    text.insertString(cur, "Picture: ", False)
+    img_path = _insert_tiny_png(doc, text, cur, AS_CHARACTER, "LogoPicture")
+    try:
+        text.insertControlCharacter(cur, 0, False)
+
+        # 800-item bulleted list to trigger XHTML odf2xhtml listItemSibling recursion limit
+        cur.setPropertyValue("NumberingStyleName", "List 1")
+        for idx in range(800):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, f"Item {idx}", False)
+
+        tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native", doc_type="writer")
+        temp_dir = _resolve_temp_dir()
+        before_pngs = set(glob.glob(os.path.join(temp_dir, "*_html_*")))
+
+        read_res = GetDocumentContent().execute(tctx, scope="full", max_chars=500000)
+        assert read_res["status"] == "ok", read_res
+        assert "must not be written back" in (read_res.get("warning") or ""), read_res
+        after_pngs = set(glob.glob(os.path.join(temp_dir, "*_html_*")))
+        assert after_pngs == before_pngs, after_pngs - before_pngs
+
+        content = read_res["content"]
+        # Full-document write-back must be refused (FALLBACKS-01).
+        full_write = ApplyDocumentContent().execute(tctx, target="full_document", content=content)
+        assert full_write["status"] == "error", full_write
+        assert full_write["code"] == "INVALID_PARAM", full_write
+
+        # Single-block write-back of the footnote paragraph must be refused (FALLBACKS-02).
+        fn_start = content.index("Footnote")
+        p_start = content.rindex("<p", 0, fn_start)
+        p_end = content.index("</p>", fn_start) + len("</p>")
+        fn_block = content[p_start:p_end]
+        block_write = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Footnote anchor here.", content=fn_block,
+        )
+        assert block_write["status"] == "error", block_write
+        assert block_write["code"] == "INVALID_PARAM", block_write
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getGraphicObjects().getCount() == 1
+    finally:
+        os.unlink(img_path)

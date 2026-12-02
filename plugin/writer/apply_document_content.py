@@ -72,6 +72,7 @@ from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_el
 from plugin.framework.uno_context import enum_has_more, supports_service, uno_same
 from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
+    html_export,
     html_import,
     html_import_styles,
     image_placeholders,
@@ -1342,6 +1343,12 @@ class ApplyDocumentContent(ToolBase):
         # anchor text remains unwrapped so mid-paragraph edits stay on the inline path without splitting
         # the host paragraph. Entities are left intact here because the HTML parser decodes them during import.
         needs_import = html_import.content_needs_html_import(content)
+        if needs_import and html_export.is_legacy_fallback_html(content):
+            return self._tool_error(
+                "content came from the legacy HTML fallback export and cannot be written back; "
+                "use plain text with target='search', or read a smaller part with scope='range'.",
+                code="INVALID_PARAM",
+            )
         if needs_import:
             content = html_import_styles.strip_export_heading_numbers(content)
         use_preserve = (not needs_import) and anchor is None

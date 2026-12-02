@@ -1934,3 +1934,47 @@ def test_full_document_refuses_when_undo_locked_before_pending_check() -> None:
     assert res["message"] == undo_unavailable_message("this content edit")
     mock_pending.assert_not_called()
     mock_replace.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "legacy_html",
+    [
+        '<p data-lo-fallback="1">Plain paragraph</p>',
+        '<p class="clause-western">Clause 1</p>',
+        '<h1 class="western">Heading</h1>',
+        '<p>Page <sdfield type=PAGE subtype=RANDOM format=ARABIC>1</sdfield></p>',
+        '<p>Note<a class="sdfootnoteanc" name="sdfootnote1anc" href="#sdfootnote1sym"><sup>1</sup></a></p>',
+    ],
+)
+@pytest.mark.parametrize(
+    ("target", "extra"),
+    [
+        ("full_document", {}),
+        ("search", {"old_content": "Clause 1"}),
+        ("search", {"start_anchor": "A", "end_anchor": "B"}),
+        ("selection", {}),
+        ("beginning", {}),
+        ("end", {}),
+    ],
+)
+def test_apply_content_refuses_legacy_fallback_html(
+    legacy_html: str, target: str, extra: dict[str, Any],
+) -> None:
+    ctx = _edit_ctx()
+    res = ApplyDocumentContent().execute(ctx, target=target, content=legacy_html, **extra)
+    assert res["status"] == "error"
+    assert res["code"] == "INVALID_PARAM"
+    assert "legacy HTML fallback" in res["message"]
+
+
+def test_apply_content_allows_plain_text_search_without_legacy_markup() -> None:
+    ctx = _edit_ctx()
+    with patch.object(
+        ApplyDocumentContent,
+        "_dispatch_edit",
+        return_value={"status": "ok", "message": "Replaced 1 occurrence."},
+    ):
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content="old text", content="new text",
+        )
+    assert res["status"] == "ok"
