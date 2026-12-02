@@ -31,15 +31,14 @@ if TYPE_CHECKING:
 
 def _format_writer_canvas(doc: Any) -> str:
     # Lazy: cross-app — the Draw bridge is only loaded when formatting canvas context.
-    from plugin.draw.bridge import page_box
+    from plugin.draw.bridge import page_box, printable_size
 
     info = page_box(doc)
     if info is None:
         return ""
     paper = info["paper"]
     m = info["margins"]
-    pw = max(0, paper["width"] - m["left"] - m["right"])
-    ph = max(0, paper["height"] - m["top"] - m["bottom"])
+    pw, ph = printable_size(info)
     orient = "landscape" if info["landscape"] else "portrait"
     return (
         " Document canvas (Writer): "

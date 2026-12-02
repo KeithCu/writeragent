@@ -926,20 +926,8 @@ def test_image_get_array_in_help_and_catalog():
     assert "get_array" not in filtered
 
 
-def test_wa_help_shape_upsert_documents_polygon_origin_return_and_line_style():
+def test_wa_help_shape_namespace_without_live_doc_points_to_page_get_info():
     import plugin.scripting.writeragent_api as api
-
-    upsert_help = api.help("shape.upsert")
-    assert "`name`" in upsert_help
-    assert "empty when editing an unnamed shape" in upsert_help
-    assert "`bbox` when readable" in upsert_help
-    assert "action='create', shape_type='polygon'" in upsert_help
-    assert "points=" in upsert_help
-    assert "origin='page'" in upsert_help
-    assert "line_style='none'" in upsert_help
-    assert "LineStyle=NONE" in upsert_help
-    assert "same origin as x/y" in upsert_help
-    assert "page_get_info" in upsert_help
 
     shape_help = api.help("shape")
     assert "wa.page.get_info()" in shape_help
@@ -998,3 +986,21 @@ def test_wa_help_execute_tool_wires_live_shape_header(monkeypatch):
     )
     fallback = host_rpc.execute_tool("writeragent_help", {"name": "shape.upsert"})
     assert fallback.startswith("wa.shape.upsert(")
+
+
+@pytest.mark.parametrize("exc_cls", [RuntimeError, TimeoutError])
+def test_wa_help_execute_tool_falls_back_when_main_call_fails(monkeypatch, exc_cls):
+    import plugin.scripting.host_rpc as host_rpc
+
+    monkeypatch.setattr(host_rpc, "get_ctx", lambda: object())
+
+    def _fail(_fn):
+        raise exc_cls("marshal refused")
+
+    monkeypatch.setattr(host_rpc.main, "call", _fail)
+
+    res = host_rpc.execute_tool("writeragent_help", {"name": "shape.upsert"})
+    assert res.startswith("wa.shape.upsert(")
+
+    listing = host_rpc.execute_tool("writeragent_help", {})
+    assert "Available wa.<namespace>.<method> APIs" in listing

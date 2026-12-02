@@ -43,7 +43,7 @@ from plugin.writer.search import shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
 from plugin.writer.styles import para_adjust_to_uno
 from . import layout
-from .bridge import DrawBridge, page_box, page_size
+from .bridge import DrawBridge, page_box, page_size, printable_size
 from .base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase
 from .tree import (
     custom_geometry_is_empty,
@@ -2394,8 +2394,7 @@ class PageGetInfo(_AnyDocumentShapeTool):
 
         paper = info["paper"]
         margins = info["margins"]
-        pw = max(0, paper["width"] - margins["left"] - margins["right"])
-        ph = max(0, paper["height"] - margins["top"] - margins["bottom"])
+        pw, ph = printable_size(info)
         px, py = (0, 0) if origin == "margin" else (margins["left"], margins["top"])
         printable = {"x": px, "y": py, "width": pw, "height": ph}
 

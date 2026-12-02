@@ -267,7 +267,7 @@ def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
 
 
 def _live_shape_help_header(script_session_id: str | None) -> str:
-    """Return live page size, margins, and printable area for ``wa.help()``, or ``''``."""
+    """Return live page size, margins, and printable area for ``wa.help()``, or ``''`` when unreadable or unmarshalable."""
     if in_sync_host_dispatch() and not main.is_current():
         # Main thread is waiting on this sync dispatch, so main.call would deadlock.
         return ""
@@ -288,9 +288,9 @@ def _live_shape_help_header(script_session_id: str | None) -> str:
                 return ""
             return format_shapes_canvas_context(doc).strip()
 
-        return uno_read(_read_canvas, "")
+        return _read_canvas()
 
-    return main.call(_read)
+    return uno_read(lambda: main.call(_read), "")
 
 
 def format_script_api_help(
