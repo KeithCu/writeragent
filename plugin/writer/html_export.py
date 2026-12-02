@@ -935,11 +935,7 @@ def _export_semantic(
     xhtml = _export_xhtml(doc)
     source = name_doc if name_doc is not None else (live_doc if live_doc is not None else doc)
     paragraph_styles = _collection_names(lambda: source.getStyleFamilies().getByName("ParagraphStyles"))
-    if not paragraph_styles and source is not doc:
-        paragraph_styles = _collection_names(lambda: doc.getStyleFamilies().getByName("ParagraphStyles"))
     numbering_styles = _collection_names(lambda: source.getStyleFamilies().getByName("NumberingStyles"))
-    if not numbering_styles and source is not doc:
-        numbering_styles = _collection_names(lambda: doc.getStyleFamilies().getByName("NumberingStyles"))
     section_names = _collection_names(lambda: source.getTextSections())
     bookmark_names = _collection_names(lambda: source.getBookmarks())
     ambiguous_para_css = (

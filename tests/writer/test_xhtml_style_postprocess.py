@@ -1332,6 +1332,43 @@ def test_hex_lookalike_style_names_and_fodt_disambiguation():
     assert '<p data-lo-style="Art%Text">Two</p>' in out_pair, out_pair
 
 
+@pytest.mark.parametrize("art_pct_first", [False, True])
+def test_colliding_css_styles_keep_own_list_style_in_both_fodt_orders(art_pct_first: bool):
+    from plugin.writer.xhtml_style_postprocess import (
+        ambiguous_css_style_odf_names,
+        parse_fodt_ambiguous_para_styles,
+        parse_fodt_list_styles,
+    )
+
+    pair = ["Art.25.Text", "Art%Text"]
+    style_dot = '<style:style style:name="Art.25.Text" style:family="paragraph" style:list-style-name="ListA"/>'
+    style_pct = '<style:style style:name="Art_25_Text" style:family="paragraph" style:list-style-name="ListB"/>'
+    styles_xml = (style_pct + style_dot) if art_pct_first else (style_dot + style_pct)
+    fodt = (
+        f"<office:document><office:styles>{styles_xml}</office:styles>"
+        "<office:body><office:text><text:list>"
+        '<text:list-item><text:p text:style-name="Art_25_Text">One</text:p></text:list-item>'
+        '<text:list-item><text:p text:style-name="Art.25.Text">Two</text:p></text:list-item>'
+        "</text:list></office:text></office:body></office:document>"
+    )
+    xhtml = (
+        "<html><body><ol>"
+        '<li><p class="paragraph-Art_25_Text">One</p></li>'
+        '<li><p class="paragraph-Art_25_Text">Two</p></li>'
+        "</ol></body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles=parse_fodt_list_styles(fodt, numbering_styles=["ListA", "ListB"]),
+        paragraph_styles=pair,
+        fodt_ambiguous_styles=parse_fodt_ambiguous_para_styles(
+            fodt, ambiguous_css_style_odf_names(pair)
+        ),
+    )
+    assert '<p data-lo-style="Art%Text" data-lo-list="ListB">One</p>' in out, out
+    assert '<p data-lo-style="Art.25.Text" data-lo-list="ListA">Two</p>' in out, out
+
+
 def test_named_style_p1_not_mistaken_for_autostyle():
     # PARAGRAPH-09: named P1 in <office:styles> must not appear in parse_fodt_autostyles or get data-lo-para.
     fodt = (
@@ -1417,6 +1454,15 @@ def test_section_div_ids_and_bookmark_hrefs_restored_from_name_maps():
     )
     assert '<div class="section-Sect1" id="Sec.One">' in out_sec, out_sec
     assert '<div class="section-Sect2" id="Sec_One">' in out_sec, out_sec
+
+
+def test_outline_link_a_prefix_not_rewritten_to_bookmark():
+    out = xhtml_to_semantic_html(
+        '<html><body><p><a href="#a_1_Intro">1 Intro</a> and <a href="#a_9Lead">Lead</a></p></body></html>',
+        bookmark_names=["1 Intro", "9Lead"],
+    )
+    assert 'href="#a_1_Intro"' in out, out
+    assert 'href="#9Lead"' in out, out
 
 
 def test_missing_paragraph_styles_does_not_guess_tokens():

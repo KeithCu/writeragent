@@ -140,21 +140,21 @@ def _sanitize_xhtml_id(text: str) -> str:
     )
 
 
-def encode_xhtml_id(name: str) -> str:
-    """Encode a UNO object, section, or bookmark name as ``common/body.xsl`` writes ``id``/``href``."""
+def encode_xhtml_id(name: str, *, legacy: bool = False) -> str:
+    """Encode a UNO object, section, or bookmark name as ``common/body.xsl`` writes ``id``/``href``.
+
+    With ``legacy=False`` (default), mirrors LibreOffice 26.8+ ``common/body.xsl`` ``sanitize-id``
+    (tdf#75837). With ``legacy=True``, applies the pre-26.8 17-character ``translate()`` plus
+    the ``a_`` prefix for a leading ``1``-``9``.
+    """
     if type(name) is not str or not name:
         return ""
+    if legacy:
+        mapped = name.translate(_XHTML_ID_LEGACY_TRANS)
+        return ("a_" + mapped) if "1" <= name[0] <= "9" else mapped
     # XPath boolean(number(substring(., 1, 1))) is true for ASCII '1'-'9' (not '0').
     prefixed = ("a_" + name) if "1" <= name[0] <= "9" else name
     return _sanitize_xhtml_id(prefixed)
-
-
-def _encode_xhtml_id_legacy(name: str) -> str:
-    """Pre-tdf#75837 ``common/body.xsl`` id encoding (17-character translate + ``a_`` prefix)."""
-    if not name:
-        return ""
-    mapped = name.translate(_XHTML_ID_LEGACY_TRANS)
-    return ("a_" + mapped) if "1" <= name[0] <= "9" else mapped
 
 
 def build_xhtml_id_map(names: Iterable[str]) -> dict[str, list[str]]:
@@ -163,14 +163,12 @@ def build_xhtml_id_map(names: Iterable[str]) -> dict[str, list[str]]:
     Indexes both the LibreOffice 26.8+ ``sanitize-id`` form and the pre-26.8 17-character
     ``translate()`` form, plus the exact real name, so read/lookup works across LibreOffice
     versions and detects collisions (list length > 1) instead of silently picking one.
-    (By contrast, ``range_copy._xref_href`` has no UNO context to probe the host version and
-    emits the current 26.8+ ``sanitize-id`` form for reference marks and sequences.)
     """
     mapping: dict[str, list[str]] = {}
     for name in dict.fromkeys(names):
         if not name:
             continue
-        keys = dict.fromkeys((encode_xhtml_id(name), _encode_xhtml_id_legacy(name), name))
+        keys = dict.fromkeys((encode_xhtml_id(name), encode_xhtml_id(name, legacy=True), name))
         for key in keys:
             mapping.setdefault(key, []).append(name)
     return mapping
@@ -412,7 +410,7 @@ def parse_fodt_list_styles(
             result[style_name] = uno_list
             translated = style_name.translate(_STYLE_CLASS_TRANS)
             if translated != style_name:
-                result[translated] = uno_list
+                result.setdefault(translated, uno_list)
     return result
 
 
@@ -669,6 +667,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _sections_ok: bool
     _bookmark_id_map: dict[str, list[str]]
     _exact_bookmarks: set[str]
+    _pending_anchor: tuple[int, str, str] | None
     _norm: dict[str, str]
     _open: list[str]
     _box_next: bool
@@ -718,6 +717,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._sections_ok = True
         self._exact_bookmarks = {b for b in bookmark_names if b} if bookmark_names else set()
         self._bookmark_id_map = build_xhtml_id_map(self._exact_bookmarks) if self._exact_bookmarks else {}
+        self._pending_anchor = None
 
         # Map a compact token -> set of distinct UNO names that compact to it. When more than
         # one style produces the same space-free token (e.g. "Heading 1" and literal "Heading1"),
@@ -748,8 +748,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
     def _is_named_style(self, suffix: str) -> bool:
         return suffix in self._css_to_names
 
-    def _paragraph_token(self, suffix: str) -> str | None:
-        """``data-lo-style`` token for a paragraph class *suffix*, or ``None``.
+    def _paragraph_token(self, suffix: str) -> tuple[str | None, str | None]:
+        """``(data-lo-style token, resolved ODF name)`` for a paragraph class *suffix*.
 
         Named styles are looked up by encoding the document's real style names with the
         filter rule. For automatic styles (not in the named map), the flat-ODF parent map
@@ -759,6 +759,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
         both exports — so the real style name is recovered. CSS fingerprint is the fallback
         when there is no FODT map.
 
+        The second element is set only when a colliding CSS suffix is disambiguated via
+        ``fodt_ambiguous_styles``, so ``_rewrite_block`` can look up its list style by the
+        resolved ODF name instead of the ambiguous CSS suffix.
+
         Whole-paragraph direct overrides travel separately in ``data-lo-para``;
         which properties a write applies, and on which targets, is described once
         in the comment above ``_FODT_OVERRIDE_ATTRS``.
@@ -766,27 +770,28 @@ class _SemanticTransformer(HtmlPassthroughParser):
         matches = self._css_to_names.get(suffix)
         if matches is not None:
             if len(matches) == 1:
-                return self._style_token(matches[0])
+                return self._style_token(matches[0]), None
             idx = self._ambig_seen.get(suffix, 0)
             self._ambig_seen[suffix] = idx + 1
             seq = self._fodt_ambiguous_styles.get(suffix)
             if seq is not None:
                 if idx < len(seq):
-                    resolved = self._odf_to_name.get(seq[idx])
+                    odf_name = seq[idx]
+                    resolved = self._odf_to_name.get(odf_name)
                     if resolved is not None:
-                        return self._style_token(resolved)
+                        return self._style_token(resolved), odf_name
                 self._ambig_styles_ok = False
-            return None
+            return None, None
         parent = self._autostyle_parents.get(suffix)
         if parent:
             real_parent = self._odf_to_name.get(parent)
             if real_parent is not None:
-                return self._style_token(real_parent)
+                return self._style_token(real_parent), None
         norm = self._norm.get("paragraph-" + suffix)
         fp_matches = self._named_fingerprint.get(norm) if norm else None
         if fp_matches and len(fp_matches) == 1:
-            return fp_matches[0]
-        return None
+            return fp_matches[0], None
+        return None, None
 
     @property
     def list_ids_aligned(self) -> bool:
@@ -819,6 +824,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         classes = _attr_value(attrs, "class")
         cls_list = classes.split()
         token = None
+        ambig_odf_name = None
         para_css = ""
         suffix = None
         if self._table_depth == 0:
@@ -835,26 +841,30 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 # style name as a bare class instead of paragraph-*.
                 suffix = cls_list[0]
         if suffix is not None:
-            token = self._paragraph_token(suffix)
+            token, ambig_odf_name = self._paragraph_token(suffix)
             # Only automatic styles carry direct overrides; a named style (including one
             # literally called P1) describes the style itself.
             if not self._is_named_style(suffix):
                 para_css = self._autostyle_overrides.get(suffix, "")
         list_style = None
         if self._list_styles and in_list:
-            for cls in cls_list:
-                key = (
-                    cls[len("paragraph-"):]
-                    if cls.startswith("paragraph-")
-                    else (_strip_border_suffix(cls) or cls)
-                )
-                if key in self._list_styles:
-                    list_style = self._list_styles[key] or None
-                    break
-                found = self._list_styles.get(self._autostyle_parents.get(key, ""))
-                if found:
-                    list_style = found
-                    break
+            if suffix is not None and len(self._css_to_names.get(suffix, ())) > 1:
+                if ambig_odf_name is not None:
+                    list_style = self._list_styles.get(ambig_odf_name) or None
+            else:
+                for cls in cls_list:
+                    key = (
+                        cls[len("paragraph-"):]
+                        if cls.startswith("paragraph-")
+                        else (_strip_border_suffix(cls) or cls)
+                    )
+                    if key in self._list_styles:
+                        list_style = self._list_styles[key] or None
+                        break
+                    found = self._list_styles.get(self._autostyle_parents.get(key, ""))
+                    if found:
+                        list_style = found
+                        break
         list_id = None
         if in_list:
             idx = self._list_para_index
@@ -914,6 +924,11 @@ class _SemanticTransformer(HtmlPassthroughParser):
             return raw
         matches = self._bookmark_id_map.get(frag, [])
         if len(matches) == 1:
+            if frag.startswith("a_"):
+                # Outline links (#Heading|outline) and digit-led bookmark refs share the a_
+                # prefix; wait for the anchor's visible text at </a> to tell them apart.
+                self._pending_anchor = (len(self._out), frag, matches[0])
+                return raw
             return _replace_attr_value(raw, "href", "#" + _html.escape(matches[0], quote=True))
         # When two bookmarks collide on the same sanitized XHTML id, leave href sanitized
         # instead of guessing (unlike range_copy._xref_href kind 2, which sees SourceName).
@@ -1060,6 +1075,16 @@ class _SemanticTransformer(HtmlPassthroughParser):
                 if self._block_stack:
                     self._block_stack[-1].lost_child = True
                 return
+        if t == "a" and self._pending_anchor is not None:
+            idx, frag, real_name = self._pending_anchor
+            self._pending_anchor = None
+            inner = re.sub(r"<[^>]+>", "", "".join(self._out[idx + 1:]))
+            text = _html.unescape(inner)
+            title = " ".join(re.split(r"[ \t\r\n]+", text.strip(" \t\r\n")))
+            if frag != _sanitize_xhtml_id("a_" + title) and frag != "a_" + title.translate(_STYLE_CLASS_TRANS):
+                self._out[idx] = _replace_attr_value(
+                    self._out[idx], "href", "#" + _html.escape(real_name, quote=True)
+                )
         self._out.append("</%s>" % tag)
 
 

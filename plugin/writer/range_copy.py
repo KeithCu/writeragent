@@ -15,7 +15,7 @@ import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.framework.errors import DocumentDisposedError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import supports_service
+from plugin.framework.uno_context import lo_version_below, supports_service
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -520,19 +520,19 @@ def _xref_href(source_name: str, source_kind: int, sequence_number: int) -> str:
     Bookmark references (``source_kind == 2``) keep the real bookmark name because
     ``xhtml/body.xsl:3299`` writes bookmark ``id`` raw and ``xhtml_to_semantic_html``
     restores bookmark-ref ``href`` to match. Reference marks (0) and sequences (1)
-    write sanitized ``id`` values via ``common/body.xsl``, so they use ``encode_xhtml_id``
-    (the current LibreOffice 26.8+ ``sanitize-id`` form, since this pure-string helper has
-    no UNO context to probe the host version; read-side lookup in ``build_xhtml_id_map``
-    additionally indexes the pre-26.8 17-character ``translate()`` form).
+    write sanitized ``id`` values via ``common/body.xsl``, so they pick either the
+    LibreOffice 26.8+ ``sanitize-id`` form or the pre-26.8 17-character ``translate()``
+    form according to the host version.
     """
     if not source_name:
         return ""
     if source_kind == 2:
         return "#" + source_name
+    legacy = lo_version_below(26, 8)
     if source_kind == 1:
-        return "#" + encode_xhtml_id(f"ref{source_name}{sequence_number}")
+        return "#" + encode_xhtml_id(f"ref{source_name}{sequence_number}", legacy=legacy)
     if source_kind == 0:
-        return "#" + encode_xhtml_id(source_name)
+        return "#" + encode_xhtml_id(source_name, legacy=legacy)
     return ""
 
 

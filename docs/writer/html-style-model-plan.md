@@ -166,7 +166,7 @@ See **Phase 0: Filter probe** at the bottom of this doc for the active probe wor
 
 3. **Inline char autostyles:** Replace `class="text-T1"` (and other `text-*`) with `style="..."` from the map. Remove empty `class` on spans.
 
-4. **Resolve named classes & XHTML ids via the filter name map:** Instead of regex-decoding filter escapes, encode the document's real UNO names (`ParagraphStyles`, `NumberingStyles`, `TextSections`, `Bookmarks`, `GraphicObjects`) with the LibreOffice filter rules (`encode_odf_style_name`, `encode_css_style_suffix`, `encode_xhtml_id`) and look exported suffixes/ids up in those maps. Colliding compact tokens (e.g. `Heading 1` beside literal `Heading1`) emit the exact UNO name so both round-trip; colliding picture ids (e.g. `Pic 1` beside `Pic_1`) refuse cleanly instead of swapping pictures.
+4. **Resolve named classes & XHTML ids via the filter name map:** Instead of regex-decoding filter escapes, encode the document's real UNO names (`ParagraphStyles`, `NumberingStyles`, `TextSections`, `Bookmarks`, `GraphicObjects`) with the LibreOffice filter rules (`encode_odf_style_name`, `encode_css_style_suffix`, `encode_xhtml_id`) and look exported suffixes/ids up in those maps. Colliding compact tokens (e.g. `Heading 1` beside literal `Heading1`) emit the exact UNO name so both round-trip; a data-less image placeholder (`src=""`) whose id matches more than one picture (e.g. `Pic 1` beside `Pic_1`) refuses cleanly instead of swapping pictures, whereas an image carrying its own data is inserted as a new image.
 
    ```python
    def encode_odf_style_name(name: str) -> str: ...  # mirrors xmluconv.cxx encodeStyleName

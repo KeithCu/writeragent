@@ -950,7 +950,8 @@ def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(
     assert merged_pairs == [("C1", "C2"), ("A2", "B2")]
 
 
-def test_xref_href_matches_full_read_and_odf2xhtml_id_encoding():
+def test_xref_href_matches_full_read_and_odf2xhtml_id_encoding(monkeypatch):
+    monkeypatch.setattr(rc, "lo_version_below", lambda *_args: False)
     # Bookmark refs (source_kind=2) keep real bookmark names to match raw <a id="..."/>.
     assert rc._xref_href("Signature Block", 2, 0) == "#Signature Block"
     assert rc._xref_href("Clause.4(a)", 2, 0) == "#Clause.4(a)"
@@ -966,6 +967,18 @@ def test_xref_href_matches_full_read_and_odf2xhtml_id_encoding():
     assert rc._xref_href("Exhibit", 1, 1) == "#refExhibit1"
     assert rc._xref_href("Heading 1", 5, 0) == ""
     assert rc._xref_href("", 3, 2) == ""
+
+
+def test_xref_href_picks_legacy_or_sanitize_id_by_host_version(monkeypatch):
+    monkeypatch.setattr(rc, "lo_version_below", lambda *_args: True)
+    assert rc._xref_href("Ünïcode", 0, 0) == "#Ünïcode"
+    assert rc._xref_href("Ilustración", 1, 1) == "#refIlustración1"
+    assert rc._xref_href("9-Lead", 0, 0) == "#a_9-Lead"
+
+    monkeypatch.setattr(rc, "lo_version_below", lambda *_args: False)
+    assert rc._xref_href("Ünïcode", 0, 0) == "#_n_code"
+    assert rc._xref_href("Ilustración", 1, 1) == "#refIlustraci_n1"
+    assert rc._xref_href("9-Lead", 0, 0) == "#a_9_Lead"
 
 
 def test_live_scratch_field_services_matches_header_field_specs():

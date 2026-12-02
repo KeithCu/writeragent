@@ -87,6 +87,10 @@ def _run_range_export(
     text.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
     source = MagicMock()
     source.getText.return_value = text
+    source.getStyleFamilies.return_value.getByName.return_value = styles
+
+    model = MagicMock()
+    model.getStyleFamilies.return_value.getByName.return_value = styles
 
     if portions_fn is None:
         def portions_fn(element, truncated_out=None, state=None):
@@ -120,7 +124,7 @@ def _run_range_export(
                 )
             )
         html = _range_to_content_via_temp_doc(
-            MagicMock(), MagicMock(), 0, 0, None, source_range=source,
+            model, MagicMock(), 0, 0, None, source_range=source,
         )
     return html, temp_cursor, temp_doc, autostyle_mock
 
@@ -1101,6 +1105,19 @@ def test_put_outline_urls_restores_picture_by_name_even_on_text_mismatch():
     assert _put_outline_urls(mismatch, ["#One|outline"], {"Pic1": "#PicTarget|outline"}) == (
         '<p><a href="#PicTarget|outline"><span id="Pic1"><img src=""/></span></a> <a href="#a_one">one</a> <a href="#a_two">two</a></p>'
     )
+
+
+def test_put_outline_urls_restores_outline_link_sharing_bookmark_name():
+    from plugin.writer.html_export import _put_outline_urls
+    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+
+    semantic = xhtml_to_semantic_html(
+        '<html><body><p><a href="#a_1_Intro">1 Intro</a> and <a href="#a_9Lead">Lead</a></p></body></html>',
+        bookmark_names=["1 Intro", "9Lead"],
+    )
+    out = _put_outline_urls(semantic, ["#1 Intro|outline"], {})
+    assert 'href="#1 Intro|outline"' in out, out
+    assert 'href="#9Lead"' in out, out
 
 
 def test_restore_anchor_hrefs_pairs_unlinked_picture_at_start_of_text_link_as_text():

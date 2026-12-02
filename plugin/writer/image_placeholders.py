@@ -147,9 +147,7 @@ def _refuse_lost_images(
         )
         for name in missing:
             emb_matches = emb_map.get(name, [])
-            is_embedded = bool(emb_matches) or bool(
-                objects is not None and uno_read(lambda: objects.hasByName(name), False)
-            )
+            is_embedded = bool(emb_matches)
             if is_embedded:
                 embedded.append(emb_matches[0] if len(emb_matches) == 1 else name)
             else:
@@ -243,7 +241,7 @@ def _graphic_named(graphics: Any, name: str) -> Any:
 def _graphic_id_map(graphics: Any) -> dict[str, list[str]]:
     if graphics is None:
         return {}
-    names = uno_read(lambda: list(graphics.getElementNames()), [])
+    names: list[str] = uno_read(lambda: list(graphics.getElementNames()), [])
     return xhtml_post.build_xhtml_id_map(names)
 
 
