@@ -782,11 +782,10 @@ def test_text_runs_magic_mock_returns_empty():
     from plugin.writer.html_import import _text_runs
 
     mock_range = MagicMock()
-    assert _text_runs(mock_range, in_redlines=False) == []
+    assert _text_runs(mock_range) == []
 
 
-@pytest.mark.parametrize("in_redlines, expected_texts", [(False, []), (True, ["a", "b"])])
-def test_text_runs_redline_handling(in_redlines, expected_texts):
+def test_text_runs_redline_handling():
     from plugin.writer.html_import import _text_runs
 
     def _portion(kind: str, text: str = "", *, is_start: bool = False) -> MagicMock:
@@ -813,7 +812,7 @@ def test_text_runs_redline_handling(in_redlines, expected_texts):
     rng_enum.nextElement.return_value = para
     rng.createEnumeration.return_value = rng_enum
 
-    assert [r.getString() for r in _text_runs(rng, in_redlines=in_redlines)] == expected_texts
+    assert [r.getString() for r in _text_runs(rng)] == ["a", "b"]
 
 
 def make_paragraph_edge_range(is_start: bool, is_end: bool) -> MagicMock:
@@ -1776,6 +1775,9 @@ class _FakeReplacePortion:
     def getString(self):
         return self._text
 
+    def getStart(self):
+        return object()
+
     def getPropertyValue(self, name):
         if name == "TextPortionType":
             return self.TextPortionType
@@ -2033,6 +2035,28 @@ def test_replace_untracked_refuses_divergent_portion_and_preflights_multi_para()
     assert exc_info2.value.code == "OBJECT_IN_REPLACE_RANGE"
     assert text2.cursor.writes == []
     assert text2.inserts == []
+
+    # Multi-paragraph range with a manual line break whose line count changes inside that paragraph
+    # refuses with AMBIGUOUS_LINE_BREAK (not OBJECT_IN_REPLACE_RANGE / LineBreak).
+    text3 = _FakeReplaceText()
+    soft_para0 = _FakeReplacePara([_FakeReplacePortion("Acme Ltd\n1 Main St", "Text")])
+    soft_para1 = _FakeReplacePara([_FakeReplacePortion("Body.", "Text")])
+    rng3 = _FakeReplaceRange(text3, "Acme Ltd\n1 Main St\nBody.", [soft_para0, soft_para1])
+    with patch.object(record_changes, "is_recording_changes", return_value=False):
+        with pytest.raises(ToolExecutionError, match="manual line break") as exc_info3:
+            hi.replace_preserving_format(MagicMock(), rng3, "Beta Ltd\nBody.")
+    assert exc_info3.value.code == "AMBIGUOUS_LINE_BREAK"
+    assert text3.cursor.writes == []
+    assert text3.inserts == []
+
+
+def test_pair_replace_block_matches_similar_paragraphs_across_drop_and_insert():
+    from plugin.writer.html_import import _pair_replace_block
+
+    # Dropping a heading while editing the following body pairs the body with itself.
+    assert _pair_replace_block(["Scope", "This applies to X."], ["This applies to Y."]) == [(1, 0)]
+    # Inserting a new line before an edited body pairs the body with itself.
+    assert _pair_replace_block(["This applies to X."], ["New Heading", "This applies to Y."]) == [(0, 1)]
 
 
 def test_replace_preserving_format_atomic_when_split_author_false_even_in_undo_context():

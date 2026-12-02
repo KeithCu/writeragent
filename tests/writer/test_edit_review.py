@@ -1041,7 +1041,11 @@ def test_block_redline_spans_ignores_zero_length_bookmarks():
         _BlockPortion("Bookmark", ""),
         _BlockPortion("Text", " here."),
     ]])
-    assert _block_redline_spans(bookmarked) == []
+    # Tracked mode (bookmark_offsets=None) keeps bookmarked blocks on the whole-block path.
+    assert _block_redline_spans(bookmarked) is None
+    bm_offsets: set[int] = set()
+    assert _block_redline_spans(bookmarked, bookmark_offsets=bm_offsets) == []
+    assert bm_offsets == {4, 15}
 
     with_redline = _Block([[
         _BlockPortion("Bookmark", ""),
@@ -1051,7 +1055,11 @@ def test_block_redline_spans_ignores_zero_length_bookmarks():
         _BlockPortion("Text", "BETA"),
         _BlockPortion("Redline", kind="Insert", author="Alice", is_start=False),
     ]])
-    assert _block_redline_spans(with_redline) == [_BlockChange(6, 10, "Insert", "Alice")]
+    bm_offsets2: set[int] = set()
+    assert _block_redline_spans(with_redline, bookmark_offsets=bm_offsets2) == [
+        _BlockChange(6, 10, "Insert", "Alice")
+    ]
+    assert bm_offsets2 == {0, 6}
 
 
 def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():

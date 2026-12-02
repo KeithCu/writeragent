@@ -4915,6 +4915,65 @@ def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(c
         "Tail.",
     ]
 
+    # Dropping a Heading 2 while editing the following Body keeps Body style on the body text.
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    for idx, (line, style) in enumerate(
+        [("Intro.", "Standard"), ("Scope", "Heading 2"), ("This applies to X.", "Standard")]
+    ):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("ParaStyleName", style)
+        text.insertString(cur, line, False)
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="Intro.\nScope\nThis applies to X.",
+        content="Intro.\nThis applies to Y.",
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(doc.getText())
+    assert [(p.getString(), p.getPropertyValue("ParaStyleName")) for p in paras] == [
+        ("Intro.", "Standard"),
+        ("This applies to Y.", "Standard"),
+    ]
+
+    # Address block with soft break (Shift+Enter) followed by merged body paragraphs succeeds;
+    # changing line count inside the soft-break paragraph refuses with AMBIGUOUS_LINE_BREAK.
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import replace_preserving_format
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Acme Ltd", False)
+    text.insertControlCharacter(cur, 1, False)  # LINE_BREAK
+    text.insertString(cur, "1 Main St", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Body one.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Body two.", False)
+    span = text.createTextCursor()
+    span.gotoStart(False)
+    span.gotoEnd(True)
+    assert replace_preserving_format(doc, span, "Acme Ltd\n1 Main St\nMerged body.") is True
+    assert body_texts(doc.getText()) == ["Acme Ltd\n1 Main St", "Merged body."]
+
+    span2 = text.createTextCursor()
+    span2.gotoStart(False)
+    span2.gotoEnd(True)
+    try:
+        replace_preserving_format(doc, span2, "Beta Ltd\nMerged body.")
+    except ToolExecutionError as exc:
+        assert exc.code == "AMBIGUOUS_LINE_BREAK", exc
+        assert "manual line break" in str(exc), exc
+    else:
+        raise AssertionError("expected AMBIGUOUS_LINE_BREAK for soft-break line-count change")
+    assert body_texts(doc.getText()) == ["Acme Ltd\n1 Main St", "Merged body."]
+
     # Multi-paragraph range with a User field in paragraph 2: edit after and before field.
     def _seed_field_chain() -> None:
         doc.setPropertyValue("RecordChanges", False)

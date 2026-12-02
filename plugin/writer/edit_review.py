@@ -1083,13 +1083,19 @@ class _BlockChange(NamedTuple):
     author: str
 
 
-def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
+def _block_redline_spans(
+    found: Any, *, bookmark_offsets: set[int] | None = None
+) -> list[_BlockChange] | None:
     """Return pending redline spans in *found* as code-point offsets into ``found.getString()``, or None if unsafe.
 
-    Offsets are code points, as ``goRight`` and ``split_change`` count them. A field, footnote
-    or ruby portion makes ``getString()`` diverge from cursor stops, so None sends the caller to
-    the whole-block replace. Redline portions are zero-length marks; the text they bracket comes
-    as ``Text`` portions. ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and
+    Offsets are code points, as ``goRight`` and ``split_change`` count them. A field, footnote,
+    comment, frame or ruby portion makes ``getString()`` diverge from cursor stops, so None sends
+    the caller to the whole-block replace. Redline portions are zero-length marks; the text they
+    bracket comes as ``Text`` portions. When *bookmark_offsets* is a set (untracked replaces),
+    zero-length ``Bookmark`` portions are skipped and their code-point offsets are recorded in
+    *bookmark_offsets* so bookmarked paragraphs stay on the surgical path without changing
+    recorded-mode behavior (where *bookmark_offsets* is ``None`` and bookmarks fall through to
+    ``_whole()``). ``SwXTextCursor::createEnumeration`` (``unoobj.cxx``) and
     ``lcl_ExportRedline`` (``unoportenum.cxx:1149``) clip redline portions to *found*: a change
     starting before *found* runs from 0 and one ending after *found* runs to the end; a change
     covering all of *found* leaves no portion and is not listed (callers' write guards decide
@@ -1110,10 +1116,8 @@ def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
                 ptype = str(portion.TextPortionType)
                 if ptype in ("Text", "SoftPageBreak"):
                     offset += len(portion.getString())
-                elif ptype == "Bookmark":
-                    # Bookmark start/end portions are zero-length marks (0 chars, 0 cursor steps),
-                    # so bookmarked paragraphs stay on the surgical word-diff path.
-                    continue
+                elif ptype == "Bookmark" and bookmark_offsets is not None:
+                    bookmark_offsets.add(offset)
                 elif ptype == "Redline":
                     kind = str(portion.RedlineType)
                     author = str(portion.RedlineAuthor)
@@ -1127,7 +1131,7 @@ def _block_redline_spans(found: Any) -> list[_BlockChange] | None:
                                 break
                         spans.append(_BlockChange(start, offset, kind, author))
                 else:
-                    return None  # field / footnote / ruby -> offsets diverge
+                    return None  # field / footnote / ruby / bookmark (when tracked) -> offsets diverge
         if seen != 1:
             return None
         for start, kind, author in open_redlines:
@@ -1182,18 +1186,6 @@ def _visible_sub_edits(
         mapped.append(SubEdit(raw_start, raw_end, se.old_text, se.new_text))
 
     return SplitResult(result.mode, result.fraction_changed, mapped)
-
-
-def _range_has_bookmark(found: Any) -> bool:
-    """True when *found* (already verified single-paragraph) contains a Bookmark portion."""
-    def _scan() -> bool:
-        for para in iter_elements(found.createEnumeration()):
-            for portion in iter_elements(para.createEnumeration()):
-                if str(portion.TextPortionType) == "Bookmark":
-                    return True
-        return False
-
-    return uno_read(_scan, False)
 
 
 def _touches_pending_change(se: SubEdit, spans: list[_BlockChange]) -> bool:
@@ -1396,22 +1388,28 @@ def record_preserve_replace(session: EditReviewSession, doc: Any, found: Any, ne
                 original_preview=_preview(original), proposed_preview=_preview(new_text))
         return outcome_fmt
 
-    spans = _block_redline_spans(found)
+    # Keep Bookmark portions transparent only when untracked so Track Changes on keeps its
+    # existing whole-block recorded path while untracked bookmarked edits stay surgical.
+    bm_offsets: set[int] | None = None if is_recording_changes(doc) else set()
+    spans = _block_redline_spans(found, bookmark_offsets=bm_offsets)
     result = _visible_sub_edits(
         found.getString(), new_text, spans or [], config.get_config("doc.agent_edit_diff_threshold")
     )
     if result.is_surgical and not result.sub_edits:
         return html_import_styles.FORMATTING_UNCHANGED
 
+    # A bare insertString at a range bookmark's boundary lands outside the bookmark in
+    # SwTextNode::Update, so route pure-insertion sub-edits that land on a bookmark offset
+    # to _whole(), where _replace_untracked rewrites the neighbouring character inside the
+    # bookmark so its extent expands.
     if (
         spans is None
         or not result.is_surgical
         or len(result.sub_edits) > config.get_config("doc.agent_edit_max_surgical_runs")
         or any(_touches_pending_change(se, spans) for se in result.sub_edits)
         or (
-            not is_recording_changes(doc)
-            and any(se.old_start == se.old_end for se in result.sub_edits)
-            and _range_has_bookmark(found)
+            bm_offsets is not None
+            and any(se.old_start == se.old_end and se.old_start in bm_offsets for se in result.sub_edits)
         )
     ):
         return _whole()

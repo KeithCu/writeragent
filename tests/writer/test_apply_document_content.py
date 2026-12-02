@@ -1320,6 +1320,7 @@ def test_all_matches_outline_update_failure_reports_hyperlink_code():
         single_paragraph=True,
     )
 
+    # Patch record_preserve_replace: this test covers outline-hyperlink rollback, not text replacement on a bare MagicMock range.
     with patch("plugin.writer.search.find_literal_ranges", return_value=([r1], MatchMode(True, False))), \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \

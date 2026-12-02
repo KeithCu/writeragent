@@ -2665,37 +2665,28 @@ def content_is_block(content: str | None) -> bool:
     )
 
 
-def _text_runs(target_range: Any, *, in_redlines: bool, beside_objects: bool = False) -> list[Any]:
+def _text_runs(target_range: Any, *, beside_objects: bool = False) -> list[Any]:
     """Non-empty text portions in *target_range*, or [] when it holds anything but text.
 
     A break between paragraphs is in no run, so a range over several paragraphs adds up to
-    less than its string. When *in_redlines* is True, ``Redline`` boundary portions are
-    skipped so recorded replaces across another author's change still keep formatting.
-    When *in_redlines* is False (untracked), a range edge may carry a leading/trailing
-    marker, but text inside a redline or a mid-range redline returns ``[]`` so untracked
-    replaces do not alter or split tracked-change markup without recording.
-    *beside_objects* also skips ``Frame`` portions (as-character pictures, frames and shapes).
-    A range enumeration is clipped to the range (``SwXTextCursor::createEnumeration``,
-    sw/source/core/unocore/unoobj.cxx), so text outside it is never a run.
+    less than its string. ``Redline`` boundary portions are skipped so recorded replaces
+    across another author's change still keep formatting. *beside_objects* also skips
+    ``Frame`` portions (anchored pictures, frames and shapes). A range enumeration is
+    clipped to the range (``SwXTextCursor::createEnumeration``,
+    ``sw/source/core/unocore/unoobj.cxx``), so text outside it is never a run.
     """
     runs: list[Any] = []
-    inside = False
     try:
         for para in iter_elements(target_range.createEnumeration()):
             for portion in iter_elements(para.createEnumeration()):
                 kind = portion.getPropertyValue("TextPortionType")
                 if kind == "Redline":
-                    inside = portion.getPropertyValue("IsStart")
-                    if runs and not inside and not in_redlines:
-                        return []
                     continue
                 if beside_objects and kind == "Frame":
                     continue
                 if kind not in ("Text", "SoftPageBreak"):
                     return []
                 if portion.getString():
-                    if inside and not in_redlines:
-                        return []
                     runs.append(portion)
     except Exception as exc:
         reraise_if_disposed(exc)
@@ -2801,7 +2792,7 @@ _NON_TEXT_PORTION_NAMES: dict[str, str] = {
     "AnnotationEnd": "comment (AnnotationEnd)",
     "TextField": "field (TextField)",
     "Footnote": "footnote or endnote (Footnote)",
-    "Frame": "inline frame or picture (Frame)",
+    "Frame": "anchored frame or picture (Frame)",
     "ReferenceMark": "reference mark (ReferenceMark)",
     "DocumentIndexMark": "index mark (DocumentIndexMark)",
     "ContentControl": "content control (ContentControl)",
@@ -3006,7 +2997,6 @@ def _apply_span_op(
     old_text: str,
     op: _SpanOp,
     *,
-    start_cursor: Any | None = None,
     point_bookmark_offsets: frozenset[int] = frozenset(),
 ) -> None:
     """Apply one planned edit inside a contiguous Text segment (or at a collapsed anchor)."""
@@ -3019,20 +3009,12 @@ def _apply_span_op(
     run_offsets = op.segment.offsets
     i1, i2, new_sub = op.i1, op.i2, op.new_sub
 
-    def _cursor_at_run(idx: int) -> Any:
-        if start_cursor is not None:
-            cur = text.createTextCursorByRange(start_cursor)
-            if run_offsets[idx][0]:
-                _advance(cur, run_offsets[idx][0])
-            return cur
-        return text.createTextCursorByRange(runs[idx].getStart())
-
     if i1 == i2:
         if i1 > run_offsets[0][0]:
             idx = next(k for k, (rs, re_) in enumerate(run_offsets) if rs < i1 <= re_)
             r_start, r_end = run_offsets[idx]
             local_pos = i1 - r_start
-            cur = _cursor_at_run(idx)
+            cur = text.createTextCursorByRange(runs[idx].getStart())
             if i1 == r_end and new_sub and not new_sub[0].isalnum() and runs[idx].getPropertyValue("HyperLinkURL"):
                 # A letter or digit continues the reference ("12" -> "123" stays linked), while
                 # punctuation or whitespace starts new text (", as amended,") outside the link hint.
@@ -3044,14 +3026,14 @@ def _apply_span_op(
             prev_ch = old_text[i1 - 1]
             _replace_run_text(text, cur, prev_ch, prev_ch + new_sub, inside_run=local_pos > 1)
         else:
-            cur = _cursor_at_run(0)
+            cur = text.createTextCursorByRange(runs[0].getStart())
             first_ch = old_text[i1]
             _replace_run_text(text, cur, first_ch, new_sub + first_ch, inside_run=False)
         return
 
     first = next(k for k, (_start, re_) in enumerate(run_offsets) if re_ > i1)
     last = max(k for k, (rs, _end) in enumerate(run_offsets) if rs < i2)
-    main_cursor = _cursor_at_run(first)
+    main_cursor = text.createTextCursorByRange(runs[first].getStart())
     for idx in range(first, last + 1):
         r_start, r_end = run_offsets[idx]
         seg_start = max(r_start, i1)
@@ -3102,15 +3084,54 @@ def _apply_span_op(
             _advance(main_cursor, r_end - seg_end)
 
 
-def _apply_para_plan(text: Any, plan: _ParaPlan, *, start_cursor: Any | None = None) -> None:
+def _apply_para_plan(text: Any, plan: _ParaPlan) -> None:
     for op in plan.ops:
         _apply_span_op(
             text,
             plan.parsed.text,
             op,
-            start_cursor=start_cursor,
             point_bookmark_offsets=plan.parsed.point_bookmark_offsets,
         )
+
+
+def _pair_replace_block(old_slice: list[str], new_slice: list[str]) -> list[tuple[int, int]]:
+    """Order-preserving max-similarity pairing of ``min(len(old_slice), len(new_slice))`` items.
+
+    Keeps an edited body paragraph paired with itself (preserving its paragraph style) when
+    a neighbouring heading or paragraph is dropped or inserted inside the same replace block.
+    """
+    m, n = len(old_slice), len(new_slice)
+    if m == n or m * n > 100:
+        return [(idx, idx) for idx in range(min(m, n))]
+    swapped = n > m
+    longer, shorter = (new_slice, old_slice) if swapped else (old_slice, new_slice)
+    L, S = len(longer), len(shorter)
+    # dp[a][b]: best total similarity matching shorter[:b] into longer[:a] (b <= a).
+    dp: list[list[float]] = [[-1.0] * (S + 1) for _row in range(L + 1)]
+    take: list[list[bool]] = [[False] * (S + 1) for _row in range(L + 1)]
+    for a in range(L + 1):
+        dp[a][0] = 0.0
+    for a in range(1, L + 1):
+        for b in range(1, min(a, S) + 1):
+            ratio = difflib.SequenceMatcher(None, longer[a - 1], shorter[b - 1], autojunk=False).ratio()
+            best_match = dp[a - 1][b - 1] + ratio
+            best_skip = dp[a - 1][b] if a > b else -1.0
+            if best_match >= best_skip:
+                dp[a][b] = best_match
+                take[a][b] = True
+            else:
+                dp[a][b] = best_skip
+    pairs: list[tuple[int, int]] = []
+    a, b = L, S
+    while b > 0:
+        if take[a][b]:
+            pairs.append((b - 1, a - 1) if swapped else (a - 1, b - 1))
+            a -= 1
+            b -= 1
+        else:
+            a -= 1
+    pairs.reverse()
+    return pairs
 
 
 def _replace_untracked_multi_para(
@@ -3140,27 +3161,84 @@ def _replace_untracked_multi_para(
             _apply_para_plan(text, plan)
         return
 
-    if any(lc > 1 for lc in line_counts):
-        raise _object_in_replace_error("LineBreak")
+    # Trim unchanged leading and trailing paragraphs first (matching each paragraph's own
+    # embedded soft breaks verbatim) so an untouched paragraph containing Shift+Enter breaks
+    # does not block merging or splitting later paragraphs.
+    lead_p = 0
+    lead_l = 0
+    while lead_p < count:
+        sub = para_texts[lead_p].split("\n")
+        if new_lines[lead_l : lead_l + len(sub)] == sub:
+            lead_p += 1
+            lead_l += len(sub)
+        else:
+            break
+    trail_p = 0
+    trail_l = 0
+    while lead_p + trail_p < count:
+        sub = para_texts[count - 1 - trail_p].split("\n")
+        rem_end = len(new_lines) - trail_l
+        if rem_end - len(sub) >= lead_l and new_lines[rem_end - len(sub) : rem_end] == sub:
+            trail_p += 1
+            trail_l += len(sub)
+        else:
+            break
 
-    limit = min(count, len(new_lines))
-    lead = 0
-    while lead < limit and para_texts[lead] == new_lines[lead]:
-        lead += 1
-    trail = 0
-    while lead + trail < limit and para_texts[count - 1 - trail] == new_lines[len(new_lines) - 1 - trail]:
-        trail += 1
+    mid_start = lead_p
+    mid_end = count - trail_p
+    mid_paras = parsed_paras[mid_start:mid_end]
+    mid_new = new_lines[lead_l : len(new_lines) - trail_l]
 
-    mid_indices = list(range(lead, count - trail))
-    mid_new = new_lines[lead : len(new_lines) - trail]
+    if any("\n" in p.text for p in mid_paras):
+        # Both paragraph breaks and manual line breaks (Shift+Enter) serialize as "\n"
+        # in plain text, so when the total line count changes inside a paragraph that
+        # holds a manual line break, plain text cannot tell which breaks are paragraph
+        # boundaries.
+        raise ToolExecutionError(
+            "Cannot replace across these paragraphs because one of them contains a manual "
+            "line break and the line count changed, so paragraph boundaries are ambiguous; "
+            "edit one paragraph at a time or use HTML blocks.",
+            code="AMBIGUOUS_LINE_BREAK",
+        )
 
-    # Pre-flight validate all removed and modified paragraphs before any write.
-    if len(mid_new) < len(mid_indices):
-        for idx in mid_indices[len(mid_new) :]:
-            if parsed_paras[idx].barriers:
-                raise _object_in_replace_error(parsed_paras[idx].barriers[0].kind)
-    edit_pairs = list(zip(mid_indices, mid_new))
-    plans = [_plan_paragraph_edits(parsed_paras[idx], line) for idx, line in edit_pairs]
+    old_mid = [p.text for p in mid_paras]
+    edits: dict[int, _ParaPlan] = {}
+    deletes: set[int] = set()
+    inserts_before: dict[int, list[str]] = {}
+
+    matcher = difflib.SequenceMatcher(None, old_mid, mid_new, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "delete":
+            deletes.update(range(mid_start + i1, mid_start + i2))
+        elif tag == "insert":
+            inserts_before.setdefault(mid_start + i1, []).extend(mid_new[j1:j2])
+        else:  # replace
+            pairs = _pair_replace_block(old_mid[i1:i2], mid_new[j1:j2])
+            matched_old = {a for a, _b in pairs}
+            for a in range(i2 - i1):
+                if a not in matched_old:
+                    deletes.add(mid_start + i1 + a)
+            next_new = 0
+            for a, b in pairs:
+                if b > next_new:
+                    inserts_before.setdefault(mid_start + i1 + a, []).extend(
+                        mid_new[j1 + next_new : j1 + b]
+                    )
+                edits[mid_start + i1 + a] = _plan_paragraph_edits(
+                    parsed_paras[mid_start + i1 + a], mid_new[j1 + b]
+                )
+                next_new = b + 1
+            if next_new < j2 - j1:
+                inserts_before.setdefault(mid_start + i2, []).extend(
+                    mid_new[j1 + next_new : j2]
+                )
+
+    # Pre-flight validate every deleted paragraph before any mutation.
+    for idx in sorted(deletes):
+        if parsed_paras[idx].barriers:
+            raise _object_in_replace_error(parsed_paras[idx].barriers[0].kind)
 
     def _clipped_start(i: int) -> Any:
         return target_range.getStart() if i == 0 else parsed_paras[i].para.getStart()
@@ -3168,41 +3246,42 @@ def _replace_untracked_multi_para(
     def _clipped_end(i: int) -> Any:
         return target_range.getEnd() if i == count - 1 else parsed_paras[i].para.getEnd()
 
-    if len(mid_new) == 0:
-        if lead > 0:
-            del_cur = text.createTextCursorByRange(_clipped_end(lead - 1))
-            del_cur.gotoRange(_clipped_end(mid_indices[-1]), True)
+    # 1. Insert new paragraphs first (reverse boundary order) while existing clipped ends are intact.
+    for pos in sorted(inserts_before, reverse=True):
+        lines = inserts_before[pos]
+        if pos > 0:
+            ins_cur = text.createTextCursorByRange(_clipped_end(pos - 1))
+            for line in lines:
+                text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
+                if line:
+                    text.insertString(ins_cur, line, False)
+        else:
+            ins_cur = text.createTextCursorByRange(_clipped_start(0))
+            for line in lines:
+                if line:
+                    text.insertString(ins_cur, line, False)
+                text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
+
+    # 2. Apply in-place edits on surviving paragraphs (reverse order).
+    for idx in sorted(edits, reverse=True):
+        _apply_para_plan(text, edits[idx])
+
+    # 3. Delete removed paragraphs in contiguous runs (reverse order).
+    sorted_deletes = sorted(deletes)
+    runs_to_delete: list[tuple[int, int]] = []
+    for idx in sorted_deletes:
+        if runs_to_delete and idx == runs_to_delete[-1][1] + 1:
+            runs_to_delete[-1] = (runs_to_delete[-1][0], idx)
+        else:
+            runs_to_delete.append((idx, idx))
+    for d_start, d_end in reversed(runs_to_delete):
+        if d_start > 0:
+            del_cur = text.createTextCursorByRange(_clipped_end(d_start - 1))
+            del_cur.gotoRange(_clipped_end(d_end), True)
         else:
             del_cur = text.createTextCursorByRange(_clipped_start(0))
-            del_cur.gotoRange(_clipped_start(count - trail), True)
+            del_cur.gotoRange(_clipped_start(d_end + 1), True)
         del_cur.setString("")
-        return
-
-    if len(mid_new) < len(mid_indices):
-        for plan in reversed(plans):
-            _apply_para_plan(text, plan)
-        del_cur = text.createTextCursorByRange(_clipped_end(mid_indices[len(mid_new) - 1]))
-        del_cur.gotoRange(_clipped_end(mid_indices[-1]), True)
-        del_cur.setString("")
-        return
-
-    # len(mid_new) > len(mid_indices): insert extra real paragraphs before mutating existing ones.
-    extra_lines = mid_new[len(mid_indices) :]
-    if mid_indices or lead > 0:
-        anchor_idx = mid_indices[-1] if mid_indices else lead - 1
-        ins_cur = text.createTextCursorByRange(_clipped_end(anchor_idx))
-        for line in extra_lines:
-            text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
-            if line:
-                text.insertString(ins_cur, line, False)
-    else:
-        ins_cur = text.createTextCursorByRange(_clipped_start(0))
-        for line in extra_lines:
-            if line:
-                text.insertString(ins_cur, line, False)
-            text.insertControlCharacter(ins_cur, PARAGRAPH_BREAK, False)
-    for plan in reversed(plans):
-        _apply_para_plan(text, plan)
 
 
 def whole_replace_keeps_formatting(target_range: Any) -> bool:
@@ -3214,7 +3293,7 @@ def whole_replace_keeps_formatting(target_range: Any) -> bool:
     changed length moves every later run boundary. Runs split by another author's redline marks
     also count as several, so this can under-report.
     """
-    return len(_text_runs(target_range, in_redlines=True)) == 1
+    return len(_text_runs(target_range)) == 1
 
 
 def _replace_runs_beside_objects(
@@ -3253,7 +3332,7 @@ def _replace_recorded(
     # Track Changes: run-by-run redlines scramble the edit, so insert the new text once after
     # the longest run (leaving the deletion in two parts when that run is not last).
     cursor = text.createTextCursorByRange(target_range)
-    runs = _text_runs(target_range, in_redlines=True)
+    runs = _text_runs(target_range)
     lengths = [len(run.getString()) for run in runs]
     if new_text and runs and sum(lengths) == len(old_text):
         # Text inserted at a run's end takes that run's formatting (SwTextNode::InsertText, ndtxt.cxx).
@@ -3288,7 +3367,7 @@ def _replace_recorded(
             best_effort(lambda: added.setString(""), "replace_preserving_format: could not take back the insertion")
             raise
         return
-    beside = [] if runs else _text_runs(target_range, in_redlines=True, beside_objects=True)
+    beside = [] if runs else _text_runs(target_range, beside_objects=True)
     if beside:
         _replace_runs_beside_objects(model, text, beside, new_text, author_deletion)
         return
@@ -3354,8 +3433,7 @@ def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: st
     if len(parsed_paras) == 1:
         only = parsed_paras[0]
         plan = _plan_paragraph_edits(only, new_text)
-        start_cur = target_range.getStart() if not only.barriers else None
-        _apply_para_plan(text, plan, start_cursor=start_cur)
+        _apply_para_plan(text, plan)
         return
 
     _replace_untracked_multi_para(text, target_range, parsed_paras, new_text)
