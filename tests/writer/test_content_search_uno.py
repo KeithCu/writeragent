@@ -474,3 +474,34 @@ def test_overlapping_anchors_do_not_jump_to_later_occurrence_uno(ctx, doc):
     )
     assert res_edge_anc["status"] == "ok", res_edge_anc
     assert [p.getString() for p in body_paragraphs(doc.getText())] == ["The office for the manager."]
+
+
+@native_test
+@with_native_doc("writer")
+def test_inline_unknown_tags_preserve_text_uno(ctx, doc):
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from tests.writer.doc_builders import body_paragraphs, reset_body
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    reset_body(doc, ctx, "The quick brown fox jumps over the lazy dog.")
+    res = tool.execute(tctx, target="search", old_content="quick", content="<mark>quick</mark>")
+    assert res["status"] == "ok", res
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == [
+        "The quick brown fox jumps over the lazy dog."
+    ]
+
+    res_nested = tool.execute(tctx, target="search", old_content="brown", content="<b><abbr>brown</abbr></b>")
+    assert res_nested["status"] == "ok", res_nested
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == [
+        "The quick brown fox jumps over the lazy dog."
+    ]
+
+    res_after = tool.execute(tctx, target="search", old_content="The", position="after", content=" <time>very</time>")
+    assert res_after["status"] == "ok", res_after
+    got_after = [p.getString() for p in body_paragraphs(doc.getText())]
+    assert got_after == [
+        "The very quick brown fox jumps over the lazy dog."
+    ], got_after

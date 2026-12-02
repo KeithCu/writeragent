@@ -154,7 +154,7 @@ SHAPE_UNITS_RULE = "Shape x, y, width, height and line widths are whole numbers 
 # cover Markdown and escaped entities — docs/chat/sidebar-implementation.md § Chat prompt constants.
 HTML_FRAGMENT_RULES = """
 - Use <br> for line breaks within an element; <p> for paragraphs.
-- Raw Unicode (é, ü, ©); straight double quotes ("), not curly/smart quotes or HTML entities. Send <h1> not &lt;h1&gt;. Preserve intentional spacing.
+- Raw Unicode (é, ü, ©); straight double quotes ("), not curly/smart quotes or HTML entities. Send <h1> not &lt;h1&gt;. Keep space/no-break-space pairs as get_content returned them (runs of ordinary spaces collapse in HTML blocks).
 - Do NOT use Markdown (#, **, ```, etc.)."""
 
 # Sidebar / sub-agent examples (single HTML string — not apply_content's array). See docs/chat/sidebar-implementation.md § Chat prompt constants.
@@ -375,7 +375,7 @@ CONFIRM_EDITS_FROM_STRUCTURED_FIELDS = """- Confirm edits from structured fields
 TOOL_USAGE_PATTERNS = f"""TOOL USAGE PATTERNS:
 - Earlier document text may be a partial/truncated snapshot — call get_content before a targeted edit that needs the exact current text.
 - Successful apply_content returns edited_context (touched paragraphs plus neighbors as they read after Accept: pending insertions included, pending deletions left out).
-  Use it to confirm placement instead of an immediate re-read; target='full_document' returns paragraph_count and headings — trust those instead of reading the document back (table cells are not counted; this reflects the written HTML, not a second read).
+  Use it to confirm placement instead of an immediate re-read; target='full_document' returns paragraph_count and headings recognised from the written HTML (h1–h6 and HeadingN tokens only, not custom outline styles; table cells are not counted).
 - apply_style on paragraphs is a tracked change only when its result says tracked=true.
   If style_unreviewed=true, briefly tell the user which style or page-layout change they cannot accept/reject like a text edit (the warning, if any, says which part).
 - Formatting specific text directly (font, size, bold, colour, alignment, spacing) without a named style: delegate domain='styles' (style_format_text).
@@ -416,8 +416,8 @@ def sub_agent_review_rules(agent_label: str) -> str:
 APPLY_DOCUMENT_TARGET_RULES = """APPLY_DOCUMENT_CONTENT AND HTML (CRITICAL):
 - target='search' edits a match of old_content or a start_anchor…end_anchor range; position, anchors, and regex are described on apply_content's parameters.
   Literal search text (here and on other editing tools) matches quotes and dashes as typed first, then any straight/curly quote or dash variant (never for a needle of punctuation alone); matched_case_sensitive and matched_folded in the result name the pass that matched.
-- Reach: body, table cells, and text frames. target='search' also edits headers and footers. beginning, end, and full_document write the body only.
-  Rich/block HTML in a table cell is not supported (clear error, document untouched); use plain text or inline tags."""
+- Reach: body, table cells, text frames, and footnotes/endnotes. target='search' also edits headers and footers. beginning, end, and full_document write the body only.
+  In a table cell, block HTML (<p>, <ul>, <h1>) replaces a match (paragraphs take the HTML's style); nested <table> and position='before'/'after' are refused."""
 
 SUB_AGENT_HTML_CONTENT_RULES = f"""- `content`: prefer a JSON array with one HTML fragment per heading or paragraph; one string is also accepted and is read the same way (the array is joined with newlines).
 {HTML_FRAGMENT_RULES}
@@ -425,10 +425,10 @@ SUB_AGENT_HTML_CONTENT_RULES = f"""- `content`: prefer a JSON array with one HTM
   Cutoff: arithmetic on plain numbers in prose (3 × 4 = 12) stays text; anything with variables (x², E = mc²), fractions, roots, sums, integrals, or matrices is LaTeX.
   Simple superscripts and subscripts (H<sub>2</sub>O, 10<sup>th</sup>) use <sup>/<sub>.
 - Headings: use plain <h1>–<h6> (they become Heading 1–6). For other named paragraph styles, get_content marks each block `data-lo-style` = style name with spaces removed (`Text body`→`Textbody`).
-  Copy tokens exactly; unknown token → Standard. Prefer a named style over inline style=""; inline style="" is a character override on top of the named style.
-  A data-lo-style or data-lo-para that is not applied is listed in warnings (run warnings[].suggested_call when present).
-- Fields: Writer fields are empty spans whose title is the field kind, e.g. <span title="page-number"/>. Same shape in body HTML and in headers/footers.
-- Hand-set formatting: `data-lo-para` (e.g. `data-lo-para="margin-left:3.25cm"`) reports what a paragraph has set directly — how you tell a hand-formatted block quote from body text.
+  Copy tokens exactly. Prefer a named style over inline style=""; inline style="" is a character override on top of the named style.
+  A data-lo-para that is not applied is listed in warnings (run warnings[].suggested_call when present); an unrecognized data-lo-style falls back to Standard without a warning.
+- Fields: supported Writer fields (page, date, time, author, title, subject, chapter, file name, and count) are empty spans whose title is the field kind, e.g. <span title="page-number"/> (header/footer spans also carry data-* attributes); other field titles are not restored.
+- Hand-set formatting: `data-lo-para` (e.g. `data-lo-para="margin-left:3.25cm"`) reports key direct paragraph formatting (margins, indent, alignment, line-height, background, font/color) — how you tell a hand-formatted block quote from body text.
 - Lists: named-style list items carry `data-lo-list` (plus `data-lo-list-id` outside their style's default list), while automatic-style lists (toolbar or HTML `<ol>`/`<ul>`) carry `data-lo-list-id` alone; nested items also carry `data-lo-list-level` (0-based depth), restarts carry `data-lo-list-restart`, and unnumbered entries carry `data-lo-list-unnumbered="true"`. Copy the list's shared attributes (`data-lo-list`, `data-lo-list-id`, and `data-lo-list-level` for items at that depth) onto edited or added items — including when lifting an inner `<ol>`/`<ul>` to edit sub-items; keep `data-lo-list-restart` and `data-lo-list-unnumbered` only on the items that already carry them unless the user asks for a restart or an unnumbered entry. To start a separate new list, give all items of that list the same new `data-lo-list-id`, one not used elsewhere in the document; omit `data-lo-list-id` only when adding to a named-style list whose items carry none.
 
 EXAMPLES:
@@ -446,12 +446,12 @@ WRITER_APPLY_DOCUMENT_HTML_RULES = f"{APPLY_DOCUMENT_TARGET_RULES}\n{SUB_AGENT_H
 HTML_MATH_AND_LINK_EXAMPLES = """MORE EXAMPLES:
 - Good math: ["<p>The identity \\(a^2+b^2=c^2\\) holds.</p>", "\\[E = mc^2\\]", "<p>Water molecule: H<sub>2</sub>O, 10<sup>th</sup> edition.</p>"]
 - Good outline link: ["<p><a href=\\"#Introduction|outline\\">Introduction</a></p>"]
-- Ruby (furigana): <ruby>漢字<rt>かんじ</rt></ruby> becomes live Writer ruby.
+- Ruby (furigana): <ruby>漢字<rt>かんじ</rt></ruby> (single <rt>, no <rb>/<rtc> or nested <ruby>) becomes live Writer ruby.
 """
 
 
 WRITER_SEARCH_RULES = """SEARCH:
-- search finds text ANYWHERE — body paragraphs and headings, table cells, text boxes/frames, floating drawing shapes, page headers/footers, and comments.
+- search finds text ANYWHERE — body paragraphs and headings, table cells, text boxes/frames, floating drawing shapes, page headers/footers, footnotes/endnotes, and comments (field values are not searched).
 - Each match reports WHERE it lives (e.g. "body", "table 'X' cell B2", "text box 'Y'", "shape 'Z'", "header (page style 'Standard')", "comment by 'A'") plus the surrounding text. return_offsets=true is character ranges for a literal body-text match only — not regex, and not tables, shapes, or comments."""
 
 WRITER_NAVIGATION_RULES = """NAVIGATING LARGE DOCUMENTS (map first, then drill — don't dump):

@@ -47,7 +47,7 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.uno_context import get_ctx, get_service_manager, supports_service, uno_same
 from plugin.framework.worker_pool import run_in_background
-from plugin.writer import html_import, html_import_styles, review_authors
+from plugin.writer import html_import, html_import_styles, review_authors, xhtml_style_postprocess as xhtml_post
 from plugin.writer.record_changes import redline_authors_per_range
 from plugin.writer.review_scan import document_has_tracked_deletions
 
@@ -428,6 +428,7 @@ def prepare_old_content(raw: Any) -> str:
         plain = html_import.plain_text_if_markup(_strip_export_annotations(text))
     else:
         plain = text
+    plain = xhtml_post.decode_backslash_entities(plain)
     return normalize_search_string_for_find(plain)
 
 
