@@ -165,14 +165,8 @@ def _is_plain_horizontal_space_range(rng: Any) -> bool:
     """True when *rng* holds only plain horizontal whitespace (no non-text objects or redlines)."""
     if not search_mod.is_horizontal_space(rng.getString()):
         return False
-    enum = uno_read(lambda: rng.createEnumeration(), None)
-    if enum is None:
-        return True
-    for para in iter_elements(enum):
-        p_enum = uno_read(lambda: para.createEnumeration(), None)
-        if p_enum is None:
-            return True
-        for portion in iter_elements(p_enum):
+    for para in iter_elements(rng.createEnumeration()):
+        for portion in iter_elements(para.createEnumeration()):
             kind = uno_read(lambda: portion.getPropertyValue("TextPortionType"), None)
             if kind not in ("Text", "SoftPageBreak"):
                 return False

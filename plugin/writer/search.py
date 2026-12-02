@@ -359,10 +359,14 @@ def _strip_export_annotations(html: str) -> str:
 
 
 def _fold_cluster(cluster: str, *, case_sensitive: bool, folded: bool) -> str:
-    """Canonicalize one non-space text cluster using the shared search-folding rules."""
+    """Canonicalize one non-space text cluster using the shared search-folding rules.
+
+    Final sigma is the only context-dependent mapping in ``str.lower``, so folding
+    ``ς`` to ``σ`` keeps per-cluster folding equal to whole-string lowering.
+    """
     norm = unicodedata.normalize("NFC", cluster).replace(_SOFT_HYPHEN, "")
     norm = norm.translate(_FOLD_NORMALIZE_MAP if folded else SPACE_NORMALIZE_MAP)
-    return norm if case_sensitive else norm.lower()
+    return norm if case_sensitive else norm.lower().replace("ς", "σ")
 
 
 def _fold_with_spans(
@@ -1984,7 +1988,7 @@ def _fold_for_miss_compare(s: str, *, lenient: bool) -> tuple[str, list[int]]:
 
 def _visible_text_contains_needle(hay: str, needle: str, *, lenient: bool) -> bool:
     """True when *needle* appears in the document's visible haystack even though LO search missed it."""
-    if not needle or not isinstance(hay, str) or not hay:
+    if not needle or not hay:
         return False
     folded_needle, _needle_map = _fold_for_miss_compare(normalize_linebreaks(needle), lenient=lenient)
     folded_hay, _hay_map = _fold_for_miss_compare(normalize_linebreaks(hay), lenient=lenient)

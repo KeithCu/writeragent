@@ -1793,6 +1793,14 @@ def test_paragraph_matches_part_tail_and_middle():
     assert ok is False
 
 
+def test_paragraph_matches_part_greek_final_sigma():
+    from plugin.writer.search import MatchMode
+
+    assert _paragraph_matches_part("ΟΣ", "ος", MatchMode(False, False), head=True)[0] is True
+    assert _paragraph_matches_part("Ος", "ΟΣ", MatchMode(False, True))[0] is True
+    assert _paragraph_matches_part("ΟΣ", "ος", MatchMode(True, False))[0] is False
+
+
 def test_closest_mismatch_near_miss():
     hay = "Preface. The revenue grew last year."
     needle = "The revenue grew fast"

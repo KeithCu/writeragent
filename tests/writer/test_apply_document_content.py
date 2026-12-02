@@ -387,13 +387,26 @@ class _StrRange:
         return self.text
 
     def getStart(self):
-        return _StrRange(self.text, self.a, self.a)
+        return _StrRange(self.text, self.a, self.a, portions=self._portions)
 
     def getEnd(self):
-        return _StrRange(self.text, self.b, self.b)
+        return _StrRange(self.text, self.b, self.b, portions=self._portions)
 
     def getString(self):
         return self.text.s[self.a:self.b]
+
+    def createEnumeration(self):
+        from plugin.tests.testing_utils import FakeUnoEnum
+
+        kinds = self._portions if self._portions is not None else ["Text"]
+        portions = []
+        for kind in kinds:
+            portion = MagicMock()
+            portion.getPropertyValue.return_value = kind
+            portions.append(portion)
+        para = MagicMock()
+        para.createEnumeration.return_value = FakeUnoEnum(portions)
+        return FakeUnoEnum([para])
 
     def isStartOfParagraph(self):
         return self.a == 0 or self.text.s[self.a - 1] == "\n"
@@ -423,15 +436,16 @@ class _StrRange:
 
 
 class _StrText:
-    def __init__(self, s):
+    def __init__(self, s, *, portions=None):
         self.s = s
+        self._portions = portions
 
     def createTextCursorByRange(self, rng):
-        return _StrRange(self, rng.a, rng.b)
+        return _StrRange(self, rng.a, rng.b, portions=self._portions)
 
     def match(self, word):
         at = self.s.index(word)
-        return _StrRange(self, at, at + len(word))
+        return _StrRange(self, at, at + len(word), portions=self._portions)
 
 
 @pytest.mark.parametrize("body, word, expected", [
@@ -451,25 +465,27 @@ def test_grow_to_paragraph_over_edge_space(body, word, expected):
 
 
 def test_grow_to_paragraph_over_edge_space_skips_non_text_portions():
-    from plugin.tests.testing_utils import FakeUnoEnum
     from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
 
-    comment_portion = MagicMock()
-    comment_portion.getPropertyValue.return_value = "Annotation"
-    para = MagicMock()
-    para.createEnumeration.return_value = FakeUnoEnum([comment_portion])
-
-    class _CommentedRange(_StrRange):
-        def createEnumeration(self):
-            return FakeUnoEnum([para])
-
-    class _CommentedText(_StrText):
-        def createTextCursorByRange(self, rng):
-            return _CommentedRange(self, rng.a, rng.b)
-
-    text = _CommentedText("KEY trail ")
+    text = _StrText("KEY trail ", portions=["Annotation"])
     found = text.match("KEY trail")
     assert _grow_to_paragraph_over_edge_space(found) is found
+
+
+def test_grow_to_paragraph_over_edge_space_raises_when_enumeration_fails():
+    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
+
+    class _FailingRange(_StrRange):
+        def createEnumeration(self):
+            raise RuntimeError("enumeration failed")
+
+    class _FailingText(_StrText):
+        def createTextCursorByRange(self, rng):
+            return _FailingRange(self, rng.a, rng.b, portions=self._portions)
+
+    text = _FailingText("KEY trail ")
+    with pytest.raises(RuntimeError, match="enumeration failed"):
+        _grow_to_paragraph_over_edge_space(text.match("KEY trail"))
 
 
 def test_all_matches_replaces_every_range():
