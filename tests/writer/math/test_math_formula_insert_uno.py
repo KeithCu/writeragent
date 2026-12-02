@@ -635,8 +635,10 @@ def test_position_before_after_math_uno(ctx: Any, doc: Any) -> None:
             doc.setPropertyValue("RecordChanges", False)
 
 
+# Setting CharHeight on Standard/Text body and restoring via setPropertyValue leaves a direct
+# 12pt override instead of default state, which leaks into later @roundtrip heading tests if reused.
 @native_test
-@with_native_doc("writer")
+@with_native_doc("writer", reuse=False)
 def test_math_tokens_across_soft_page_break_uno(ctx: Any, doc: Any) -> None:
     from plugin.tests.testing_utils import TestingFactory
     from plugin.writer.apply_document_content import ApplyDocumentContent

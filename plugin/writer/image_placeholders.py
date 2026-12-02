@@ -23,6 +23,7 @@ from typing import Any, NamedTuple, NoReturn
 from plugin.doc.text_helpers import TrackedDeletions
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import uno_same
+from . import xhtml_style_postprocess as xhtml_post
 from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
 from .record_changes import is_recording_changes, record_changes
 
@@ -130,22 +131,42 @@ def _read_picture(obj: Any, marker: str, name: str) -> _KeptImage:
     )
 
 
-def _refuse_lost_images(model: Any, missing: list[str]) -> NoReturn:
+def _refuse_lost_images(
+    model: Any,
+    missing: list[str],
+    ambiguous: list[tuple[str, list[str]]] | None = None,
+) -> NoReturn:
     embedded: list[str] = []
     unknown: list[str] = []
     if missing:
         objects = uno_read(lambda: model.getEmbeddedObjects(), None)
+        emb_map = (
+            xhtml_post.build_xhtml_id_map(uno_read(lambda: list(objects.getElementNames()), []))
+            if objects is not None
+            else {}
+        )
         for name in missing:
-            is_embedded = bool(objects is not None and uno_read(lambda: objects.hasByName(name), False))
-            (embedded if is_embedded else unknown).append(name)
+            emb_matches = emb_map.get(name, [])
+            is_embedded = bool(emb_matches)
+            if is_embedded:
+                embedded.append(emb_matches[0] if len(emb_matches) == 1 else name)
+            else:
+                unknown.append(name)
     parts = ['The content has an image without its data (src=""), so it would be lost.']
+    if ambiguous:
+        for raw_id, names in ambiguous:
+            parts.append(
+                "Placeholder id %r matches more than one picture (%s), so this write cannot "
+                "tell them apart. Rename one of those pictures, or edit around them with target='search'."
+                % (raw_id, ", ".join(repr(n) for n in names))
+            )
     if embedded:
         parts.append(
             "It names %s, an embedded object (chart, spreadsheet, …) that a write cannot put back. "
             "Edit around it (target='search'), or leave its wrapper out to delete it."
             % ", ".join(repr(n) for n in embedded)
         )
-    if unknown or not embedded:
+    if unknown or (not embedded and not ambiguous):
         if unknown:
             parts.append("It names %s, which this document does not have." % ", ".join(repr(n) for n in unknown))
         parts.append(
@@ -217,33 +238,61 @@ def _graphic_named(graphics: Any, name: str) -> Any:
     )
 
 
+def _graphic_id_map(graphics: Any) -> dict[str, list[str]]:
+    if graphics is None:
+        return {}
+    names: list[str] = uno_read(lambda: list(graphics.getElementNames()), [])
+    return xhtml_post.build_xhtml_id_map(names)
+
+
+def _resolve_graphic(
+    graphics: Any,
+    id_map: dict[str, list[str]],
+    raw_id: str,
+) -> tuple[str | None, Any, list[str]]:
+    """Resolve a wrapper ``id`` through the filter name map to ``(real_name, obj, ambiguous)``."""
+    matches = id_map.get(raw_id, [])
+    if len(matches) > 1:
+        return None, None, matches
+    if len(matches) == 1:
+        real_name = matches[0]
+        return real_name, _graphic_named(graphics, real_name), []
+    return None, None, []
+
+
 def capture_placeholder_images(model: Any, content: str) -> tuple[str, list[_KeptImage]]:
     """Swap each data-less image wrapper that names a picture of *model* for a text marker.
 
     Runs BEFORE the edit deletes anything: the picture is read now, while it still exists (with
     review off, deleting its paragraph disposes of it). Raises ToolExecutionError -- nothing
-    changed yet -- when an image has no data and names no picture here, instead of losing it.
+    changed yet -- when an image has no data and names no picture here, or when two pictures
+    collide on the same exported id, instead of losing or swapping it.
     """
     if not content or not _EMPTY_IMG_RE.search(content):
         return content, []
     graphics = uno_read(lambda: model.getGraphicObjects(), None)
+    id_map = _graphic_id_map(graphics)
     kept: list[_KeptImage] = []
     missing: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
     nonce = uuid.uuid4().hex[:8]
 
     def _swap(match: re.Match[str]) -> str:
-        name = html_mod.unescape(match.group(2))
-        obj = _graphic_named(graphics, name)
-        if obj is None:
-            missing.append(name)
+        raw_id = html_mod.unescape(match.group(2))
+        real_name, obj, amb = _resolve_graphic(graphics, id_map, raw_id)
+        if amb:
+            ambiguous[raw_id] = amb
+            return match.group(0)
+        if obj is None or real_name is None:
+            missing.append(raw_id)
             return match.group(0)
         marker = "wa%simg%d" % (nonce, len(kept))
-        kept.append(_read_picture(obj, marker, name))
+        kept.append(_read_picture(obj, marker, real_name))
         return marker
 
     swapped = _IMAGE_PLACEHOLDER_RE.sub(_swap, content)
-    if missing or _EMPTY_IMG_RE.search(swapped):
-        _refuse_lost_images(model, missing)
+    if ambiguous or missing or _EMPTY_IMG_RE.search(swapped):
+        _refuse_lost_images(model, missing, list(ambiguous.items()))
     linked: set[str] = set()
 
     def _note_link(match: re.Match[str]) -> str:
@@ -259,28 +308,34 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
     """Unwrap exported image frames in *html* and tag each ``<img>`` with a unique name.
 
     Runs BEFORE the region is cleared so data-less placeholders (``src=""``) can
-    read their picture from *model* and unknown data-less images can be refused
-    before anything changes.
+    read their picture from *model* and unknown or colliding data-less images can
+    be refused before anything changes.
     """
     if not html or "<img" not in html.lower():
         return html, []
     graphics = uno_read(lambda: model.getGraphicObjects(), None)
+    id_map = _graphic_id_map(graphics)
     images: list[_RegionImage] = []
     missing: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
     nonce = uuid.uuid4().hex[:8]
 
     def _swap(match: re.Match[str]) -> str:
-        name = html_mod.unescape(match.group(2))
+        raw_id = html_mod.unescape(match.group(2))
         img = match.group("img")
         no_data = bool(_EMPTY_IMG_RE.search(img))
-        obj = _graphic_named(graphics, name)
-        if no_data and obj is None:
-            missing.append(name)
+        real_name, obj, amb = _resolve_graphic(graphics, id_map, raw_id)
+        if amb and no_data:
+            ambiguous[raw_id] = amb
             return match.group(0)
+        if no_data and (obj is None or real_name is None):
+            missing.append(raw_id)
+            return match.group(0)
+        resolved_name = real_name if real_name is not None else raw_id
         marker = "wa%simg%d" % (nonce, len(images))
         if obj is not None:
             pic_obj: Any = obj
-            kept = _read_picture(pic_obj, marker, name)
+            kept = _read_picture(pic_obj, marker, resolved_name)
             in_region = (
                 kept.anchor.value != "AT_PAGE"
                 and uno_read(lambda: uno_same(pic_obj.getAnchor().getText(), text_obj), False) is True
@@ -288,7 +343,7 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
         else:
             kept = None
             in_region = False
-        images.append(_RegionImage(marker, name, kept, no_data, in_region))
+        images.append(_RegionImage(marker, resolved_name, kept, no_data, in_region))
         if no_data:
             # StarWriter creates no graphic for <img src="">, so supply a 1x1 PNG stand-in
             # for the import and swap the original graphic back in restore_region_images.
@@ -305,8 +360,8 @@ def capture_region_images(model: Any, text_obj: Any, html: str) -> tuple[str, li
         return '<img name="%s" border="0"' % marker + img[4:]
 
     swapped = _FRAME_IMAGE_RE.sub(_swap, html)
-    if missing or _EMPTY_IMG_RE.search(swapped):
-        _refuse_lost_images(model, missing)
+    if ambiguous or missing or _EMPTY_IMG_RE.search(swapped):
+        _refuse_lost_images(model, missing, list(ambiguous.items()))
     linked: set[str] = set()
     for m in _LINKED_REGION_IMGS_RE.finditer(swapped):
         linked.update(_MARKER_RE.findall(m.group(0)))

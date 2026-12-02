@@ -21,7 +21,9 @@ def _graphics_doc(*names):
 
     model = MagicMock()
     graphics = model.getGraphicObjects.return_value
+    graphics.getElementNames.return_value = names
     graphics.hasByName.side_effect = lambda name: name in names
+    model.getEmbeddedObjects.return_value.getElementNames.return_value = ()
     model.getEmbeddedObjects.return_value.hasByName.return_value = False
     return model
 
@@ -250,10 +252,13 @@ def test_capture_region_images_unwraps_prefixes_and_refuses_unknown_empty():
     obj = MagicMock()
     obj.getPropertyValue.side_effect = lambda p: MagicMock(value="AT_PARAGRAPH") if p == "AnchorType" else p
     graphics = MagicMock()
+    graphics.getElementNames.return_value = ("Logo",)
     graphics.hasByName.side_effect = lambda n: n == "Logo"
     graphics.getByName.return_value = obj
     model = MagicMock()
     model.getGraphicObjects.return_value = graphics
+    model.getEmbeddedObjects.return_value.getElementNames.return_value = ()
+    model.getEmbeddedObjects.return_value.hasByName.return_value = False
     text_obj = MagicMock()
 
     html = (
@@ -306,10 +311,13 @@ def test_capture_placeholder_images_refuses_link_inside_wrapper():
 
     obj = MagicMock()
     graphics = MagicMock()
+    graphics.getElementNames.return_value = ("Logo",)
     graphics.hasByName.return_value = True
     graphics.getByName.return_value = obj
     model = MagicMock()
     model.getGraphicObjects.return_value = graphics
+    model.getEmbeddedObjects.return_value.getElementNames.return_value = ()
+    model.getEmbeddedObjects.return_value.hasByName.return_value = False
 
     with pytest.raises(ToolExecutionError, match="without its data"):
         image_placeholders.capture_placeholder_images(
@@ -541,11 +549,16 @@ def test_capture_placeholder_images_refuses_embedded_object_with_helpful_message
     from plugin.writer.image_placeholders import capture_placeholder_images
 
     model = _graphics_doc()
-    model.getEmbeddedObjects.return_value.hasByName.side_effect = lambda name: name == "Object1"
+    model.getEmbeddedObjects.return_value.getElementNames.return_value = ("Object1", "Chart 1")
+    model.getEmbeddedObjects.return_value.hasByName.side_effect = lambda name: name in ("Object1", "Chart 1")
     with pytest.raises(ToolExecutionError, match="embedded object") as exc_info:
         capture_placeholder_images(model, '<span id="Object1"><img src=""/></span>')
     assert "'Object1'" in str(exc_info.value)
     assert "target='search'" in str(exc_info.value)
+
+    with pytest.raises(ToolExecutionError, match="embedded object") as spaced_exc:
+        capture_placeholder_images(model, '<span id="Chart_1"><img src=""/></span>')
+    assert "'Chart 1'" in str(spaced_exc.value)
 
     with pytest.raises(ToolExecutionError) as mixed_exc:
         capture_placeholder_images(
@@ -614,3 +627,66 @@ def test_keep_placeholder_images_restores_on_clean_exit():
             assert swapped == "<p>swapped</p>"
 
     restore.assert_called_once_with(model, kept_sentinel)
+
+
+@pytest.mark.parametrize(("real_name", "exported_id"), [
+    ("Picture 1", "Picture_1"),
+    ("1.Logo (a)", "a_1_Logo__a_"),
+    ("Ünïcode 图", "_n_code__"),
+    ('Logo & "Co" <1>', "Logo____Co___1_"),
+    ("Pic.1,2;3:4", "Pic_1_2_3_4"),
+    ("it's", "it_s"),
+])
+def test_capture_placeholder_images_resolves_translated_picture_names(real_name, exported_id):
+    """FRAMES-03: Word names pictures 'Picture 1'; exported ids resolve via the filter name map."""
+    from plugin.writer.image_placeholders import capture_placeholder_images, capture_region_images
+
+    model = _graphics_doc(real_name)
+    html = f'<p>Text <span class="graphic-fr1" id="{exported_id}"><img src=""/></span> end.</p>'
+    swapped, kept = capture_placeholder_images(model, html)
+    assert [k.name for k in kept] == [real_name]
+    assert "<img" not in swapped
+    assert kept[0].marker in swapped
+
+    obj = model.getGraphicObjects.return_value.getByName.return_value
+    obj.getPropertyValue.side_effect = lambda p: MagicMock(value="AT_PARAGRAPH") if p == "AnchorType" else ""
+    r_swapped, r_images = capture_region_images(model, MagicMock(), html)
+    assert [img.name for img in r_images] == [real_name]
+    assert f'name="{r_images[0].marker}"' in r_swapped
+
+
+@pytest.mark.parametrize(("names", "exported_id"), [
+    (("Pic 1", "Pic_1"), "Pic_1"),
+    (("Fig 1", "Fig.1"), "Fig_1"),
+])
+def test_capture_placeholder_images_refuses_colliding_picture_ids(names, exported_id):
+    """FRAMES-04: two pictures mapping to the same exported id must be refused, naming both."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.image_placeholders import capture_placeholder_images, capture_region_images
+
+    model = _graphics_doc(*names)
+    html = (
+        f'<div id="{exported_id}"><img src=""/></div>'
+        f'<div id="{exported_id}"><img src=""/></div>'
+    )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        capture_placeholder_images(model, html)
+    msg = str(exc_info.value)
+    assert all(repr(n) in msg for n in names), msg
+    assert repr(exported_id) in msg
+
+    with pytest.raises(ToolExecutionError) as reg_exc:
+        capture_region_images(model, MagicMock(), html)
+    reg_msg = str(reg_exc.value)
+    assert all(repr(n) in reg_msg for n in names), reg_msg
+
+    # When the <img> already carries inline data (include_images=True), colliding ids do not
+    # lose image data: skip layout lookup and keep the image with its inline payload.
+    with_data = f'<div id="{exported_id}"><img src="data:image/png;base64,AA=="/></div>'
+    swapped, images = capture_region_images(model, MagicMock(), with_data)
+    assert len(images) == 1
+    assert images[0].name == exported_id
+    assert images[0].kept is None
+    assert images[0].no_data is False
+    assert images[0].in_region is False
+    assert 'src="data:image/png;base64,AA=="' in swapped
