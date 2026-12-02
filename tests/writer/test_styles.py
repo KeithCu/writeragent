@@ -648,14 +648,15 @@ def test_create_style_conditional_failure_rolls_back():
 
     family.insertByName.side_effect = _insert_by_name
 
-    # Make setting conditions fail
-    new_style.setPropertyValue.side_effect = RuntimeError("Boom")
-
     nv_instance = MagicMock()
 
     tool = StyleCreate()
     rules = [{"context": "Table", "target_style": "Heading 1"}]
-    with patch.object(styles_mod.uno, "createUnoStruct", return_value=nv_instance):
+    with (
+        patch.object(styles_mod.uno, "createUnoStruct", return_value=nv_instance),
+        patch.object(styles_mod.uno, "invoke", side_effect=RuntimeError("Boom")),
+        patch.object(styles_mod.uno, "Any", side_effect=lambda t, v: (t, v)),
+    ):
         res = tool.execute(mock_ctx, style="CondStyle", family="ParagraphStyles", conditional_rules=rules)
 
     assert res["status"] == "error"
@@ -676,16 +677,21 @@ def test_create_style_conditional():
 
     tool = StyleCreate()
     rules = [{"context": "Table", "target_style": "Heading 1"}]
-    with patch.object(styles_mod.uno, "createUnoStruct", return_value=nv_instance):
+    with (
+        patch.object(styles_mod.uno, "createUnoStruct", return_value=nv_instance),
+        patch.object(styles_mod.uno, "invoke") as mock_invoke,
+        patch.object(styles_mod.uno, "Any", side_effect=lambda t, v: (t, v)),
+    ):
         res = tool.execute(mock_ctx, style="CondStyle", family="ParagraphStyles", conditional_rules=rules)
 
     assert res["status"] == "ok"
     assert res["service"] == "com.sun.star.style.ConditionalParagraphStyle"
 
-    args, kwargs = new_style.setPropertyValue.call_args_list[-1]
-    assert args[0] == "ParaStyleConditions"
-    assert isinstance(args[1], tuple)
-    assert args[1][0] == nv_instance
+    invoke_args = mock_invoke.call_args.args
+    assert invoke_args[0] is new_style
+    assert invoke_args[1] == "setPropertyValue"
+    assert invoke_args[2][0] == "ParaStyleConditions"
+    assert invoke_args[2][1] == ("[]com.sun.star.beans.NamedValue", (nv_instance,))
     assert nv_instance.Name == "Table"
     assert nv_instance.Value == "Heading 1"
 

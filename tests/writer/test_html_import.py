@@ -321,7 +321,7 @@ def test_insert_inline_at_cursor_keeps_edge_whitespace_of_markup():
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<b>muito</b> ")
     text.insertString.assert_called_once_with(cursor, " ", False)
     frag.assert_called_once()
-    assert frag.call_args.args[1] == "<b>muito</b>"
+    assert frag.call_args.args[1] == "<body><b>muito</b>"
     assert frag.call_args.kwargs["wrap"] is False
     assert frag.call_args.kwargs["advance"] is True
 
@@ -337,7 +337,7 @@ def test_insert_inline_at_cursor_drops_edge_newlines(fragment):
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, fragment)
     text.insertString.assert_not_called()
     frag.assert_called_once()
-    assert frag.call_args.args[1] == "<b>x</b>"
+    assert frag.call_args.args[1] == "<body><b>x</b>"
 
 
 def test_insert_inline_at_cursor_does_not_unescape_plain_text_again():
@@ -371,7 +371,7 @@ def test_insert_inline_at_cursor_paints_ruby_instead_of_gluing_the_reading():
          ):
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<ruby>漢字<rt>かんじ</rt></ruby>")
     imported = frag.call_args.args[1]
-    assert imported.startswith("[[WA-RUBY:") and imported.endswith(":0]]漢字")
+    assert imported.startswith("<body>[[WA-RUBY:") and imported.endswith(":0]]漢字")
     hit_cur.setString.assert_called_once_with("")
     hit_cur.setPropertyValue.assert_any_call("RubyText", "かんじ")
 
@@ -2999,6 +2999,19 @@ def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
     clean = MagicMock()
     clean.getString.return_value = "clean"
     html_import._raise_if_import_tokens_left(clean, nonce, model=None)
+
+
+def test_insert_raw_inline_html_prefixes_body():
+    from plugin.writer.html_import import _insert_raw_inline_html
+
+    model = MagicMock()
+    text = MagicMock()
+    cursor = MagicMock()
+
+    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor") as mock_insert:
+        _insert_raw_inline_html(model, text, cursor, "<mark>quick</mark>")
+
+    mock_insert.assert_called_once_with(cursor, "<body><mark>quick</mark>", wrap=False, advance=True)
 
 
 def _fake_enum(items):

@@ -48,6 +48,7 @@ def _run_range_export(
     export_side_effect=None,
     autostyle_return=None,
     passthrough_semantic: bool = True,
+    walk_warnings: list[str] | None = None,
 ):
     """Run _range_to_content_via_temp_doc with standard mocked collaborators."""
     from contextlib import ExitStack
@@ -124,7 +125,7 @@ def _run_range_export(
                 )
             )
         html = _range_to_content_via_temp_doc(
-            model, MagicMock(), 0, 0, None, source_range=source,
+            model, MagicMock(), 0, 0, None, walk_warnings=walk_warnings, source_range=source,
         )
     return html, temp_cursor, temp_doc, autostyle_mock
 
@@ -363,6 +364,20 @@ def test_range_starwriter_fallback_strips_deleted_mark():
             passthrough_semantic=False,
         )
     assert xhtml_post.DELETED_MARK not in out
+
+
+def test_range_starwriter_fallback_appends_warning():
+    from plugin.writer import html_export
+
+    warnings: list[str] = []
+    with patch.object(html_export, "_export_starwriter_html", return_value="<p>x</p>"):
+        _run_range_export(
+            [_para("Standard")],
+            export_side_effect=RuntimeError("xhtml failed"),
+            passthrough_semantic=False,
+            walk_warnings=warnings,
+        )
+    assert len(warnings) == 1
 
 
 def test_offset_window_slices_by_running_offset():
@@ -1720,3 +1735,52 @@ def test_store_with_hidden_deletions_noop_on_25_8_plus():
 
     doc.storeToURL.assert_called_once_with("file:///tmp/x.fodt", ())
     doc.setPropertyValue.assert_not_called()
+
+
+def test_doc_has_tab_read_failure_returns_none():
+    from plugin.writer.html_export import _doc_has_tab
+
+    para = MagicMock()
+    para.supportsService.return_value = False
+    para.getString.side_effect = RuntimeError("unreadable")
+    text = MagicMock()
+    text.createEnumeration.return_value = FakeUnoEnum([para])
+
+    doc = MagicMock()
+    doc.getText.return_value = text
+    doc.getTextFrames.return_value.getElementNames.return_value = ()
+    doc.getFootnotes.return_value.getCount.return_value = 0
+    doc.getEndnotes.return_value.getCount.return_value = 0
+    doc.getDrawPage.return_value.getCount.return_value = 0
+
+    assert _doc_has_tab(doc) is None
+
+
+def test_doc_has_tab_finds_shape_tab_and_skips_textless_shapes():
+    from plugin.writer.html_export import _doc_has_tab
+
+    para = MagicMock()
+    para.supportsService.return_value = False
+    para.getString.return_value = "plain"
+    text = MagicMock()
+    text.createEnumeration.return_value = FakeUnoEnum([para])
+
+    textless_shape = MagicMock(spec=["supportsService"])
+    text_shape = MagicMock()
+    text_shape.getString.return_value = "a\tb"
+    page = MagicMock()
+    page.getCount.return_value = 2
+    page.getByIndex.side_effect = lambda idx: [textless_shape, text_shape][idx]
+
+    doc = MagicMock()
+    doc.getText.return_value = text
+    doc.getTextFrames.return_value.getElementNames.return_value = ()
+    doc.getFootnotes.return_value.getCount.return_value = 0
+    doc.getEndnotes.return_value.getCount.return_value = 0
+    doc.getDrawPage.return_value = page
+
+    assert _doc_has_tab(doc) is True
+
+    text_shape.getString.return_value = "ab"
+    text.createEnumeration.return_value = FakeUnoEnum([para])
+    assert _doc_has_tab(doc) is False

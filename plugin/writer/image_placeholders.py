@@ -241,9 +241,9 @@ def _refuse_lost_images(
         parts.append(
             "Keep the image's wrapper exactly as get_content returned it (<div ... id=\"Name\"> or "
             "<span ... id=\"Name\">) so the tool puts that picture back, leave the image out to "
-            "delete it (a floating picture anchored to the paragraph stays on a search rewrite; "
-            "delete it with image_delete), or read with include_images=true to copy it from another "
-            "document. To link the picture, put the <a> around that wrapper."
+            "delete it (a floating picture anchored to a paragraph stays on search rewrites; delete "
+            "it with image_delete), or read with include_images=true to copy it from another document. "
+            "To link the picture, put the <a> around that wrapper."
         )
     raise ToolExecutionError(" ".join(parts))
 
