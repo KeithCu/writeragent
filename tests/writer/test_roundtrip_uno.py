@@ -1139,7 +1139,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("text_escapes_and_breaks", "full"): _TRAILING_BR,
     ("text_unicode_astral", "full"): _ASTRAL,
     ("empty_heading", "full"): "HEADINGS-01: empty heading is deleted on full write",
-    ("list_numbered_headings", "full"): _LIST_HEADINGS,
     # --- W2 search ---
     ("strikethrough", "search"): _STRIKE,
     ("superscript", "search"): _SUPER,
@@ -1164,7 +1163,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("math_formulas", "search"): _OLD_NOT_FOUND,
     ("text_unicode_astral", "search"): _ASTRAL,
     ("empty_heading", "search"): _HEADING_SPACING,
-    ("list_numbered_headings", "search"): _LIST_HEADINGS,
     # --- W3 edit3 ---
     ("numbered_style_numbering_off", "edit3"): _NUMBERING_OFF,
     ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
@@ -1181,7 +1179,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
     ("text_escapes_and_breaks", "edit3"): _TRAILING_BR,
     ("text_unicode_astral", "edit3"): _ASTRAL,
-    ("list_numbered_headings", "edit3"): _LIST_HEADINGS,
     # --- W4 range ---
     ("strikethrough", "range"): _STRIKE,
     ("superscript", "range"): _SUPER,

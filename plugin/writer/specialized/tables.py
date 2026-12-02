@@ -28,6 +28,7 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     bounds_cover,
     get_string_without_tracked_deletions,
+    iter_elements,
     normalize_linebreaks,
     redline_endpoints,
 )

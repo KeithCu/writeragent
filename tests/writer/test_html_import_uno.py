@@ -6392,6 +6392,330 @@ def test_math_inline_spacing_delimiters_and_left_alignment_roundtrip_uno(ctx: An
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_range_bookmarks_survive_full_search_and_selection_writeback_uno(ctx: Any, doc: Any) -> None:
+    """NOTES-04 / HEADINGS-05 / ADDRESSING-09: range bookmarks and TOC targets survive W1, W2, and W6."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    body = doc.getText()
+    cur = body.createTextCursor()
+    cur.setPropertyValue("ParaStyleName", "Heading 2")
+    body.insertString(cur, "Payment terms", False)
+    body.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", "Text body")
+    body.insertString(cur, "Alpha beta gamma delta.", False)
+    body.insertControlCharacter(cur, 0, False)
+    body.insertString(cur, "As set out in ", False)
+
+    paras = [el for el in iter_elements(body.createEnumeration()) if el.supportsService("com.sun.star.text.Paragraph")]
+    head_para, mid_para, ref_para = paras[0], paras[1], paras[2]
+
+    # Whole-heading range bookmark _Ref777 and mid-paragraph range bookmark RangeMark.
+    h_cur = body.createTextCursorByRange(head_para.getStart())
+    h_cur.gotoRange(head_para.getEnd(), True)
+    bm_head = doc.createInstance("com.sun.star.text.Bookmark")
+    bm_head.setName("_Ref777")
+    body.insertTextContent(h_cur, bm_head, True)
+
+    m_cur = body.createTextCursorByRange(mid_para.getStart())
+    m_cur.goRight(6, False)
+    m_cur.goRight(10, True)
+    bm_mid = doc.createInstance("com.sun.star.text.Bookmark")
+    bm_mid.setName("RangeMark")
+    body.insertTextContent(m_cur, bm_mid, True)
+
+    ref_field = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    ref_field.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
+    ref_field.setPropertyValue("SourceName", "_Ref777")
+    ref_field.setPropertyValue("ReferenceFieldPart", 2)  # TEXT
+    body.insertTextContent(ref_para.getEnd(), ref_field, False)
+
+    # TOC creates a __RefHeading___Toc... cross-reference bookmark on the heading.
+    toc = doc.createInstance("com.sun.star.text.ContentIndex")
+    toc.setPropertyValue("CreateFromOutline", True)
+    toc.setPropertyValue("Level", 3)
+    end_cur = body.createTextCursor()
+    end_cur.gotoEnd(False)
+    body.insertControlCharacter(end_cur, 0, False)
+    body.insertTextContent(end_cur, toc, False)
+    toc.update()
+    doc.getTextFields().refresh()
+
+    def _toc_target_name() -> str:
+        for p in iter_elements(body.createEnumeration()):
+            if p.supportsService("com.sun.star.text.Paragraph") and p.getPropertyValue("ParaStyleName") == "Contents 2":
+                for portion in iter_elements(p.createEnumeration()):
+                    url = portion.getPropertyValue("HyperLinkURL")
+                    if url:
+                        return str(url).lstrip("#")
+        raise AssertionError("TOC row for Heading 2 not found")
+
+    toc_bm = _toc_target_name()
+    assert doc.getBookmarks().hasByName(toc_bm)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+
+    # 1. W2 lifted block write-back of the heading keeps _Ref777 range, GetReference text, and TOC target.
+    full = get_tool.execute(tctx, scope="full")["content"]
+    head_block = re.search(r"<h2\b[^>]*>.*?</h2>", full, re.DOTALL)
+    assert head_block is not None, full
+    assert 'data-lo-bookmark-end="_Ref777"' in head_block.group(0), head_block.group(0)
+    r_w2 = apply_tool.execute(tctx, target="search", old_content="Payment terms", content=[head_block.group(0)])
+    assert r_w2.get("status") == "ok", r_w2
+    doc.getTextFields().refresh()
+    bms = doc.getBookmarks()
+    assert bms.getByName("_Ref777").getAnchor().getString() == "Payment terms"
+    assert bms.hasByName(toc_bm)
+    assert not any("Copy 1" in n for n in bms.getElementNames()), list(bms.getElementNames())
+    assert "As set out in Payment terms" in body_texts(body)[2]
+
+    # 2. W6 selection round-trip of the heading keeps _Ref777 range, GetReference text, and TOC target.
+    live_head = next(
+        el for el in iter_elements(body.createEnumeration())
+        if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Payment terms"
+    )
+    sel_cur = body.createTextCursorByRange(live_head.getStart())
+    sel_cur.gotoRange(live_head.getEnd(), True)
+    doc.getCurrentController().select(sel_cur)
+    sel_html = get_tool.execute(tctx, scope="selection")["content"]
+    assert 'data-lo-bookmark-end="_Ref777"' in sel_html, sel_html
+    r_w6 = apply_tool.execute(tctx, target="selection", content=[sel_html])
+    assert r_w6.get("status") == "ok", r_w6
+    doc.getTextFields().refresh()
+    assert bms.getByName("_Ref777").getAnchor().getString() == "Payment terms"
+    assert bms.hasByName(toc_bm)
+    assert "As set out in Payment terms" in body_texts(body)[2]
+
+    # 3. Block rewrite that omits the bookmark anchor still preserves _Ref777 over the new heading text.
+    from plugin.writer.html_import import replace_single_range_with_content
+
+    live_head = next(
+        el for el in iter_elements(body.createEnumeration())
+        if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Payment terms"
+    )
+    head_cur = body.createTextCursorByRange(live_head.getStart())
+    head_cur.gotoRange(live_head.getEnd(), True)
+    replace_single_range_with_content(
+        doc, head_cur, '<h2 data-lo-style="Heading2">Payment conditions</h2>', ctx=ctx
+    )
+    doc.getTextFields().refresh()
+    assert bms.getByName("_Ref777").getAnchor().getString() == "Payment conditions"
+    assert bms.hasByName(toc_bm)
+    assert toc_bm not in list(bms.getElementNames())
+    assert "As set out in Payment conditions" in body_texts(body)[2]
+
+    # 3b. Adding a paragraph under a single-paragraph heading (omitting anchors) keeps _Ref777
+    # on the heading alone and keeps the TOC target as a cross-reference bookmark.
+    live_head = next(
+        el for el in iter_elements(body.createEnumeration())
+        if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Payment conditions"
+    )
+    head_cur = body.createTextCursorByRange(live_head.getStart())
+    head_cur.gotoRange(live_head.getEnd(), True)
+    replace_single_range_with_content(
+        doc, head_cur, '<h2 data-lo-style="Heading2">Payment conditions</h2><p>Added sentence.</p>', ctx=ctx
+    )
+    doc.getTextFields().refresh()
+    assert bms.getByName("_Ref777").getAnchor().getString() == "Payment conditions"
+    assert bms.hasByName(toc_bm)
+    assert toc_bm not in list(bms.getElementNames())
+    assert "As set out in Payment conditions" in body_texts(body)[3]
+
+    # 4. W2 on mid-paragraph range bookmark preserves exact sub-paragraph span ("beta gamma").
+    full2 = get_tool.execute(tctx, scope="full")["content"]
+    mid_block = re.search(r"<p\b[^>]*>Alpha .*?</p>", full2, re.DOTALL)
+    assert mid_block is not None and 'data-lo-bookmark-end="RangeMark"' in mid_block.group(0), full2
+    r_mid = apply_tool.execute(
+        tctx, target="search", old_content="Alpha beta gamma delta.", content=[mid_block.group(0)]
+    )
+    assert r_mid.get("status") == "ok", r_mid
+    assert bms.getByName("RangeMark").getAnchor().getString() == "beta gamma"
+
+    # 5. W1 full_document round-trip (after removing TOC and GetReference field) preserves both range bookmarks.
+    toc.dispose()
+    for tf in iter_elements(doc.getTextFields().createEnumeration()):
+        tf.dispose()
+    full3 = get_tool.execute(tctx, scope="full")["content"]
+    r_w1 = apply_tool.execute(tctx, target="full_document", content=[full3])
+    assert r_w1.get("status") == "ok", r_w1
+    assert bms.getByName("_Ref777").getAnchor().getString() == "Payment conditions"
+    assert bms.getByName("RangeMark").getAnchor().getString() == "beta gamma"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_list_numbered_headings_mint_no_export_bookmarks_uno(ctx: Any, doc: Any) -> None:
+    """HEADINGS-17: writing back list-numbered headings creates no a_<number>__<title> bookmarks."""
+    from pathlib import Path
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer import corpus_fixture as cf
+
+    word_styles = (
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
+        '<w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/>'
+        '<w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+    )
+    word_numbering = (
+        '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>'
+        "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    )
+
+    def _num(lvl: int) -> str:
+        return f'<w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="1"/></w:numPr>'
+
+    body_xml = (
+        cf.para(cf.run("Definitions"), "Heading1", _num(0))
+        + cf.para(cf.run("Meaning of terms"), "Heading2", _num(1))
+        + cf.para(cf.run("Body one."))
+        + cf.para(cf.run("Services"), "Heading1", _num(0))
+        + cf.para(cf.run("Body two."))
+    )
+
+    loaded = None
+    with tempfile.TemporaryDirectory() as tmp:
+        docx_path = Path(tmp) / "list_headings.docx"
+        cf.write_docx(docx_path, body_xml, styles=word_styles, numbering=word_numbering)
+        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        hidden = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
+        hidden.Name = "Hidden"
+        hidden.Value = True
+        try:
+            loaded = desktop.loadComponentFromURL(uno.systemPathToFileUrl(str(docx_path)), "_blank", 0, (hidden,))
+            loaded.setPropertyValue("RecordChanges", False)
+            lctx = native_writer_tool_context(loaded, ctx)
+            get_tool = GetDocumentContent()
+            apply_tool = ApplyDocumentContent()
+
+            full = get_tool.execute(lctx, scope="full")["content"]
+            svc_block = re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*?Services.*?</h1>", full, re.DOTALL)
+            assert svc_block is not None, full
+            before_texts = body_texts(loaded.getText())
+
+            r_w2 = apply_tool.execute(lctx, target="search", old_content="Services", content=[svc_block.group(0)])
+            assert r_w2.get("status") == "ok", r_w2
+            assert body_texts(loaded.getText()) == before_texts
+            assert list(loaded.getBookmarks().getElementNames()) == []
+
+            r_w1 = apply_tool.execute(lctx, target="full_document", content=[full])
+            assert r_w1.get("status") == "ok", r_w1
+            assert list(loaded.getBookmarks().getElementNames()) == []
+        finally:
+            if loaded is not None:
+                TestingFactory.close_doc(loaded)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_duplicate_bookmark_id_dropped_with_warning_uno(ctx: Any, doc: Any) -> None:
+    """NOTES-16: inserting HTML with an existing bookmark id creates no 'Copy 1' bookmark and warns."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    body = doc.getText()
+    body.setString("First paragraph.")
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("Existing")
+    body.insertTextContent(body.getStart(), bm, False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    res_point = tool.execute(tctx, target="end", content=['<p>New <a id="Existing"/>text ends.</p>'])
+    assert res_point.get("status") == "ok", res_point
+    assert list(doc.getBookmarks().getElementNames()) == ["Existing"]
+    assert any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" for w in res_point.get("warnings", [])), res_point
+
+    res_range = tool.execute(
+        tctx,
+        target="end",
+        content=['<p>Copied <a id="Existing"/>range<span data-lo-bookmark-end="Existing"/> here.</p>'],
+    )
+    assert res_range.get("status") == "ok", res_range
+    assert list(doc.getBookmarks().getElementNames()) == ["Existing"]
+    assert any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" for w in res_range.get("warnings", [])), res_range
+
+    # Track Changes on: replacing a bookmarked paragraph while echoing its anchor strips the
+    # duplicate id quietly (bookmark stays on the struck text, no Copy 1, no false warning).
+    doc.setPropertyValue("RecordChanges", True)
+    res_tc = tool.execute(
+        tctx,
+        target="search",
+        old_content="First paragraph.",
+        content=['<p><a id="Existing"/>Revised first paragraph.</p>'],
+    )
+    assert res_tc.get("status") == "ok", res_tc
+    assert list(doc.getBookmarks().getElementNames()) == ["Existing"]
+    assert not any(w["code"] == "BOOKMARK_DUPLICATE_IGNORED" for w in res_tc.get("warnings", [])), res_tc
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_whole_range_bookmark_restored_same_paragraph_count_uno(ctx: Any, doc: Any) -> None:
+    """A bookmark spanning the entire replaced range survives even when paragraph count is unchanged."""
+    from plugin.writer.html_import import replace_single_range_with_content
+
+    doc.setPropertyValue("RecordChanges", False)
+    body = doc.getText()
+    body.setString("One.")
+    for text in ("Two.", "Three."):
+        body.insertControlCharacter(body.getEnd(), PARAGRAPH_BREAK, False)
+        body.insertString(body.getEnd(), text, False)
+
+    paras = body_paragraphs(body)
+    cursor = body.createTextCursorByRange(paras[0].getStart())
+    cursor.gotoRange(paras[1].getEnd(), True)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("Span")
+    body.insertTextContent(cursor, bm, True)
+
+    replace_single_range_with_content(doc, cursor, "<p>Uno.</p><p>Dos.</p>", ctx=ctx)
+    assert doc.getBookmarks().hasByName("Span")
+    anchor_text = normalize_linebreaks(doc.getBookmarks().getByName("Span").getAnchor().getString())
+    assert anchor_text.startswith("Uno.") and anchor_text.endswith("Dos."), anchor_text
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_cell_bookmark_spanning_paragraphs_snapshotted_uno(ctx: Any, doc: Any) -> None:
+    """A bookmark spanning multiple paragraphs inside a table cell is captured by _bookmarks_in_range."""
+    from plugin.writer.html_import import _bookmarks_in_range
+
+    body = doc.getText()
+    body.setString("Intro")
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 1)
+    body.insertTextContent(body.getEnd(), table, False)
+
+    cell_text = table.getCellByName("A1").getText()
+    cell_text.setString("X")
+    cell_text.insertControlCharacter(cell_text.getEnd(), PARAGRAPH_BREAK, False)
+    cell_text.insertString(cell_text.getEnd(), "Y", False)
+
+    cell_cur = cell_text.createTextCursor()
+    cell_cur.gotoStart(False)
+    cell_cur.gotoEnd(True)
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("CellSpan")
+    cell_text.insertTextContent(cell_cur, bm, True)
+
+    cursor = body.createTextCursor()
+    cursor.gotoStart(False)
+    cursor.gotoEnd(True)
+    assert "CellSpan" in [b.name for b in _bookmarks_in_range(cursor)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, doc: Any) -> None:
     """A tab inside a text frame stays a tab alongside 8 leading spaces, and range reads keep 8 leading bold spaces."""
     from plugin.writer.get_document_content import GetDocumentContent

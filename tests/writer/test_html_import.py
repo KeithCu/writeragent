@@ -2943,6 +2943,17 @@ def test_insert_content_at_position_refuses_when_undo_locked():
     mock_end.assert_not_called()
 
 
+def test_dispose_bookmarks_propagates_disposed_exception():
+    from plugin.writer.html_import import _dispose_bookmarks
+
+    model = MagicMock()
+    model.getBookmarks().hasByName.return_value = True
+    model.getBookmarks().getByName.return_value.dispose.side_effect = DisposedException("gone")
+
+    with pytest.raises(DisposedException):
+        _dispose_bookmarks(model, ["X"])
+
+
 def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamps():
     from plugin.writer.html_import import _capture_absorb_style_stamp, _clear_stamped_style_attrs
 

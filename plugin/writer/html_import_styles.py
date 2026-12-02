@@ -1069,6 +1069,8 @@ class WriteReport:
     added_content: bool = True
     links_retargeted: int = 0
     stale_links: dict[str, StaleReason] = field(default_factory=dict)
+    duplicate_bookmarks: list[str] = field(default_factory=list)
+    unplaced_bookmarks: list[str] = field(default_factory=list)
     tables_added: int | None = None
     formatting: FormattingOutcome = FORMATTING_KEPT
 
@@ -1087,6 +1089,8 @@ class WriteReport:
         self.style_tokens = list(dict.fromkeys(self.style_tokens + other.style_tokens))
         self.list_style_tokens = list(dict.fromkeys(self.list_style_tokens + other.list_style_tokens))
         self.math.extend(other.math)
+        self.duplicate_bookmarks = list(dict.fromkeys(self.duplicate_bookmarks + other.duplicate_bookmarks))
+        self.unplaced_bookmarks = list(dict.fromkeys(self.unplaced_bookmarks + other.unplaced_bookmarks))
         self.snapped_to_paragraph = self.snapped_to_paragraph or other.snapped_to_paragraph
         self.note_formatting(other.formatting)
 
@@ -1228,6 +1232,29 @@ def attach_write_report(
             "message": f'Links to "{url}" still use the old heading title: {cause}',
         })
 
+    if report.duplicate_bookmarks:
+        deduped_bms = list(dict.fromkeys(report.duplicate_bookmarks))
+        names = ", ".join(repr(n) for n in deduped_bms)
+        diags.append({
+            "code": "BOOKMARK_DUPLICATE_IGNORED",
+            "message": (
+                f"Ignored bookmark id(s) {names} because they already exist elsewhere in the document "
+                "or repeat an id used earlier in this write "
+                "(otherwise LibreOffice would create 'Copy 1' duplicate bookmarks)."
+            ),
+        })
+
+    if report.unplaced_bookmarks:
+        deduped_lost = list(dict.fromkeys(report.unplaced_bookmarks))
+        names = ", ".join(repr(n) for n in deduped_lost)
+        diags.append({
+            "code": "BOOKMARK_RANGE_LOST",
+            "message": (
+                f"Could not place range bookmark(s) {names} after HTML import "
+                "(start or end marker was missing or crossed text boundaries)."
+            ),
+        })
+
     return append_warnings(result, diags)
 
 
@@ -1270,30 +1297,6 @@ def _compile_heading_id_pattern(heading: str) -> re.Pattern[str]:
     )
 
 
-# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
-# template create-heading-anchor2) emits <a id="a_…"><span…>N.</span></a> as the
-# first child of <hN>. The read keeps showing the number, the outline style
-# restores it on import, and importing the anchor would write the number as text
-# and add an a_… bookmark.
-_EXPORT_HEADING_ANCHOR_RE = re.compile(
-    r'(<h[1-6]\b[^>]*>)\s*<a id="(a_[^"]*)">\s*<span\b[^>]*?(?:/>|>([^<]*)</span>)\s*</a>'
-)
-
-
-def strip_export_heading_numbers(html: str) -> str:
-    """Remove LibreOffice XHTML export heading-number anchors from *html*."""
-    if 'id="a_' not in html:
-        return html
-
-    def _replace(m: re.Match[str]) -> str:
-        label = " ".join(html_mod.unescape(m.group(3) or "").split())
-        if re.match("a_" + _heading_id_pattern(label) + "_", m.group(2)):
-            return m.group(1)
-        return m.group(0)
-
-    return _EXPORT_HEADING_ANCHOR_RE.sub(_replace, html)
-
-
 # odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157) emits
 # list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>
 # followed by <span class="odfLiEnd"/>&#160; (body.xsl:2612-2613 and :2683-2684 always
@@ -1318,6 +1321,106 @@ _ODF_LI_END_RE = re.compile(
     r"(\xa0|&#160;|&#xa0;|&nbsp;)?",
     re.IGNORECASE,
 )
+
+# LibreOffice's XHTML export emits two shapes of heading anchors:
+#   1. create-heading-anchor2 (body.xsl:1242-1270): <hN><a id="a_…"><span…>N.</span></a>Title</hN>
+#   2. text:h in mode list-item-children (body.xsl:2636-2685):
+#      <hN ...>[list-label span]<a id="a_<label>_<title>">...title...</a><span class="odfLiEnd"/>…</hN>
+# Stripping (1) (the outline style restores the chapter number on import) and unwrapping (2)
+# keeps the heading text while preventing StarWriter from minting a_… bookmarks or duplicating
+# chapter numbers.
+_EXPORT_HEADING_ANCHOR_RE = re.compile(
+    r'(<h[1-6]\b[^>]*>)\s*<a id="(a_[^"]*)">\s*<span\b[^>]*?(?:/>|>([^<]*)</span>)\s*</a>'
+)
+_LIST_HEADING_ANCHOR_OPEN_RE = re.compile(
+    r"(<h[1-6]\b([^>]*)>\s*(?:(?P<label_span>"
+    + _EXPORT_LIST_LABEL_RE.pattern
+    + r")\s*)?)<a id=\"(a_[^\"]*)\">",
+    re.DOTALL,
+)
+_ANCHOR_OR_HEADING_END_RE = re.compile(r"<(/?)(a|h[1-6])(?=[\s/>])([^>]*)>", re.IGNORECASE)
+_TAG_OR_COMMENT_RE = re.compile(r"<!--.*?-->|<[^>]+>", re.DOTALL)
+_ODF_LI_END_AHEAD_RE = re.compile(
+    r'\s*(?:<span\b[^>]*\bdata-lo-bookmark-end=[^>]*>\s*(?:</span>)?\s*)*'
+    r'<span\b[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\')',
+    re.IGNORECASE,
+)
+
+
+def _find_matching_anchor_end(html: str, start: int) -> tuple[int, int] | None:
+    """Return ``(close_start, close_end)`` of the balanced ``</a>`` for an anchor opened at *start*."""
+    depth = 1
+    for m in _ANCHOR_OR_HEADING_END_RE.finditer(html, start):
+        close = bool(m.group(1))
+        tag = m.group(2).lower()
+        attrs = m.group(3)
+        if tag != "a":
+            if close:
+                return None
+            continue
+        if not close:
+            if not re.search(r'(?:^|[\s"\'])/$', attrs):
+                depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return m.start(), m.end()
+    return None
+
+
+def _unwrap_list_heading_anchors(html: str) -> str:
+    """Unwrap ``<a id="a_...">title</a>`` anchors emitted on list-numbered headings."""
+    out: list[str] = []
+    pos = 0
+    search = 0
+    while True:
+        m = _LIST_HEADING_ANCHOR_OPEN_RE.search(html, search)
+        if m is None:
+            break
+        close_span = _find_matching_anchor_end(html, m.end())
+        if close_span is None:
+            search = m.end()
+            continue
+        close_start, close_end = close_span
+        anchor_id = m.group(4)
+        label_span = m.group("label_span")
+        heading_attrs = m.group(2)
+        if label_span is not None:
+            label = " ".join(html_mod.unescape(_TAG_OR_COMMENT_RE.sub("", label_span)).split())
+            matched = bool(re.match("a_" + _heading_id_pattern(label) + "_", anchor_id))
+        else:
+            matched = (
+                "data-lo-list=" in heading_attrs
+                or _ODF_LI_END_AHEAD_RE.match(html, close_end) is not None
+            )
+        if not matched:
+            search = m.end()
+            continue
+        out.append(html[pos:m.start()])
+        out.append(m.group(1))
+        out.append(html[m.end():close_start])
+        pos = search = close_end
+    if not out:
+        return html
+    out.append(html[pos:])
+    return "".join(out)
+
+
+def strip_export_heading_numbers(html: str) -> str:
+    """Remove LibreOffice XHTML export heading-number and list-heading anchors from *html*."""
+    if 'id="a_' not in html:
+        return html
+
+    def _replace(m: re.Match[str]) -> str:
+        label = " ".join(html_mod.unescape(m.group(3) or "").split())
+        if re.match("a_" + _heading_id_pattern(label) + "_", m.group(2)):
+            return m.group(1)
+        return m.group(0)
+
+    stripped = _EXPORT_HEADING_ANCHOR_RE.sub(_replace, html)
+    if 'id="a_' not in stripped:
+        return stripped
+    return _unwrap_list_heading_anchors(stripped)
 
 
 def strip_export_list_labels(html: str) -> str:
@@ -1428,6 +1531,273 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
     marker.feed(html)
     marker.close()
     return marker.result(), marker.marked
+
+
+# StarWriter's HTML parser creates only point bookmarks (SwHTMLParser::InsertBookmark,
+# sw/source/filter/html/htmlgrin.cxx:1404) and renames any colliding id/name to "... Copy 1"
+# (MarkManager::makeMark, sw/source/core/doc/docbm.cxx:655). Range bookmarks exported with
+# <a id="NAME"/>...<span data-lo-bookmark-end="NAME"/> are held across import as start/end
+# text tokens and recreated via UNO, while ids matching bookmarks outside the replaced range
+# are stripped so no "... Copy 1" bookmark is minted.
+BOOKMARK_TOKEN_RE = re.compile(r"\[\[WA-BM:([a-zA-Z0-9]+):([SE]):(\d+)\]\]")
+# Superset prefilter for id=/name= attributes; the HTML parser makes the real decision.
+_ID_OR_NAME_ATTR_RE = re.compile(r"\b(?:id|name)\s*=", re.IGNORECASE)
+_ATTR_STRIP_RE = re.compile(r'\s+([\w:-]+)(?:\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+))?')
+
+
+def bookmark_token_prefix(nonce: str) -> str:
+    """Shared prefix for ``find_tokens`` across bookmark start and end placeholders."""
+    return f"[[WA-BM:{nonce}:"
+
+
+def bookmark_start_token(nonce: str, idx: int) -> str:
+    return f"[[WA-BM:{nonce}:S:{idx}]]"
+
+
+def bookmark_end_token(nonce: str, idx: int) -> str:
+    return f"[[WA-BM:{nonce}:E:{idx}]]"
+
+
+class BookmarkRangeTarget(NamedTuple):
+    """One range bookmark to recreate from ``[[WA-BM:<nonce>:S/E:<idx>]]`` after import."""
+
+    idx: int
+    name: str
+
+
+class PreparedBookmarks(NamedTuple):
+    """HTML rewritten for import, range bookmarks to restore, dropped duplicates, and claimed names."""
+
+    html: str
+    ranges: list[BookmarkRangeTarget]
+    dropped_duplicates: list[str]
+    claimed: frozenset[str] = frozenset()
+
+
+def _strip_named_attrs(start_tag: str, names: frozenset[str]) -> str:
+    return _ATTR_STRIP_RE.sub(
+        lambda m: "" if m.group(1).lower() in names else m.group(0),
+        start_tag,
+    )
+
+
+_DropKind = Literal["struck", "duplicate"]
+
+
+@final
+class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
+    def __init__(
+        self,
+        nonce: str,
+        remaining_ends: dict[str, int],
+        is_existing: Callable[[str], bool] | None,
+        struck_bookmarks: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__()
+        self._nonce = nonce
+        self._remaining_ends = remaining_ends
+        self._is_existing = is_existing
+        self._struck = struck_bookmarks
+        self._open_ranges: dict[str, int] = {}
+        self.claimed: set[str] = set()
+        self._dropped_set: set[str] = set()
+        self._span_dropped: list[bool] = []
+        self._pending_anchor: tuple[str, list[tuple[str, str | None]], str, _DropKind | None, bool] | None = None
+        self.ranges: list[BookmarkRangeTarget] = []
+        self.dropped_duplicates: list[str] = []
+
+    def _record_duplicate(self, name: str) -> None:
+        if name not in self._dropped_set:
+            self._dropped_set.add(name)
+            self.dropped_duplicates.append(name)
+
+    def _drop_kind(self, name: str) -> _DropKind | None:
+        if not name:
+            return None
+        if name in self._struck:
+            return "struck"
+        if name in self.claimed or (self._is_existing is not None and self._is_existing(name)):
+            return "duplicate"
+        return None
+
+    def _open_range(self, name: str) -> str:
+        idx = len(self.ranges)
+        self.ranges.append(BookmarkRangeTarget(idx, name))
+        self._open_ranges[name] = idx
+        self.claimed.add(name)
+        return bookmark_start_token(self._nonce, idx)
+
+    def _close_range(self, name: str) -> str:
+        if name in self._remaining_ends and self._remaining_ends[name] > 0:
+            self._remaining_ends[name] -= 1
+        idx = self._open_ranges.pop(name, None)
+        return bookmark_end_token(self._nonce, idx) if idx is not None else ""
+
+    def _flush_pending_anchor(self) -> None:
+        if self._pending_anchor is None:
+            return
+        raw, attrs, _bm_id, _drop_kind, _is_range = self._pending_anchor
+        self._pending_anchor = None
+        self._out.append(self._strip_colliding_attrs("a", raw, attrs))
+
+    def _strip_colliding_attrs(self, tag: str, raw: str, attrs: list[tuple[str, str | None]]) -> str:
+        drop: set[str] = set()
+        kept: set[str] = set()
+        for k, v in attrs:
+            kl = k.lower()
+            if (kl == "id" or (tag == "a" and kl == "name")) and v:
+                kind = self._drop_kind(v)
+                if kind == "struck":
+                    drop.add(kl)
+                elif kind == "duplicate":
+                    self._record_duplicate(v)
+                    drop.add(kl)
+                else:
+                    kept.add(v)
+        self.claimed.update(kept)
+        return _strip_named_attrs(raw, frozenset(drop)) if drop else raw
+
+    def handle_data(self, data: str) -> None:
+        self._flush_pending_anchor()
+        super().handle_data(data)
+
+    def handle_entityref(self, name: str) -> None:
+        self._flush_pending_anchor()
+        super().handle_entityref(name)
+
+    def handle_charref(self, name: str) -> None:
+        self._flush_pending_anchor()
+        super().handle_charref(name)
+
+    def handle_comment(self, data: str) -> None:
+        self._flush_pending_anchor()
+        super().handle_comment(data)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush_pending_anchor()
+        raw = self.get_starttag_text() or ("<%s>" % tag)
+        t = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if t == "span":
+            end_name = attr_map.get("data-lo-bookmark-end")
+            if end_name is not None:
+                self._span_dropped.append(True)
+                token = self._close_range(end_name)
+                if token:
+                    self._out.append(token)
+                return
+            self._span_dropped.append(False)
+        if t == "a" and "href" not in attr_map:
+            bm_id = attr_map.get("id", "")
+            drop_kind = self._drop_kind(bm_id)
+            is_range = (
+                bool(bm_id)
+                and drop_kind is None
+                and self._remaining_ends.get(bm_id, 0) > 0
+            )
+            if drop_kind is not None or is_range:
+                self._pending_anchor = (raw, attrs, bm_id, drop_kind, is_range)
+                return
+        self._out.append(self._strip_colliding_attrs(t, raw, attrs))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush_pending_anchor()
+        raw = self.get_starttag_text() or ("<%s/>" % tag)
+        t = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if t == "span" and "data-lo-bookmark-end" in attr_map:
+            token = self._close_range(attr_map["data-lo-bookmark-end"])
+            if token:
+                self._out.append(token)
+            return
+        if t == "a" and "href" not in attr_map:
+            bm_id = attr_map.get("id", "")
+            drop_kind = self._drop_kind(bm_id)
+            if drop_kind is not None:
+                if drop_kind == "duplicate":
+                    self._record_duplicate(bm_id)
+                return
+            if bm_id and self._remaining_ends.get(bm_id, 0) > 0:
+                self._out.append(self._open_range(bm_id))
+                return
+        self._out.append(self._strip_colliding_attrs(t, raw, attrs))
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "a" and self._pending_anchor is not None:
+            _raw, _attrs, bm_id, drop_kind, is_range = self._pending_anchor
+            self._pending_anchor = None
+            if drop_kind is not None:
+                if drop_kind == "duplicate":
+                    self._record_duplicate(bm_id)
+                return
+            if is_range:
+                self._out.append(self._open_range(bm_id))
+                return
+        self._flush_pending_anchor()
+        if t == "span" and self._span_dropped:
+            if self._span_dropped.pop():
+                return
+        self._out.append("</%s>" % tag)
+
+    def close(self) -> None:
+        self._flush_pending_anchor()
+        super().close()
+
+
+@final
+class _BookmarkEndCounter(xhtml_post.HtmlPassthroughParser):
+    """Mirrors _BookmarkImportRewriter's end detection; a change to one must be made to the other."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.counts: dict[str, int] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "span":
+            for k, v in attrs:
+                if k.lower() == "data-lo-bookmark-end" and v:
+                    self.counts[v] = self.counts.get(v, 0) + 1
+
+    handle_startendtag = handle_starttag
+
+
+def prepare_bookmarks_for_import(
+    html: str,
+    nonce: str,
+    *,
+    is_existing_bookmark: Callable[[str], bool] | None = None,
+    struck_bookmarks: frozenset[str] = frozenset(),
+) -> PreparedBookmarks:
+    """Tokenize range bookmarks and drop colliding or struck-text bookmark ids.
+
+    Names in *struck_bookmarks* (Track Changes on, still sitting on the struck old
+    text of the replaced block) are stripped silently so LibreOffice does not mint
+    ``… Copy 1`` without warning that they exist elsewhere; the new text carries no
+    bookmark and Accept All drops the old one with the deleted text.
+    """
+    if not html:
+        return PreparedBookmarks(html, [], [])
+    has_end = "data-lo-bookmark-end" in html.lower()
+    if not has_end and not _ID_OR_NAME_ATTR_RE.search(html):
+        return PreparedBookmarks(html, [], [])
+    remaining_ends: dict[str, int] = {}
+    if has_end:
+        counter = _BookmarkEndCounter()
+        counter.feed(html)
+        counter.close()
+        remaining_ends = counter.counts
+    rewriter = _BookmarkImportRewriter(
+        nonce, remaining_ends, is_existing_bookmark, struck_bookmarks=struck_bookmarks
+    )
+    rewriter.feed(html)
+    rewriter.close()
+    return PreparedBookmarks(
+        rewriter.result(),
+        rewriter.ranges,
+        rewriter.dropped_duplicates,
+        frozenset(rewriter.claimed),
+    )
 
 
 _LINK_TARGET_ADVICE = (

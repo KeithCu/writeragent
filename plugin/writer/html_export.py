@@ -328,6 +328,7 @@ class _AutostyleMaps:
     overrides: dict[str, str] = field(default_factory=dict)
     list_styles: dict[str, str] = field(default_factory=dict)
     list_restarts: dict[int, int] = field(default_factory=dict)
+    bookmark_ranges: dict[str, xhtml_post.BookmarkRangeSpec] = field(default_factory=dict)
     sections: list[str] = field(default_factory=list)
     ambiguous_styles: dict[str, list[str]] = field(default_factory=dict)
     has_ruby: bool | None = None
@@ -358,7 +359,8 @@ def _autostyle_maps(
     values. ``list_styles`` (style/Pn -> named UNO NumberingStyleName; an autostyle whose own list
     style is automatic, ``Outline``, or empty maps to ``""``, so it does not inherit its parent's)
     and ``list_restarts`` (body li index -> start value) preserve custom numbering formats and
-    continuation vs restart.
+    continuation vs restart. ``bookmark_ranges`` maps range bookmark names to their end locations
+    (since ``xhtml/body.xsl:3307`` drops ``text:bookmark-end``).
     ``sections`` and ``ambiguous_styles`` are populated only when section ids or CSS style suffixes
     collide in the document, to disambiguate them in document order.
     ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (None on failure so the caller
@@ -377,6 +379,7 @@ def _autostyle_maps(
             overrides=overrides,
             list_styles=xhtml_post.parse_fodt_list_styles(sidecar, numbering_styles=numbering_styles),
             list_restarts=xhtml_post.parse_fodt_list_restarts(sidecar),
+            bookmark_ranges=xhtml_post.parse_fodt_bookmark_ranges(sidecar),
             sections=xhtml_post.parse_fodt_section_names(sidecar) if need_sections else [],
             ambiguous_styles=(
                 xhtml_post.parse_fodt_ambiguous_para_styles(sidecar, ambiguous_para_css)
@@ -809,6 +812,7 @@ def _copy_window_to_scratch(
     deletions = TrackedDeletions(model)
     state = deletions.state_at(text)
     tables: list[Any] = []
+    open_bookmarks: dict[str, Any] = {}
     need_break = False
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -864,6 +868,16 @@ def _copy_window_to_scratch(
             temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
             src_style = range_copy.source_style(model, style, style_cache) if applied else None
             range_copy.paint_direct_formatting(el, portions, temp_text, trim_start, trim_end, src_style)
+            if not struck:
+                range_copy.clone_paragraph_bookmarks(
+                    el,
+                    temp_doc,
+                    temp_text,
+                    trim_start,
+                    trim_end,
+                    opened_in_delete=opened,
+                    open_bookmarks=open_bookmarks,
+                )
             range_copy.clone_window_objects(model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
         else:
             _copy_formula_runs(
@@ -1020,12 +1034,14 @@ def _export_semantic(
         xhtml_post.ambiguous_css_style_odf_names(paragraph_styles) if paragraph_styles else {}
     )
     section_collision = bool(section_names) and xhtml_post.has_xhtml_id_collision(section_names)
-    # Named list styles and list-restart markers live only in the flat-ODF sidecar (the XHTML
-    # export strips style:list-style-name and text:continue-numbering), so list reads need it too.
+    # Named list styles, list-restart markers, and range bookmark ends live only in the flat-ODF
+    # sidecar (the XHTML export strips style:list-style-name, text:continue-numbering, and
+    # text:bookmark-end), so reads holding any of those need it too.
     if (
         read_ruby
         or xhtml_post.xhtml_has_paragraph_autostyle(xhtml)
         or has_lists
+        or xhtml_post.xhtml_has_user_bookmark(xhtml)
         or ambiguous_para_css
         or section_collision
     ):
@@ -1051,6 +1067,7 @@ def _export_semantic(
             list_restarts=maps.list_restarts,
             has_tabs=has_tabs,
             list_paragraphs=list_paragraphs,
+            bookmark_ranges=maps.bookmark_ranges,
             paragraph_styles=paragraph_styles or None,
             section_names=section_names or None,
             bookmark_names=bookmark_names or None,

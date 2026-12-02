@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal, NamedTuple
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -23,6 +23,7 @@ from plugin.doc.text_helpers import (
     get_string_without_tracked_deletions,
     go_right,
     iter_elements,
+    iter_portions,
     textfield_service_name,
     visible_portions,
 )
@@ -970,6 +971,148 @@ def clone_window_objects(
         cursor.gotoEnd(False)
         cursor.gotoStartOfParagraph(False)
         clone_graphics(para, dest_doc, dest_text, cursor, deletions)
+
+
+BookmarkPortionKind = Literal["point", "start", "end"]
+
+
+class BookmarkPortion(NamedTuple):
+    """One bookmark portion in a paragraph: name, kind (point/start/end), and visible text offset."""
+
+    name: str
+    kind: BookmarkPortionKind
+    offset: int
+
+
+def bookmark_portion_kind(portion: Any) -> BookmarkPortionKind:
+    """Classify a ``Bookmark`` text portion as ``'point'``, ``'start'``, or ``'end'``."""
+    if uno_read(lambda: portion.getPropertyValue("IsCollapsed"), True):
+        return "point"
+    return "start" if uno_read(lambda: portion.getPropertyValue("IsStart"), True) else "end"
+
+
+def iter_paragraph_bookmarks(
+    para: Any,
+    *,
+    state: DeletionState | None = None,
+    skip_deleted: bool = True,
+) -> tuple[list[BookmarkPortion], int]:
+    """Collect ``Bookmark`` portions in *para* with their visible character offsets and paragraph length.
+
+    When *skip_deleted* is True, tracked deletions are skipped using *state* (or a fresh
+    ``DeletionState``) so offsets match visible text.
+    """
+    enum = uno_read(lambda: para.createEnumeration(), None)
+    if enum is None:
+        return [], 0
+    del_state = state if state is not None else DeletionState()
+    marks: list[BookmarkPortion] = []
+    offset = 0
+    for portion, ptype in iter_portions(enum):
+        if ptype is None:
+            break
+        if skip_deleted:
+            if ptype == "Redline":
+                del_state.apply_marker(portion)
+                continue
+            if del_state.in_delete:
+                continue
+        if ptype == "Bookmark":
+            bm_obj = uno_read(lambda: portion.getPropertyValue("Bookmark"), None)
+            name = uno_read(lambda: bm_obj.getName(), "") if bm_obj is not None else ""
+            if name:
+                marks.append(BookmarkPortion(name, bookmark_portion_kind(portion), offset))
+            continue
+        chunk = uno_read(lambda: portion.getString(), "")
+        if chunk:
+            offset += len(chunk)
+    return marks, offset
+
+
+def attach_bookmark(
+    model: Any,
+    bm_text: Any,
+    start_range: Any,
+    end_range: Any | None,
+    name: str,
+) -> bool:
+    """Create and attach a bookmark named *name* at *start_range* (or spanning to *end_range*).
+
+    ``SwXBookmark::attachToRangeEx`` (``sw/source/core/unocore/unobkm.cxx:210-220``) upgrades
+    ``__RefHeading__`` and ``__RefNumPara__`` names back to cross-reference bookmarks when
+    the attached PaM is collapsed at offset 0 or spans the whole paragraph.
+    """
+    bm = uno_read(lambda: model.createInstance("com.sun.star.text.Bookmark"), None)
+    if bm is None:
+        return False
+    bm.setName(name)
+    try:
+        if end_range is None:
+            bm_text.insertTextContent(start_range, bm, False)
+        else:
+            span = bm_text.createTextCursorByRange(start_range.getStart())
+            span.gotoRange(end_range.getStart(), True)
+            bm_text.insertTextContent(span, bm, True)
+        return True
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("attach_bookmark: failed for %r", name, exc_info=True)
+        return False
+
+
+def clone_paragraph_bookmarks(
+    para: Any,
+    dest_doc: Any,
+    dest_text: Any,
+    trim_start: int,
+    trim_end: int,
+    *,
+    opened_in_delete: bool = False,
+    open_bookmarks: dict[str, Any] | None = None,
+) -> None:
+    """Clone bookmarks in *para* whose start and end fall inside ``[trim_start, trim_end]``.
+
+    Runs on the plain copied paragraph text before ``clone_window_objects`` replaces field or
+    footnote runs, so visible character offsets match cursor steps 1:1. Passing *open_bookmarks*
+    across paragraphs preserves multi-paragraph range bookmarks contained in the copied window;
+    a bookmark that begins before or ends after the window is skipped rather than clipped.
+    """
+    marks, _para_len = iter_paragraph_bookmarks(para, state=DeletionState(opened_in_delete))
+    if not marks:
+        return
+    para_open: dict[str, int] = {}
+
+    def _dest_at(rel: int) -> Any:
+        cur = dest_text.createTextCursor()
+        cur.gotoEnd(False)
+        cur.gotoStartOfParagraph(False)
+        if rel > 0:
+            go_right(cur, rel, False)
+        return cur
+
+    def _clone(name: str, start_cur: Any, end_cur: Any | None) -> None:
+        if uno_read(lambda: dest_doc.getBookmarks().hasByName(name), True) is True:
+            return
+        attach_bookmark(dest_doc, dest_text, start_cur, end_cur, name)
+
+    for bm in marks:
+        if bm.kind == "point":
+            if trim_start <= bm.offset <= trim_end:
+                _clone(bm.name, _dest_at(bm.offset - trim_start), None)
+        elif bm.kind == "start":
+            if trim_start <= bm.offset <= trim_end:
+                para_open[bm.name] = bm.offset - trim_start
+                if open_bookmarks is not None:
+                    open_bookmarks[bm.name] = _dest_at(bm.offset - trim_start)
+        else:
+            start_rel = para_open.pop(bm.name, None)
+            cross_start = open_bookmarks.pop(bm.name, None) if open_bookmarks is not None else None
+            if not (trim_start <= bm.offset <= trim_end):
+                continue
+            if start_rel is not None:
+                _clone(bm.name, _dest_at(start_rel), _dest_at(bm.offset - trim_start))
+            elif cross_start is not None:
+                _clone(bm.name, cross_start, _dest_at(bm.offset - trim_start))
 
 
 def iter_nested_texts(doc: Any, text_obj: Any, state: DeletionState) -> Iterator[Any]:
