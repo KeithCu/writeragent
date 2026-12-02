@@ -116,3 +116,33 @@ def test_extra_modules_override_every_blocked_entry() -> None:
         assert import_authorized(e, ()) is False
         assert import_authorized(e, (e,)) is True
         assert import_authorized(e + ".child", (e,)) is True
+
+
+def test_venv_policy_lists_blocked_syntax() -> None:
+    import ast
+    from plugin.contrib.smolagents.local_python_executor import _HANDLERS
+    from plugin.scripting.import_policy import BLOCKED_SYNTAX_LABELS
+
+    def _subclasses(cls: type[ast.AST]) -> set[type[ast.AST]]:
+        subs: set[type[ast.AST]] = set()
+        for sub in cls.__subclasses__():
+            subs.add(sub)
+            subs.update(_subclasses(sub))
+        return subs
+
+    blocked_nodes = {
+        c.__name__
+        for c in (_subclasses(ast.stmt) | _subclasses(ast.expr))
+        if c not in _HANDLERS and c is not ast.ExceptHandler and not issubclass(c, ast.Constant)
+    }
+    assert blocked_nodes <= set(BLOCKED_SYNTAX_LABELS)
+    assert {n for n in BLOCKED_SYNTAX_LABELS if hasattr(ast, n)} == blocked_nodes
+
+    compact = format_venv_import_policy_for_prompt(compact=True)
+    full = format_venv_import_policy_for_prompt(compact=False)
+    for node_name in blocked_nodes:
+        compact_label, full_label = BLOCKED_SYNTAX_LABELS[node_name]
+        assert compact_label in compact
+        assert full_label in full
+    assert "@decorators" in compact
+    assert "@decorators" in full

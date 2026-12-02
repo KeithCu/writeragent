@@ -938,12 +938,13 @@ def test_decorators_raise_interpreter_error():
     # Function decorator
     with pytest.raises(InterpreterError) as exc_info:
         executor("@dec\ndef f(): pass")
-    assert "Decorators are not supported in the sandbox" in str(exc_info.value)
+    assert "Decorators are not supported in the sandbox on line 1." in str(exc_info.value)
 
-    # Class decorator
+    # Class decorator on line 2
     with pytest.raises(InterpreterError) as exc_info:
-        executor("@dec\nclass C: pass")
-    assert "Decorators are not supported in the sandbox" in str(exc_info.value)
+        executor("x = 1\n@dec\nclass C: pass")
+    assert "Decorators are not supported in the sandbox on line 2." in str(exc_info.value)
+    assert "@dec" in str(exc_info.value)
 
 
 def test_slice6_class_scope_metaclass_super():

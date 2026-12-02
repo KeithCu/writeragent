@@ -49,6 +49,7 @@ def test_format_shapes_canvas_context_writer_standard_page():
     assert "Standard" in s
     assert "21000 x 29700" in s
     assert "2000/2000/2500/2500" in s
+    assert "printable area 17000 x 24700" in s
 
 
 def test_writer_page_style_uses_view_cursor_text():

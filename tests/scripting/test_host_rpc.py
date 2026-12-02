@@ -924,3 +924,83 @@ def test_image_get_array_in_help_and_catalog():
     assert "wa.image.get_array(" in catalog
     filtered = format_script_api_help(allowed_tools=frozenset({"document_list_open"}))
     assert "get_array" not in filtered
+
+
+def test_wa_help_shape_namespace_without_live_doc_points_to_page_get_info():
+    import plugin.scripting.writeragent_api as api
+
+    shape_help = api.help("shape")
+    assert "wa.page.get_info()" in shape_help
+
+
+def test_format_script_api_help_prepends_shape_header_only_for_shape_and_page():
+    from plugin.scripting.host_rpc import format_script_api_help
+
+    header = (
+        "Document canvas (Writer): page style 'Letter'; paper 21590 x 27940 (portrait); "
+        "margins L/R/T/B 2540/2540/2540/2540 (1/100 mm); printable area 16510 x 22860 (1/100 mm)."
+    )
+    calls = 0
+
+    def _provider() -> str:
+        nonlocal calls
+        calls += 1
+        return header
+
+    for help_arg in (None, "shape", "shape.upsert", "page.get_info"):
+        res = format_script_api_help(help_arg, shape_header=_provider)
+        assert res.startswith("Document canvas (Writer): page style 'Letter';")
+        assert "21590 x 27940" in res
+        assert "2540/2540/2540/2540" in res
+        assert "printable area 16510 x 22860" in res
+    assert calls == 4
+
+    calc_res = format_script_api_help("calc.read_range", shape_header=_provider)
+    assert calc_res.startswith("wa.calc.read_range(")
+    assert "Document canvas" not in calc_res
+    assert calls == 4
+
+
+def test_wa_help_execute_tool_wires_live_shape_header(monkeypatch):
+    from unittest.mock import MagicMock
+
+    import plugin.doc.specialized_shapes_context as shapes_ctx
+    import plugin.scripting.host_rpc as host_rpc
+
+    monkeypatch.setattr(host_rpc, "get_ctx", lambda: object())
+    monkeypatch.setattr(host_rpc, "_script_target_doc", lambda _ctx, _sid: object())
+    monkeypatch.setattr(
+        shapes_ctx,
+        "format_shapes_canvas_context",
+        MagicMock(return_value=" Document canvas (Writer): page style 'Letter'; paper 21590 x 27940."),
+    )
+
+    res = host_rpc.execute_tool("writeragent_help", {"name": "shape.upsert"})
+    assert res.startswith("Document canvas (Writer): page style 'Letter';")
+    assert "wa.shape.upsert(" in res
+
+    monkeypatch.setattr(
+        shapes_ctx,
+        "format_shapes_canvas_context",
+        MagicMock(side_effect=RuntimeError("ordinary UNO read failure")),
+    )
+    fallback = host_rpc.execute_tool("writeragent_help", {"name": "shape.upsert"})
+    assert fallback.startswith("wa.shape.upsert(")
+
+
+@pytest.mark.parametrize("exc_cls", [RuntimeError, TimeoutError])
+def test_wa_help_execute_tool_falls_back_when_main_call_fails(monkeypatch, exc_cls):
+    import plugin.scripting.host_rpc as host_rpc
+
+    monkeypatch.setattr(host_rpc, "get_ctx", lambda: object())
+
+    def _fail(_fn):
+        raise exc_cls("marshal refused")
+
+    monkeypatch.setattr(host_rpc.main, "call", _fail)
+
+    res = host_rpc.execute_tool("writeragent_help", {"name": "shape.upsert"})
+    assert res.startswith("wa.shape.upsert(")
+
+    listing = host_rpc.execute_tool("writeragent_help", {})
+    assert "Available wa.<namespace>.<method> APIs" in listing

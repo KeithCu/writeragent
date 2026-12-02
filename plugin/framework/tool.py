@@ -66,6 +66,7 @@ from plugin.framework.deal_shim import DEAL_MAX_TOKEN, ascii_bounded, deal
 from plugin.framework.tool_schema import (
     call_properties as call_properties,
     coerce_call_args as coerce_call_args,
+    lone_surrogate_error,
     required_keys,
     to_mcp_schema as to_mcp_schema,
     to_openai_schema as to_openai_schema,
@@ -578,7 +579,7 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
     ``WriterAgentToolCallingAgent`` skips smolagents' own ``validate_tool_arguments``
     for adapters, so sub-agents get the same coercion, unknown-key drop, and
     ``VALIDATION_ERROR`` payload. Steps: allow-list filter, optional-null drop,
-    ``coerce_call_args``, ``tool.validate()``, then schema defaults.
+    ``coerce_call_args``, ``lone_surrogate_error``, ``tool.validate()``, then schema defaults.
     """
     # Restrict kwargs to this tool's schema so extra keys (e.g. image_model
     # from API/LLM) do not cause "Unknown parameter" validation errors.
@@ -607,6 +608,11 @@ def prepare_tool_call(tool: ToolBase, ctx: Any, tool_name: str, tool_kwargs: dic
         common_details["caller"] = caller
     if doc_type:
         common_details["doc_type"] = doc_type
+
+    # Run after coercion, because coerce_call_args can json.loads a stringified array or object into a lone surrogate.
+    surrogate_err = lone_surrogate_error(kwargs, subject="Tool arguments")
+    if surrogate_err is not None:
+        return PreparedToolCall(kwargs, ignored, common_details, make_tool_error(surrogate_err, code="VALIDATION_ERROR", **common_details))
 
     # Validate parameters
     ok, err = tool.validate(doc_type=doc_type, caller=caller, **kwargs)

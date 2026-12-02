@@ -110,7 +110,13 @@ _FRAME_IMG_AHEAD = (
     r'(?=[^>]*>(?:%s<(?:div|span)\b[^>]*\bid="(?P<picture>[^"]+)"[^>]*>'
     r"\s*(?:<p\b[^>]*>\s*)?<img\b)?)"
 ) % FRAME_HEAD
-_ANCHOR_HREF_RE = re.compile(r'(<a\b[^>]*?\bhref=")([^"]*)(")' + _FRAME_IMG_AHEAD, re.IGNORECASE)
+# Skip footnote/endnote internal anchors by their id (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:3220-3228,
+# 3272-3285; xmloff names both footnotes and endnotes ftn<N>, xmloff/source/text/txtftne.cxx:138)
+# so cloned notes in scratch docs do not consume text hyperlink URLs while an ordinary link to #ftnN still participates.
+_ANCHOR_HREF_RE = re.compile(
+    r'(<a\b(?![^>]*\bid="(?:body_)?ftn\d+")[^>]*?\bhref=")([^"]*)(")' + _FRAME_IMG_AHEAD,
+    re.IGNORECASE,
+)
 
 
 def strip_embedded_image_data(html: str) -> str:
@@ -822,7 +828,7 @@ def _copy_window_to_scratch(
             temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
             src_style = range_copy.source_style(model, style, style_cache) if applied else None
             range_copy.paint_direct_formatting(el, portions, temp_text, trim_start, trim_end, src_style)
-            range_copy.clone_window_graphics(el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
+            range_copy.clone_window_objects(model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
         else:
             _copy_formula_runs(
                 portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records

@@ -6,13 +6,17 @@
 
 from __future__ import annotations
 
+import struct
 from typing import Any
+
+from com.sun.star.style.VerticalAlignment import MIDDLE  # ty: ignore[unresolved-import]
 
 from plugin.chatbot.dialogs import get_optional, load_writeragent_dialog
 from plugin.chatbot.panel_resize import (
     PanelResizeListener,
     compute_chat_panel_layout,
 )
+from plugin.framework.menu_icon_dpi import STOCK_ICON_PLAY, menu_icon_asset_url
 from plugin.testing_runner import native_test
 
 
@@ -86,3 +90,71 @@ def test_chat_panel_resize_native(ctx: Any) -> None:
             b_rect = layouts.get(b_name)
             if b_rect is not None:
                 assert b_rect.y + b_rect.height <= cur_h, f"{b_name} bottom passes window height {cur_h}"
+
+
+def _painted_vertical_spans(dib: bytes, split_x: int) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Return ((left_min_y, left_max_y), (right_min_y, right_max_y)) of non-background pixels."""
+    assert dib[:2] == b"BM"
+    data_offset = struct.unpack_from("<I", dib, 10)[0]
+    _hdr_size, w, height, _planes, bpp = struct.unpack_from("<IiiHH", dib, 14)
+    top_down = height < 0
+    h = abs(height)
+    stride = ((w * bpp + 31) // 32) * 4
+
+    def pixel(x: int, y: int) -> tuple[int, int, int]:
+        row = y if top_down else (h - 1 - y)
+        idx = data_offset + row * stride + x * (bpp // 8)
+        return (dib[idx + 2], dib[idx + 1], dib[idx])
+
+    bg = pixel(w - 1, h - 1)
+    left_ys = [y for y in range(h) for x in range(min(split_x, w)) if pixel(x, y) != bg]
+    right_ys = [y for y in range(h) for x in range(min(split_x, w), w) if pixel(x, y) != bg]
+    assert left_ys and right_ys, f"expected painted checkbox and icon pixels ({w}x{h})"
+    return (min(left_ys), max(left_ys)), (min(right_ys), max(right_ys))
+
+
+@native_test
+def test_voice_checkbox_centered_and_below_status_native(ctx: Any) -> None:
+    """chk_voice stays strictly below status and vertically centers the play icon with its square."""
+    dialog = load_writeragent_dialog("ChatPanelDialog", ctx=ctx)
+    assert dialog is not None, "Failed to load ChatPanelDialog"
+
+    controls = {
+        name: get_optional(dialog, name)
+        for name in ("response", "status", "query_label", "chk_voice", "query")
+    }
+    chk_voice = controls["chk_voice"]
+    assert chk_voice is not None
+
+    chk_model = chk_voice.getModel()
+    assert chk_model.VerticalAlign == MIDDLE
+    chk_model.Label = ""
+    chk_model.ImageURL = menu_icon_asset_url("", STOCK_ICON_PLAY)
+    assert chk_model.VerticalAlign == MIDDLE
+
+    listener = PanelResizeListener(controls)
+    listener.set_windows(dialog, None)
+    initial = dialog.getPosSize()
+    listener.relayout_now(dialog, viewport_w=int(initial.Width) or 320)
+
+    status_ps = controls["status"].getPosSize()
+    voice_ps = chk_voice.getPosSize()
+    query_ps = controls["query"].getPosSize()
+    assert status_ps.Y + status_ps.Height < voice_ps.Y, (
+        f"chk_voice top {voice_ps.Y} must sit strictly below status bottom {status_ps.Y + status_ps.Height}"
+    )
+    assert voice_ps.Y + voice_ps.Height <= query_ps.Y, (
+        f"chk_voice bottom {voice_ps.Y + voice_ps.Height} must not overlap query top {query_ps.Y}"
+    )
+
+    # Render chk_voice and confirm the stock play graphic is centered vertically with the checkbox square.
+    toolkit = dialog.getPeer().getToolkit()
+    dev = toolkit.createScreenCompatibleDevice(voice_ps.Width, voice_ps.Height)
+    chk_voice.setGraphics(dev.createGraphics())
+    chk_voice.draw(0, 0)
+    dib = dev.createBitmap(0, 0, voice_ps.Width, voice_ps.Height).getDIB().value
+    cb_span, icon_span = _painted_vertical_spans(dib, split_x=chk_voice.getMinimumSize().Width + 2)
+    cb_mid = (cb_span[0] + cb_span[1]) / 2
+    icon_mid = (icon_span[0] + icon_span[1]) / 2
+    assert icon_span[0] > 0, f"play icon must not be pinned to top edge: {icon_span}"
+    assert abs(cb_mid - icon_mid) <= 1.0, f"checkbox mid {cb_mid} ({cb_span}) != icon mid {icon_mid} ({icon_span})"

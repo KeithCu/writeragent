@@ -46,6 +46,65 @@ _INT_RE = re.compile(r"[+-]?[0-9]+", re.ASCII)
 _NUMBER_RE = re.compile(r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?", re.ASCII)
 _TRUE_WORDS = frozenset({"true", "yes", "1"})
 _FALSE_WORDS = frozenset({"false", "no", "0"})
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def _render_path(link: tuple[Any, str | int] | None) -> str:
+    """Build a dotted/indexed field path from a ``(parent_link, segment)`` chain."""
+    segments: list[str | int] = []
+    while link is not None:
+        link, seg = link
+        segments.append(seg)
+    path = ""
+    for seg in reversed(segments):
+        if isinstance(seg, int):
+            path = f"{path}[{seg}]"
+        else:
+            path = f"{path}.{seg}" if path else seg
+    return path
+
+
+def find_lone_surrogate(value: Any) -> tuple[str, int] | None:
+    """Return ``(field_path, codepoint)`` for the first unpaired UTF-16 surrogate in *value*, else None.
+
+    PyUNO's ``pyString2ustring`` (``pyuno/source/module/pyuno_util.cxx:67-68``) passes
+    ``PyUnicode_AsUTF8AndSize``'s NULL/-1 error result unchecked to ``OUString``, which
+    segfaults LibreOffice on Python 3.13+ if any Python ``str`` carrying U+D800..U+DFFF
+    reaches a UNO call. Each pending stack entry carries only a parent link, and the
+    path string is built only for the hit, so memory stays linear in the input size.
+    """
+    stack: list[tuple[Any, tuple[Any, str | int] | None]] = [(value, None)]
+    while stack:
+        cur, link = stack.pop()
+        if isinstance(cur, str):
+            if not cur.isascii():
+                match = _LONE_SURROGATE_RE.search(cur)
+                if match is not None:
+                    return _render_path(link), ord(match.group(0))
+        elif isinstance(cur, dict):
+            # Push reversed (value before key) so keys are checked before their child paths
+            # in insertion order without risking RecursionError on deeply nested JSON.
+            for key, item in reversed(list(cur.items())):
+                stack.append((item, (link, str(key))))
+                if isinstance(key, str):
+                    stack.append((key, link))
+        elif isinstance(cur, (list, tuple)):
+            for idx in range(len(cur) - 1, -1, -1):
+                stack.append((cur[idx], (link, idx)))
+    return None
+
+
+def lone_surrogate_error(value: Any, *, subject: str = "Input") -> str | None:
+    """Return a clear error naming the offending field and code point when *value* has a lone surrogate, else None."""
+    hit = find_lone_surrogate(value)
+    if hit is None:
+        return None
+    path, cp = hit
+    location = f"Parameter '{path}'" if path else subject
+    return (
+        f"{location} contains an unpaired Unicode surrogate (U+{cp:04X}), "
+        "which is not valid UTF-8. Remove or fix the malformed character and retry."
+    )
 
 
 def page_index_param(detail: str = "", *, name: str = "page") -> dict[str, Any]:

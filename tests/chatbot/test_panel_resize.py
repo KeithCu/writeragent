@@ -48,7 +48,7 @@ def _xdl_snapshot():
         "send": (4, 186, 50, 15),
         "stop": (56, 186, 50, 15),
         "clear": (108, 186, 50, 15),
-        "chk_voice": (154, 138, 22, 14),
+        "chk_voice": (154, 139, 22, 12),
         "chat_mode_selector": (4, 203, 142, 14),
         "model_label": (4, 217, 142, 10),
         "model_selector": (4, 229, 104, 14),
@@ -75,8 +75,9 @@ class TestComputeChatPanelLayout:
         # Label stays at its left edge. Checkbox keeps its row and is centered.
         # Label width is the space before the checkbox, not a fixed string width.
         assert label.x == 4
-        assert chk_voice.y == label.y - 2
-        assert chk_voice.height == 14
+        assert chk_voice.y == label.y - 1
+        assert chk_voice.height == 12
+        assert status.y + status.height < chk_voice.y
         assert chk_voice.x == (900 - chk_voice.width) // 2
         assert label.x + label.width + chk_voice.height // 2 <= chk_voice.x
         assert response.height > 200
@@ -385,7 +386,7 @@ _SNAPSHOT_1X = {
     "btn_search": (103, 3, 28, 20), "btn_hamburger": (135, 3, 28, 20), "backend_indicator": (213, 7, 99, 16),
     "response": (7, 26, 252, 179), "status": (7, 208, 252, 16), "query_label": (7, 228, 252, 16),
     "query": (7, 247, 252, 49), "send": (7, 302, 89, 24), "stop": (99, 302, 89, 24), "clear": (192, 302, 78, 24),
-    "chk_voice": (273, 224, 39, 23), "chat_mode_selector": (7, 330, 252, 23), "model_label": (7, 353, 252, 16),
+    "chk_voice": (273, 226, 39, 20), "chat_mode_selector": (7, 330, 252, 23), "model_label": (7, 353, 252, 16),
     "model_selector": (7, 372, 252, 23), "image_model_selector": (7, 353, 252, 23),
     "base_size_label": (7, 379, 36, 16), "base_size_input": (44, 375, 71, 23), "aspect_ratio_selector": (124, 375, 181, 23),
 }
@@ -394,7 +395,7 @@ _SNAPSHOT_2X = {
     "btn_search": (190, 6, 52, 38), "btn_hamburger": (249, 6, 52, 38), "backend_indicator": (393, 13, 183, 31),
     "response": (13, 50, 465, 344), "status": (13, 400, 465, 31), "query_label": (13, 438, 465, 31),
     "query": (13, 475, 465, 94), "send": (13, 581, 164, 47), "stop": (183, 581, 164, 47), "clear": (354, 581, 144, 47),
-    "chk_voice": (504, 431, 72, 44), "chat_mode_selector": (13, 634, 465, 44), "model_label": (13, 678, 465, 31),
+    "chk_voice": (504, 434, 72, 38), "chat_mode_selector": (13, 634, 465, 44), "model_label": (13, 678, 465, 31),
     "model_selector": (13, 716, 465, 44), "image_model_selector": (13, 678, 465, 44),
     "base_size_label": (13, 728, 66, 31), "base_size_input": (82, 722, 131, 44), "aspect_ratio_selector": (229, 722, 334, 44),
 }
@@ -451,12 +452,15 @@ class TestColumnFitsAtBothScales:
     def test_status_grows_to_minimum_height_and_pushes_band_down(self):
         fitted = fit_snapshot_min_heights(_SNAPSHOT_1X, {"status": 21})
         assert fitted["status"] == (7, 208, 252, 21)
+        assert fitted["chk_voice"][1] == 226 + 5
         assert fitted["query_label"][1] == 228 + 5
         assert fitted["send"][1] == 302 + 5
         assert fitted["response"] == _SNAPSHOT_1X["response"]
         layouts = compute_chat_panel_layout(259, 600, fitted)
         status = layouts["status"]
         assert status.height == 21
+        assert status.y + status.height < layouts["chk_voice"].y
+        assert layouts["chk_voice"].y + layouts["chk_voice"].height <= layouts["query"].y
         assert status.y + status.height <= layouts["query_label"].y
         assert layouts["response"].y + layouts["response"].height <= status.y
 
