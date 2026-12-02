@@ -223,6 +223,7 @@ def test_replace_xtext_with_html_leave_failure_raises_undo_context_leak():
     from plugin.doc.compound_undo import UndoContextLeakError
 
     text = MagicMock()
+    text.getString.return_value = ""
     text.createTextCursor.return_value = MagicMock()
     model = MagicMock()
     model.getPropertyValue.return_value = False
@@ -320,7 +321,7 @@ def test_insert_inline_at_cursor_keeps_edge_whitespace_of_markup():
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<b>muito</b> ")
     text.insertString.assert_called_once_with(cursor, " ", False)
     frag.assert_called_once()
-    assert frag.call_args.args[1] == "<b>muito</b>"
+    assert frag.call_args.args[1] == "<body><b>muito</b>"
     assert frag.call_args.kwargs["wrap"] is False
     assert frag.call_args.kwargs["advance"] is True
 
@@ -336,7 +337,7 @@ def test_insert_inline_at_cursor_drops_edge_newlines(fragment):
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, fragment)
     text.insertString.assert_not_called()
     frag.assert_called_once()
-    assert frag.call_args.args[1] == "<b>x</b>"
+    assert frag.call_args.args[1] == "<body><b>x</b>"
 
 
 def test_insert_inline_at_cursor_does_not_unescape_plain_text_again():
@@ -366,11 +367,11 @@ def test_insert_inline_at_cursor_paints_ruby_instead_of_gluing_the_reading():
          patch.object(
              field_restore,
              "find_tokens",
-             side_effect=lambda _t, prefix, _re: [(hit_cur, m)] if prefix.startswith("[[WA-RUBY:") else [],
+             side_effect=lambda _t, prefix, _re, **_kw: [(hit_cur, m)] if prefix.startswith("[[WA-RUBY:") else [],
          ):
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<ruby>漢字<rt>かんじ</rt></ruby>")
     imported = frag.call_args.args[1]
-    assert imported.startswith("[[WA-RUBY:") and imported.endswith(":0]]漢字")
+    assert imported.startswith("<body>[[WA-RUBY:") and imported.endswith(":0]]漢字")
     hit_cur.setString.assert_called_once_with("")
     hit_cur.setPropertyValue.assert_any_call("RubyText", "かんじ")
 
@@ -1163,7 +1164,7 @@ class TestWriterMathPreservation:
         # r"\nabla" has 1 backslash, r"\n" has 1 backslash.
         test_content = r"<p>Equation: \[\nabla \cdot \mathbf{E}\]</p> and a newline: \nHello."
 
-        def fake_find_tokens(text_obj, prefix, token_re):
+        def fake_find_tokens(text_obj, prefix, token_re, **_kwargs):
             if not prefix.startswith("[[WA-MATH:"):
                 return []
             tok_cursor = MagicMock()
@@ -2250,6 +2251,7 @@ def test_replace_full_document_and_insert_content_call_restore_with_text_obj():
 
     doc = MagicMock()
     body_text = MagicMock()
+    body_text.getString.return_value = ""
     doc.getText.return_value = body_text
     cur = MagicMock()
     body_text.createTextCursor.return_value = cur
@@ -2939,6 +2941,77 @@ def test_insert_content_at_position_refuses_when_undo_locked():
     assert exc_info.value.code == "UNDO_UNAVAILABLE"
     assert str(exc_info.value) == undo_unavailable_message("this insert")
     mock_end.assert_not_called()
+
+
+def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
+    from types import SimpleNamespace
+    from plugin.writer.html_import import _drop_leftover_paragraph, non_text_portion_type
+    from tests.testing_utils import FakeUnoEnum
+
+    def _make_para(anchor_value):
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = lambda p: SimpleNamespace(value=anchor_value) if p == "AnchorType" else None
+        portion = MagicMock()
+        portion.getPropertyValue.side_effect = lambda p: "Frame" if p == "TextPortionType" else None
+        portion.createContentEnumeration.side_effect = lambda _svc: FakeUnoEnum([obj])
+        para = MagicMock()
+        para.createEnumeration.side_effect = lambda: FakeUnoEnum([portion])
+        return para
+
+    at_char_para = _make_para("AT_CHARACTER")
+    as_char_para = _make_para("AS_CHARACTER")
+
+    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=True) is None
+    assert non_text_portion_type(at_char_para, ignore_markers=True, ignore_at_char_frames=False) == "Frame"
+    assert non_text_portion_type(as_char_para, ignore_markers=True, ignore_at_char_frames=True) == "Frame"
+
+    # _drop_leftover_paragraph joins backward for AT_CHARACTER, and returns early for AS_CHARACTER.
+    for para, expect_join in ((at_char_para, True), (as_char_para, False)):
+        leftover = MagicMock()
+        leftover.isStartOfParagraph.return_value = True
+        leftover.getString.side_effect = ["", "\n"]
+        leftover.goLeft.return_value = True
+        leftover.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
+        _drop_leftover_paragraph(leftover, merge_forward_after_table=False)
+        if expect_join:
+            leftover.setString.assert_called_once_with("")
+        else:
+            leftover.setString.assert_not_called()
+
+
+def test_raise_if_import_tokens_left_catches_surviving_placeholder_token():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    nonce = "abc12345"
+
+    bad_text = MagicMock()
+    bad_text.getString.return_value = f"x [[WA-TAB:{nonce}]] y"
+    bad_text.createEnumeration.side_effect = RuntimeError("enum broken")
+    with pytest.raises(ToolExecutionError, match=rf"WA-TAB:{nonce}"):
+        html_import._raise_if_import_tokens_left(bad_text, nonce, model=None)
+
+    unreadable = MagicMock()
+    unreadable.getString.side_effect = RuntimeError("unreadable")
+    with pytest.raises(ToolExecutionError):
+        html_import._raise_if_import_tokens_left(unreadable, nonce, model=None)
+
+    clean = MagicMock()
+    clean.getString.return_value = "clean"
+    html_import._raise_if_import_tokens_left(clean, nonce, model=None)
+
+
+def test_insert_raw_inline_html_prefixes_body():
+    from plugin.writer.html_import import _insert_raw_inline_html
+
+    model = MagicMock()
+    text = MagicMock()
+    cursor = MagicMock()
+
+    with patch("plugin.writer.html_import.insert_html_fragment_at_cursor") as mock_insert:
+        _insert_raw_inline_html(model, text, cursor, "<mark>quick</mark>")
+
+    mock_insert.assert_called_once_with(cursor, "<body><mark>quick</mark>", wrap=False, advance=True)
 
 
 def _fake_enum(items):

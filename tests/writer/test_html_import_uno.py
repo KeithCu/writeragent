@@ -34,12 +34,14 @@ from tests.writer.doc_builders import (
     seed_styled_body,
 )
 from tests.writer.roundtrip import assert_roundtrip, roundtrip
+from com.sun.star.awt import Size
 from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
 from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
 
 def _ruby_portions(doc: Any) -> list[tuple[str, str, str | None]]:
@@ -5401,6 +5403,426 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         if loaded is not None:
             TestingFactory.close_doc(loaded)
         os.unlink(docx_path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_empty_paragraph_in_imported_text_frame_leaves_no_wa_empty_token_uno(ctx: Any, doc: Any) -> None:
+    """Empty paragraphs inside existing and newly imported text frames never retain [[WA-EMPTY:...]] tokens."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    apply_tool = ApplyDocumentContent()
+
+    # 1. Brand-new floating <div> frame containing a blank paragraph (<p>&nbsp;</p>) and an empty table cell.
+    new_frame_html = (
+        '<p>Intro.</p>'
+        '<div style="width:3in; float:left; position:relative; left:0cm;" id="FreshBox">'
+        '<p>First line</p><p>&nbsp;</p><p>Third line</p>'
+        '<table><tr><td>A1</td><td>&nbsp;</td></tr></table>'
+        '</div>'
+        '<p>Outro.</p>'
+    )
+    res = apply_tool.execute(tctx, target="full_document", content=new_frame_html)
+    assert res.get("status") == "ok", res
+    assert "[[WA-" not in doc.getText().getString()
+    frames = doc.getTextFrames()
+    assert frames.getCount() >= 1
+    for name in frames.getElementNames():
+        ftext = frames.getByName(name).getText().getString()
+        assert "[[WA-" not in ftext, (name, ftext)
+
+    # 2. Existing frame with a blank line round-tripped via get_content -> full_document.
+    with TestingFactory.native_doc(ctx, reuse=False) as doc2:
+        tctx2 = native_writer_tool_context(doc2, ctx)
+        reset_body(doc2, ctx, "Host paragraph.")
+        frame = doc2.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        sz = Size()
+        sz.Width, sz.Height = 4000, 2000
+        frame.setSize(sz)
+        doc2.getText().insertTextContent(doc2.getText().getStart(), frame, False)
+        frame.setName("BlankBox")
+        ft = frame.getText()
+        fc = ft.createTextCursor()
+        ft.insertString(fc, "First line", False)
+        ft.insertControlCharacter(fc, PARAGRAPH_BREAK, False)
+        ft.insertControlCharacter(fc, PARAGRAPH_BREAK, False)
+        ft.insertString(fc, "Third line", False)
+
+        read = GetDocumentContent().execute(tctx2, scope="full")
+        res2 = apply_tool.execute(tctx2, target="full_document", content=read["content"])
+        assert res2.get("status") == "ok", res2
+        restored = doc2.getTextFrames().getByName("BlankBox").getText()
+        assert "[[WA-" not in restored.getString()
+        assert [p.getString() for p in body_paragraphs(restored)] == ["First line", "", "Third line"]
+
+
+def _extract_frame_wrapper_uno(content: str, name: str) -> str:
+    from plugin.writer import image_placeholders as ip
+
+    start = content.index("<!--Next 'div' is a draw:frame. -->")
+    while f'id="{name}"' not in content[start:start + 300]:
+        start = content.index("<!--Next 'div' is a draw:frame. -->", start + 5)
+    match = ip._TEXTBOX_OPEN_RE.search(content, max(0, start - 2))
+    assert match is not None
+    end = ip._matching_tag_end(content, match.group(1).lower(), match.end(), 2)
+    return content[match.start():end]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_paragraph_tabs_all_shapes_and_eight_leading_spaces_roundtrip_uno(ctx: Any, doc: Any) -> None:
+    """Paragraph tabs (0, 1, 2, 3 stops; leading/trailing/double/after-break) round-trip and 8 leading spaces stay spaces."""
+    import uno
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    def _stops(*positions: int) -> Any:
+        items = []
+        for pos in positions:
+            ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+            ts.Position = pos
+            ts.Alignment = uno.Enum("com.sun.star.style.TabAlign", "LEFT")
+            ts.DecimalChar = "."
+            ts.FillChar = " "
+            items.append(ts)
+        return uno.Any("[]com.sun.star.style.TabStop", tuple(items))
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    lines = [
+        "Name:\tNoStops",
+        "Left\tOneStop\tExtra",
+        "1.1\tTwoStops\tCol3",
+        "A\tThreeStops",
+        "\tLeadTab",
+        "Double\t\tTab",
+        "TrailTab\t",
+        "\t",
+        "        LeadEightOnly",
+        "        eight\tTabbedLine",
+    ]
+    for idx, line in enumerate(lines):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, line, False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Line1", False)
+    text.insertControlCharacter(cur, 1, False)  # LINE_BREAK
+    text.insertString(cur, "\tAfterBreak", False)
+
+    paras = body_paragraphs(text)
+    uno.invoke(paras[1], "setPropertyValue", ("ParaTabStops", _stops(4000)))
+    uno.invoke(paras[2], "setPropertyValue", ("ParaTabStops", _stops(3000, 7000)))
+    uno.invoke(paras[3], "setPropertyValue", ("ParaTabStops", _stops(2000, 4000, 6000)))
+
+    expected = lines + ["Line1\n\tAfterBreak"]
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # Range read of the 8-leading-spaces paragraph must not turn spaces into a tab.
+    start = sum(len(s) + 1 for s in expected[:8])
+    end = start + len(expected[8])
+    rng = GetDocumentContent().execute(tctx, scope="range", start=start, end=end)
+    assert rng.get("status") == "ok", rng
+    assert "\t" not in rng["content"], rng["content"]
+
+    full = GetDocumentContent().execute(tctx, scope="full")
+    assert full.get("status") == "ok", full
+    wrote = ApplyDocumentContent().execute(tctx, target="full_document", content=full["content"])
+    assert wrote.get("status") == "ok", wrote
+    assert body_texts(doc.getText()) == expected
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insert_html_at_cursor_in_frame_table_cell_no_duplicate_tabs_or_fields_uno(ctx: Any, doc: Any) -> None:
+    """Importing into a table cell inside a text frame must not double tabs or fields."""
+    from plugin.writer import html_import
+
+    reset_body(doc, ctx, "Host.")
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    sz = Size()
+    sz.Width, sz.Height = 6000, 3000
+    frame.setSize(sz)
+    doc.getText().insertTextContent(doc.getText().getStart(), frame, False)
+    frame.setName("TableBox")
+
+    ft = frame.getText()
+    table = doc.createInstance("com.sun.star.text.TextTable")
+    table.initialize(1, 2)
+    ft.insertTextContent(ft.getStart(), table, False)
+
+    cell = table.getCellByName("A1")
+    html_import.insert_html_at_cursor(doc, ctx, cell.createTextCursor(), "A\tB")
+    assert cell.getString().count("\t") == 1
+
+    cell2 = table.getCellByName("B1")
+    html_import.insert_html_at_cursor(
+        doc, ctx, cell2.createTextCursor(), '<p>Page <span title="page-number">1</span> end</p>'
+    )
+    field_portions = []
+    para_enum = cell2.createEnumeration()
+    while enum_has_more(para_enum):
+        para = para_enum.nextElement()
+        port_enum = para.createEnumeration()
+        while enum_has_more(port_enum):
+            portion = port_enum.nextElement()
+            if portion.getPropertyValue("TextPortionType") == "TextField":
+                field_portions.append(portion)
+    assert len(field_portions) == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_shift_down_selection_with_frame_on_next_paragraph_keeps_original_and_copies_uno(ctx: Any, doc: Any) -> None:
+    """Shift+Down selection ending at P2's start leaves P2's frame in place and copies it."""
+    from plugin.writer import html_import
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    for recording in (False, True):
+        doc.setPropertyValue("RecordChanges", False)
+        reset_body(doc, ctx, "Alpha one.", "Beta two.", "Gamma three.")
+        paras = body_paragraphs(doc.getText())
+        frame = doc.createInstance("com.sun.star.text.TextFrame")
+        frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+        sz = Size()
+        sz.Width, sz.Height = 4000, 1500
+        frame.setSize(sz)
+        doc.getText().insertTextContent(paras[1].getStart(), frame, False)
+        frame.setName("Box2")
+        frame.getText().setString("Box two")
+
+        full = GetDocumentContent().execute(tctx, scope="full")["content"]
+        wrapper = _extract_frame_wrapper_uno(full, "Box2")
+
+        text = doc.getText()
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        sel.gotoNextParagraph(True)
+
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            html_import.insert_content_at_position(doc, ctx, "<p>New one.</p>\n" + wrapper, "selection", selection=sel)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        frames = doc.getTextFrames()
+        names = list(frames.getElementNames())
+        assert len(names) == 2, (recording, names)
+        box2 = frames.getByName("Box2")
+        anc_cur = text.createTextCursorByRange(box2.getAnchor().getStart())
+        anc_cur.gotoStartOfParagraph(False)
+        anc_cur.gotoEndOfParagraph(True)
+        assert anc_cur.getString() == "Beta two.", (recording, anc_cur.getString())
+        other_name = next(n for n in names if n != "Box2")
+        assert frames.getByName(other_name).getText().getString() == "Box two", recording
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_frame_copy_into_existing_paragraph_refused_and_new_paragraph_allowed_uno(ctx: Any, doc: Any) -> None:
+    """Copying a frame into an existing paragraph under Track Changes is refused; into a new paragraph succeeds."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    reset_body(doc, ctx, "Intro one.", "HOST paragraph.", "Tail three.")
+    paras = body_paragraphs(doc.getText())
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    sz = Size()
+    sz.Width, sz.Height = 4000, 1500
+    frame.setSize(sz)
+    doc.getText().insertTextContent(paras[1].getStart(), frame, False)
+    frame.setName("Box1")
+    frame.getText().setString("Box text")
+
+    full = GetDocumentContent().execute(tctx, scope="full")["content"]
+    wrapper = _extract_frame_wrapper_uno(full, "Box1")
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        caret = doc.getText().createTextCursorByRange(paras[2].getStart())
+        caret.goRight(4, False)
+        try:
+            html_import.insert_content_at_position(doc, ctx, wrapper, "selection", selection=caret)
+        except ToolExecutionError:
+            pass
+        else:
+            raise AssertionError("expected ToolExecutionError for recorded frame copy into existing paragraph")
+
+        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
+        assert body_texts(doc.getText()) == ["Intro one.", "HOST paragraph.", "Tail three."]
+        assert doc.getRedlines().getCount() == 0
+
+        res = ApplyDocumentContent().execute(tctx, target="end", content="<p>Added para.</p>\n" + wrapper)
+        assert res.get("status") == "ok", res
+        assert doc.getTextFrames().getCount() == 2
+
+        reject_all_changes(doc, ctx)
+        assert list(doc.getTextFrames().getElementNames()) == ["Box1"]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_literal_backslashes_and_trailing_empties_roundtrip_uno(ctx: Any, doc: Any) -> None:
+    """Existing \\n, \\t, \\(...\\), and trailing empty paragraphs survive full_document and search writes."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    initial = [
+        "C:\\new\\table.txt KEY path",
+        "write \\(x\\) inline KEY tex",
+        "",
+        "",
+    ]
+    for idx, line in enumerate(initial):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        if line:
+            text.insertString(cur, line, False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    got = GetDocumentContent().execute(tctx, scope="full")
+    assert got.get("status") == "ok", got
+    assert "C:&#92;new&#92;table.txt" in got["content"], got["content"]
+    assert "&#92;(x\\)" in got["content"], got["content"]
+
+    w1 = ApplyDocumentContent().execute(tctx, target="full_document", content=got["content"])
+    assert w1.get("status") == "ok", w1
+    assert body_texts(doc.getText()) == initial
+    assert doc.getEmbeddedObjects().getCount() == 0
+
+    # Plain-text search edit echoing existing escapes keeps backslashes literal and edits only KEY.
+    w5_path = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="C:\\new\\table.txt KEY path",
+        content="C:\\new\\table.txt NEW path",
+    )
+    assert w5_path.get("status") == "ok", w5_path
+    w5_tex = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="write \\(x\\) inline KEY tex",
+        content="write \\(x\\) inline NEW tex",
+    )
+    assert w5_tex.get("status") == "ok", w5_tex
+    assert body_texts(doc.getText()) == [
+        "C:\\new\\table.txt NEW path",
+        "write \\(x\\) inline NEW tex",
+        "",
+        "",
+    ]
+    assert doc.getEmbeddedObjects().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_math_inline_spacing_delimiters_and_left_alignment_roundtrip_uno(ctx: Any, doc: Any) -> None:
+    """Inline math adds no spaces across rounds, stays math after letters on range read, and keeps left alignment."""
+    from plugin.tests.testing_utils import pinned_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+    from plugin.writer.math.math_mml_convert import PARA_CENTER, insert_writer_math_formula
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "The value (", False)
+    insert_writer_math_formula(doc, cur, "a^2", display_block=False)
+    text.insertString(cur, ") holds.", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Next value", False)
+    insert_writer_math_formula(doc, cur, "b^2", display_block=False)
+    text.insertString(cur, " here.", False)
+    text.insertControlCharacter(cur, 0, False)
+    # Left-aligned standalone formula (Standard alignment, not centered).
+    insert_writer_math_formula(doc, cur, "E = m c^2", display_block=False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    adj_before = body_paragraphs(doc.getText())[2].getPropertyValue("ParaAdjust")
+    assert adj_before != PARA_CENTER
+
+    # Two full-document rounds: no spaces added inside parens, left-aligned standalone formula stays non-centered.
+    for _round in range(2):
+        full = GetDocumentContent().execute(tctx, scope="full")
+        assert full.get("status") == "ok", full
+        res = ApplyDocumentContent().execute(tctx, target="full_document", content=full["content"])
+        assert res.get("status") == "ok", res
+    assert body_texts(doc.getText())[0] == "The value () holds."
+    assert body_paragraphs(doc.getText())[2].getPropertyValue("ParaAdjust") == adj_before
+    assert doc.getEmbeddedObjects().getCount() == 3
+
+    # Range read of "Next value<formula> here." emits \(...\) and writes back as a live Math object.
+    p0_len = len(body_texts(doc.getText())[0])
+    p1_text = body_texts(doc.getText())[1]
+    rng = GetDocumentContent().execute(tctx, scope="range", start=p0_len + 1, end=p0_len + 1 + len(p1_text))
+    assert rng.get("status") == "ok", rng
+    assert r"value\(" in rng["content"], rng["content"]
+
+    sel_cur = doc.getText().createTextCursorByRange(body_paragraphs(doc.getText())[1].getStart())
+    sel_cur.gotoRange(body_paragraphs(doc.getText())[1].getEnd(), True)
+    doc.getCurrentController().select(sel_cur)
+    sel_ctx = pinned_writer_tool_context(doc, ctx)
+    sel_got = GetDocumentContent().execute(sel_ctx, scope="selection")
+    assert sel_got.get("status") == "ok", sel_got
+    sel_res = ApplyDocumentContent().execute(sel_ctx, target="selection", content=sel_got["content"])
+    assert sel_res.get("status") == "ok", sel_res
+    assert body_texts(doc.getText())[1] == "Next value here."
+    assert doc.getEmbeddedObjects().getCount() == 3
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, doc: Any) -> None:
+    """A tab inside a text frame stays a tab alongside 8 leading spaces, and range reads keep 8 leading bold spaces."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "        LeadEightOnly", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("CharWeight", BOLD)
+    text.insertString(cur, "        BoldEightOnly", False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Host paragraph", False)
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setSize(Size(4000, 1500))
+    text.insertTextContent(body_paragraphs(text)[2].getEnd(), frame, False)
+    frame.getText().setString("Name\tValue")
+
+    tctx = native_writer_tool_context(doc, ctx)
+    full = GetDocumentContent().execute(tctx, scope="full")
+    assert full.get("status") == "ok", full
+    assert "Name\tValue" in full["content"], full["content"]
+    assert "\tLeadEightOnly" not in full["content"], full["content"]
+
+    # Range read over the bold 8-leading-spaces paragraph (no tab in the range) keeps all 8 spaces.
+    p0_len = len("        LeadEightOnly")
+    p1_len = len("        BoldEightOnly")
+    rng = GetDocumentContent().execute(tctx, scope="range", start=p0_len + 1, end=p0_len + 1 + p1_len)
+    assert rng.get("status") == "ok", rng
+    assert "\t" not in rng["content"], rng["content"]
 
 
 @native_test

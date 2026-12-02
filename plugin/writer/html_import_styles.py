@@ -12,6 +12,7 @@ import, and resolves/applies paragraph styles via UNO after import.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import difflib
 import html as html_mod
 import logging
 import re
@@ -243,7 +244,8 @@ _CONTENT_TAGS: frozenset[str] = frozenset({
 class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     """Collect data-lo-style and data-lo-para per TOP-LEVEL block (document order) and strip
     the attributes from the HTML, so the StarWriter import sees clean markup and we apply the
-    formatting ourselves afterwards. Content inside <table> is left to the import (avoids order desync)."""
+    formatting ourselves afterwards. Content inside <table> or a draw:text-box frame div is left
+    to the import (avoids body-paragraph slot desync)."""
 
     # Paragraph-level blocks cannot contain blocks: a new one closes the open one (<p>a<p>b).
     _PARA_LEVEL: ClassVar[frozenset[str]] = frozenset({"p", "pre", "h1", "h2", "h3", "h4", "h5", "h6"})
@@ -264,6 +266,16 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._list_depth: int = 0
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
         self._open: list[_OpenBlock] = []
+        self._box_next: bool = False
+        self._box_div_depth: int = 0
+
+    def _in_nested_container(self) -> bool:
+        return self._table_depth > 0 or self._box_div_depth > 0
+
+    def handle_comment(self, data: str) -> None:
+        if data.strip() == "Next 'div' was a 'draw:text-box'.":
+            self._box_next = True
+        super().handle_comment(data)
 
     @staticmethod
     def _style_of(attrs: list[tuple[str, str | None]]) -> str | None:
@@ -403,7 +415,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def _mark_filled(self) -> None:
         slot = self._innermost_slot()
-        if slot is not None and not self._table_depth:
+        if slot is not None and not self._in_nested_container():
             self.filled[slot] = True
 
     def handle_data(self, data: str) -> None:
@@ -444,6 +456,21 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s>" % tag)
         t = tag.lower()
+        if self._box_div_depth > 0:
+            self._box_next = False
+            if t == "div":
+                self._box_div_depth += 1
+            para = self._para_of(attrs)
+            if para is not None:
+                self.skipped_para.append(para)
+            self._out.append(_strip_data_lo_attrs(raw))
+            return
+        if self._box_next:
+            self._box_next = False
+            if t == "div":
+                self._box_div_depth = 1
+                self._out.append(_strip_data_lo_attrs(raw))
+                return
         if t in _CONTENT_TAGS:
             self._mark_filled()
         if t == "table":
@@ -488,6 +515,18 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s/>" % tag)
         t = tag.lower()
+        if self._box_div_depth > 0:
+            self._box_next = False
+            para = self._para_of(attrs)
+            if para is not None:
+                self.skipped_para.append(para)
+            self._out.append(_strip_data_lo_attrs(raw))
+            return
+        if self._box_next:
+            self._box_next = False
+            if t == "div":
+                self._out.append(_strip_data_lo_attrs(raw))
+                return
         if t in _CONTENT_TAGS:
             self._mark_filled()
         if self._table_depth == 0 and t == "hr":
@@ -515,6 +554,13 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if self._box_div_depth > 0:
+            if t == "div":
+                self._box_div_depth -= 1
+                if self._box_div_depth == 0:
+                    self._box_next = False
+            self._out.append("</%s>" % tag)
+            return
         if t == "table" and self._table_depth > 0:
             self._table_depth -= 1
         elif self._table_depth == 0 and t in ("ol", "ul") and self._list_depth > 0:
@@ -612,7 +658,7 @@ class _BlockSummarizer(_BlockLoStyleExtractor):
             })
 
     def _append_text(self, text: str) -> None:
-        if self._table_depth > 0:
+        if self._in_nested_container():
             return
         slot_index = self._innermost_slot()
         if slot_index is not None and slot_index < len(self.slots):
@@ -676,24 +722,82 @@ def decode_complete_character_references(text: str) -> str:
 
 
 def normalize_character_references(text: str) -> str:
-    """Decode complete character references, keeping < > & " ' escaped so escaped markup stays text.
+    """Decode complete character references, keeping < > & " ' and \\ escaped so escaped markup and literal backslashes stay text.
 
     Needed because ``&#36;`` must become ``$`` before math detection (``R&#36;5.000,00``),
-    StarWriter prints HTML5-only names such as ``&check;`` literally, and a full decode would
-    turn ``&lt;table&gt;`` into a live table. Incomplete references like ``&sect 2o`` and bare
-    ``&`` in ``Banco & Cia`` are left untouched.
+    StarWriter prints HTML5-only names such as ``&check;`` literally, a full decode would
+    turn ``&lt;table&gt;`` into a live table, and keeping ``&#92;`` escaped prevents
+    ``expand_escapes`` and TeX math segmentation from reinterpreting existing ``\\n``,
+    ``\\t``, ``\\(``, or ``\\[`` emitted by ``get_content``. Incomplete references like
+    ``&sect 2o`` and bare ``&`` in ``Banco & Cia`` are left untouched.
     """
     if "&" not in text:
         return text
-    return _COMPLETE_ENTITY_RE.sub(lambda m: html_mod.escape(html_mod.unescape(m.group(0))), text)
+
+    def _keep_special(m: re.Match[str]) -> str:
+        ch = html_mod.unescape(m.group(0))
+        return xhtml_post.LITERAL_BACKSLASH_ENTITY if ch == "\\" else html_mod.escape(ch)
+
+    return _COMPLETE_ENTITY_RE.sub(_keep_special, text)
+
+
+def protect_existing_escapes(content: str, old_content: str) -> str:
+    """Escape ``\\n``, ``\\t``, ``\\(``, and ``\\[`` in parts of *content* echoed unchanged from *old_content*.
+
+    Plain-text search edits often carry existing document text (such as a Windows path
+    ``C:\\new\\table.txt`` or literal ``\\(x\\)``) alongside the actual edit; turning
+    unchanged backslashes into ``&#92;`` lets ``expand_escapes`` and TeX segmentation
+    act only on new escapes the caller wrote, while StarWriter import or
+    ``decode_complete_character_references`` restores the literal backslash.
+    *old_content* is compared after ``&#92;`` / ``&#x5c;`` are decoded, the same way
+    the search needle is (``search.prepare_old_content``). The common prefix and suffix
+    count as echoed, and only the changed middle is diffed character by character.
+    """
+    old_content = xhtml_post.decode_backslash_entities(old_content)
+    if "\\" not in content or "\\" not in old_content:
+        return content
+
+    limit = min(len(content), len(old_content))
+    pre = 0
+    while pre < limit and content[pre] == old_content[pre]:
+        pre += 1
+    # An escape pair must not be split across prefix, middle, and suffix.
+    if pre > 0 and content[pre - 1] == "\\":
+        pre -= 1
+    max_suf = limit - pre
+    suf = 0
+    while suf < max_suf and content[len(content) - 1 - suf] == old_content[len(old_content) - 1 - suf]:
+        suf += 1
+    if suf > 0 and (
+        (len(content) - suf > pre and content[len(content) - suf - 1] == "\\")
+        or (len(old_content) - suf > pre and old_content[len(old_content) - suf - 1] == "\\")
+    ):
+        suf -= 1
+
+    out: list[str] = [xhtml_post.escape_literal_backslashes(content[:pre])]
+    old_mid = old_content[pre : len(old_content) - suf]
+    new_mid = content[pre : len(content) - suf]
+    if "\\" in old_mid and "\\" in new_mid:
+        matcher = difflib.SequenceMatcher(None, old_mid, new_mid, autojunk=False)
+        for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+            seg = new_mid[j1:j2]
+            if tag == "equal" and "\\" in seg:
+                seg = xhtml_post.escape_literal_backslashes(seg)
+            out.append(seg)
+    else:
+        out.append(new_mid)
+    out.append(xhtml_post.escape_literal_backslashes(content[len(content) - suf :]))
+    return "".join(out)
 
 
 def expand_escapes(text: str) -> str:
-    """Turn the two-character sequences \\n and \\t that models often send literally into a real newline and tab.
+    """Turn the two-character sequences in ``PROSE_ESCAPE_MAP`` (``\\n``, ``\\t``) into real characters.
 
     Every write entry point runs this once, before importing.
     """
-    return text.replace("\\n", "\n").replace("\\t", "\t")
+    for code, char in xhtml_post.PROSE_ESCAPE_MAP.items():
+        text = text.replace("\\" + code, char)
+    return text
 
 
 def expand_prose_escapes(text: str) -> str:

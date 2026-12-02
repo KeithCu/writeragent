@@ -1730,3 +1730,99 @@ def test_mark_inline_tabs_marks_text_tabs_and_skips_html_indentation():
         unchanged, hit = mark_inline_tabs(raw, "t1")
         assert hit is False, (raw, unchanged)
         assert unchanged == raw
+
+
+def test_extract_block_lo_styles_skips_draw_textbox_blocks():
+    from plugin.writer.html_import_styles import extract_block_lo_styles, summarize_written_blocks
+
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Box1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><ol><li><p data-lo-style="Framecontents" data-lo-list="Steps">Item 1</p></li>'
+        '<li><p data-lo-style="Framecontents" data-lo-list="Steps">Item 2</p></li></ol></div></div>'
+        '<div style="clear:both;">&nbsp;</div>Host paragraph.</div>'
+        '<p data-lo-style="Standard">Following body paragraph.</p>'
+    )
+    extracted = extract_block_lo_styles(html)
+    assert "data-lo-style" not in extracted.html
+    assert "data-lo-list" not in extracted.html
+    assert extracted.styles == ["Standard", "Standard"]
+    assert extracted.list_styles == [None, None]
+    summary = summarize_written_blocks(html)
+    assert summary["paragraph_count"] == 2
+
+    # A nested draw:text-box inside an unswapped outer box must not leak _box_next to a later body <div>.
+    nested_html = (
+        '<div data-lo-style="Standard">'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p data-lo-style="Framecontents">Outer</p>'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p data-lo-style="Framecontents">Inner</p></div>'
+        '</div>Host.</div>'
+        '<div data-lo-style="Heading1">Next body block.</div>'
+    )
+    nested_extracted = extract_block_lo_styles(nested_html)
+    assert nested_extracted.styles == ["Standard", "Heading1"]
+
+
+def test_normalize_character_references_preserves_backslash_entity():
+    from plugin.writer.html_import_styles import (
+        expand_prose_escapes,
+        normalize_character_references,
+    )
+    from plugin.writer.math.html_math_segment import segment_html_with_mixed_math
+
+    raw = "<p>C:&#92;new&#92;table.txt &#x5c;(x\\) &#36;y&#36; &check; &lt;b&gt;</p>"
+    norm = normalize_character_references(raw)
+    assert norm == "<p>C:&#92;new&#92;table.txt &#92;(x\\) $y$ \u2713 &lt;b&gt;</p>"
+    # Escaped backslashes survive expand_prose_escapes and do not open TeX math.
+    assert expand_prose_escapes(norm) == norm
+    segs = segment_html_with_mixed_math(norm)
+    assert [(s.kind, s.text) for s in segs] == [
+        ("html", "<p>C:&#92;new&#92;table.txt &#92;(x\\) "),
+        ("tex", "y"),
+        ("html", " \u2713 &lt;b&gt;</p>"),
+    ]
+
+
+def test_protect_existing_escapes_protects_echoed_backslashes_only():
+    from plugin.writer.html_import_styles import (
+        decode_complete_character_references,
+        expand_escapes,
+        protect_existing_escapes,
+    )
+
+    # Echoed Windows path stays literal while newly typed \n expands.
+    protected = protect_existing_escapes("C:\\new\\table.txt NEW\\nline", "C:\\new\\table.txt KEY")
+    assert protected == "C:&#92;new&#92;table.txt NEW\\nline"
+    assert decode_complete_character_references(expand_escapes(protected)) == "C:\\new\\table.txt NEW\nline"
+
+    # Echoed \(x\) stays literal; newly typed \(y\) stays an opener.
+    tex_protected = protect_existing_escapes("write \\(x\\) and \\(y\\)", "write \\(x\\) here")
+    assert tex_protected == "write &#92;(x\\) and \\(y\\)"
+
+    # A bare trailing backslash in old_content does not protect a newly appended 'n'.
+    assert protect_existing_escapes("a\\n", "a\\") == "a\\n"
+
+    # Encoded backslashes in old_content (from get_content) still protect echoed raw backslashes.
+    protected = protect_existing_escapes("C:\\new\\table.txt NEW\\nx", "C:&#92;new&#92;table.txt KEY")
+    assert protected == "C:&#92;new&#92;table.txt NEW\\nx"
+    assert decode_complete_character_references(expand_escapes(protected)) == "C:\\new\\table.txt NEW\nx"
+
+    # A shared prefix ending in '\' does not split an echoed escape across prefix/middle/suffix.
+    assert protect_existing_escapes("C:\\temp or C:\\new", "C:\\new") == "C:\\temp or C:&#92;new"
+    # A shared suffix starting after '\' in old_content does not split the echoed escape either.
+    assert protect_existing_escapes("Before: Use \\n, then n", "Use \\n") == "Before: Use &#92;n, then n"
+
+
+@pytest.mark.timeout(5)
+def test_protect_existing_escapes_large_span_is_linear():
+    from plugin.writer.html_import_styles import protect_existing_escapes
+
+    old = "C:\\new " + "a" * 200_000
+    new = old[:100_000] + "\\nZ" + old[100_000:]
+    out = protect_existing_escapes(new, old)
+    assert out.startswith("C:&#92;new ")
+    assert "\\nZ" in out
