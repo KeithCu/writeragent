@@ -1288,7 +1288,7 @@ def _reset_writer_doc(doc, ctx) -> None:
         doc.getCurrentController().select(cursor)
     except Exception:
         pass
-    for getter in ("getTextTables", "getTextFrames", "getGraphicObjects", "getEmbeddedObjects", "getTextSections"):
+    for getter in ("getTextTables", "getTextFrames", "getGraphicObjects", "getEmbeddedObjects", "getTextSections", "getBookmarks"):
         if not hasattr(doc, getter):
             continue
         try:

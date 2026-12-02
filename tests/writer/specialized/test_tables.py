@@ -2025,3 +2025,33 @@ def test_raise_if_protected_cells_refuses_protected_body_table():
         raise_if_protected_cells(doc)
     assert exc_info.value.code == "CELLS_PROTECTED"
     assert "BodyTable" in str(exc_info.value)
+
+
+def test_table_set_cell_refuses_objects_in_value_or_nested_host_cell():
+    from unittest.mock import patch
+    from plugin.writer import html_import
+    from plugin.writer.specialized import tables
+
+    obj_lock = html_import.EditLock(
+        "OBJECT_IN_REPLACE_RANGE",
+        "comment by 'Alice' (Annotation)",
+        "Cannot replace this range because it contains comment by 'Alice' (Annotation).",
+    )
+    body = FakeBodyText()
+    table = FakeTable(1, 1, name="T", anchor_text=body)
+    cell = table.getCellByName("A1")
+    cell.setString("123")
+    cell.getType = lambda: SimpleNamespace(value="VALUE")
+    cell.createTextCursor = lambda: SimpleNamespace(gotoStart=lambda _e: None, gotoEnd=lambda _e: None)
+    table.getCellByName = lambda _name: cell
+    doc = FakeWriterDoc({"T": table}, body=body)
+
+    with patch.object(tables, "range_replace_lock", return_value=obj_lock), \
+         patch.object(tables, "is_recording_changes", return_value=False), \
+         patch.object(tables, "format_change_check", return_value=([], None, False)), \
+         patch.object(tables, "_refuse_unrecorded_cell_write"):
+        res = TableSetCell().execute_safe(SimpleNamespace(doc=doc), name="T", cell="A1", text="456")
+    assert res["status"] == "error"
+    assert res["code"] == "OBJECT_IN_REPLACE_RANGE"
+    assert "Alice" in res["message"]
+    assert cell.getString() == "123"

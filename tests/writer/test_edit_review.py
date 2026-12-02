@@ -1095,6 +1095,20 @@ def test_trim_bookmark_sub_edit_routing():
         SubEdit(9, 9, "", " and Services"),
         True,
     )
+    # Half-open deletion bound: a point bookmark strictly at old_end < old_len survives in Writer
+    # and stays surgical; at old_start, strictly inside, or at old_end == old_len routes to _whole().
+    assert _trim_bookmark_sub_edit(SubEdit(3, 7, "not ", ""), {7}, 20) == (
+        SubEdit(3, 7, "not ", ""),
+        False,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(3, 7, "not ", ""), {3}, 20) == (
+        SubEdit(3, 7, "not ", ""),
+        True,
+    )
+    assert _trim_bookmark_sub_edit(SubEdit(14, 20, "today.", ""), {20}, 20) == (
+        SubEdit(14, 20, "today.", ""),
+        True,
+    )
 
 
 def test_block_redline_spans_tracks_insert_delete_and_clipped_boundaries():
