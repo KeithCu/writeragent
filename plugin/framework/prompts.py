@@ -425,7 +425,7 @@ SUB_AGENT_HTML_CONTENT_RULES = f"""- `content`: prefer a JSON array with one HTM
   Cutoff: arithmetic on plain numbers in prose (3 × 4 = 12) stays text; anything with variables (x², E = mc²), fractions, roots, sums, integrals, or matrices is LaTeX.
   Simple superscripts and subscripts (H<sub>2</sub>O, 10<sup>th</sup>) use <sup>/<sub>.
 - Headings: use plain <h1>–<h6> (they become Heading 1–6). For other named paragraph styles, get_content marks each block `data-lo-style` = style name with spaces removed (`Text body`→`Textbody`).
-  Copy tokens exactly; unknown token → Standard. Prefer a named style over inline style=""; inline style="" is a character override on top of the named style.
+  Copy tokens exactly. Prefer a named style over inline style=""; inline style="" is a character override on top of the named style.
   A data-lo-para that is not applied is listed in warnings (run warnings[].suggested_call when present); an unrecognized data-lo-style falls back to Standard without a warning.
 - Fields: supported Writer fields (page, date, time, author, title, subject, chapter, file name, and count) are empty spans whose title is the field kind, e.g. <span title="page-number"/> (header/footer spans also carry data-* attributes); other field titles are not restored.
 - Hand-set formatting: `data-lo-para` (e.g. `data-lo-para="margin-left:3.25cm"`) reports key direct paragraph formatting (margins, indent, alignment, line-height, background, font/color) — how you tell a hand-formatted block quote from body text.

@@ -1247,10 +1247,12 @@ def _typed_property_value(prop_name: str, value: Any) -> Any:
 def _set_style_property(style: Any, prop_name: str, value: Any) -> None:
     """setPropertyValue that also handles sequence-of-struct properties.
 
-    PyUNO passes a Python tuple of structs as a generic sequence, and Writer refuses it
-    for ParaTabStops with a bare IllegalArgumentException. The property needs the
-    typed sequence ``[]com.sun.star.style.TabStop``, which only uno.invoke with a
-    uno.Any can express (a plain uno.Any argument is rejected outside uno.invoke).
+    PyUNO passes a Python tuple of structs as a generic sequence, which Writer refuses
+    with a bare IllegalArgumentException for ``ParaTabStops`` and ``ParaStyleConditions``
+    (``SwXStyle::SetPropertyValue<FN_UNO_PARA_STYLE_CONDITIONS>`` at
+    ``sw/source/core/unocore/unostyle.cxx:1876`` requires ``Sequence<NamedValue>``).
+    Both need a typed sequence via ``uno.invoke`` with ``uno.Any`` (a plain ``uno.Any``
+    argument is rejected outside ``uno.invoke``).
     """
     typed = _typed_property_value(prop_name, value)
     if typed is not value:
@@ -2529,7 +2531,7 @@ class StyleCreate(ToolWriterStyleBase):
             },
             "conditional_rules": {
                 "type": "array",
-                "description": "Optional conditional rules (ParagraphStyles only).",
+                "description": "Optional conditional rules (ParagraphStyles only; rewriting such a paragraph with apply_content sets the condition's result style directly).",
                 "items": {
                     "type": "object",
                     "properties": {

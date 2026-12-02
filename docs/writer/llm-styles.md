@@ -4,17 +4,17 @@ When integrating Large Language Models (LLMs) with LibreOffice using WriterAgent
 
 ## How It Works
 
-WriterAgent applies LLM-generated formatting by saving the response to an HTML/Markdown file and importing it using LibreOffice's `HTML (StarWriter)` filter. Therefore, LibreOffice's native HTML class-to-style mapping rules apply automatically.
+WriterAgent applies LLM-generated formatting by importing HTML fragments through LibreOffice's `HTML (StarWriter)` filter and applying `data-lo-style` tokens over UNO.
 
-You can have the LLM map directly to your existing styles using the standard HTML `class` attribute.
+StarWriter HTML import ignores `class="Style Name"` on `<p>` and `<span>` (those fall back to `Text body`), so `class` is not mapped to document styles.
 
 ### Paragraph Styles
 
-Instruct the LLM to output a `<p>` tag with the class name matching the exact name of the LibreOffice paragraph style.
+Use `data-lo-style` with the compact style token (the LibreOffice style name with spaces removed, as returned by `get_content`):
 
 ```html
-<p class="My Custom Theme">This paragraph will take on the 'My Custom Theme' style.</p>
-<p class="Warning Box">This is an alert box!</p>
+<p data-lo-style="MyCustomTheme">This paragraph will take on the 'My Custom Theme' style.</p>
+<p data-lo-style="WarningBox">This is an alert box!</p>
 ```
 
 ### Character Styles

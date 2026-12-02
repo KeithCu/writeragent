@@ -778,3 +778,23 @@ def test_lists_prompt_rule_covers_nesting_auto_lists_and_avoids_reusable_id() ->
     assert "new-list-1" not in rule
     # Copying restart and unnumbered onto added items causes unintended restarts or unnumbered entries.
     assert "Copy all `data-lo-list*`" not in rule
+
+
+def test_corrected_prompt_and_schema_claims() -> None:
+    """Regression pins for HEADINGS-09, TABLES-13, PARAGRAPH-14, PAGE-14, and SCRIPTS-09/SPECIALIZED-13."""
+    from plugin.framework.prompts import (
+        APPLY_DOCUMENT_TARGET_RULES,
+        SUB_AGENT_HTML_CONTENT_RULES,
+        TOOL_USAGE_PATTERNS,
+    )
+    from plugin.writer.page import _STYLE_PROPERTY
+    from plugin.writer.styles import StyleCreate
+
+    assert "trust those" not in TOOL_USAGE_PATTERNS
+    assert "Default Style'" not in _STYLE_PROPERTY["description"]
+    parent_desc = StyleCreate.parameters["properties"]["parent_style"]["description"]
+    assert "Default Paragraph Style" not in parent_desc
+    cell_lines = [line for line in APPLY_DOCUMENT_TARGET_RULES.splitlines() if "In a table cell" in line]
+    assert len(cell_lines) == 1 and "refused" in cell_lines[0]
+    style_lines = [line for line in SUB_AGENT_HTML_CONTENT_RULES.splitlines() if "data-lo-style" in line and "warning" in line]
+    assert len(style_lines) == 1 and "without a warning" in style_lines[0]

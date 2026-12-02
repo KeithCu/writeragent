@@ -2911,7 +2911,7 @@ class _StyleProxy:
             family (optional): Style family. One of: ParagraphStyles, CharacterStyles.
             parent_style (optional): Name of the style to inherit from (programmatic name, e.g. 'Standard', 'Text body').
             property_updates (optional): Initial properties to set on the style.
-            conditional_rules (optional): Optional conditional rules (ParagraphStyles only).
+            conditional_rules (optional): Optional conditional rules (ParagraphStyles only; rewriting such a paragraph with apply_content sets the condition's result style directly).
         """
         return _result(call_host_tool("style_create", style=style, family=family, parent_style=parent_style, property_updates=property_updates, conditional_rules=conditional_rules))
 
