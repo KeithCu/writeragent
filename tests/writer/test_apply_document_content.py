@@ -376,32 +376,12 @@ def test_apply_document_content_validate_accepts_string_or_array():
 
 
 
-@pytest.mark.parametrize("old, new, expected", [
-    # deletion: the word goes with the space it names (was "Primeiro  inteiro.")
-    (" paragrafo", "", ("", 1)),
-    ("paragrafo ", "", ("", 1)),
-    (" paragrafo ", "", ("", 1)),
-    (" x ", " ", ("", 1)),
-    # replacement: drop the same edge the search dropped
-    (" paragrafo inteiro", " inteiro", ("inteiro", 0)),
-    # sloppy trailing space on old_content only: keep the replacement as sent
-    ("Primeiro ", "Um", ("Um", 0)),
-    ("foo", " bar", (" bar", 0)),
-    # a symbol replaced by a space is a replacement, not a deletion ("bem_vindo" -> "bem vindo")
-    ("_", " ", (" ", 0)),
-    ("x", "", ("", 0)),
-])
-def test_match_stripped_edges(old, new, expected):
-    from plugin.writer.apply_document_content import _match_stripped_edges
-
-    assert _match_stripped_edges(old, new) == expected
-
-
 class _StrRange:
-    """A [a, b) range over a string, with the model-cursor moves _grow_over_edge_space uses."""
+    """A [a, b) range over a string, with paragraph-edge moves for _grow_to_paragraph_over_edge_space."""
 
-    def __init__(self, text, a, b):
+    def __init__(self, text, a, b, *, portions=None):
         self.text, self.a, self.b = text, a, b
+        self._portions = portions
 
     def getText(self):
         return self.text
@@ -415,21 +395,25 @@ class _StrRange:
     def getString(self):
         return self.text.s[self.a:self.b]
 
-    def goLeft(self, n, expand):
-        if self.a - n < 0:
-            return False
-        self.a -= n
-        if not expand:
-            self.b = self.a
-        return True
+    def isStartOfParagraph(self):
+        return self.a == 0 or self.text.s[self.a - 1] == "\n"
 
-    def goRight(self, n, expand):
-        if self.b + n > len(self.text.s):
-            return False
-        self.b += n
+    def isEndOfParagraph(self):
+        return self.b == len(self.text.s) or self.text.s[self.b] == "\n"
+
+    def gotoStartOfParagraph(self, expand):
+        nl = self.text.s.rfind("\n", 0, self.a)
+        pos = 0 if nl == -1 else nl + 1
+        self.a = pos
         if not expand:
-            self.a = self.b
-        return True
+            self.b = pos
+
+    def gotoEndOfParagraph(self, expand):
+        nl = self.text.s.find("\n", self.b)
+        pos = len(self.text.s) if nl == -1 else nl
+        self.b = pos
+        if not expand:
+            self.a = pos
 
     def gotoRange(self, other, expand):
         if expand:
@@ -450,27 +434,42 @@ class _StrText:
         return _StrRange(self, at, at + len(word))
 
 
-@pytest.mark.parametrize("body, word, taken", [
-    ("Primeiro paragrafo inteiro.", "paragrafo", " paragrafo"),
-    # paragraph start: no space on the left, take the one on the right
-    ("Primeiro inteiro.", "Primeiro", "Primeiro "),
-    ("a\nx y", "x", "x "),
-    # no space on either side: nothing to take
-    ("(x)", "x", "x"),
+@pytest.mark.parametrize("body, word, expected", [
+    ("KEY trail ", "KEY trail", "KEY trail "),
+    ("  lead KEY", "lead KEY", "  lead KEY"),
+    ("\u202fLead KEY\t", "Lead KEY", "\u202fLead KEY\t"),
+    ("Alpha\nKEY trail \nOmega", "KEY trail", "KEY trail "),
+    # Partial match with non-space text outside must stay partial
+    ("Alpha before.", "Alpha", "Alpha"),
+    ("Alpha KEY trail ", "KEY trail", "KEY trail"),
 ])
-def test_grow_over_edge_space_takes_one_separator(body, word, taken):
-    from plugin.writer.apply_document_content import _grow_over_edge_space
+def test_grow_to_paragraph_over_edge_space(body, word, expected):
+    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
 
     text = _StrText(body)
-    assert _grow_over_edge_space(text.match(word), 1).getString() == taken
+    assert _grow_to_paragraph_over_edge_space(text.match(word)).getString() == expected
 
 
-def test_grow_over_edge_space_is_a_no_op_without_edges():
-    from plugin.writer.apply_document_content import _grow_over_edge_space
+def test_grow_to_paragraph_over_edge_space_skips_non_text_portions():
+    from plugin.tests.testing_utils import FakeUnoEnum
+    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
 
-    found = MagicMock()
-    assert _grow_over_edge_space(found, 0) is found
-    found.getText.assert_not_called()
+    comment_portion = MagicMock()
+    comment_portion.getPropertyValue.return_value = "Annotation"
+    para = MagicMock()
+    para.createEnumeration.return_value = FakeUnoEnum([comment_portion])
+
+    class _CommentedRange(_StrRange):
+        def createEnumeration(self):
+            return FakeUnoEnum([para])
+
+    class _CommentedText(_StrText):
+        def createTextCursorByRange(self, rng):
+            return _CommentedRange(self, rng.a, rng.b)
+
+    text = _CommentedText("KEY trail ")
+    found = text.match("KEY trail")
+    assert _grow_to_paragraph_over_edge_space(found) is found
 
 
 def test_all_matches_replaces_every_range():
@@ -854,9 +853,9 @@ def test_partial_match_style_suggestion_gate_match_count_mismatch(find_mock: Any
 def test_edge_spaces_with_use_preserve():
     ctx = _edit_ctx()
     found = MagicMock()
-    found.getString.return_value = "paragrafo"
+    found.getString.return_value = " paragrafo"
 
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
+    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))) as mock_find, \
          patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
          patch("plugin.writer.apply_document_content.record_preserve_replace") as mock_preserve:
@@ -871,8 +870,10 @@ def test_edge_spaces_with_use_preserve():
         )
     assert res["status"] == "ok"
     assert res["replaced_count"] == 1
+    assert mock_find.call_args[0][1] == " paragrafo"
     mock_preserve.assert_called_once()
-    assert mock_preserve.call_args[0][3] == "<b>hi</b>"
+    assert mock_preserve.call_args[0][3] == " <b>hi</b>"
+    assert mock_preserve.call_args.kwargs["old_text"] == " paragrafo"
 
 
 def test_position_after_string_with_backslash_is_not_block():
@@ -1829,7 +1830,7 @@ def test_replacement_plain_preserves_tex_escapes() -> None:
     ("old_content", "content", "matched", "expected_url"),
     [
         ("Old title", "Old &amp; new", "Old title", "#1.Old & new|outline"),
-        (" title", " New", "title", "#1.Old New|outline"),
+        (" title", " New", " title", "#1.Old New|outline"),
     ],
 )
 def test_dry_run_outline_preview_uses_edit_replacement_text(
@@ -1841,7 +1842,7 @@ def test_dry_run_outline_preview_uses_edit_replacement_text(
     found = MagicMock()
     snapshot = OutlineSnapshot(
         links=[OutlineLink(url="#1.Old title|outline", name="1.Old title", target="")],
-        prefix="Old " if matched == "title" else "",
+        prefix="Old" if matched == " title" else "",
         suffix="",
         matched=matched,
         single_paragraph=True,
@@ -1934,3 +1935,41 @@ def test_full_document_refuses_when_undo_locked_before_pending_check() -> None:
     assert res["message"] == undo_unavailable_message("this content edit")
     mock_pending.assert_not_called()
     mock_replace.assert_not_called()
+
+
+def test_regex_preserves_edge_spaces_in_pattern() -> None:
+    ctx = _edit_ctx()
+    found = MagicMock()
+    found.getString.return_value = " of "
+    with patch("plugin.writer.search.validate_icu_regex", return_value=None) as mock_val, \
+         patch("plugin.writer.search.find_ranges_regex_case", return_value=[found]) as mock_find, \
+         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
+         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
+         patch("plugin.writer.apply_document_content.record_preserve_replace") as mock_preserve:
+        cap_links.return_value.links = []
+        cap_links.return_value.preserve_url = None
+        res = ApplyDocumentContent().execute(
+            ctx, target="search", old_content=" of ", content=" for ", regex=True,
+        )
+    assert res["status"] == "ok"
+    mock_val.assert_called_once_with(ctx.ctx, " of ")
+    assert mock_find.call_args[0][1] == " of "
+    assert mock_preserve.call_args[0][3] == " for "
+    assert mock_preserve.call_args.kwargs["old_text"] is None
+
+
+def test_anchor_overlap_returns_anchor_overlap_code() -> None:
+    ctx = _edit_ctx()
+    with patch(
+        "plugin.writer.search.find_anchor_span",
+        return_value=(None, "overlap", MatchMode(True, False)),
+    ):
+        res = ApplyDocumentContent().execute(
+            ctx,
+            target="search",
+            start_anchor="The Supplier shall deliver",
+            end_anchor="Supplier",
+            content="X",
+        )
+    assert res["status"] == "error"
+    assert res["code"] == "ANCHOR_OVERLAP"

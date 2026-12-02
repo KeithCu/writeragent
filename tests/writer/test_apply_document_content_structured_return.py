@@ -435,7 +435,7 @@ def test_search_occurrence_selects_requested_match(monkeypatch):
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_mod.MatchMode(True, False)))
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.record_preserve_replace",
-        lambda session, doc, found, content, reviewable: selected.append(found),
+        lambda session, doc, found, content, reviewable, old_text=None: selected.append(found),
     )
 
     res = ApplyDocumentContent().execute(
@@ -570,7 +570,7 @@ def test_search_occurrence_regex_selects_requested_match(monkeypatch):
     monkeypatch.setattr(search_mod, "find_all_ranges", unused_find_all)
     monkeypatch.setattr(
         "plugin.writer.apply_document_content.record_preserve_replace",
-        lambda session, doc, found, content, reviewable: selected.append(found),
+        lambda session, doc, found, content, reviewable, old_text=None: selected.append(found),
     )
 
     res = ApplyDocumentContent().execute(
