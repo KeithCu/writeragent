@@ -2427,7 +2427,7 @@ def test_normalize_and_prepare_keep_edge_spaces_and_strip_soft_hyphens():
     assert normalize_search_string_for_find("\n of \n") == " of "
     assert normalize_search_string_for_find("   \t\u00a0  ") == ""
     assert normalize_search_string_for_find("co\xadoperate KEY") == "cooperate KEY"
-    assert normalize_search_string_for_find("\xad") == "\xad"
+    assert normalize_search_string_for_find("\xad") == ""
     assert normalize_search_string_for_find("cafe\u0301 and") == "caf\xe9 and"
     assert prepare_old_content(" of ") == " of "
     assert prepare_old_content("KEY trail ") == "KEY trail "
@@ -2634,9 +2634,44 @@ def test_build_search_not_found_response_explains_field_or_object_in_visible_tex
     doc = MagicMock()
     doc.getDrawPage.return_value = None
     doc.getRedlines.return_value.hasElements.return_value = False
+    doc.getDocumentIndexes.return_value.hasElements.return_value = False
     visible = "The Supplier (ACME Corp) shall deliver the Goods."
-    with patch("plugin.writer.search.get_search_miss_haystack", return_value=visible):
+    with patch("plugin.writer.search.get_search_miss_haystack", return_value=visible) as mock_hay:
         resp = build_search_not_found_response(doc, "Supplier (ACME Corp) shall deliver")
     assert resp["status"] == "error"
     assert resp["code"] == "OLD_CONTENT_NOT_FOUND"
     assert "field" in resp["message"].lower()
+    # Haystack is read once and shared by closest_mismatch and the visible-text check.
+    mock_hay.assert_called_once_with(doc)
+
+    doc.getDocumentIndexes.return_value.hasElements.return_value = True
+    with patch("plugin.writer.search.get_search_miss_haystack", return_value=visible):
+        resp_idx = build_search_not_found_response(doc, "Supplier (ACME Corp) shall deliver")
+    assert "index" in resp_idx["message"].lower()
+
+
+@pytest.mark.parametrize(
+    ("doc_text", "old_text", "new_text", "expected"),
+    [
+        # Deletions: take one separating space, never glue surrounding words together
+        (" paragrafo ", " paragrafo ", "", " "),
+        (" paragrafo", " paragrafo", "", ""),
+        ("paragrafo ", "paragrafo ", "", ""),
+        (" x ", " x ", " ", " "),
+        ("\u202fparagrafo\u202f", " paragrafo ", "", "\u202f"),
+        # Replacements: edge spaces on old_text alone act as match context
+        (" paragrafo inteiro", " paragrafo inteiro", " inteiro", " inteiro"),
+        ("Primeiro ", "Primeiro ", "Um", "Um "),
+        (" is ", " is ", "was", " was "),
+        (" is ", " is ", " was ", " was "),
+        ("\u202f: 10\u202f", " : 10 ", ": 12", "\u202f: 12\u202f"),
+        ("foo", "foo", " bar", " bar"),
+        # Symbol replaced with space stays a replacement
+        ("_", "_", " ", " "),
+        ("x", "x", "", ""),
+    ],
+)
+def test_project_lenient_replacement_edge_space_context(doc_text, old_text, new_text, expected):
+    from plugin.writer.search import project_lenient_replacement
+
+    assert project_lenient_replacement(doc_text, old_text, new_text) == expected

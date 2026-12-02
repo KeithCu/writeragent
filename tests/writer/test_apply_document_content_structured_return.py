@@ -159,7 +159,7 @@ def test_search_oversized_old_content_with_near_miss_reports_hint_not_refusal(mo
     monkeypatch.setattr(
         search_mod,
         "search_closest_mismatch",
-        lambda doc, s, lenient=True: {
+        lambda doc, s, lenient=True, hay=None: {
             "closest_match": "huge content…",
             "diff_at": 10,
             "message": "closest match starts 'huge content…', differs at character 10: x vs y",
@@ -210,7 +210,7 @@ def test_dry_run_reports_normalized_old_content_and_miss_fields(monkeypatch):
     monkeypatch.setattr(
         search_mod,
         "search_closest_mismatch",
-        lambda doc, s, lenient=True: {
+        lambda doc, s, lenient=True, hay=None: {
             "closest_match": "The revenue grew…",
             "diff_at": 17,
             "message": "closest match starts 'The revenue grew…', differs at character 17: f vs l",

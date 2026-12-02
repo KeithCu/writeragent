@@ -243,6 +243,16 @@ def test_edge_space_needle_and_block_write_back_uno(ctx, doc):
     assert res_all["replaced_count"] == 2
     assert [p.getString() for p in body_paragraphs(doc.getText())] == ["So was this: it was so."]
 
+    # Edge spaces act as match context on deletion and stray-space replacement (never glue words)
+    reset_body(doc, ctx, "Primeiro paragrafo inteiro.")
+    res_del = tool.execute(tctx, target="search", old_content=" paragrafo ", content="")
+    assert res_del["status"] == "ok", res_del
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Primeiro inteiro."]
+
+    res_stray = tool.execute(tctx, target="search", old_content="Primeiro ", content="Um")
+    assert res_stray["status"] == "ok", res_stray
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["Um inteiro."]
+
     # WHITESPACE-02: paragraph with trailing/leading space written back as block HTML does not split
     reset_body(doc, ctx, "Alpha before.", "KEY trail ", "Omega after.")
     res_block = tool.execute(
@@ -452,3 +462,15 @@ def test_overlapping_anchors_do_not_jump_to_later_occurrence_uno(ctx, doc):
     assert res_ov["status"] == "error", res_ov
     assert res_ov["code"] == "ANCHOR_OVERLAP", res_ov
     assert [p.getString() for p in body_paragraphs(doc.getText())] == got
+
+    # Edge spaces in start_anchor/end_anchor act as match bounds (skip 'of' inside 'office')
+    reset_body(doc, ctx, "The office of the clerk.")
+    res_edge_anc = tool.execute(
+        tctx,
+        target="search",
+        start_anchor=" of ",
+        end_anchor=" clerk",
+        content=" for the manager",
+    )
+    assert res_edge_anc["status"] == "ok", res_edge_anc
+    assert [p.getString() for p in body_paragraphs(doc.getText())] == ["The office for the manager."]

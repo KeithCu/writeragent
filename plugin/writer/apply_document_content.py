@@ -568,6 +568,15 @@ class EditParams:
     override: str | None = None
     anchor: AnchorSpec | None = None
 
+    @property
+    def grows_block_over_edge_space(self) -> bool:
+        """True when block HTML replaces a search match that could split a paragraph on edge whitespace."""
+        return (
+            not self.use_preserve
+            and self.anchor is None
+            and html_import.content_has_block_markup(self.content)
+        )
+
 
 _ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
     "start": "ANCHOR_START_NOT_FOUND",
@@ -1667,11 +1676,7 @@ class ApplyDocumentContent(ToolBase):
         def mutate() -> None:
             nonlocal count, tracked_delete
             with session:
-                grow_block = (
-                    not params.use_preserve
-                    and params.anchor is None
-                    and html_import.content_has_block_markup(params.content)
-                )
+                grow_block = params.grows_block_over_edge_space
                 for found in reversed(ranges):
                     if doomed_names and _table_and_name(found)[1] in doomed_names:
                         continue
@@ -1832,6 +1837,11 @@ class ApplyDocumentContent(ToolBase):
             params.case_sensitive,
             limit=search_mod.MAX_SEARCH_REPLACEMENTS if many else 1,
         )
+        if mode.decoded_entities and params.old_text:
+            params = replace(
+                params,
+                old_text=html_import_styles.decode_complete_character_references(params.old_text),
+            )
         # Crossing matches are refused only when the edit is not recorded, whether found literally or
         # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
         # inserting beside a match leaves it untouched.
@@ -2018,11 +2028,7 @@ class ApplyDocumentContent(ToolBase):
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams, found: Any,
     ) -> dict[str, Any]:
         doc = ctx.doc
-        if (
-            not params.use_preserve
-            and params.anchor is None
-            and html_import.content_has_block_markup(params.content)
-        ):
+        if params.grows_block_over_edge_space:
             found = _grow_to_paragraph_over_edge_space(found)
         # Anchor BEFORE the mutation: the found range's content is replaced (HTML path even
         # deletes-then-imports). edited_context uses this collapsed start.
