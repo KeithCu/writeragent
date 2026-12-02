@@ -2457,15 +2457,16 @@ class _ShapeProxy:
         """
         return _result(call_host_tool("shape_fill_fields", page=page, fields=fields))
 
-    def get_summary(self, *, page: int | None = None, match: str | None = None, fields: list[str] | None = None) -> _Item:
-        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
+    def get_summary(self, *, page: int | None = None, match: str | None = None, fields: list[str] | None = None, top_level_only: bool | None = None) -> _Item:
+        """Returns a summary of shapes on the active or specified page. Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays); top_level_only=true skips group children; lines and polygons omit text when empty. Writer pictures, frames and embedded objects are listed without x, y, width or height; image_get_info and frame_get_info give their size.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1). The active page if omitted.
             match (optional): Case-sensitive fnmatch glob on shape Name, applied at every depth.
             fields (optional): Keep only these keys in each row (index always stays).
+            top_level_only (optional): When true, return only top-level shapes and omit group children (default false).
         """
-        return _result(call_host_tool("shape_get_summary", page=page, match=match, fields=fields))
+        return _result(call_host_tool("shape_get_summary", page=page, match=match, fields=fields, top_level_only=top_level_only))
 
     def get_tree(self, *, page: int | None = None) -> _Item:
         """Read the page as a shape tree so you can fill blanks and see widgets without a screenshot. Empty or near-empty text boxes are fill targets (fillable=true) with name, geometry, and a label_hint (nearest text to the left or above). ControlShapes include type, name, and current value/state. CustomShapes with custom_geometry_empty=true have no Path/ViewBox and will not paint (recreate them; edit does not re-apply geometry). Address shapes by name from this tree — draw-page index shifts when other shapes sit between fields.
