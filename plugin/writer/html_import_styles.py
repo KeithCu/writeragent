@@ -649,10 +649,15 @@ def protect_existing_escapes(content: str, old_content: str) -> str:
     pre = 0
     while pre < limit and content[pre] == old_content[pre]:
         pre += 1
+    # An escape pair must not be split across prefix, middle, and suffix.
+    if pre > 0 and content[pre - 1] == "\\":
+        pre -= 1
     max_suf = limit - pre
     suf = 0
     while suf < max_suf and content[len(content) - 1 - suf] == old_content[len(old_content) - 1 - suf]:
         suf += 1
+    if suf > 0 and len(content) - suf > pre and content[len(content) - suf - 1] == "\\":
+        suf -= 1
 
     out: list[str] = [xhtml_post.escape_literal_backslashes(content[:pre])]
     old_mid = old_content[pre : len(old_content) - suf]

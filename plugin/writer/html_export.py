@@ -886,7 +886,7 @@ def _doc_has_tab(doc: Any) -> bool | None:
 
     Called only when the flat-ODF sidecar did not run and the XHTML holds an 8-char
     ``common/body.xsl:69`` run, to guard headings, lists, spans, and bare-span ``tabHandling``.
-    Any ordinary read failure returns ``None`` so the caller keeps restoring tabs.
+    A read failure in this walk returns ``None`` so the caller keeps restoring tabs.
     """
     def _text_has_tab(text_obj: Any) -> bool:
         for para, _state in iter_xtext_paragraphs(text_obj, DeletionState()):

@@ -1492,6 +1492,9 @@ def test_protect_existing_escapes_protects_echoed_backslashes_only():
     assert protected == "C:&#92;new&#92;table.txt NEW\\nx"
     assert decode_complete_character_references(expand_escapes(protected)) == "C:\\new\\table.txt NEW\nx"
 
+    # A shared prefix ending in '\' does not split an echoed escape across prefix/middle/suffix.
+    assert protect_existing_escapes("C:\\temp or C:\\new", "C:\\new") == "C:\\temp or C:&#92;new"
+
 
 @pytest.mark.timeout(5)
 def test_protect_existing_escapes_large_span_is_linear():
