@@ -23,7 +23,7 @@ import html as html_lib
 import logging
 import re
 import uuid
-from typing import Any, Callable, Iterator, NamedTuple, Sequence, TypeVar, cast
+from typing import Any, Callable, Iterator, Mapping, NamedTuple, Sequence, TypeVar, cast, final
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
@@ -46,6 +46,7 @@ from plugin.doc.text_helpers import (
     reset_properties_to_default,
     set_paragraph_background,
     uniform_font,
+    uniform_language,
     writable_char_names,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
@@ -1515,6 +1516,356 @@ def raise_if_pending_changes_untracked(
         )
 
 
+_STAMPED_STYLE_PROPS = (
+    "CharHeight",
+    "CharHeightAsian",
+    "CharHeightComplex",
+    "CharPosture",
+    "CharPostureAsian",
+    "CharPostureComplex",
+    "CharColor",
+    "CharWeight",
+    "CharWeightAsian",
+    "CharWeightComplex",
+    "CharFontName",
+    "CharFontNameAsian",
+    "CharFontNameComplex",
+    "ParaAdjust",
+)
+
+
+def _style_chain_sets_prop(
+    fam: Any, style: Any, name: str, element_names: frozenset[str]
+) -> bool:
+    """True when *style* or any ancestor style explicitly sets *name*."""
+    visited: set[str] = set()
+    cur = style
+    while cur is not None:
+        if cur.getPropertyState(name).value == "DIRECT_VALUE":
+            return True
+        parent = cur.getParentStyle()
+        if not parent or parent in visited or parent not in element_names:
+            return False
+        visited.add(parent)
+        cur = fam.getByName(parent)
+    return False
+
+
+def _capture_absorb_style_stamp(model: Any, cursor: Any) -> tuple[str | None, dict[str, Any]]:
+    """Style name and style-borne attributes ``SwHTMLParser::CallParser`` will stamp onto imported blocks.
+
+    ``SwHTMLParser::CallParser`` / ``SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx:570-596``,
+    ``:4835-4856``) splits the target node twice and captures ``GetParaAttr`` from the split node's
+    style (``FollowStyle`` when splitting at paragraph end, ``ndtxt.cxx:3218-3221``). Any attribute
+    set in that style chain whose value differs from an imported block's own style lands as direct
+    formatting. Empty absorb paragraphs are already reset to ``Standard`` by
+    ``_drop_absorb_paragraph_props``; this post-import guard covers targets where no reset can run
+    (non-empty position/partial inserts and documents whose ``Standard`` style sets custom values).
+    Direct overrides already present on *cursor* (for example ``target='end'`` or ``keep_layout``)
+    are excluded so caller-preserved formatting is untouched.
+    """
+    def _read() -> tuple[str | None, dict[str, Any]]:
+        style_name = cursor.getPropertyValue("ParaStyleName")
+        fam = model.getStyleFamilies().getByName("ParagraphStyles")
+        element_names = frozenset(fam.getElementNames())
+        if not style_name or style_name not in element_names:
+            return None, {}
+        source_name: str = style_name
+        style = fam.getByName(source_name)
+        if cursor.isEndOfParagraph():
+            follow = style.getPropertyValue("FollowStyle")
+            if follow in element_names:
+                source_name = follow
+                style = fam.getByName(source_name)
+        stamped: dict[str, Any] = {}
+        for name in _STAMPED_STYLE_PROPS:
+            if cursor.getPropertyState(name).value == "DIRECT_VALUE":
+                continue
+            if _style_chain_sets_prop(fam, style, name, element_names):
+                stamped[name] = style.getPropertyValue(name)
+        return (source_name, stamped) if stamped else (None, {})
+
+    empty: tuple[str | None, dict[str, Any]] = (None, {})
+    return uno_read(_read, empty)
+
+
+def _clear_stamped_style_attrs(
+    model: Any,
+    text_obj: Any,
+    start: Any,
+    end: Any | None,
+    source_style: str | None,
+    stamped: Mapping[str, Any],
+) -> None:
+    """Clear direct formatting that ``SwHTMLParser::SetTextCollAttrs`` stamped from *source_style*.
+
+    Caches per-style differences against *stamped* so paragraphs whose style equals *source_style*
+    or inherits the same values are skipped after a single ``ParaStyleName`` check. Accepted edge
+    case: an inline block ``style="..."`` on a non-empty target whose value happens to match the
+    absorb style's stamped value is also cleared (``data-lo-para`` runs afterwards and is unaffected).
+    """
+    if not stamped:
+        return
+    fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
+    if fam is None:
+        return
+    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    if not element_names:
+        return
+    try:
+        walk_cur = text_obj.createTextCursorByRange(start.getStart())
+        walk_cur.gotoStartOfParagraph(False)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return
+    diff_cache: dict[Any, tuple[tuple[str, Any], ...]] = {}
+    if source_style is not None:
+        diff_cache[source_style] = ()
+    with record_changes.record_changes(model, False):
+        while True:
+            try:
+                if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
+                    break
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                break
+            p_style_name = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
+            if p_style_name in element_names:
+                diff_props = diff_cache.get(p_style_name)
+                if diff_props is None:
+                    p_style = fam.getByName(p_style_name)
+                    diff_props = tuple(
+                        (name, val)
+                        for name, val in stamped.items()
+                        if p_style.getPropertyValue(name) != val
+                    )
+                    diff_cache[p_style_name] = diff_props
+                if diff_props:
+                    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+                    para_cur.gotoEndOfParagraph(True)
+                    para = next(iter_elements(para_cur.createEnumeration()), None)
+                    if para is not None:
+                        to_reset = [
+                            name
+                            for name, val in diff_props
+                            if para.getPropertyState(name).value == "DIRECT_VALUE"
+                            and para.getPropertyValue(name) == val
+                        ]
+                        if to_reset:
+                            reset_properties_to_default(para, to_reset)
+            try:
+                if not walk_cur.gotoNextParagraph(False):
+                    break
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                break
+
+
+def _sample_direct_char_props(rng: Any, *, para: Any | None = None) -> dict[str, Any]:
+    """Language and direct ``Char*`` properties on *rng* (checking both run and paragraph node)."""
+    props = language_at_start(rng)
+    names = tuple(
+        n for n in (writable_char_names(rng) or ()) if n not in _SKIP_DIRECT_CHAR_PROPS
+    )
+    if not names:
+        return props
+    if para is None:
+        para = next(iter_elements(rng.createEnumeration()), None)
+    rng_states = rng.getPropertyStates(names)
+    para_states = para.getPropertyStates(names) if para is not None else rng_states
+    for name, rs, ps in zip(names, rng_states, para_states):
+        if rs.value == "DIRECT_VALUE" or ps.value == "DIRECT_VALUE":
+            props[name] = rng.getPropertyValue(name)
+    return props
+
+
+def _uniform_direct_char_props(rng: Any) -> dict[str, Any]:
+    """Direct ``Char*`` properties shared across every text run in *rng*, plus start language.
+
+    Uses the same intersection rule as ``_surviving_neighbor_char_props`` for inline
+    replaces that delete an entire paragraph (leaving no surviving neighbour to sample):
+    paragraph-wide overrides like direct Calibri 11 survive, while run-local bold or
+    italic covering only part of the deleted text is dropped.
+    """
+    span = rng.getText().createTextCursorByRange(rng)
+    shared: dict[str, Any] | None = None
+    for para in iter_elements(span.createEnumeration()):
+        if not supports_service(para, "com.sun.star.text.Paragraph"):
+            continue
+        for portion in iter_elements(para.createEnumeration()):
+            if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
+                continue
+            sample = _sample_direct_char_props(portion, para=para)
+            if shared is None:
+                shared = sample
+            else:
+                shared = {k: v for k, v in shared.items() if k in sample and sample[k] == v}
+    if shared is None:
+        return language_at_start(rng)
+    for k, v in language_at_start(rng).items():
+        shared.setdefault(k, v)
+    return shared
+
+
+def _surviving_neighbor_char_props(text_obj: Any, cursor: Any) -> dict[str, Any]:
+    """Direct character look shared by the surviving neighbour(s) around *cursor*.
+
+    When both sides of the emptied gap exist in the same paragraph, intersecting their
+    direct properties keeps host-wide overrides (such as Word's direct Calibri 11) while
+    dropping run-edge bold or italic that belonged to only one side.
+    """
+    samples: list[dict[str, Any]] = []
+    if not uno_read(lambda: cursor.isStartOfParagraph(), True):
+        left = text_obj.createTextCursorByRange(cursor.getStart())
+        if left.goLeft(1, True):
+            samples.append(_sample_direct_char_props(left))
+    if not uno_read(lambda: cursor.isEndOfParagraph(), True):
+        right = text_obj.createTextCursorByRange(cursor.getEnd())
+        if right.goRight(1, True):
+            samples.append(_sample_direct_char_props(right))
+    if not samples:
+        return language_at_start(cursor)
+    if len(samples) == 1:
+        return samples[0]
+    left_p, right_p = samples
+    shared = {k: v for k, v in left_p.items() if k in right_p and right_p[k] == v}
+    for k, v in language_at_start(cursor).items():
+        shared.setdefault(k, v)
+    return shared
+
+
+def _apply_missing_char_props(text_obj: Any, start: Any, end: Any, props: Mapping[str, Any]) -> None:
+    """Apply host-inherited *props* to imported text portions that carry no direct override for them."""
+    non_lang = {k: v for k, v in props.items() if not k.startswith("CharLocale")}
+    if not non_lang:
+        return
+    try:
+        span = text_obj.createTextCursorByRange(start.getStart())
+        span.gotoRange(end.getStart(), True)
+        if not span.getString():
+            return
+        for para in iter_elements(span.createEnumeration()):
+            if not supports_service(para, "com.sun.star.text.Paragraph"):
+                continue
+            for portion in iter_elements(para.createEnumeration()):
+                if portion.getPropertyValue("TextPortionType") != "Text" or not portion.getString():
+                    continue
+                if text_obj.compareRegionEnds(portion, start) != -1:
+                    continue
+                if text_obj.compareRegionStarts(portion, end) != 1:
+                    continue
+                for name, value in non_lang.items():
+                    if (
+                        portion.getPropertyState(name).value != "DIRECT_VALUE"
+                        and portion.getPropertyValue(name) != value
+                    ):
+                        portion.setPropertyValue(name, value)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("apply surviving neighbor char props failed: %s", exc)
+
+
+@final
+class _IsolateInlineImportCursor:
+    """Bracket *cursor* with two markers matching surviving neighbours so HTML import does not inherit run formatting.
+
+    ``SwTextNode::EraseText`` (``sw/source/core/txtnode/ndtxt.cxx:2905-2926``) keeps an empty
+    autoformat hint when a deletion ends on a formatted run, and ``SwHTMLParser::CallParser``
+    (``sw/source/filter/html/swhtml.cxx:570-596``) reads ``GetParaAttr`` at the split point,
+    spreading bold or italic onto plain text in the imported fragment. Resetting a collapsed
+    cursor expands to the surrounding word or URL (``SwDoc::ResetAttrs``,
+    ``sw/source/core/doc/docfmt.cxx:280-325``), so a 2-char non-collapsed selection is reset
+    to the surviving neighbour's direct look instead, applied to un-overridden imported runs,
+    and both markers are removed afterward. When the deletion emptied the whole paragraph,
+    *deleted_keep* supplies the uniform direct look captured before clearing and no markers
+    are inserted. Implemented as a class rather than ``@contextmanager`` because generator
+    context managers rewrite PyUNO exceptions via ``exc.__traceback__``
+    (``docs/framework/exception-policy.md``, enforced by
+    ``test_no_generator_contextmanager_in_uno_packages``).
+    """
+
+    def __init__(
+        self,
+        model: Any,
+        text_obj: Any,
+        cursor: Any,
+        *,
+        deleted_keep: Mapping[str, Any] | None = None,
+    ) -> None:
+        self._model = model
+        self._text_obj = text_obj
+        self._cursor = cursor
+        self._deleted_keep = deleted_keep
+        self._mode = "noop"
+        self._keep: Mapping[str, Any] = {}
+        self._left_anchor: Any = None
+        self._right_mark: Any = None
+
+    def __enter__(self) -> None:
+        if record_changes.is_recording_changes(self._model):
+            return
+        # Empty paragraph: no surviving neighbours exist for ResetAttrs to expand onto, and
+        # inserting/removing \u200b markers would let EraseText promote a whole-paragraph bold/italic
+        # run hint onto the paragraph node (turning it into data-lo-para on XHTML export).
+        if uno_read(lambda: self._cursor.isStartOfParagraph() and self._cursor.isEndOfParagraph(), False):
+            self._mode = "empty"
+            self._keep = (
+                self._deleted_keep
+                if self._deleted_keep is not None
+                else language_at_start(self._cursor)
+            )
+            self._left_anchor = _insert_start_anchor(self._text_obj, self._cursor)
+            reset_direct_char_formatting(self._cursor, self._keep)
+            return
+        self._mode = "bracket"
+        self._keep = _surviving_neighbor_char_props(self._text_obj, self._cursor)
+        self._left_anchor = _insert_start_anchor(self._text_obj, self._cursor)
+        self._text_obj.insertString(self._cursor, "\u200b\u200b", False)
+        span = self._text_obj.createTextCursorByRange(self._cursor.getEnd())
+        span.goLeft(2, True)
+        reset_direct_char_formatting(span, self._keep)
+        right_mark = self._text_obj.createTextCursorByRange(span.getEnd())
+        right_mark.goLeft(1, True)
+        self._right_mark = right_mark
+        self._cursor.gotoRange(right_mark.getStart(), False)
+
+    def __exit__(self, exc_type: Any, _exc: Any, _tb: Any) -> None:
+        if self._mode == "empty":
+            if exc_type is None:
+                start = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
+                _apply_missing_char_props(self._text_obj, start, self._cursor, self._keep)
+            return
+        if self._mode != "bracket":
+            return
+        try:
+            if exc_type is None:
+                left_pos = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
+                left_end = self._text_obj.createTextCursorByRange(left_pos.getStart())
+                if left_end.goRight(1, True) and left_end.getString() == "\u200b":
+                    left_end.collapseToEnd()
+                    _apply_missing_char_props(self._text_obj, left_end, self._right_mark, self._keep)
+        finally:
+            for remove in (self._remove_left_marker, self._remove_right_marker):
+                try:
+                    remove()
+                except Exception:
+                    # An active import error must unwind untouched (exception-policy.md);
+                    # with no error, raise so commit_or_rollback rolls back rather than leaving a marker.
+                    if exc_type is None:
+                        raise
+                    log.exception("Removing inline import marker failed")
+
+    def _remove_left_marker(self) -> None:
+        left_pos = _insert_start_from_anchor(self._text_obj, self._left_anchor, self._cursor)
+        left_mark = self._text_obj.createTextCursorByRange(left_pos.getStart())
+        if left_mark.goRight(1, True) and left_mark.getString() == "\u200b":
+            left_mark.setString("")
+
+    def _remove_right_marker(self) -> None:
+        if self._right_mark is not None and self._right_mark.getString() == "\u200b":
+            self._right_mark.setString("")
+
+
 def _cursor_in_list(cursor: Any) -> bool:
     """True when *cursor*'s paragraph belongs to a non-Outline numbering rule."""
     return is_list_rule(uno_read(lambda: cursor.getPropertyValue("NumberingStyleName"), ""))
@@ -1566,8 +1917,9 @@ def _insert_mixed_or_plain_html(
     has_table = "<table" in clean.lower()
     tables_before = _table_count(model) if has_table else None
     styled = bool(apply_styles and extracted.has_block_attrs())
-    need_post_walk = bool(styled or exit_list)
     text_obj = cursor.getText()
+    stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)
+    need_post_walk = bool(styled or exit_list or stamped)
     if styled and auto_list_rules is None:
         auto_list_rules = html_import_styles.collect_auto_list_rules(
             model, text_obj, unescaped_content, extracted=extracted
@@ -1602,8 +1954,12 @@ def _insert_mixed_or_plain_html(
         with record_changes.record_changes(model, False):
             _drop_empty_paragraph_before_table(text_obj, first)
 
+    if stamped and added_content:
+        stamp_start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+        _clear_stamped_style_attrs(model, text_obj, stamp_start, imported_end, stamp_source, stamped)
+
     failures: list[str] = []
-    if need_post_walk:
+    if styled or exit_list:
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
         start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
         failures = html_import_styles.apply_block_lo_styles(
@@ -1622,14 +1978,14 @@ def _insert_mixed_or_plain_html(
             auto_list_rules=auto_list_rules if styled else None,
             exit_list=exit_list,
         )
-        # Parked cursor lives in this range's XText (which may be a cell, frame,
-        # header, or footer, not just the body text) and lands right after the
-        # imported content.
-        if imported_end is not None:
-            cursor.gotoRange(imported_end.getStart(), False)
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
         failures = html_import_styles.declared_para_names(block_paras)
+    # Parked cursor lives in this range's XText (which may be a cell, frame,
+    # header, or footer, not just the body text) and lands right after the
+    # imported content.
+    if imported_end is not None:
+        cursor.gotoRange(imported_end.getStart(), False)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     failures.extend(html_import_styles.declared_para_names(skipped_paras))
     # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
@@ -2309,9 +2665,9 @@ def _set_para_prop(target: Any, name: str, value: Any) -> None:
         target.setPropertyValue(name, value)
 
 
-def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
-    """Capture style, numbering, and direct paragraph (and whole-range char) properties."""
-    fmt: dict[str, Any] = {"ParaStyleName": cursor.getPropertyValue("ParaStyleName")}
+def _numbering_format(cursor: Any) -> dict[str, Any]:
+    """Capture direct numbering properties and ``NumberingIsNumber`` on *cursor*'s paragraph."""
+    fmt: dict[str, Any] = {}
     para = next(iter_elements(cursor.createEnumeration()), None)
     target = para if para is not None else cursor
     if target.getPropertyValue("NumberingStyleName") or target.getPropertyValue("ListId"):
@@ -2319,6 +2675,114 @@ def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
     for name in _NUMBERING_PROPS:
         if target.getPropertyState(name).value == "DIRECT_VALUE":
             fmt[name] = target.getPropertyValue(name)
+    return fmt
+
+
+def _direct_uniform_font(rng: Any) -> dict[str, Any]:
+    """Direct-only subset of ``uniform_font(rng)`` so style-inherited fonts are not stamped."""
+    para = next(iter_elements(rng.createEnumeration()), None)
+    sources = (para, rng) if para is not None else (rng,)
+    return {
+        name: value
+        for name, value in uniform_font(rng).items()
+        if any(src.getPropertyState(name).value == "DIRECT_VALUE" for src in sources)
+    }
+
+
+def _capture_style_numbering_restart(cursor: Any) -> tuple[str, int] | None:
+    """Capture a style/chapter numbering restart before ``_drop_absorb_paragraph_props`` resets the style."""
+    para = next(iter_elements(cursor.createEnumeration()), None)
+    if para is None:
+        return None
+    num_style = str(para.getPropertyValue("NumberingStyleName") or "")
+    if (
+        num_style
+        and para.getPropertyState("NumberingStyleName").value != "DIRECT_VALUE"
+        and bool(para.getPropertyValue("ParaIsNumberingRestart"))
+    ):
+        return (num_style, int(para.getPropertyValue("NumberingStartValue")))
+    return None
+
+
+def _restore_style_numbering_restart(
+    model: Any, text_obj: Any, restart: tuple[str, int] | None
+) -> None:
+    """Restore a captured style/chapter numbering restart on the first paragraph after any leading tables.
+
+    Skips leading tables because ``delete_leading_tables`` leaves struck tables in the body while
+    recording, and skips paragraphs that already have ``ParaIsNumberingRestart`` set so an explicit
+    ``data-lo-list-restart`` (or the old paragraph's own restart) is not overwritten.
+    """
+    if restart is None:
+        return
+    num_style, start_val = restart
+    first = next(
+        (
+            el for el in iter_elements(text_obj.createEnumeration())
+            if not supports_service(el, "com.sun.star.text.TextTable")
+        ),
+        None,
+    )
+    if (
+        first is None
+        or not supports_service(first, "com.sun.star.text.Paragraph")
+        or str(first.getPropertyValue("NumberingStyleName") or "") != num_style
+        or bool(first.getPropertyValue("ParaIsNumberingRestart"))
+    ):
+        return
+    with record_changes.record_changes(model, False):
+        first.setPropertyValue("ParaIsNumberingRestart", True)
+        first.setPropertyValue("NumberingStartValue", start_val)
+
+
+def _restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> None:
+    """Restore *old_style* on the mandatory empty paragraph left after a trailing table."""
+    if not old_style or old_style == "Standard":
+        return
+    prev_el: Any = None
+    last_el: Any = None
+    for el in iter_elements(text_obj.createEnumeration()):
+        prev_el = last_el
+        last_el = el
+    if (
+        last_el is not None
+        and supports_service(prev_el, "com.sun.star.text.TextTable")
+        and not last_el.getString()
+    ):
+        last_el.setPropertyValue("ParaStyleName", old_style)
+
+
+def _uniform_body_language(text: Any) -> dict[str, Any]:
+    """Return the body's shared language when every non-table paragraph agrees, else ``{}``.
+
+    Monolingual documents (for example a Portuguese contract under an en-US default) keep their
+    language across a full rewrite, whereas bilingual or mixed-language documents do not stamp the
+    first paragraph's language onto later paragraphs.
+    """
+    shared: dict[str, Any] | None = None
+    first_any: dict[str, Any] | None = None
+    for el in iter_elements(text.createEnumeration()):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            continue
+        para_lang = uniform_language(el)
+        if first_any is None:
+            first_any = {} if any(v is None for v in para_lang.values()) else para_lang
+        if not el.getString():
+            continue
+        if any(v is None for v in para_lang.values()):
+            return {}
+        if shared is None:
+            shared = para_lang
+        elif para_lang != shared:
+            return {}
+    return shared if shared is not None else (first_any or {})
+
+
+def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
+    """Capture style, numbering, and direct paragraph (and whole-range char) properties."""
+    fmt: dict[str, Any] = {"ParaStyleName": cursor.getPropertyValue("ParaStyleName")}
+    fmt.update(_numbering_format(cursor))
+    para = next(iter_elements(cursor.createEnumeration()), None)
     if para is not None:
         extra_names = _copy_style_extra_names(para)
         if extra_names:
@@ -2342,7 +2806,7 @@ def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
     return fmt
 
 
-def _restore_numbering(cursor: Any, fmt: dict[str, Any]) -> None:
+def _restore_numbering(cursor: Any, fmt: Mapping[str, Any]) -> None:
     """Restore saved direct numbering properties and ``NumberingIsNumber`` on *cursor*'s paragraph."""
     for name in _NUMBERING_PROPS:
         if name in fmt:
@@ -2359,7 +2823,7 @@ def _restore_paragraph_format(cursor: Any, fmt: dict[str, Any]) -> None:
     # SetTextFormatColl (unoobj.cxx:259) resets whole-node direct char attributes; skip when unchanged.
     if cursor.getPropertyValue("ParaStyleName") != fmt["ParaStyleName"]:
         cursor.setPropertyValue("ParaStyleName", fmt["ParaStyleName"])
-    _drop_absorb_paragraph_props(cursor)
+    _drop_absorb_paragraph_props(cursor, reset_style=False)
     para = next(iter_elements(cursor.createEnumeration()), None)
     for name, value in fmt.items():
         if name == "ParaStyleName" or name == "NumberingIsNumber" or name in _NUMBERING_PROPS or name.startswith("Char"):
@@ -2476,7 +2940,7 @@ def _replace_whole_paragraphs(
     )
     kept_char = language_at_start(rng)
     if keep_layout:
-        kept_char |= uniform_font(text_obj.createTextCursorByRange(rng))
+        kept_char |= _direct_uniform_font(text_obj.createTextCursorByRange(rng))
     shape = "text"
     end_cur = text_obj.createTextCursorByRange(rng.getEnd())
     fmt: dict[str, Any] = {}
@@ -2544,7 +3008,11 @@ def _replace_whole_paragraphs(
                     _restore_numbering(cursor, fmt)
                 reset_direct_char_formatting(cursor, kept_char)
     elif not keep_layout:
-        _drop_absorb_paragraph_props(cursor)
+        if _drop_absorb_paragraph_props(cursor) and kept_char:
+            # SetTextFormatColl resets whole-node direct Char* on the emptied paragraph; put kept_char back.
+            for name, value in kept_char.items():
+                if cursor.getPropertyValue(name) != value:
+                    cursor.setPropertyValue(name, value)
     anchor = _insert_start_anchor(text_obj, cursor)
     if recording and shape == "previous":
         para = next(iter_elements(cursor.createEnumeration()), None)
@@ -2742,7 +3210,8 @@ def _import_block_range_replace(
     if whole_paragraphs:
         report = _replace_whole_paragraphs(model, ctx, rng, content, apply_styles=apply_styles)
     else:
-        report = _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
+        with _IsolateInlineImportCursor(model, cursor.getText(), cursor):
+            report = _insert_mixed_or_plain_html(model, ctx, cursor, content, apply_styles=apply_styles)
     if note:
         report.style_skips.append(note)
     return report
@@ -2830,8 +3299,17 @@ def _insert_at_selection(
             # Accept keeps the first paragraph's style rather than the last's
             # (sw_GetJoinFlags in sw/source/core/doc/docedt.cxx).
             cursor = rng.getText().createTextCursorByRange(rng.getEnd())
+        deleted_keep = (
+            _uniform_direct_char_props(rng)
+            if not recording and content_needs_html_import(content) and _range_covers_whole_paragraphs(rng)
+            else None
+        )
         rng.setString("")
-        report = _insert_inline(model, ctx, cursor, content)
+        if content_needs_html_import(content):
+            with _IsolateInlineImportCursor(model, cursor.getText(), cursor, deleted_keep=deleted_keep):
+                report = _insert_inline(model, ctx, cursor, content)
+        else:
+            report = _insert_inline(model, ctx, cursor, content)
         if note:
             report.style_skips.append(note)
         return report
@@ -2930,23 +3408,22 @@ _ABSORB_PARA_PROPERTIES = CLEARABLE_PARA_PROPERTIES + (
 )
 
 
-def _drop_absorb_paragraph_props(cursor: Any) -> None:
-    """Drop direct paragraph formatting and direct numbering from the absorb paragraph before HTML import.
+def _drop_absorb_paragraph_props(cursor: Any, *, reset_style: bool = True) -> bool:
+    """Drop direct paragraph formatting, direct numbering, and (by default) paragraph style on *cursor*.
 
-    In LibreOffice's HTML parser (`SwHTMLParser::CallParser` and `SetTextCollAttrs`
-    in `sw/source/filter/html/swhtml.cxx`), `GetParaAttr` captures direct paragraph
-    attributes from `RES_PARATR_BEGIN` through `RES_PARATR_CONNECT_BORDER` (excluding
-    `RES_PARATR_NUMRULE`), plus `RES_LR_SPACE` and `RES_UL_SPACE` (`sw/inc/hintids.hxx`).
-    Because this range includes line spacing (`RES_PARATR_LINESPACING`) and tab stops
-    (`RES_PARATR_TABSTOP`), those must be reset to default before `SetTextCollAttrs`
-    stamps them onto every imported paragraph. Direct borders (`RES_BOX`) and
-    `NumberingStyleName` (`RES_PARATR_NUMRULE`) sit outside that stamped range and
-    otherwise remain on the reused first paragraph. Clearing direct paragraph
-    properties ensures imported paragraphs take values from their own style; direct
-    formatting from `data-lo-para` is applied later. Callers reset character
-    formatting separately because untracked whole-paragraph replaces must do that
-    before deleting the old text so Undo restores it. `CLEARABLE_PARA_PROPERTIES`
-    remains the clear-direct subset for Ctrl+M / `clear_direct`.
+    In LibreOffice's HTML parser (``SwHTMLParser::CallParser`` and ``SetTextCollAttrs``
+    in ``sw/source/filter/html/swhtml.cxx:570-596``, ``:4835-4856``), ``GetParaAttr``
+    captures both direct paragraph attributes (``RES_PARATR_BEGIN`` through
+    ``RES_PARATR_CONNECT_BORDER``, excluding ``RES_PARATR_NUMRULE``, plus ``RES_LR_SPACE``
+    and ``RES_UL_SPACE``, ``sw/inc/hintids.hxx``) and style-borne attributes from the
+    paragraph's follow style. Switching an empty absorb paragraph to ``Standard`` when
+    *reset_style* is True prevents a custom starting style's size, slant, colour, or
+    alignment from landing as direct formatting on following imported paragraphs. Direct
+    borders (``RES_BOX``) and ``NumberingStyleName`` (``RES_PARATR_NUMRULE``) sit outside
+    the stamped range and otherwise remain on the reused first paragraph. Callers reset
+    character formatting separately because untracked whole-paragraph replaces must do that
+    before deleting the old text so Undo restores it. Returns True when ``ParaStyleName``
+    was switched to ``Standard``.
     """
     reset_properties_to_default(cursor, _ABSORB_PARA_PROPERTIES)
     para = next(iter_elements(cursor.createEnumeration()), None)
@@ -2960,6 +3437,10 @@ def _drop_absorb_paragraph_props(cursor: Any) -> None:
             if extra:
                 reset_properties_to_default(cursor, extra)
     clear_direct_numbering(cursor)
+    if reset_style and cursor.getPropertyValue("ParaStyleName") != "Standard":
+        cursor.setPropertyValue("ParaStyleName", "Standard")
+        return True
+    return False
 
 
 def replace_full_document(
@@ -2986,18 +3467,10 @@ def replace_full_document(
         cursor = text.createTextCursor()
         recording = record_changes.is_recording_changes(model)
         cursor.gotoStart(False)
-        # Read before the delete: without recording, setString("") leaves one paragraph with the
-        # last old paragraph's character formatting. The first paragraph that is not a leading
-        # table decides.
-        language = language_at_start(
-            next(
-                (
-                    el for el in iter_elements(text.createEnumeration())
-                    if not supports_service(el, "com.sun.star.text.TextTable")
-                ),
-                cursor,
-            )
-        )
+        # Keep the document's language only when every non-table body paragraph agrees
+        # (monolingual docs); drop it for bilingual or mixed-language docs so the first
+        # paragraph's language is not stamped onto later paragraphs.
+        language = _uniform_body_language(text)
         # Leading tables outside sections are already deleted or struck (delete_leading_tables).
         # A table inside a section counts as the start: gotoStart would step past that section.
         first = next(
@@ -3008,7 +3481,14 @@ def replace_full_document(
             None,
         )
         leading = _sections_at(first)
+        has_content = bool(content.strip())
+        ends_with_table = has_content and _content_ends_with_table(content)
         cursor.gotoEnd(False)
+        old_trailing_style = (
+            uno_read(lambda: cursor.getPropertyValue("ParaStyleName"), None)
+            if ends_with_table and not recording
+            else None
+        )
         trailing = _sections_at(cursor) if recording else []
         # The deletion has to start and end outside any section: a section is removed only when it is
         # enclosed whole, and SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a
@@ -3030,6 +3510,7 @@ def replace_full_document(
             if trailing:
                 text.insertTextContentAfter(model.createInstance("com.sun.star.text.Paragraph"), trailing[-1])
         cursor.gotoStart(False)
+        heading_restart = _capture_style_numbering_restart(cursor)
         one_paragraph = not text.createTextCursorByRange(cursor).gotoNextParagraph(False)
         cursor.gotoEnd(True)
         # When the body is empty (either blank or only struck leading tables), an insert ending at
@@ -3060,15 +3541,18 @@ def replace_full_document(
             text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
             cursor.goLeft(1, False)
         # Untracked: the fresh paragraph is new, so a recorded reset would add a FORMAT redline; the
-        # struck text below keeps its direct props for Reject. Character formatting left on the
-        # paragraph would become direct formatting on every imported paragraph.
+        # struck text below keeps its direct props for Reject. Character formatting and style
+        # attributes left on the paragraph would become direct formatting on every imported paragraph.
         with record_changes.record_changes(model, False):
-            _drop_absorb_paragraph_props(cursor)
-            if not reset_first:
+            style_changed = _drop_absorb_paragraph_props(cursor, reset_style=has_content)
+            if not reset_first or style_changed:
                 reset_direct_char_formatting(cursor, language)
-        return _import_and_drop_leftover(
+        report = _import_and_drop_leftover(
             model, ctx, cursor, content, auto_list_rules=auto_list_rules
         )
+        _restore_trailing_table_para_style(text, old_trailing_style)
+        _restore_style_numbering_restart(model, text, heading_restart)
+        return report
 
 
 def replace_single_range_with_content(
@@ -3114,6 +3598,12 @@ def replace_single_range_with_content(
         if saved_style is not None:
             # Imported at call time: styles.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through edit_review.
             from .styles import apply_paragraph_style_preserving_direct_char
+            recording = record_changes.is_recording_changes(model)
+            deleted_keep = (
+                _uniform_direct_char_props(cursor)
+                if not recording and _range_covers_whole_paragraphs(cursor)
+                else None
+            )
             with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
             # While recording, the cursor still spans the struck text, and InsertFile
@@ -3130,7 +3620,8 @@ def replace_single_range_with_content(
             # to whole paragraphs.
             inline_html, ruby_spans, formulas, nonce, marked_tabs = _prep_inline_html(prepared)
             start_anchor = _insert_start_anchor(text_obj, cursor)
-            _insert_raw_inline_html(model, text_obj, cursor, inline_html)
+            with _IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
+                _insert_raw_inline_html(model, text_obj, cursor, inline_html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
             _finish_html_import(
                 model,
@@ -3203,8 +3694,10 @@ def replace_single_range_with_content(
             raise
 
 
-def _clear_region(model: Any, text_obj: Any) -> tuple[Any, Any]:
-    """Clear *text_obj* and return ``(import_cursor, leftover_cursor)``.
+def _clear_region(
+    model: Any, text_obj: Any, *, reset_style: bool = True
+) -> tuple[Any, Any, str | None]:
+    """Clear *text_obj* and return ``(import_cursor, leftover_cursor, old_style)``.
 
     When *text_obj* starts or ends with a table, a text cursor cannot span it, so
     ``SwXText::setString`` (``sw/source/core/unocore/unotext.cxx``) is used. It
@@ -3212,19 +3705,32 @@ def _clear_region(model: Any, text_obj: Any) -> tuple[Any, Any]:
     whenever it holds any table or section, so a leading helper exists even when
     only the last element is a table. While recording, that leading helper is
     merged forward (never ``dispose()``d, because a later Undo aborts LibreOffice)
-    and an empty fresh paragraph is opened for the import so direct properties and
-    heading styles from the old paragraph do not stamp the imported blocks.
+    and an empty fresh paragraph is opened for the import. Both untracked and
+    recorded paths clear direct paragraph properties, direct character formatting,
+    and (when *reset_style* is True) switch the absorb paragraph to ``Standard``
+    via ``_drop_absorb_paragraph_props`` so leftover formatting from the old last
+    paragraph or a custom style does not stamp imported blocks. *old_style* is the
+    surviving paragraph's style before clearing when untracked, so a table-ending
+    write can restore it on the mandatory trailing empty paragraph.
     """
     elements = list(iter_elements(text_obj.createEnumeration()))
     tables = [supports_service(el, "com.sun.star.text.TextTable") for el in elements]
     table_edge = bool(tables and (tables[0] or tables[-1]))
     recording = record_changes.is_recording_changes(model)
+    one_paragraph = len(elements) == 1 and not tables[0]
+    old_style: str | None = None
     if not recording:
         # Explicit table removal keeps the remaining paragraph's style, whereas
         # SwXText::setString alone resets it to Standard.
         for el, is_table in zip(elements, tables):
             if is_table:
                 text_obj.removeTextContent(el)
+        if one_paragraph:
+            # Reset before setString("") so Undo restores the lone paragraph's character formatting.
+            whole = text_obj.createTextCursor()
+            whole.gotoStart(False)
+            whole.gotoEnd(True)
+            reset_direct_char_formatting(whole, {})
     if not recording or table_edge:
         text_obj.setString("")
     else:
@@ -3238,8 +3744,11 @@ def _clear_region(model: Any, text_obj: Any) -> tuple[Any, Any]:
     cursor = text_obj.createTextCursor()
     cursor.gotoStart(False)
     if not recording:
-        _leave_heading_style(model, cursor)
-        return cursor, None
+        old_style = uno_read(lambda: cursor.getPropertyValue("ParaStyleName"), None)
+        _drop_absorb_paragraph_props(cursor, reset_style=reset_style)
+        if not one_paragraph:
+            reset_direct_char_formatting(cursor, {})
+        return cursor, None, old_style
     if table_edge:
         with record_changes.record_changes(model, False):
             _merge_empty_paragraph_forward(cursor)
@@ -3247,10 +3756,9 @@ def _clear_region(model: Any, text_obj: Any) -> tuple[Any, Any]:
     text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
     cursor.goLeft(1, False)
     with record_changes.record_changes(model, False):
-        _drop_absorb_paragraph_props(cursor)
-        reset_direct_char_formatting(cursor)
-        _leave_heading_style(model, cursor)
-    return cursor, text_obj.createTextCursorByRange(cursor.getStart())
+        _drop_absorb_paragraph_props(cursor, reset_style=reset_style)
+        reset_direct_char_formatting(cursor, {})
+    return cursor, text_obj.createTextCursorByRange(cursor.getStart()), None
 
 
 def _merge_empty_paragraph_forward(cursor: Any) -> None:
@@ -3267,18 +3775,6 @@ def _merge_empty_paragraph_forward(cursor: Any) -> None:
         following = cursor.getText().createTextCursorByRange(cursor.getEnd())
         para.setPropertyValue("ParaStyleName", following.getPropertyValue("ParaStyleName"))
         cursor.setString("")
-
-
-def _leave_heading_style(model: Any, cursor: Any) -> None:
-    """Switch off any style whose follow style differs (such as headings or Title).
-
-    ``SwHTMLParser::CallParser`` / ``SetTextCollAttrs`` (``sw/source/filter/html/swhtml.cxx``)
-    stamps the insertion paragraph's effective attributes onto every imported block.
-    """
-    name = cursor.getPropertyValue("ParaStyleName")
-    style = model.getStyleFamilies().getByName("ParagraphStyles").getByName(name)
-    if style.getPropertyValue("FollowStyle") != name:
-        cursor.setPropertyValue("ParaStyleName", "Standard")
 
 
 def replace_xtext_with_html(
@@ -3332,9 +3828,10 @@ def replace_xtext_with_html(
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
-        cursor, leftover = _clear_region(model, text_obj)
+        cursor, leftover, old_style = _clear_region(model, text_obj, reset_style=bool(prepared.strip()))
         has_table = "<table" in prepared.lower()
         tables_before = _table_count(model) if has_table else None
+        stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)
         insert_html_fragment_at_cursor(
             cursor, prepared, wrap=False,
         )
@@ -3346,6 +3843,8 @@ def replace_xtext_with_html(
         if has_table:
             with record_changes.record_changes(model, False):
                 _drop_empty_paragraph_before_table(text_obj, text_obj.getStart())
+        if stamped:
+            _clear_stamped_style_attrs(model, text_obj, text_obj.getStart(), leftover, stamp_source, stamped)
         if extracted.has_block_attrs():
             # The whole region was replaced, so the walk starts at the text start and
             # needs no end bound: it stops after the last imported block.
@@ -3400,6 +3899,8 @@ def replace_xtext_with_html(
                         c.gotoEndOfParagraph(False)
                         c.gotoRange(last.getEnd(), True)
                         c.setString("")
+            elif old_style:
+                _restore_trailing_table_para_style(text_obj, old_style)
         except Exception as e:
             reraise_if_disposed(e)
             log.debug("Failed to inspect trailing paragraph: %s", e)

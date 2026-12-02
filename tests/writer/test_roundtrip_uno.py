@@ -1123,7 +1123,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
     ("strikethrough", "full"): _STRIKE,
     ("superscript", "full"): _SUPER,
-    ("headings", "full"): _HEADING_SPACING,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): "LISTS-11: an empty list item gains a space on full write",
     ("numbered_style_numbering_off", "full"): _NUMBERING_OFF,

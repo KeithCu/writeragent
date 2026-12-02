@@ -629,9 +629,15 @@ def writable_char_names(rng: Any) -> list[str] | None:
 
 
 def language_at_start(rng: Any) -> dict[str, Any]:
-    """Language properties at the start of *rng*; a mixed-language range reads as None."""
+    """Language properties of the first character of *rng*."""
     at_start = rng.getText().createTextCursorByRange(rng.getStart())
     return {name: at_start.getPropertyValue(name) for name in _LANGUAGE_PROPERTIES}
+
+
+def uniform_language(rng: Any) -> dict[str, Any]:
+    """Language properties over all of *rng*; a mixed-language range reads as None."""
+    span = rng.getText().createTextCursorByRange(rng)
+    return {name: span.getPropertyValue(name) for name in _LANGUAGE_PROPERTIES}
 
 
 _FONT_PROPERTIES = (
