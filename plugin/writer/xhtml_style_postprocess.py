@@ -1546,7 +1546,14 @@ class _SemanticTransformer(HtmlPassthroughParser):
             # literally called P1) describes the style itself.
             if not self._is_named_style(suffix):
                 para_css = self._autostyle_overrides.get(suffix, "")
-                if para_css and self._para_char_bg_kinds and "char-background:" in para_css:
+                # The body scan (html_export._para_char_bg_kinds) does not cover text-frame
+                # paragraphs, so they keep char-background and must not advance the body cursor.
+                if (
+                    para_css
+                    and self._para_char_bg_kinds
+                    and "char-background:" in para_css
+                    and "box" not in self._open
+                ):
                     para_css = self._resolve_para_char_bg(para_css)
         list_style = None
         if self._list_styles and in_list:

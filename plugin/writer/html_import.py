@@ -371,10 +371,7 @@ def _place_ruby(
             log.warning("_place_ruby: base %r did not match at token %d", span.base, idx)
             continue
         cursor.setPropertyValue("RubyText", span.reading)
-        if span.position is not None:
-            cursor.setPropertyValue("RubyPosition", span.position)
-        else:
-            cursor.setPropertyValue("RubyIsAbove", span.is_above)
+        cursor.setPropertyValue("RubyPosition", span.position)
         cursor.setPropertyValue("RubyAdjust", span.adjust)
         if span.char_style:
             cursor.setPropertyValue("RubyCharStyleName", span.char_style)

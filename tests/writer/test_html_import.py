@@ -386,9 +386,23 @@ def test_place_ruby_clears_token_and_skips_when_base_mismatches():
     m = re.match(r"\[\[WA-RUBY:([a-zA-Z0-9]+):(\d+)\]\]", "[[WA-RUBY:abc123:0]]")
     assert m is not None
     with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
-        html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("漢字", "かんじ", True)], "abc123")
+        html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("漢字", "かんじ", 0)], "abc123")
     hit_cur.setString.assert_called_once_with("")
     hit_cur.setPropertyValue.assert_not_called()
+
+
+def test_place_ruby_writes_ruby_position():
+    import re
+    from plugin.writer import field_restore, html_import, html_ruby
+
+    hit_cur = MagicMock()
+    hit_cur.goRight.return_value = True
+    hit_cur.getString.return_value = "東京"
+    m = re.match(r"\[\[WA-RUBY:([a-zA-Z0-9]+):(\d+)\]\]", "[[WA-RUBY:abc123:0]]")
+    assert m is not None
+    with patch.object(field_restore, "find_tokens", return_value=[(hit_cur, m)]):
+        html_import._place_ruby(MagicMock(), [html_ruby.ImportRubySpan("東京", "とうきょう", position=1)], "abc123")
+    hit_cur.setPropertyValue.assert_any_call("RubyPosition", 1)
 
 
 

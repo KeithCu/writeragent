@@ -2070,7 +2070,7 @@ def test_ruby_placeholders_before_mark_astral_keeps_real_base():
     after_ruby, spans = ruby_placeholders(html, "n1")
     after_astral, marked = mark_astral_control_chars(after_ruby, "n1")
     assert marked is True
-    assert spans == [ImportRubySpan("\U0002000b", "じょう", True)]
+    assert spans == [ImportRubySpan("\U0002000b", "じょう", 0)]
     assert after_astral == f"<p>{ruby_token_prefix('n1')}0]]{astral_token_prefix('n1')}2000b]]</p>"
 
 

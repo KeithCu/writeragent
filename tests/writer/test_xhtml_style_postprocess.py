@@ -1900,3 +1900,24 @@ def test_fodt_paragraph_background_vs_text_highlight():
     assert 'data-lo-para="highlight:#ffff00">Highlighted</p>' in out, out
     assert 'data-lo-para="char-background:#ffff00">Shaded</p>' in out, out
     assert 'data-lo-para="background-color:#ffffcc">ParaFill</p>' in out, out
+
+
+def test_fodt_text_frame_paragraph_does_not_consume_body_highlight():
+    xhtml = (
+        '<html><body>'
+        '<p class="paragraph-P3">Before <span id="Frame1" class="frame">'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div id="Frame1_box"><p class="paragraph-P2">Frame shaded</p></div>'
+        '</span></p>'
+        '<p class="paragraph-P1">Body highlighted</p>'
+        '</body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        {"P1": "Standard", "P2": "Framecontents"},
+        {"P1": "char-background:#ffff00", "P2": "char-background:#ffff00"},
+        paragraph_styles=["Standard", "Framecontents"],
+        para_char_bg_kinds=[(True, "#ffff00")],
+    )
+    assert 'data-lo-para="highlight:#ffff00">Body highlighted</p>' in out, out
+    assert 'data-lo-para="char-background:#ffff00">Frame shaded</p>' in out, out
