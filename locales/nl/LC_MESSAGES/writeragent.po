@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 15:24-0500\n"
+"POT-Creation-Date: 2026-12-02 14:45-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Dutch <LL@li.org>\n"
@@ -83,6 +83,17 @@ msgstr ""
 #: plugin/doc/specialized_base.py
 msgid "Running local OCR on selected image(s)..."
 msgstr "Lokale OCR uitvoeren op geselecteerde afbeelding(en)..."
+
+#: plugin/doc/compound_undo.py
+msgid ""
+"LibreOffice is not recording undo for this document, so nothing was changed."
+" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+"LibreOffice's Expert Configuration to at least 1."
+msgstr ""
+"LibreOffice registreert geen ongedaan maken-acties voor dit document, dus er"
+" is niets gewijzigd. Sla het document op, sluit het en open het opnieuw; als"
+" het dan nog steeds niet werkt, stel dan Ongedaan maken/Stappen in de "
+"Expertconfiguratie van LibreOffice in op ten minste 1."
 
 #: plugin/doc/undo.py
 msgid "Resolve agent changes"
@@ -269,6 +280,14 @@ msgstr "Het is ook geen bijgehouden wijziging."
 #: plugin/draw/shapes.py
 msgid "WriterAgent: Delete shape"
 msgstr "WriterAgent: Vorm verwijderen"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Shapes"
+msgstr "WriterAgent: Vormen"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shapes"
+msgstr "WriterAgent: Vormen verwijderen"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -775,8 +794,7 @@ msgstr ""
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Rijen of kolommen verwijderen"
 
-#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/calc/python/editor_context_menu.py plugin/chatbot/panel_factory.py
 #: plugin/_manifest.py
 msgid "Edit Python in Cell..."
 msgstr "Python bewerken in cel..."
@@ -1188,57 +1206,6 @@ msgstr "(nog geen diagnostiek)"
 msgid "(no =PY() cells on active sheet)"
 msgstr "(geen =PY() cellen op actief blad)"
 
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Run Python Script..."
-msgstr "Python-script uitvoeren..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Insert LaTeX Math..."
-msgstr "LaTeX-formule invoegen..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Text Analytics..."
-msgstr "Tekstanalyse..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Settings"
-msgstr "Instellingen"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Vision OCR Settings..."
-msgstr "Vision OCR-instellingen..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Reset Python Session"
-msgstr "Python-sessie opnieuw instellen"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run All"
-msgstr "Alles uitvoeren"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run From Here"
-msgstr "Vanaf hier uitvoeren"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Stop"
-msgstr "Stoppen"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
-msgid "Report bug..."
-msgstr "Bug rapporteren..."
-
 #: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
 msgid "More actions..."
 msgstr "Meer acties..."
@@ -1272,13 +1239,12 @@ msgstr ""
 msgid ""
 "The index itself is not a tracked change: rejecting changes does not remove "
 "it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it. Do not accept"
-" or reject it yourself."
+" that text is still in the document until the user accepts it."
 msgstr ""
-"De index zelf is geen wijziging: het weigeren van wijzigingen verwijdert "
-"deze niet. De tekst die werd vervangen is een verwijdering die wacht op "
-"beoordeling door de gebruiker, dus die tekst staat nog in het document "
-"totdat de gebruiker deze accepteert. Accepteer of weiger deze niet zelf."
+"De index zelf is geen bijgehouden wijziging: wijzigingen weigeren verwijdert"
+" deze niet. De tekst die erdoor werd vervangen is een bijgehouden "
+"verwijdering die wacht op beoordeling door de gebruiker, dus die tekst staat"
+" nog steeds in het document totdat de gebruiker deze accepteert."
 
 #: plugin/writer/specialized/indexes.py
 msgid ""
@@ -1391,13 +1357,12 @@ msgstr "WriterAgent: Tekstkader invoegen"
 msgid ""
 "This text frame was inserted directly and is not tracked, but the text it "
 "replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
-"yourself. Tell the user."
+"still in the document (Ctrl+Z undoes both)."
 msgstr ""
 "Dit tekstkader is direct ingevoegd en wordt niet bijgehouden, maar de tekst "
-"die het verving is een bijgehouden verwijdering die wacht op beoordeling "
-"door de gebruiker, dus die tekst staat nog in het document (Ctrl+Z maakt "
-"beide ongedaan). Accepteer of verwerp het niet zelf. Informeer de gebruiker."
+"die erdoor werd vervangen is een bijgehouden verwijdering die wacht op "
+"beoordeling door de gebruiker, dus die tekst staat nog steeds in het "
+"document (Ctrl+Z maakt beide ongedaan)."
 
 #: plugin/writer/specialized/textframes.py
 msgid ""
@@ -1621,6 +1586,10 @@ msgstr "WriterAgent: Afbeeldingseigenschappen instellen"
 #: plugin/writer/images/images.py
 msgid "WriterAgent: Crop and highlight image"
 msgstr "WriterAgent: Afbeelding bijsnijden en markeren"
+
+#: plugin/writer/edit_review.py
+msgid "Do not accept or reject it yourself."
+msgstr "Accepteer of weiger deze niet zelf."
 
 #: plugin/writer/edit_review.py
 #, python-format
@@ -2183,26 +2152,9 @@ msgstr "Gekopieerd!"
 msgid "Copy URL"
 msgstr "URL kopiëren"
 
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Extend Selection"
-msgstr "Selectie uitbreiden"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Edit Selection"
-msgstr "Selectie bewerken"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Convert Sheet to Python..."
-msgstr "Blad naar Python converteren..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py
-msgid "Search Nearby Files..."
-msgstr "Zoek in nabijgelegen bestanden..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Toggle MCP Server"
-msgstr "MCP-server in-/uitschakelen"
+#: plugin/chatbot/dialogs.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr "Bug rapporteren..."
 
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Running)"
@@ -2211,30 +2163,6 @@ msgstr "MCP-server (Actief)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP-server (Gestopt)"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run format tests"
-msgstr "Opmaaktests uitvoeren"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run calc tests"
-msgstr "Calc-tests uitvoeren"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run Calc API integration tests"
-msgstr "Calc API-integratietests uitvoeren"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run draw tests"
-msgstr "Draw-tests uitvoeren"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Evaluation Dashboard"
-msgstr "Evaluatiedashboard"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Debug"
-msgstr "Debuggen"
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
 msgid "[No speech detected.]"
@@ -3027,6 +2955,11 @@ msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr ""
 "Chatgeschiedenis kon niet worden geopend. Dit gesprek wordt niet opgeslagen."
 
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr "Instellingen"
+
 #: plugin/chatbot/dialog_views.py
 #, python-brace-format
 msgid "Failed to open Settings: {0}"
@@ -3119,6 +3052,18 @@ msgstr "Hoogte:"
 #: plugin/chatbot/panel_factory.py
 msgid "Width:"
 msgstr "Breedte:"
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr "LaTeX-formule invoegen..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr "Python-script uitvoeren..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr "Zoek in nabijgelegen bestanden..."
 
 #: plugin/chatbot/panel_factory.py
 msgid ""
@@ -3903,6 +3848,10 @@ msgstr "Optimalisatiehulpmiddelen"
 msgid "Forecast Helpers"
 msgstr "Voorspellingshulpmiddelen"
 
+#: plugin/scripting/domain_registry.py
+msgid "Samples"
+msgstr "Voorbeelden"
+
 #: plugin/scripting/session_manager.py
 msgid ""
 "This Writer document has no imported notebook registry. File → Open a "
@@ -4036,10 +3985,6 @@ msgstr "Viz '{helper}' voltooid. {msg}"
 msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
 msgstr ""
 "Vision-helpers vereisen een Writer-, Calc-, Draw- of Impress-document."
-
-#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
-msgid "Vision helper failed."
-msgstr "Vision-helper is mislukt."
 
 #: plugin/scripting/python_runner.py
 #, python-brace-format
@@ -4368,9 +4313,45 @@ msgstr ""
 "\n"
 "Let op: MCP-server draait momenteel niet op poort {3}."
 
+#: plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr "Blad naar Python converteren..."
+
+#: plugin/_manifest.py
+msgid "Extend Selection"
+msgstr "Selectie uitbreiden"
+
+#: plugin/_manifest.py
+msgid "Edit Selection"
+msgstr "Selectie bewerken"
+
+#: plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr "MCP-server in-/uitschakelen"
+
 #: plugin/_manifest.py plugin/xdl_strings.py
 msgid "MCP Server Status"
 msgstr "Status MCP-server"
+
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr "Alles uitvoeren"
+
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr "Vanaf hier uitvoeren"
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr "Stoppen"
+
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr "Python-sessie opnieuw instellen"
+
+#: plugin/_manifest.py
+msgid "OCR settings..."
+msgstr "OCR-instellingen..."
 
 #: plugin/_manifest.py
 msgid "◀ Prev"
@@ -4387,6 +4368,34 @@ msgstr "Alles accepteren"
 #: plugin/_manifest.py
 msgid "Reject all"
 msgstr "Alles weigeren"
+
+#: plugin/_manifest.py
+msgid "Debug"
+msgstr "Debuggen"
+
+#: plugin/_manifest.py
+msgid "Run format tests"
+msgstr "Opmaaktests uitvoeren"
+
+#: plugin/_manifest.py
+msgid "Run calc tests"
+msgstr "Calc-tests uitvoeren"
+
+#: plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr "Calc API-integratietests uitvoeren"
+
+#: plugin/_manifest.py
+msgid "Run draw tests"
+msgstr "Draw-tests uitvoeren"
+
+#: plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr "Evaluatiedashboard"
+
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr "Tekstanalyse..."
 
 #: plugin/vision/vision_preview.py
 msgid "Loading models…"
@@ -4464,6 +4473,13 @@ msgstr ""
 "limiet {limit})."
 
 #: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR engine does not support {unsupported}; used {used} instead."
+msgstr ""
+"OCR-engine ondersteunt {unsupported} niet; {used} in plaats daarvan "
+"gebruikt."
+
+#: plugin/vision/vision_runner.py
 msgid "Cancelled by user."
 msgstr "Geannuleerd door gebruiker."
 
@@ -4521,6 +4537,10 @@ msgid ""
 msgstr ""
 "Afbeelding behouden omdat LibreOffice het verwijderen ervan niet als een "
 "bijgehouden wijziging kan registreren."
+
+#: plugin/vision/vision_egress.py
+msgid "Vision helper failed."
+msgstr "Vision-helper is mislukt."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4944,10 +4964,6 @@ msgstr "☰"
 #: plugin/xdl_strings.py
 msgid "⚙"
 msgstr "⚙"
-
-#: plugin/xdl_strings.py
-msgid "🔊"
-msgstr "🔊"
 
 #: plugin/xdl_strings.py
 msgid "🔍"
@@ -5792,49 +5808,28 @@ msgstr "Monaco"
 msgid "Vision / OCR"
 msgstr "Visie / OCR"
 
-msgid "Image scale"
-msgstr "Afbeeldingsschaal"
-
-msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
-msgstr ""
-"Opschalen vóór OCR/lay-out. Probeer 2.0 voor kleine schermafbeeldingen."
-
-msgid "Document timeout (s)"
-msgstr "Time-out document (s)"
-
-msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-"Stopt de Docling-verwerking van één document na dit aantal seconden. Een PDF"
-" behoudt de tot dan toe voltooide pagina's; een afbeelding levert geen tekst"
-" op. Het downloaden en laden van het model telt niet mee. 0 schakelt de "
-"limiet uit."
-
 msgid "OCR engine"
 msgstr "OCR-engine"
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
-"installed in the Python venv; Settings → Python → Test lists the installed "
-"ones."
+"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
+"the Python venv; Settings → Python → Test lists the installed ones."
 msgstr ""
-"OCR-engine die Docling gebruikt. Elke engine behalve RapidOCR (ONNX) moet in"
-" de Python venv zijn geïnstalleerd; Instellingen → Python → Test toont de "
+"OCR-engine die Docling gebruikt. Elke engine behalve RapidOCR moet in de "
+"Python venv zijn geïnstalleerd; Instellingen → Python → Test toont de "
 "geïnstalleerde engines."
 
-msgid "RapidOCR (ONNX, default)"
-msgstr "RapidOCR (ONNX, standaard)"
+msgid "RapidOCR (default)"
+msgstr "RapidOCR (standaard)"
 
-msgid "RapidOCR (OpenVINO)"
-msgstr "RapidOCR (OpenVINO)"
+msgid "RapidOCR on OpenVINO"
+msgstr "RapidOCR op OpenVINO"
 
-msgid "RapidOCR (PaddlePaddle)"
-msgstr "RapidOCR (PaddlePaddle)"
+msgid "RapidOCR on PaddlePaddle"
+msgstr "RapidOCR op PaddlePaddle"
 
-msgid "RapidOCR (PyTorch)"
-msgstr "RapidOCR (PyTorch)"
+msgid "RapidOCR on PyTorch"
+msgstr "RapidOCR op PyTorch"
 
 msgid "EasyOCR"
 msgstr "EasyOCR"
@@ -5848,39 +5843,48 @@ msgstr "Apple Vision (macOS)"
 msgid "NVIDIA Nemotron OCR (Linux, CUDA)"
 msgstr "NVIDIA Nemotron OCR (Linux, CUDA)"
 
-msgid "OCR language"
-msgstr "OCR-taal"
+msgid "Quality"
+msgstr "Kwaliteit"
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. Docling engines "
-"read every code; the Paddle engine reads the first. Empty uses the language "
-"of the image or of LibreOffice."
+"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
+" model (some languages have one model size); Apple Vision uses its fast or "
+"accurate mode. Other engines ignore it."
 msgstr ""
-"Taalcodes zoals en, de of zh-TW, gescheiden door komma's. Docling-engines "
-"lezen elke code; de Paddle-engine leest de eerste. Leeg laat de taal van de "
-"afbeelding of van LibreOffice gebruiken."
+"Snelheid versus nauwkeurigheid (standaard Gebalanceerd). RapidOCR gebruikt "
+"een kleiner of groter model (sommige talen hebben slechts één modelgrootte);"
+" Apple Vision gebruikt de snelle of nauwkeurige modus. Andere engines "
+"negeren dit."
 
-msgid "Device"
-msgstr "Apparaat"
+msgid "Fast"
+msgstr "Snel"
+
+msgid "Balanced"
+msgstr "Gebalanceerd"
+
+msgid "Accurate"
+msgstr "Nauwkeurig"
+
+msgid "Fix rotated text"
+msgstr "Gedraaide tekst corrigeren"
 
 msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works."
+"Reads a sideways or upside-down region again the right way up. RapidOCR "
+"only; Tesseract always does this, and the other engines cannot. Can be "
+"slower on images that read badly."
 msgstr ""
-"Hardware voor de modellen van Docling. Auto gebruikt een GPU wanneer Docling"
-" er een vindt; CPU werkt altijd."
+"Leest een zijwaartse of ondersteboven staande regio opnieuw in de juiste "
+"stand. Alleen voor RapidOCR; Tesseract doet dit altijd en de andere engines "
+"kunnen dit niet. Kan trager zijn bij afbeeldingen die slecht leesbaar zijn."
 
-msgid "Auto"
-msgstr "Auto"
+msgid "Delete image after OCR"
+msgstr "Afbeelding verwijderen na OCR"
 
-msgid "CPU"
-msgstr "CPU"
-
-msgid "CUDA"
-msgstr "CUDA"
-
-msgid "MPS"
-msgstr "MPS"
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Verwijder de bronafbeelding uit het document nadat OCR de inhoud heeft "
+"ingevoegd."
 
 msgid "OCR confidence threshold"
 msgstr "Drempelwaarde voor OCR-betrouwbaarheid"
@@ -5899,30 +5903,25 @@ msgstr "Modus voor tabelextractie"
 msgid "Accurate (default)"
 msgstr "Nauwkeurig (standaard)"
 
-msgid "Fast"
-msgstr "Snel"
-
 msgid "Table cell matching"
 msgstr "Tabelcel-overeenkomst"
 
-msgid "Align detected table cells with content (extract_structure)."
-msgstr "Gedetecteerde tabelcellen uitlijnen met inhoud (extract_structure)."
-
-msgid "Keep orphan text clusters"
-msgstr "Weeskind-tekstclusters behouden"
-
-msgid "Group unassigned text into clusters for messy layouts."
-msgstr "Niet-toegewezen tekst groeperen in clusters voor rommelige lay-outs."
+msgid ""
+"Snap detected table cells to the text found by OCR. Turn off if cell text "
+"lands in the wrong column."
+msgstr ""
+"Lijn gedetecteerde tabelcellen uit met de tekst gevonden door OCR. Schakel "
+"uit als celtekst in de verkeerde kolom terechtkomt."
 
 msgid "Document insert mode"
 msgstr "Document-invoegmodus"
 
 msgid ""
-"html = Docling HTML import (default). structured = bbox column layout in "
-"Writer; native Calc cells for extract_structure tables."
+"Standard HTML imports Docling's HTML. Structured places text by position in "
+"Writer and fills real cells in Calc."
 msgstr ""
-"html = Docling HTML-import (standaard). structured = bbox-kolomindeling in "
-"Writer; native Calc-cellen voor extract_structure-tabellen."
+"Standaard HTML importeert de HTML van Docling. Gestructureerd plaatst tekst "
+"op positie in Writer en vult echte cellen in Calc."
 
 msgid "Standard HTML"
 msgstr "Standaard HTML"
@@ -5930,14 +5929,41 @@ msgstr "Standaard HTML"
 msgid "Structured (layout / cell grid)"
 msgstr "Gestructureerd (indeling / celraster)"
 
-msgid "Delete image after OCR"
-msgstr "Afbeelding verwijderen na OCR"
+msgid "Document timeout (s)"
+msgstr "Time-out document (s)"
 
 msgid ""
-"Remove the source image from the document after OCR inserts its content."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Verwijder de bronafbeelding uit het document nadat OCR de inhoud heeft "
-"ingevoegd."
+"Stopt de Docling-verwerking van één document na dit aantal seconden. Een PDF"
+" behoudt de tot dan toe voltooide pagina's; een afbeelding levert geen tekst"
+" op. Het downloaden en laden van het model telt niet mee. 0 schakelt de "
+"limiet uit."
+
+msgid "Device"
+msgstr "Apparaat"
+
+msgid ""
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
+msgstr ""
+"Hardware voor de modellen van Docling. Auto gebruikt een GPU wanneer Docling"
+" er een vindt; CPU werkt altijd. MPS is Apple silicon; CUDA vereist een "
+"NVIDIA GPU."
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "MPS"
+msgstr "MPS"
 
 msgid "Layout model"
 msgstr "Lay-outmodel"
@@ -5948,6 +5974,16 @@ msgstr "Heron (standaard)"
 msgid "Egret large (slower, complex docs)"
 msgstr "Egret large (langzamer, complexe documenten)"
 
+msgid "Keep orphan text clusters"
+msgstr "Weeskind-tekstclusters behouden"
+
+msgid ""
+"Keep text the layout model did not assign to any block. Turn off to drop "
+"stray marks and page furniture."
+msgstr ""
+"Behoud tekst die door het lay-outmodel aan geen enkel blok is toegewezen. "
+"Schakel uit om losse tekens en paginagegevens te verwijderen."
+
 msgid "Extract formulas (LaTeX)"
 msgstr "Formules extraheren (LaTeX)"
 
@@ -5957,47 +5993,9 @@ msgstr "Opt-in. Downloadt extra VLM-modellen bij het eerste gebruik; trager."
 msgid "Code block enrichment"
 msgstr "Codeblok-verrijking"
 
-msgid "Specialized OCR for code/terminal screenshots."
-msgstr "Gespecialiseerde OCR voor schermafbeeldingen van code/terminal."
-
-msgid "RapidOCR model size"
-msgstr "RapidOCR modelgrootte"
-
 msgid ""
-"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
-"is fastest and has no Japanese model; medium is the most accurate."
+"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
+"models on first use and is slower."
 msgstr ""
-"RapidOCR modelgrootte voor PP-OCRv6-talen; andere talen negeren dit. Tiny is"
-" het snelst en heeft geen Japans model; medium is het meest nauwkeurig."
-
-msgid "Tiny"
-msgstr "Tiny"
-
-msgid "Small (default)"
-msgstr "Small (standaard)"
-
-msgid "Medium"
-msgstr "Medium"
-
-msgid "Fix rotated text (RapidOCR)"
-msgstr "Gedraaide tekst corrigeren (RapidOCR)"
-
-msgid ""
-"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
-"read confidently. Fixes sideways scans; costs time only on poor reads. "
-"Applies to the RapidOCR engines."
-msgstr ""
-"Een regio opnieuw lezen op 90, 180 en 270 graden wanneer minder dan de helft"
-" van de regels met vertrouwen wordt gelezen. Corrigeert zijwaartse scans; "
-"kost alleen tijd bij slechte leesresultaten. Van toepassing op de RapidOCR-"
-"engines."
-
-msgid "Apple Vision recognition"
-msgstr "Apple Vision-herkenning"
-
-msgid ""
-"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
-" languages."
-msgstr ""
-"Alleen Apple Vision (macOS). Snel is vlugger maar minder nauwkeurig en leest"
-" minder talen."
+"Gespecialiseerde OCR voor schermafbeeldingen van code/terminal. Optioneel; "
+"downloadt extra VLM-modellen bij het eerste gebruik en is trager."

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 15:24-0500\n"
+"POT-Creation-Date: 2026-12-02 14:45-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Estonian <LL@li.org>\n"
@@ -81,6 +81,17 @@ msgstr ""
 #: plugin/doc/specialized_base.py
 msgid "Running local OCR on selected image(s)..."
 msgstr "Käivitan kohalikku OCR-i valitud piltidel..."
+
+#: plugin/doc/compound_undo.py
+msgid ""
+"LibreOffice is not recording undo for this document, so nothing was changed."
+" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+"LibreOffice's Expert Configuration to at least 1."
+msgstr ""
+"LibreOffice ei salvesta selle dokumendi puhul tagasivõtmise toiminguid, "
+"seega midagi ei muudetud. Salvestage, sulgege ja avage dokument uuesti; kui "
+"see ikka ebaõnnestub, määrake LibreOffice'i eksperthäälestuses (Expert "
+"Configuration) valiku Undo/Steps väärtuseks vähemalt 1."
 
 #: plugin/doc/undo.py
 msgid "Resolve agent changes"
@@ -267,6 +278,14 @@ msgstr "See ei ole ka jälgitav muudatus."
 #: plugin/draw/shapes.py
 msgid "WriterAgent: Delete shape"
 msgstr "WriterAgent: Kustuta kujund"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Shapes"
+msgstr "WriterAgent: kujundid"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shapes"
+msgstr "WriterAgent: kustuta kujundid"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -769,8 +788,7 @@ msgstr ""
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Kustuta read või veerud"
 
-#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/calc/python/editor_context_menu.py plugin/chatbot/panel_factory.py
 #: plugin/_manifest.py
 msgid "Edit Python in Cell..."
 msgstr "Redigeeri Pythonit lahtris..."
@@ -1174,57 +1192,6 @@ msgstr "(diagnoosid puuduvad)"
 msgid "(no =PY() cells on active sheet)"
 msgstr "(aktiivsel lehel pole =PY() lahtreid)"
 
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Run Python Script..."
-msgstr "Käivita Pythoni skript..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Insert LaTeX Math..."
-msgstr "Lisa LaTeX-valem..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Text Analytics..."
-msgstr "Tekstianalüüs..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Settings"
-msgstr "Sätted"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Vision OCR Settings..."
-msgstr "Vision OCR sätted..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Reset Python Session"
-msgstr "Lähtesta Pythoni seanss"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run All"
-msgstr "Käivita kõik"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run From Here"
-msgstr "Käivita siit"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Stop"
-msgstr "Peata"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
-msgid "Report bug..."
-msgstr "Teata veast..."
-
 #: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
 msgid "More actions..."
 msgstr "Rohkem toiminguid..."
@@ -1258,13 +1225,12 @@ msgstr ""
 msgid ""
 "The index itself is not a tracked change: rejecting changes does not remove "
 "it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it. Do not accept"
-" or reject it yourself."
+" that text is still in the document until the user accepts it."
 msgstr ""
-"Register ise ei ole muudatus: muudatuste tagasilükkamine ei eemalda seda. "
-"Asendatud tekst on ootel kustutus, mis ootab kasutaja ülevaatust, seega on "
-"see tekst dokumendis alles, kuni kasutaja selle aktsepteerib. Ärge "
-"aktsepteerige ega lükake seda ise tagasi."
+"Indeks ise ei ole jälgitav muudatus: muudatuste tagasilükkamine ei eemalda "
+"seda. Tekst, mille see asendas, on jälgitav kustutamine, mis ootab kasutaja "
+"ülevaatust, seega on see tekst dokumendis alles, kuni kasutaja selle "
+"aktsepteerib."
 
 #: plugin/writer/specialized/indexes.py
 msgid ""
@@ -1374,13 +1340,11 @@ msgstr "WriterAgent: Lisa tekstiraam"
 msgid ""
 "This text frame was inserted directly and is not tracked, but the text it "
 "replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
-"yourself. Tell the user."
+"still in the document (Ctrl+Z undoes both)."
 msgstr ""
-"See tekstiraam lisati otse ja seda ei jälgita, kuid sellega asendatud tekst "
-"on jälgitav kustutus, mis ootab kasutaja ülevaatust, seega on see tekst "
-"endiselt dokumendis (Ctrl+Z tühistab mõlemad). Ära ise aktsepteeri ega lükka"
-" tagasi. Teavita kasutajat."
+"See tekstiraam sisestati otse ja seda ei jälgita, kuid tekst, mille see "
+"asendas, on jälgitav kustutamine, mis ootab kasutaja ülevaatust, seega on "
+"see tekst dokumendis alles (Ctrl+Z võtab mõlemad tagasi)."
 
 #: plugin/writer/specialized/textframes.py
 msgid ""
@@ -1601,6 +1565,10 @@ msgstr "WriterAgent: Määra pildi omadused"
 #: plugin/writer/images/images.py
 msgid "WriterAgent: Crop and highlight image"
 msgstr "WriterAgent: Kärbi ja tõsta pilt esile"
+
+#: plugin/writer/edit_review.py
+msgid "Do not accept or reject it yourself."
+msgstr "Ärge aktsepteerige ega lükake seda ise tagasi."
 
 #: plugin/writer/edit_review.py
 #, python-format
@@ -2157,26 +2125,9 @@ msgstr "Kopeeritud!"
 msgid "Copy URL"
 msgstr "Kopeeri URL"
 
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Extend Selection"
-msgstr "Laienda valikut"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Edit Selection"
-msgstr "Muuda valikut"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Convert Sheet to Python..."
-msgstr "Teisenda leht Pythoniks..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py
-msgid "Search Nearby Files..."
-msgstr "Otsi lähedalolevaid faile..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Toggle MCP Server"
-msgstr "Lülita MCP-server sisse/välja"
+#: plugin/chatbot/dialogs.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr "Teata veast..."
 
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Running)"
@@ -2185,30 +2136,6 @@ msgstr "MCP-server (töötab)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP-server (peatatud)"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run format tests"
-msgstr "Käivita vormindamistestid"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run calc tests"
-msgstr "Käivita Calc-testid"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run Calc API integration tests"
-msgstr "Käivita Calci API integratsioonitestid"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run draw tests"
-msgstr "Käivita Draw-testid"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Evaluation Dashboard"
-msgstr "Hindamise töölaud"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Debug"
-msgstr "Silumine"
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
 msgid "[No speech detected.]"
@@ -2991,6 +2918,11 @@ msgstr ""
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "Vestluste ajalugu ei saanud avada. Seda vestlust ei salvestata."
 
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr "Sätted"
+
 #: plugin/chatbot/dialog_views.py
 #, python-brace-format
 msgid "Failed to open Settings: {0}"
@@ -3081,6 +3013,18 @@ msgstr "Kõrgus:"
 #: plugin/chatbot/panel_factory.py
 msgid "Width:"
 msgstr "Laius:"
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr "Lisa LaTeX-valem..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr "Käivita Pythoni skript..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr "Otsi lähedalolevaid faile..."
 
 #: plugin/chatbot/panel_factory.py
 msgid ""
@@ -3867,6 +3811,10 @@ msgstr "Optimeerimise abivahendid"
 msgid "Forecast Helpers"
 msgstr "Prognoosimise abivahendid"
 
+#: plugin/scripting/domain_registry.py
+msgid "Samples"
+msgstr "Näidised"
+
 #: plugin/scripting/session_manager.py
 msgid ""
 "This Writer document has no imported notebook registry. File → Open a "
@@ -3998,10 +3946,6 @@ msgstr "Viz '{helper}' on lõpetatud. {msg}"
 msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
 msgstr ""
 "Visuaalsed abivahendid nõuavad Writeri, Calci, Draw' või Impressi dokumenti."
-
-#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
-msgid "Vision helper failed."
-msgstr "Nägemisabiline nurjus."
 
 #: plugin/scripting/python_runner.py
 #, python-brace-format
@@ -4327,9 +4271,45 @@ msgstr ""
 "\n"
 "Märkus: MCP-server ei tööta hetkel pordis {3}."
 
+#: plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr "Teisenda leht Pythoniks..."
+
+#: plugin/_manifest.py
+msgid "Extend Selection"
+msgstr "Laienda valikut"
+
+#: plugin/_manifest.py
+msgid "Edit Selection"
+msgstr "Muuda valikut"
+
+#: plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr "Lülita MCP-server sisse/välja"
+
 #: plugin/_manifest.py plugin/xdl_strings.py
 msgid "MCP Server Status"
 msgstr "MCP-serveri olek"
+
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr "Käivita kõik"
+
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr "Käivita siit"
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr "Peata"
+
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr "Lähtesta Pythoni seanss"
+
+#: plugin/_manifest.py
+msgid "OCR settings..."
+msgstr "OCR-i sätted..."
 
 #: plugin/_manifest.py
 msgid "◀ Prev"
@@ -4346,6 +4326,34 @@ msgstr "Nõustu kõigiga"
 #: plugin/_manifest.py
 msgid "Reject all"
 msgstr "Keeldu kõigist"
+
+#: plugin/_manifest.py
+msgid "Debug"
+msgstr "Silumine"
+
+#: plugin/_manifest.py
+msgid "Run format tests"
+msgstr "Käivita vormindamistestid"
+
+#: plugin/_manifest.py
+msgid "Run calc tests"
+msgstr "Käivita Calc-testid"
+
+#: plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr "Käivita Calci API integratsioonitestid"
+
+#: plugin/_manifest.py
+msgid "Run draw tests"
+msgstr "Käivita Draw-testid"
+
+#: plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr "Hindamise töölaud"
+
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr "Tekstianalüüs..."
 
 #: plugin/vision/vision_preview.py
 msgid "Loading models…"
@@ -4422,6 +4430,11 @@ msgstr ""
 "Pilt on nägemistöötluse jaoks liiga suur ({size} baiti; piirang {limit})."
 
 #: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR engine does not support {unsupported}; used {used} instead."
+msgstr "OCR-mootor ei toeta {unsupported}; kasutati selle asemel {used}."
+
+#: plugin/vision/vision_runner.py
 msgid "Cancelled by user."
 msgstr "Kasutaja tühistas."
 
@@ -4478,6 +4491,10 @@ msgid ""
 msgstr ""
 "Pilt säilitati, kuna LibreOffice ei saa selle kustutamist jälgitava "
 "muudatusena salvestada."
+
+#: plugin/vision/vision_egress.py
+msgid "Vision helper failed."
+msgstr "Nägemisabiline nurjus."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4897,10 +4914,6 @@ msgstr "☰"
 #: plugin/xdl_strings.py
 msgid "⚙"
 msgstr "⚙"
-
-#: plugin/xdl_strings.py
-msgid "🔊"
-msgstr "🔊"
 
 #: plugin/xdl_strings.py
 msgid "🔍"
@@ -5747,49 +5760,28 @@ msgstr "Monaco"
 msgid "Vision / OCR"
 msgstr "Visioon / OCR"
 
-msgid "Image scale"
-msgstr "Pildi skaleerimine"
-
-msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
-msgstr ""
-"Skaleeri enne OCR-i/küljendamist. Väikeste ekraanitõmmiste puhul proovi 2.0."
-
-msgid "Document timeout (s)"
-msgstr "Dokumendi ajalõpp (s)"
-
-msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-"Peatab Doclingi dokumendi töötlemise pärast määratud sekundite arvu. PDF-i "
-"puhul säilitatakse seni valminud leheküljed; pildi puhul teksti ei "
-"väljastata. Mudeli allalaadimine ja laadimine ei lähe arvesse. 0 lülitab "
-"piirangu välja."
-
 msgid "OCR engine"
 msgstr "OCR-mootor"
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
-"installed in the Python venv; Settings → Python → Test lists the installed "
-"ones."
+"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
+"the Python venv; Settings → Python → Test lists the installed ones."
 msgstr ""
-"Doclingi kasutatav OCR-mootor. Kõik mootorid peale RapidOCR-i (ONNX) peavad "
-"olema Pythoni venv-keskkonda installitud; Sätted → Python → Test loetleb "
+"OCR-mootor, mida Docling kasutab. Kõik mootorid peale RapidOCR-i peavad "
+"olema installitud Pythoni venv-keskkonda; Sätted → Python → Test loetleb "
 "installitud mootorid."
 
-msgid "RapidOCR (ONNX, default)"
-msgstr "RapidOCR (ONNX, vaikevalik)"
+msgid "RapidOCR (default)"
+msgstr "RapidOCR (vaikimisi)"
 
-msgid "RapidOCR (OpenVINO)"
-msgstr "RapidOCR (OpenVINO)"
+msgid "RapidOCR on OpenVINO"
+msgstr "RapidOCR OpenVINO-l"
 
-msgid "RapidOCR (PaddlePaddle)"
-msgstr "RapidOCR (PaddlePaddle)"
+msgid "RapidOCR on PaddlePaddle"
+msgstr "RapidOCR PaddlePaddle-il"
 
-msgid "RapidOCR (PyTorch)"
-msgstr "RapidOCR (PyTorch)"
+msgid "RapidOCR on PyTorch"
+msgstr "RapidOCR PyTorch-il"
 
 msgid "EasyOCR"
 msgstr "EasyOCR"
@@ -5803,39 +5795,47 @@ msgstr "Apple Vision (macOS)"
 msgid "NVIDIA Nemotron OCR (Linux, CUDA)"
 msgstr "NVIDIA Nemotron OCR (Linux, CUDA)"
 
-msgid "OCR language"
-msgstr "OCR-keel"
+msgid "Quality"
+msgstr "Kvaliteet"
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. Docling engines "
-"read every code; the Paddle engine reads the first. Empty uses the language "
-"of the image or of LibreOffice."
+"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
+" model (some languages have one model size); Apple Vision uses its fast or "
+"accurate mode. Other engines ignore it."
 msgstr ""
-"Keelekoodid, nt en, de või zh-TW, komadega eraldatult. Doclingi mootorid "
-"loevad iga koodi; Paddle'i mootor loeb esimest. Tühjaks jätmisel kasutatakse"
-" pildi või LibreOffice'i keelt."
+"Kiirus versus täpsus (vaikimisi Tasakaalustatud). RapidOCR kasutab väiksemat"
+" või suuremat mudelit (mõnel keelel on ainult üks mudeli suurus); Apple "
+"Vision kasutab oma kiiret või täpset režiimi. Teised mootorid ignoreerivad "
+"seda."
 
-msgid "Device"
-msgstr "Seade"
+msgid "Fast"
+msgstr "Kiire"
+
+msgid "Balanced"
+msgstr "Tasakaalustatud"
+
+msgid "Accurate"
+msgstr "Täpne"
+
+msgid "Fix rotated text"
+msgstr "Paranda pööratud tekst"
 
 msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works."
+"Reads a sideways or upside-down region again the right way up. RapidOCR "
+"only; Tesseract always does this, and the other engines cannot. Can be "
+"slower on images that read badly."
 msgstr ""
-"Riistvara Doclingi mudelite jaoks. „Auto“ kasutab GPU-d, kui Docling selle "
-"leiab; CPU töötab alati."
+"Loeb külili või tagurpidi piirkonna uuesti õigetpidi. Ainult RapidOCR; "
+"Tesseract teeb seda alati ja teised mootorid ei saa. Võib olla aeglasem "
+"piltide puhul, mida on raske lugeda."
 
-msgid "Auto"
-msgstr "Automaatne"
+msgid "Delete image after OCR"
+msgstr "Kustuta pilt pärast OCR-i"
 
-msgid "CPU"
-msgstr "CPU"
-
-msgid "CUDA"
-msgstr "CUDA"
-
-msgid "MPS"
-msgstr "MPS"
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Eemaldage lähtepilt dokumendist pärast seda, kui OCR on selle sisu lisanud."
 
 msgid "OCR confidence threshold"
 msgstr "OCR-i usaldusväärsuse lävi"
@@ -5854,30 +5854,25 @@ msgstr "Tabelite eraldamise režiim"
 msgid "Accurate (default)"
 msgstr "Täpne (vaikimisi)"
 
-msgid "Fast"
-msgstr "Kiire"
-
 msgid "Table cell matching"
 msgstr "Tabelilahtrite sobitamine"
 
-msgid "Align detected table cells with content (extract_structure)."
-msgstr "Joonda tuvastatud tabelilahtrid sisuga (extract_structure)."
-
-msgid "Keep orphan text clusters"
-msgstr "Säilita üksikud tekstiklastrid"
-
-msgid "Group unassigned text into clusters for messy layouts."
-msgstr "Rühmita määramata tekst klastritesse korratute paigutuste korral."
+msgid ""
+"Snap detected table cells to the text found by OCR. Turn off if cell text "
+"lands in the wrong column."
+msgstr ""
+"Tuvastatud tabelilahtrite sobitamine OCR-iga leitud tekstiga. Lülitage "
+"välja, kui lahtrite tekst satub valesse veergu."
 
 msgid "Document insert mode"
 msgstr "Dokumendi sisestusrežiim"
 
 msgid ""
-"html = Docling HTML import (default). structured = bbox column layout in "
-"Writer; native Calc cells for extract_structure tables."
+"Standard HTML imports Docling's HTML. Structured places text by position in "
+"Writer and fills real cells in Calc."
 msgstr ""
-"html = Docling HTML-i import (vaikimisi). structured = bbox-veerupaigutus "
-"Writeris; natiivsed Calci lahtrid tabelite struktuuri eraldamiseks."
+"Standardne HTML impordib Doclingi HTML-i. Struktureeritud paigutab teksti "
+"Writeris asukoha järgi ja täidab Calcis reaalsed lahtrid."
 
 msgid "Standard HTML"
 msgstr "Standardne HTML"
@@ -5885,13 +5880,40 @@ msgstr "Standardne HTML"
 msgid "Structured (layout / cell grid)"
 msgstr "Struktureeritud (paigutus / lahtrivõrk)"
 
-msgid "Delete image after OCR"
-msgstr "Kustuta pilt pärast OCR-i"
+msgid "Document timeout (s)"
+msgstr "Dokumendi ajalõpp (s)"
 
 msgid ""
-"Remove the source image from the document after OCR inserts its content."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Eemaldage lähtepilt dokumendist pärast seda, kui OCR on selle sisu lisanud."
+"Peatab Doclingi dokumendi töötlemise pärast määratud sekundite arvu. PDF-i "
+"puhul säilitatakse seni valminud leheküljed; pildi puhul teksti ei "
+"väljastata. Mudeli allalaadimine ja laadimine ei lähe arvesse. 0 lülitab "
+"piirangu välja."
+
+msgid "Device"
+msgstr "Seade"
+
+msgid ""
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
+msgstr ""
+"Riistvara Doclingi mudelite jaoks. „Auto“ kasutab GPU-d, kui Docling selle "
+"leiab; CPU töötab alati. MPS on Apple'i kiip; CUDA vajab NVIDIA GPU-d."
+
+msgid "Auto"
+msgstr "Automaatne"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "MPS"
+msgstr "MPS"
 
 msgid "Layout model"
 msgstr "Paigutusmudel"
@@ -5901,6 +5923,16 @@ msgstr "Heron (vaikimisi)"
 
 msgid "Egret large (slower, complex docs)"
 msgstr "Egret large (aeglasem, keerulised dokumendid)"
+
+msgid "Keep orphan text clusters"
+msgstr "Säilita üksikud tekstiklastrid"
+
+msgid ""
+"Keep text the layout model did not assign to any block. Turn off to drop "
+"stray marks and page furniture."
+msgstr ""
+"Säilita tekst, mida paigutusmudel ei määranud ühelegi plokile. Lülitage "
+"välja, et eemaldada juhuslikud märgid ja lehekülje kujunduselemendid."
 
 msgid "Extract formulas (LaTeX)"
 msgstr "Ekstrakti valemid (LaTeX)"
@@ -5913,47 +5945,9 @@ msgstr ""
 msgid "Code block enrichment"
 msgstr "Koodiploki rikastamine"
 
-msgid "Specialized OCR for code/terminal screenshots."
-msgstr "Spetsialiseeritud OCR koodi/terminali ekraanitõmmiste jaoks."
-
-msgid "RapidOCR model size"
-msgstr "RapidOCR-i mudeli suurus"
-
 msgid ""
-"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
-"is fastest and has no Japanese model; medium is the most accurate."
+"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
+"models on first use and is slower."
 msgstr ""
-"RapidOCR-i mudeli suurus PP-OCRv6 keelte jaoks; teised keeled eiravad seda. "
-"Tiny on kiireim ja sellel pole jaapani keele mudelit; medium on kõige "
-"täpsem."
-
-msgid "Tiny"
-msgstr "Tiny"
-
-msgid "Small (default)"
-msgstr "Small (vaikimisi)"
-
-msgid "Medium"
-msgstr "Keskmine"
-
-msgid "Fix rotated text (RapidOCR)"
-msgstr "Paranda pööratud tekst (RapidOCR)"
-
-msgid ""
-"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
-"read confidently. Fixes sideways scans; costs time only on poor reads. "
-"Applies to the RapidOCR engines."
-msgstr ""
-"Loe piirkonda uuesti 90, 180 ja 270 kraadi juures, kui vähem kui pooled read"
-" on loetavad piisava kindlusega. Parandab külili skaneeringuid; võtab aega "
-"ainult kehvade lugemiste korral. Rakendub RapidOCR-i mootoritele."
-
-msgid "Apple Vision recognition"
-msgstr "Apple Visioni tuvastus"
-
-msgid ""
-"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
-" languages."
-msgstr ""
-"Ainult Apple Vision (macOS). Kiire režiim on kiirem, kuid vähem täpne ja "
-"toetab vähem keeli."
+"Spetsiaalne OCR koodi/terminali ekraanitõmmiste jaoks. Valikuline; laadib "
+"esmakordsel kasutamisel alla täiendavad VLM-mudelid ja on aeglasem."

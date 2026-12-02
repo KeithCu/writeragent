@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 15:24-0500\n"
+"POT-Creation-Date: 2026-12-02 14:45-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Chinese (Simplified) <LL@li.org>\n"
@@ -75,6 +75,15 @@ msgstr ""
 #: plugin/doc/specialized_base.py
 msgid "Running local OCR on selected image(s)..."
 msgstr "正在对所选图像执行本地 OCR..."
+
+#: plugin/doc/compound_undo.py
+msgid ""
+"LibreOffice is not recording undo for this document, so nothing was changed."
+" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+"LibreOffice's Expert Configuration to at least 1."
+msgstr ""
+"LibreOffice 未为此文档记录撤销操作，因此未进行任何更改。请保存、关闭并重新打开文档；如果仍然失败，请将 "
+"LibreOffice“专家配置”中的“撤销/步骤”设置为至少 1。"
 
 #: plugin/doc/undo.py
 msgid "Resolve agent changes"
@@ -242,6 +251,14 @@ msgstr "它也不是一项修订。"
 #: plugin/draw/shapes.py
 msgid "WriterAgent: Delete shape"
 msgstr "WriterAgent: 删除形状"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Shapes"
+msgstr "WriterAgent：形状"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shapes"
+msgstr "WriterAgent：删除形状"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -704,8 +721,7 @@ msgstr "无法安装 Kokoro 音素转换器；此语言可能无法正确读取�
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent：删除行或列"
 
-#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/calc/python/editor_context_menu.py plugin/chatbot/panel_factory.py
 #: plugin/_manifest.py
 msgid "Edit Python in Cell..."
 msgstr "在单元格中编辑 Python..."
@@ -1099,57 +1115,6 @@ msgstr "(暂无诊断信息)"
 msgid "(no =PY() cells on active sheet)"
 msgstr "(当前工作表无 =PY() 单元格)"
 
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Run Python Script..."
-msgstr "运行 Python 脚本..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Insert LaTeX Math..."
-msgstr "插入 LaTeX 公式..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Text Analytics..."
-msgstr "文本分析..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Settings"
-msgstr "设置"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Vision OCR Settings..."
-msgstr "Vision OCR 设置..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Reset Python Session"
-msgstr "重置 Python 会话"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run All"
-msgstr "全部运行"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run From Here"
-msgstr "从此处运行"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Stop"
-msgstr "停止"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
-msgid "Report bug..."
-msgstr "报告错误..."
-
 #: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
 msgid "More actions..."
 msgstr "更多操作..."
@@ -1179,10 +1144,8 @@ msgstr "索引重建不会被记录为修订（Ctrl+Z 可撤销）。请告知�
 msgid ""
 "The index itself is not a tracked change: rejecting changes does not remove "
 "it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it. Do not accept"
-" or reject it yourself."
-msgstr ""
-"索引本身不是修订：拒绝修订不会将其移除。它所替换的文本是等待用户审阅的已删除修订，因此在用户接受之前，该文本仍保留在文档中。请勿自行接受或拒绝它。"
+" that text is still in the document until the user accepts it."
+msgstr "索引本身不是修订记录：拒绝更改不会将其删除。它所替换的文本是等待用户审阅的修订删除内容，因此在用户接受之前，该文本仍保留在文档中。"
 
 #: plugin/writer/specialized/indexes.py
 msgid ""
@@ -1275,11 +1238,8 @@ msgstr "WriterAgent：插入文本框"
 msgid ""
 "This text frame was inserted directly and is not tracked, but the text it "
 "replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
-"yourself. Tell the user."
-msgstr ""
-"此文本框是直接插入的，未被跟踪，但其替换的文本是待用户审阅的跟踪删除项，因此该文本仍保留在文档中（Ctrl+Z "
-"可撤销两者）。请勿自行接受或拒绝。请告知用户。"
+"still in the document (Ctrl+Z undoes both)."
+msgstr "此文本框是直接插入的，未被记录，但它所替换的文本是等待用户审阅的修订删除内容，因此该文本仍保留在文档中（Ctrl+Z 可撤销这两项操作）。"
 
 #: plugin/writer/specialized/textframes.py
 msgid ""
@@ -1473,6 +1433,10 @@ msgstr "WriterAgent：设置图片属性"
 #: plugin/writer/images/images.py
 msgid "WriterAgent: Crop and highlight image"
 msgstr "WriterAgent：裁剪并高亮图片"
+
+#: plugin/writer/edit_review.py
+msgid "Do not accept or reject it yourself."
+msgstr "请勿自行接受或拒绝它。"
 
 #: plugin/writer/edit_review.py
 #, python-format
@@ -2000,26 +1964,9 @@ msgstr "已复制！"
 msgid "Copy URL"
 msgstr "复制 URL"
 
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Extend Selection"
-msgstr "扩展选择"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Edit Selection"
-msgstr "编辑选择"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Convert Sheet to Python..."
-msgstr "将工作表转换为 Python..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py
-msgid "Search Nearby Files..."
-msgstr "搜索附近文件..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Toggle MCP Server"
-msgstr "切换 MCP 服务器"
+#: plugin/chatbot/dialogs.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr "报告错误..."
 
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Running)"
@@ -2028,30 +1975,6 @@ msgstr "MCP 服务器 (运行中)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP 服务器 (已停止)"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run format tests"
-msgstr "运行格式测试"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run calc tests"
-msgstr "运行 Calc 测试"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run Calc API integration tests"
-msgstr "运行 Calc API 集成测试"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run draw tests"
-msgstr "运行 Draw 测试"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Evaluation Dashboard"
-msgstr "评估仪表板"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Debug"
-msgstr "调试"
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
 msgid "[No speech detected.]"
@@ -2796,6 +2719,11 @@ msgstr "已有更新版本的 %(name)s (%(version)s) 可用。请使用“工具
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "无法打开聊天记录。此对话将不会被保存。"
 
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr "设置"
+
 #: plugin/chatbot/dialog_views.py
 #, python-brace-format
 msgid "Failed to open Settings: {0}"
@@ -2884,6 +2812,18 @@ msgstr "高度："
 #: plugin/chatbot/panel_factory.py
 msgid "Width:"
 msgstr "宽度："
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr "插入 LaTeX 公式..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr "运行 Python 脚本..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr "搜索附近文件..."
 
 #: plugin/chatbot/panel_factory.py
 msgid ""
@@ -3626,6 +3566,10 @@ msgstr "优化助手"
 msgid "Forecast Helpers"
 msgstr "预测助手"
 
+#: plugin/scripting/domain_registry.py
+msgid "Samples"
+msgstr "示例"
+
 #: plugin/scripting/session_manager.py
 msgid ""
 "This Writer document has no imported notebook registry. File → Open a "
@@ -3742,10 +3686,6 @@ msgstr "Viz “{helper}” 已完成。{msg}"
 #: plugin/scripting/python_runner.py
 msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
 msgstr "视觉助手需要 Writer、Calc、Draw 或 Impress 文档。"
-
-#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
-msgid "Vision helper failed."
-msgstr "视觉助手失败。"
 
 #: plugin/scripting/python_runner.py
 #, python-brace-format
@@ -4053,9 +3993,45 @@ msgstr ""
 "\n"
 "注意：MCP 服务器当前未在端口 {3} 上运行。"
 
+#: plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr "将工作表转换为 Python..."
+
+#: plugin/_manifest.py
+msgid "Extend Selection"
+msgstr "扩展选择"
+
+#: plugin/_manifest.py
+msgid "Edit Selection"
+msgstr "编辑选择"
+
+#: plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr "切换 MCP 服务器"
+
 #: plugin/_manifest.py plugin/xdl_strings.py
 msgid "MCP Server Status"
 msgstr "MCP 服务器状态"
+
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr "全部运行"
+
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr "从此处运行"
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr "停止"
+
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr "重置 Python 会话"
+
+#: plugin/_manifest.py
+msgid "OCR settings..."
+msgstr "OCR 设置..."
 
 #: plugin/_manifest.py
 msgid "◀ Prev"
@@ -4072,6 +4048,34 @@ msgstr "全部接受"
 #: plugin/_manifest.py
 msgid "Reject all"
 msgstr "全部拒绝"
+
+#: plugin/_manifest.py
+msgid "Debug"
+msgstr "调试"
+
+#: plugin/_manifest.py
+msgid "Run format tests"
+msgstr "运行格式测试"
+
+#: plugin/_manifest.py
+msgid "Run calc tests"
+msgstr "运行 Calc 测试"
+
+#: plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr "运行 Calc API 集成测试"
+
+#: plugin/_manifest.py
+msgid "Run draw tests"
+msgstr "运行 Draw 测试"
+
+#: plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr "评估仪表板"
+
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr "文本分析..."
 
 #: plugin/vision/vision_preview.py
 msgid "Loading models…"
@@ -4145,6 +4149,11 @@ msgid ""
 msgstr "图像过大，无法发送至视觉处理程序（{size} 字节；限制为 {limit}）。"
 
 #: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR engine does not support {unsupported}; used {used} instead."
+msgstr "OCR 引擎不支持 {unsupported}；已改用 {used}。"
+
+#: plugin/vision/vision_runner.py
 msgid "Cancelled by user."
 msgstr "已由用户取消。"
 
@@ -4196,6 +4205,10 @@ msgid ""
 "Image kept because LibreOffice cannot record deleting it as a tracked "
 "change."
 msgstr "图像已保留，因为 LibreOffice 无法将删除操作记录为修订。"
+
+#: plugin/vision/vision_egress.py
+msgid "Vision helper failed."
+msgstr "视觉助手失败。"
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4613,10 +4626,6 @@ msgstr "☰"
 #: plugin/xdl_strings.py
 msgid "⚙"
 msgstr "⚙"
-
-#: plugin/xdl_strings.py
-msgid "🔊"
-msgstr "🔊"
 
 #: plugin/xdl_strings.py
 msgid "🔍"
@@ -5369,45 +5378,27 @@ msgstr "Monaco"
 msgid "Vision / OCR"
 msgstr "视觉 / OCR"
 
-msgid "Image scale"
-msgstr "图像缩放"
-
-msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
-msgstr "OCR/布局前进行放大。对于小尺寸截图，请尝试 2.0。"
-
-msgid "Document timeout (s)"
-msgstr "文档超时 (秒)"
-
-msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-"设置 Docling 处理单个文档的超时时间（秒）。对于 PDF，将保留已完成的页面；对于图像，则不返回文本。模型下载和加载时间不计入在内。设置为 0 "
-"则关闭限制。"
-
 msgid "OCR engine"
 msgstr "OCR 引擎"
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
-"installed in the Python venv; Settings → Python → Test lists the installed "
-"ones."
+"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
+"the Python venv; Settings → Python → Test lists the installed ones."
 msgstr ""
-"Docling 使用的 OCR 引擎。除 RapidOCR (ONNX) 外，每个引擎都必须安装在 Python 虚拟环境中；设置 → Python →"
-" 测试可列出已安装的引擎。"
+"Docling 使用的 OCR 引擎。除 RapidOCR 外，每个引擎都必须安装在 Python "
+"虚拟环境中；“设置”→“Python”→“测试”列出了已安装的引擎。"
 
-msgid "RapidOCR (ONNX, default)"
-msgstr "RapidOCR (ONNX, 默认)"
+msgid "RapidOCR (default)"
+msgstr "RapidOCR (默认)"
 
-msgid "RapidOCR (OpenVINO)"
-msgstr "RapidOCR (OpenVINO)"
+msgid "RapidOCR on OpenVINO"
+msgstr "基于 OpenVINO 的 RapidOCR"
 
-msgid "RapidOCR (PaddlePaddle)"
-msgstr "RapidOCR (PaddlePaddle)"
+msgid "RapidOCR on PaddlePaddle"
+msgstr "基于 PaddlePaddle 的 RapidOCR"
 
-msgid "RapidOCR (PyTorch)"
-msgstr "RapidOCR (PyTorch)"
+msgid "RapidOCR on PyTorch"
+msgstr "基于 PyTorch 的 RapidOCR"
 
 msgid "EasyOCR"
 msgstr "EasyOCR"
@@ -5421,36 +5412,42 @@ msgstr "Apple Vision (macOS)"
 msgid "NVIDIA Nemotron OCR (Linux, CUDA)"
 msgstr "NVIDIA Nemotron OCR (Linux, CUDA)"
 
-msgid "OCR language"
-msgstr "OCR 语言"
+msgid "Quality"
+msgstr "质量"
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. Docling engines "
-"read every code; the Paddle engine reads the first. Empty uses the language "
-"of the image or of LibreOffice."
+"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
+" model (some languages have one model size); Apple Vision uses its fast or "
+"accurate mode. Other engines ignore it."
 msgstr ""
-"语言代码（如 en、de 或 zh-TW），以逗号分隔。Docling 引擎会读取所有代码；Paddle 引擎仅读取第一个。留空则使用图像或 "
-"LibreOffice 的语言。"
+"速度与准确度权衡（默认“平衡”）。RapidOCR 使用较小或较大的模型（部分语言仅有一种模型大小）；Apple Vision "
+"使用其快速或准确模式。其他引擎将忽略此设置。"
 
-msgid "Device"
-msgstr "设备"
+msgid "Fast"
+msgstr "快速"
+
+msgid "Balanced"
+msgstr "平衡"
+
+msgid "Accurate"
+msgstr "准确"
+
+msgid "Fix rotated text"
+msgstr "修正旋转文本"
 
 msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works."
-msgstr "Docling 模型使用的硬件。“自动”会在 Docling 发现 GPU 时使用它；CPU 始终可用。"
+"Reads a sideways or upside-down region again the right way up. RapidOCR "
+"only; Tesseract always does this, and the other engines cannot. Can be "
+"slower on images that read badly."
+msgstr ""
+"将侧向或倒置的区域重新以正向读取。仅适用于 RapidOCR；Tesseract 始终执行此操作，而其他引擎无法执行。在读取效果不佳的图像上可能会变慢。"
 
-msgid "Auto"
-msgstr "自动"
+msgid "Delete image after OCR"
+msgstr "OCR 后删除图像"
 
-msgid "CPU"
-msgstr "CPU"
-
-msgid "CUDA"
-msgstr "CUDA"
-
-msgid "MPS"
-msgstr "MPS"
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr "在 OCR 插入内容后从文档中移除源图像。"
 
 msgid "OCR confidence threshold"
 msgstr "OCR 置信度阈值"
@@ -5466,30 +5463,21 @@ msgstr "表格提取模式"
 msgid "Accurate (default)"
 msgstr "精确（默认）"
 
-msgid "Fast"
-msgstr "快速"
-
 msgid "Table cell matching"
 msgstr "表格单元格匹配"
 
-msgid "Align detected table cells with content (extract_structure)."
-msgstr "将检测到的表格单元格与内容对齐 (extract_structure)。"
-
-msgid "Keep orphan text clusters"
-msgstr "保留孤立文本簇"
-
-msgid "Group unassigned text into clusters for messy layouts."
-msgstr "将未分配的文本归组为簇以处理混乱的布局。"
+msgid ""
+"Snap detected table cells to the text found by OCR. Turn off if cell text "
+"lands in the wrong column."
+msgstr "将检测到的表格单元格对齐到 OCR 识别出的文本。如果单元格文本落入错误的列，请关闭此选项。"
 
 msgid "Document insert mode"
 msgstr "文档插入模式"
 
 msgid ""
-"html = Docling HTML import (default). structured = bbox column layout in "
-"Writer; native Calc cells for extract_structure tables."
-msgstr ""
-"html = Docling HTML 导入（默认）。structured = Writer 中的 bbox 列布局；用于 "
-"extract_structure 表格的原生 Calc 单元格。"
+"Standard HTML imports Docling's HTML. Structured places text by position in "
+"Writer and fills real cells in Calc."
+msgstr "“标准 HTML”导入 Docling 的 HTML。“结构化”根据 Writer 中的位置放置文本，并在 Calc 中填充实际单元格。"
 
 msgid "Standard HTML"
 msgstr "标准 HTML"
@@ -5497,12 +5485,38 @@ msgstr "标准 HTML"
 msgid "Structured (layout / cell grid)"
 msgstr "结构化（布局 / 单元格网格）"
 
-msgid "Delete image after OCR"
-msgstr "OCR 后删除图像"
+msgid "Document timeout (s)"
+msgstr "文档超时 (秒)"
 
 msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr "在 OCR 插入内容后从文档中移除源图像。"
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
+msgstr ""
+"设置 Docling 处理单个文档的超时时间（秒）。对于 PDF，将保留已完成的页面；对于图像，则不返回文本。模型下载和加载时间不计入在内。设置为 0 "
+"则关闭限制。"
+
+msgid "Device"
+msgstr "设备"
+
+msgid ""
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
+msgstr ""
+"Docling 模型所需的硬件。“自动”会在 Docling 发现 GPU 时使用；“CPU”始终可用。“MPS”适用于 Apple "
+"芯片；“CUDA”需要 NVIDIA GPU。"
+
+msgid "Auto"
+msgstr "自动"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "MPS"
+msgstr "MPS"
 
 msgid "Layout model"
 msgstr "布局模型"
@@ -5513,6 +5527,14 @@ msgstr "Heron（默认）"
 msgid "Egret large (slower, complex docs)"
 msgstr "Egret large (较慢，适用于复杂文档)"
 
+msgid "Keep orphan text clusters"
+msgstr "保留孤立文本簇"
+
+msgid ""
+"Keep text the layout model did not assign to any block. Turn off to drop "
+"stray marks and page furniture."
+msgstr "保留布局模型未分配给任何块的文本。关闭此选项可丢弃杂乱标记和页面装饰。"
+
 msgid "Extract formulas (LaTeX)"
 msgstr "提取公式 (LaTeX)"
 
@@ -5522,40 +5544,7 @@ msgstr "选择加入。首次使用时下载额外的 VLM 模型；速度较慢�
 msgid "Code block enrichment"
 msgstr "代码块增强"
 
-msgid "Specialized OCR for code/terminal screenshots."
-msgstr "针对代码/终端截图的专用 OCR。"
-
-msgid "RapidOCR model size"
-msgstr "RapidOCR 模型大小"
-
 msgid ""
-"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
-"is fastest and has no Japanese model; medium is the most accurate."
-msgstr "适用于 PP-OCRv6 语言的 RapidOCR 模型大小；其他语言忽略此项。Tiny 速度最快且不含日语模型；Medium 最为准确。"
-
-msgid "Tiny"
-msgstr "Tiny (微型)"
-
-msgid "Small (default)"
-msgstr "Small (小型) (默认)"
-
-msgid "Medium"
-msgstr "中等"
-
-msgid "Fix rotated text (RapidOCR)"
-msgstr "修正旋转文本 (RapidOCR)"
-
-msgid ""
-"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
-"read confidently. Fixes sideways scans; costs time only on poor reads. "
-"Applies to the RapidOCR engines."
-msgstr ""
-"当识别出的行数不足一半时，以 90、180 和 270 度重新读取区域。用于修正侧向扫描；仅在识别效果不佳时增加耗时。适用于 RapidOCR 引擎。"
-
-msgid "Apple Vision recognition"
-msgstr "Apple Vision 识别"
-
-msgid ""
-"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
-" languages."
-msgstr "仅限 Apple Vision (macOS)。“快速”模式速度更快但准确度较低，且支持的语言较少。"
+"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
+"models on first use and is slower."
+msgstr "针对代码/终端截图的专用 OCR。需选择加入；首次使用时会下载额外的 VLM 模型，且速度较慢。"

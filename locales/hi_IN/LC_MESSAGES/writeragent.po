@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 15:24-0500\n"
+"POT-Creation-Date: 2026-12-02 14:45-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Hindi <LL@li.org>\n"
@@ -80,6 +80,17 @@ msgstr ""
 #: plugin/doc/specialized_base.py
 msgid "Running local OCR on selected image(s)..."
 msgstr "चुने गए चित्र(त्रों) पर स्थानीय OCR चलाया जा रहा है..."
+
+#: plugin/doc/compound_undo.py
+msgid ""
+"LibreOffice is not recording undo for this document, so nothing was changed."
+" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+"LibreOffice's Expert Configuration to at least 1."
+msgstr ""
+"LibreOffice इस दस्तावेज़ के लिए पूर्ववत (undo) रिकॉर्ड नहीं कर रहा है, इसलिए"
+" कुछ भी नहीं बदला गया। दस्तावेज़ को सहेजें, बंद करें और फिर से खोलें; यदि यह"
+" अभी भी विफल रहता है, तो LibreOffice के विशेषज्ञ कॉन्फ़िगरेशन में "
+"पूर्ववत/चरण (Undo/Steps) को कम से कम 1 पर सेट करें।"
 
 #: plugin/doc/undo.py
 msgid "Resolve agent changes"
@@ -266,6 +277,14 @@ msgstr "यह ट्रैक किया गया परिवर्तन �
 #: plugin/draw/shapes.py
 msgid "WriterAgent: Delete shape"
 msgstr "WriterAgent: आकार हटाएं"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Shapes"
+msgstr "WriterAgent: आकृतियाँ"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shapes"
+msgstr "WriterAgent: आकृतियाँ हटाएँ"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -775,8 +794,7 @@ msgstr ""
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: पंक्तियाँ या कॉलम हटाएँ"
 
-#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/calc/python/editor_context_menu.py plugin/chatbot/panel_factory.py
 #: plugin/_manifest.py
 msgid "Edit Python in Cell..."
 msgstr "सेल में पायथन संपादित करें..."
@@ -1177,57 +1195,6 @@ msgstr "(अभी तक कोई निदान नहीं)"
 msgid "(no =PY() cells on active sheet)"
 msgstr "(सक्रिय शीट पर कोई =PY() सेल नहीं)"
 
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Run Python Script..."
-msgstr "पायथन स्क्रिप्ट चलाएँ..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Insert LaTeX Math..."
-msgstr "LaTeX गणित डालें..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Text Analytics..."
-msgstr "टेक्स्ट एनालिटिक्स..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Settings"
-msgstr "सेटिंग्स"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Vision OCR Settings..."
-msgstr "Vision OCR सेटिंग्स..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Reset Python Session"
-msgstr "पायथन सत्र रीसेट करें"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run All"
-msgstr "सभी चलाएं"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run From Here"
-msgstr "यहां से चलाएं"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Stop"
-msgstr "रोकें"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
-msgid "Report bug..."
-msgstr "बग रिपोर्ट करें..."
-
 #: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
 msgid "More actions..."
 msgstr "अधिक क्रियाएं..."
@@ -1261,14 +1228,13 @@ msgstr ""
 msgid ""
 "The index itself is not a tracked change: rejecting changes does not remove "
 "it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it. Do not accept"
-" or reject it yourself."
+" that text is still in the document until the user accepts it."
 msgstr ""
-"इंडेक्स स्वयं एक ट्रैक किया गया परिवर्तन नहीं है: परिवर्तनों को अस्वीकार "
-"करने से यह हटता नहीं है। जिस टेक्स्ट को इसने प्रतिस्थापित किया है, वह "
-"उपयोगकर्ता की समीक्षा के लिए लंबित एक ट्रैक की गई विलोपन है, इसलिए वह "
+"अनुक्रमणिका (index) स्वयं एक ट्रैक किया गया परिवर्तन नहीं है: परिवर्तनों को "
+"अस्वीकार करने से यह नहीं हटता है। जिस टेक्स्ट को इसने प्रतिस्थापित किया है, "
+"वह उपयोगकर्ता की समीक्षा के लिए लंबित एक ट्रैक की गई विलोपन है, इसलिए वह "
 "टेक्स्ट तब तक दस्तावेज़ में रहता है जब तक उपयोगकर्ता उसे स्वीकार नहीं कर "
-"लेता। इसे स्वयं स्वीकार या अस्वीकार न करें।"
+"लेता।"
 
 #: plugin/writer/specialized/indexes.py
 msgid ""
@@ -1382,13 +1348,12 @@ msgstr "WriterAgent: टेक्स्ट फ़्रेम डालें"
 msgid ""
 "This text frame was inserted directly and is not tracked, but the text it "
 "replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
-"yourself. Tell the user."
+"still in the document (Ctrl+Z undoes both)."
 msgstr ""
 "यह टेक्स्ट फ़्रेम सीधे डाला गया था और ट्रैक नहीं किया गया है, लेकिन जिस "
-"टेक्स्ट को इसने बदला है वह उपयोगकर्ता की समीक्षा के लिए लंबित एक ट्रैक की गई"
-" विलोपन है, इसलिए वह टेक्स्ट अभी भी दस्तावेज़ में है (Ctrl+Z दोनों को "
-"पूर्ववत करता है)। इसे स्वयं स्वीकार या अस्वीकार न करें। उपयोगकर्ता को बताएं।"
+"टेक्स्ट को इसने प्रतिस्थापित किया है, वह उपयोगकर्ता की समीक्षा के लिए लंबित "
+"एक ट्रैक की गई विलोपन है, इसलिए वह टेक्स्ट अभी भी दस्तावेज़ में है (Ctrl+Z "
+"दोनों को पूर्ववत कर देता है)।"
 
 #: plugin/writer/specialized/textframes.py
 msgid ""
@@ -1614,6 +1579,10 @@ msgstr "WriterAgent: छवि गुण सेट करें"
 #: plugin/writer/images/images.py
 msgid "WriterAgent: Crop and highlight image"
 msgstr "WriterAgent: छवि क्रॉप करें और हाइलाइट करें"
+
+#: plugin/writer/edit_review.py
+msgid "Do not accept or reject it yourself."
+msgstr "इसे स्वयं स्वीकार या अस्वीकार न करें।"
 
 #: plugin/writer/edit_review.py
 #, python-format
@@ -2171,26 +2140,9 @@ msgstr "कॉपी किया गया!"
 msgid "Copy URL"
 msgstr "URL कॉपी करें"
 
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Extend Selection"
-msgstr "चयन का विस्तार करें"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Edit Selection"
-msgstr "चयन संपादित करें"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Convert Sheet to Python..."
-msgstr "शीट को Python में बदलें..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py
-msgid "Search Nearby Files..."
-msgstr "आस-पास की फ़ाइलें खोजें..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Toggle MCP Server"
-msgstr "MCP सर्वर टॉगल करें"
+#: plugin/chatbot/dialogs.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr "बग रिपोर्ट करें..."
 
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Running)"
@@ -2199,30 +2151,6 @@ msgstr "MCP सर्वर (चल रहा है)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP सर्वर (बंद है)"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run format tests"
-msgstr "प्रारूप परीक्षण चलाएँ"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run calc tests"
-msgstr "Calc परीक्षण चलाएँ"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run Calc API integration tests"
-msgstr "Calc API एकीकरण परीक्षण चलाएँ"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run draw tests"
-msgstr "Draw परीक्षण चलाएँ"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Evaluation Dashboard"
-msgstr "मूल्यांकन डैशबोर्ड"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Debug"
-msgstr "डिबग"
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
 msgid "[No speech detected.]"
@@ -3006,6 +2934,11 @@ msgstr ""
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "चैट इतिहास नहीं खोला जा सका। यह वार्तालाप सहेजा नहीं जाएगा।"
 
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr "सेटिंग्स"
+
 #: plugin/chatbot/dialog_views.py
 #, python-brace-format
 msgid "Failed to open Settings: {0}"
@@ -3098,6 +3031,18 @@ msgstr "ऊँचाई:"
 #: plugin/chatbot/panel_factory.py
 msgid "Width:"
 msgstr "चौड़ाई:"
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr "LaTeX गणित डालें..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr "पायथन स्क्रिप्ट चलाएँ..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr "आस-पास की फ़ाइलें खोजें..."
 
 #: plugin/chatbot/panel_factory.py
 msgid ""
@@ -3891,6 +3836,10 @@ msgstr "अनुकूलन सहायक"
 msgid "Forecast Helpers"
 msgstr "पूर्वानुमान सहायक"
 
+#: plugin/scripting/domain_registry.py
+msgid "Samples"
+msgstr "नमूने"
+
 #: plugin/scripting/session_manager.py
 msgid ""
 "This Writer document has no imported notebook registry. File → Open a "
@@ -4025,10 +3974,6 @@ msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
 msgstr ""
 "Vision सहायकों के लिए Writer, Calc, Draw, या Impress दस्तावेज़ की आवश्यकता "
 "है।"
-
-#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
-msgid "Vision helper failed."
-msgstr "Vision helper विफल रहा।"
 
 #: plugin/scripting/python_runner.py
 #, python-brace-format
@@ -4354,9 +4299,45 @@ msgstr ""
 "\n"
 "नोट: MCP सर्वर वर्तमान में पोर्ट {3} पर नहीं चल रहा है।"
 
+#: plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr "शीट को Python में बदलें..."
+
+#: plugin/_manifest.py
+msgid "Extend Selection"
+msgstr "चयन का विस्तार करें"
+
+#: plugin/_manifest.py
+msgid "Edit Selection"
+msgstr "चयन संपादित करें"
+
+#: plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr "MCP सर्वर टॉगल करें"
+
 #: plugin/_manifest.py plugin/xdl_strings.py
 msgid "MCP Server Status"
 msgstr "MCP सर्वर स्थिति"
+
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr "सभी चलाएं"
+
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr "यहां से चलाएं"
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr "रोकें"
+
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr "पायथन सत्र रीसेट करें"
+
+#: plugin/_manifest.py
+msgid "OCR settings..."
+msgstr "OCR सेटिंग्स..."
 
 #: plugin/_manifest.py
 msgid "◀ Prev"
@@ -4373,6 +4354,34 @@ msgstr "सभी स्वीकार करें"
 #: plugin/_manifest.py
 msgid "Reject all"
 msgstr "सभी अस्वीकार करें"
+
+#: plugin/_manifest.py
+msgid "Debug"
+msgstr "डिबग"
+
+#: plugin/_manifest.py
+msgid "Run format tests"
+msgstr "प्रारूप परीक्षण चलाएँ"
+
+#: plugin/_manifest.py
+msgid "Run calc tests"
+msgstr "Calc परीक्षण चलाएँ"
+
+#: plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr "Calc API एकीकरण परीक्षण चलाएँ"
+
+#: plugin/_manifest.py
+msgid "Run draw tests"
+msgstr "Draw परीक्षण चलाएँ"
+
+#: plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr "मूल्यांकन डैशबोर्ड"
+
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr "टेक्स्ट एनालिटिक्स..."
 
 #: plugin/vision/vision_preview.py
 msgid "Loading models…"
@@ -4449,6 +4458,13 @@ msgstr ""
 "छवि विज़न वर्कर को भेजने के लिए बहुत बड़ी है ({size} बाइट्स; सीमा {limit})।"
 
 #: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR engine does not support {unsupported}; used {used} instead."
+msgstr ""
+"OCR इंजन {unsupported} का समर्थन नहीं करता है; इसके बजाय {used} का उपयोग "
+"किया गया।"
+
+#: plugin/vision/vision_runner.py
 msgid "Cancelled by user."
 msgstr "उपयोगकर्ता द्वारा रद्द किया गया।"
 
@@ -4507,6 +4523,10 @@ msgid ""
 msgstr ""
 "छवि को रखा गया क्योंकि LibreOffice इसे ट्रैक किए गए परिवर्तन के रूप में "
 "हटाने को रिकॉर्ड नहीं कर सकता।"
+
+#: plugin/vision/vision_egress.py
+msgid "Vision helper failed."
+msgstr "Vision helper विफल रहा।"
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4927,10 +4947,6 @@ msgstr "☰"
 #: plugin/xdl_strings.py
 msgid "⚙"
 msgstr "⚙"
-
-#: plugin/xdl_strings.py
-msgid "🔊"
-msgstr "🔊"
 
 #: plugin/xdl_strings.py
 msgid "🔍"
@@ -5773,47 +5789,28 @@ msgstr "Monaco"
 msgid "Vision / OCR"
 msgstr "Vision / OCR"
 
-msgid "Image scale"
-msgstr "छवि स्केल"
-
-msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
-msgstr "OCR/लेआउट से पहले अपस्केल करें। छोटे स्क्रीनशॉट के लिए 2.0 आज़माएं।"
-
-msgid "Document timeout (s)"
-msgstr "दस्तावेज़ समय-सीमा (सेकंड)"
-
-msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-"इतने सेकंड के बाद एक दस्तावेज़ की Docling प्रोसेसिंग को रोकता है। PDF अब तक "
-"पूरे किए गए पृष्ठों को रखता है; छवि कोई टेक्स्ट नहीं देती है। मॉडल डाउनलोड "
-"और लोडिंग की गणना नहीं की जाती है। 0 सीमा को बंद कर देता है।"
-
 msgid "OCR engine"
 msgstr "OCR इंजन"
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
-"installed in the Python venv; Settings → Python → Test lists the installed "
-"ones."
+"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
+"the Python venv; Settings → Python → Test lists the installed ones."
 msgstr ""
-"Docling द्वारा उपयोग किया जाने वाला OCR इंजन। RapidOCR (ONNX) को छोड़कर "
-"प्रत्येक इंजन को Python venv में स्थापित होना चाहिए; सेटिंग्स → Python → "
-"टेस्ट स्थापित इंजनों की सूची दिखाता है।"
+"OCR इंजन जिसका Docling उपयोग करता है। RapidOCR को छोड़कर प्रत्येक इंजन को "
+"Python venv में स्थापित किया जाना चाहिए; सेटिंग्स → Python → टेस्ट स्थापित "
+"इंजनों की सूची दिखाता है।"
 
-msgid "RapidOCR (ONNX, default)"
-msgstr "RapidOCR (ONNX, डिफ़ॉल्ट)"
+msgid "RapidOCR (default)"
+msgstr "RapidOCR (डिफ़ॉल्ट)"
 
-msgid "RapidOCR (OpenVINO)"
-msgstr "RapidOCR (OpenVINO)"
+msgid "RapidOCR on OpenVINO"
+msgstr "OpenVINO पर RapidOCR"
 
-msgid "RapidOCR (PaddlePaddle)"
-msgstr "RapidOCR (PaddlePaddle)"
+msgid "RapidOCR on PaddlePaddle"
+msgstr "PaddlePaddle पर RapidOCR"
 
-msgid "RapidOCR (PyTorch)"
-msgstr "RapidOCR (PyTorch)"
+msgid "RapidOCR on PyTorch"
+msgstr "PyTorch पर RapidOCR"
 
 msgid "EasyOCR"
 msgstr "EasyOCR"
@@ -5827,39 +5824,45 @@ msgstr "Apple Vision (macOS)"
 msgid "NVIDIA Nemotron OCR (Linux, CUDA)"
 msgstr "NVIDIA Nemotron OCR (Linux, CUDA)"
 
-msgid "OCR language"
-msgstr "OCR भाषा"
+msgid "Quality"
+msgstr "गुणवत्ता"
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. Docling engines "
-"read every code; the Paddle engine reads the first. Empty uses the language "
-"of the image or of LibreOffice."
+"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
+" model (some languages have one model size); Apple Vision uses its fast or "
+"accurate mode. Other engines ignore it."
 msgstr ""
-"भाषा कोड जैसे en, de या zh-TW, अल्पविराम से अलग किए गए। Docling इंजन हर कोड "
-"को पढ़ते हैं; Paddle इंजन पहले कोड को पढ़ता है। खाली छोड़ने पर छवि या "
-"LibreOffice की भाषा का उपयोग होता है।"
+"गति बनाम सटीकता (डिफ़ॉल्ट संतुलित)। RapidOCR छोटे या बड़े मॉडल का उपयोग करता"
+" है (कुछ भाषाओं में केवल एक मॉडल आकार होता है); Apple Vision अपने तेज़ या "
+"सटीक मोड का उपयोग करता है। अन्य इंजन इसे अनदेखा करते हैं।"
 
-msgid "Device"
-msgstr "डिवाइस"
+msgid "Fast"
+msgstr "तेज़"
+
+msgid "Balanced"
+msgstr "संतुलित"
+
+msgid "Accurate"
+msgstr "सटीक"
+
+msgid "Fix rotated text"
+msgstr "घूमे हुए टेक्स्ट को ठीक करें"
 
 msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works."
+"Reads a sideways or upside-down region again the right way up. RapidOCR "
+"only; Tesseract always does this, and the other engines cannot. Can be "
+"slower on images that read badly."
 msgstr ""
-"Docling के मॉडल के लिए हार्डवेयर। Auto विकल्प GPU मिलने पर उसका उपयोग करता "
-"है; CPU हमेशा काम करता है।"
+"तिरछे या उल्टे क्षेत्र को फिर से सीधा करके पढ़ता है। केवल RapidOCR के लिए; "
+"Tesseract हमेशा ऐसा करता है, और अन्य इंजन ऐसा नहीं कर सकते। खराब तरीके से "
+"पढ़े जाने वाले चित्रों पर यह धीमा हो सकता है।"
 
-msgid "Auto"
-msgstr "Auto"
+msgid "Delete image after OCR"
+msgstr "OCR के बाद इमेज हटाएं"
 
-msgid "CPU"
-msgstr "CPU"
-
-msgid "CUDA"
-msgstr "CUDA"
-
-msgid "MPS"
-msgstr "MPS"
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr "OCR द्वारा सामग्री डालने के बाद दस्तावेज़ से स्रोत इमेज को हटा दें।"
 
 msgid "OCR confidence threshold"
 msgstr "OCR कॉन्फिडेंस थ्रेशोल्ड"
@@ -5878,33 +5881,25 @@ msgstr "तालिका निष्कर्षण मोड"
 msgid "Accurate (default)"
 msgstr "सटीक (डिफ़ॉल्ट)"
 
-msgid "Fast"
-msgstr "तेज़"
-
 msgid "Table cell matching"
 msgstr "तालिका सेल मिलान"
 
-msgid "Align detected table cells with content (extract_structure)."
+msgid ""
+"Snap detected table cells to the text found by OCR. Turn off if cell text "
+"lands in the wrong column."
 msgstr ""
-"पता लगाए गए तालिका सेल को सामग्री के साथ संरेखित करें (extract_structure)।"
-
-msgid "Keep orphan text clusters"
-msgstr "अनाथ टेक्स्ट क्लस्टर रखें"
-
-msgid "Group unassigned text into clusters for messy layouts."
-msgstr ""
-"अव्यवस्थित लेआउट के लिए बिना असाइन किए गए टेक्स्ट को क्लस्टर में समूहित "
-"करें।"
+"OCR द्वारा पाए गए टेक्स्ट के साथ टेबल सेल को स्नैप करें। यदि सेल का टेक्स्ट "
+"गलत कॉलम में आता है तो इसे बंद कर दें।"
 
 msgid "Document insert mode"
 msgstr "दस्तावेज़ सम्मिलित मोड"
 
 msgid ""
-"html = Docling HTML import (default). structured = bbox column layout in "
-"Writer; native Calc cells for extract_structure tables."
+"Standard HTML imports Docling's HTML. Structured places text by position in "
+"Writer and fills real cells in Calc."
 msgstr ""
-"html = Docling HTML आयात (डिफ़ॉल्ट)। structured = Writer में bbox कॉलम "
-"लेआउट; extract_structure तालिकाओं के लिए नेटिव Calc सेल।"
+"Standard HTML, Docling के HTML को इम्पोर्ट करता है। Structured, Writer में "
+"स्थिति के अनुसार टेक्स्ट रखता है और Calc में वास्तविक सेल भरता है।"
 
 msgid "Standard HTML"
 msgstr "मानक HTML"
@@ -5912,12 +5907,40 @@ msgstr "मानक HTML"
 msgid "Structured (layout / cell grid)"
 msgstr "संरचित (लेआउट / सेल ग्रिड)"
 
-msgid "Delete image after OCR"
-msgstr "OCR के बाद इमेज हटाएं"
+msgid "Document timeout (s)"
+msgstr "दस्तावेज़ समय-सीमा (सेकंड)"
 
 msgid ""
-"Remove the source image from the document after OCR inserts its content."
-msgstr "OCR द्वारा सामग्री डालने के बाद दस्तावेज़ से स्रोत इमेज को हटा दें।"
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
+msgstr ""
+"इतने सेकंड के बाद एक दस्तावेज़ की Docling प्रोसेसिंग को रोकता है। PDF अब तक "
+"पूरे किए गए पृष्ठों को रखता है; छवि कोई टेक्स्ट नहीं देती है। मॉडल डाउनलोड "
+"और लोडिंग की गणना नहीं की जाती है। 0 सीमा को बंद कर देता है।"
+
+msgid "Device"
+msgstr "डिवाइस"
+
+msgid ""
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
+msgstr ""
+"Docling के मॉडल के लिए हार्डवेयर। Auto तब GPU का उपयोग करता है जब Docling को"
+" वह मिलता है; CPU हमेशा काम करता है। MPS Apple सिलिकॉन है; CUDA के लिए "
+"NVIDIA GPU की आवश्यकता होती है।"
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "MPS"
+msgstr "MPS"
 
 msgid "Layout model"
 msgstr "लेआउट मॉडल"
@@ -5927,6 +5950,16 @@ msgstr "हेरोन (डिफ़ॉल्ट)"
 
 msgid "Egret large (slower, complex docs)"
 msgstr "Egret large (धीमा, जटिल दस्तावेज़)"
+
+msgid "Keep orphan text clusters"
+msgstr "अनाथ टेक्स्ट क्लस्टर रखें"
+
+msgid ""
+"Keep text the layout model did not assign to any block. Turn off to drop "
+"stray marks and page furniture."
+msgstr ""
+"उस टेक्स्ट को रखें जिसे लेआउट मॉडल ने किसी ब्लॉक को असाइन नहीं किया है। "
+"आवारा निशानों और पेज फर्नीचर को हटाने के लिए इसे बंद कर दें।"
 
 msgid "Extract formulas (LaTeX)"
 msgstr "सूत्र निकालें (LaTeX)"
@@ -5938,46 +5971,9 @@ msgstr ""
 msgid "Code block enrichment"
 msgstr "कोड ब्लॉक संवर्धन"
 
-msgid "Specialized OCR for code/terminal screenshots."
-msgstr "कोड/टर्मिनल स्क्रीनशॉट के लिए विशेष OCR।"
-
-msgid "RapidOCR model size"
-msgstr "RapidOCR मॉडल का आकार"
-
 msgid ""
-"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
-"is fastest and has no Japanese model; medium is the most accurate."
+"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
+"models on first use and is slower."
 msgstr ""
-"PP-OCRv6 भाषाओं के लिए RapidOCR मॉडल का आकार; अन्य भाषाएं इसे अनदेखा करती "
-"हैं। Tiny सबसे तेज़ है और इसमें जापानी मॉडल नहीं है; medium सबसे सटीक है।"
-
-msgid "Tiny"
-msgstr "Tiny"
-
-msgid "Small (default)"
-msgstr "Small (डिफ़ॉल्ट)"
-
-msgid "Medium"
-msgstr "मध्यम"
-
-msgid "Fix rotated text (RapidOCR)"
-msgstr "घुमाए गए टेक्स्ट को ठीक करें (RapidOCR)"
-
-msgid ""
-"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
-"read confidently. Fixes sideways scans; costs time only on poor reads. "
-"Applies to the RapidOCR engines."
-msgstr ""
-"जब आधे से कम पंक्तियाँ स्पष्ट रूप से पढ़ी जा सकें, तो 90, 180 और 270 डिग्री "
-"पर क्षेत्र को पुनः पढ़ें। यह तिरछे स्कैन को ठीक करता है; केवल खराब रीड पर "
-"समय लेता है। यह RapidOCR इंजन पर लागू होता है।"
-
-msgid "Apple Vision recognition"
-msgstr "Apple Vision पहचान"
-
-msgid ""
-"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
-" languages."
-msgstr ""
-"केवल Apple Vision (macOS)। 'Fast' विकल्प तेज़ है लेकिन कम सटीक है और कम "
-"भाषाएँ पढ़ता है।"
+"कोड/टर्मिनल स्क्रीनशॉट के लिए विशेष OCR। ऑप्ट-इन; पहली बार उपयोग करने पर "
+"अतिरिक्त VLM मॉडल डाउनलोड करता है और यह धीमा है।"

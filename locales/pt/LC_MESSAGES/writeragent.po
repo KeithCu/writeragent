@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 15:24-0500\n"
+"POT-Creation-Date: 2026-12-02 14:45-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Portuguese <LL@li.org>\n"
@@ -82,6 +82,17 @@ msgstr ""
 #: plugin/doc/specialized_base.py
 msgid "Running local OCR on selected image(s)..."
 msgstr "A executar OCR local na(s) imagem(ns) selecionada(s)..."
+
+#: plugin/doc/compound_undo.py
+msgid ""
+"LibreOffice is not recording undo for this document, so nothing was changed."
+" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+"LibreOffice's Expert Configuration to at least 1."
+msgstr ""
+"O LibreOffice não está a gravar o histórico de anulações para este "
+"documento, pelo que nada foi alterado. Guarde, feche e reabra o documento; "
+"se continuar a falhar, defina o número de passos de anulação na Configuração"
+" Avançada do LibreOffice para pelo menos 1."
 
 #: plugin/doc/undo.py
 msgid "Resolve agent changes"
@@ -268,6 +279,14 @@ msgstr "Também não é uma alteração monitorada."
 #: plugin/draw/shapes.py
 msgid "WriterAgent: Delete shape"
 msgstr "WriterAgent: Eliminar forma"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Shapes"
+msgstr "WriterAgent: Formas"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shapes"
+msgstr "WriterAgent: Eliminar formas"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -782,8 +801,7 @@ msgstr ""
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Eliminar linhas ou colunas"
 
-#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/calc/python/editor_context_menu.py plugin/chatbot/panel_factory.py
 #: plugin/_manifest.py
 msgid "Edit Python in Cell..."
 msgstr "Editar Python na célula..."
@@ -1193,57 +1211,6 @@ msgstr "(ainda sem diagnósticos)"
 msgid "(no =PY() cells on active sheet)"
 msgstr "(nenhuma célula =PY() na planilha ativa)"
 
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Run Python Script..."
-msgstr "Executar script Python..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Insert LaTeX Math..."
-msgstr "Inserir fórmula LaTeX..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Text Analytics..."
-msgstr "Análise de texto..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Settings"
-msgstr "Configurações"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Vision OCR Settings..."
-msgstr "Definições de OCR Vision..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Reset Python Session"
-msgstr "Repor sessão Python"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run All"
-msgstr "Executar Tudo"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run From Here"
-msgstr "Executar a partir daqui"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Stop"
-msgstr "Parar"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
-msgid "Report bug..."
-msgstr "Comunicar erro..."
-
 #: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
 msgid "More actions..."
 msgstr "Mais ações..."
@@ -1277,13 +1244,12 @@ msgstr ""
 msgid ""
 "The index itself is not a tracked change: rejecting changes does not remove "
 "it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it. Do not accept"
-" or reject it yourself."
+" that text is still in the document until the user accepts it."
 msgstr ""
 "O índice em si não é uma alteração registada: rejeitar alterações não o "
 "remove. O texto que substituiu é uma eliminação registada pendente de "
-"revisão pelo utilizador, pelo que esse texto ainda se encontra no documento "
-"até que o utilizador o aceite. Não aceite nem rejeite o texto você mesmo."
+"revisão pelo utilizador, pelo que esse texto permanece no documento até que "
+"o utilizador o aceite."
 
 #: plugin/writer/specialized/indexes.py
 msgid ""
@@ -1395,13 +1361,11 @@ msgstr "WriterAgent: Inserir caixa de texto"
 msgid ""
 "This text frame was inserted directly and is not tracked, but the text it "
 "replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
-"yourself. Tell the user."
+"still in the document (Ctrl+Z undoes both)."
 msgstr ""
-"Esta caixa de texto foi inserida diretamente e não está sendo rastreada, mas"
-" o texto que ela substituiu é uma exclusão rastreada pendente de revisão "
-"pelo usuário, portanto, esse texto ainda está no documento (Ctrl+Z desfaz "
-"ambos). Não aceite nem rejeite você mesmo. Informe o usuário."
+"Esta moldura de texto foi inserida diretamente e não é registada, mas o "
+"texto que substituiu é uma eliminação registada pendente de revisão pelo "
+"utilizador, pelo que esse texto permanece no documento (Ctrl+Z anula ambos)."
 
 #: plugin/writer/specialized/textframes.py
 msgid ""
@@ -1624,6 +1588,10 @@ msgstr "WriterAgent: Definir propriedades da imagem"
 #: plugin/writer/images/images.py
 msgid "WriterAgent: Crop and highlight image"
 msgstr "WriterAgent: Cortar e destacar imagem"
+
+#: plugin/writer/edit_review.py
+msgid "Do not accept or reject it yourself."
+msgstr "Não aceite nem rejeite manualmente."
 
 #: plugin/writer/edit_review.py
 #, python-format
@@ -2186,26 +2154,9 @@ msgstr "Copiado!"
 msgid "Copy URL"
 msgstr "Copiar URL"
 
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Extend Selection"
-msgstr "Expandir seleção"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Edit Selection"
-msgstr "Editar seleção"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Convert Sheet to Python..."
-msgstr "Converter folha para Python..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py
-msgid "Search Nearby Files..."
-msgstr "Pesquisar arquivos próximos..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Toggle MCP Server"
-msgstr "Alternar servidor MCP"
+#: plugin/chatbot/dialogs.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr "Comunicar erro..."
 
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Running)"
@@ -2214,30 +2165,6 @@ msgstr "Servidor MCP (Em execução)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "Servidor MCP (Parado)"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run format tests"
-msgstr "Executar testes de formato"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run calc tests"
-msgstr "Executar testes do Calc"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run Calc API integration tests"
-msgstr "Executar testes de integração da API do Calc"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run draw tests"
-msgstr "Executar testes do Draw"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Evaluation Dashboard"
-msgstr "Painel de avaliação"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Debug"
-msgstr "Depurar"
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
 msgid "[No speech detected.]"
@@ -3032,6 +2959,11 @@ msgstr ""
 "Não foi possível abrir o histórico de conversação. Esta conversação não será"
 " guardada."
 
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr "Configurações"
+
 #: plugin/chatbot/dialog_views.py
 #, python-brace-format
 msgid "Failed to open Settings: {0}"
@@ -3124,6 +3056,18 @@ msgstr "Altura:"
 #: plugin/chatbot/panel_factory.py
 msgid "Width:"
 msgstr "Largura:"
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr "Inserir fórmula LaTeX..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr "Executar script Python..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr "Pesquisar arquivos próximos..."
 
 #: plugin/chatbot/panel_factory.py
 msgid ""
@@ -3918,6 +3862,10 @@ msgstr "Auxiliares de otimização"
 msgid "Forecast Helpers"
 msgstr "Auxiliares de previsão"
 
+#: plugin/scripting/domain_registry.py
+msgid "Samples"
+msgstr "Exemplos"
+
 #: plugin/scripting/session_manager.py
 msgid ""
 "This Writer document has no imported notebook registry. File → Open a "
@@ -4051,10 +3999,6 @@ msgstr "Viz '{helper}' concluído. {msg}"
 msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
 msgstr ""
 "Os auxiliares de visão requerem um documento Writer, Calc, Draw ou Impress."
-
-#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
-msgid "Vision helper failed."
-msgstr "O assistente de visão falhou."
 
 #: plugin/scripting/python_runner.py
 #, python-brace-format
@@ -4382,9 +4326,45 @@ msgstr ""
 "\n"
 "Nota: O servidor MCP não está sendo executado na porta {3}."
 
+#: plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr "Converter folha para Python..."
+
+#: plugin/_manifest.py
+msgid "Extend Selection"
+msgstr "Expandir seleção"
+
+#: plugin/_manifest.py
+msgid "Edit Selection"
+msgstr "Editar seleção"
+
+#: plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr "Alternar servidor MCP"
+
 #: plugin/_manifest.py plugin/xdl_strings.py
 msgid "MCP Server Status"
 msgstr "Status do servidor MCP"
+
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr "Executar Tudo"
+
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr "Executar a partir daqui"
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr "Parar"
+
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr "Repor sessão Python"
+
+#: plugin/_manifest.py
+msgid "OCR settings..."
+msgstr "Definições de OCR..."
 
 #: plugin/_manifest.py
 msgid "◀ Prev"
@@ -4401,6 +4381,34 @@ msgstr "Aceitar tudo"
 #: plugin/_manifest.py
 msgid "Reject all"
 msgstr "Rejeitar tudo"
+
+#: plugin/_manifest.py
+msgid "Debug"
+msgstr "Depurar"
+
+#: plugin/_manifest.py
+msgid "Run format tests"
+msgstr "Executar testes de formato"
+
+#: plugin/_manifest.py
+msgid "Run calc tests"
+msgstr "Executar testes do Calc"
+
+#: plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr "Executar testes de integração da API do Calc"
+
+#: plugin/_manifest.py
+msgid "Run draw tests"
+msgstr "Executar testes do Draw"
+
+#: plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr "Painel de avaliação"
+
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr "Análise de texto..."
 
 #: plugin/vision/vision_preview.py
 msgid "Loading models…"
@@ -4478,6 +4486,13 @@ msgstr ""
 "limite {limit})."
 
 #: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR engine does not support {unsupported}; used {used} instead."
+msgstr ""
+"O motor de OCR não suporta {unsupported}; foi utilizado {used} em "
+"alternativa."
+
+#: plugin/vision/vision_runner.py
 msgid "Cancelled by user."
 msgstr "Cancelado pelo usuário."
 
@@ -4534,6 +4549,10 @@ msgid ""
 msgstr ""
 "Imagem mantida porque o LibreOffice não consegue registar a sua eliminação "
 "como uma alteração controlada."
+
+#: plugin/vision/vision_egress.py
+msgid "Vision helper failed."
+msgstr "O assistente de visão falhou."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4955,10 +4974,6 @@ msgstr "☰"
 #: plugin/xdl_strings.py
 msgid "⚙"
 msgstr "⚙"
-
-#: plugin/xdl_strings.py
-msgid "🔊"
-msgstr "🔊"
 
 #: plugin/xdl_strings.py
 msgid "🔍"
@@ -5807,50 +5822,28 @@ msgstr "Monaco"
 msgid "Vision / OCR"
 msgstr "Visão / OCR"
 
-msgid "Image scale"
-msgstr "Escala da imagem"
-
-msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
-msgstr ""
-"Aumentar escala antes de OCR/layout. Tente 2.0 para capturas de tela "
-"pequenas."
-
-msgid "Document timeout (s)"
-msgstr "Tempo limite do documento (s)"
-
-msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-"Interrompe o processamento do Docling de um documento após este número de "
-"segundos. Um PDF mantém as páginas concluídas até ao momento; uma imagem não"
-" fornece texto. O descarregamento e carregamento do modelo não contam. 0 "
-"desativa o limite."
-
 msgid "OCR engine"
 msgstr "Motor de OCR"
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
-"installed in the Python venv; Settings → Python → Test lists the installed "
-"ones."
+"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
+"the Python venv; Settings → Python → Test lists the installed ones."
 msgstr ""
-"Motor de OCR utilizado pelo Docling. Todos os motores, exceto o RapidOCR "
-"(ONNX), devem estar instalados no venv Python; Definições → Python → Testar "
-"lista os instalados."
+"Motor de OCR utilizado pelo Docling. Todos os motores, exceto o RapidOCR, "
+"devem ser instalados no venv Python; Definições → Python → Testar lista os "
+"que estão instalados."
 
-msgid "RapidOCR (ONNX, default)"
-msgstr "RapidOCR (ONNX, predefinido)"
+msgid "RapidOCR (default)"
+msgstr "RapidOCR (padrão)"
 
-msgid "RapidOCR (OpenVINO)"
-msgstr "RapidOCR (OpenVINO)"
+msgid "RapidOCR on OpenVINO"
+msgstr "RapidOCR no OpenVINO"
 
-msgid "RapidOCR (PaddlePaddle)"
-msgstr "RapidOCR (PaddlePaddle)"
+msgid "RapidOCR on PaddlePaddle"
+msgstr "RapidOCR no PaddlePaddle"
 
-msgid "RapidOCR (PyTorch)"
-msgstr "RapidOCR (PyTorch)"
+msgid "RapidOCR on PyTorch"
+msgstr "RapidOCR no PyTorch"
 
 msgid "EasyOCR"
 msgstr "EasyOCR"
@@ -5864,39 +5857,46 @@ msgstr "Apple Vision (macOS)"
 msgid "NVIDIA Nemotron OCR (Linux, CUDA)"
 msgstr "NVIDIA Nemotron OCR (Linux, CUDA)"
 
-msgid "OCR language"
-msgstr "Idioma de OCR"
+msgid "Quality"
+msgstr "Qualidade"
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. Docling engines "
-"read every code; the Paddle engine reads the first. Empty uses the language "
-"of the image or of LibreOffice."
+"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
+" model (some languages have one model size); Apple Vision uses its fast or "
+"accurate mode. Other engines ignore it."
 msgstr ""
-"Códigos de idioma como en, de ou zh-TW, separados por vírgula. Os motores "
-"Docling leem todos os códigos; o motor Paddle lê o primeiro. Se vazio, "
-"utiliza o idioma da imagem ou do LibreOffice."
+"Velocidade versus precisão (padrão Equilibrado). O RapidOCR usa um modelo "
+"menor ou maior (alguns idiomas possuem apenas um tamanho de modelo); o Apple"
+" Vision usa seu modo rápido ou preciso. Outros motores ignoram esta opção."
 
-msgid "Device"
-msgstr "Dispositivo"
+msgid "Fast"
+msgstr "Rápido"
+
+msgid "Balanced"
+msgstr "Equilibrado"
+
+msgid "Accurate"
+msgstr "Preciso"
+
+msgid "Fix rotated text"
+msgstr "Corrigir texto rotacionado"
 
 msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works."
+"Reads a sideways or upside-down region again the right way up. RapidOCR "
+"only; Tesseract always does this, and the other engines cannot. Can be "
+"slower on images that read badly."
 msgstr ""
-"Hardware para os modelos do Docling. Auto utiliza uma GPU quando o Docling a"
-" encontra; CPU funciona sempre."
+"Lê novamente uma região lateral ou de cabeça para baixo na orientação "
+"correta. Apenas para RapidOCR; o Tesseract sempre faz isso e os outros "
+"motores não conseguem. Pode ser mais lento em imagens com leitura difícil."
 
-msgid "Auto"
-msgstr "Auto"
+msgid "Delete image after OCR"
+msgstr "Eliminar imagem após OCR"
 
-msgid "CPU"
-msgstr "CPU"
-
-msgid "CUDA"
-msgstr "CUDA"
-
-msgid "MPS"
-msgstr "MPS"
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Remover a imagem de origem do documento após o OCR inserir o seu conteúdo."
 
 msgid "OCR confidence threshold"
 msgstr "Limiar de confiança de OCR"
@@ -5914,31 +5914,25 @@ msgstr "Modo de extração de tabela"
 msgid "Accurate (default)"
 msgstr "Preciso (padrão)"
 
-msgid "Fast"
-msgstr "Rápido"
-
 msgid "Table cell matching"
 msgstr "Correspondência de células de tabela"
 
-msgid "Align detected table cells with content (extract_structure)."
+msgid ""
+"Snap detected table cells to the text found by OCR. Turn off if cell text "
+"lands in the wrong column."
 msgstr ""
-"Alinhar células de tabela detectadas com o conteúdo (extract_structure)."
-
-msgid "Keep orphan text clusters"
-msgstr "Manter clusters de texto órfãos"
-
-msgid "Group unassigned text into clusters for messy layouts."
-msgstr "Agrupar texto não atribuído em clusters para layouts desorganizados."
+"Ajustar células de tabela detetadas ao texto encontrado por OCR. Desative se"
+" o texto da célula ficar na coluna errada."
 
 msgid "Document insert mode"
 msgstr "Modo de inserção de documento"
 
 msgid ""
-"html = Docling HTML import (default). structured = bbox column layout in "
-"Writer; native Calc cells for extract_structure tables."
+"Standard HTML imports Docling's HTML. Structured places text by position in "
+"Writer and fills real cells in Calc."
 msgstr ""
-"html = Importação HTML Docling (padrão). structured = layout de coluna bbox "
-"no Writer; células nativas do Calc para tabelas extract_structure."
+"O HTML padrão importa o HTML do Docling. O estruturado coloca o texto por "
+"posição no Writer e preenche células reais no Calc."
 
 msgid "Standard HTML"
 msgstr "HTML padrão"
@@ -5946,13 +5940,41 @@ msgstr "HTML padrão"
 msgid "Structured (layout / cell grid)"
 msgstr "Estruturado (layout / grade de células)"
 
-msgid "Delete image after OCR"
-msgstr "Eliminar imagem após OCR"
+msgid "Document timeout (s)"
+msgstr "Tempo limite do documento (s)"
 
 msgid ""
-"Remove the source image from the document after OCR inserts its content."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Remover a imagem de origem do documento após o OCR inserir o seu conteúdo."
+"Interrompe o processamento do Docling de um documento após este número de "
+"segundos. Um PDF mantém as páginas concluídas até ao momento; uma imagem não"
+" fornece texto. O descarregamento e carregamento do modelo não contam. 0 "
+"desativa o limite."
+
+msgid "Device"
+msgstr "Dispositivo"
+
+msgid ""
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
+msgstr ""
+"Hardware para os modelos do Docling. O modo Automático usa uma GPU quando o "
+"Docling a encontra; a CPU funciona sempre. MPS é para Apple Silicon; CUDA "
+"requer uma GPU NVIDIA."
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "MPS"
+msgstr "MPS"
 
 msgid "Layout model"
 msgstr "Modelo de layout"
@@ -5962,6 +5984,16 @@ msgstr "Heron (padrão)"
 
 msgid "Egret large (slower, complex docs)"
 msgstr "Egret large (mais lento, documentos complexos)"
+
+msgid "Keep orphan text clusters"
+msgstr "Manter clusters de texto órfãos"
+
+msgid ""
+"Keep text the layout model did not assign to any block. Turn off to drop "
+"stray marks and page furniture."
+msgstr ""
+"Manter o texto que o modelo de esquema não atribuiu a nenhum bloco. Desative"
+" para descartar marcas dispersas e elementos de página."
 
 msgid "Extract formulas (LaTeX)"
 msgstr "Extrair fórmulas (LaTeX)"
@@ -5973,47 +6005,9 @@ msgstr ""
 msgid "Code block enrichment"
 msgstr "Enriquecimento de blocos de código"
 
-msgid "Specialized OCR for code/terminal screenshots."
-msgstr "OCR especializado para capturas de ecrã de código/terminal."
-
-msgid "RapidOCR model size"
-msgstr "Tamanho do modelo RapidOCR"
-
 msgid ""
-"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
-"is fastest and has no Japanese model; medium is the most accurate."
+"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
+"models on first use and is slower."
 msgstr ""
-"Tamanho do modelo RapidOCR para idiomas PP-OCRv6; outros idiomas ignoram. "
-"\"Tiny\" é o mais rápido e não possui modelo para japonês; \"medium\" é o "
-"mais preciso."
-
-msgid "Tiny"
-msgstr "Tiny"
-
-msgid "Small (default)"
-msgstr "Small (predefinição)"
-
-msgid "Medium"
-msgstr "Médio"
-
-msgid "Fix rotated text (RapidOCR)"
-msgstr "Corrigir texto rotacionado (RapidOCR)"
-
-msgid ""
-"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
-"read confidently. Fixes sideways scans; costs time only on poor reads. "
-"Applies to the RapidOCR engines."
-msgstr ""
-"Releia uma região a 90, 180 e 270 graus quando menos da metade de suas "
-"linhas forem lidas com confiança. Corrige digitalizações laterais; consome "
-"tempo apenas em leituras ruins. Aplica-se aos mecanismos RapidOCR."
-
-msgid "Apple Vision recognition"
-msgstr "Reconhecimento Apple Vision"
-
-msgid ""
-"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
-" languages."
-msgstr ""
-"Apenas Apple Vision (macOS). Rápido é mais veloz, mas menos preciso e lê "
-"menos idiomas."
+"OCR especializado para capturas de ecrã de código/terminal. Opcional; "
+"transfere modelos VLM adicionais na primeira utilização e é mais lento."

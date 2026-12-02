@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 15:24-0500\n"
+"POT-Creation-Date: 2026-12-02 14:45-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Hungarian <LL@li.org>\n"
@@ -83,6 +83,17 @@ msgstr ""
 #: plugin/doc/specialized_base.py
 msgid "Running local OCR on selected image(s)..."
 msgstr "Helyi OCR futtatása a kijelölt képen/képeken..."
+
+#: plugin/doc/compound_undo.py
+msgid ""
+"LibreOffice is not recording undo for this document, so nothing was changed."
+" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+"LibreOffice's Expert Configuration to at least 1."
+msgstr ""
+"A LibreOffice nem rögzíti a visszavonási lépéseket ehhez a dokumentumhoz, "
+"így semmi sem változott. Mentse, zárja be, majd nyissa meg újra a "
+"dokumentumot; ha továbbra sem működik, állítsa a LibreOffice szakértői "
+"beállításaiban a Visszavonás/Lépések értékét legalább 1-re."
 
 #: plugin/doc/undo.py
 msgid "Resolve agent changes"
@@ -269,6 +280,14 @@ msgstr "Ez szintén nem követett módosítás."
 #: plugin/draw/shapes.py
 msgid "WriterAgent: Delete shape"
 msgstr "WriterAgent: Alakzat törlése"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Shapes"
+msgstr "WriterAgent: Alakzatok"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shapes"
+msgstr "WriterAgent: Alakzatok törlése"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -784,8 +803,7 @@ msgstr ""
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Sorok vagy oszlopok törlése"
 
-#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/calc/python/editor_context_menu.py plugin/chatbot/panel_factory.py
 #: plugin/_manifest.py
 msgid "Edit Python in Cell..."
 msgstr "Python szerkesztése cellában..."
@@ -1193,57 +1211,6 @@ msgstr "(még nincsenek diagnosztikai adatok)"
 msgid "(no =PY() cells on active sheet)"
 msgstr "(nincs =PY() cella az aktív munkalapon)"
 
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Run Python Script..."
-msgstr "Python-szkript futtatása..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Insert LaTeX Math..."
-msgstr "LaTeX-képlet beszúrása..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Text Analytics..."
-msgstr "Szövegelemzés..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Settings"
-msgstr "Beállítások"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Vision OCR Settings..."
-msgstr "Vision OCR beállítások..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Reset Python Session"
-msgstr "Python-munkamenet alaphelyzetbe állítása"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run All"
-msgstr "Összes futtatása"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run From Here"
-msgstr "Futtatás innen"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Stop"
-msgstr "Leállítás"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
-msgid "Report bug..."
-msgstr "Hibabejelentés..."
-
 #: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
 msgid "More actions..."
 msgstr "További műveletek..."
@@ -1277,13 +1244,12 @@ msgstr ""
 msgid ""
 "The index itself is not a tracked change: rejecting changes does not remove "
 "it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it. Do not accept"
-" or reject it yourself."
+" that text is still in the document until the user accepts it."
 msgstr ""
-"Maga a tárgymutató nem követett módosítás: a módosítások elutasítása nem "
-"távolítja el. Az általa lecserélt szöveg egy felhasználói felülvizsgálatra "
-"váró követett törlés, így az a szöveg mindaddig a dokumentumban marad, amíg "
-"a felhasználó el nem fogadja azt. Ne fogadja el vagy utasítsa el saját maga."
+"Maga a tárgymutató nem követett módosítás: a módosítások elvetése nem "
+"távolítja el. Az általa lecserélt szöveg egy követett törlés, amely a "
+"felhasználó jóváhagyására vár, így a szöveg mindaddig a dokumentumban marad,"
+" amíg a felhasználó el nem fogadja azt."
 
 #: plugin/writer/specialized/indexes.py
 msgid ""
@@ -1395,14 +1361,12 @@ msgstr "WriterAgent: Szövegkeret beszúrása"
 msgid ""
 "This text frame was inserted directly and is not tracked, but the text it "
 "replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
-"yourself. Tell the user."
+"still in the document (Ctrl+Z undoes both)."
 msgstr ""
-"Ez a szövegkeret közvetlenül lett beszúrva, és nincs nyomon követve, de az "
-"általa lecserélt szöveg egy nyomon követett törlés, amely a felhasználó "
-"jóváhagyására vár, így az a szöveg továbbra is a dokumentumban van (a Ctrl+Z"
-" mindkettőt visszavonja). Ne fogadja el vagy utasítsa el saját maga. "
-"Tájékoztassa a felhasználót."
+"Ez a szövegkeret közvetlenül lett beszúrva és nincs követve, de az általa "
+"lecserélt szöveg egy követett törlés, amely a felhasználó jóváhagyására vár,"
+" így a szöveg továbbra is a dokumentumban van (a Ctrl+Z mindkettőt "
+"visszavonja)."
 
 #: plugin/writer/specialized/textframes.py
 msgid ""
@@ -1628,6 +1592,10 @@ msgstr "WriterAgent: Képtulajdonságok beállítása"
 #: plugin/writer/images/images.py
 msgid "WriterAgent: Crop and highlight image"
 msgstr "WriterAgent: Kép vágása és kiemelése"
+
+#: plugin/writer/edit_review.py
+msgid "Do not accept or reject it yourself."
+msgstr "Ne fogadja el vagy vesse el saját maga."
 
 #: plugin/writer/edit_review.py
 #, python-format
@@ -2184,26 +2152,9 @@ msgstr "Másolva!"
 msgid "Copy URL"
 msgstr "URL másolása"
 
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Extend Selection"
-msgstr "Kijelölés kiterjesztése"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Edit Selection"
-msgstr "Kijelölés szerkesztése"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Convert Sheet to Python..."
-msgstr "Munkalap konvertálása Pythonra..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py
-msgid "Search Nearby Files..."
-msgstr "Keresés a közeli fájlokban..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Toggle MCP Server"
-msgstr "MCP-kiszolgáló váltása"
+#: plugin/chatbot/dialogs.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr "Hibabejelentés..."
 
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Running)"
@@ -2212,30 +2163,6 @@ msgstr "MCP-kiszolgáló (fut)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "MCP-kiszolgáló (leállítva)"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run format tests"
-msgstr "Formázási tesztek futtatása"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run calc tests"
-msgstr "Calc-tesztek futtatása"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run Calc API integration tests"
-msgstr "Calc API-integrációs tesztek futtatása"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run draw tests"
-msgstr "Draw-tesztek futtatása"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Evaluation Dashboard"
-msgstr "Értékelési irányítópult"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Debug"
-msgstr "Hibakeresés"
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
 msgid "[No speech detected.]"
@@ -3026,6 +2953,11 @@ msgstr ""
 "A csevegési előzményeket nem sikerült megnyitni. Ez a beszélgetés nem lesz "
 "elmentve."
 
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr "Beállítások"
+
 #: plugin/chatbot/dialog_views.py
 #, python-brace-format
 msgid "Failed to open Settings: {0}"
@@ -3118,6 +3050,18 @@ msgstr "Magasság:"
 #: plugin/chatbot/panel_factory.py
 msgid "Width:"
 msgstr "Szélesség:"
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr "LaTeX-képlet beszúrása..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr "Python-szkript futtatása..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr "Keresés a közeli fájlokban..."
 
 #: plugin/chatbot/panel_factory.py
 msgid ""
@@ -3913,6 +3857,10 @@ msgstr "Optimalizálási segédek"
 msgid "Forecast Helpers"
 msgstr "Előrejelzési segédek"
 
+#: plugin/scripting/domain_registry.py
+msgid "Samples"
+msgstr "Minták"
+
 #: plugin/scripting/session_manager.py
 msgid ""
 "This Writer document has no imported notebook registry. File → Open a "
@@ -4052,10 +4000,6 @@ msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
 msgstr ""
 "A látássegítők használatához Writer, Calc, Draw vagy Impress dokumentum "
 "szükséges."
-
-#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
-msgid "Vision helper failed."
-msgstr "A látássegítő (Vision helper) sikertelen."
 
 #: plugin/scripting/python_runner.py
 #, python-brace-format
@@ -4383,9 +4327,45 @@ msgstr ""
 "\n"
 "Megjegyzés: Az MCP-kiszolgáló jelenleg nem fut a(z) {3} porton."
 
+#: plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr "Munkalap konvertálása Pythonra..."
+
+#: plugin/_manifest.py
+msgid "Extend Selection"
+msgstr "Kijelölés kiterjesztése"
+
+#: plugin/_manifest.py
+msgid "Edit Selection"
+msgstr "Kijelölés szerkesztése"
+
+#: plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr "MCP-kiszolgáló váltása"
+
 #: plugin/_manifest.py plugin/xdl_strings.py
 msgid "MCP Server Status"
 msgstr "MCP-kiszolgáló állapota"
+
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr "Összes futtatása"
+
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr "Futtatás innen"
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr "Leállítás"
+
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr "Python-munkamenet alaphelyzetbe állítása"
+
+#: plugin/_manifest.py
+msgid "OCR settings..."
+msgstr "OCR-beállítások..."
 
 #: plugin/_manifest.py
 msgid "◀ Prev"
@@ -4402,6 +4382,34 @@ msgstr "Összes elfogadása"
 #: plugin/_manifest.py
 msgid "Reject all"
 msgstr "Összes elutasítása"
+
+#: plugin/_manifest.py
+msgid "Debug"
+msgstr "Hibakeresés"
+
+#: plugin/_manifest.py
+msgid "Run format tests"
+msgstr "Formázási tesztek futtatása"
+
+#: plugin/_manifest.py
+msgid "Run calc tests"
+msgstr "Calc-tesztek futtatása"
+
+#: plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr "Calc API-integrációs tesztek futtatása"
+
+#: plugin/_manifest.py
+msgid "Run draw tests"
+msgstr "Draw-tesztek futtatása"
+
+#: plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr "Értékelési irányítópult"
+
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr "Szövegelemzés..."
 
 #: plugin/vision/vision_preview.py
 msgid "Loading models…"
@@ -4479,6 +4487,13 @@ msgstr ""
 "{limit})."
 
 #: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR engine does not support {unsupported}; used {used} instead."
+msgstr ""
+"Az OCR-motor nem támogatja a következőt: {unsupported}; helyette a "
+"következőt használta: {used}."
+
+#: plugin/vision/vision_runner.py
 msgid "Cancelled by user."
 msgstr "Felhasználó által megszakítva."
 
@@ -4537,6 +4552,10 @@ msgid ""
 msgstr ""
 "A kép megmaradt, mert a LibreOffice nem tudja követett módosításként "
 "rögzíteni a törlését."
+
+#: plugin/vision/vision_egress.py
+msgid "Vision helper failed."
+msgstr "A látássegítő (Vision helper) sikertelen."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4958,10 +4977,6 @@ msgstr "☰"
 #: plugin/xdl_strings.py
 msgid "⚙"
 msgstr "⚙"
-
-#: plugin/xdl_strings.py
-msgid "🔊"
-msgstr "🔊"
 
 #: plugin/xdl_strings.py
 msgid "🔍"
@@ -5816,50 +5831,28 @@ msgstr "Monaco"
 msgid "Vision / OCR"
 msgstr "Látásmód / OCR"
 
-msgid "Image scale"
-msgstr "Képméretezés"
-
-msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
-msgstr ""
-"Felskálázás OCR/elrendezés előtt. Próbálja meg a 2.0 értéket kis "
-"képernyőképeknél."
-
-msgid "Document timeout (s)"
-msgstr "Dokumentum időtúllépése (mp)"
-
-msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-"Ennyi másodperc után leállítja egy dokumentum Docling-feldolgozását. PDF "
-"esetén a már elkészült oldalak megmaradnak; kép esetén nem lesz szöveg. A "
-"modell letöltése és betöltése nem számít bele. A 0 érték kikapcsolja a "
-"korlátozást."
-
 msgid "OCR engine"
 msgstr "OCR-motor"
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
-"installed in the Python venv; Settings → Python → Test lists the installed "
-"ones."
+"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
+"the Python venv; Settings → Python → Test lists the installed ones."
 msgstr ""
-"A Docling által használt OCR-motor. A RapidOCR (ONNX) kivételével minden "
-"motort telepíteni kell a Python venv-be; a Beállítások → Python → Teszt "
-"menüpont felsorolja a telepítetteket."
+"A Docling OCR-motor használja. A RapidOCR kivételével minden motort "
+"telepíteni kell a Python venv-be; a Beállítások → Python → Teszt menüpont "
+"felsorolja a telepítetteket."
 
-msgid "RapidOCR (ONNX, default)"
-msgstr "RapidOCR (ONNX, alapértelmezett)"
+msgid "RapidOCR (default)"
+msgstr "RapidOCR (alapértelmezett)"
 
-msgid "RapidOCR (OpenVINO)"
-msgstr "RapidOCR (OpenVINO)"
+msgid "RapidOCR on OpenVINO"
+msgstr "RapidOCR OpenVINO-n"
 
-msgid "RapidOCR (PaddlePaddle)"
-msgstr "RapidOCR (PaddlePaddle)"
+msgid "RapidOCR on PaddlePaddle"
+msgstr "RapidOCR PaddlePaddle-en"
 
-msgid "RapidOCR (PyTorch)"
-msgstr "RapidOCR (PyTorch)"
+msgid "RapidOCR on PyTorch"
+msgstr "RapidOCR PyTorch-on"
 
 msgid "EasyOCR"
 msgstr "EasyOCR"
@@ -5873,39 +5866,48 @@ msgstr "Apple Vision (macOS)"
 msgid "NVIDIA Nemotron OCR (Linux, CUDA)"
 msgstr "NVIDIA Nemotron OCR (Linux, CUDA)"
 
-msgid "OCR language"
-msgstr "OCR-nyelv"
+msgid "Quality"
+msgstr "Minőség"
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. Docling engines "
-"read every code; the Paddle engine reads the first. Empty uses the language "
-"of the image or of LibreOffice."
+"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
+" model (some languages have one model size); Apple Vision uses its fast or "
+"accurate mode. Other engines ignore it."
 msgstr ""
-"Nyelvkódok, például en, de vagy zh-TW, vesszővel elválasztva. A Docling "
-"motorok minden kódot elolvasnak; a Paddle motor az elsőt. Üresen hagyva a "
-"kép vagy a LibreOffice nyelvét használja."
+"Sebesség a pontossággal szemben (alapértelmezett: Kiegyensúlyozott). A "
+"RapidOCR kisebb vagy nagyobb modellt használ (egyes nyelveknél csak egy "
+"modellméret érhető el); az Apple Vision a gyors vagy pontos módját "
+"használja. Más motorok ezt figyelmen kívül hagyják."
 
-msgid "Device"
-msgstr "Eszköz"
+msgid "Fast"
+msgstr "Gyors"
+
+msgid "Balanced"
+msgstr "Kiegyensúlyozott"
+
+msgid "Accurate"
+msgstr "Pontos"
+
+msgid "Fix rotated text"
+msgstr "Elforgatott szöveg javítása"
 
 msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works."
+"Reads a sideways or upside-down region again the right way up. RapidOCR "
+"only; Tesseract always does this, and the other engines cannot. Can be "
+"slower on images that read badly."
 msgstr ""
-"Hardver a Docling modelljeihez. Az „Auto” GPU-t használ, ha a Docling talál "
-"ilyet; a CPU mindig működik."
+"Az oldalra dőlt vagy fejjel lefelé álló területet újraolvassa a megfelelő "
+"irányban. Csak RapidOCR esetén; a Tesseract ezt mindig elvégzi, a többi "
+"motor pedig nem képes rá. Rosszul olvasható képeknél lassabb lehet."
 
-msgid "Auto"
-msgstr "Auto"
+msgid "Delete image after OCR"
+msgstr "Kép törlése OCR után"
 
-msgid "CPU"
-msgstr "CPU"
-
-msgid "CUDA"
-msgstr "CUDA"
-
-msgid "MPS"
-msgstr "MPS"
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"A forráskép eltávolítása a dokumentumból, miután az OCR beillesztette a "
+"tartalmát."
 
 msgid "OCR confidence threshold"
 msgstr "OCR megbízhatósági küszöb"
@@ -5924,32 +5926,25 @@ msgstr "Táblázatkinyerési mód"
 msgid "Accurate (default)"
 msgstr "Pontos (alapértelmezett)"
 
-msgid "Fast"
-msgstr "Gyors"
-
 msgid "Table cell matching"
 msgstr "Táblázatcella-illesztés"
 
-msgid "Align detected table cells with content (extract_structure)."
-msgstr "Észlelt táblázatcellák igazítása tartalommal (extract_structure)."
-
-msgid "Keep orphan text clusters"
-msgstr "Árva szövegcsoportok megtartása"
-
-msgid "Group unassigned text into clusters for messy layouts."
+msgid ""
+"Snap detected table cells to the text found by OCR. Turn off if cell text "
+"lands in the wrong column."
 msgstr ""
-"Nem hozzárendelt szöveg csoportosítása fürtökbe rendezetlen elrendezéseknél."
+"OCR által felismert szöveg igazítása a táblázatcellákhoz. Kapcsolja ki, ha a"
+" cellaszöveg rossz oszlopba kerül."
 
 msgid "Document insert mode"
 msgstr "Dokumentum beszúrási mód"
 
 msgid ""
-"html = Docling HTML import (default). structured = bbox column layout in "
-"Writer; native Calc cells for extract_structure tables."
+"Standard HTML imports Docling's HTML. Structured places text by position in "
+"Writer and fills real cells in Calc."
 msgstr ""
-"html = Docling HTML-importálás (alapértelmezett). structured = bbox "
-"oszlopelrendezés a Writerben; natív Calc-cellák az extract_structure "
-"táblázatokhoz."
+"A szabványos HTML a Docling HTML-jét importálja. A strukturált a pozíció "
+"alapján helyezi el a szöveget Writerben, és valódi cellákat tölt ki Calcban."
 
 msgid "Standard HTML"
 msgstr "Szabványos HTML"
@@ -5957,14 +5952,41 @@ msgstr "Szabványos HTML"
 msgid "Structured (layout / cell grid)"
 msgstr "Strukturált (elrendezés / cellarács)"
 
-msgid "Delete image after OCR"
-msgstr "Kép törlése OCR után"
+msgid "Document timeout (s)"
+msgstr "Dokumentum időtúllépése (mp)"
 
 msgid ""
-"Remove the source image from the document after OCR inserts its content."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"A forráskép eltávolítása a dokumentumból, miután az OCR beillesztette a "
-"tartalmát."
+"Ennyi másodperc után leállítja egy dokumentum Docling-feldolgozását. PDF "
+"esetén a már elkészült oldalak megmaradnak; kép esetén nem lesz szöveg. A "
+"modell letöltése és betöltése nem számít bele. A 0 érték kikapcsolja a "
+"korlátozást."
+
+msgid "Device"
+msgstr "Eszköz"
+
+msgid ""
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
+msgstr ""
+"Hardver a Docling modelljeihez. Az Automatikus GPU-t használ, ha a Docling "
+"talál ilyet; a CPU mindig működik. Az MPS Apple Siliconhoz való; a CUDA "
+"NVIDIA GPU-t igényel."
+
+msgid "Auto"
+msgstr "Auto"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "MPS"
+msgstr "MPS"
 
 msgid "Layout model"
 msgstr "Elrendezési modell"
@@ -5974,6 +5996,17 @@ msgstr "Heron (alapértelmezett)"
 
 msgid "Egret large (slower, complex docs)"
 msgstr "Egret large (lassabb, összetett dokumentumok)"
+
+msgid "Keep orphan text clusters"
+msgstr "Árva szövegcsoportok megtartása"
+
+msgid ""
+"Keep text the layout model did not assign to any block. Turn off to drop "
+"stray marks and page furniture."
+msgstr ""
+"Azon szövegek megtartása, amelyeket az elrendezési modell nem rendelt "
+"egyetlen blokkhoz sem. Kapcsolja ki a kóbor jelek és az oldalelemek "
+"eldobásához."
 
 msgid "Extract formulas (LaTeX)"
 msgstr "Képletek kinyerése (LaTeX)"
@@ -5985,47 +6018,9 @@ msgstr ""
 msgid "Code block enrichment"
 msgstr "Kódblokk-kiegészítés"
 
-msgid "Specialized OCR for code/terminal screenshots."
-msgstr "Speciális OCR kód- vagy terminál-képernyőképekhez."
-
-msgid "RapidOCR model size"
-msgstr "RapidOCR modellméret"
-
 msgid ""
-"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
-"is fastest and has no Japanese model; medium is the most accurate."
+"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
+"models on first use and is slower."
 msgstr ""
-"RapidOCR modellméret PP-OCRv6 nyelvekhez; más nyelvek figyelmen kívül "
-"hagyják. A „Tiny” a leggyorsabb és nem tartalmaz japán modellt; a „medium” a"
-" legpontosabb."
-
-msgid "Tiny"
-msgstr "Tiny (apró)"
-
-msgid "Small (default)"
-msgstr "Small (kicsi) (alapértelmezett)"
-
-msgid "Medium"
-msgstr "Közepes"
-
-msgid "Fix rotated text (RapidOCR)"
-msgstr "Elforgatott szöveg javítása (RapidOCR)"
-
-msgid ""
-"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
-"read confidently. Fixes sideways scans; costs time only on poor reads. "
-"Applies to the RapidOCR engines."
-msgstr ""
-"Régió újraolvasása 90, 180 és 270 fokban, ha a sorok kevesebb mint fele "
-"olvasható megbízhatóan. Javítja az oldalra dőlt beolvasásokat; csak rossz "
-"olvasások esetén növeli az időigényt. A RapidOCR motorokra vonatkozik."
-
-msgid "Apple Vision recognition"
-msgstr "Apple Vision felismerés"
-
-msgid ""
-"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
-" languages."
-msgstr ""
-"Csak Apple Vision (macOS) esetén. A „Gyors” mód gyorsabb, de kevésbé pontos "
-"és kevesebb nyelvet ismer fel."
+"Speciális OCR kód/terminál képernyőképekhez. Opcionális; az első "
+"használatkor extra VLM-modelleket tölt le, és lassabb."

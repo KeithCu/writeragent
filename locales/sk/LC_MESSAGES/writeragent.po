@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 15:24-0500\n"
+"POT-Creation-Date: 2026-12-02 14:45-0500\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: Slovak <LL@li.org>\n"
@@ -82,6 +82,17 @@ msgstr ""
 #: plugin/doc/specialized_base.py
 msgid "Running local OCR on selected image(s)..."
 msgstr "Spúšťa sa lokálne OCR na vybranom obrázku(-och)..."
+
+#: plugin/doc/compound_undo.py
+msgid ""
+"LibreOffice is not recording undo for this document, so nothing was changed."
+" Save, close, and reopen the document; if it still fails, set Undo/Steps in "
+"LibreOffice's Expert Configuration to at least 1."
+msgstr ""
+"LibreOffice nezaznamenáva zmeny pre tento dokument, takže sa nič nezmenilo. "
+"Uložte, zatvorte a znova otvorte dokument; ak to stále nefunguje, nastavte v"
+" Expertnom nastavení LibreOffice položku Undo/Steps (Kroky späť) na hodnotu "
+"aspoň 1."
 
 #: plugin/doc/undo.py
 msgid "Resolve agent changes"
@@ -268,6 +279,14 @@ msgstr "Taktiež nejde o sledovanú zmenu."
 #: plugin/draw/shapes.py
 msgid "WriterAgent: Delete shape"
 msgstr "WriterAgent: Odstrániť tvar"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Shapes"
+msgstr "WriterAgent: Obrazce"
+
+#: plugin/draw/shapes.py
+msgid "WriterAgent: Delete shapes"
+msgstr "WriterAgent: Odstrániť obrazce"
 
 #: plugin/embeddings/search_ui.py
 msgid "just now"
@@ -775,8 +794,7 @@ msgstr ""
 msgid "WriterAgent: Delete rows or columns"
 msgstr "WriterAgent: Odstrániť riadky alebo stĺpce"
 
-#: plugin/calc/python/editor_context_menu.py plugin/librepy/sidebar_menus.py
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
+#: plugin/calc/python/editor_context_menu.py plugin/chatbot/panel_factory.py
 #: plugin/_manifest.py
 msgid "Edit Python in Cell..."
 msgstr "Upraviť Python v bunke..."
@@ -1179,57 +1197,6 @@ msgstr "(zatiaľ žiadna diagnostika)"
 msgid "(no =PY() cells on active sheet)"
 msgstr "(žiadne bunky =PY() na aktívnom hárku)"
 
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Run Python Script..."
-msgstr "Spustiť skript Python..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/panel_factory.py plugin/_manifest.py
-msgid "Insert LaTeX Math..."
-msgstr "Vložiť matematický výraz LaTeX..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Text Analytics..."
-msgstr "Analýza textu..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Settings"
-msgstr "Nastavenia"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Vision OCR Settings..."
-msgstr "Nastavenia Vision OCR..."
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Reset Python Session"
-msgstr "Resetovať reláciu Pythonu"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run All"
-msgstr "Spustiť všetko"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py
-msgid "Run From Here"
-msgstr "Spustiť odtiaľto"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/hamburger_menu.py
-#: plugin/_manifest.py plugin/xdl_strings.py
-msgid "Stop"
-msgstr "Zastaviť"
-
-#: plugin/librepy/sidebar_menus.py plugin/chatbot/dialogs.py
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py plugin/xdl_strings.py
-msgid "Report bug..."
-msgstr "Nahlásiť chybu..."
-
 #: plugin/librepy/sidebar_menus.py plugin/chatbot/panel_factory.py
 msgid "More actions..."
 msgstr "Ďalšie akcie..."
@@ -1262,13 +1229,12 @@ msgstr ""
 msgid ""
 "The index itself is not a tracked change: rejecting changes does not remove "
 "it. The text it replaced is a tracked deletion pending the user's review, so"
-" that text is still in the document until the user accepts it. Do not accept"
-" or reject it yourself."
+" that text is still in the document until the user accepts it."
 msgstr ""
 "Samotný index nie je sledovanou zmenou: odmietnutie zmien ho neodstráni. "
-"Text, ktorý nahradil, je sledované odstránenie čakajúce na kontrolu "
+"Text, ktorý nahradil, je sledovaným odstránením čakajúcim na kontrolu "
 "používateľom, takže tento text zostáva v dokumente, kým ho používateľ "
-"neprijme. Neprijímajte ani neodmietajte ho sami."
+"neprijme."
 
 #: plugin/writer/specialized/indexes.py
 msgid ""
@@ -1377,13 +1343,11 @@ msgstr "WriterAgent: Vložiť textový rámec"
 msgid ""
 "This text frame was inserted directly and is not tracked, but the text it "
 "replaced is a tracked deletion pending the user's review, so that text is "
-"still in the document (Ctrl+Z undoes both). Do not accept or reject it "
-"yourself. Tell the user."
+"still in the document (Ctrl+Z undoes both)."
 msgstr ""
 "Tento textový rámec bol vložený priamo a nie je sledovaný, ale text, ktorý "
-"nahradil, je sledované odstránenie čakajúce na kontrolu používateľom, takže "
-"tento text je stále v dokumente (Ctrl+Z vráti späť obe akcie). Sami ho "
-"neprijímajte ani neodmietajte. Informujte používateľa."
+"nahradil, je sledovaným odstránením čakajúcim na kontrolu používateľom, "
+"takže tento text zostáva v dokumente (Ctrl+Z vráti späť obe akcie)."
 
 #: plugin/writer/specialized/textframes.py
 msgid ""
@@ -1604,6 +1568,10 @@ msgstr "WriterAgent: Nastaviť vlastnosti obrázka"
 #: plugin/writer/images/images.py
 msgid "WriterAgent: Crop and highlight image"
 msgstr "WriterAgent: Orezať a zvýrazniť obrázok"
+
+#: plugin/writer/edit_review.py
+msgid "Do not accept or reject it yourself."
+msgstr "Neprijímajte ani neodmietajte ho sami."
 
 #: plugin/writer/edit_review.py
 #, python-format
@@ -2158,26 +2126,9 @@ msgstr "Skopírované!"
 msgid "Copy URL"
 msgstr "Kopírovať URL"
 
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Extend Selection"
-msgstr "Rozšíriť výber"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Edit Selection"
-msgstr "Upraviť výber"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Convert Sheet to Python..."
-msgstr "Konvertovať hárok na Python..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/chatbot/panel_factory.py
-#: plugin/_manifest.py
-msgid "Search Nearby Files..."
-msgstr "Hľadať v blízkych súboroch..."
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Toggle MCP Server"
-msgstr "Prepnúť server MCP"
+#: plugin/chatbot/dialogs.py plugin/_manifest.py plugin/xdl_strings.py
+msgid "Report bug..."
+msgstr "Nahlásiť chybu..."
 
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Running)"
@@ -2186,30 +2137,6 @@ msgstr "Server MCP (spustený)"
 #: plugin/chatbot/hamburger_menu.py
 msgid "MCP Server (Stopped)"
 msgstr "Server MCP (zastavený)"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run format tests"
-msgstr "Spustiť testy formátovania"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run calc tests"
-msgstr "Spustiť testy Calc"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run Calc API integration tests"
-msgstr "Spustiť integračné testy API Calc"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Run draw tests"
-msgstr "Spustiť testy Draw"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Evaluation Dashboard"
-msgstr "Panel hodnotenia"
-
-#: plugin/chatbot/hamburger_menu.py plugin/_manifest.py
-msgid "Debug"
-msgstr "Ladenie"
 
 #: plugin/chatbot/tool_loop.py plugin/chatbot/panel_voice.py
 msgid "[No speech detected.]"
@@ -2993,6 +2920,11 @@ msgstr ""
 msgid "Chat history could not be opened. This conversation will not be saved."
 msgstr "Históriu chatu sa nepodarilo otvoriť. Táto konverzácia sa neuloží."
 
+#: plugin/chatbot/dialog_views.py plugin/chatbot/panel_factory.py
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Settings"
+msgstr "Nastavenia"
+
 #: plugin/chatbot/dialog_views.py
 #, python-brace-format
 msgid "Failed to open Settings: {0}"
@@ -3085,6 +3017,18 @@ msgstr "Výška:"
 #: plugin/chatbot/panel_factory.py
 msgid "Width:"
 msgstr "Šírka:"
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Insert LaTeX Math..."
+msgstr "Vložiť matematický výraz LaTeX..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Run Python Script..."
+msgstr "Spustiť skript Python..."
+
+#: plugin/chatbot/panel_factory.py plugin/_manifest.py
+msgid "Search Nearby Files..."
+msgstr "Hľadať v blízkych súboroch..."
 
 #: plugin/chatbot/panel_factory.py
 msgid ""
@@ -3871,6 +3815,10 @@ msgstr "Pomocníci pre optimalizáciu"
 msgid "Forecast Helpers"
 msgstr "Pomocníci pre prognózovanie"
 
+#: plugin/scripting/domain_registry.py
+msgid "Samples"
+msgstr "Ukážky"
+
 #: plugin/scripting/session_manager.py
 msgid ""
 "This Writer document has no imported notebook registry. File → Open a "
@@ -4003,10 +3951,6 @@ msgstr "Viz '{helper}' dokončený. {msg}"
 msgid "Vision helpers require a Writer, Calc, Draw, or Impress document."
 msgstr ""
 "Pomocníci pre videnie vyžadujú dokument Writer, Calc, Draw alebo Impress."
-
-#: plugin/scripting/python_runner.py plugin/vision/vision_preview.py
-msgid "Vision helper failed."
-msgstr "Pomocník Vision zlyhal."
 
 #: plugin/scripting/python_runner.py
 #, python-brace-format
@@ -4333,9 +4277,45 @@ msgstr ""
 "\n"
 "Poznámka: Server MCP momentálne nebeží na porte {3}."
 
+#: plugin/_manifest.py
+msgid "Convert Sheet to Python..."
+msgstr "Konvertovať hárok na Python..."
+
+#: plugin/_manifest.py
+msgid "Extend Selection"
+msgstr "Rozšíriť výber"
+
+#: plugin/_manifest.py
+msgid "Edit Selection"
+msgstr "Upraviť výber"
+
+#: plugin/_manifest.py
+msgid "Toggle MCP Server"
+msgstr "Prepnúť server MCP"
+
 #: plugin/_manifest.py plugin/xdl_strings.py
 msgid "MCP Server Status"
 msgstr "Stav servera MCP"
+
+#: plugin/_manifest.py
+msgid "Run All"
+msgstr "Spustiť všetko"
+
+#: plugin/_manifest.py
+msgid "Run From Here"
+msgstr "Spustiť odtiaľto"
+
+#: plugin/_manifest.py plugin/xdl_strings.py
+msgid "Stop"
+msgstr "Zastaviť"
+
+#: plugin/_manifest.py
+msgid "Reset Python Session"
+msgstr "Resetovať reláciu Pythonu"
+
+#: plugin/_manifest.py
+msgid "OCR settings..."
+msgstr "Nastavenia OCR..."
 
 #: plugin/_manifest.py
 msgid "◀ Prev"
@@ -4352,6 +4332,34 @@ msgstr "Prijať všetko"
 #: plugin/_manifest.py
 msgid "Reject all"
 msgstr "Odmietnuť všetko"
+
+#: plugin/_manifest.py
+msgid "Debug"
+msgstr "Ladenie"
+
+#: plugin/_manifest.py
+msgid "Run format tests"
+msgstr "Spustiť testy formátovania"
+
+#: plugin/_manifest.py
+msgid "Run calc tests"
+msgstr "Spustiť testy Calc"
+
+#: plugin/_manifest.py
+msgid "Run Calc API integration tests"
+msgstr "Spustiť integračné testy API Calc"
+
+#: plugin/_manifest.py
+msgid "Run draw tests"
+msgstr "Spustiť testy Draw"
+
+#: plugin/_manifest.py
+msgid "Evaluation Dashboard"
+msgstr "Panel hodnotenia"
+
+#: plugin/_manifest.py
+msgid "Text Analytics..."
+msgstr "Analýza textu..."
 
 #: plugin/vision/vision_preview.py
 msgid "Loading models…"
@@ -4429,6 +4437,12 @@ msgstr ""
 "limit {limit})."
 
 #: plugin/vision/vision_runner.py
+#, python-brace-format
+msgid "OCR engine does not support {unsupported}; used {used} instead."
+msgstr ""
+"OCR engine nepodporuje {unsupported}; namiesto toho bol použitý {used}."
+
+#: plugin/vision/vision_runner.py
 msgid "Cancelled by user."
 msgstr "Zrušené používateľom."
 
@@ -4485,6 +4499,10 @@ msgid ""
 msgstr ""
 "Obrázok bol ponechaný, pretože LibreOffice nedokáže zaznamenať jeho "
 "odstránenie ako sledovanú zmenu."
+
+#: plugin/vision/vision_egress.py
+msgid "Vision helper failed."
+msgstr "Pomocník Vision zlyhal."
 
 #: plugin/vision/vision_egress.py
 msgid "Writer document has no controller."
@@ -4906,10 +4924,6 @@ msgstr "☰"
 #: plugin/xdl_strings.py
 msgid "⚙"
 msgstr "⚙"
-
-#: plugin/xdl_strings.py
-msgid "🔊"
-msgstr "🔊"
 
 #: plugin/xdl_strings.py
 msgid "🔍"
@@ -5761,48 +5775,28 @@ msgstr "Monaco"
 msgid "Vision / OCR"
 msgstr "Vízia / OCR"
 
-msgid "Image scale"
-msgstr "Mierka obrázka"
-
-msgid "Upscale before OCR/layout. Try 2.0 for small screenshots."
-msgstr "Zväčšiť pred OCR/rozložením. Pre malé snímky obrazovky skúste 2.0."
-
-msgid "Document timeout (s)"
-msgstr "Časový limit dokumentu (s)"
-
-msgid ""
-"Stops Docling processing of one document after this many seconds. A PDF "
-"keeps the pages finished so far; an image gives no text. Model download and "
-"loading do not count. 0 turns the limit off."
-msgstr ""
-"Zastaví spracovanie dokumentu nástrojom Docling po uplynutí tohto počtu "
-"sekúnd. PDF si ponechá doteraz spracované strany; obrázok nevráti žiadny "
-"text. Sťahovanie a načítavanie modelu sa do limitu nezapočítava. Hodnota 0 "
-"limit vypne."
-
 msgid "OCR engine"
 msgstr "OCR engine"
 
 msgid ""
-"OCR engine Docling uses. Every engine except RapidOCR (ONNX) must be "
-"installed in the Python venv; Settings → Python → Test lists the installed "
-"ones."
+"OCR engine Docling uses. Every engine except RapidOCR must be installed in "
+"the Python venv; Settings → Python → Test lists the installed ones."
 msgstr ""
-"OCR engine, ktorý používa Docling. Každý engine okrem RapidOCR (ONNX) musí "
-"byť nainštalovaný vo virtuálnom prostredí Pythonu; Nastavenia → Python → "
-"Test vypíše nainštalované enginy."
+"OCR engine, ktorý používa Docling. Každý engine okrem RapidOCR musí byť "
+"nainštalovaný v Python venv; Nastavenia → Python → Test vypíše tie "
+"nainštalované."
 
-msgid "RapidOCR (ONNX, default)"
-msgstr "RapidOCR (ONNX, predvolené)"
+msgid "RapidOCR (default)"
+msgstr "RapidOCR (predvolené)"
 
-msgid "RapidOCR (OpenVINO)"
-msgstr "RapidOCR (OpenVINO)"
+msgid "RapidOCR on OpenVINO"
+msgstr "RapidOCR na OpenVINO"
 
-msgid "RapidOCR (PaddlePaddle)"
-msgstr "RapidOCR (PaddlePaddle)"
+msgid "RapidOCR on PaddlePaddle"
+msgstr "RapidOCR na PaddlePaddle"
 
-msgid "RapidOCR (PyTorch)"
-msgstr "RapidOCR (PyTorch)"
+msgid "RapidOCR on PyTorch"
+msgstr "RapidOCR na PyTorch"
 
 msgid "EasyOCR"
 msgstr "EasyOCR"
@@ -5816,39 +5810,46 @@ msgstr "Apple Vision (macOS)"
 msgid "NVIDIA Nemotron OCR (Linux, CUDA)"
 msgstr "NVIDIA Nemotron OCR (Linux, CUDA)"
 
-msgid "OCR language"
-msgstr "Jazyk OCR"
+msgid "Quality"
+msgstr "Kvalita"
 
 msgid ""
-"Language codes such as en, de or zh-TW, comma separated. Docling engines "
-"read every code; the Paddle engine reads the first. Empty uses the language "
-"of the image or of LibreOffice."
+"Speed against accuracy (default Balanced). RapidOCR uses a smaller or larger"
+" model (some languages have one model size); Apple Vision uses its fast or "
+"accurate mode. Other engines ignore it."
 msgstr ""
-"Jazykové kódy ako en, de alebo zh-TW, oddelené čiarkou. Moduly Docling "
-"čítajú každý kód; modul Paddle číta prvý. Prázdne pole použije jazyk obrázka"
-" alebo LibreOffice."
+"Rýchlosť verzus presnosť (predvolené Vyvážené). RapidOCR používa menší alebo"
+" väčší model (niektoré jazyky majú len jednu veľkosť modelu); Apple Vision "
+"používa svoj rýchly alebo presný režim. Ostatné enginy to ignorujú."
 
-msgid "Device"
-msgstr "Zariadenie"
+msgid "Fast"
+msgstr "Rýchle"
+
+msgid "Balanced"
+msgstr "Vyvážené"
+
+msgid "Accurate"
+msgstr "Presné"
+
+msgid "Fix rotated text"
+msgstr "Opraviť otočený text"
 
 msgid ""
-"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
-"always works."
+"Reads a sideways or upside-down region again the right way up. RapidOCR "
+"only; Tesseract always does this, and the other engines cannot. Can be "
+"slower on images that read badly."
 msgstr ""
-"Hardvér pre modely Docling. Automaticky použije GPU, ak ho Docling nájde; "
-"CPU funguje vždy."
+"Znovu načíta text otočený nabok alebo hore nohami v správnej orientácii. Len"
+" pre RapidOCR; Tesseract to robí vždy a ostatné enginy to nedokážu. Pri "
+"obrázkoch, ktoré sa zle čítajú, to môže byť pomalšie."
 
-msgid "Auto"
-msgstr "Automaticky"
+msgid "Delete image after OCR"
+msgstr "Odstrániť obrázok po OCR"
 
-msgid "CPU"
-msgstr "CPU"
-
-msgid "CUDA"
-msgstr "CUDA"
-
-msgid "MPS"
-msgstr "MPS"
+msgid ""
+"Remove the source image from the document after OCR inserts its content."
+msgstr ""
+"Odstrániť zdrojový obrázok z dokumentu po tom, čo OCR vloží jeho obsah."
 
 msgid "OCR confidence threshold"
 msgstr "Prahová hodnota spoľahlivosti OCR"
@@ -5867,31 +5868,25 @@ msgstr "Režim extrakcie tabuliek"
 msgid "Accurate (default)"
 msgstr "Presné (predvolené)"
 
-msgid "Fast"
-msgstr "Rýchle"
-
 msgid "Table cell matching"
 msgstr "Zarovnanie buniek tabuľky"
 
-msgid "Align detected table cells with content (extract_structure)."
-msgstr "Zarovnať zistené bunky tabuľky s obsahom (extract_structure)."
-
-msgid "Keep orphan text clusters"
-msgstr "Ponechať osamotené zhluky textu"
-
-msgid "Group unassigned text into clusters for messy layouts."
-msgstr "Zoskupiť nepriradený text do zhlukov pre neprehľadné rozloženia."
+msgid ""
+"Snap detected table cells to the text found by OCR. Turn off if cell text "
+"lands in the wrong column."
+msgstr ""
+"Prichytiť zistené bunky tabuľky k textu nájdenému pomocou OCR. Vypnite, ak "
+"text bunky končí v nesprávnom stĺpci."
 
 msgid "Document insert mode"
 msgstr "Režim vkladania do dokumentu"
 
 msgid ""
-"html = Docling HTML import (default). structured = bbox column layout in "
-"Writer; native Calc cells for extract_structure tables."
+"Standard HTML imports Docling's HTML. Structured places text by position in "
+"Writer and fills real cells in Calc."
 msgstr ""
-"html = import HTML cez Docling (predvolené). structured = rozloženie stĺpcov"
-" s ohraničením (bbox) vo Writeri; natívne bunky Calc pre tabuľky "
-"extract_structure."
+"Štandardný HTML importuje HTML z Doclingu. Štruktúrovaný umiestňuje text "
+"podľa pozície vo Writeri a vypĺňa skutočné bunky v Calcu."
 
 msgid "Standard HTML"
 msgstr "Štandardné HTML"
@@ -5899,13 +5894,40 @@ msgstr "Štandardné HTML"
 msgid "Structured (layout / cell grid)"
 msgstr "Štruktúrované (rozloženie / mriežka buniek)"
 
-msgid "Delete image after OCR"
-msgstr "Odstrániť obrázok po OCR"
+msgid "Document timeout (s)"
+msgstr "Časový limit dokumentu (s)"
 
 msgid ""
-"Remove the source image from the document after OCR inserts its content."
+"Stops Docling processing of one document after this many seconds. A PDF "
+"keeps the pages finished so far; an image gives no text. Model download and "
+"loading do not count. 0 turns the limit off."
 msgstr ""
-"Odstrániť zdrojový obrázok z dokumentu po tom, čo OCR vloží jeho obsah."
+"Zastaví spracovanie dokumentu nástrojom Docling po uplynutí tohto počtu "
+"sekúnd. PDF si ponechá doteraz spracované strany; obrázok nevráti žiadny "
+"text. Sťahovanie a načítavanie modelu sa do limitu nezapočítava. Hodnota 0 "
+"limit vypne."
+
+msgid "Device"
+msgstr "Zariadenie"
+
+msgid ""
+"Hardware for Docling's models. Auto uses a GPU when Docling finds one; CPU "
+"always works. MPS is Apple silicon; CUDA needs an NVIDIA GPU."
+msgstr ""
+"Hardvér pre modely Docling. Automaticky použije GPU, ak ho Docling nájde; "
+"CPU funguje vždy. MPS je Apple Silicon; CUDA vyžaduje NVIDIA GPU."
+
+msgid "Auto"
+msgstr "Automaticky"
+
+msgid "CPU"
+msgstr "CPU"
+
+msgid "CUDA"
+msgstr "CUDA"
+
+msgid "MPS"
+msgstr "MPS"
 
 msgid "Layout model"
 msgstr "Model rozloženia"
@@ -5916,6 +5938,16 @@ msgstr "Heron (predvolené)"
 msgid "Egret large (slower, complex docs)"
 msgstr "Egret large (pomalšie, zložité dokumenty)"
 
+msgid "Keep orphan text clusters"
+msgstr "Ponechať osamotené zhluky textu"
+
+msgid ""
+"Keep text the layout model did not assign to any block. Turn off to drop "
+"stray marks and page furniture."
+msgstr ""
+"Ponechať text, ktorý model rozloženia nepriradil k žiadnemu bloku. Vypnite, "
+"ak chcete odstrániť náhodné značky a prvky stránky."
+
 msgid "Extract formulas (LaTeX)"
 msgstr "Extrahovať vzorce (LaTeX)"
 
@@ -5925,46 +5957,9 @@ msgstr "Povoliť. Pri prvom použití stiahne dodatočné modely VLM; pomalšie.
 msgid "Code block enrichment"
 msgstr "Obohatenie blokov kódu"
 
-msgid "Specialized OCR for code/terminal screenshots."
-msgstr "Špecializované OCR pre snímky obrazovky kódu/terminálu."
-
-msgid "RapidOCR model size"
-msgstr "Veľkosť modelu RapidOCR"
-
 msgid ""
-"RapidOCR model size for PP-OCRv6 languages; other languages ignore it. Tiny "
-"is fastest and has no Japanese model; medium is the most accurate."
+"Specialized OCR for code/terminal screenshots. Opt-in; downloads extra VLM "
+"models on first use and is slower."
 msgstr ""
-"Veľkosť modelu RapidOCR pre jazyky PP-OCRv6; ostatné jazyky ju ignorujú. "
-"Tiny je najrýchlejší a neobsahuje japonský model; medium je najpresnejší."
-
-msgid "Tiny"
-msgstr "Tiny"
-
-msgid "Small (default)"
-msgstr "Small (predvolené)"
-
-msgid "Medium"
-msgstr "Stredná"
-
-msgid "Fix rotated text (RapidOCR)"
-msgstr "Opraviť otočený text (RapidOCR)"
-
-msgid ""
-"Re-read a region at 90, 180 and 270 degrees when fewer than half its lines "
-"read confidently. Fixes sideways scans; costs time only on poor reads. "
-"Applies to the RapidOCR engines."
-msgstr ""
-"Opätovne prečítať oblasť v uhloch 90, 180 a 270 stupňov, ak je spoľahlivo "
-"prečítaných menej ako polovica riadkov. Opravuje skeny na šírku; časovo "
-"náročné len pri nekvalitnom čítaní. Platí pre enginy RapidOCR."
-
-msgid "Apple Vision recognition"
-msgstr "Rozpoznávanie Apple Vision"
-
-msgid ""
-"Apple Vision (macOS) only. Fast is quicker but less accurate and reads fewer"
-" languages."
-msgstr ""
-"Len pre Apple Vision (macOS). Rýchly režim je svižnejší, ale menej presný a "
-"podporuje menej jazykov."
+"Špecializované OCR pre snímky obrazovky kódu/terminálu. Voliteľné; pri prvom"
+" použití stiahne dodatočné modely VLM a je pomalšie."
