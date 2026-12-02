@@ -2708,3 +2708,43 @@ def test_dispatch_cancel_is_unknown_and_keeps_session():
     pe._dispatch_incoming({"type": "cancel", "session_id": "s1"})
     on_closed_mock.assert_not_called()
     assert "s1" in pe.sessions
+
+
+def test_stop_run_calls_the_deferred_stop_until_delivered():
+    pe = PersistentEditor()
+    pe.ctx = MagicMock()
+    pe.executor = MagicMock()
+    pe.executor.call.side_effect = lambda fn, **kwargs: fn()
+    sent: list[dict[str, Any]] = []
+    pe.send = lambda payload, session=None: sent.append(dict(payload))
+
+    deliver_holder: list[Any] = []
+    stop_mock = MagicMock()
+
+    def _on_save(_code, _plain, _binding, _action):
+        return launch_mod.DeferredEditorResult(deliver_holder.append, stop=stop_mock)
+
+    state = launch_mod.EditorSessionState(
+        session_id="sid",
+        mode="run_script",
+        target={"resource": "run_script"},
+        on_save=_on_save,
+    )
+    pe.register_session(state)
+
+    pe._dispatch_incoming({"type": "save", "session_id": "sid", "code": "x = 1", "action": "run"})
+    assert len(deliver_holder) == 1
+    assert state.stop_run is stop_mock
+
+    pe._dispatch_incoming({"type": "stop_run", "session_id": "unknown"})
+    stop_mock.assert_not_called()
+
+    pe._dispatch_incoming({"type": "stop_run", "session_id": "sid"})
+    stop_mock.assert_called_once()
+
+    deliver_holder[0]({"type": "error", "message": "Script stopped.", "markers": []})
+    assert state.stop_run is None
+    assert sent == [{"type": "error", "message": "Script stopped.", "markers": []}]
+
+    pe._dispatch_incoming({"type": "stop_run", "session_id": "sid"})
+    stop_mock.assert_called_once()

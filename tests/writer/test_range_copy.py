@@ -300,6 +300,8 @@ def test_every_para_writer_property_is_copied_by_range_reads(monkeypatch) -> Non
         "text-align": "center",
         "line-height": "150%",
         "background-color": "#ff0000",
+        "char-background": "#d9d9d9",
+        "highlight": "#ffff00",
     }
     written_props: set[str] = set()
     for name, converter in writers.items():
@@ -308,7 +310,7 @@ def test_every_para_writer_property_is_copied_by_range_reads(monkeypatch) -> Non
         assert result is not None, f"converter failed for {name}"
         written_props.add(result[0])
 
-    assert written_props.issubset(set(rc._COPIED_PARA_PROPERTIES))
+    assert written_props.issubset(set(rc._COPIED_PARA_PROPERTIES) | set(rc._PARA_LEVEL_CHAR_PROPERTIES))
 
 
 def test_begin_next_paragraph_steps_into_the_new_paragraph_and_survives_a_refused_break() -> None:

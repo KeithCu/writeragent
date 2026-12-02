@@ -379,3 +379,29 @@ def test_finish_script_execution_unsupported_document_keeps_took_suffix():
         outcome = pr._finish_script_execution(prepared, {"status": "ok", "result": "hi"})
     assert outcome["ok"] is False
     assert re.match(r"^Unsupported document type for result insertion\. \(took .+\)$", outcome["message"])
+
+
+def test_finish_script_execution_cancelled_is_stopped_outcome():
+    prepared = pr.PreparedScript(
+        ctx=MagicMock(),
+        doc=MagicMock(),
+        code="x = 1",
+        t0=0.0,
+        bindings=None,
+        py_data=None,
+        session_id="rps:x",
+        script_session_id=None,
+    )
+    with (
+        patch.object(pr, "insert_result_into_calc") as mock_calc,
+        patch.object(pr, "insert_content_at_position") as mock_writer,
+    ):
+        outcome = pr._finish_script_execution(
+            prepared,
+            {"status": "error", "code": "CANCELLED", "message": "Python worker stopped by user"},
+        )
+    assert outcome["ok"] is False
+    assert outcome["stopped"] is True
+    assert outcome["message"].startswith("Script stopped. (took ")
+    mock_calc.assert_not_called()
+    mock_writer.assert_not_called()

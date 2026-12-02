@@ -434,6 +434,17 @@ def rps_error_outcome(
     return out
 
 
+def rps_stopped_outcome(*, t0: float) -> dict[str, Any]:
+    """Outcome for a run the user stopped: no success message and no Execution Error box. Results finished before Stop may already be inserted."""
+    return {
+        "ok": False,
+        "stopped": True,
+        "message": _("Script stopped. (took {time})").format(
+            time=format_elapsed_time(elapsed_since(t0)),
+        ),
+    }
+
+
 def rps_insert_failed_outcome(error: BaseException, *, t0: float) -> dict[str, Any]:
     """Outcome when domain insert/egress fails after a successful helper run."""
     # UNO often sets str(exc) to the method name only (e.g. insertDocumentFromURL),

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from plugin.scripting import python_runner as pr
 from plugin.scripting import python_runner_ui as ui
+from plugin.scripting.editor_host import DeferredEditorResult
 import pytest
 
 
@@ -698,7 +699,7 @@ def test_show_python_input_dialog_run_button_keeps_dialog_open():
     # (see test_python_runner_ui::test_start_native_script_run_returns_before_venv_wait).
     mock_start.assert_called_once()
     assert mock_start.call_args.args[2] == "result = 42"
-    btn_run.setEnable.assert_any_call(False)
+    btn_run.setText.assert_any_call("Stop")
     instruction_lbl.setText.assert_any_call("Running...")
 
 
@@ -1010,3 +1011,53 @@ def test_monaco_editor_run_payload_markers_on_failure_and_success():
     assert payload_ok["ok"] is True
     assert payload_ok["status_ok_text"] == "Script executed successfully."
     assert payload_ok["markers"] == []
+
+
+def test_run_python_monaco_run_result_has_stop_that_cancels_the_scope():
+    ctx = MagicMock()
+    doc = MagicMock()
+    captured: dict = {}
+
+    def fake_launch(_ctx, *, exe, load_message, on_save, on_closed=None):
+        captured["on_save"] = on_save
+        return True
+
+    with (
+        patch.object(pr, "launch_monaco_editor", side_effect=fake_launch),
+        patch.object(pr, "get_config", return_value=""),
+    ):
+        assert pr._run_python_monaco(
+            ctx, doc, initial_code="x = 1", selected_script_name="", exe="/venv/bin/python"
+        ) is True
+
+        result = captured["on_save"]("x = 1", False, None, "run")
+        assert isinstance(result, DeferredEditorResult)
+        assert callable(result.stop)
+
+        seen_cancel = []
+        captured_on_complete = []
+
+        def _fake_start(_ctx, _doc, _code, *, on_complete, data_range=None, cancel=None):
+            del data_range
+            seen_cancel.append(cancel)
+            captured_on_complete.append(on_complete)
+
+        with patch.object(pr, "start_native_script_run", side_effect=_fake_start):
+            delivered = []
+            result.start(delivered.append)
+            assert len(seen_cancel) == 1 and seen_cancel[0] is not None
+            assert seen_cancel[0].is_cancelled() is False
+            result.stop()
+            assert seen_cancel[0].is_cancelled() is True
+            captured_on_complete[0]({"ok": False, "stopped": True, "message": "Script stopped. (took 1.20s)"})
+
+    assert delivered == [{"type": "error", "message": "Script stopped. (took 1.20s)", "markers": []}]
+
+
+def test_monaco_editor_run_payload_stopped_has_no_markers():
+    payload = pr._monaco_editor_run_payload(
+        {"ok": False, "stopped": True, "message": "Script stopped. (took 1.20s)"},
+        "ok",
+        code="x = 1\n",
+    )
+    assert payload == {"type": "error", "message": "Script stopped. (took 1.20s)", "markers": []}
