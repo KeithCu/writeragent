@@ -13,6 +13,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.page import copy_page_style
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER
+from com.sun.star.util import DateTime
 from tests.writer.roundtrip import roundtrip
 
 
@@ -231,3 +232,454 @@ def test_copy_page_style_preserves_input_field_in_cell_uno(ctx: Any, doc: Any) -
             break
     assert cloned_tbl is not None
     assert cloned_tbl.getCellByName("A1").getString() == "CellInput"
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_copy_page_style_keeps_set_expression_value_uno(ctx: Any, doc: Any) -> None:
+    page_styles = doc.getStyleFamilies().getByName("PageStyles")
+    standard = page_styles.getByName("Standard")
+    standard.setPropertyValue("FooterIsOn", True)
+    footer = standard.getPropertyValue("FooterText")
+
+    master = doc.createInstance("com.sun.star.text.fieldmaster.SetExpression")
+    master.setPropertyValue("Name", "Exhibit")
+    master.setPropertyValue("SubType", 0)
+
+    cur = footer.createTextCursor()
+    footer.insertString(cur, "Var: ", False)
+    fld = doc.createInstance("com.sun.star.text.textfield.SetExpression")
+    fld.setPropertyValue("SubType", 0)
+    fld.setPropertyValue("Content", "40+2")
+    fld.attachTextFieldMaster(master)
+    footer.insertTextContent(cur, fld, False)
+    doc.getTextFields().refresh()
+
+    copy_page_style(doc, "Standard", "CloneVar")
+    doc.getText().createTextCursor().setPropertyValue("PageDescName", "CloneVar")
+    doc.getTextFields().refresh()
+    cloned_footer = page_styles.getByName("CloneVar").getPropertyValue("FooterText")
+    assert cloned_footer.getString() == "Var: 42", (cloned_footer.getString(), footer.getString())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_keeps_clipped_text_of_partially_covered_field_uno(ctx: Any, doc: Any) -> None:
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+    master.setPropertyValue("Name", "u1")
+    master.setPropertyValue("Content", "ABCDE")
+
+    text.insertString(cur, "xx", False)
+    fld = doc.createInstance("com.sun.star.text.textfield.User")
+    fld.attachTextFieldMaster(master)
+    text.insertTextContent(cur, fld, False)
+    text.insertString(cur, "yy", False)
+    doc.getTextFields().refresh()
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    rng = GetDocumentContent().execute(tool_ctx, scope="range", start=3, end=5)
+    assert rng.get("status") == "ok", rng
+    assert "BC" in rng["content"], rng["content"]
+    assert "ABCDE" not in rng["content"], rng["content"]
+
+
+def _html_table_grid(html: str) -> list[list[tuple[int, int, str]]]:
+    import re
+
+    rows: list[list[tuple[int, int, str]]] = []
+    for tr in re.findall(r"<tr\b.*?</tr>", html, re.S):
+        cells: list[tuple[int, int, str]] = []
+        for attrs, inner in re.findall(r"<t[dh]\b([^>]*)>(.*?)</t[dh]>", tr, re.S):
+            cs = re.search(r'colspan="(\d+)"', attrs)
+            rs = re.search(r'rowspan="(\d+)"', attrs)
+            clean = " / ".join(
+                t.strip() for t in re.sub(r"<[^>]+>", "\n", inner).split("\n") if t.strip()
+            )
+            cells.append((int(cs.group(1)) if cs else 1, int(rs.group(1)) if rs else 1, clean))
+        rows.append(cells)
+    return rows
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_and_selection_read_preserve_merged_and_irregular_tables_uno(ctx: Any, doc: Any) -> None:
+    """TABLES-05: range/selection reads recreate horizontal, vertical, 2D merges and irregular rows."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    def _run_case(rows: int, cols: int, setup_fn: Any) -> None:
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "Intro paragraph.", False)
+        text.insertControlCharacter(cur, 0, False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(rows, cols)
+        text.insertTextContent(cur, tbl, False)
+        for n in tbl.getCellNames():
+            tbl.getCellByName(n).setString("cell" + n)
+        setup_fn(tbl)
+        for n in tbl.getCellNames():
+            if not tbl.getCellByName(n).getString():
+                tbl.getCellByName(n).setString("new" + n)
+        cur.gotoEnd(False)
+        text.insertString(cur, "Outro paragraph.", False)
+
+        names_before = list(tbl.getCellNames())
+        tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+        full = GetDocumentContent().execute(tool_ctx, scope="full")
+        assert full.get("status") == "ok", full
+        rng = GetDocumentContent().execute(tool_ctx, scope="range", start=0, end=full["document_length"])
+        assert rng.get("status") == "ok", rng
+        assert _html_table_grid(rng["content"]) == _html_table_grid(full["content"])
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        doc.getCurrentController().select(sel)
+        sel_read = GetDocumentContent().execute(tool_ctx, scope="selection")
+        assert sel_read.get("status") == "ok", sel_read
+        assert _html_table_grid(sel_read["content"]) == _html_table_grid(full["content"])
+
+        wrote = ApplyDocumentContent().execute(tool_ctx, target="selection", content=sel_read["content"])
+        assert wrote.get("status") == "ok", wrote
+        tbl_after = doc.getTextTables().getByIndex(0)
+        assert list(tbl_after.getCellNames()) == names_before
+
+    def _merge(t: Any, a: str, b: str) -> None:
+        c = t.createCursorByCellName(a)
+        c.gotoCellByName(b, True)
+        assert c.mergeRange()
+
+    def _split(t: Any) -> None:
+        assert t.createCursorByCellName("B2").splitRange(1, False)
+        assert "C2" in t.getCellNames()
+
+    _run_case(3, 3, lambda t: _merge(t, "A1", "B1"))
+    _run_case(3, 3, lambda t: _merge(t, "A1", "A2"))
+    _run_case(3, 3, lambda t: _merge(t, "A1", "B2"))
+    _run_case(3, 2, _split)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_and_selection_read_wrap_footnotes_and_fields_uno(ctx: Any, doc: Any) -> None:
+    """NOTES-09: range/selection reads mark footnotes and fields instead of bare digits, keeping links intact."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "Intro paragraph one.", False)
+    fn1 = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(cur, fn1, False)
+    fn1.setString("First note.")
+    text.insertControlCharacter(cur, 0, False)
+
+    fn2 = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(cur, fn2, False)
+    fn2.setString("Second note.")
+    text.insertString(cur, "The HOST paragraph has ", False)
+    link_start = cur.getStart()
+    text.insertString(cur, "a link", False)
+    link_cur = text.createTextCursorByRange(link_start)
+    link_cur.gotoRange(cur.getEnd(), True)
+    link_cur.setPropertyValue("HyperLinkURL", "https://example.com/clause")
+    text.insertString(cur, " here.", False)
+    fn3 = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(cur, fn3, False)
+    fn3.setString("Third note.")
+    text.insertControlCharacter(cur, 0, False)
+
+    pnum = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    pnum.setPropertyValue("NumberingType", 4)
+    pnum.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    text.insertTextContent(cur, pnum, False)
+    text.insertString(cur, "HOST ref ", False)
+
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("_RefBody")
+    bc = text.createTextCursor()
+    bc.gotoStart(False)
+    bc.goRight(5, True)
+    text.insertTextContent(bc, bm, True)
+
+    ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    ref.setPropertyValue("SourceName", "_RefBody")
+    ref.setPropertyValue("ReferenceFieldSource", 2)
+    ref.setPropertyValue("ReferenceFieldPart", 2)
+    cur.gotoEnd(False)
+    text.insertTextContent(cur, ref, False)
+    doc.getTextFields().refresh()
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    full = GetDocumentContent().execute(tool_ctx, scope="full")
+    rng = GetDocumentContent().execute(tool_ctx, scope="range", start=0, end=full["document_length"])
+    assert rng.get("status") == "ok", rng
+    html = rng["content"]
+
+    assert ">2The HOST" not in html, html
+    assert "here.3<" not in html, html
+    assert ">1HOST" not in html, html
+    assert "Error: Reference source not found" not in html, html
+    assert 'class="Footnote_20_anchor"' in html, html
+    assert ">2</a></span>The HOST" in html, html
+    assert 'href="https://example.com/clause"' in html, html
+    assert 'href="#ftn0"' in html, html
+    assert '<span title="page-number">' in html, html
+    assert 'href="#_RefBody"' in html, html
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_footer_read_keeps_docinfo_user_and_cross_reference_text_uno(ctx: Any, doc: Any) -> None:
+    """NOTES-10 / PAGE-11: header/footer scratch read keeps DocInfo, User, and GetReference values."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
+
+    text = doc.getText()
+    text.setString("Third paragraph here.")
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("_Ref9")
+    bc = text.createTextCursor()
+    bc.gotoStart(False)
+    bc.goRight(5, True)
+    text.insertTextContent(bc, bm, True)
+
+    props = doc.getDocumentProperties()
+    props.Title = "The Title"
+    props.Description = "Matter 1234"
+    props.Keywords = ("alpha", "beta")
+    props.getUserDefinedProperties().addProperty("Matter", 0, "M-1234")
+
+    standard = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    standard.setPropertyValue("FooterIsOn", True)
+    ft = standard.getPropertyValue("FooterText")
+    ft.setString("Page  ref  desc  keys  matter  client  date  title  end")
+
+    def _after(needle: str) -> Any:
+        s = ft.getString()
+        idx = s.index(needle) + len(needle)
+        c = ft.createTextCursor()
+        c.gotoStart(False)
+        c.goRight(idx, False)
+        return c
+
+    ft.insertTextContent(_after("title "), doc.createInstance("com.sun.star.text.textfield.docinfo.Title"), False)
+    dt_field = doc.createInstance("com.sun.star.text.textfield.DateTime")
+    dt = DateTime()
+    dt.Year, dt.Month, dt.Day = 2020, 2, 3
+    dt_field.setPropertyValue("IsFixed", True)
+    dt_field.setPropertyValue("IsDate", True)
+    dt_field.setPropertyValue("DateTimeValue", dt)
+    ft.insertTextContent(_after("date "), dt_field, False)
+
+    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+    master.setPropertyValue("Name", "Client")
+    master.setPropertyValue("Content", "Acme")
+    uf = doc.createInstance("com.sun.star.text.textfield.User")
+    uf.attachTextFieldMaster(master)
+    ft.insertTextContent(_after("client "), uf, False)
+
+    cf = doc.createInstance("com.sun.star.text.textfield.docinfo.Custom")
+    cf.setPropertyValue("Name", "Matter")
+    ft.insertTextContent(_after("matter "), cf, False)
+
+    ft.insertTextContent(_after("keys "), doc.createInstance("com.sun.star.text.textfield.docinfo.KeyWords"), False)
+    ft.insertTextContent(_after("desc "), doc.createInstance("com.sun.star.text.textfield.docinfo.Description"), False)
+
+    rf = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    rf.setPropertyValue("SourceName", "_Ref9")
+    rf.setPropertyValue("ReferenceFieldSource", 2)
+    rf.setPropertyValue("ReferenceFieldPart", 2)
+    ft.insertTextContent(_after("ref "), rf, False)
+
+    pn = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    pn.setPropertyValue("NumberingType", 3)
+    pn.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    ft.insertTextContent(_after("Page "), pn, False)
+    doc.getTextFields().refresh()
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    read = PageGetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", include_images=True)
+    assert read.get("status") == "ok", read
+    html = read["content"]
+    assert "Error: Reference source not found" not in html, html
+    for expected in ("Third", "Matter 1234", "alpha", "M-1234", "Acme", "The Title"):
+        assert expected in html, (expected, html)
+
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", content=html)
+    assert wrote.get("status") == "ok", wrote
+    doc.getTextFields().refresh()
+    after_ft = standard.getPropertyValue("FooterText")
+    after_text = after_ft.getString()
+    assert "Error: Reference source not found" not in after_text, after_text
+    for expected in ("Third", "Matter 1234", "alpha", "M-1234", "Acme", "The Title"):
+        assert expected in after_text, (expected, after_text)
+    live_fields = 0
+    para_enum = after_ft.createEnumeration()
+    while enum_has_more(para_enum):
+        p_enum = para_enum.nextElement().createEnumeration()
+        while enum_has_more(p_enum):
+            if p_enum.nextElement().getPropertyValue("TextPortionType") == "TextField":
+                live_fields += 1
+    assert live_fields == 3, live_fields
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_matches_full_read_for_modified_builtin_style_uno(ctx: Any, doc: Any) -> None:
+    """PARAGRAPH-13: range read syncs modified built-in styles so RES_UL_SPACE margins match full read."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    fam.getByName("Text body").setPropertyValue("ParaBottomMargin", 212)
+    child = doc.createInstance("com.sun.star.style.ParagraphStyle")
+    child.setParentStyle("Text body")
+    fam.insertByName("Clause Text", child)
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    for idx, (label, style_name) in enumerate(
+        (("Bravo builtin.", "Text body"), ("Charlie child.", "Clause Text"))
+    ):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, label, False)
+        cur.gotoStartOfParagraph(False)
+        cur.gotoEndOfParagraph(True)
+        cur.setPropertyValue("ParaStyleName", style_name)
+        cur.setPropertyValue("ParaTopMargin", 212)
+        cur.gotoEnd(False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    full = GetDocumentContent().execute(tool_ctx, scope="full")
+    rng = GetDocumentContent().execute(tool_ctx, scope="range", start=0, end=full["document_length"])
+    assert rng.get("status") == "ok", rng
+    assert rng["content"] == full["content"], (rng["content"], full["content"])
+    assert "0.0972in" not in rng["content"], rng["content"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_preserves_hidden_run_and_direct_outline_level_uno(ctx: Any, doc: Any) -> None:
+    """CHARACTER-04 / HEADINGS-15: range read preserves CharHidden spans and direct OutlineLevel tags."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "The quick brown fox.", False)
+    run = text.createTextCursor()
+    run.gotoStart(False)
+    run.goRight(4, False)
+    run.goRight(5, True)
+    run.setPropertyValue("CharHidden", True)
+
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Direct outline heading", False)
+    cur.gotoStartOfParagraph(False)
+    cur.gotoEndOfParagraph(True)
+    cur.setPropertyValue("OutlineLevel", 3)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    full = GetDocumentContent().execute(tool_ctx, scope="full")
+    rng = GetDocumentContent().execute(tool_ctx, scope="range", start=0, end=full["document_length"])
+    assert rng.get("status") == "ok", rng
+    assert '<span style="display:none">quick</span>' in rng["content"], rng["content"]
+    assert '<h3 data-lo-style="Standard">' in rng["content"], rng["content"]
+    assert rng["content"] == full["content"], (rng["content"], full["content"])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc: Any) -> None:
+    """Sequence fields outside the range keep their real number, and table-cell GetReference links match full read."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    master = doc.createInstance("com.sun.star.text.fieldmaster.SetExpression")
+    master.setPropertyValue("Name", "Exhibit")
+    master.setPropertyValue("SubType", 1)  # SetVariableType.SEQUENCE
+
+    seq_field_2 = None
+    for idx in range(3):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "See Exhibit ", False)
+        fld = doc.createInstance("com.sun.star.text.textfield.SetExpression")
+        fld.setPropertyValue("SubType", 1)
+        fld.setPropertyValue("NumberingType", 4)  # ARABIC
+        fld.setPropertyValue("Content", "Exhibit+1")
+        fld.attachTextFieldMaster(master)
+        text.insertTextContent(cur, fld, False)
+        text.insertString(cur, " end.", False)
+        if idx == 1:
+            seq_field_2 = fld
+
+    # Bookmark with a leading digit and space to exercise the ODF xref href mapping.
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("9 Clause")
+    bc = text.createTextCursor()
+    bc.gotoStart(False)
+    bc.goRight(3, True)
+    text.insertTextContent(bc, bm, True)
+
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    text.insertTextContent(cur, tbl, False)
+    tbl.getCellByName("A1").setString("Ref:")
+    b1 = tbl.getCellByName("B1")
+    b1_cur = b1.createTextCursor()
+    ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    ref.setPropertyValue("SourceName", "9 Clause")
+    ref.setPropertyValue("ReferenceFieldSource", 2)
+    ref.setPropertyValue("ReferenceFieldPart", 2)
+    b1.insertTextContent(b1_cur, ref, False)
+    doc.getTextFields().refresh()
+
+    assert seq_field_2 is not None
+    seq_val = int(seq_field_2.getPropertyValue("SequenceValue"))
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "See ", False)
+    seq_ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    seq_ref.setPropertyValue("ReferenceFieldSource", 1)
+    seq_ref.setPropertyValue("SourceName", "Exhibit")
+    seq_ref.setPropertyValue("ReferenceFieldPart", 0)
+    seq_ref.setPropertyValue("SequenceNumber", seq_val)
+    text.insertTextContent(cur, seq_ref, False)
+    doc.getTextFields().refresh()
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    full = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert full.get("status") == "ok", full
+    assert 'href="#a_9_Clause"' in full["content"], full["content"]
+    seq_href = f'href="#refExhibit{seq_val}"'
+    assert seq_href in full["content"], full["content"]
+
+    # Range starting at paragraph 3 (excluding sequence fields 1 and 2) through the table.
+    first_two_len = len("See Exhibit 1 end.") + 1 + len("See Exhibit 2 end.") + 1
+    rng = GetDocumentContent().execute(
+        tool_ctx, scope="range", start=first_two_len, end=full["document_length"]
+    )
+    assert rng.get("status") == "ok", rng
+    assert "See Exhibit 3 end." in rng["content"], rng["content"]
+    assert "See Exhibit 1 end." not in rng["content"], rng["content"]
+    assert 'href="#a_9_Clause"' in rng["content"], rng["content"]
+    assert seq_href in rng["content"], rng["content"]
+    assert 'href="#Exhibit"' not in rng["content"], rng["content"]
+    assert "Error: Reference source not found" not in rng["content"], rng["content"]

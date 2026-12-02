@@ -1,4 +1,5 @@
 """Unit tests for plugin/writer/range_copy.py."""
+from typing import Any
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -12,8 +13,12 @@ from plugin.tests.testing_utils import FakeUnoEnum
 @pytest.fixture(autouse=True)
 def _clear_scratch_style_holds():
     rc._scratch_style_holds.clear()
+    rc._synced_scratch_styles.clear()
+    rc._synced_scratch_doc_props.clear()
     yield
     rc._scratch_style_holds.clear()
+    rc._synced_scratch_styles.clear()
+    rc._synced_scratch_doc_props.clear()
 
 
 def test_copy_cell_xtext_copies_direct_char_formatting() -> None:
@@ -858,3 +863,206 @@ def test_cells_all_tracked_deleted_accepts_struck_marker_without_raw_text():
 
         td_cls.return_value.state_at.side_effect = _state_blank
         assert cells_all_tracked_deleted([cell], MagicMock()) is False
+
+
+def test_writer_cell_name_roundtrips_with_writer_cell_position():
+    for col, row, expected in (
+        (0, 0, "A1"),
+        (25, 0, "Z1"),
+        (26, 2, "a3"),
+        (51, 9, "z10"),
+        (52, 0, "AA1"),
+        (53, 4, "AB5"),
+    ):
+        name = rc._writer_cell_name(col, row)
+        assert name == expected
+        assert rc.writer_cell_position(name) == (col, row)
+
+
+def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(monkeypatch):
+    from types import SimpleNamespace
+
+    def _sep(pos: int) -> Any:
+        return SimpleNamespace(Position=pos, IsVisible=True)
+
+    def _fake_table(row_seps: list[list[int]], names: list[str], row_spans: dict[str, int]) -> Any:
+        rows = MagicMock()
+        rows.getCount.return_value = len(row_seps)
+        row_objs = []
+        for seps in row_seps:
+            r = MagicMock()
+            r.getPropertyValue.side_effect = lambda p, s=seps: tuple(_sep(x) for x in s) if p == "TableColumnSeparators" else None
+            row_objs.append(r)
+        rows.getByIndex.side_effect = lambda i: row_objs[i]
+        tbl = MagicMock()
+        tbl.getPropertyValue.side_effect = lambda p: 10000 if p == "TableColumnRelativeSum" else None
+        tbl.getRows.return_value = rows
+        tbl.getCellByName.side_effect = lambda n: SimpleNamespace(
+            getPropertyValue=lambda p, name=n: row_spans.get(name, 1) if p == "RowSpan" else None
+        )
+        return tbl
+
+    # Plain rectangular grid returns None (no merge replay needed).
+    plain = _fake_table([[5000], [5000]], ["A1", "B1", "A2", "B2"], {})
+    assert rc._table_merge_plan(plain, 2, ["A1", "B1", "A2", "B2"]) is None
+
+    # Nearly matching separators within Writer's COLFUZZY (20 twips) collapse to one column -> None.
+    fuzzy = _fake_table([[5000], [5010]], ["A1", "B1", "A2", "B2"], {})
+    assert rc._table_merge_plan(fuzzy, 2, ["A1", "B1", "A2", "B2"]) is None
+
+    # Old-model split cells (dot names) return None.
+    assert rc._table_merge_plan(plain, 2, ["A1.1.1", "B1"]) is None
+
+    # Staggered merge: C1:C2 vertical + A2:B2 horizontal on a 2x3 grid.
+    staggered = _fake_table(
+        [[3333, 6666], [6666]],
+        ["A1", "B1", "C1", "A2"],
+        {"C1": 2},
+    )
+    plan = rc._table_merge_plan(staggered, 2, ["A1", "B1", "C1", "A2"])
+    assert plan is not None
+    n_grid_cols, x_grid, rel_sum, merges = plan
+    assert n_grid_cols == 3
+    assert x_grid == [0, 3333, 6666, 10000]
+    assert rel_sum == 10000
+    assert set(merges) == {(0, 2, 1, 2), (1, 0, 1, 1)}
+
+    monkeypatch.setattr(rc.uno, "createUnoStruct", lambda _name: SimpleNamespace(Position=0, IsVisible=False))
+    merged_pairs: list[tuple[str, str]] = []
+
+    class _FakeCursor:
+        def __init__(self, start: str):
+            self.start = start
+            self.end = start
+
+        def gotoCellByName(self, end: str, _expand: bool) -> bool:
+            self.end = end
+            return True
+
+        def mergeRange(self) -> bool:
+            merged_pairs.append((self.start, self.end))
+            return True
+
+    dest_table = MagicMock()
+    dest_table.getPropertyValue.return_value = 10000
+    dest_table.createCursorByCellName.side_effect = _FakeCursor
+    rc._apply_table_merges(dest_table, 2, n_grid_cols, x_grid, rel_sum, merges)
+    assert merged_pairs == [("C1", "C2"), ("A2", "B2")]
+
+
+def test_xref_href_matches_odf2xhtml_translate_and_digit_prefix():
+    assert rc._xref_href("Signature Block", 2, 0) == "#Signature_Block"
+    assert rc._xref_href("Clause.4(a)", 2, 0) == "#Clause_4_a_"
+    assert rc._xref_href("9Lead", 2, 0) == "#a_9Lead"
+    assert rc._xref_href("0Lead", 2, 0) == "#0Lead"
+    assert rc._xref_href("", 2, 0) == ""
+    assert rc._xref_href("Exhibit", 1, 1) == "#refExhibit1"
+    assert rc._xref_href("Heading 1", 5, 0) == ""
+    assert rc._xref_href("", 3, 2) == ""
+
+
+def test_live_scratch_field_services_matches_header_field_specs():
+    from plugin.writer.html_export import HEADER_FIELD_SPECS
+
+    assert rc._live_scratch_field_services() == {spec.service for spec in HEADER_FIELD_SPECS.values()}
+
+
+def test_user_field_master_copies_content_or_value_by_is_expression():
+    src_doc = MagicMock()
+    dest_doc = MagicMock()
+    dest_masters = MagicMock()
+    dest_masters.hasByName.return_value = False
+    dest_doc.getTextFieldMasters.return_value = dest_masters
+
+    for is_expr, expected_prop, forbidden_prop, expected_val in (
+        (False, "Content", "Value", "Acme"),
+        (True, "Value", "Content", 42.0),
+    ):
+        src_master = MagicMock()
+        vals = {"Name": "Client", "IsExpression": is_expr, "Content": "Acme", "Value": 42.0}
+        src_master.getPropertyValue.side_effect = lambda p, v=vals: v[p]
+        src_field = MagicMock()
+        src_field.getTextFieldMaster.return_value = src_master
+        dest_master = MagicMock()
+        dest_doc.createInstance.return_value = dest_master
+        new_field = MagicMock()
+
+        assert rc._attach_field_master(
+            src_doc, dest_doc, "com.sun.star.text.textfield.User", src_field, new_field
+        ) is True
+        set_props = {c.args[0]: c.args[1] for c in dest_master.setPropertyValue.call_args_list}
+        assert set_props[expected_prop] == expected_val
+        assert forbidden_prop not in set_props
+
+
+def test_finish_scratch_fields_refreshes_once_and_replaces_mismatched_presentation():
+    dest_doc = MagicMock()
+    dest_text = MagicMock()
+    anchor = MagicMock()
+
+    matching_src = MagicMock()
+    matching_src.getPresentation.return_value = "Acme"
+    matching_new = MagicMock()
+    matching_new.getPresentation.return_value = "Acme"
+
+    renumbered_src = MagicMock()
+    renumbered_src.getPresentation.return_value = "3"
+    renumbered_new = MagicMock()
+    renumbered_new.getPresentation.return_value = "1"
+    renumbered_new.getAnchor.return_value = anchor
+
+    replaced = rc._finish_scratch_fields(
+        dest_doc,
+        [(dest_text, matching_new, matching_src), (dest_text, renumbered_new, renumbered_src)],
+        refresh=True,
+    )
+    assert replaced == 1
+    dest_doc.getTextFields.return_value.refresh.assert_called_once()
+    dest_text.insertString.assert_called_once_with(anchor, "3", True)
+
+
+def test_release_scratch_style_holds_clears_sync_caches():
+    temp_doc = MagicMock()
+    doc_id = id(temp_doc)
+    rc._synced_scratch_styles[doc_id] = {"Text body"}
+    rc._synced_scratch_doc_props.add(doc_id)
+
+    rc.release_scratch_style_holds(temp_doc)
+    assert doc_id not in rc._synced_scratch_styles
+    assert doc_id not in rc._synced_scratch_doc_props
+
+
+def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
+    fn_portion = MagicMock()
+    fn_portion.getPropertyValue.side_effect = lambda p: "Footnote" if p == "TextPortionType" else None
+    text_portion = MagicMock()
+    text_portion.getPropertyValue.side_effect = lambda p: "Text" if p == "TextPortionType" else None
+    ref_field = MagicMock()
+    ref_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.GetReference"]
+    ref_props = {"SourceName": "9 Clause", "ReferenceFieldSource": 2, "SequenceNumber": 0}
+    ref_field.getPropertyValue.side_effect = lambda p: ref_props.get(p)
+    ref_portion = MagicMock()
+    ref_portion.getPropertyValue.side_effect = lambda p: "TextField" if p == "TextPortionType" else ref_field
+
+    portions = [(fn_portion, "2"), (text_portion, " mid "), (ref_portion, "Target")]
+    dest_text = MagicMock()
+    cursors: list[MagicMock] = []
+
+    def _new_cur():
+        c = MagicMock()
+        cursors.append(c)
+        return c
+
+    dest_text.createTextCursor.side_effect = _new_cur
+    src_doc, dest_doc, para = MagicMock(), MagicMock(), MagicMock()
+
+    with (
+        patch.object(rc, "_copy_footnote_into", return_value=True) as mock_fn,
+        patch.object(rc, "clone_graphics", return_value=0),
+    ):
+        rc.clone_window_objects(src_doc, para, portions, dest_doc, dest_text, 0, 12, TrackedDeletions(MagicMock()))
+
+    # Reverse order: GetReference at [6..12) gets mapped HyperLinkURL first, then Footnote at [0..1).
+    cursors[0].setPropertyValue.assert_called_once_with("HyperLinkURL", "#a_9_Clause")
+    mock_fn.assert_called_once()
+    assert mock_fn.call_args.kwargs["absorb"] is True
