@@ -738,12 +738,22 @@ def append_locked_matches_note(res: dict[str, Any], locks: Sequence[EditLock]) -
 class RangeObject(NamedTuple):
     """One non-text object or section hazard found inside a text range.
 
-    ``kind`` is a stable category for callers (``comment``, ``bookmark``, ``footnote``,
-    ``field``, ``form_field``, ``content_control``, ``frame``, ``chart``, ``shape``,
-    ``image``, ``math``, ``reference_mark``, ``index_mark``, ``metadata``, ``ruby``,
-    ``index``, ``hidden_section``, ``protected_section``, ``linked_section``,
-    ``section_boundary``, ``enclosed_section``). ``label`` names the object for tool
-    messages; ``name`` is the underlying object/section/field-title name when known.
+    ``kind`` is a stable category for callers:
+    - Inline/anchored objects: ``comment``, ``bookmark`` (range bookmark),
+      ``point_bookmark`` (collapsed bookmark), ``footnote``, ``field``, ``form_field``,
+      ``content_control``, ``frame``, ``chart``, ``shape``, ``image``, ``math``,
+      ``reference_mark``, ``index_mark``, ``metadata``, ``ruby``.
+    - Always-blocking section hazards: ``index`` (protected index at an endpoint),
+      ``protected_section``, ``linked_section`` (at an endpoint).
+    - Replace-only section hazards (enforced when ``replacing=True``): ``enclosed_index``,
+      ``hidden_section``, ``enclosed_linked_section``, ``section_boundary``,
+      ``nested_section`` (plain section with a parent section wholly enclosed by the range).
+    - Informational only (recorded in the inventory, does not block on its own):
+      ``enclosed_section`` (top-level unprotected, visible, unlinked plain section wholly
+      enclosed by the range).
+
+    ``label`` names the object for tool messages; ``name`` is the underlying
+    object/section/field-title name when known.
     """
 
     kind: str
@@ -754,7 +764,19 @@ class RangeObject(NamedTuple):
 
 _TEXT_AND_MARKER_PORTIONS = frozenset(("Text", "SoftPageBreak", "Redline", "LineBreak"))
 _FORM_FIELD_PORTIONS = frozenset(("TextFieldStart", "TextFieldSeparator", "TextFieldEnd", "TextFieldStartEnd"))
-_SECTION_LOCK_KINDS = frozenset(("index", "protected_section", "hidden_section", "linked_section", "section_boundary"))
+_EXEMPT_BOOKMARK_NAMES = frozenset(("_GoBack",))
+_CROSSREF_BOOKMARK_PREFIXES = ("__RefHeading__", "__RefNumPara__")
+_SECTION_LOCK_KINDS = frozenset((
+    "index",
+    "enclosed_index",
+    "protected_section",
+    "hidden_section",
+    "linked_section",
+    "enclosed_linked_section",
+    "section_boundary",
+    "nested_section",
+    "enclosed_section",
+))
 
 
 def _classify_frame_content(obj: Any) -> RangeObject:
@@ -772,11 +794,14 @@ def _classify_frame_content(obj: Any) -> RangeObject:
     if supports_service(obj, "com.sun.star.text.TextFrame"):
         label = f"frame {name!r} (Frame)" if name else "frame (Frame)"
         return RangeObject("frame", label, name, "OBJECT_IN_REPLACE_RANGE")
-    label = f"drawing shape {name!r} (Frame)" if name else "drawing shape (Frame)"
-    return RangeObject("shape", label, name, "OBJECT_IN_REPLACE_RANGE")
+    if supports_service(obj, "com.sun.star.drawing.Shape"):
+        label = f"drawing shape {name!r} (Frame)" if name else "drawing shape (Frame)"
+        return RangeObject("shape", label, name, "OBJECT_IN_REPLACE_RANGE")
+    label = f"anchored frame {name!r} (Frame)" if name else "anchored frame (Frame)"
+    return RangeObject("frame", label, name, "OBJECT_IN_REPLACE_RANGE")
 
 
-def _classify_portion(portion: Any, kind: str) -> list[RangeObject]:
+def _classify_portion(portion: Any, kind: str, *, single_paragraph: bool = False) -> list[RangeObject]:
     """Classify one non-text ``TextPortion`` into zero or more ``RangeObject`` entries."""
     if not kind or kind in _TEXT_AND_MARKER_PORTIONS:
         return []
@@ -786,8 +811,15 @@ def _classify_portion(portion: Any, kind: str) -> list[RangeObject]:
         return [RangeObject("comment", label, author, "OBJECT_IN_REPLACE_RANGE")]
     if kind == "Bookmark":
         bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
-        # _mcp_* bookmarks are WriterAgent's own session-only heading locators (re-created by get_tree).
-        if bm_name.startswith("_mcp_"):
+        # _mcp_* are WriterAgent's own session-only heading locators (re-created by get_tree).
+        # _GoBack is Word's transient last-edit cursor bookmark: DOCX import keeps it as a real
+        # bookmark (sw/qa/extras/ooxmlexport/ooxmlexport20.cxx), Word regenerates it, and nothing
+        # references it.
+        if bm_name.startswith("_mcp_") or bm_name in _EXEMPT_BOOKMARK_NAMES:
+            return []
+        # CrossRefHeadingBookmark / CrossRefNumItemBookmark survive single-paragraph deletes
+        # in Writer (isDeleteMark in sw/source/core/doc/docbm.cxx:1025-1029: bDeleteMark = &rStt != &rEnd).
+        if single_paragraph and bm_name.startswith(_CROSSREF_BOOKMARK_PREFIXES):
             return []
         is_collapsed = bool(uno_read(lambda: portion.getPropertyValue("IsCollapsed"), False))
         bm_kind = "point_bookmark" if is_collapsed else "bookmark"
@@ -825,7 +857,12 @@ def _classify_portion(portion: Any, kind: str) -> list[RangeObject]:
 
 
 def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
-    """List section and document-index hazards touched, crossed, or enclosed by *text_range*."""
+    """List section and document-index hazards touched, crossed, or enclosed by *text_range*.
+
+    The enclosed check compares only sections in *text_range*'s own text
+    (``uno_same(anchor.getText(), text)``), so a protected section inside a table cell or
+    frame wholly inside a body selection is not caught here.
+    """
     if doc is None or uno_read(lambda: doc.getTextSections().hasElements(), False) is not True:
         return []
     start = uno_read(lambda: text_range.getStart(), None)
@@ -847,7 +884,7 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
             or uno_read(lambda: sec.getPropertyValue("DDECommandType"), "")
         )
 
-    def _index_name(sec: Any, doc_idx: Any, fallback: str) -> str:
+    def _index_name(doc_idx: Any, fallback: str) -> str:
         return uno_read(lambda: str(doc_idx.getName() or ""), "") or fallback
 
     start_secs = _sections_at(start)
@@ -856,6 +893,9 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         name = section.getName()
         doc_idx = uno_read(lambda: section.getPropertyValue("DocumentIndex"), None)
         is_prot = bool(uno_read(lambda: section.getPropertyValue("IsProtected"), False))
+        # Read IsVisible (WID_SECT_VISIBLE = !IsHidden(), unosect.cxx) rather than
+        # IsCurrentlyVisible so conditional sections are also guarded even when currently shown:
+        # their condition can flip.
         is_vis = bool(uno_read(lambda: section.getPropertyValue("IsVisible"), True))
         if is_prot:
             if doc_idx is not None:
@@ -867,8 +907,8 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
         elif _is_linked(section):
             _add(RangeObject("linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
         elif doc_idx is not None:
-            idx_name = _index_name(section, doc_idx, name)
-            _add(RangeObject("index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
+            idx_name = _index_name(doc_idx, name)
+            _add(RangeObject("enclosed_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
 
     text = uno_read(lambda: text_range.getText(), None)
     if text is None or uno_read(lambda: text.compareRegionStarts(start, end), 0) == 0:
@@ -890,18 +930,25 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
             continue
         doc_idx = uno_read(lambda: section.getPropertyValue("DocumentIndex"), None)
         is_prot = bool(uno_read(lambda: section.getPropertyValue("IsProtected"), False))
+        # Same deliberate IsVisible check as above for conditional sections.
         is_vis = bool(uno_read(lambda: section.getPropertyValue("IsVisible"), True))
         if doc_idx is not None:
-            idx_name = _index_name(section, doc_idx, name)
-            _add(RangeObject("index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
+            idx_name = _index_name(doc_idx, name)
+            _add(RangeObject("enclosed_index", f"index {idx_name!r}", idx_name, "DOCUMENT_INDEX"))
         elif not is_vis:
             _add(RangeObject("hidden_section", f"hidden section {name!r}", name, "HIDDEN_SECTION"))
         elif is_prot:
             _add(RangeObject("protected_section", f"protected section {name!r}", name, "PROTECTED_SECTION"))
         elif _is_linked(section):
-            _add(RangeObject("linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
+            _add(RangeObject("enclosed_linked_section", f"linked section {name!r}", name, "LINKED_SECTION"))
         elif name not in start_names and name not in end_names:
-            _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
+            # A nested plain section enclosed by a replace inside its parent section would be
+            # deleted; a top-level unprotected plain section enclosed by Select-All is kept
+            # informational so replacing the whole unprotected body still succeeds.
+            if uno_read(lambda: section.getParentSection(), None) is not None:
+                _add(RangeObject("nested_section", f"nested section {name!r}", name, "SECTION_BOUNDARY"))
+            else:
+                _add(RangeObject("enclosed_section", f"section {name!r}", name, "SECTION_BOUNDARY"))
 
     if start_names != end_names:
         reported_names = {obj.name for obj in out}
@@ -934,8 +981,10 @@ def _inventory_range_portions(
     enum = uno_read(lambda: enum_target.createEnumeration(), None)
     if enum is None:
         return []
+    elems = list(iter_elements(enum))
+    single_para = len(elems) == 1 and not supports_service(elems[0], "com.sun.star.text.TextTable")
     out: list[RangeObject] = []
-    for elem in iter_elements(enum):
+    for elem in elems:
         if supports_service(elem, "com.sun.star.text.TextTable"):
             if recurse_tables:
                 cell_names: list[Any] = uno_read(lambda: list(elem.getCellNames()), [])
@@ -954,7 +1003,7 @@ def _inventory_range_portions(
         for portion in iter_elements(p_enum):
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
             if kind and kind not in _TEXT_AND_MARKER_PORTIONS:
-                out.extend(_classify_portion(portion, kind))
+                out.extend(_classify_portion(portion, kind, single_paragraph=single_para))
         if include_paragraph_anchored:
             contents = uno_read(
                 lambda: elem.createContentEnumeration("com.sun.star.text.TextContent"),
@@ -1004,15 +1053,23 @@ def inventory_range_objects(
 
 
 def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: bool) -> EditLock | None:
-    """Turn the first blocking section or index hazard in *objects* into an ``EditLock``."""
+    """Turn the first blocking section or index hazard in *objects* into an ``EditLock``.
+
+    When *replacing* is False (formatting, style changes, or non-replace inserts), enclosed
+    index and linked sections are skipped: formatting across a linked section is not an edit
+    lost on update, and ``ToxHeader``/``ToxContent`` sections are exempt in
+    ``SwPaM::HasReadonlySel`` (``sw/source/core/crsr/pam.cxx:837``). When *replacing* is True,
+    enclosed index, hidden, linked, and nested sections plus crossed section boundaries are
+    all refused because replacing would delete, reveal, sever, or join across them.
+    """
     for obj in objects:
         if obj.kind == "index":
-            if obj.code == "PROTECTED_SECTION":
-                return EditLock("PROTECTED_SECTION", obj.name, (
-                    f"The edit falls inside the index {obj.name!r} (such as a table of contents), whose rows "
-                    "the next index update rebuilds from the headings; nothing was changed. Edit the "
-                    "heading itself, or change one row with index_refresh_toc_entry, "
-                    "index_insert_toc_entry or index_delete_toc_entry."))
+            return EditLock("PROTECTED_SECTION", obj.name, (
+                f"The edit falls inside the index {obj.name!r} (such as a table of contents), whose rows "
+                "the next index update rebuilds from the headings; nothing was changed. Edit the "
+                "heading itself, or change one row with index_refresh_toc_entry, "
+                "index_insert_toc_entry or index_delete_toc_entry."))
+        if replacing and obj.kind == "enclosed_index":
             return EditLock("DOCUMENT_INDEX", obj.name, (
                 f"The edit spans or encloses the index {obj.name!r} (such as a table of contents), which "
                 "replacing would delete or turn into plain text; nothing was changed. Edit text on one "
@@ -1026,26 +1083,42 @@ def _section_lock_from_objects(objects: Sequence[RangeObject], *, replacing: boo
                 f"The edit touches or spans the hidden or conditional section {obj.name!r}, which replacing "
                 "would delete or reveal; nothing was changed. Narrow the edit so it stays outside that "
                 "section, or make it unconditionally visible first with section_set_visibility."))
-        if obj.kind == "linked_section":
+        if obj.kind == "linked_section" or (replacing and obj.kind == "enclosed_linked_section"):
             return EditLock("LINKED_SECTION", obj.name, (
                 f"The edit touches or encloses the section {obj.name!r}, which is linked to another source "
                 "and is overwritten from it when the link updates; nothing was changed. Edit text outside "
                 "it or tell the user to edit the source."))
-        if replacing and obj.kind == "section_boundary":
-            return EditLock("SECTION_BOUNDARY", obj.name, (
-                f"The edit crosses the boundary of section {obj.name!r}, which replacing would move "
-                "paragraphs into or out of; nothing was changed. Edit text inside and outside the "
-                "section separately."))
+        if replacing and obj.kind in ("section_boundary", "nested_section"):
+            if obj.kind == "nested_section":
+                msg = (
+                    f"The edit encloses the nested section {obj.name!r}, which replacing would delete; "
+                    "nothing was changed. Edit text inside and outside the nested section separately."
+                )
+            else:
+                msg = (
+                    f"The edit crosses the boundary of section {obj.name!r}, which replacing would move "
+                    "paragraphs into or out of; nothing was changed. Edit text inside and outside the "
+                    "section separately."
+                )
+            return EditLock("SECTION_BOUNDARY", obj.name, msg)
     return None
 
 
 def section_lock(doc: Any, text_range: Any, *, replacing: bool = False) -> EditLock | None:
     """The lock when *text_range* touches, crosses, or encloses a guarded section or index, else None.
 
-    Delegates to ``inventory_range_objects`` (section check only). Refuses protected, linked, and
-    index sections at the endpoints or enclosed by a non-collapsed range. When *replacing* is True,
-    also refuses hidden or conditional sections and non-collapsed ranges that cross a plain section
-    boundary (which Writer's ``SwContentNode::CanJoinNext`` would otherwise join across).
+    UNO writes ignore section protection, so an edit there would change text the user locked,
+    which Writer refuses by hand. Delegates to ``inventory_range_objects`` (section check only).
+    Matches Writer's ``SwPaM::HasReadonlySel`` (``sw/source/core/crsr/pam.cxx:837``): always
+    refuses when start or end lies in a protected section (including a protected index) or when
+    a non-collapsed range encloses a protected non-index section, and always refuses a file- or
+    DDE-linked section at start or end because it is overwritten from its source on update
+    (``SwIntrnlSectRefLink::DataChanged``, ``sw/source/core/docnode/section.cxx``). When
+    *replacing* is True, also refuses enclosed index, hidden/conditional, linked, and nested
+    sections plus non-collapsed ranges that cross a plain section boundary (which Writer's
+    ``SwContentNode::CanJoinNext`` would otherwise join across). The enclosed check compares
+    only sections in *text_range*'s own text, so a protected section inside a table cell or
+    frame wholly inside a body selection is not caught here.
     """
     return _section_lock_from_objects(
         inventory_range_objects(doc, text_range, check_sections=True, check_portions=False),
@@ -1135,7 +1208,6 @@ def range_replace_lock(
         obj
         for obj in objects
         if obj.kind not in _SECTION_LOCK_KINDS
-        and obj.kind != "enclosed_section"
         and not _is_preserved_by_content(
             obj,
             carried_images=carried_images,
@@ -1389,7 +1461,9 @@ def _starts_new_page(cursor: Any) -> bool:
     )
 
 
-def _drop_leftover_paragraph(leftover: Any, *, merge_forward_after_table: bool) -> None:
+def _drop_leftover_paragraph(
+    leftover: Any, *, merge_forward_after_table: bool, model: Any = None
+) -> None:
     """Drop the empty paragraph *leftover* left at the import point.
 
     ``SwHTMLParser::CallParser`` (``sw/source/filter/html/swhtml.cxx``) puts every
@@ -1427,10 +1501,32 @@ def _drop_leftover_paragraph(leftover: Any, *, merge_forward_after_table: bool) 
         for para in iter_elements(leftover.createEnumeration())
     ):
         return
+    crossref_bms: list[str] = []
+    if model is not None:
+        for para in iter_elements(leftover.createEnumeration()):
+            for portion in iter_elements(para.createEnumeration()):
+                if str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "") == "Bookmark":
+                    bm_name = uno_read(lambda: str(portion.getPropertyValue("Bookmark").getName() or ""), "")
+                    if bm_name.startswith(_CROSSREF_BOOKMARK_PREFIXES) and bm_name not in crossref_bms:
+                        crossref_bms.append(bm_name)
     # Join the leftover onto the last imported block by deleting that block's break.
     # While recording, the break belongs to our own tracked insertion, so deleting it
     # removes it rather than adding a Delete redline.
-    if _delete_preceding_break(leftover) or not merge_forward_after_table or not at_paragraph_start:
+    joined = _delete_preceding_break(leftover)
+    if joined and crossref_bms and model is not None:
+        # Deleting the preceding break spans two paragraphs, so Writer's isDeleteMark
+        # (sw/source/core/doc/docbm.cxx:1025-1029) drops CrossRefHeadingBookmark /
+        # CrossRefNumItemBookmark from the empty leftover paragraph; re-anchor them at
+        # offset 0 of the joined paragraph so existing GetReference fields keep resolving.
+        bms = uno_read(lambda: model.getBookmarks(), None)
+        if bms is not None:
+            leftover.gotoStartOfParagraph(False)
+            for bm_name in crossref_bms:
+                if not uno_read(lambda: bms.hasByName(bm_name), True):
+                    bm = model.createInstance("com.sun.star.text.Bookmark")
+                    bm.setName(bm_name)
+                    leftover.getText().insertTextContent(leftover, bm, False)
+    if joined or not merge_forward_after_table or not at_paragraph_start:
         return
     # Joining backward keeps bookmarks, whereas merging forward deletes the
     # leftover paragraph and its bookmarks.
@@ -1787,6 +1883,7 @@ def _import_and_drop_leftover(
             _drop_leftover_paragraph(
                 leftover,
                 merge_forward_after_table=merge_forward_after_table and "<table" in content.lower(),
+                model=model,
             )
     return report
 
@@ -3206,6 +3303,7 @@ class _ParsedPara(NamedTuple):
     point_bookmark_offsets: frozenset[int] = frozenset()
     range_bookmark_ends: frozenset[int] = frozenset()
     bookmarks: tuple[_BookmarkSpan, ...] = ()
+    ends_at_para_end: bool = False
 
 
 class _SpanOp(NamedTuple):
@@ -3221,7 +3319,9 @@ class _ParaPlan(NamedTuple):
     ops: list[_SpanOp]
 
 
-def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
+def _parse_paragraph(
+    para: Any, portions: list[Any], *, ends_at_para_end: bool = False
+) -> _ParsedPara:
     """Partition *portions* of one clipped paragraph into editable Text segments and object barriers."""
     segments: list[_TextSegment] = []
     barriers: list[_ObjectBarrier] = []
@@ -3265,7 +3365,7 @@ def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
                     point_bms.add(offset)
                 elif not is_start:
                     range_bm_ends.add(offset)
-                classified = _classify_portion(portion, kind)
+                classified = _classify_portion(portion, kind, single_paragraph=True)
                 if classified:
                     bm_obj = classified[0]
                     if is_collapsed:
@@ -3286,7 +3386,7 @@ def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
             if kind == "LineBreak":
                 label = "line break (LineBreak)"
             else:
-                classified = _classify_portion(portion, kind)
+                classified = _classify_portion(portion, kind, single_paragraph=True)
                 label = classified[0].label if classified else kind
             barriers.append(_ObjectBarrier(kind, label, portion, offset, offset + len(ptext)))
             if ptext:
@@ -3305,16 +3405,22 @@ def _parse_paragraph(para: Any, portions: list[Any]) -> _ParsedPara:
         frozenset(point_bms),
         frozenset(range_bm_ends),
         tuple(bookmarks),
+        ends_at_para_end,
     )
 
 
-def _check_bookmark_edit_hazard(
-    bookmarks: Sequence[_BookmarkSpan], i1: int, i2: int, new_sub: str
-) -> None:
-    """Refuse a plain-text edit span that deletes or strictly crosses over a bookmark."""
-    for bm in bookmarks:
+def _check_bookmark_edit_hazard(parsed: _ParsedPara, i1: int, i2: int, new_sub: str) -> None:
+    """Refuse a plain-text edit span that deletes or strictly crosses over a bookmark.
+
+    Point bookmarks follow Writer's half-open deletion rule (``isDeleteMark``,
+    ``lcl_GreaterThan`` / ``lcl_Lower`` in ``sw/source/core/doc/docbm.cxx:61-83, 994-995``):
+    ``i1 <= bm.start < i2`` deletes the mark, while ``bm.start == i2`` survives unless ``i2``
+    is the paragraph end (``parsed.ends_at_para_end`` and ``i2 == len(parsed.text)``).
+    """
+    end_is_para_end = parsed.ends_at_para_end and i2 == len(parsed.text)
+    for bm in parsed.bookmarks:
         if bm.start == bm.end:
-            if not new_sub and i1 < i2 and i1 <= bm.start <= i2:
+            if not new_sub and i1 < i2 and (i1 <= bm.start < i2 or (end_is_para_end and bm.start == i2)):
                 raise _object_in_replace_error(bm.label)
         else:
             if not new_sub and i1 <= bm.start and bm.end <= i2:
@@ -3334,11 +3440,16 @@ def _enumerate_parsed_paragraphs(text: Any, target_range: Any) -> list[_ParsedPa
     parsed: list[_ParsedPara] = []
     try:
         cursor = text.createTextCursorByRange(target_range)
-        for elem in iter_elements(cursor.createEnumeration()):
+        elems = list(iter_elements(cursor.createEnumeration()))
+        last_at_end = uno_read(
+            lambda: bool(text.createTextCursorByRange(target_range.getEnd()).isEndOfParagraph()), False
+        )
+        for idx, elem in enumerate(elems):
             if supports_service(elem, "com.sun.star.text.TextTable"):
                 raise _object_in_replace_error("TextTable")
             portions = list(iter_elements(elem.createEnumeration()))
-            parsed.append(_parse_paragraph(elem, portions))
+            at_end = True if idx < len(elems) - 1 else last_at_end
+            parsed.append(_parse_paragraph(elem, portions, ends_at_para_end=at_end))
     except ToolExecutionError:
         raise
     except Exception as exc:
@@ -3382,7 +3493,7 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
         # bookmark stay untouched and edits inside the bookmark keep its full extent.
         cp, cs = _common_affix_lengths(old_text, new_text)
         i1, i2, new_sub = cp, len(old_text) - cs, new_text[cp : len(new_text) - cs]
-        _check_bookmark_edit_hazard(parsed.bookmarks, i1, i2, new_sub)
+        _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
         return _ParaPlan(parsed, [_SpanOp(seg, None, i1, i2, new_sub)])
 
     cp, cs = _common_affix_lengths(old_text, new_text)
@@ -3404,7 +3515,7 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
                     raise _object_in_replace_error(barrier.label)
             elif i1 < barrier.start < i2:
                 raise _object_in_replace_error(barrier.label)
-        _check_bookmark_edit_hazard(parsed.bookmarks, i1, i2, new_sub)
+        _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
         if i1 < i2:
             owner = next((s for s in parsed.segments if s.start <= i1 and i2 <= s.end), None)
             if owner is None:

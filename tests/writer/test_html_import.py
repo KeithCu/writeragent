@@ -418,7 +418,7 @@ def test_full_document_in_review_mode_imports_into_a_fresh_paragraph(content, ex
     cursor = text.createTextCursor.return_value
     text.insertControlCharacter.assert_called_once_with(cursor, 0, False)
     cursor.goLeft.assert_called_once_with(1, False)
-    drop_leftover.assert_called_once_with(leftover, merge_forward_after_table=expected_merge)
+    drop_leftover.assert_called_once_with(leftover, merge_forward_after_table=expected_merge, model=model)
 
 
 def test_full_document_without_review_imports_in_place():
@@ -3017,12 +3017,18 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
     pic_obj = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "SigPic")
     at_para_pic = _fake_frame_obj("com.sun.star.text.TextGraphicObject", "LogoPara")
 
+    bm_goback = MagicMock()
+    bm_goback.getName.return_value = "_GoBack"
+    bm_xref_head = MagicMock()
+    bm_xref_head.getName.return_value = "__RefHeading___1"
     para = _fake_para(
         [
             _fake_portion("Text", "Alpha "),
             _fake_portion("Annotation", "", TextField=ann_field),
             _fake_portion("Bookmark", "", Bookmark=bm_user),
             _fake_portion("Bookmark", "", Bookmark=bm_mcp),
+            _fake_portion("Bookmark", "", Bookmark=bm_goback, IsCollapsed=True),
+            _fake_portion("Bookmark", "", Bookmark=bm_xref_head),
             _fake_portion("Footnote", "1", Footnote=fn),
             _fake_portion("TextField", "1", TextField=page_field),
             _fake_portion("TextField", "Clause 4", TextField=xref_field),
@@ -3048,9 +3054,14 @@ def test_inventory_range_objects_classifies_all_inline_and_anchored_objects():
         ("chart", "Object1"),
         ("image", "SigPic"),
     ]
-    # _mcp_* transient heading locators are skipped; AT_PARAGRAPH objects require opt-in flag.
-    assert not any(obj.name == "_mcp_abc123" for obj in items)
+    # _mcp_*, Word's _GoBack, and single-paragraph __RefHeading__* marks are skipped.
+    assert not any(obj.name in ("_mcp_abc123", "_GoBack", "__RefHeading___1") for obj in items)
     assert not any(obj.name == "LogoPara" for obj in items)
+
+    # Across multiple paragraphs, __RefHeading__* IS deleted by Writer so it is inventoried.
+    multi_rng = _fake_range_for_paras([para, _fake_para([_fake_portion("Text", "Second")])])
+    multi_items = html_import.inventory_range_objects(None, multi_rng, check_sections=False)
+    assert any(obj.kind == "bookmark" and obj.name == "__RefHeading___1" for obj in multi_items)
 
     with_para = html_import.inventory_range_objects(
         None, rng, check_sections=False, include_paragraph_anchored=True
@@ -3161,14 +3172,15 @@ def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing(
         r.getText.return_value = body_text
         return r
 
-    # 1. Enclosed TOC -> DOCUMENT_INDEX (HEADINGS-06).
+    # 1. Enclosed TOC -> None when replacing=False (formatting/style), DOCUMENT_INDEX when replacing=True (HEADINGS-06).
     toc_idx = MagicMock()
     toc_idx.getName.return_value = "Table of Contents1"
     toc_sec = _make_section(
         "Table of Contents1", protected=True, doc_index=toc_idx, anchor_text=body_text
     )
     with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        lock_toc = html_import.section_lock(_doc_with({"Table of Contents1": toc_sec}), _rng())
+        assert html_import.section_lock(_doc_with({"Table of Contents1": toc_sec}), _rng(), replacing=False) is None
+        lock_toc = html_import.section_lock(_doc_with({"Table of Contents1": toc_sec}), _rng(), replacing=True)
     assert lock_toc is not None
     assert lock_toc.code == "DOCUMENT_INDEX"
     assert "Table of Contents1" in lock_toc.message
@@ -3182,13 +3194,16 @@ def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing(
     assert lock_hid.code == "HIDDEN_SECTION"
     assert "SecHide" in lock_hid.message
 
-    # 3. Enclosed linked section -> LINKED_SECTION (PAGE-05).
+    # 3. Enclosed linked section -> None when replacing=False, LINKED_SECTION when replacing=True (PAGE-05);
+    # endpoint linked section still blocks even when replacing=False.
     lnk_sec = _make_section("SecLink", linked=True, anchor_text=body_text)
     with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
-        lock_lnk = html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng())
-    assert lock_lnk is not None
-    assert lock_lnk.code == "LINKED_SECTION"
+        assert html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng(), replacing=False) is None
+        lock_lnk = html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng(), replacing=True)
+        lock_lnk_end = html_import.section_lock(_doc_with({"SecLink": lnk_sec}), _rng(lnk_sec, lnk_sec), replacing=False)
+    assert lock_lnk is not None and lock_lnk.code == "LINKED_SECTION"
     assert "SecLink" in lock_lnk.message
+    assert lock_lnk_end is not None and lock_lnk_end.code == "LINKED_SECTION"
 
     # 4. Crossing a plain section boundary -> SECTION_BOUNDARY when replacing=True, None when False (PAGE-05).
     plain_sec = _make_section("SecPlain", anchor_text=body_text)
@@ -3209,32 +3224,20 @@ def test_section_lock_refuses_enclosed_toc_hidden_section_and_boundary_crossing(
     assert lock_cross.code == "SECTION_BOUNDARY"
     assert "SecPlain" in lock_cross.message
 
-
-def test_plan_paragraph_edits_refuses_deleting_or_crossing_bookmark():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer import html_import
-
-    bm = MagicMock()
-    bm.getName.return_value = "_Ref500"
-    portions = [
-        _fake_portion("Text", "Alpha "),
-        _fake_portion("Bookmark", "", Bookmark=bm, IsCollapsed=False, IsStart=True),
-        _fake_portion("Text", "the Goods"),
-        _fake_portion("Bookmark", "", Bookmark=bm, IsCollapsed=False, IsStart=False),
-        _fake_portion("Text", " tail"),
-    ]
-    parsed = html_import._parse_paragraph(MagicMock(), portions)
-
-    # Editing inside the bookmark stays allowed.
-    plan = html_import._plan_paragraph_edits(parsed, "Alpha the Products tail")
-    assert plan.ops
-
-    # Deleting the whole bookmarked range refuses naming _Ref500.
-    with pytest.raises(ToolExecutionError, match="_Ref500") as exc_del:
-        html_import._plan_paragraph_edits(parsed, "")
-    assert exc_del.value.code == "OBJECT_IN_REPLACE_RANGE"
-
-    # Replacing across both ends of the bookmark refuses naming _Ref500.
-    with pytest.raises(ToolExecutionError, match="_Ref500") as exc_cross:
-        html_import._plan_paragraph_edits(parsed, "Replaced")
-    assert exc_cross.value.code == "OBJECT_IN_REPLACE_RANGE"
+    # 5. Enclosed nested plain section -> SECTION_BOUNDARY when replacing=True, None when False (PAGE-05-nested).
+    outer_sec = _make_section("SecOuter", anchor_text=body_text)
+    inner_sec = _make_section("SecInner", anchor_text=body_text, parent=outer_sec)
+    with patch("plugin.writer.html_import.uno_same", side_effect=lambda a, b: a is b):
+        assert html_import.section_lock(
+            _doc_with({"SecOuter": outer_sec, "SecInner": inner_sec}),
+            _rng(outer_sec, outer_sec),
+            replacing=False,
+        ) is None
+        lock_nested = html_import.section_lock(
+            _doc_with({"SecOuter": outer_sec, "SecInner": inner_sec}),
+            _rng(outer_sec, outer_sec),
+            replacing=True,
+        )
+    assert lock_nested is not None
+    assert lock_nested.code == "SECTION_BOUNDARY"
+    assert "SecInner" in lock_nested.message

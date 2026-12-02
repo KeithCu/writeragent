@@ -35,12 +35,12 @@ from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE, is_draw
 from plugin.framework.errors import ToolExecutionError, format_error_payload, is_disposal, make_tool_error, uno_read
 from plugin.framework.i18n import _
 from plugin.framework.tool_schema import page_index_param
-from plugin.framework.uno_context import enum_has_more, execute_dispatch, resolve_uno_context, supports_service, uno_same
+from plugin.framework.uno_context import execute_dispatch, resolve_uno_context, supports_service, uno_same
 from plugin.writer.edit_review import edit_is_recorded, flag_tracked, flag_untracked, record_write
 from plugin.writer.html_import import (
     EditLock,
     in_header_footer,
-    non_text_portion_type,
+    inventory_range_objects,
     range_replace_lock,
     replace_preserving_format,
     section_lock,
@@ -634,33 +634,19 @@ def _row_spanning_cells(table: Any, idx: int) -> list[tuple[str, int]]:
     return [(name, span) for name, span in spans if span > 1]
 
 
-_PORTION_LABELS = {
-    "Annotation": "a comment",
-    "Bookmark": "a bookmark",
-    "Frame": "a frame, image or shape",
-    "TextField": "a field",
-    "Footnote": "a footnote",
-}
-
-
 def _cell_content(cell: Any) -> str | None:
     """Short label for what *cell* holds, or ``None`` when empty.
 
     Raw text counts, so a pending tracked deletion is content: removing it would lose the
-    user's chance to reject it. AT_PARAGRAPH objects are not portions; only the paragraph's
-    content enumeration lists them (``SwXParagraph::createContentEnumeration``,
-    sw/source/core/unocore/unoparagraph.cxx). Nested tables are the caller's earlier check.
+    user's chance to reject it. Non-text portions and AT_PARAGRAPH objects come from the
+    shared ``inventory_range_objects`` owner so row/column deletes and empty-replace table
+    clearing agree on whether a cell is empty. Nested tables are the caller's earlier check.
     """
     # Writer getString() joins paragraphs with CRLF on Windows (SwUnoCursorHelper::GetTextFromPam).
     if normalize_linebreaks(cell.getString()).strip("\n"):
         return _TEXT_CONTENT
-    for para in iter_elements(cell.createEnumeration()):
-        kind = non_text_portion_type(para, ignore_markers=True)
-        if kind is not None:
-            return _PORTION_LABELS.get(kind, kind)
-        if enum_has_more(para.createContentEnumeration("com.sun.star.text.TextContent")):
-            return "a frame, image or shape"
-    return None
+    objs = inventory_range_objects(None, cell, check_sections=False, include_paragraph_anchored=True)
+    return objs[0].label if objs else None
 
 
 def _protected_cells(table: Any, names: list[str]) -> list[str]:

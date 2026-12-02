@@ -1740,7 +1740,7 @@ def test_full_document_keeps_trailing_inline_formula_paragraph_uno(ctx: Any, doc
 @with_native_doc("writer")
 @roundtrip
 def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ctx: Any, doc: Any) -> None:
-    """HTML replace over a range-bookmarked heading refuses untracked; carried point-bookmark replace drops the leftover paragraph."""
+    """Replacing a cross-referenced heading (__RefHeading__) works untracked without a leftover paragraph; a plain range bookmark refuses."""
     from plugin.framework.config import get_config, save
     from plugin.writer.apply_document_content import ApplyDocumentContent
 
@@ -1767,37 +1767,41 @@ def test_search_replace_cross_referenced_heading_drops_leftover_paragraph_uno(ct
         cur.setPropertyValue("ParaStyleName", "Standard")
         text.insertString(cur, "Body text", False)
 
-        # Untracked HTML replace over a range bookmark refuses naming it so cross-references are not broken.
-        res_refused = ApplyDocumentContent().execute(
+        # Single-paragraph HTML replace keeps CrossRefHeadingBookmark in Writer (docbm.cxx:1025-1029)
+        # and drops the leftover empty paragraph cleanly.
+        res = ApplyDocumentContent().execute(
             tctx,
             target="search",
             old_content="Target Heading",
             content=['<h1 data-lo-style="Heading 1">Renamed Heading</h1>'],
         )
-        assert res_refused.get("status") == "error", res_refused
-        assert res_refused.get("code") == "OBJECT_IN_REPLACE_RANGE", res_refused
-        assert "__RefHeading___1" in res_refused.get("message", ""), res_refused
-        assert doc.getBookmarks().hasByName("__RefHeading___1")
-        assert body_texts(doc.getText()) == ["Target Heading", "Body text"]
-
-        # Carrying a point bookmark in HTML replaces the heading cleanly with no empty leftover paragraph.
-        # (Use a normal name because Writer promotes __RefHeading___* to a full-paragraph CrossRefHeadingBookmark.)
-        doc.getBookmarks().getByName("__RefHeading___1").dispose()
-        pt_cur = text.createTextCursor()
-        pt_cur.gotoStart(False)
-        pt_bm = doc.createInstance("com.sun.star.text.Bookmark")
-        pt_bm.setName("bm_heading")
-        text.insertTextContent(pt_cur, pt_bm, False)
-
-        res = ApplyDocumentContent().execute(
-            tctx,
-            target="search",
-            old_content="Target Heading",
-            content=['<h1 data-lo-style="Heading 1"><a id="bm_heading"/>Renamed Heading</h1>'],
-        )
         assert res.get("status") == "ok", res
         assert body_texts(doc.getText()) == ["Renamed Heading", "Body text"]
-        assert doc.getBookmarks().hasByName("bm_heading")
+        assert doc.getBookmarks().hasByName("__RefHeading___1")
+
+        # By contrast, a plain user range bookmark on a heading IS deleted/collapsed by HTML replace,
+        # so untracked HTML replace refuses naming it.
+        doc.getBookmarks().getByName("__RefHeading___1").dispose()
+        u_cur = text.createTextCursor()
+        u_cur.gotoStart(False)
+        u_cur.gotoEndOfParagraph(True)
+        u_bm = doc.createInstance("com.sun.star.text.Bookmark")
+        u_bm.setName("UserHeadingMark")
+        text.insertTextContent(u_cur, u_bm, True)
+
+        res_refused = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Renamed Heading",
+            content=['<h1 data-lo-style="Heading 1">Other Heading</h1>'],
+        )
+        assert res_refused.get("status") == "error", res_refused
+        assert res_refused.get("code") == "OBJECT_IN_REPLACE_RANGE", res_refused
+        assert "UserHeadingMark" in res_refused.get("message", ""), res_refused
+        assert doc.getBookmarks().hasByName("UserHeadingMark")
+        assert body_texts(doc.getText()) == ["Renamed Heading", "Body text"]
+        # Remove the range bookmark before @roundtrip's full_document write-back.
+        doc.getBookmarks().getByName("UserHeadingMark").dispose()
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)

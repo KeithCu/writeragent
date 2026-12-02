@@ -3824,13 +3824,21 @@ def test_range_replace_enclosing_toc_refused_uno(ctx, doc):
         assert res_anc.get("code") == "DOCUMENT_INDEX", res_anc
         assert doc.getDocumentIndexes().getCount() == 1
 
-        # 2. Selection spanning the TOC
+        # 2. Selection spanning the TOC: replace refuses DOCUMENT_INDEX, while non-replace formatting succeeds.
         sel = text.createTextCursor()
         sel.gotoStart(False)
         sel.gotoEnd(True)
         doc.getCurrentController().select(sel)
         res_sel = tool.execute(tctx, target="selection", content="<p>Replaced</p>")
         assert res_sel.get("code") == "DOCUMENT_INDEX", res_sel
+        assert doc.getDocumentIndexes().getCount() == 1
+
+        from plugin.writer.styles import StyleFormatText
+
+        res_fmt = StyleFormatText().execute(
+            tctx, target="selection", properties={"CharFontName": "Liberation Sans", "CharHeight": 11}
+        )
+        assert res_fmt.get("status") == "ok", res_fmt
         assert doc.getDocumentIndexes().getCount() == 1
 
 
@@ -3964,6 +3972,37 @@ def test_range_replace_hidden_linked_and_section_boundary_refused_uno(ctx, doc):
             if os.path.exists(src_path):
                 os.unlink(src_path)
 
+        # 4. PAGE-05-nested: replacing across a nested plain section inside an outer section refuses.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        for idx, line in enumerate(["Outer one", "Inner one", "Outer two"]):
+            if idx:
+                text.insertControlCharacter(cur, 0, False)
+            text.insertString(cur, line, False)
+        paras = body_paragraphs(text)
+        outer_cur = text.createTextCursorByRange(paras[0].getStart())
+        outer_cur.gotoRange(paras[2].getEnd(), True)
+        sec_outer = doc.createInstance("com.sun.star.text.TextSection")
+        sec_outer.setName("SecOuter")
+        text.insertTextContent(outer_cur, sec_outer, True)
+
+        paras = body_paragraphs(text)
+        inner_cur = text.createTextCursorByRange(paras[1].getStart())
+        inner_cur.gotoRange(paras[1].getEnd(), True)
+        sec_inner = doc.createInstance("com.sun.star.text.TextSection")
+        sec_inner.setName("SecInner")
+        text.insertTextContent(inner_cur, sec_inner, True)
+
+        res_nested = tool.execute(
+            tctx,
+            target="search",
+            old_content="Outer one\nInner one\nOuter two",
+            content=["<p>Outer one</p>", "<p>Inner 1ne</p>", "<p>Outer two</p>"],
+        )
+        assert res_nested.get("code") == "SECTION_BOUNDARY", res_nested
+        assert "SecInner" in res_nested.get("message", ""), res_nested
+        assert doc.getTextSections().hasByName("SecInner")
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
@@ -4012,3 +4051,92 @@ def test_empty_replace_keeps_table_with_picture_or_frame_cell_uno(ctx, doc):
     finally:
         if os.path.exists(img_path):
             os.unlink(img_path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_plain_replace_bookmark_boundaries_and_goback_uno(ctx, doc):
+    """Plain-text replaces respect half-open point-bookmark bounds, exempt _GoBack, and refuse range-bookmark drops."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    def _seed(body: str) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        _clear_body(doc)
+        bms = doc.getBookmarks()
+        for name in list(bms.getElementNames()):
+            bms.getByName(name).dispose()
+        text.setString(body)
+
+    def _add_point_bm(name: str, offset: int) -> None:
+        c = text.createTextCursor()
+        c.gotoStart(False)
+        if offset:
+            c.goRight(offset, False)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName(name)
+        text.insertTextContent(c, bm, False)
+
+    def _add_range_bm(name: str, start: int, length: int) -> None:
+        c = text.createTextCursor()
+        c.gotoStart(False)
+        if start:
+            c.goRight(start, False)
+        c.goRight(length, True)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName(name)
+        text.insertTextContent(c, bm, True)
+
+    with review_mode("off"):
+        # 1. Word's _GoBack point bookmark never blocks ordinary deletes (start, inside, or after).
+        for pos in (3, 5, 7):
+            _seed("Do not pay today.")
+            _add_point_bm("_GoBack", pos)
+            res = tool.execute(tctx, target="search", old_content="Do not pay today.", content="Do pay today.")
+            assert res.get("status") == "ok", (pos, res)
+            assert body_texts(text) == ["Do pay today."]
+
+        # 2. User point bookmark strictly at i2 (right after deleted "not ", mid-paragraph) survives in Writer.
+        _seed("Do not pay today.")
+        _add_point_bm("KeepAfterNot", 7)
+        res_keep = tool.execute(tctx, target="search", old_content="Do not pay today.", content="Do pay today.")
+        assert res_keep.get("status") == "ok", res_keep
+        assert body_texts(text) == ["Do pay today."]
+        assert doc.getBookmarks().hasByName("KeepAfterNot")
+
+        # 3. User point bookmark at i1 (start of deleted "not ") or inside it refuses naming the bookmark.
+        for pos in (3, 5):
+            _seed("Do not pay today.")
+            _add_point_bm("AtOrInNot", pos)
+            res_ref = tool.execute(tctx, target="search", old_content="Do not pay today.", content="Do pay today.")
+            assert res_ref.get("code") == "OBJECT_IN_REPLACE_RANGE", (pos, res_ref)
+            assert "AtOrInNot" in res_ref.get("message", ""), res_ref
+            assert doc.getBookmarks().hasByName("AtOrInNot")
+            assert body_texts(text) == ["Do not pay today."]
+
+        # 4. User point bookmark at paragraph end (i2 == para_len) is deleted by Writer's lcl_Lower, so refuse.
+        _seed("Do pay today.")
+        _add_point_bm("AtParaEnd", len("Do pay today."))
+        res_end = tool.execute(tctx, target="search", old_content="Do pay today.", content="Do pay")
+        assert res_end.get("code") == "OBJECT_IN_REPLACE_RANGE", res_end
+        assert "AtParaEnd" in res_end.get("message", ""), res_end
+        assert doc.getBookmarks().hasByName("AtParaEnd")
+        assert body_texts(text) == ["Do pay today."]
+
+        # 5. Range bookmark: editing inside succeeds, while deleting or strictly crossing both ends refuses.
+        _seed("Alpha the Goods tail")
+        _add_range_bm("_Ref500", len("Alpha "), len("the Goods"))
+        res_in = tool.execute(tctx, target="search", old_content="Alpha the Goods tail", content="Alpha the Products tail")
+        assert res_in.get("status") == "ok", res_in
+        assert doc.getBookmarks().getByName("_Ref500").getAnchor().getString() == "the Products"
+
+        res_del = tool.execute(tctx, target="search", old_content="Alpha the Products tail", content="Alpha  tail")
+        assert res_del.get("code") == "OBJECT_IN_REPLACE_RANGE", res_del
+        assert "_Ref500" in res_del.get("message", ""), res_del
+        assert doc.getBookmarks().hasByName("_Ref500")
+
+        res_cross = tool.execute(tctx, target="search", old_content="Alpha the Products tail", content="Replaced")
+        assert res_cross.get("code") == "OBJECT_IN_REPLACE_RANGE", res_cross
+        assert "_Ref500" in res_cross.get("message", ""), res_cross
+        assert doc.getBookmarks().hasByName("_Ref500")
