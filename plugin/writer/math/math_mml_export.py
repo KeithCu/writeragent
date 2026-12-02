@@ -427,7 +427,7 @@ def selected_math_embeds(doc: Any) -> list[Any]:
     found: list[Any] = []
 
     def _add(obj: Any) -> None:
-        if obj is None or not _is_math_embed(obj):
+        if obj is None or not is_math_embed(obj):
             return
         if any(uno_same(obj, existing) for existing in found):
             return
@@ -438,7 +438,7 @@ def selected_math_embeds(doc: Any) -> list[Any]:
         return []
 
     _add(sel)
-    embed_objects = [obj for _name, obj in _iter_named_embeds(doc) if _is_math_embed(obj)]
+    embed_objects = [obj for _name, obj in _iter_named_embeds(doc) if is_math_embed(obj)]
 
     # A single selected OLE frame or table cursor has no getCount (unotxvw.cxx SwXTextView::getSelection).
     for i in range(uno_read(lambda: sel.getCount(), 0)):
@@ -482,7 +482,7 @@ def lookup_math_embed(doc: Any, name: str) -> Any | None:
         return container.getByName(name)
 
     obj = uno_read(_find, None)
-    return obj if _is_math_embed(obj) else None
+    return obj if is_math_embed(obj) else None
 
 
 def _math_embeds_in_text_range(range_obj: Any, embed_objects: list[Any]) -> list[Any]:
@@ -509,7 +509,7 @@ def _math_embeds_in_text_range(range_obj: Any, embed_objects: list[Any]) -> list
     return found
 
 
-def _is_math_embed(obj: Any) -> bool:
+def is_math_embed(obj: Any) -> bool:
     # A non-frame object raises AttributeError; uno_read treats it as not an embed.
     return uno_read(lambda: str(obj.CLSID or ""), "").lower() == _MATH_CLSID_NORM
 
@@ -531,7 +531,7 @@ def portion_math_embed(portion: Any) -> Any | None:
         None,
     )
     for obj in iter_elements(enum):
-        if obj is not None and _is_math_embed(obj):
+        if obj is not None and is_math_embed(obj):
             return obj
     return None
 

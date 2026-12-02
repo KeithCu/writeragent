@@ -1508,7 +1508,7 @@ def _format_uno_datetime(dt: Any) -> str | None:
     return f"{dt.Year:04d}-{dt.Month:02d}-{dt.Day:02d}T{dt.Hours:02d}:{dt.Minutes:02d}:{dt.Seconds:02d}"
 
 
-def _header_field_title(field: Any) -> str | None:
+def header_field_title(field: Any) -> str | None:
     """Return the exported span title for *field*, else None."""
     for title, spec in HEADER_FIELD_SPECS.items():
         if not field.supportsService(spec.service):
@@ -1595,7 +1595,7 @@ def extract_header_fields(model: Any, text_obj: Any) -> list[dict[str, Any]]:
             if uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") == "TextField":
                 try:
                     tf = portion.getPropertyValue("TextField")
-                    title = _header_field_title(tf)
+                    title = header_field_title(tf)
                 except Exception as e:
                     log.debug("extract_header_fields TextField title read failed: %s", e)
                     continue
