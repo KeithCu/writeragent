@@ -58,11 +58,15 @@ project does not turn it on for these tests.
   lists without `data-lo-list-restart` continue numbering under the list style,
   while `data-lo-list-restart` (from FODT `text:start-value` or a subsequent
   non-continuing `<text:list>`) sets `ParaIsNumberingRestart` (and
-  `NumberingStartValue` when greater than 1) on both named and automatic lists.
-- A live body-paragraph walk collects `ListParagraphMeta` (`NumberingStyleName`,
-  `ListId`, `NumberingLevel`, `NumberingIsNumber`) whenever the exported XHTML
-  contains `<ol` or `<ul` (the flat-ODF sidecar and scratch copies regenerate
-  `ListId` on import):
+  `NumberingStartValue` when greater than 1, or for any restart on an automatic
+  list) on both named and automatic lists.
+- In a full read (`scope='full'`) whose XHTML contains `<ol` or `<ul`, a live
+  body-paragraph walk collects `ListParagraphMeta` (`NumberingStyleName`,
+  `ListId`, `NumberingLevel`, `NumberingIsNumber`) (the flat-ODF sidecar and
+  scratch copies regenerate `ListId` on import). Range and selection reads export
+  a scratch copy and carry no `data-lo-list-id`, `data-lo-list-level`, or
+  `data-lo-list-unnumbered`, so take a list fragment from a full read when those
+  tokens matter for write-back:
   - Named-style items outside their style's `DefaultListId` carry `data-lo-list-id`;
     omitting `data-lo-list-id` joins that style's default list, and an unknown
     `data-lo-list-id` starts a new list with that id.

@@ -1006,6 +1006,52 @@ def test_auto_list_subrange_and_full_roundtrip_preserve_identity_and_format_uno(
 
 @native_test
 @with_native_doc("writer")
+@roundtrip
+def test_auto_list_restart_at_one_overrides_non_one_rule_start_uno(ctx, doc):
+    """Automatic-list item explicitly restarted at 1 keeps label '1.' instead of the rule's StartWith."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    rules = doc.createInstance("com.sun.star.text.NumberingRules")
+    lvl0 = list(rules.getByIndex(0))
+    for pv in lvl0:
+        if pv.Name == "NumberingType":
+            pv.Value = 4  # ARABIC
+        elif pv.Name == "StartWith":
+            pv.Value = 5
+    uno.invoke(rules, "replaceByIndex", (0, uno.Any("[]com.sun.star.beans.PropertyValue", tuple(lvl0))))
+
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingRules", rules)
+    text.insertString(cur, "Item A", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "Item B", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaIsNumberingRestart", True)
+    cur.setPropertyValue("NumberingStartValue", 1)
+    text.insertString(cur, "Item Restart", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaIsNumberingRestart", False)
+    text.insertString(cur, "Item After", False)
+
+    read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_res.get("status") == "ok", read_res
+    xhtml = read_res.get("content") or ""
+    assert 'data-lo-list-restart="1"' in xhtml, xhtml
+
+    write_res = ApplyDocumentContent().execute(tool_ctx, target="full_document", content=xhtml)
+    assert write_res.get("status") == "ok", write_res
+    for body, lbl in (
+        ("Item A", "5."),
+        ("Item B", "6."),
+        ("Item Restart", "1."),
+        ("Item After", "2."),
+    ):
+        snap = _para(doc, body)
+        assert snap["ListLabelString"] == lbl, snap
+
+
+@native_test
+@with_native_doc("writer")
 def test_append_after_list_clears_inherited_numbering_uno(ctx, doc):
     """LISTS-04: Appending <p>, plain text, or <h2> after a list item clears inherited numbering; <ol> stays numbered."""
     tool_ctx = native_writer_tool_context(doc, ctx)

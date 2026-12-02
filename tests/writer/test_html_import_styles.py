@@ -1548,6 +1548,54 @@ def test_apply_block_lo_styles_list_level_auto_id_unnumbered_and_exit_list():
     assert ("NumberingStyleName", "") not in calls
 
 
+def test_apply_block_lo_styles_restart_at_one_sets_start_value_only_for_auto_list():
+    from plugin.writer import html_import_styles
+
+    def _run(*, list_style: str | None, list_id: str | None, auto_rules: dict[str, str]):
+        model = MagicMock()
+        num_fam = MagicMock()
+        num_fam.hasByName.side_effect = lambda name: name == "Clauses"
+        para_fam = MagicMock()
+        para_fam.getElementNames.return_value = ["Standard"]
+        model.getStyleFamilies.return_value.getByName.side_effect = (
+            lambda name: num_fam if name == "NumberingStyles" else para_fam
+        )
+
+        text = MagicMock()
+        walk_cur = MagicMock()
+        walk_cur.getPropertyValues.return_value = ("otherList", "999999")
+        walk_cur.gotoNextParagraph.return_value = False
+        text.createTextCursorByRange.return_value = walk_cur
+
+        html_import_styles.apply_block_lo_styles(
+            model,
+            text,
+            MagicMock(),
+            [None],
+            list_styles=[list_style],
+            list_ids=[list_id],
+            list_restarts=[1],
+            auto_list_rules=auto_rules,
+        )
+        return [c.args for c in walk_cur.setPropertyValue.call_args_list]
+
+    auto_calls = _run(
+        list_style=None,
+        list_id="autoList1",
+        auto_rules={"autoList1": "5012235381"},
+    )
+    assert ("ParaIsNumberingRestart", True) in auto_calls
+    assert ("NumberingStartValue", 1) in auto_calls
+
+    named_calls = _run(
+        list_style="Clauses",
+        list_id=None,
+        auto_rules={},
+    )
+    assert ("ParaIsNumberingRestart", True) in named_calls
+    assert not any(c[0] == "NumberingStartValue" for c in named_calls)
+
+
 def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
     from plugin.writer import html_import_styles
     from tests.testing_utils import FakeUnoEnum
@@ -1561,22 +1609,26 @@ def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
 
     def _next(_expand):
         pos[0] += 1
-        return pos[0] < 3
+        return pos[0] < 5
 
     direct_para = MagicMock()
     direct_para.getPropertyState.return_value = MagicMock(value="DIRECT_VALUE")
 
     walk_cur.gotoNextParagraph.side_effect = _next
     # 1 block slot expanded into 3 paragraphs before end: para 0 (in slot), para 1 (Outline,
-    # kept), para 2 (beyond slot_count, still cleared because exit_list is bounded by end).
+    # kept), para 2 (beyond slot_count, still cleared because exit_list is bounded by end);
+    # para 3 at end=3 is beyond the end bound and must not be reached or cleared.
     walk_cur.getPropertyValue.side_effect = [
         "Steps",  # para 0 before clear
         "",  # para 0 after clear
         "Outline",  # para 1 (Outline -> untouched)
         "Steps",  # para 2 (extra trailing paragraph beyond slot_count) before clear
         "",  # para 2 after clear
+        "Steps",  # para 3 (beyond end; only read if end bound is ignored)
+        "",  # para 3 after clear
     ]
     walk_cur.createEnumeration.side_effect = [
+        FakeUnoEnum([direct_para]),
         FakeUnoEnum([direct_para]),
         FakeUnoEnum([direct_para]),
     ]
