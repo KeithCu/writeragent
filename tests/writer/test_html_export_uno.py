@@ -2650,7 +2650,7 @@ def test_full_read_with_pending_deletions_leaves_document_unchanged_uno(ctx: Any
 
 
 @native_test(timeout=90)
-@with_native_doc("writer")
+@with_native_doc("writer", reuse=False)
 def test_fallback_read_cleans_images_and_refuses_writeback_uno(ctx: Any, doc: Any) -> None:
     """Fallback read embeds/cleans images and apply_content refuses writing it or its blocks back."""
     import glob
