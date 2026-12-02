@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Read-only Run Python Script sample loader for WriterAgent."""
+"""Run Python Script sample loader for WriterAgent."""
 
 from __future__ import annotations
 
@@ -54,11 +54,21 @@ def default_sample_script_name(doc: Any | None, names: Sequence[str]) -> str:
     return names[0] if names else ""
 
 
+def sample_script_path(name: str) -> str | None:
+    """Return the disk path for sample script *name*, or None if unknown."""
+    for display_name, filename in SAMPLE_FILES:
+        if display_name == name:
+            return os.path.join(_SAMPLES_DIR, filename)
+    return None
+
+
 def get_sample_script_templates() -> dict[str, str]:
     """Return built-in sample scripts keyed by display name, read from disk."""
     templates: dict[str, str] = {}
-    for display_name, filename in SAMPLE_FILES:
-        path = os.path.join(_SAMPLES_DIR, filename)
+    for display_name, _filename in SAMPLE_FILES:
+        path = sample_script_path(display_name)
+        if path is None:
+            continue
         with open(path, encoding="utf-8") as fh:
             templates[display_name] = fh.read()
     return templates

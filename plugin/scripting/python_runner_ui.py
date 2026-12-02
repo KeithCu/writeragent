@@ -43,16 +43,14 @@ from plugin.scripting.document_scripts import (
     document_script_display_name,
     get_document_scripts,
     get_user_scripts,
-    read_only_helper_message,
     resolve_run_script_name_config_key,
     resolve_script_picker_entry,
     save_document_script,
     save_script_to_origin,
     save_user_script,
-    script_origin_is_writable,
     script_saved_message,
 )
-from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
+from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER, get_picker_wiring
 from plugin.scripting.editor_errors import exception_traceback
 from plugin.scripting.sample_scripts import default_sample_script_name
 from plugin.scripting.script_dialogs import show_new_script_dialog
@@ -90,7 +88,7 @@ def close_modeless_dialog(dlg: Any, *, toolkit_teardown: bool = False, log_label
 @dataclass(frozen=True)
 class _ScriptSaveResult:
     text: str | None
-    channel: Literal["builtin", "modal"] | None
+    channel: Literal["modal"] | None
 
 
 def _report_script_dialog_error(dlg: Any, exc: BaseException, where: str) -> None:
@@ -272,14 +270,9 @@ class NativePythonScriptDialog:
     def _save_script(self, display_name: str, t: str, *, only_if_changed: bool = False) -> _ScriptSaveResult:
         if not display_name:
             return _ScriptSaveResult(None, None)
-        real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
-        if only_if_changed and script_origin_is_writable(origin) and self._current_scripts.get(display_name) == t:
+        if only_if_changed and self._current_scripts.get(display_name) == t:
             return _ScriptSaveResult(None, None)
-        if not script_origin_is_writable(origin):
-            # Monaco and the native dialog share this sentence. Save As, with Attach
-            # unchecked, copies a helper into My Scripts. Do not add a Copy button and
-            # do not edit the XDL.
-            return _ScriptSaveResult(read_only_helper_message(), "builtin")
+        real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
         # A read-only document returns its error here; nothing is written to My Scripts.
         err = save_script_to_origin(self._doc, real_name, origin, t)
         if err:
@@ -317,10 +310,6 @@ class NativePythonScriptDialog:
             set_control_text(lbl, _("No script is selected to save. Use Save As or choose Don't save."))
             return False
         res = self._save_script(self._active_script_name, _editor_code(self._dlg))
-        if res.channel == "builtin":
-            if res.text:
-                set_control_text(lbl, res.text)
-            return False
         if res.channel == "modal":
             if res.text:
                 msgbox(self._ctx, _("Save"), res.text)
@@ -406,21 +395,16 @@ class NativePythonScriptDialog:
             try:
                 t = _editor_code(dlg)
                 lbl = dlg.getControl("InstructionLbl")
-                # Builtin save messages stay on InstructionLbl through the run; modal save warnings use a msgbox so Running... does not erase them.
+                # Modal save warnings use a msgbox so Running... does not erase them.
                 save_res = self._save_current_script(t, only_if_changed=True)
 
-                if save_res.channel == "builtin":
-                    if save_res.text:
-                        set_control_text(lbl, save_res.text)
-                elif save_res.channel == "modal":
-                    if save_res.text:
-                        msgbox(ctx, _("Save"), save_res.text)
+                if save_res.channel == "modal" and save_res.text:
+                    msgbox(ctx, _("Save"), save_res.text)
 
                 btn_run = dlg.getControl("BtnRun")
                 set_control_enabled(btn_run, False)
 
-                if save_res.channel != "builtin":
-                    set_control_text(lbl, _("Running..."))
+                set_control_text(lbl, _("Running..."))
 
                 def _on_complete(outcome: dict[str, Any]) -> None:
                     if self._closed:
@@ -430,8 +414,6 @@ class NativePythonScriptDialog:
                         _report_run_outcome(ctx, lbl, outcome)
                         if not outcome.get("ok"):
                             set_control_text(lbl, str(outcome.get("message") or _("Unknown error")))
-                        elif save_res.channel == "builtin" and save_res.text:
-                            set_control_text(lbl, save_res.text)
                     finally:
                         set_control_enabled(btn_run, True)
 
@@ -498,8 +480,8 @@ class NativePythonScriptDialog:
 
                 lbl = dlg.getControl("InstructionLbl")
                 real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
-                if not script_origin_is_writable(origin):
-                    set_control_text(lbl, read_only_helper_message())
+                if get_picker_wiring(origin) is not None:
+                    set_control_text(lbl, _("Built-in helpers cannot be deleted."))
                     return
                 if not self._confirm_unsaved_before_replace():
                     return

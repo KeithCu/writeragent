@@ -37,7 +37,6 @@ from plugin.scripting.document_scripts import (
     get_user_scripts,
     handle_editor_script_message,
     new_script_name_error,
-    read_only_helper_message,
     resolve_run_script_selection,
     resolve_script_picker_entry,
     save_script_to_origin,
@@ -1443,35 +1442,29 @@ def test_shared_save_selected_script_user_and_doc_and_builtin():
         assert err is None
         mock_doc_save.assert_called_once_with(doc, "DocScript", "x = 2")
 
-        # Builtin template refusal when allow_builtin_skip=False
-        with patch("plugin.scripting.document_scripts.is_picker_template_name", return_value=True):
-            err = save_selected_script(doc, "[Vision] extract_text", "code", allow_builtin_skip=False)
-            assert err is not None
-            assert "read-only" in err.lower()
-
-            # Builtin template skip when allow_builtin_skip=True
-            err = save_selected_script(doc, "[Vision] extract_text", "code", allow_builtin_skip=True)
+        # Builtin template save
+        with patch("plugin.scripting.document_scripts.save_builtin_script", return_value=None) as mock_builtin_save:
+            err = save_selected_script(doc, "[Vision] extract_text", "code")
             assert err is None
+            mock_builtin_save.assert_called_once_with("vision", "extract_text", "code")
 
         # Missing script error
-        with patch("plugin.scripting.document_scripts.is_picker_template_name", return_value=False):
-            err = save_selected_script(doc, "NonExistent", "code")
-            assert err is not None
-            assert "not in My Scripts or this document" in err
+        err = save_selected_script(doc, "NonExistent", "code")
+        assert err is not None
+        assert "not in My Scripts or this document" in err
 
 
-def test_save_selected_script_builtin_skips_closed_document():
+def test_save_selected_script_builtin_skips_closed_document(tmp_path: Path):
     """Built-in template names must not read document properties (FU-SCRIPT-GUARDS 215)."""
     from plugin.framework.errors import DocumentDisposedError
-    from plugin.scripting.document_scripts import read_only_helper_message
 
     doc = object()
     with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}), patch(
         "plugin.scripting.document_scripts.get_document_property",
         side_effect=DocumentDisposedError("gone"),
-    ):
-        assert save_selected_script(doc, "[Vision] extract_text", "x", allow_builtin_skip=True) is None
-        assert save_selected_script(doc, "[Vision] extract_text", "x", allow_builtin_skip=False) == read_only_helper_message()
+    ), patch("plugin.scripting.domain_registry._BUILTIN_TEMPLATES_DIR", str(tmp_path)):
+        assert save_selected_script(doc, "[Vision] extract_text", "x") is None
+        assert (tmp_path / "vision" / "extract_text.py").read_text(encoding="utf-8") == "x"
         with pytest.raises(DocumentDisposedError):
             save_selected_script(doc, "[Doc] Report", "x")
 
@@ -1514,9 +1507,61 @@ def test_build_scripts_list_includes_samples_section_and_matches_disk(service_na
         assert display_name in items
         assert merged[display_name] == body
         assert origin_map[display_name] == "samples"
-    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
-        first_display = next(iter(expected_bodies))
-        assert save_selected_script(doc, first_display, "x", allow_builtin_skip=False) == read_only_helper_message()
+
+
+def test_save_builtin_sample_and_domain_helper_roundtrip(tmp_path: Path):
+    import shutil
+    from plugin.scripting.document_scripts import save_builtin_script
+
+    samples_copy = tmp_path / "samples"
+    samples_copy.mkdir()
+    for _display, filename in SAMPLE_FILES:
+        shutil.copy2(Path(__file__).resolve().parents[2] / "plugin" / "scripting" / "samples" / filename, samples_copy / filename)
+
+    doc = _mock_doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
+    sent: list[dict[str, object]] = []
+    with (
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(samples_copy)),
+        patch("plugin.scripting.domain_registry._BUILTIN_TEMPLATES_DIR", str(tmp_path / "templates")),
+        patch("plugin.scripting.document_scripts.get_document_property", return_value=""),
+        patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""),
+        patch("plugin.framework.config.save") as mock_cfg_save,
+    ):
+        assert handle_editor_script_message(
+            "save_script",
+            {"name": "[Samples] LowPolySunset", "origin": "samples", "code": "edited_sunset = 1"},
+            session_doc=doc,
+            session_doc_url=None,
+            send=sent.append,
+        )
+        assert (samples_copy / "low_poly_sunset.py").read_text(encoding="utf-8") == "edited_sunset = 1"
+        assert sent[-1]["status_ok_text"]
+        samples_sec = next(s for s in sent[-1]["sections"] if s["id"] == "samples")  # type: ignore[index]
+        assert samples_sec["scripts"]["[Samples] LowPolySunset"] == "edited_sunset = 1"  # type: ignore[index]
+        mock_cfg_save.assert_called_with({"last_python_script_name_calc": "[Samples] LowPolySunset"})
+
+        assert handle_editor_script_message(
+            "save_script",
+            {"name": "[Math] solve_equation", "origin": "math", "code": "edited_math = 2"},
+            session_doc=doc,
+            session_doc_url=None,
+            send=sent.append,
+        )
+        assert (tmp_path / "templates" / "math" / "solve_equation.py").read_text(encoding="utf-8") == "edited_math = 2"
+        math_sec = next(s for s in sent[-1]["sections"] if s["id"] == "math")  # type: ignore[index]
+        assert math_sec["scripts"]["[Math] solve_equation"] == "edited_math = 2"  # type: ignore[index]
+        mock_cfg_save.assert_any_call({"last_python_script_name_calc": "[Math] solve_equation"})
+
+        # Read-only install surfaces normal save error.
+        with patch("builtins.open", side_effect=PermissionError("read-only")):
+            err = save_builtin_script("math", "solve_equation", "nope")
+            assert isinstance(err, DocumentScriptError)
+            assert err.code == DocumentScriptErrorCode.READONLY
+
+        # Deleting a built-in script stays disallowed.
+        del_err = delete_script_from_origin(doc, "solve_equation", "math")
+        assert isinstance(del_err, DocumentScriptError)
+        assert del_err.code == DocumentScriptErrorCode.READONLY
 
 
 def test_samples_section_excluded_for_none_and_librepy():
