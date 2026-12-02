@@ -474,3 +474,53 @@ def test_overlapping_anchors_do_not_jump_to_later_occurrence_uno(ctx, doc):
     )
     assert res_edge_anc["status"] == "ok", res_edge_anc
     assert [p.getString() for p in body_paragraphs(doc.getText())] == ["The office for the manager."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_number_and_formula_cells_persist_on_reload_uno(ctx, doc):
+    """apply_content search replace on VALUE/FORMULA cells clears value/formula so edits survive .odt reload."""
+    import os
+    import tempfile
+    from plugin.framework.uno_context import create_property_value
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+    tbl.getCellByName("A1").setString("Price")
+    tbl.getCellByName("B1").setString("Double")
+    tbl.getCellByName("A2").setValue(1234.5)
+    tbl.getCellByName("B2").setFormula("<A2>*2")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    r1 = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="1234.5", content="1300"
+    )
+    assert r1["status"] == "ok", r1
+    r2 = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="2469", content="2600"
+    )
+    assert r2["status"] == "ok", r2
+
+    fd, path = tempfile.mkstemp(suffix=".odt")
+    os.close(fd)
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    try:
+        doc.storeToURL(uno.systemPathToFileUrl(path), ())
+        reloaded = desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(path),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        try:
+            rtbl = reloaded.getTextTables().getByIndex(0)
+            assert rtbl.getCellByName("A2").getString() == "1300"
+            assert rtbl.getCellByName("B2").getString() == "2600"
+        finally:
+            TestingFactory.close_doc(reloaded)
+    finally:
+        os.remove(path)

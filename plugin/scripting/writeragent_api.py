@@ -1276,7 +1276,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_delete", note=note, index=index))
 
     def edit(self, note: str, index: int, *, text: str | None = None, label: str | None = None) -> _Item:
-        """Edits an existing footnote or endnote. You must provide the index (from footnote_list) and the new text content. You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
+        """Edits a plain-text footnote or endnote. You must provide the index (from footnote_list) and the new text content. Refuses notes with formatting, links, fields, or multiple paragraphs (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
 
         Args:
             note (required): Whether to edit a footnote or an endnote. One of: footnote, endnote.
@@ -2282,13 +2282,13 @@ class _SectionProxy:
         """
         return _result(call_host_tool("section_rename", name=name, new_name=new_name))
 
-    def set_columns(self, name: str, column_count: int, *, spacing_mm: float = 0) -> _Item:
+    def set_columns(self, name: str, column_count: int, *, spacing_mm: float | None = None) -> _Item:
         """Set the number of columns and column spacing (in mm) for a text section.
 
         Args:
             name (required): Name of the section.
             column_count (required): Number of columns (1-99).
-            spacing_mm (optional): Spacing between columns in mm.
+            spacing_mm (optional): Spacing between columns in mm. Omit to keep the current column gap.
         """
         return _result(call_host_tool("section_set_columns", name=name, column_count=column_count, spacing_mm=spacing_mm))
 

@@ -878,6 +878,17 @@ class ApplyDocumentContent(ToolBase):
 
         def run() -> list[dict[str, Any]]:
             original = found.getString()
+            cell = uno_read(lambda: found.getText(), None)
+            is_value_cell = (
+                cell is not None
+                and uno_read(lambda: cell.getType().value, None) in ("VALUE", "FORMULA")
+            )
+            if is_value_cell and is_recording_changes(doc):
+                raise ToolExecutionError(
+                    "Cannot replace text in a number or formula cell while Track Changes or review mode is on; "
+                    "rejecting the change would not restore the formula or value.",
+                    code="CELL_VALUE_NOT_TRACKABLE",
+                )
 
             def replace_html() -> None:
                 rep = html_import.replace_single_range_with_content(
@@ -886,10 +897,10 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)
 
+            fmt = None
             if use_preserve:
-                report.note_formatting(
-                    record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
-                )
+                fmt = record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
+                report.note_formatting(fmt)
             elif batch:
                 # The all_matches loop already entered an undo context. A second
                 # record_html_atomically would nest another and close it early.
@@ -901,6 +912,15 @@ class ApplyDocumentContent(ToolBase):
                     session, doc,
                     replace_html,
                     original_preview=original, proposed_preview=plain)
+            # SwXCell::setString (sw_setString, unotbl.cxx) clears RES_BOXATR_VALUE and
+            # RES_BOXATR_FORMULA; an in-place cursor replace leaves them intact so Writer
+            # recomputes the old value on .odt reload.
+            if cell is not None and is_value_cell and fmt != html_import_styles.FORMATTING_UNCHANGED:
+                session.record_mutation(
+                    lambda: cell.setString(cell.getString()),
+                    original_preview=original,
+                    proposed_preview=plain,
+                )
             reports = (
                 restore_links(doc, anchor, snapshot, plain, override)
                 if needs_fix and snapshot is not None

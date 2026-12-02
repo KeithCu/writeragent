@@ -80,7 +80,7 @@ def _prop(field: Any, name: str, default: Any = "") -> Any:
     return uno_read(lambda: field.getPropertyValue(name) or default, default)
 
 
-def _annotation_reader(ctx: Any) -> Callable[[Any], dict[str, Any]]:
+def _annotation_reader(ctx: Any, names: list[str] | None = None) -> Callable[[Any], dict[str, Any]]:
     doc = ctx.doc
     doc_svc = ctx.services.document
     para_ranges = doc_svc.get_paragraph_ranges(doc)
@@ -91,7 +91,7 @@ def _annotation_reader(ctx: Any) -> Callable[[Any], dict[str, Any]]:
 
     def reader(field: Any) -> dict[str, Any]:
         return _read_annotation(
-            field, para_ranges, text_obj, doc_svc, deletions, doc, entries, labeler
+            field, para_ranges, text_obj, doc_svc, deletions, doc, entries, labeler, names=names
         )
 
     return reader
@@ -147,7 +147,16 @@ class CommentList(ToolWriterCommentBase):
         fields = list(iter_annotations(doc))
         comments = []
         if fields:
-            reader = _annotation_reader(ctx)
+            names: list[str] = []
+            for field in fields:
+                try:
+                    n = _annotation_name(field)
+                except Exception as exc:
+                    reraise_if_disposed(exc)
+                    n = ""
+                if n:
+                    names.append(n)
+            reader = _annotation_reader(ctx, names)
             for field in fields:
                 if author_filter and author_filter.lower() not in _prop(field, "Author").lower():
                     continue
@@ -635,6 +644,12 @@ def _annotation_or_error(doc: Any, comment_name: str, **top_level: Any) -> Any:
     ("Comment '%s' not found. Call comment_list to see the current names.") with
     details.hint / details.similar from _comment_miss_details. top_level fields
     (comment_added=False on the reply path) sit beside code and message."""
+    if not comment_name:
+        return _comment_not_found(
+            "Comment name cannot be empty. Call comment_list to see the current names.",
+            details=_comment_miss_details(doc, comment_name),
+            **top_level,
+        )
     for field in iter_annotations(doc):
         if field.getPropertyValue("Name") == comment_name:
             return field
@@ -733,6 +748,8 @@ def _read_annotation(
     doc: Any,
     entries: Any,
     labeler: Any,
+    *,
+    names: list[str] | None = None,
 ) -> dict[str, Any]:
     """Extract annotation properties into a plain dict."""
     entry: dict[str, Any] = {}
@@ -748,6 +765,17 @@ def _read_annotation(
         except Exception as exc:
             reraise_if_disposed(exc)
             last_exc = exc
+
+    # Point comments (inserted at a collapsed cursor without an annotation mark) have Name '';
+    # assign a unique Name so comment_edit/comment_resolve/comment_delete can address them.
+    if names is not None and "name" in entry and not entry["name"]:
+        try:
+            assigned = _ensure_annotation_name(field, names)
+            entry["name"] = assigned
+            if assigned not in names:
+                names.append(assigned)
+        except Exception as exc:
+            reraise_if_disposed(exc)
 
     try:
         dt = field.getPropertyValue("DateTimeValue")

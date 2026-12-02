@@ -1268,6 +1268,18 @@ def _apply_style_updates(style: Any, updates: dict[str, Any]) -> tuple[dict[str,
             failed[prop_name] = str(exc)
             continue
 
+        # Skip properties that are currently inherited (not DIRECT_VALUE) and already match
+        # the effective value, so echoing style_get_info back to style_update does not pin them.
+        try:
+            state = style.getPropertyState(prop_name)
+            if state is not None and state.value != "DIRECT_VALUE":
+                current = _schema_prop_value(prop_name, _get_style_prop(style, prop_name))
+                if _schema_prop_value(prop_name, prop_val) == current:
+                    continue
+        except Exception as e:
+            if is_disposal(e):
+                raise
+
         try:
             _set_style_property(style, prop_name, prop_val)
             applied[prop_name] = _schema_prop_value(prop_name, prop_val)

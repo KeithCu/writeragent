@@ -2729,3 +2729,59 @@ def test_table_set_cell_refuses_bookmark_delete_and_host_or_value_cell_objects_u
     assert r_val.get("code") == "OBJECT_IN_REPLACE_RANGE", r_val
     assert "Bob" in r_val.get("message", ""), r_val
     assert c1.getValue() == 42.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_multi_paragraph_plain_and_rich_refusal_uno(ctx, doc):
+    """table_set_cell keeps multi-paragraph plain text as paragraphs and refuses rich multi-paragraph cells."""
+    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = insert_named_table(doc, "MultiParaTbl", 1, 2)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    def _cell_para_texts(c) -> list[str]:
+        out: list[str] = []
+        e = c.createEnumeration()
+        while enum_has_more(e):
+            out.append(e.nextElement().getString())
+        return out
+
+    a1 = tbl.getCellByName("A1")
+    cur = a1.createTextCursor()
+    a1.insertString(cur, "one", False)
+    for line in ("two", "three"):
+        cur.gotoEnd(False)
+        a1.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        a1.insertString(cur, line, False)
+
+    res_edit = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\ntwo and more\nthree")
+    assert res_edit["status"] == "ok", res_edit
+    assert _cell_para_texts(a1) == ["one", "two and more", "three"]
+
+    res_add = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\ntwo and more\nthree\nfour")
+    assert res_add["status"] == "ok", res_add
+    assert _cell_para_texts(a1) == ["one", "two and more", "three", "four"]
+
+    res_del = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\nfour")
+    assert res_del["status"] == "ok", res_del
+    assert _cell_para_texts(a1) == ["one", "four"]
+
+    b1 = tbl.getCellByName("B1")
+    bcur = b1.createTextCursor()
+    b1.insertString(bcur, "Bold line", False)
+    bcur.gotoStart(False)
+    bcur.gotoEnd(True)
+    bcur.setPropertyValue("CharWeight", 150.0)
+    bcur.gotoEnd(False)
+    bcur.setPropertyValue("CharWeight", 100.0)
+    b1.insertControlCharacter(bcur, PARAGRAPH_BREAK, False)
+    b1.insertString(bcur, "Second line", False)
+
+    res_rich = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="B1", text="Plain\nSecond line")
+    assert res_rich["status"] == "error", res_rich
+    assert res_rich["code"] == "RICH_CONTENT_NOT_SUPPORTED", res_rich
+    assert "more than plain text" in res_rich["message"], res_rich
+    assert _cell_para_texts(b1) == ["Bold line", "Second line"]

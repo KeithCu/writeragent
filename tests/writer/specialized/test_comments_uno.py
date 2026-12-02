@@ -214,3 +214,36 @@ def test_comment_tools_say_whether_the_change_is_tracked_uno(ctx, doc):
     assert deleted.get("tracked") is True and deleted.get("pending_review") is True, deleted
     assert "marked for deletion" in deleted["message"], deleted
     assert added["name"] in [field.getPropertyValue("Name") for field in iter_annotations(doc)]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_comment_list_assigns_unique_names_and_empty_name_refuses_uno(ctx, doc):
+    """Point comments without a selection get unique names from comment_list, and empty name is refused."""
+    reset_body(doc, ctx, "Alpha paragraph.", "Beta paragraph.")
+    text = doc.getText()
+    for content, at_end in (("First point", False), ("Second point", True)):
+        ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+        ann.setPropertyValue("Author", "Alice")
+        ann.setPropertyValue("Content", content)
+        cur = text.createTextCursor()
+        cur.gotoEnd(False) if at_end else cur.gotoStart(False)
+        text.insertTextContent(cur, ann, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    listed = CommentList().execute(tool_ctx, start_index=0, max_comments=10)
+    assert listed["status"] == "ok", listed
+    names = [c["name"] for c in listed["comments"]]
+    assert len(names) == 2
+    assert all(names) and len(set(names)) == 2, names
+
+    bad = CommentEdit().execute(tool_ctx, name="", content="Wrong edit")
+    assert bad["status"] == "error", bad
+    assert bad["code"] == "COMMENT_NOT_FOUND", bad
+
+    edited = CommentEdit().execute(tool_ctx, name=names[1], content="Edited second")
+    assert edited["status"] == "ok", edited
+    after = CommentList().execute(tool_ctx, start_index=0, max_comments=10)
+    by_name = {c["name"]: c["content"] for c in after["comments"]}
+    assert by_name[names[0]] == "First point"
+    assert by_name[names[1]] == "Edited second"

@@ -14,6 +14,8 @@ import itertools
 import logging
 from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -58,7 +60,7 @@ from plugin.writer.review_scan import scan_redlines
 from plugin.writer.search import format_change_check, unrecorded_replace_refusals
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
-from ..specialized_base import ToolWriterTableBase, enum_param
+from ..specialized_base import ToolWriterTableBase, enum_param, plain_text_blockers
 from ..table_helpers import check_grid, check_table_band, edit_table_band, fill_table_cells, table_dims
 from ..table_nesting import (
     cell_hosted_table_names,
@@ -1343,6 +1345,37 @@ class TableGetCells(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
+def _cell_paragraphs(cell: Any) -> list[Any]:
+    """Paragraph elements directly owned by *cell*."""
+    enum = uno_read(lambda: cell.createEnumeration(), None)
+    if enum is None:
+        return []
+    return [el for el in iter_elements(enum) if supports_service(el, "com.sun.star.text.Paragraph")]
+
+
+def _set_plain_cell_paragraphs(doc: Any, cell: Any, paras: list[Any], new_text: str) -> None:
+    """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs."""
+    lines = new_text.split("\n")
+    common = min(len(paras), len(lines))
+    for i in range(common):
+        if paras[i].getString() != lines[i]:
+            cur = cell.createTextCursorByRange(paras[i].getStart())
+            cur.gotoRange(paras[i].getEnd(), True)
+            replace_preserving_format(doc, cur, lines[i], in_undo_context=True, split_author=False)
+    if len(lines) > len(paras):
+        cur = cell.createTextCursor()
+        cur.gotoEnd(False)
+        for line in lines[len(paras):]:
+            cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+            cur.gotoEnd(False)
+            cell.insertString(cur, line, False)
+            cur.gotoEnd(False)
+    elif len(lines) < len(paras):
+        cur = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
+        cur.gotoEnd(True)
+        cur.setString("")
+
+
 class TableSetCell(ToolWriterTableBase):
     name: str | None = "table_set_cell"
     description: str = (
@@ -1426,6 +1459,21 @@ class TableSetCell(ToolWriterTableBase):
             )
             if format_refusal is not None:
                 return format_refusal
+            normalized_new = normalize_linebreaks(new)
+            paras: list[Any] = []
+            if not nested and cell.getType().value not in ("VALUE", "FORMULA"):
+                paras = _cell_paragraphs(cell)
+                if len(paras) > 1 or (len(paras) == 1 and "\n" in normalized_new):
+                    blockers = plain_text_blockers(
+                        ctx.doc, cell, check_paragraphs=False, check_formatting=True
+                    )
+                    if blockers:
+                        return self._tool_error(
+                            "Cannot edit cell %s of table '%s' with table_set_cell because it contains "
+                            "more than plain text (%s). Use apply_content with target='search' and "
+                            "old_content instead." % (cell_name, name, ", ".join(blockers)),
+                            code="RICH_CONTENT_NOT_SUPPORTED",
+                        )
             uno_ctx = resolve_uno_context(ctx)
 
             def _apply() -> None:
@@ -1465,6 +1513,8 @@ class TableSetCell(ToolWriterTableBase):
                     if (obj_lock := range_replace_lock(ctx.doc, [cell], check_sections=False)) is not None:
                         raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
                     cell.setString(new)
+                elif not recording and paras and (len(paras) > 1 or "\n" in normalized_new):
+                    _set_plain_cell_paragraphs(ctx.doc, cell, paras, normalized_new)
                 else:
                     # One atomic op authored once, as index_refresh_toc_entry does: a cell replace
                     # is a single small edit, and the atomic path cannot leave a half-applied delete.

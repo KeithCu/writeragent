@@ -31,7 +31,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import mm_to_unit
-from plugin.framework.errors import ToolExecutionError, make_tool_error
+from plugin.framework.errors import ToolExecutionError, make_tool_error, uno_read
 from plugin.framework.i18n import _
 
 from ..edit_review import flag_style_unreviewed
@@ -123,6 +123,17 @@ def _password_matches(key: Any, password: str) -> bool:
         return False
     # Keep key on the left so pyuno ByteSequence.__eq__ compares against bytes.
     return any(key == d for d in digests)
+
+
+def _column_spacing_mm(cols: Any) -> float:
+    """Column gap in mm from *cols*'s inner margins, or AutomaticDistance when single-column."""
+    if cols is None:
+        return 0.0
+    col_list = list(uno_read(lambda: cols.getColumns(), None) or ())
+    if len(col_list) > 1:
+        return (col_list[0].RightMargin + col_list[1].LeftMargin) / 100
+    auto = uno_read(lambda: cols.getPropertyValue("AutomaticDistance"), 0)
+    return (auto or 0) / 100
 
 
 def _section_summary(name: str, section: Any) -> dict[str, Any]:
@@ -290,6 +301,7 @@ class SectionGetInfo(ToolWriterSectionBase):
         return {
             "status": "ok",
             **_section_summary(name, section),
+            "spacing_mm": _column_spacing_mm(section.getPropertyValue("TextColumns")),
             # Overrides summary's is_visible with the typed getPropertyValue read.
             **vis,
             **_margin_fields(section),
@@ -482,7 +494,10 @@ class SectionSetColumns(ToolWriterSectionBase):
         "properties": {
             "name": {"type": "string", "description": "Name of the section."},
             "column_count": {"type": "integer", "description": "Number of columns (1-99)."},
-            "spacing_mm": {"type": "number", "default": 0, "description": "Spacing between columns in mm."},
+            "spacing_mm": {
+                "type": "number",
+                "description": "Spacing between columns in mm. Omit to keep the current column gap.",
+            },
         },
         "required": ["name", "column_count"],
     }
@@ -490,9 +505,9 @@ class SectionSetColumns(ToolWriterSectionBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         column_count: int = kwargs["column_count"]
-        spacing_mm = kwargs["spacing_mm"]
+        spacing_mm = kwargs.get("spacing_mm")
 
-        err = column_layout_error(column_count, spacing_mm)
+        err = column_layout_error(column_count, 0 if spacing_mm is None else spacing_mm)
         if err is not None:
             return err
 
@@ -501,9 +516,11 @@ class SectionSetColumns(ToolWriterSectionBase):
         if isinstance(section, dict):
             return section
 
+        cols = section.getPropertyValue("TextColumns")
+        effective_spacing_mm = _column_spacing_mm(cols) if spacing_mm is None else spacing_mm
+
         def mutate() -> None:
-            cols = section.getPropertyValue("TextColumns")
-            apply_column_layout(cols, column_count, mm_to_unit(spacing_mm))
+            apply_column_layout(cols, column_count, mm_to_unit(effective_spacing_mm))
             section.setPropertyValue("TextColumns", cols)
 
         return _commit(
@@ -516,7 +533,7 @@ class SectionSetColumns(ToolWriterSectionBase):
                 "status": "ok",
                 "section_name": name,
                 "column_count": column_count,
-                "spacing_mm": spacing_mm,
+                "spacing_mm": effective_spacing_mm,
             },
         )
 
