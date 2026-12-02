@@ -915,25 +915,18 @@ def test_save_script_on_builtin_template(tmp_path):
 
 
 def test_run_python_monaco_unchanged_sample_runs_on_readonly_install():
-    import builtins
     from plugin.scripting.sample_scripts import get_sample_script_templates
 
     ctx = MagicMock()
     doc = MagicMock()
     sunset_code = get_sample_script_templates()["LowPolySunset"]
-    real_open = builtins.open
-
-    def _readonly_open(file, mode="r", *args, **kwargs):
-        if "w" in mode:
-            raise PermissionError("read-only")
-        return real_open(file, mode, *args, **kwargs)
 
     with (
         patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}),
         patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}),
         patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch,
         patch.object(pr, "get_config", return_value="[Samples] LowPolySunset"),
-        patch("builtins.open", side_effect=_readonly_open),
+        patch("plugin.framework.config.atomic_write_text", side_effect=PermissionError("read-only")),
     ):
         pr._run_python_monaco(
             ctx=ctx,

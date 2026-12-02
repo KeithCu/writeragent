@@ -58,7 +58,7 @@ data_range: Sheet1.A1:C50
 
 ## 1b. Run Python Script — Analysis Helpers (manual Calc UX)
 
-The same 14 trusted helpers are available as **read-only pre-built scripts** in **Tools → Run Python Script…** when a Calc document is open.
+The same 14 trusted helpers are available as pre-built scripts in **Tools → Run Python Script…** when a Calc document is open.
 
 1. Open **Run Python Script…**
 2. In the script picker, choose **Analysis Helpers →** e.g. `[Analysis] describe_data`
@@ -66,7 +66,7 @@ The same 14 trusted helpers are available as **read-only pre-built scripts** in 
 4. Edit `params={...}` in the script header if needed (e.g. column names for `kpi_summary`)
 5. Click **Run** — results are written as a multi-cell report starting at the selection anchor (metrics, flags, tables)
 
-Built-in helpers use the same trusted `run_analysis` path as `analyze_data` (not arbitrary sandbox code). Use **Save As** and leave **Attach to this document** unchecked to copy a helper into My Scripts. Built-in rows cannot be saved or deleted in place.
+Built-in helpers use the same trusted `run_analysis` path as `analyze_data` (not arbitrary sandbox code). Save (and **Run**, which saves changed text first, like My Scripts) writes the edit in place to `plugin/scripting/templates/<origin>/<name>.py` inside the extension directory; extension upgrade or reinstall removes these edits. Built-in rows cannot be deleted, and **Save As** (with **Attach to this document** unchecked) still copies a helper into My Scripts.
 
 See [../enabling_numpy_in_libreoffice.md](../enabling_numpy_in_libreoffice.md) for venv setup.
 

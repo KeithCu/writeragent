@@ -546,8 +546,7 @@ def save_builtin_script(origin: str, name: str, code: str) -> DocumentScriptErro
         )
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(code)
+        config.atomic_write_text(path, code, prefix=".script-")
     except OSError as exc:
         log.warning("save_builtin_script(%s, %s) failed: %s", origin, name, exc)
         return DocumentScriptError(

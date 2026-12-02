@@ -1553,7 +1553,7 @@ def test_save_builtin_sample_and_domain_helper_roundtrip(tmp_path: Path):
         mock_cfg_save.assert_any_call({"last_python_script_name_calc": "[Math] solve_equation"})
 
         # Read-only install surfaces normal save error.
-        with patch("builtins.open", side_effect=PermissionError("read-only")):
+        with patch("plugin.framework.config.atomic_write_text", side_effect=PermissionError("read-only")):
             err = save_builtin_script("math", "solve_equation", "nope")
             assert isinstance(err, DocumentScriptError)
             assert err.code == DocumentScriptErrorCode.READONLY
@@ -1562,6 +1562,26 @@ def test_save_builtin_sample_and_domain_helper_roundtrip(tmp_path: Path):
         del_err = delete_script_from_origin(doc, "solve_equation", "math")
         assert isinstance(del_err, DocumentScriptError)
         assert del_err.code == DocumentScriptErrorCode.READONLY
+
+
+def test_save_builtin_script_preserves_original_on_replace_failure(tmp_path: Path):
+    from plugin.scripting.document_scripts import save_builtin_script
+
+    math_dir = tmp_path / "math"
+    math_dir.mkdir()
+    target = math_dir / "solve_equation.py"
+    target.write_text("ORIGINAL", encoding="utf-8")
+
+    with (
+        patch("plugin.scripting.domain_registry._BUILTIN_TEMPLATES_DIR", str(tmp_path)),
+        patch("plugin.framework.config.os.replace", side_effect=OSError("disk full")),
+    ):
+        err = save_builtin_script("math", "solve_equation", "new text")
+
+    assert isinstance(err, DocumentScriptError)
+    assert err.code == DocumentScriptErrorCode.READONLY
+    assert target.read_text(encoding="utf-8") == "ORIGINAL"
+    assert [p.name for p in math_dir.iterdir()] == ["solve_equation.py"]
 
 
 def test_samples_section_excluded_for_none_and_librepy():
