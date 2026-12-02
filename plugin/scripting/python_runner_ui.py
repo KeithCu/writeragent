@@ -54,6 +54,7 @@ from plugin.scripting.document_scripts import (
 )
 from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting.editor_errors import exception_traceback
+from plugin.scripting.sample_scripts import default_sample_script_name
 from plugin.scripting.script_dialogs import show_new_script_dialog
 from plugin.scripting.venv_worker import warm_venv_worker
 
@@ -200,7 +201,8 @@ class NativePythonScriptDialog:
         config_key = self._name_config_key
 
         picked = select_display if select_display and select_display in names else get_config(config_key)
-        selected_name = picked if picked and picked in names else (names[0] if names else "")
+        # Missing or stale saved names land on the doc-type sample before names[0] so users see a working script.
+        selected_name = picked if picked and picked in names else default_sample_script_name(self._doc, names)
 
         # Programmatic item updates can fire itemStateChanged; keep _on_select from treating them as a user switch.
         self._suppress_select = True

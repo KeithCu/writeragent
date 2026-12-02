@@ -1953,6 +1953,29 @@ def test_full_document_refuses_when_undo_locked_before_pending_check() -> None:
     mock_replace.assert_not_called()
 
 
+def test_empty_replacement_keeps_table_when_another_cell_holds_object() -> None:
+    """TABLES-07: a cell with no string text but an anchored picture or frame keeps the table."""
+    from types import SimpleNamespace
+    from plugin.writer import apply_document_content, html_import
+
+    a1 = SimpleNamespace(getString=lambda: "Signature:")
+    b1 = SimpleNamespace(getString=lambda: "")
+    table = SimpleNamespace(
+        getCellNames=lambda: ["A1", "B1"],
+        getCellByName=lambda name: a1 if name == "A1" else b1,
+    )
+    found = SimpleNamespace(getString=lambda: "Signature:")
+    pic = html_import.RangeObject("image", "picture 'SigPic' (Frame)", "SigPic", "OBJECT_IN_REPLACE_RANGE")
+
+    def _inv(_doc, cell, **_kw):
+        return [pic] if cell is b1 else []
+
+    with patch.object(apply_document_content, "cell_hosted_table_names", return_value=[]), \
+         patch.object(apply_document_content, "_range_in_cell", side_effect=lambda _f, c: c is a1), \
+         patch.object(html_import, "inventory_range_objects", side_effect=_inv):
+        assert apply_document_content._empty_replacement_clears_table(table, [found]) is False
+
+
 def test_regex_preserves_edge_spaces_in_pattern() -> None:
     ctx = _edit_ctx()
     found = MagicMock()
