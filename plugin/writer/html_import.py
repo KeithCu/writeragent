@@ -462,7 +462,7 @@ def _bookmarks_in_range(rng: Any) -> list[_SavedBookmark]:
             continue
         idx = len(para_lens)
         para_lens.append(_collect_para_bookmarks(el, idx, open_body, closed, state=body_state))
-        para_levels.append(int(uno_read(lambda p=el: p.getPropertyValue("OutlineLevel"), 0) or 0))
+        para_levels.append(int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0))
 
     para_count = len(para_lens)
     saved: list[_SavedBookmark] = []
@@ -509,7 +509,7 @@ def _dispose_bookmarks(model: Any, names: Iterable[str]) -> None:
     if bookmarks is None:
         return
     for name in names:
-        if uno_read(lambda n=name: bookmarks.hasByName(n), False) is True:
+        if uno_read(lambda: bookmarks.hasByName(name), False) is True:
             bookmarks.getByName(name).dispose()
 
 
@@ -566,7 +566,7 @@ def _place_bookmarks(
 def _pick_matching_para(new_paras: Sequence[Any], outline_level: int) -> Any:
     """Pick the single new paragraph best matching a replaced paragraph's outline level."""
     if outline_level > 0:
-        levels = [int(uno_read(lambda p=p: p.getPropertyValue("OutlineLevel"), 0) or 0) for p in new_paras]
+        levels = [int(uno_read(lambda: p.getPropertyValue("OutlineLevel"), 0) or 0) for p in new_paras]
         for para, lvl in zip(new_paras, levels):
             if lvl == outline_level:
                 return para
@@ -589,7 +589,7 @@ def _restore_omitted_replaced_bookmarks(
     bookmarks = uno_read(model.getBookmarks, None)
     if bookmarks is None:
         return
-    missing = [b for b in saved if uno_read(lambda n=b.name: bookmarks.hasByName(n), True) is False]
+    missing = [b for b in saved if uno_read(lambda: bookmarks.hasByName(b.name), True) is False]
     if not missing:
         return
     start = _insert_start_from_anchor(text_obj, anchor, end_cursor)

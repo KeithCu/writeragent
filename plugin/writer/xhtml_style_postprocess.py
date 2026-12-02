@@ -712,10 +712,11 @@ def parse_fodt_bookmark_ranges(fodt: str) -> dict[str, BookmarkRangeSpec]:
             name_m = _FODT_TEXT_NAME_RE.search(attrs)
             if name_m:
                 bm_name = _html.unescape(name_m.group(1))
-                entry = active.pop(bm_name, None)
-                if entry is not None and entry.scope == scope and (entry.para_breaks > 0 or entry.char_count > 0):
-                    finished[bm_name] = BookmarkRangeSpec(entry.para_breaks, entry.char_count, True)
-                    closed_in_para.setdefault(scope, []).append(bm_name)
+                if bm_name in active:
+                    popped = active.pop(bm_name)
+                    if popped.scope == scope and (popped.para_breaks > 0 or popped.char_count > 0):
+                        finished[bm_name] = BookmarkRangeSpec(popped.para_breaks, popped.char_count, True)
+                        closed_in_para.setdefault(scope, []).append(bm_name)
     return finished
 
 
