@@ -371,9 +371,10 @@ def _place_ruby(
             log.warning("_place_ruby: base %r did not match at token %d", span.base, idx)
             continue
         cursor.setPropertyValue("RubyText", span.reading)
-        cursor.setPropertyValue("RubyIsAbove", span.is_above)
-        # 0 = com.sun.star.text.RubyAdjust.LEFT
-        cursor.setPropertyValue("RubyAdjust", 0)
+        cursor.setPropertyValue("RubyPosition", span.position)
+        cursor.setPropertyValue("RubyAdjust", span.adjust)
+        if span.char_style:
+            cursor.setPropertyValue("RubyCharStyleName", span.char_style)
     if len(hits) < len(spans):
         log.warning("_place_ruby: found %d of %d ruby tokens", len(hits), len(spans))
 
@@ -390,6 +391,14 @@ def _restore_tab_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
     token = html_import_styles.tab_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("\t")
+
+
+def _restore_astral_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
+    """Restore ``[[WA-CHR:<nonce>:<hex>]]`` tokens back to their original astral code points."""
+    prefix = html_import_styles.astral_token_prefix(nonce)
+    hits = field_restore.find_tokens(text_obj, prefix, html_import_styles.ASTRAL_TOKEN_RE, model=model)
+    for cursor, m in hits:
+        cursor.setString(chr(int(m.group(2), 16)))
 
 
 class _SavedBookmark(NamedTuple):
@@ -824,7 +833,7 @@ def _raise_if_import_tokens_left(text_obj: Any, nonce: str, *, model: Any = None
     rather than leaving a placeholder token visible to the user.
     """
     pattern = re.compile(
-        rf"\[\[WA-(?:EMPTY|TAB|RUBY|FIELD):{re.escape(nonce)}(?::[^\]]*)?\]\]"
+        rf"\[\[WA-(?:EMPTY|TAB|CHR|RUBY|FIELD):{re.escape(nonce)}(?::[^\]]*)?\]\]"
     )
     leftover = field_restore.first_remaining_token(text_obj, pattern, model=model)
     if leftover is FAILED:
@@ -843,13 +852,16 @@ def _finish_html_import(
     after_anchor: Any = None,
     marked_empty: bool = False,
     marked_tabs: bool = False,
+    marked_astral: bool = False,
     bookmark_ranges: Sequence[html_import_styles.BookmarkRangeTarget] = (),
     normalize_nbsp: bool = True,
 ) -> list[str]:
-    """Run post-import ruby, field, empty/tab, bookmark-range, and space restoration.
+    """Run post-import ruby, field, empty/tab, astral, bookmark-range, and space restoration.
 
     Returns names of range bookmarks that could not be placed.
     """
+    if marked_astral:
+        _restore_astral_marks(text_obj, nonce, model=model)
     _place_ruby(text_obj, ruby_spans, nonce, model=model)
     field_restore.restore_field_placeholders(model, text_obj, nonce=nonce)
     if marked_empty:
@@ -1901,6 +1913,9 @@ _STAMPED_STYLE_PROPS = (
     "CharFontNameAsian",
     "CharFontNameComplex",
     "ParaAdjust",
+    "ParaTopMargin",
+    "ParaBottomMargin",
+    "ParaLineSpacing",
 )
 
 
@@ -1971,8 +1986,9 @@ def _clear_stamped_style_attrs(
 
     Caches per-style differences against *stamped* so paragraphs whose style equals *source_style*
     or inherits the same values are skipped after a single ``ParaStyleName`` check. Accepted edge
-    case: an inline block ``style="..."`` on a non-empty target whose value happens to match the
-    absorb style's stamped value is also cleared (``data-lo-para`` runs afterwards and is unaffected).
+    case: an inline block ``style="..."`` (such as ``<p style="margin-top:...">``) on a non-empty
+    target whose value happens to match the absorb style's stamped value is also cleared
+    (``data-lo-para`` runs afterwards and is unaffected).
     """
     if not stamped:
         return
@@ -1988,9 +2004,9 @@ def _clear_stamped_style_attrs(
     except Exception as exc:
         reraise_if_disposed(exc)
         return
-    diff_cache: dict[Any, tuple[tuple[str, Any], ...]] = {}
+    diff_cache: dict[Any, tuple[tuple[tuple[str, Any], ...], Any]] = {}
     if source_style is not None:
-        diff_cache[source_style] = ()
+        diff_cache[source_style] = ((), None)
     with record_changes.record_changes(model, False):
         while True:
             try:
@@ -2001,15 +2017,17 @@ def _clear_stamped_style_attrs(
                 break
             p_style_name = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
             if p_style_name in element_names:
-                diff_props = diff_cache.get(p_style_name)
-                if diff_props is None:
+                cached = diff_cache.get(p_style_name)
+                if cached is None:
                     p_style = fam.getByName(p_style_name)
                     diff_props = tuple(
                         (name, val)
                         for name, val in stamped.items()
                         if p_style.getPropertyValue(name) != val
                     )
-                    diff_cache[p_style_name] = diff_props
+                    diff_cache[p_style_name] = (diff_props, p_style)
+                else:
+                    diff_props, p_style = cached
                 if diff_props:
                     para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
                     para_cur.gotoEndOfParagraph(True)
@@ -2022,7 +2040,21 @@ def _clear_stamped_style_attrs(
                             and para.getPropertyValue(name) == val
                         ]
                         if to_reset:
+                            # ParaTopMargin and ParaBottomMargin share RES_UL_SPACE, so resetting
+                            # one resets both; preserve an explicit direct override on the sibling.
+                            saved_margin: tuple[str, Any] | None = None
+                            has_top = "ParaTopMargin" in to_reset
+                            has_bot = "ParaBottomMargin" in to_reset
+                            if has_top != has_bot and p_style is not None:
+                                sibling = "ParaBottomMargin" if has_top else "ParaTopMargin"
+                                if (
+                                    para.getPropertyState(sibling).value == "DIRECT_VALUE"
+                                    and para.getPropertyValue(sibling) != p_style.getPropertyValue(sibling)
+                                ):
+                                    saved_margin = (sibling, para.getPropertyValue(sibling))
                             reset_properties_to_default(para, to_reset)
+                            if saved_margin is not None:
+                                para.setPropertyValue(*saved_margin)
             try:
                 if not walk_cur.gotoNextParagraph(False):
                     break
@@ -2286,6 +2318,7 @@ def _insert_mixed_or_plain_html(
     clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
     # Replace <ruby> with a placeholder + base so StarWriter does not concatenate reading; paint RubyText after.
     clean, ruby_spans = html_ruby.ruby_placeholders(clean, nonce)
+    clean, marked_astral = html_import_styles.mark_astral_control_chars(clean, nonce)
     prepared_bm = html_import_styles.prepare_bookmarks_for_import(
         clean,
         nonce,
@@ -2377,6 +2410,7 @@ def _insert_mixed_or_plain_html(
         after_anchor=start_anchor,
         marked_empty=marked_empty,
         marked_tabs=marked_tabs,
+        marked_astral=marked_astral,
         bookmark_ranges=prepared_bm.ranges,
         normalize_nbsp=bool(added_content and "\xa0" in clean),
     )
@@ -2734,6 +2768,7 @@ def _prep_inline_html(
     list[MathSegment],
     str,
     bool,
+    bool,
     html_import_styles.PreparedBookmarks,
 ]:
     nonce = uuid.uuid4().hex[:8]
@@ -2742,13 +2777,14 @@ def _prep_inline_html(
     inline_html = html_import_styles.expand_escapes(inline_html)
     inline_html, marked_tabs = html_import_styles.mark_inline_tabs(inline_html, nonce)
     inline_html, ruby_spans = html_ruby.ruby_placeholders(inline_html, nonce)
+    inline_html, marked_astral = html_import_styles.mark_astral_control_chars(inline_html, nonce)
     prepared_bm = html_import_styles.prepare_bookmarks_for_import(
         inline_html,
         nonce,
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
         struck_bookmarks=struck_bookmarks,
     )
-    return prepared_bm.html, ruby_spans, formulas, nonce, marked_tabs, prepared_bm
+    return prepared_bm.html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, prepared_bm
 
 
 def _edge_inline_ws(run: str) -> str:
@@ -2821,7 +2857,7 @@ def insert_inline_at_cursor(
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
             return []
-        inline_html, ruby_spans, formulas, nonce, marked_tabs, prepared_bm = _prep_inline_html(
+        inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, prepared_bm = _prep_inline_html(
             swapped, model
         )
         if duplicate_bookmarks_out is not None and prepared_bm.dropped_duplicates:
@@ -2838,6 +2874,7 @@ def insert_inline_at_cursor(
             end=cursor,
             after_anchor=start_anchor,
             marked_tabs=marked_tabs,
+            marked_astral=marked_astral,
             bookmark_ranges=prepared_bm.ranges,
             normalize_nbsp="\xa0" in inline_html,
         )
@@ -4063,7 +4100,7 @@ def replace_single_range_with_content(
             )
             with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
-            inline_html, ruby_spans, formulas, nonce, marked_tabs, prepared_bm = _prep_inline_html(
+            inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, prepared_bm = _prep_inline_html(
                 prepared,
                 model,
                 replaced_bookmarks=replaced_bm_names,
@@ -4100,6 +4137,7 @@ def replace_single_range_with_content(
                 end=cursor,
                 after_anchor=start_anchor,
                 marked_tabs=marked_tabs,
+                marked_astral=marked_astral,
                 bookmark_ranges=prepared_bm.ranges,
                 normalize_nbsp="\xa0" in inline_html,
             )
@@ -4282,6 +4320,7 @@ def replace_xtext_with_html(
         model, text_obj, html, extracted=extracted
     )
     clean, marked_tabs = html_import_styles.mark_inline_tabs(extracted.html, nonce)
+    clean, marked_astral = html_import_styles.mark_astral_control_chars(clean, nonce)
     prepared_bm = html_import_styles.prepare_bookmarks_for_import(
         clean,
         nonce,
@@ -4358,6 +4397,7 @@ def replace_xtext_with_html(
             end=leftover,
             marked_empty=marked_empty,
             marked_tabs=marked_tabs,
+            marked_astral=marked_astral,
             bookmark_ranges=prepared_bm.ranges,
             normalize_nbsp="\xa0" in prepared,
         ))

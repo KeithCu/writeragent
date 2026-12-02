@@ -395,6 +395,7 @@ class _AutostyleMaps:
     bookmark_ranges: dict[str, xhtml_post.BookmarkRangeSpec] = field(default_factory=dict)
     sections: list[str] = field(default_factory=list)
     ambiguous_styles: dict[str, list[str]] = field(default_factory=dict)
+    text_line_through: set[str] = field(default_factory=set)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
 
@@ -450,6 +451,7 @@ def _autostyle_maps(
                 if ambiguous_para_css
                 else {}
             ),
+            text_line_through=xhtml_post.parse_fodt_text_line_through(sidecar),
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
         )
@@ -1174,6 +1176,32 @@ def _doc_has_tab(doc: Any) -> bool | None:
     return uno_read(_scan, None)
 
 
+def _para_char_bg_kinds(doc: Any) -> list[tuple[bool, str]]:
+    """Return ``(is_highlight, '#rrggbb')`` for body paragraphs with direct whole-para ``CharHighlight`` or ``CharBackColor``."""
+    def _scan() -> list[tuple[bool, str]]:
+        kinds: list[tuple[bool, str]] = []
+        for el in iter_elements(doc.getText().createEnumeration()):
+            if not supports_service(el, "com.sun.star.text.Paragraph"):
+                continue
+            hl, bg = el.getPropertyValues(("CharHighlight", "CharBackColor"))
+            has_hl = isinstance(hl, int) and hl >= 0
+            has_bg = isinstance(bg, int) and bg >= 0
+            if not (has_hl or has_bg):
+                continue
+            # Only direct values emit P* overrides in FODT; style-inherited CharBackColor
+            # does not, so recording it would desynchronize _para_char_bg_index.
+            # SwXParagraph::getPropertyStates checks only the node's own SwAttrSet
+            # (sw/source/core/unocore/unoparagraph.cxx:964).
+            hl_state, bg_state = el.getPropertyStates(("CharHighlight", "CharBackColor"))
+            if has_hl and hl_state.value == "DIRECT_VALUE":
+                kinds.append((True, f"#{hl & 0xFFFFFF:06x}"))
+            elif has_bg and bg_state.value == "DIRECT_VALUE":
+                kinds.append((False, f"#{bg & 0xFFFFFF:06x}"))
+        return kinds
+
+    return uno_read(_scan, [])
+
+
 def _export_semantic(
     doc: Any,
     *,
@@ -1207,12 +1235,13 @@ def _export_semantic(
         xhtml_post.ambiguous_css_style_odf_names(paragraph_styles) if paragraph_styles else {}
     )
     section_collision = bool(section_names) and xhtml_post.has_xhtml_id_collision(section_names)
-    # Named list styles, list-restart markers, and range bookmark ends live only in the flat-ODF
-    # sidecar (the XHTML export strips style:list-style-name, text:continue-numbering, and
-    # text:bookmark-end), so reads holding any of those need it too.
+    # Named list styles, list-restart markers, range bookmark ends, and strikethrough text styles
+    # live only in the flat-ODF sidecar (odf2xhtml strips style:list-style-name,
+    # text:continue-numbering, text:bookmark-end, and style:text-line-through-style).
     if (
         read_ruby
         or xhtml_post.xhtml_has_paragraph_autostyle(xhtml)
+        or xhtml_post.xhtml_has_text_autostyle(xhtml)
         or has_lists
         or xhtml_post.xhtml_has_user_bookmark(xhtml)
         or ambiguous_para_css
@@ -1232,6 +1261,14 @@ def _export_semantic(
         has_tabs = _doc_has_tab(doc)
     if list_paragraphs is None and live_doc is not None and has_lists:
         list_paragraphs = _list_paragraph_ids(live_doc)
+    # _export_full may pass a scratch copy reloaded from flat-ODF, where CharHighlight was
+    # imported as CharBackColor (MID_FLAG_NO_PROPERTY_IMPORT); live_doc still holds CharHighlight.
+    # Range reads pass live_doc=None and doc=temp_doc, which copies CharHighlight directly via UNO.
+    char_bg_kinds = (
+        _para_char_bg_kinds(live_doc if live_doc is not None else doc)
+        if any("char-background:" in css for css in maps.overrides.values())
+        else None
+    )
     return (
         xhtml_post.xhtml_to_semantic_html(
             xhtml,
@@ -1247,6 +1284,8 @@ def _export_semantic(
             bookmark_names=bookmark_names or None,
             fodt_sections=maps.sections or None,
             fodt_ambiguous_styles=maps.ambiguous_styles or None,
+            text_line_through=maps.text_line_through or None,
+            para_char_bg_kinds=char_bg_kinds or None,
         ),
         maps.has_ruby,
     )
