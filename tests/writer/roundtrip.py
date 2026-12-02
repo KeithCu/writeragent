@@ -1003,6 +1003,7 @@ def _run_selection(
     guard_out: list[str] | None,
 ) -> int:
     targets = _ranges(op, before)
+    writes = 0
     for selected in targets:
         _select(doc, *selected)
         tool_ctx = pinned_writer_tool_context(doc, ctx)
@@ -1013,10 +1014,11 @@ def _run_selection(
             _check_diff(op, f"guarded refusal ({guard})", before, snapshot(doc, include_direct=include_direct))
             if guard_out is not None:
                 guard_out.append(guard)
-            return 0
+            continue
         _require_ok(op, "write", wrote)
         _check_diff(op, str(selected), before, snapshot(doc, include_direct=include_direct), _content_str(read.get("content")))
-    return len(targets)
+        writes += 1
+    return writes
 
 
 def assert_roundtrip(

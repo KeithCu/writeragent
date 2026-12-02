@@ -1220,3 +1220,49 @@ def test_leading_unnumbered_list_header_roundtrip_uno(ctx, doc):
     assert by_text["Unnumbered middle"]["NumberingIsNumber"] is False
     assert by_text["Unnumbered middle"]["ListLabelString"] == ""
     assert by_text["Alpha three"]["ListLabelString"] == "3."
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_recorded_whole_para_list_item_replace_keeps_list_id_uno(ctx, doc):
+    """Recorded whole-paragraph replacement of a list item keeps its ListId (not the rule default)."""
+    from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    alpha_id, beta_id, _x_id = _seed_separate_lists_fixture(doc)
+    assert beta_id != alpha_id
+
+    try:
+        doc.setPropertyValue("RecordChanges", True)
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="search",
+            old_content="Beta two",
+            content="<p>Beta two revised</p>",
+        )
+        assert res.get("status") == "ok", res
+        pending = _para(doc, "Beta two revised")
+        assert pending["ListId"] == beta_id, pending
+        assert pending["NumberingStyleName"] == "Numbering 123", pending
+
+        accept_all_changes(doc, ctx)
+        by_text = {p["text"]: p for p in _iter_paras(doc)}
+        assert by_text["Beta two revised"]["ListId"] == beta_id, by_text["Beta two revised"]
+        assert by_text["Beta two revised"]["NumberingStyleName"] == "Numbering 123", by_text["Beta two revised"]
+        assert by_text["Beta two revised"]["ListLabelString"] == "2.", by_text["Beta two revised"]
+        assert by_text["Beta three"]["ListLabelString"] == "3.", by_text["Beta three"]
+
+        res_rej = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="search",
+            old_content="Beta four",
+            content="<p>Beta four revised</p>",
+        )
+        assert res_rej.get("status") == "ok", res_rej
+        reject_all_changes(doc, ctx)
+        after_rej = _para(doc, "Beta four")
+        assert after_rej["ListId"] == beta_id, after_rej
+        assert after_rej["ListLabelString"] == "4.", after_rej
+    finally:
+        doc.setPropertyValue("RecordChanges", False)

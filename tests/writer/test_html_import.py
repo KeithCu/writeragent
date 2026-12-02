@@ -2447,36 +2447,6 @@ def test_paragraph_break_helpers_handle_crlf(brk):
     assert without_trailing_break(rng) is start
 
 
-def test_trim_block_boundary_breaks():
-    from plugin.writer.html_import import _trim_block_boundary_breaks
-
-    def run_trim(*, cmp_result: int) -> tuple[Any, Any, Any]:
-        text = MagicMock()
-        start = MagicMock()
-        start.isStartOfParagraph.return_value = False
-        start.isEndOfParagraph.return_value = True
-        end = MagicMock()
-        end.isStartOfParagraph.return_value = True
-        lead_step = MagicMock()
-        lead_step.goRight.return_value = True
-        lead_step.getString.return_value = "\n"
-        trail_step = MagicMock()
-        trail_step.goLeft.return_value = True
-        trail_step.getString.return_value = "\n"
-        text.createTextCursorByRange.side_effect = [start, end, lead_step, trail_step]
-        text.compareRegionStarts.return_value = cmp_result
-        rng = MagicMock()
-        rng.getText.return_value = text
-        return _trim_block_boundary_breaks(rng), rng, start
-
-    trimmed, _rng, start = run_trim(cmp_result=1)
-    assert trimmed is start
-    start.gotoRange.assert_any_call(start.gotoRange.call_args_list[-1].args[0], True)
-
-    unchanged, rng, _start = run_trim(cmp_result=0)
-    assert unchanged is rng
-
-
 def test_numbering_format_roundtrips_list_id():
     from plugin.writer.html_import import _numbering_format, _restore_numbering
 

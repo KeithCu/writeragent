@@ -1436,6 +1436,73 @@ def test_extract_block_lo_styles_track_lists_and_zero_level_has_block_attrs():
     assert zero_lvl.has_block_attrs() is True
 
 
+def test_extracted_block_styles_masking_and_block_has_attrs():
+    from plugin.writer.html_import_styles import ExtractedBlockStyles
+
+    zero_restart = ExtractedBlockStyles(
+        html="<p>a</p>",
+        styles=[None],
+        paras=[None],
+        skipped_para=[],
+        list_styles=[None],
+        list_restarts=[0],
+        list_ids=[None],
+        list_levels=[None],
+        list_unnumbered=[False],
+        in_list=[False],
+    )
+    assert zero_restart.block_has_attrs(0) is True
+    assert zero_restart.has_block_attrs() is True
+
+    empty = zero_restart._replace(
+        html="",
+        styles=[],
+        paras=[],
+        list_styles=[],
+        list_restarts=[],
+        list_ids=[],
+        list_levels=[],
+        list_unnumbered=[],
+        in_list=[],
+    )
+    assert empty.edge_indices(skip_first=True, skip_last=True) == frozenset()
+    assert empty.masked([]) is empty
+    assert empty.masked([0]) is empty
+
+    one_block = zero_restart._replace(styles=["Heading1"], list_restarts=[None])
+    assert one_block.edge_indices(skip_first=True, skip_last=False) == frozenset({0})
+    assert one_block.edge_indices(skip_first=False, skip_last=True) == frozenset({0})
+    assert one_block.edge_indices(skip_first=False, skip_last=False) == frozenset()
+
+    three_blocks = ExtractedBlockStyles(
+        html="<p>a</p><p>b</p><p>c</p>",
+        styles=["Heading1", "Heading2", "Quotations"],
+        paras=["text-align:left", "text-align:center", "text-align:right"],
+        skipped_para=[],
+        list_styles=["List 1", "List 2", "List 3"],
+        list_restarts=[1, 2, 3],
+        list_ids=["id1", "id2", "id3"],
+        list_levels=[0, 1, 2],
+        list_unnumbered=[True, True, True],
+        in_list=[False, True, False],
+    )
+    edges = three_blocks.edge_indices(skip_first=True, skip_last=True)
+    assert edges == frozenset({0, 2})
+    masked = three_blocks.masked(edges)
+    assert masked.styles == [None, "Heading2", None]
+    assert masked.paras == [None, "text-align:center", None]
+    assert masked.list_styles == [None, "List 2", None]
+    assert masked.list_restarts == [None, 2, None]
+    assert masked.list_ids == [None, "id2", None]
+    assert masked.list_levels == [None, 1, None]
+    assert masked.list_unnumbered == [False, True, False]
+    assert masked.in_list == [True, True, True]
+    assert masked.block_has_attrs(0) is False
+    assert masked.block_has_attrs(1) is True
+    assert masked.block_has_attrs(2) is False
+    assert masked.has_block_attrs() is True
+
+
 def test_collect_auto_list_rules_maps_only_automatic_lists():
     from plugin.writer.html_import_styles import collect_auto_list_rules
     from tests.testing_utils import FakeUnoEnum
