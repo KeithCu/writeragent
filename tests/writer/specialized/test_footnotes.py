@@ -233,6 +233,8 @@ def test_footnotes_edit():
     supplier.getCount.return_value = 1
 
     note = MagicMock()
+    note.getString.return_value = "Old text"
+    note.createEnumeration.return_value = None
     supplier.getByIndex.return_value = note
     doc.getFootnotes.return_value = supplier
 

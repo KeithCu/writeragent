@@ -564,6 +564,42 @@ _ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
 }
 
 
+def _reset_value_cell(
+    session: EditReviewSession,
+    doc: Any,
+    cell: Any,
+    report: html_import_styles.WriteReport,
+    *,
+    use_preserve: bool,
+    original: str,
+    plain: str,
+) -> None:
+    """Validate and reset a number or formula cell to plain text so .odt reload keeps the edit."""
+    # The reset keeps AT_PARAGRAPH objects; only in-text content is flattened.
+    blockers = html_import.plain_text_blockers(
+        doc, cell, check_formatting=False, include_paragraph_anchored=False
+    )
+    if blockers:
+        cell_name = uno_read(lambda: cell.CellName, "")
+        label = f"Cell {cell_name}" if cell_name else "This cell"
+        raise ToolExecutionError(
+            f"{label} holds a number or formula, so Writer can only store plain text there "
+            f"(found {', '.join(blockers)}). Nothing was changed; send plain text instead.",
+            code="RICH_CONTENT_NOT_SUPPORTED",
+        )
+    # The in-place replace runs first to preserve run formatting where possible;
+    # SwXCell::setString (sw_setString, sw/source/core/unocore/unotbl.cxx) then clears
+    # RES_BOXATR_VALUE and RES_BOXATR_FORMULA so .odt reload does not revert to the old
+    # number or formula, at the cost of flattening runs inside the cell.
+    session.record_mutation(
+        lambda: cell.setString(cell.getString()),
+        original_preview=original,
+        proposed_preview=plain,
+    )
+    if use_preserve:
+        report.note_formatting(html_import_styles.FORMATTING_REMAPPED)
+
+
 class ApplyDocumentContent(ToolBase):
     """Insert or replace content in the document.
 
@@ -618,6 +654,7 @@ class ApplyDocumentContent(ToolBase):
         "Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. "
         "selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does "
         "(PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). "
+        "Editing a number or formula cell converts it to plain text with Track Changes off and refuses while changes are recorded (CELL_VALUE_NOT_TRACKABLE). "
         "An empty replacement that removes the last text in a table deletes that table."
     )
     parameters: dict[str, Any] | None = {
@@ -846,7 +883,8 @@ class ApplyDocumentContent(ToolBase):
                        report: html_import_styles.WriteReport,
                        old_text: str | None = None,
                        fix_outline: bool = True,
-                       has_table: bool = False) -> list[dict[str, Any]]:
+                       has_table: bool = False,
+                       value_cells: list[Any] | None = None) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
 
         *batch* is the all_matches loop, which already holds the undo context and the
@@ -878,6 +916,36 @@ class ApplyDocumentContent(ToolBase):
 
         def run() -> list[dict[str, Any]]:
             original = found.getString()
+            cell = uno_read(lambda: found.getText(), None)
+            is_value_cell = cell is not None and html_import.is_value_or_formula_cell(cell)
+            if cell is not None and is_value_cell:
+                cell_name = uno_read(lambda: cell.CellName, "")
+                label = f"Cell {cell_name}" if cell_name else "This cell"
+                recording = is_recording_changes(doc)
+                html_import.guard_value_or_formula_cell(
+                    doc,
+                    cell,
+                    recording=recording,
+                    cell_label=label,
+                )
+                if not recording:
+                    # The reset rewrites the whole cell, so a pending change anywhere in it would be
+                    # resolved unreviewed; raise_if_pending_changes_untracked cannot target an SwXCell
+                    # (_host_text walks out of it).
+                    span = cell.createTextCursor()
+                    span.gotoStart(False)
+                    span.gotoEnd(True)
+                    codes = search_mod.unrecorded_replace_refusals(
+                        doc, TrackedDeletions(doc), [span]
+                    )
+                    if codes[0] is not None:
+                        raise ToolExecutionError(
+                            f"{label} holds a number or formula, so editing it rewrites the whole cell. "
+                            "With Track Changes off, that would remove the pending tracked change in it "
+                            "without review. Nothing was changed; ask the user to turn on Track Changes "
+                            "or resolve the pending change first.",
+                            code=codes[0],
+                        )
 
             def replace_html() -> None:
                 rep = html_import.replace_single_range_with_content(
@@ -886,10 +954,10 @@ class ApplyDocumentContent(ToolBase):
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)
 
+            fmt = None
             if use_preserve:
-                report.note_formatting(
-                    record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
-                )
+                fmt = record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
+                report.note_formatting(fmt)
             elif batch:
                 # The all_matches loop already entered an undo context. A second
                 # record_html_atomically would nest another and close it early.
@@ -901,6 +969,22 @@ class ApplyDocumentContent(ToolBase):
                     session, doc,
                     replace_html,
                     original_preview=original, proposed_preview=plain)
+            if cell is not None and is_value_cell and fmt != html_import_styles.FORMATTING_UNCHANGED:
+                if batch:
+                    # Reset once per cell after the loop: setString rewrites the whole cell and
+                    # would collapse the remaining match ranges in it.
+                    if value_cells is not None and not any(uno_same(c, cell) for c in value_cells):
+                        value_cells.append(cell)
+                else:
+                    _reset_value_cell(
+                        session,
+                        doc,
+                        cell,
+                        report,
+                        use_preserve=use_preserve,
+                        original=original,
+                        plain=plain,
+                    )
             reports = (
                 restore_links(doc, anchor, snapshot, plain, override)
                 if needs_fix and snapshot is not None
@@ -1703,6 +1787,7 @@ class ApplyDocumentContent(ToolBase):
             nonlocal count, tracked_delete
             with session:
                 grow_block = params.grows_block_over_edge_space
+                value_cells: list[Any] = []
                 for found in reversed(ranges):
                     if doomed_names and _table_and_name(found)[1] in doomed_names:
                         continue
@@ -1715,9 +1800,19 @@ class ApplyDocumentContent(ToolBase):
                         content=params.content, ctx=ctx,
                         track_reviewable=params.track_reviewable, override=params.override, batch=True,
                         plain=params.plain, report=report, old_text=params.old_text,
-                        has_table=params.has_table)
+                        has_table=params.has_table, value_cells=value_cells)
                     link_reports.extend(reports)
                     count += 1
+                for cell in value_cells:
+                    _reset_value_cell(
+                        session,
+                        doc,
+                        cell,
+                        report,
+                        use_preserve=params.use_preserve,
+                        original=cell.getString(),
+                        plain=params.plain,
+                    )
                 if doomed:
                     tracked_delete = record_table_deletions(session, doc, ctx, doomed)
                 # The same content goes into every match, so a match cannot reorder headings without repeating their titles.

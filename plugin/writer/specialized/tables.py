@@ -14,6 +14,8 @@ import itertools
 import logging
 from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -39,8 +41,11 @@ from plugin.framework.uno_context import execute_dispatch, resolve_uno_context, 
 from plugin.writer.edit_review import edit_is_recorded, flag_tracked, flag_untracked, record_write
 from plugin.writer.html_import import (
     EditLock,
+    guard_value_or_formula_cell,
     in_header_footer,
     inventory_range_objects,
+    is_value_or_formula_cell,
+    plain_text_blockers,
     range_replace_lock,
     replace_preserving_format,
     section_lock,
@@ -127,11 +132,6 @@ _STRUCK_ROW_REFUSAL = (
     "Cell %s of table '%s' is in a row that is pending deletion as a tracked change (table_get_cells "
     "lists it in deleted_rows). Writing into it would keep the row when the user accepts the deletion, "
     "so the cell was not changed. Tell the user; do not accept or reject the deletion yourself."
-)
-_NUMBER_CELL_REFUSAL = (
-    "Cell %s of table '%s' holds a formula or a number value. Writer cannot record replacing it as a "
-    "tracked change: rejecting the change would bring back its text as plain text, not the formula or "
-    "value, so the cell was not changed. Tell the user; they can edit the cell themselves."
 )
 _NOT_RECORDED_HELP = (
     "Do not retry; tell the user. If the table or its text is a pending tracked insertion, "
@@ -1343,6 +1343,44 @@ class TableGetCells(ToolWriterTableBase):
             return self._tool_error(str(ve))
 
 
+def _cell_paragraphs(cell: Any) -> list[Any]:
+    """Paragraph elements directly owned by *cell*."""
+    enum = uno_read(lambda: cell.createEnumeration(), None)
+    if enum is None:
+        return []
+    return [el for el in iter_elements(enum) if supports_service(el, "com.sun.star.text.Paragraph")]
+
+
+def _set_plain_cell_paragraphs(
+    doc: Any,
+    cell: Any,
+    paras: list[Any],
+    new_text: str,
+    *,
+    para0_start: Any = None,
+) -> None:
+    """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs."""
+    lines = new_text.split("\n")
+    common = min(len(paras), len(lines))
+    for i in range(common):
+        cur = cell.createTextCursorByRange(para0_start if i == 0 and para0_start is not None else paras[i].getStart())
+        cur.gotoRange(paras[i].getEnd(), True)
+        if cur.getString() != lines[i]:
+            replace_preserving_format(doc, cur, lines[i], in_undo_context=True, split_author=False)
+    if len(lines) > len(paras):
+        cur = cell.createTextCursor()
+        cur.gotoEnd(False)
+        for line in lines[len(paras):]:
+            cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+            cur.gotoEnd(False)
+            cell.insertString(cur, line, False)
+            cur.gotoEnd(False)
+    elif len(lines) < len(paras):
+        cur = cell.createTextCursorByRange(paras[len(lines) - 1].getEnd())
+        cur.gotoEnd(True)
+        cur.setString("")
+
+
 class TableSetCell(ToolWriterTableBase):
     name: str | None = "table_set_cell"
     description: str = (
@@ -1426,6 +1464,21 @@ class TableSetCell(ToolWriterTableBase):
             )
             if format_refusal is not None:
                 return format_refusal
+            normalized_new = normalize_linebreaks(new)
+            paras: list[Any] = []
+            if not nested and not is_value_or_formula_cell(cell):
+                paras = _cell_paragraphs(cell)
+                if len(paras) > 1 or (len(paras) == 1 and "\n" in normalized_new):
+                    blockers = plain_text_blockers(
+                        ctx.doc, cell, check_paragraphs=False, check_formatting=False
+                    )
+                    if blockers:
+                        return self._tool_error(
+                            "Cannot edit cell %s of table '%s' with table_set_cell because it contains "
+                            "more than plain text (%s). Use apply_content with target='search' and "
+                            "old_content instead." % (cell_name, name, ", ".join(blockers)),
+                            code="RICH_CONTENT_NOT_SUPPORTED",
+                        )
             uno_ctx = resolve_uno_context(ctx)
 
             def _apply() -> None:
@@ -1459,12 +1512,22 @@ class TableSetCell(ToolWriterTableBase):
                 # SwXCell::setString (sw_setString, unotbl.cxx) clears the formula and value. An
                 # in-place replace would keep them, and Writer would recompute the cell text over
                 # the edit.
-                if cell.getType().value in ("VALUE", "FORMULA"):
-                    if recording:
-                        raise ToolExecutionError(_NUMBER_CELL_REFUSAL % (cell_name, name), code="CELL_VALUE_NOT_TRACKABLE")
-                    if (obj_lock := range_replace_lock(ctx.doc, [cell], check_sections=False)) is not None:
-                        raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+                if is_value_or_formula_cell(cell):
+                    guard_value_or_formula_cell(
+                        ctx.doc,
+                        cell,
+                        recording=recording,
+                        cell_label="Cell %s of table '%s'" % (cell_name, name),
+                    )
                     cell.setString(new)
+                elif paras and (len(paras) > 1 or "\n" in normalized_new):
+                    _set_plain_cell_paragraphs(
+                        ctx.doc,
+                        cell,
+                        paras,
+                        normalized_new,
+                        para0_start=span.getStart(),
+                    )
                 else:
                     # One atomic op authored once, as index_refresh_toc_entry does: a cell replace
                     # is a single small edit, and the atomic path cannot leave a half-applied delete.

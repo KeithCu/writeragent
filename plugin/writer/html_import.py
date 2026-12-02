@@ -1249,6 +1249,112 @@ def range_replace_lock(
     return EditLock(code, subject, message)
 
 
+def is_value_or_formula_cell(text_obj: Any) -> bool:
+    """True when *text_obj* is a Writer table cell holding a numeric value or formula."""
+    return uno_read(lambda: text_obj.getType().value, None) in ("VALUE", "FORMULA")
+
+
+def guard_value_or_formula_cell(
+    doc: Any,
+    cell: Any,
+    *,
+    recording: bool,
+    cell_label: str = "This cell",
+) -> None:
+    """Refuse tracked or object-destroying writes to a VALUE/FORMULA cell before any mutation.
+
+    SwXCell::setString clears RES_BOXATR_VALUE and RES_BOXATR_FORMULA (sw_setString, unotbl.cxx),
+    so rejecting a tracked change would not restore the formula/value, and an untracked whole-cell
+    setString would delete any inline or anchored objects elsewhere in the cell.
+    """
+    if recording:
+        raise ToolExecutionError(
+            f"{cell_label} holds a formula or a number value. Writer cannot record replacing it as a "
+            "tracked change: rejecting the change would bring back its text as plain text, not the "
+            "formula or value, so the cell was not changed. Tell the user; they can edit the cell "
+            "themselves.",
+            code="CELL_VALUE_NOT_TRACKABLE",
+        )
+    if (obj_lock := range_replace_lock(doc, [cell], check_sections=False)) is not None:
+        raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
+
+
+_PLAIN_TEXT_CHAR_PROPS = (
+    "CharWeight",
+    "CharPosture",
+    "CharUnderline",
+    "CharColor",
+    "CharBackColor",
+    "CharHeight",
+    "CharFontName",
+    "CharStrikeout",
+    "CharEscapement",
+    "CharCaseMap",
+    "CharShadowed",
+    "CharContoured",
+)
+
+
+def plain_text_blockers(
+    doc: Any,
+    text_obj: Any,
+    *,
+    check_paragraphs: bool = True,
+    check_formatting: bool = True,
+    include_paragraph_anchored: bool = True,
+) -> list[str]:
+    """Return human-readable labels for content in *text_obj* that is more than plain text.
+
+    *include_paragraph_anchored* also lists AT_PARAGRAPH objects (default); pass False when the caller's write keeps them.
+    """
+    blockers: list[str] = [
+        obj.label
+        for obj in inventory_range_objects(
+            doc,
+            text_obj,
+            check_sections=False,
+            check_portions=True,
+            include_paragraph_anchored=include_paragraph_anchored,
+        )
+    ]
+    enum = uno_read(lambda: text_obj.createEnumeration(), None)
+    if enum is None:
+        return list(dict.fromkeys(blockers))
+    para_count = 0
+    for elem in iter_elements(enum):
+        if supports_service(elem, "com.sun.star.text.TextTable"):
+            blockers.append("a nested table")
+            continue
+        para_count += 1
+        if uno_read(lambda: bool(elem.getPropertyValue("NumberingIsNumber")), False):
+            blockers.append("list numbering")
+        if check_formatting:
+            for prop in _PLAIN_TEXT_CHAR_PROPS:
+                if uno_read(lambda: elem.getPropertyState(prop).value == "DIRECT_VALUE", False):
+                    blockers.append("character formatting")
+                    break
+        p_enum = uno_read(lambda: elem.createEnumeration(), None)
+        if p_enum is None:
+            continue
+        for portion in iter_elements(p_enum):
+            ptype = uno_read(lambda: portion.TextPortionType, "Text")
+            if ptype == "LineBreak":
+                blockers.append("a line break")
+            elif ptype == "Text":
+                if uno_read(lambda: bool(portion.getPropertyValue("HyperLinkURL")), False):
+                    blockers.append("a hyperlink")
+                if uno_read(lambda: bool(portion.getPropertyValue("CharStyleName")), False):
+                    blockers.append("a character style")
+                if check_formatting:
+                    for prop in _PLAIN_TEXT_CHAR_PROPS:
+                        if uno_read(lambda: portion.getPropertyState(prop).value == "DIRECT_VALUE", False):
+                            blockers.append("character formatting")
+                            break
+    if check_paragraphs and para_count > 1:
+        blockers.insert(0, "multiple paragraphs")
+    return list(dict.fromkeys(blockers))
+
+
 def pending_change_authors(model: Any, region: Any | None = None) -> list[str]:
     """Authors (first-seen order) of pending Insert/Delete redlines in *region* (a header, footer or
     note XText, with its tables and frames), or, when None, everywhere outside headers and footers."""

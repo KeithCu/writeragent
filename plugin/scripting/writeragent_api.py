@@ -1276,7 +1276,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_delete", note=note, index=index))
 
     def edit(self, note: str, index: int, *, text: str | None = None, label: str | None = None) -> _Item:
-        """Edits an existing footnote or endnote. You must provide the index (from footnote_list) and the new text content. You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
+        """Edits a plain-text footnote or endnote. You must provide the index (from footnote_list) and the new text content. Refuses notes with formatting, links, fields, or multiple paragraphs (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
 
         Args:
             note (required): Whether to edit a footnote or an endnote. One of: footnote, endnote.
@@ -2282,13 +2282,13 @@ class _SectionProxy:
         """
         return _result(call_host_tool("section_rename", name=name, new_name=new_name))
 
-    def set_columns(self, name: str, column_count: int, *, spacing_mm: float = 0) -> _Item:
+    def set_columns(self, name: str, column_count: int, *, spacing_mm: float | None = None) -> _Item:
         """Set the number of columns and column spacing (in mm) for a text section.
 
         Args:
             name (required): Name of the section.
             column_count (required): Number of columns (1-99).
-            spacing_mm (optional): Spacing between columns in mm.
+            spacing_mm (optional): Spacing between columns in mm. Omit to keep the current column gap.
         """
         return _result(call_host_tool("section_set_columns", name=name, column_count=column_count, spacing_mm=spacing_mm))
 
@@ -3145,7 +3145,7 @@ class _WriterProxy:
     """Proxy for writer tools."""
 
     def apply_content(self, content: list[str] | str, *, target: str | None = None, old_content: str | None = None, start_anchor: str | None = None, end_anchor: str | None = None, all_matches: bool = False, occurrence: int | None = None, position: str = 'replace', dry_run: bool | None = None, regex: bool = False, case_sensitive: bool | None = None, hyperlink_url: str | None = None) -> _Item:
-        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). An empty replacement that removes the last text in a table deletes that table.
+        """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). Editing a number or formula cell converts it to plain text with Track Changes off and refuses while changes are recorded (CELL_VALUE_NOT_TRACKABLE). An empty replacement that removes the last text in a table deletes that table.
 
         Args:
             content (required): HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines: in plain text a newline is a line break and a blank line starts a new paragraph, except that with start_anchor/end_anchor every line becomes its own paragraph and an old_content search replace keeps every newline as a line break; use one <p> per item for paragraphs). Shape and math per the APPLY_DOCUMENT_CONTENT AND HTML rules — the editing-html guidance covers them if they are not already in your context. No Markdown. An empty search replacement deletes the match.

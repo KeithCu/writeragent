@@ -2110,3 +2110,28 @@ def test_style_tools_mid_batch_failure_rolls_back_in_off_and_record_uno(ctx, doc
         assert matches.getCount() == 2
         for idx in range(2):
             assert matches.getByIndex(idx).getPropertyValue("CharStyleName") == "", (mode, idx)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_style_update_after_get_info_preserves_inherited_properties_uno(ctx, doc):
+    """Echoing style_get_info output into style_update does not pin inherited DEFAULT_VALUE properties."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    h1 = para_styles.getByName("Heading 1")
+    assert h1.getPropertyState("CharFontName").value == "DEFAULT_VALUE"
+
+    info = StyleGetInfo().execute(tool_ctx, style="Heading 1", family="ParagraphStyles")
+    assert info["status"] == "ok", info
+    skip = {"status", "name", "family", "is_user_defined", "is_in_use", "ParentStyle"}
+    updates = {k: v for k, v in info.items() if k not in skip}
+
+    res = StyleUpdate().execute(
+        tool_ctx,
+        style="Heading 1",
+        family="ParagraphStyles",
+        property_updates=updates,
+    )
+    assert res["status"] == "ok", res
+    assert "CharFontName" in res.get("unchanged_inherited", []), res
+    assert h1.getPropertyState("CharFontName").value == "DEFAULT_VALUE"
