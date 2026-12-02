@@ -370,13 +370,16 @@ def test_range_starwriter_fallback_appends_warning():
     from plugin.writer import html_export
 
     warnings: list[str] = []
-    with patch.object(html_export, "_export_starwriter_html", return_value="<p>x</p>"):
-        _run_range_export(
+    with patch.object(
+        html_export, "_export_starwriter_html", return_value='<p data-lo-fallback="1">Body</p>'
+    ):
+        out, *_ = _run_range_export(
             [_para("Standard")],
             export_side_effect=RuntimeError("xhtml failed"),
             passthrough_semantic=False,
             walk_warnings=warnings,
         )
+    assert "Body" in out
     assert len(warnings) == 1
 
 
@@ -1735,6 +1738,35 @@ def test_store_with_hidden_deletions_noop_on_25_8_plus():
 
     doc.storeToURL.assert_called_once_with("file:///tmp/x.fodt", ())
     doc.setPropertyValue.assert_not_called()
+
+
+def test_is_legacy_fallback_html_detects_markers_and_signatures():
+    from plugin.writer import html_export as hx
+
+    assert hx.is_legacy_fallback_html('<p data-lo-fallback="1">Body</p>') is True
+    assert hx.is_legacy_fallback_html('<p>Page <sdfield type=PAGE>1</sdfield></p>') is True
+    assert hx.is_legacy_fallback_html('<p>Note<a class="sdfootnoteanc" href="#x">1</a></p>') is True
+    assert hx.is_legacy_fallback_html('<h1 class="western">Title</h1>') is True
+    assert hx.is_legacy_fallback_html('<p class="clause-western">Clause</p>') is True
+    assert hx.is_legacy_fallback_html('<p class="body-cjk">Text</p>') is True
+    assert hx.is_legacy_fallback_html('<p class="rtl-ctl">Text</p>') is True
+    assert hx.is_legacy_fallback_html('<p data-lo-style="Textbody">Body</p>') is False
+    assert hx.is_legacy_fallback_html('<p class="normal">Body</p>') is False
+    assert hx.is_legacy_fallback_html("<p>Use data-lo-fallback to identify legacy output.</p>") is False
+    assert hx.is_legacy_fallback_html('<p>Set class="western" on it.</p>') is False
+    assert hx.is_legacy_fallback_html('<p>The class="sdfootnoteanc" anchor</p>') is False
+    assert hx.is_legacy_fallback_html("") is False
+
+
+def test_export_starwriter_html_marks_blocks():
+    from plugin.writer import html_export as hx
+
+    doc = MagicMock()
+    with patch.object(hx, "_read_filter_text", return_value="<html><body><p>Body</p><h1>Title</h1></body></html>"):
+        out = hx._export_starwriter_html(doc)
+
+    assert 'data-lo-fallback="1"' in out
+    assert hx.is_legacy_fallback_html(out) is True
 
 
 def test_doc_has_tab_read_failure_returns_none():

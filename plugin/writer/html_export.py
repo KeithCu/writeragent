@@ -203,9 +203,18 @@ def _store_with_hidden_deletions(doc: Any, file_url: str, props: tuple[Any, ...]
             doc.enableSetModified()
 
 
-def _read_filter_text(doc: Any, filter_name: str, ext: str = ".html") -> str:
+def _read_filter_text(
+    doc: Any,
+    filter_name: str,
+    ext: str = ".html",
+    *,
+    filter_options: str | None = None,
+) -> str:
     with with_temp_buffer(ext=ext) as (path, file_url):
-        props = (create_property_value("FilterName", filter_name),)
+        props_list = [create_property_value("FilterName", filter_name)]
+        if filter_options is not None:
+            props_list.append(create_property_value("FilterOptions", filter_options))
+        props = tuple(props_list)
         if filter_name in (FLAT_ODF_FILTER, XHTML_FILTER):
             _store_with_hidden_deletions(doc, file_url, props)
         else:
@@ -311,8 +320,62 @@ class _hidden_copy_showing_changes:
                 temp_buf.__exit__(exc_type, exc, tb)
 
 
+# Mark every block tag from the legacy StarWriter export so even a single lifted <p> is refused on write-back.
+_FALLBACK_BLOCK_TAG_RE = re.compile(
+    r"<(p|h[1-6]|li|ol|ul|table|div|blockquote|pre)(?=[\s>/])(?![^>]*\bdata-lo-fallback\b)",
+    re.IGNORECASE,
+)
+
+# Match either the explicit marker or StarWriter-only signatures inside HTML start tags (e.g. if the marker was stripped
+# or from an older read; StarWriter adds -western/-cjk/-ctl script suffixes to classes, which the XHTML read never emits).
+# Confining matches to start tags avoids refusing ordinary text that merely names the marker or a class.
+_LEGACY_FALLBACK_SIGNATURE_RE = re.compile(
+    r"""(?ix)
+    <[a-z][^<>]*\sdata-lo-fallback\b
+    | <sdfield\b
+    | <[a-z][^<>]*\bclass\s*=\s*["'][^"']*\bsd(?:footnote|endnote)(?:anc|sym)\b
+    | <[a-z][^<>]*\bclass\s*=\s*["'][^"']*\b(?:western|cjk|ctl)\b
+    """
+)
+
+
+def is_legacy_fallback_html(html: str) -> bool:
+    """Return True when *html* carries a legacy StarWriter fallback marker or signature."""
+    return bool(html and _LEGACY_FALLBACK_SIGNATURE_RE.search(html))
+
+
+def _mark_legacy_fallback_html(html: str) -> str:
+    """Tag block elements from the legacy StarWriter export so apply_content refuses them."""
+    if not html:
+        return html
+    return _FALLBACK_BLOCK_TAG_RE.sub(r'<\1 data-lo-fallback="1"', html)
+
+
+def _append_starwriter_fallback_warning(
+    walk_warnings: list[str] | None, *, deletions: bool = False
+) -> None:
+    if walk_warnings is None:
+        return
+    warning = (
+        "This content came from the legacy HTML export: it has no style tokens and must not "
+        "be written back; use it to read, and edit with target='search' and plain text or "
+        "with content taken from smaller scope='range' reads (which carry styles but not "
+        "list numbering)."
+    )
+    if deletions:
+        warning += (
+            " Pending tracked deletions are left out; a wholly deleted paragraph shows as "
+            "an empty one."
+        )
+    walk_warnings.append(warning)
+
+
 def _export_starwriter_html(doc: Any) -> str:
-    return strip_html_boilerplate(_read_filter_text(doc, HTML_WRITER_FILTER))
+    # EmbedImages inlines graphics as data URLs instead of writing *_html_*.png sidecar files beside the temp HTML.
+    html = strip_html_boilerplate(
+        _read_filter_text(doc, HTML_WRITER_FILTER, filter_options="EmbedImages")
+    )
+    return _mark_legacy_fallback_html(html)
 
 
 def _export_xhtml(doc: Any) -> str:
@@ -1125,10 +1188,7 @@ def _range_to_content_via_temp_doc(
             log.exception("_range_to_content_via_temp_doc (XHTML) failed; falling back to StarWriter")
             # Degraded path: strips the mark and leaves a blank paragraph rather than omitting it.
             content = _export_starwriter_html(temp_doc).replace(xhtml_post.DELETED_MARK, "")
-            if walk_warnings is not None:
-                walk_warnings.append(
-                    _LEGACY_EXPORT_WARNING + " Read a smaller range, or edit with target='search' and plain text."
-                )
+            _append_starwriter_fallback_warning(walk_warnings)
         content = _restore_anchor_hrefs(
             content, _body_hyperlink_urls(temp_doc), _ANCHOR_HREF_RE, _picture_urls(temp_doc)
         )
@@ -1220,12 +1280,6 @@ def _starwriter_without_deletions(model: Any, ctx: Any) -> str:
             best_effort(lambda: close_scratch_document(copy), "_starwriter_without_deletions: close copy failed")
 
 
-_LEGACY_EXPORT_WARNING = (
-    "XHTML export failed, so this content is a plain legacy HTML export: "
-    "it has no style tokens and must not be written back."
-)
-
-
 def document_to_content(
     model: Any,
     ctx: Any,
@@ -1307,16 +1361,7 @@ def document_to_content(
         try:
             content = _starwriter_without_deletions(source, ctx) if deletions else _export_starwriter_html(source)
             content = finish(content, None, "the HTML export came back empty")
-            if walk_warnings is not None:
-                warning = (
-                    _LEGACY_EXPORT_WARNING
-                    + " Use it to read, and edit with target='search' and plain text or with content from "
-                    "scope='range' reads that come back without this warning (which carry styles but not "
-                    "list numbering)."
-                )
-                if deletions:
-                    warning += " Pending tracked deletions are left out; a wholly deleted paragraph shows as an empty one."
-                walk_warnings.append(warning)
+            _append_starwriter_fallback_warning(walk_warnings, deletions=deletions)
             return content
         except Exception as e:
             # Disposal is not a double export failure.
