@@ -906,6 +906,10 @@ def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(
     plain = _fake_table([[5000], [5000]], ["A1", "B1", "A2", "B2"], {})
     assert rc._table_merge_plan(plain, 2, ["A1", "B1", "A2", "B2"]) is None
 
+    # Nearly matching separators within Writer's COLFUZZY (20 twips) collapse to one column -> None.
+    fuzzy = _fake_table([[5000], [5010]], ["A1", "B1", "A2", "B2"], {})
+    assert rc._table_merge_plan(fuzzy, 2, ["A1", "B1", "A2", "B2"]) is None
+
     # Old-model split cells (dot names) return None.
     assert rc._table_merge_plan(plain, 2, ["A1.1.1", "B1"]) is None
 
@@ -946,138 +950,83 @@ def test_table_merge_plan_and_apply_merges_handle_staggered_and_irregular_grids(
     assert merged_pairs == [("C1", "C2"), ("A2", "B2")]
 
 
-def test_copy_field_into_scratch_handles_getref_docinfo_and_user_master():
-    from types import SimpleNamespace
+def test_xref_href_matches_odf2xhtml_translate_and_digit_prefix():
+    assert rc._xref_href("Signature Block") == "#Signature_Block"
+    assert rc._xref_href("Clause.4(a)") == "#Clause_4_a_"
+    assert rc._xref_href("9Lead") == "#a_9Lead"
+    assert rc._xref_href("0Lead") == "#0Lead"
+    assert rc._xref_href("") == ""
 
+
+def test_live_scratch_field_services_matches_header_field_specs():
+    from plugin.writer.html_export import HEADER_FIELD_SPECS
+
+    assert rc._live_scratch_field_services() == {spec.service for spec in HEADER_FIELD_SPECS.values()}
+
+
+def test_user_field_master_copies_content_or_value_by_is_expression():
     src_doc = MagicMock()
     dest_doc = MagicMock()
-    dest_text = MagicMock()
-    dest_cursor = MagicMock()
-
-    # 1. GetReference in scratch doc returns False without inserting a broken field.
-    ref = MagicMock()
-    ref.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.GetReference"]
-    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, ref, src_doc=src_doc) is False
-    dest_doc.createInstance.assert_not_called()
-
-    # Same-doc GetReference clones SourceName / ReferenceFieldSource / ReferenceFieldPart.
-    ref_vals = {"SourceName": "_Ref1", "ReferenceFieldSource": 2, "ReferenceFieldPart": 2, "SequenceNumber": 0}
-    ref.getPropertyValue.side_effect = lambda p: ref_vals[p] if p in ref_vals else (_ for _ in ()).throw(KeyError(p))
-    same_clone = MagicMock()
-    src_doc.createInstance.return_value = same_clone
-    assert rc._copy_field_into(src_doc, dest_text, dest_cursor, ref, src_doc=src_doc) is True
-    set_props = {c.args[0]: c.args[1] for c in same_clone.setPropertyValue.call_args_list}
-    assert set_props["SourceName"] == "_Ref1"
-    assert set_props["ReferenceFieldPart"] == 2
-
-    # 2. docinfo.Custom in scratch doc syncs DocumentProperties + UserDefinedProperties and sets Name.
-    src_udp = MagicMock()
-    src_udp.getPropertySetInfo.return_value.getProperties.return_value = [SimpleNamespace(Name="Matter")]
-    src_udp.getPropertyValue.side_effect = lambda n: "M-1234" if n == "Matter" else None
-    src_dp = SimpleNamespace(
-        Title="T", Subject="", Description="Desc", Author="", ModifiedBy="", PrintedBy="",
-        Keywords=("k1",), CreationDate=None, ModificationDate=None, PrintDate=None,
-        EditingCycles=1, EditingDuration=None, TemplateName="",
-        getUserDefinedProperties=lambda: src_udp,
-    )
-    dest_udp = MagicMock()
-    dest_udp.getPropertySetInfo.return_value.hasPropertyByName.return_value = False
-    dest_dp = SimpleNamespace(
-        Title="", Subject="", Description="", Author="", ModifiedBy="", PrintedBy="",
-        Keywords=(), CreationDate=None, ModificationDate=None, PrintDate=None,
-        EditingCycles=0, EditingDuration=None, TemplateName="",
-        getUserDefinedProperties=lambda: dest_udp,
-    )
-    src_doc.getDocumentProperties.return_value = src_dp
-    dest_doc.getDocumentProperties.return_value = dest_dp
-
-    custom_src = MagicMock()
-    custom_src.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.docinfo.Custom"]
-    custom_src.getPropertyValue.side_effect = lambda p: {"Name": "Matter", "IsFixed": False}[p] if p in ("Name", "IsFixed") else (_ for _ in ()).throw(KeyError(p))
-    custom_src.getPresentation.return_value = "M-1234"
-    custom_clone = MagicMock()
-    custom_clone.getPresentation.return_value = "M-1234"
-    dest_doc.createInstance.return_value = custom_clone
-
-    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, custom_src, src_doc=src_doc) is True
-    assert dest_dp.Title == "T"
-    assert dest_dp.Description == "Desc"
-    dest_udp.addProperty.assert_called_once_with("Matter", 0, "M-1234")
-    custom_clone.setPropertyValue.assert_any_call("Name", "Matter")
-
-    # 3. User field in scratch doc creates and attaches its TextFieldMaster.
-    src_master = MagicMock()
-    src_master.getPropertyValue.side_effect = lambda p: {"Name": "Client", "Content": "Acme"}[p] if p in ("Name", "Content") else (_ for _ in ()).throw(KeyError(p))
-    user_src = MagicMock()
-    user_src.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.User"]
-    user_src.getTextFieldMaster.return_value = src_master
-    user_src.getPropertyValue.side_effect = lambda p: False if p == "IsFixed" else (_ for _ in ()).throw(KeyError(p))
-    user_src.getPresentation.return_value = "Acme"
-
     dest_masters = MagicMock()
     dest_masters.hasByName.return_value = False
     dest_doc.getTextFieldMasters.return_value = dest_masters
-    dest_master = MagicMock()
-    user_clone = MagicMock()
-    user_clone.getPresentation.return_value = "Acme"
-    dest_doc.createInstance.side_effect = lambda svc: dest_master if "fieldmaster" in svc else user_clone
 
-    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, user_src, src_doc=src_doc) is True
-    dest_master.setPropertyValue.assert_any_call("Name", "Client")
-    dest_master.setPropertyValue.assert_any_call("Content", "Acme")
-    master_props = [c.args[0] for c in dest_master.setPropertyValue.call_args_list]
-    assert "Value" not in master_props
-    user_clone.attachTextFieldMaster.assert_called_once_with(dest_master)
+    for is_expr, expected_prop, forbidden_prop, expected_val in (
+        (False, "Content", "Value", "Acme"),
+        (True, "Value", "Content", 42.0),
+    ):
+        src_master = MagicMock()
+        vals = {"Name": "Client", "IsExpression": is_expr, "Content": "Acme", "Value": 42.0}
+        src_master.getPropertyValue.side_effect = lambda p, v=vals: v[p]
+        src_field = MagicMock()
+        src_field.getTextFieldMaster.return_value = src_master
+        dest_master = MagicMock()
+        dest_doc.createInstance.return_value = dest_master
+        new_field = MagicMock()
 
-    # 4. Non-header-spec field that renders empty in scratch is removed so caller writes presentation text.
-    broken_clone = MagicMock()
-    broken_clone.getPresentation.return_value = ""
-    dest_doc.createInstance.side_effect = None
-    dest_doc.createInstance.return_value = broken_clone
-    assert rc._copy_field_into(dest_doc, dest_text, dest_cursor, custom_src, src_doc=src_doc) is False
-    dest_text.removeTextContent.assert_called_once_with(broken_clone)
+        assert rc._attach_field_master(
+            src_doc, dest_doc, "com.sun.star.text.textfield.User", src_field, new_field
+        ) is True
+        set_props = {c.args[0]: c.args[1] for c in dest_master.setPropertyValue.call_args_list}
+        assert set_props[expected_prop] == expected_val
+        assert forbidden_prop not in set_props
 
 
-def test_apply_temp_para_style_syncs_existing_builtin_and_releases_caches():
-    from types import SimpleNamespace
+def test_finish_scratch_fields_refreshes_once_and_replaces_mismatched_presentation():
+    dest_doc = MagicMock()
+    dest_text = MagicMock()
+    anchor = MagicMock()
 
-    src_standard = MagicMock()
-    src_standard.getParentStyle.return_value = ""
-    src_standard.getPropertyValue.side_effect = lambda p: 282 if p == "ParaBottomMargin" else 0
-    src_standard.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    matching_src = MagicMock()
+    matching_src.getPresentation.return_value = "Acme"
+    matching_new = MagicMock()
+    matching_new.getPresentation.return_value = "Acme"
 
-    src_tb = MagicMock()
-    src_tb.getParentStyle.return_value = "Standard"
-    src_tb.getPropertyValue.side_effect = lambda p: 212 if p == "ParaBottomMargin" else 0
-    src_tb.getPropertyState.return_value = SimpleNamespace(value="DIRECT_VALUE")
+    renumbered_src = MagicMock()
+    renumbered_src.getPresentation.return_value = "3"
+    renumbered_new = MagicMock()
+    renumbered_new.getPresentation.return_value = "1"
+    renumbered_new.getAnchor.return_value = anchor
 
-    dst_standard = MagicMock()
-    dst_standard.getPropertyValue.side_effect = lambda p: 0
-    dst_tb = MagicMock()
-    dst_tb.getPropertyValue.side_effect = lambda p: 247 if p == "ParaBottomMargin" else 0
+    replaced = rc._finish_scratch_fields(
+        dest_doc,
+        [(dest_text, matching_new, matching_src), (dest_text, renumbered_new, renumbered_src)],
+        refresh=True,
+    )
+    assert replaced == 1
+    dest_doc.getTextFields.return_value.refresh.assert_called_once()
+    dest_text.insertString.assert_called_once_with(anchor, "3", True)
 
-    src_family = MagicMock()
-    src_family.hasByName.side_effect = lambda n: n in ("Standard", "Text body")
-    src_family.getByName.side_effect = lambda n: src_standard if n == "Standard" else src_tb
 
-    dst_family = MagicMock()
-    dst_family.hasByName.side_effect = lambda n: n in ("Standard", "Text body")
-    dst_family.getByName.side_effect = lambda n: dst_standard if n == "Standard" else dst_tb
-
-    src_doc = MagicMock()
-    src_doc.getStyleFamilies.return_value.getByName.return_value = src_family
+def test_release_scratch_style_holds_clears_sync_caches():
     temp_doc = MagicMock()
-    temp_doc.getStyleFamilies.return_value.getByName.return_value = dst_family
-    cursor = MagicMock()
-
-    assert rc.apply_temp_para_style(temp_doc, cursor, "Text body", src_doc=src_doc) is True
-    dst_standard.setPropertyValue.assert_called_once_with("ParaBottomMargin", 282)
-    dst_tb.setPropertyValue.assert_called_once_with("ParaBottomMargin", 212)
-    assert id(temp_doc) in rc._synced_scratch_styles
+    doc_id = id(temp_doc)
+    rc._synced_scratch_styles[doc_id] = {"Text body"}
+    rc._synced_scratch_doc_props.add(doc_id)
 
     rc.release_scratch_style_holds(temp_doc)
-    assert id(temp_doc) not in rc._synced_scratch_styles
-    assert id(temp_doc) not in rc._synced_scratch_doc_props
+    assert doc_id not in rc._synced_scratch_styles
+    assert doc_id not in rc._synced_scratch_doc_props
 
 
 def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
@@ -1087,7 +1036,7 @@ def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
     text_portion.getPropertyValue.side_effect = lambda p: "Text" if p == "TextPortionType" else None
     ref_field = MagicMock()
     ref_field.getSupportedServiceNames.return_value = ["com.sun.star.text.textfield.GetReference"]
-    ref_field.getPropertyValue.side_effect = lambda p: "_Ref5" if p == "SourceName" else None
+    ref_field.getPropertyValue.side_effect = lambda p: "9 Clause" if p == "SourceName" else None
     ref_portion = MagicMock()
     ref_portion.getPropertyValue.side_effect = lambda p: "TextField" if p == "TextPortionType" else ref_field
 
@@ -1109,7 +1058,7 @@ def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
     ):
         rc.clone_window_objects(src_doc, para, portions, dest_doc, dest_text, 0, 12, TrackedDeletions(MagicMock()))
 
-    # Reverse order: GetReference at [6..12) gets HyperLinkURL first, then Footnote at [0..1).
-    cursors[0].setPropertyValue.assert_called_once_with("HyperLinkURL", "#_Ref5")
+    # Reverse order: GetReference at [6..12) gets mapped HyperLinkURL first, then Footnote at [0..1).
+    cursors[0].setPropertyValue.assert_called_once_with("HyperLinkURL", "#a_9_Clause")
     mock_fn.assert_called_once()
     assert mock_fn.call_args.kwargs["absorb"] is True

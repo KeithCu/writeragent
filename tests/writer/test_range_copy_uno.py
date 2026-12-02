@@ -539,3 +539,68 @@ def test_range_read_preserves_hidden_run_and_direct_outline_level_uno(ctx: Any, 
     assert '<span style="display:none">quick</span>' in rng["content"], rng["content"]
     assert '<h3 data-lo-style="Standard">' in rng["content"], rng["content"]
     assert rng["content"] == full["content"], (rng["content"], full["content"])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_range_read_keeps_sequence_field_number_and_cell_xref_uno(ctx: Any, doc: Any) -> None:
+    """Sequence fields outside the range keep their real number, and table-cell GetReference links match full read."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    cur = text.createTextCursor()
+    master = doc.createInstance("com.sun.star.text.fieldmaster.SetExpression")
+    master.setPropertyValue("Name", "Exhibit")
+    master.setPropertyValue("SubType", 1)  # SetVariableType.SEQUENCE
+
+    for idx in range(3):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "See Exhibit ", False)
+        fld = doc.createInstance("com.sun.star.text.textfield.SetExpression")
+        fld.setPropertyValue("SubType", 1)
+        fld.setPropertyValue("NumberingType", 4)  # ARABIC
+        fld.setPropertyValue("Content", "Exhibit+1")
+        fld.attachTextFieldMaster(master)
+        text.insertTextContent(cur, fld, False)
+        text.insertString(cur, " end.", False)
+
+    # Bookmark with a leading digit and space to exercise the ODF xref href mapping.
+    bm = doc.createInstance("com.sun.star.text.Bookmark")
+    bm.setName("9 Clause")
+    bc = text.createTextCursor()
+    bc.gotoStart(False)
+    bc.goRight(3, True)
+    text.insertTextContent(bc, bm, True)
+
+    cur.gotoEnd(False)
+    text.insertControlCharacter(cur, 0, False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 2)
+    text.insertTextContent(cur, tbl, False)
+    tbl.getCellByName("A1").setString("Ref:")
+    b1 = tbl.getCellByName("B1")
+    b1_cur = b1.createTextCursor()
+    ref = doc.createInstance("com.sun.star.text.textfield.GetReference")
+    ref.setPropertyValue("SourceName", "9 Clause")
+    ref.setPropertyValue("ReferenceFieldSource", 2)
+    ref.setPropertyValue("ReferenceFieldPart", 2)
+    b1.insertTextContent(b1_cur, ref, False)
+    doc.getTextFields().refresh()
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    full = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert full.get("status") == "ok", full
+    assert 'href="#a_9_Clause"' in full["content"], full["content"]
+
+    # Range starting at paragraph 3 (excluding sequence fields 1 and 2) through the table.
+    first_two_len = len("See Exhibit 1 end.") + 1 + len("See Exhibit 2 end.") + 1
+    rng = GetDocumentContent().execute(
+        tool_ctx, scope="range", start=first_two_len, end=full["document_length"]
+    )
+    assert rng.get("status") == "ok", rng
+    assert "See Exhibit 3 end." in rng["content"], rng["content"]
+    assert "See Exhibit 1 end." not in rng["content"], rng["content"]
+    assert 'href="#a_9_Clause"' in rng["content"], rng["content"]
+    assert "Error: Reference source not found" not in rng["content"], rng["content"]
