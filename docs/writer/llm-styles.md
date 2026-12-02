@@ -4,26 +4,22 @@ When integrating Large Language Models (LLMs) with LibreOffice using WriterAgent
 
 ## How It Works
 
-WriterAgent applies LLM-generated formatting by saving the response to an HTML/Markdown file and importing it using LibreOffice's `HTML (StarWriter)` filter. Therefore, LibreOffice's native HTML class-to-style mapping rules apply automatically.
+WriterAgent applies LLM-generated formatting by importing HTML fragments through LibreOffice's `HTML (StarWriter)` filter and applying `data-lo-style` tokens over UNO.
 
-You can have the LLM map directly to your existing styles using the standard HTML `class` attribute.
+StarWriter HTML import ignores `class="Style Name"` on `<p>` and `<span>` (those fall back to `Text body`), so `class` is not mapped to document styles.
 
 ### Paragraph Styles
 
-Instruct the LLM to output a `<p>` tag with the class name matching the exact name of the LibreOffice paragraph style.
+Use `data-lo-style` with the compact style token (the LibreOffice style name with spaces removed, as returned by `get_content`):
 
 ```html
-<p class="My Custom Theme">This paragraph will take on the 'My Custom Theme' style.</p>
-<p class="Warning Box">This is an alert box!</p>
+<p data-lo-style="MyCustomTheme">This paragraph will take on the 'My Custom Theme' style.</p>
+<p data-lo-style="WarningBox">This is an alert box!</p>
 ```
 
 ### Character Styles
 
-Instruct the LLM to use a `<span>` tag with the character style name:
-
-```html
-Check out this <span class="Code Snippet">inline code</span> right here.
-```
+StarWriter HTML import does not map `<span class="Style Name">` to LibreOffice character styles; use `apply_style` (with `family="CharacterStyles"`) or `style_format_text` for inline formatting.
 
 ### Built-in Styles
 
@@ -34,9 +30,7 @@ Standard HTML tags are also automatically mapped to their LibreOffice equivalent
 
 ## The `data-lo-style` Convention (Agent Read/Write)
 
-The `class="Style Name"` mapping above is the **legacy** path: it relies on LibreOffice's `HTML (StarWriter)` import and is still honored for hand-written or non-agent HTML.
-
-For the agent, WriterAgent uses a tighter, symmetric convention so reads and writes speak the same language:
+Agent writes use `data-lo-style`; reads and writes share this convention:
 
 - **Read:** `get_content` exports via the `XHTML Writer File` filter and post-processes it. Each block (including list-item paragraphs in a full read) carries its named paragraph style as a **compact `data-lo-style` token = the LibreOffice style name with spaces removed** (`Heading 1` → `Heading1`, `Text body` → `Textbody`, `Caption` → `Caption`, `Standard` → `Standard`). Use the tokens exactly as returned. The prompt steers headings to plain `<h1>`–`<h6>` (LibreOffice maps them to Heading 1–6 in `SwHTMLParser::NewHeading`) and `data-lo-style` to other named styles. Inline `style="..."` is reserved *exclusively* for direct character overrides (bold, italic, run colour, and similar). Synthetic autostyle paragraphs (e.g. after an edit, where the StarWriter import bakes extra direct char props into the paragraph) have their real base style name recovered from a paired flat-ODF (`.fodt`) export (the autostyle's `style:parent-style-name`, which the XHTML export flattens away); only a genuinely unresolvable autostyle is emitted without a token. Optional parameter **`include_images`** (default `false`): when false, inline `data:image` base64 is stripped; external img URLs are kept.
 - **`data-lo-para`:** the same FODT sidecar also lists each automatic style's **own** properties — margins, indent, alignment (`text-align:start`/`end` on LibreOffice 26.2+, mapped to `left`/`right` on older versions), line-height, paragraph-level font/size/weight/style, and paragraph colour (`fo:color` → `color:`). Those are emitted as `data-lo-para="margin-left:3.25cm; font-size:12pt; color:#ff0000"`. Range and selection reads return tables whole when the range touches them. On write, `text-align`, all four margins, `text-indent`, `line-height`, and `background-color` round-trip on `full_document`, `beginning`, `end`, `position='before'/'after'` block inserts, and header/footer writes (`page_set_header_footer_text`, which also applies `data-lo-style`), as well as whole-paragraph `selection` and `search` replacements (with Track Changes on or off). Paragraph-level `font-family`, `font-size`, `font-weight`, `font-style`, and `color` are read-only and arrive in `warnings` as `Diagnostic` dicts with `code="PARA_PROPERTY_UNSUPPORTED"`: Writer sets them over the whole paragraph and flattens bold or coloured spans (`_READ_ONLY_PARA_NAMES` in `html_import_styles.py`). Table cells and partial replacements do not apply `data-lo-para`. Character-level colour still appears on spans as inline `style`.
@@ -116,7 +110,7 @@ If the LLM needs a style outside of this injected "shortlist", it can rely on th
 
 ## Example System Prompt Instruction
 
-> *"When writing text, use the `<p class="Style Name">` and `<span class="Style Name">` HTML tags to apply formatting. Make sure the class names precisely match the custom styles provided in your context. Available preferred paragraph styles include: 'Warning Box', 'Aside', 'Code Block', and 'Appendix'."*
+> *"When writing paragraphs, use `data-lo-style` tokens (e.g., `<p data-lo-style="WarningBox">`) matching the compact tokens in your context. Available preferred paragraph styles include: 'Warning Box' (`WarningBox`), 'Aside' (`Aside`), 'Code Block' (`CodeBlock`), and 'Appendix' (`Appendix`). For character styles or inline formatting, use `apply_style` or `style_format_text`."*
 
 ## Editing Styles Dynamically
 

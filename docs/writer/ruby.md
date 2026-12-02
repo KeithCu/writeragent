@@ -28,6 +28,12 @@ becomes body `前漢字後` with Ruby marks, and a later get emits `<ruby>/<rt>`
 
 Format-preserving (plain-text) replace of the base does not drop existing ruby: `setString` is skipped when characters match, so the Ruby portions stay.
 
+## Limitations
+
+- **Frames and footnotes:** read walks body paragraphs and table cells only; ruby inside text frames or footnotes is not rewritten to `<ruby>` on read.
+- **Alignment and reading style:** write sets `RubyIsAbove` from `ruby-position: under`, writes `RubyAdjust` as a constant (`0`), and does not preserve a separate character style on the reading.
+- **Supported HTML shape:** only single-`<rt>` `<ruby>base<rt>reading</rt></ruby>` is converted; multiple `<rt>` pairs, `<rb>`/`<rtc>`, and nested `<ruby>` are not parsed into separate ruby spans.
+
 ## Unchanged / out of scope
 
 - **Search / `getString()`:** reading is not in the paragraph string. `search` matches `漢字`, not `かんじ`.
