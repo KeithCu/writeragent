@@ -1354,7 +1354,8 @@ def _capture_absorb_style_stamp(model: Any, cursor: Any) -> tuple[str | None, di
                 stamped[name] = style.getPropertyValue(name)
         return (source_name, stamped) if stamped else (None, {})
 
-    return uno_read(_read, (None, {}))
+    empty: tuple[str | None, dict[str, Any]] = (None, {})
+    return uno_read(_read, empty)
 
 
 def _clear_stamped_style_attrs(
@@ -1377,7 +1378,7 @@ def _clear_stamped_style_attrs(
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     if fam is None:
         return
-    element_names = frozenset(uno_read(lambda: fam.getElementNames(), ()))
+    element_names: frozenset[str] = frozenset(uno_read(lambda: fam.getElementNames(), ()))
     if not element_names:
         return
     try:
