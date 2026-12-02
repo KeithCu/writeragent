@@ -161,47 +161,45 @@ def _paragraph_boundary_cursor(text_obj: Any, found: Any, position: str) -> tupl
     return cursor, moved
 
 
-_EDGE_SPACE = " \t\u00a0"
+def _is_plain_horizontal_space_range(rng: Any) -> bool:
+    """True when *rng* holds only plain horizontal whitespace (no non-text objects or redlines)."""
+    if not search_mod.is_horizontal_space(rng.getString()):
+        return False
+    for para in iter_elements(rng.createEnumeration()):
+        for portion in iter_elements(para.createEnumeration()):
+            kind = uno_read(lambda: portion.getPropertyValue("TextPortionType"), None)
+            if kind not in ("Text", "SoftPageBreak"):
+                return False
+    return True
 
 
-def _match_stripped_edges(old_content: str, content: str) -> tuple[str, int]:
-    """Line *content* up with the search, which drops the spaces at *old_content*'s edges.
+def _grow_to_paragraph_over_edge_space(found: Any) -> Any:
+    """Expand *found* to paragraph edges when only plain horizontal whitespace lies outside it.
 
-    Returns ``(content, separator)``. A replacement loses the same edge spaces the search
-    dropped (separator 0). A deletion -- empty content, or only spaces when old_content had edge
-    spaces -- returns how many edge spaces old_content named, for the match to take along.
-    Replacing a symbol with a space ("_" -> " ") stays a replacement.
+    Block HTML written over a range that stops short of a paragraph's leading or trailing
+    whitespace would count as a partial match and split the paragraph.
     """
-    lead = len(old_content) - len(old_content.lstrip(_EDGE_SPACE))
-    trail = len(old_content) - len(old_content.rstrip(_EDGE_SPACE))
-    if not content.strip(_EDGE_SPACE) and (not content or lead or trail):
-        return "", max(lead, trail)
-    cut_left = min(lead, len(content) - len(content.lstrip(_EDGE_SPACE)))
-    cut_right = min(trail, len(content) - len(content.rstrip(_EDGE_SPACE)))
-    return content[cut_left:len(content) - cut_right], 0
-
-
-def _grow_over_edge_space(found: Any, separator: int) -> Any:
-    """*found* grown over up to *separator* spaces on its left, or on its right when the left
-    has none (a word at a paragraph start keeps no leading space)."""
-    if not separator:
-        return found
     text = found.getText()
     start = text.createTextCursorByRange(found.getStart())
-    grew = 0
-    for _unused in range(separator):
-        probe = text.createTextCursorByRange(start.getStart())
-        if not probe.goLeft(1, True) or not probe.getString() or probe.getString() not in _EDGE_SPACE:
-            break
-        start.goLeft(1, False)
-        grew += 1
-    grown = text.createTextCursorByRange(start.getStart())
-    grown.gotoRange(found.getEnd(), True)
-    for _unused in range(0 if grew else separator):
-        probe = text.createTextCursorByRange(grown.getEnd())
-        if not probe.goRight(1, True) or not probe.getString() or probe.getString() not in _EDGE_SPACE:
-            break
-        grown.goRight(1, True)
+    end = text.createTextCursorByRange(found.getEnd())
+    if start.isStartOfParagraph() and end.isEndOfParagraph():
+        return found
+    start_pos = found.getStart()
+    end_pos = found.getEnd()
+    if not start.isStartOfParagraph():
+        left = text.createTextCursorByRange(start_pos)
+        left.gotoStartOfParagraph(True)
+        if not _is_plain_horizontal_space_range(left):
+            return found
+        start_pos = left.getStart()
+    if not end.isEndOfParagraph():
+        right = text.createTextCursorByRange(end_pos)
+        right.gotoEndOfParagraph(True)
+        if not _is_plain_horizontal_space_range(right):
+            return found
+        end_pos = right.getEnd()
+    grown = text.createTextCursorByRange(start_pos)
+    grown.gotoRange(end_pos, True)
     return grown
 
 
@@ -528,13 +526,13 @@ def _run_on_main_thread(fn: Any) -> Any:
 def _search_options(
     ctx: ToolContext,
     kwargs: Any,
-    old_stripped: str,
+    old_raw: str,
     search_string: str,
 ) -> tuple[bool, bool | None, str, str | None]:
     regex = bool(kwargs.get("regex"))
     cs = search_mod.explicit_case_sensitive(kwargs.get("case_sensitive"))
-    pattern = old_stripped if regex else search_string
-    rex_err = search_mod.validate_icu_regex(ctx.ctx, old_stripped) if regex else None
+    pattern = old_raw if regex else search_string
+    rex_err = search_mod.validate_icu_regex(ctx.ctx, old_raw) if regex else None
     return regex, cs, pattern, rex_err
 
 
@@ -560,15 +558,25 @@ class EditParams:
     pattern: str = ""
     regex: bool = False
     case_sensitive: bool | None = None
-    separator: int = 0
+    old_text: str | None = None
     override: str | None = None
     anchor: AnchorSpec | None = None
+
+    @property
+    def grows_block_over_edge_space(self) -> bool:
+        """True when block HTML replaces a search match that could split a paragraph on edge whitespace."""
+        return (
+            not self.use_preserve
+            and self.anchor is None
+            and html_import.content_has_block_markup(self.content)
+        )
 
 
 _ANCHOR_MISS_CODES: dict[search_mod.AnchorMissKind, str] = {
     "start": "ANCHOR_START_NOT_FOUND",
     "end": "ANCHOR_END_NOT_FOUND",
     "different_text": "ANCHOR_TEXT_DIFFERENT",
+    "overlap": "ANCHOR_OVERLAP",
 }
 
 
@@ -608,7 +616,9 @@ class ApplyDocumentContent(ToolBase):
       To replace a range between landmarks without copying the middle, use
       target='search' with start_anchor and end_anchor instead of old_content.
       The range runs from the start of start_anchor through the end of the first
-      end_anchor beginning at or after that start match in the same text.
+      end_anchor in the same text that begins at or after start_anchor's start
+      and ends at or after start_anchor's end (when both match the exact same
+      span, it advances to the next occurrence after start_anchor's end).
       occurrence selects the start match; regex, all_matches, position,
       dry_run, and hyperlink_url do not apply to anchor spans.
       Multi-line plain text becomes new paragraphs; single-line plain text replaces the span
@@ -632,8 +642,8 @@ class ApplyDocumentContent(ToolBase):
             "content": {"type": ["array", "string"], "items": {"type": "string"}, "description": "HTML or plain-text fragments: prefer a list with one block per item; one string is also accepted and is read the same way (a list is joined with newlines). Shape and math per the APPLY_DOCUMENT_CONTENT AND HTML rules — the editing-html guidance covers them if they are not already in your context. No Markdown. An empty search replacement deletes the match."},
             "target": enum_param(INSERT_TARGETS, "Where to apply the content."),
             "old_content": {"type": "string", "description": "Substring to find when target='search'; may span paragraphs (newlines). Not for whole-document replace — use target='full_document' instead."},
-            "start_anchor": {"type": "string", "description": "Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match that begins at or after the start match in the same text. Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it."},
-            "end_anchor": {"type": "string", "description": "Literal substring marking the end of a range to replace; requires start_anchor, matching the first occurrence that begins at or after the start match in the same text and the middle is not copied."},
+            "start_anchor": {"type": "string", "description": "Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it."},
+            "end_anchor": {"type": "string", "description": "Literal substring marking the end of a range to replace; requires start_anchor, matching the first occurrence in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (or the next occurrence after start_anchor's end when both match the exact same span), and the middle is not copied."},
             "all_matches": {"type": "boolean", "default": False, "description": "Replace all occurrences (true) or first only. Only for target='search' with position='replace' and old_content."},
             "occurrence": {"type": "integer", "minimum": 0, "description": "For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the existing first-match behavior."},
             "position": enum_param(
@@ -850,6 +860,7 @@ class ApplyDocumentContent(ToolBase):
                        override: str | None, batch: bool,
                        plain: str,
                        report: html_import_styles.WriteReport,
+                       old_text: str | None = None,
                        fix_outline: bool = True,
                        has_table: bool = False) -> list[dict[str, Any]]:
         """Replace one search match and, when it sits in an outline link, fix that URL.
@@ -893,7 +904,7 @@ class ApplyDocumentContent(ToolBase):
 
             if use_preserve:
                 report.note_formatting(
-                    record_preserve_replace(session, doc, found, content, track_reviewable)
+                    record_preserve_replace(session, doc, found, content, track_reviewable, old_text=old_text)
                 )
             elif batch:
                 # The all_matches loop already entered an undo context. A second
@@ -1370,17 +1381,17 @@ class ApplyDocumentContent(ToolBase):
         # review_recording_enabled tolerates the flag not being registered yet (returns False).
         track_reviewable = review_recording_enabled()
 
-        old_stripped = ""
+        old_raw = ""
         search_string = ""
         pattern = ""
         regex = False
         cs = anchor.case_sensitive if anchor is not None else None
-        separator = 0
+        old_text: str | None = None
         override: str | None = None
 
         if target == "search" and not has_anchors:
             assert old_content is not None
-            old_stripped = old_content.strip()
+            old_raw = str(old_content)
             search_string = search_mod.prepare_old_content(old_content)
             if not search_string:
                 # old_content was only whitespace or markup: a parameter error, not a search no-op,
@@ -1392,21 +1403,11 @@ class ApplyDocumentContent(ToolBase):
         all_matches = bool(kwargs.get("all_matches", False))
 
         if target == "search" and not has_anchors:
-            # The search drops the spaces at old_content's edges. The replacement
-            # must drop the same edges, or old_content=" paragrafo" with content=""
-            # deletes only "paragrafo" and leaves "Primeiro  inteiro." with a
-            # double space (same for " paragrafo inteiro" -> " inteiro"). A
-            # deletion takes the space on one side along with the word.
-            # Invariant: branch on use_preserve, not on the decoded content (an entity may decode to markup).
-            if (position == "replace" and not kwargs.get("regex")
-                    and use_preserve
-                    and not html_import.content_has_markup(str(old_content))):
-                content, separator = _match_stripped_edges(str(old_content), content)
-                plain = content
-
-            regex, cs, pattern, rex_err = _search_options(ctx, kwargs, old_stripped, search_string)
+            regex, cs, pattern, rex_err = _search_options(ctx, kwargs, old_raw, search_string)
             if rex_err:
                 return self._invalid_regex(rex_err)
+            if use_preserve and not regex:
+                old_text = search_mod.plain_old_content_for_diff(old_content)
 
             override, override_error = self._parse_hyperlink_url(kwargs)
             if override_error:
@@ -1429,7 +1430,7 @@ class ApplyDocumentContent(ToolBase):
             pattern=pattern,
             regex=regex,
             case_sensitive=cs,
-            separator=separator,
+            old_text=old_text,
             override=override,
             anchor=anchor,
         )
@@ -1669,17 +1670,20 @@ class ApplyDocumentContent(ToolBase):
         def mutate() -> None:
             nonlocal count, tracked_delete
             with session:
+                grow_block = params.grows_block_over_edge_space
                 for found in reversed(ranges):
                     if doomed_names and _table_and_name(found)[1] in doomed_names:
                         continue
-                    found = _grow_over_edge_space(found, params.separator)
+                    if grow_block:
+                        found = _grow_to_paragraph_over_edge_space(found)
                     # batch=True: this loop already holds the undo context, so the
                     # outline URL write stays in the same Ctrl+Z as the text.
                     reports = self._replace_found(
                         session, doc, found, use_preserve=params.use_preserve,
                         content=params.content, ctx=ctx,
                         track_reviewable=params.track_reviewable, override=params.override, batch=True,
-                        plain=params.plain, report=report, has_table=params.has_table)
+                        plain=params.plain, report=report, old_text=params.old_text,
+                        has_table=params.has_table)
                     link_reports.extend(reports)
                     count += 1
                 if doomed:
@@ -1827,6 +1831,11 @@ class ApplyDocumentContent(ToolBase):
             params.case_sensitive,
             limit=search_mod.MAX_SEARCH_REPLACEMENTS if many else 1,
         )
+        if mode.decoded_entities and params.old_text:
+            params = replace(
+                params,
+                old_text=html_import_styles.decode_complete_character_references(params.old_text),
+            )
         # Crossing matches are refused only when the edit is not recorded, whether found literally or
         # by regex (a regex runs over raw text, so a pattern such as ``.*`` can take in struck text);
         # inserting beside a match leaves it untouched.
@@ -1973,7 +1982,9 @@ class ApplyDocumentContent(ToolBase):
             elif position != "after":
                 # A block import at the start of the match's paragraph adds paragraphs before it
                 # without merging, the same as target='beginning'.
-                rep = html_import.insert_html_at_cursor(doc, ctx.ctx, insert_cursor, content)
+                rep = html_import.insert_html_at_cursor(
+                    doc, ctx.ctx, insert_cursor, content, exit_list=True
+                )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)
@@ -2013,7 +2024,8 @@ class ApplyDocumentContent(ToolBase):
         self, ctx: ToolContext, session: EditReviewSession, params: EditParams, found: Any,
     ) -> dict[str, Any]:
         doc = ctx.doc
-        found = _grow_over_edge_space(found, params.separator)
+        if params.grows_block_over_edge_space:
+            found = _grow_to_paragraph_over_edge_space(found)
         # Anchor BEFORE the mutation: the found range's content is replaced (HTML path even
         # deletes-then-imports). edited_context uses this collapsed start.
         # replace_preserving_format pushes a cursor saved here forward, so the
@@ -2050,6 +2062,7 @@ class ApplyDocumentContent(ToolBase):
                 content=params.content, ctx=ctx,
                 track_reviewable=params.track_reviewable, override=params.override, batch=False,
                 plain=params.plain, report=report,
+                old_text=params.old_text,
                 fix_outline=params.anchor is None,
                 has_table=params.has_table)
         if params.anchor is not None:

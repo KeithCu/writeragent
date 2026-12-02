@@ -1546,9 +1546,7 @@ def test_full_document_does_not_inherit_old_character_formatting_uno(ctx: Any, d
             assert int(portion.getPropertyValue("CharColor")) == -1
             assert float(portion.getPropertyValue("CharHeight")) == style_height
             assert portion.getPropertyValue("CharStyleName") in ("", "Default Character Style")
-            assert portion.getPropertyValue("CharLocale").Language == str(
-                para_styles.getByName("Standard").getPropertyValue("CharLocale").Language
-            )
+            assert portion.getPropertyValue("CharLocale").Language == "pt"
 
     try:
         for with_plain_prefix in (False, True):
@@ -2785,13 +2783,12 @@ def test_full_document_undo_restores_formatting_uno(ctx: Any) -> None:
                         tctx, target="full_document", content=["<p>Done</p>"]
                     )
                     assert res.get("status") == "ok", (case, res)
-                    std_style = (
+                    std_height = float(
                         doc.getStyleFamilies()
                         .getByName("ParagraphStyles")
                         .getByName("Standard")
+                        .getPropertyValue("CharHeight")
                     )
-                    std_height = float(std_style.getPropertyValue("CharHeight"))
-                    std_lang = str(std_style.getPropertyValue("CharLocale").Language)
                     expected_done = [(
                         "Done",
                         0,
@@ -2801,7 +2798,7 @@ def test_full_document_undo_restores_formatting_uno(ctx: Any) -> None:
                             "height": std_height,
                             "color": -1,
                             "char_style": "",
-                            "lang": std_lang,
+                            "lang": "pt",
                         },
                     )]
                     assert len(body_paragraphs(doc.getText())) == 1, case
@@ -2866,6 +2863,17 @@ def test_whole_paragraph_and_full_document_keep_heading_restart_uno(ctx: Any, do
                     if p.getString()
                 ]
                 assert labels == [("One", "5"), ("Two", "6")], (mode, target, labels)
+
+        # Replacing a restarted heading with a bullet list must not transfer the heading restart.
+        save({flag: "off"})
+        _seed()
+        res_ul = ApplyDocumentContent().execute(
+            tctx, target="full_document", content=["<ul><li>Bullet one</li><li>Bullet two</li></ul>"]
+        )
+        assert res_ul.get("status") == "ok", res_ul
+        ul_paras = [p for p in body_paragraphs(doc.getText()) if p.getString()]
+        assert [p.getString() for p in ul_paras] == ["Bullet one", "Bullet two"]
+        assert not bool(ul_paras[0].getPropertyValue("ParaIsNumberingRestart"))
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -3073,10 +3081,12 @@ def test_full_document_does_not_stamp_first_paragraph_language_uno(ctx: Any, doc
                 text.insertControlCharacter(cur, 0, False)
             start = cur.getEnd()
             text.insertString(cur, word, False)
+            span = text.createTextCursorByRange(start)
+            span.gotoRange(cur.getEnd(), True)
             if lang is not None:
-                span = text.createTextCursorByRange(start)
-                span.gotoRange(cur.getEnd(), True)
                 span.setPropertyValue("CharLocale", _locale(lang))
+            else:
+                span.setPropertyToDefault("CharLocale")
 
     def _para_langs() -> list[tuple[str, str, str]]:
         out = []
@@ -3136,6 +3146,38 @@ def test_full_document_does_not_stamp_first_paragraph_language_uno(ctx: Any, doc
                     leading_section,
                     record,
                     got2,
+                )
+
+                # Monolingual Portuguese document keeps its shared language on full_document.
+                doc.setPropertyValue("RecordChanges", False)
+                text = doc.getText()
+                text.setString("")
+                if leading_section:
+                    sec = doc.createInstance("com.sun.star.text.TextSection")
+                    sec.setName("LangMono")
+                    text.insertTextContent(text.getStart(), sec, False)
+                cur = text.createTextCursor()
+                cur.gotoStart(False)
+                for idx, word in enumerate(("Primeiro", "Segundo")):
+                    if idx:
+                        text.insertControlCharacter(cur, 0, False)
+                    start = cur.getEnd()
+                    text.insertString(cur, word, False)
+                    span = text.createTextCursorByRange(start)
+                    span.gotoRange(cur.getEnd(), True)
+                    span.setPropertyValue("CharLocale", _locale("pt"))
+                doc.setPropertyValue("RecordChanges", record)
+                res_mono = ApplyDocumentContent().execute(
+                    tctx, target="full_document", content="<p>Um</p><p>Dois</p>"
+                )
+                assert res_mono.get("status") == "ok", res_mono
+                if record:
+                    accept_all_changes(doc, ctx)
+                got_mono = _para_langs()
+                assert [(t, lang) for t, lang, _st in got_mono] == [("Um", "pt"), ("Dois", "pt")], (
+                    leading_section,
+                    record,
+                    got_mono,
                 )
     finally:
         save({flag: prev})
@@ -5525,6 +5567,32 @@ def test_first_paragraph_style_does_not_stamp_following_paragraphs_uno(ctx: Any,
         assert paras3[0].getPropertyValue("ParaStyleName") == "Heading 1"
         assert paras3[0].getPropertyState("CharHeight").value != "DIRECT_VALUE"
         assert float(paras3[0].getPropertyValue("CharHeight")) == h1_height
+
+        # 4. Multi-block whole-paragraph replace keeps host language and direct uniform font.
+        std_style.setPropertyValue("CharHeight", std_height)
+        seed_styled_body(doc, [("Standard", "Lead clause."), ("Standard", "Tail clause.")])
+        p_lead = body_paragraphs(doc.getText())[0]
+        lc = doc.getText().createTextCursorByRange(p_lead)
+        lc.setPropertyValue("CharFontName", "DejaVu Sans")
+        lc.setPropertyValue("CharHeight", 11.0)
+        lc.setPropertyValue("CharLocale", Locale("de", "DE", ""))
+        res4 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Lead clause.",
+            content=["<p>Erster Absatz.</p>", "<p>Zweiter Absatz.</p>"],
+        )
+        assert res4.get("status") == "ok", res4
+        paras4 = body_paragraphs(doc.getText())
+        assert [p.getString() for p in paras4[:2]] == ["Erster Absatz.", "Zweiter Absatz."]
+        for p in paras4[:2]:
+            r = next(
+                r for r in iter_elements(p.createEnumeration())
+                if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+            )
+            assert str(r.getPropertyValue("CharFontName")) == "DejaVu Sans"
+            assert float(r.getPropertyValue("CharHeight")) == 11.0
+            assert str(r.getPropertyValue("CharLocale").Language) == "de"
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -5624,6 +5692,67 @@ def test_inline_and_partial_selection_html_replace_does_not_spread_bold_uno(ctx:
         paras3 = body_paragraphs(doc.getText())
         assert _runs(paras3[0]) == [("The ", 100.0), ("quick", 150.0), (" bro", 100.0)], [_runs(p) for p in paras3]
         assert _runs(paras3[1]) == [("wn fox jumps over the lazy dog.", 100.0)], [_runs(p) for p in paras3]
+
+        # 4. Whole-paragraph direct font/size host (Word-origin shape): inline HTML replace keeps
+        # host font/size without spreading bold onto plain text.
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setAllPropertiesToDefault()
+        text.insertString(cur, "The quick brown fox.", False)
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("CharFontName", "DejaVu Sans")
+        cur.setPropertyValue("CharHeight", 11.0)
+        res4 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="quick",
+            content="<b>fast</b>",
+        )
+        assert res4.get("status") == "ok", res4
+        assert "\u200b" not in text.getString()
+        runs4 = [
+            (
+                r.getString(),
+                str(r.getPropertyValue("CharFontName")),
+                float(r.getPropertyValue("CharHeight")),
+                float(r.getPropertyValue("CharWeight")),
+            )
+            for r in iter_elements(body_paragraphs(text)[0].createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+        ]
+        assert runs4 == [
+            ("The ", "DejaVu Sans", 11.0, 100.0),
+            ("fast", "DejaVu Sans", 11.0, 150.0),
+            (" brown fox.", "DejaVu Sans", 11.0, 100.0),
+        ], runs4
+
+        # Same host with para-start bold run: 'The ' stays regular DejaVu Sans 11, 'fast' stays bold DejaVu Sans 11.
+        res5 = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="The fast",
+            content='The <span style="font-weight:bold">fast</span>',
+        )
+        assert res5.get("status") == "ok", res5
+        assert "\u200b" not in text.getString()
+        runs5 = [
+            (
+                r.getString(),
+                str(r.getPropertyValue("CharFontName")),
+                float(r.getPropertyValue("CharHeight")),
+                float(r.getPropertyValue("CharWeight")),
+            )
+            for r in iter_elements(body_paragraphs(text)[0].createEnumeration())
+            if r.getPropertyValue("TextPortionType") == "Text" and r.getString()
+        ]
+        assert runs5 == [
+            ("The ", "DejaVu Sans", 11.0, 100.0),
+            ("fast", "DejaVu Sans", 11.0, 150.0),
+            (" brown fox.", "DejaVu Sans", 11.0, 100.0),
+        ], runs5
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)

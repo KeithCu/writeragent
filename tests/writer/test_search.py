@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.writer.search import (
-    _compare_normalize,
+    _compare_normalize_with_spans,
     _paragraph_matches_part,
     build_search_not_found_response,
     closest_mismatch,
@@ -1120,7 +1120,9 @@ def test_pick_end_after_start_selection():
     end2_point = MagicMock()
     cand2.getEnd.return_value = end2_point
 
-    shared_text.compareRegionStarts.side_effect = [1, -1]
+    # cand1 starts before boundary_end (1) and before boundary_start (1) -> skipped.
+    # cand2 starts after boundary_end (-1) -> wins.
+    shared_text.compareRegionStarts.side_effect = [1, 1, -1]
     created_cursor = MagicMock()
     shared_text.createTextCursorByRange.return_value = created_cursor
 
@@ -1327,7 +1329,8 @@ def test_find_anchor_span_skips_foreign_candidate_to_find_same_text():
 
     start_match = MagicMock()
     start_match.getText.return_value = body_text
-    start_match.getStart.return_value = MagicMock()
+    start_start = MagicMock()
+    start_match.getStart.return_value = start_start
     start_boundary = MagicMock()
     start_boundary.getText.return_value = body_text
     start_match.getEnd.return_value = start_boundary
@@ -1344,10 +1347,10 @@ def test_find_anchor_span_skips_foreign_candidate_to_find_same_text():
     created_cursor = MagicMock()
     body_text.createTextCursorByRange.return_value = created_cursor
 
-    # End searches resume after the start match: the typed needle hits in a frame, the chain's
+    # End searches resume from the start match's start: the typed needle hits in a frame, the chain's
     # anchor finds nothing, and the collapsed needle hits in the body.
     doc.findNext.side_effect = lambda after, sd: (
-        _hit_for_search_string(sd.SearchString, frame_hit, None, body_hit) if after is start_boundary else None
+        _hit_for_search_string(sd.SearchString, frame_hit, None, body_hit) if after is start_start else None
     )
 
     with patch("plugin.writer.search.find_occurrence_range", return_value=(start_match, MatchMode(True, False))):
@@ -1617,7 +1620,7 @@ def test_folded_pass_when_typed_form_absent():
     assert res["replaced_count"] == 1
     assert res["matched_case_sensitive"] is True
     assert res["matched_folded"] is True
-    assert doc.text == "That's ready."
+    assert doc.text == "That\u2019s ready."
 
 
 def test_match_modes_ladder():
@@ -1760,8 +1763,8 @@ def test_prepare_old_content_strips_tags_and_preserves_newlines():
 def test_compare_normalize_quotes_and_dashes():
     from plugin.writer.search import MatchMode
 
-    assert _compare_normalize("it’s", MatchMode(False, True)) == _compare_normalize("it's", MatchMode(False, True))
-    assert _compare_normalize("a–b", MatchMode(False, True)) == _compare_normalize("a-b", MatchMode(False, True))
+    assert _compare_normalize_with_spans("it’s", MatchMode(False, True))[0] == _compare_normalize_with_spans("it's", MatchMode(False, True))[0]
+    assert _compare_normalize_with_spans("a–b", MatchMode(False, True))[0] == _compare_normalize_with_spans("a-b", MatchMode(False, True))[0]
 
 
 def test_escape_for_lo_regex_quotes_and_dashes():
@@ -1788,6 +1791,14 @@ def test_paragraph_matches_part_tail_and_middle():
     assert ok is False
     ok, off = _paragraph_matches_part("middle line", "muddle line", folded_ci)
     assert ok is False
+
+
+def test_paragraph_matches_part_greek_final_sigma():
+    from plugin.writer.search import MatchMode
+
+    assert _paragraph_matches_part("ΟΣ", "ος", MatchMode(False, False), head=True)[0] is True
+    assert _paragraph_matches_part("Ος", "ΟΣ", MatchMode(False, True))[0] is True
+    assert _paragraph_matches_part("ΟΣ", "ος", MatchMode(True, False))[0] is False
 
 
 def test_closest_mismatch_near_miss():
@@ -2416,3 +2427,259 @@ def test_replace_text_in_shape_normalizes_echoed_nbsp():
 
     assert replace_text_in_shape(shape, "old", "new \xa0value and\xa0nbsp") is True
     cursor.setString.assert_called_once_with("new  value and\xa0nbsp")
+
+
+def test_normalize_and_prepare_keep_edge_spaces_and_strip_soft_hyphens():
+    assert normalize_search_string_for_find(" of ") == " of "
+    assert normalize_search_string_for_find("  \u202f: 10\u202f  ") == " : 10 "
+    assert normalize_search_string_for_find("\n of \n") == " of "
+    assert normalize_search_string_for_find("   \t\u00a0  ") == ""
+    assert normalize_search_string_for_find("co\xadoperate KEY") == "cooperate KEY"
+    assert normalize_search_string_for_find("\xad") == ""
+    assert normalize_search_string_for_find("cafe\u0301 and") == "caf\xe9 and"
+    assert prepare_old_content(" of ") == " of "
+    assert prepare_old_content("KEY trail ") == "KEY trail "
+
+
+def test_prepare_old_content_strips_export_annotation_spans():
+    html = (
+        '<p data-lo-style="Standard">The Buyer shall'
+        '<span title="annotation" class="annotation_style_by_filter">'
+        '<br/>[ANNOTATION:<br/><span title="dc:creator">BY \'Ana\'</span>'
+        '<br/><span>NOTE: \'Check amount.\'</span>]</span>'
+        ' pay the Price.</p>'
+    )
+    assert prepare_old_content(html) == "The Buyer shall pay the Price."
+
+
+def test_edge_space_needle_matches_bounded_word_not_substring():
+    doc = _SampleFakeDoc("The office of the clerk KEY.")
+    res = _sample_apply_replace(doc, " of ", " for ")
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 1
+    assert doc.text == "The office for the clerk KEY."
+
+
+def test_edge_space_needle_all_matches_skips_embedded_substring():
+    doc = _SampleFakeDoc("So is this: it is so.")
+    res = _sample_apply_replace(doc, " is ", " was ", all_matches=True)
+    assert res["status"] == "ok"
+    assert res["replaced_count"] == 2
+    assert doc.text == "So was this: it was so."
+
+
+def test_exotic_edge_space_not_doubled():
+    doc = _SampleFakeDoc("prix\u202f: 10\u202f\u20ac KEY")
+    res = _sample_apply_replace(doc, "\u202f: 10\u202f", "\u202f: 12\u202f")
+    assert res["status"] == "ok"
+    assert doc.text == "prix\u202f: 12\u202f\u20ac KEY"
+
+
+def test_entity_escaped_needle_matches_literal_characters():
+    doc = _SampleFakeDoc("Fees for R&D and <u> tag.")
+    res1 = _sample_apply_replace(doc, "R&amp;D", "R&amp;D work")
+    assert res1["status"] == "ok"
+    assert doc.text == "Fees for R&D work and <u> tag."
+
+    res2 = _sample_apply_replace(doc, "and &lt;u&gt; tag", "and &lt;u&gt; mark")
+    assert res2["status"] == "ok"
+    assert doc.text == "Fees for R&D work and <u> mark."
+
+
+def test_nfd_and_nfc_needles_match_across_forms():
+    doc = _SampleFakeDoc("caf\xe9 and re\u0301sume\u0301 here.")
+    res1 = _sample_apply_replace(doc, "cafe\u0301 and", "tea and")
+    assert res1["status"] == "ok"
+    assert doc.text == "tea and re\u0301sume\u0301 here."
+
+    res2 = _sample_apply_replace(doc, "r\xe9sum\xe9 here", "CV here")
+    assert res2["status"] == "ok"
+    assert doc.text == "tea and CV here."
+
+
+def test_paragraph_matches_part_collapses_space_runs_tabs_and_soft_hyphens():
+    from plugin.writer.search import MatchMode
+
+    exact = MatchMode(True, False)
+    ok, off = _paragraph_matches_part("a  b KEY rest", "a b KEY", exact, head=True)
+    assert ok is True and off == len("a  b KEY")
+
+    ok, off = _paragraph_matches_part("Name:\tKEY rest", "Name: KEY", exact, head=True)
+    assert ok is True and off == len("Name:\tKEY")
+
+    ok, off = _paragraph_matches_part("prefix a  b KEY", "a b KEY", exact, tail=True)
+    assert ok is True and off == len("prefix ")
+
+    ok, off = _paragraph_matches_part("co\xadoperate KEY", "cooperate KEY", exact)
+    assert ok is True
+
+    ok, off = _paragraph_matches_part("re\u0301sume\u0301 rest", "r\xe9sum\xe9", exact, head=True)
+    assert ok is True and off == len("re\u0301sume\u0301")
+
+
+def test_project_lenient_replacement_preserves_untouched_document_characters():
+    from plugin.writer.search import project_lenient_replacement
+
+    # Curly quotes and en dash preserved around changed word
+    assert (
+        project_lenient_replacement(
+            "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021.",
+            '"Supplier" means Acme\'s parent, 2020-2021.',
+            '"Supplier" means Beta\'s parent, 2020-2021.',
+        )
+        == "\u201cSupplier\u201d means Beta\u2019s parent, 2020\u20132021."
+    )
+    # Identity on folded match leaves document text untouched
+    assert (
+        project_lenient_replacement(
+            "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021.",
+            '"Supplier" means Acme\'s parent, 2020-2021.',
+            '"Supplier" means Acme\'s parent, 2020-2021.',
+        )
+        == "\u201cSupplier\u201d means Acme\u2019s parent, 2020\u20132021."
+    )
+    # Quotes around replaced word preserved
+    assert project_lenient_replacement("\u201cSupplier\u201d", '"Supplier"', '"Vendor"') == "\u201cVendor\u201d"
+    # NBSP, narrow NBSP, tabs, double spaces, case, soft hyphens preserved
+    assert (
+        project_lenient_replacement(
+            "Pay 10\xa0km or 5\u202f% of it.",
+            "Pay 10 km or 5 % of it.",
+            "Pay 10 km or 6 % of it.",
+        )
+        == "Pay 10\xa0km or 6\u202f% of it."
+    )
+    assert project_lenient_replacement("Name:\tJohn Smith", "Name: John Smith", "Name: Jane Smith") == "Name:\tJane Smith"
+    assert (
+        project_lenient_replacement(
+            "Rate:  5 percent  per year",
+            "Rate: 5 percent per year",
+            "Rate: 6 percent per year",
+        )
+        == "Rate:  6 percent  per year"
+    )
+    assert (
+        project_lenient_replacement(
+            "The SUPPLIER shall pay the Buyer.",
+            "The Supplier shall pay the Buyer.",
+            "The Supplier shall pay the Seller.",
+        )
+        == "The SUPPLIER shall pay the Seller."
+    )
+    # Replacing a case-folded word does not leak uppercase letters into the new word
+    assert (
+        project_lenient_replacement(
+            "The SUPPLIER shall pay.",
+            "The Supplier shall pay.",
+            "The Vendor shall pay.",
+        )
+        == "The Vendor shall pay."
+    )
+    assert (
+        project_lenient_replacement(
+            "The con\xadtract and the docu\xadment are binding.",
+            "The contract and the document are binding.",
+            "The contract and the document are final.",
+        )
+        == "The con\xadtract and the docu\xadment are final."
+    )
+    # Explicit quote/space change in old_text -> new_text IS applied
+    assert project_lenient_replacement("\u201cSupplier\u201d", "\u201cSupplier\u201d", '"Supplier"') == '"Supplier"'
+    assert project_lenient_replacement("The \u201cSupplier\u201d  paid", 'The "Supplier"  paid', 'The "Supplier" paid') == "The \u201cSupplier\u201d paid"
+
+
+def test_pick_end_after_start_overlap_and_identical_cases():
+    from plugin.writer.search import pick_end_after_start
+
+    def _run_case(start_span, cand_spans):
+        shared_text = MagicMock()
+        positions = {}
+
+        def _pt(pos):
+            p = MagicMock()
+            p.getText.return_value = shared_text
+            positions[p] = pos
+            return p
+
+        def _rng(a, b):
+            r = MagicMock()
+            r.getText.return_value = shared_text
+            r.getStart.return_value = _pt(a)
+            r.getEnd.return_value = _pt(b)
+            return r
+
+        def _cmp(p1, p2):
+            a, b = positions[p1], positions[p2]
+            return 1 if a < b else (-1 if a > b else 0)
+
+        shared_text.compareRegionStarts.side_effect = _cmp
+        created = MagicMock()
+        shared_text.createTextCursorByRange.return_value = created
+        start_rng = _rng(*start_span)
+        cands = [_rng(a, b) for a, b in cand_spans]
+        cursor, err = pick_end_after_start(start_rng, cands)
+        end_pos = positions[created.gotoRange.call_args[0][0]] if cursor is not None else None
+        return cursor is not None, err, end_pos
+
+    # Partially overlapping end anchor extending past start wins over later occurrence
+    ok, err, end_pos = _run_case((0, 26), [(19, 37), (100, 118)])
+    assert ok is True and err is None and end_pos == 37
+
+    # End anchor ending at start's end (suffix of start) wins over later occurrence
+    ok, err, end_pos = _run_case((0, 17), [(7, 17), (50, 60)])
+    assert ok is True and err is None and end_pos == 17
+
+    # Exact identical span advances to next occurrence
+    ok, err, end_pos = _run_case((0, 4), [(0, 4), (30, 34)])
+    assert ok is True and err is None and end_pos == 34
+
+    # End anchor ending strictly inside start refuses with 'overlap' instead of jumping ahead
+    ok, err, end_pos = _run_case((0, 26), [(4, 12), (80, 88)])
+    assert ok is False and err == "overlap" and end_pos is None
+
+
+def test_build_search_not_found_response_explains_field_or_object_in_visible_text():
+    doc = MagicMock()
+    doc.getDrawPage.return_value = None
+    doc.getRedlines.return_value.hasElements.return_value = False
+    doc.getDocumentIndexes.return_value.hasElements.return_value = False
+    visible = "The Supplier (ACME Corp) shall deliver the Goods."
+    with patch("plugin.writer.search.get_search_miss_haystack", return_value=visible) as mock_hay:
+        resp = build_search_not_found_response(doc, "Supplier (ACME Corp) shall deliver")
+    assert resp["status"] == "error"
+    assert resp["code"] == "OLD_CONTENT_NOT_FOUND"
+    assert "field" in resp["message"].lower()
+    # Haystack is read once and shared by closest_mismatch and the visible-text check.
+    mock_hay.assert_called_once_with(doc)
+
+    doc.getDocumentIndexes.return_value.hasElements.return_value = True
+    with patch("plugin.writer.search.get_search_miss_haystack", return_value=visible):
+        resp_idx = build_search_not_found_response(doc, "Supplier (ACME Corp) shall deliver")
+    assert "index" in resp_idx["message"].lower()
+
+
+@pytest.mark.parametrize(
+    ("doc_text", "old_text", "new_text", "expected"),
+    [
+        # Deletions: take one separating space, never glue surrounding words together
+        (" paragrafo ", " paragrafo ", "", " "),
+        (" paragrafo", " paragrafo", "", ""),
+        ("paragrafo ", "paragrafo ", "", ""),
+        (" x ", " x ", " ", " "),
+        ("\u202fparagrafo\u202f", " paragrafo ", "", "\u202f"),
+        # Replacements: edge spaces on old_text alone act as match context
+        (" paragrafo inteiro", " paragrafo inteiro", " inteiro", " inteiro"),
+        ("Primeiro ", "Primeiro ", "Um", "Um "),
+        (" is ", " is ", "was", " was "),
+        (" is ", " is ", " was ", " was "),
+        ("\u202f: 10\u202f", " : 10 ", ": 12", "\u202f: 12\u202f"),
+        ("foo", "foo", " bar", " bar"),
+        # Symbol replaced with space stays a replacement
+        ("_", "_", " ", " "),
+        ("x", "x", "", ""),
+    ],
+)
+def test_project_lenient_replacement_edge_space_context(doc_text, old_text, new_text, expected):
+    from plugin.writer.search import project_lenient_replacement
+
+    assert project_lenient_replacement(doc_text, old_text, new_text) == expected

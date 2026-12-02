@@ -538,24 +538,24 @@ def test_apply_block_lo_styles_token_cache_reads_element_names_once():
     assert apply.call_args_list[1].args[2] == "Heading 1"
 
 
-def test_apply_block_lo_styles_ambiguous_token_resolves_to_standard():
+def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_standard():
     model = MagicMock()
     fam = MagicMock()
-    # "Heading1" matches both literal "Heading1" and compact form of "Heading 1" -> ambiguous
-    fam.getElementNames.return_value = ["Heading1", "Heading 1", "Standard"]
+    # Exact name wins before compact matching so colliding pairs ("Heading 1" + "Heading1")
+    # both round-trip, while an ambiguous compact token with no exact match ("AB" for "A B"
+    # and "A  B") still falls back to "Standard".
+    fam.getElementNames.return_value = ["Heading1", "Heading 1", "A B", "A  B", "Standard"]
     fam.hasByName.return_value = True
     model.getStyleFamilies.return_value.getByName.return_value = fam
 
-    text = MagicMock()
-    walk_cur = MagicMock()
-    walk_cur.gotoNextParagraph.return_value = False
-    text.createTextCursorByRange.return_value = walk_cur
-
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
-        html_import_styles.apply_block_lo_styles(
-            model, text, MagicMock(), ["Heading1"],
-        )
-    assert apply.call_args.args[2] == "Standard"
+    for token, want in (("Heading1", "Heading1"), ("Heading 1", "Heading 1"), ("A B", "A B"), ("A  B", "A  B"), ("AB", "Standard")):
+        text = MagicMock()
+        walk_cur = MagicMock()
+        walk_cur.gotoNextParagraph.return_value = False
+        text.createTextCursorByRange.return_value = walk_cur
+        with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
+            html_import_styles.apply_block_lo_styles(model, text, MagicMock(), [token])
+        assert apply.call_args.args[2] == want, (token, apply.call_args.args[2])
 
 
 def test_apply_block_lo_styles_unknown_token_resolves_to_standard():
@@ -751,9 +751,11 @@ def test_round_trip_read_fodt_autostyle_value():
 <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">
- <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
-  <style:paragraph-properties fo:margin-left="3.25cm" fo:text-indent="0cm" fo:text-align="start"/>
- </style:style>
+ <office:automatic-styles>
+  <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
+   <style:paragraph-properties fo:margin-left="3.25cm" fo:text-indent="0cm" fo:text-align="start"/>
+  </style:style>
+ </office:automatic-styles>
 </office:document>"""
     emitted = parse_fodt_autostyles(fodt)[1]["P2"]
     assert emitted == "margin-left:3.25cm; text-indent:0cm; text-align:left"
@@ -1401,17 +1403,299 @@ def test_extract_block_lo_styles_collects_and_strips_data_lo_list():
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = (
-        '<ol><li><p data-lo-list="WWNum1" data-lo-list-id="listB">Alpha</p></li>'
-        '<li data-lo-list-restart="1"><p data-lo-list="WWNum1">Beta</p></li></ol>'
+        '<ol><li><p data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-level="1">Alpha</p></li>'
+        '<li data-lo-list-restart="1"><p data-lo-list="WWNum1" data-lo-list-unnumbered="true">Beta</p></li>'
+        '<li><p data-lo-list-id="listAuto" data-lo-list-level="0">Zero</p></li>'
+        '<li><p data-lo-list-level="10">BadHigh</p></li>'
+        '<li><p data-lo-list-level="-1">BadLow</p></li></ol>'
         '<p data-lo-style="Standard">Body</p>'
-        '<table><tr><td><ol><li data-lo-list-restart="1"><p data-lo-list="WWNum2" data-lo-list-id="listCell">Cell</p></li></ol></td></tr></table>'
+        '<table><tr><td><ol><li data-lo-list-restart="1"><p data-lo-list="WWNum2" data-lo-list-id="listCell" data-lo-list-level="2">Cell</p></li></ol></td></tr></table>'
     )
     extracted = extract_block_lo_styles(html)
     assert "data-lo-list" not in extracted.html
-    assert extracted.list_styles == ["WWNum1", "WWNum1", None]
-    assert extracted.list_restarts == [None, 1, None]
-    assert extracted.list_ids == ["listB", None, None]
-    assert extracted.styles == [None, None, "Standard"]
+    assert extracted.list_styles == ["WWNum1", "WWNum1", None, None, None, None]
+    assert extracted.list_restarts == [None, 1, None, None, None, None]
+    assert extracted.list_ids == ["listB", None, "listAuto", None, None, None]
+    assert extracted.list_levels == [1, None, 0, None, None, None]
+    assert extracted.list_unnumbered == [False, True, False, False, False, False]
+    assert extracted.in_list == [True, True, True, True, True, False]
+    assert extracted.styles == [None, None, None, None, None, "Standard"]
+    assert extracted.has_block_attrs() is True
+
+
+def test_extract_block_lo_styles_track_lists_and_zero_level_has_block_attrs():
+    from plugin.writer.html_import_styles import extract_block_lo_styles
+
+    no_attrs = "<p>Lead</p><ol><li>One</li><li>Two</li></ol><h2>Tail</h2>"
+    tracked = extract_block_lo_styles(no_attrs, track_lists=True)
+    assert tracked.in_list == [False, True, True, False]
+    assert tracked.has_block_attrs() is False
+
+    zero_lvl = extract_block_lo_styles('<ol><li data-lo-list-level="0">Top</li></ol>')
+    assert zero_lvl.list_levels == [0]
+    assert zero_lvl.has_block_attrs() is True
+
+
+def test_collect_auto_list_rules_maps_only_automatic_lists():
+    from plugin.writer.html_import_styles import collect_auto_list_rules
+    from tests.testing_utils import FakeUnoEnum
+
+    def _para(num_style, list_id):
+        p = MagicMock()
+        p.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
+        p.getPropertyValues.return_value = (num_style, list_id)
+        return p
+
+    table = MagicMock()
+    table.supportsService.return_value = False
+
+    num_fam = MagicMock()
+    num_fam.getElementNames.return_value = ("Numbering 123",)
+    model = MagicMock()
+    model.getStyleFamilies.return_value.getByName.return_value = num_fam
+    text_obj = MagicMock()
+    text_obj.createEnumeration.return_value = FakeUnoEnum([
+        _para("", ""),
+        _para("Outline", "outlineId"),
+        table,
+        _para("Numbering 123", "namedListId"),
+        _para("5012235381", "autoList1"),
+        _para("5012235381", "autoList1"),
+        _para("9090909091", "autoList2"),
+    ])
+
+    assert collect_auto_list_rules(model, text_obj, "<ol><li>Plain</li></ol>") == {}
+    # Named-style lists carrying data-lo-list-id do not trigger a document walk.
+    assert (
+        collect_auto_list_rules(
+            model,
+            text_obj,
+            '<ol><li><p data-lo-list="Numbering 123" data-lo-list-id="namedListId">Named</p></li></ol>',
+        )
+        == {}
+    )
+    text_obj.createEnumeration.assert_not_called()
+    assert collect_auto_list_rules(
+        model, text_obj, '<ol><li><p data-lo-list-id="autoList1">One</p></li></ol>'
+    ) == {"autoList1": "5012235381", "autoList2": "9090909091"}
+
+
+def test_apply_block_lo_styles_list_level_auto_id_unnumbered_and_exit_list():
+    from plugin.writer import html_import_styles
+    from tests.testing_utils import FakeUnoEnum
+
+    model = MagicMock()
+    num_fam = MagicMock()
+    num_fam.hasByName.side_effect = lambda name: name == "Clauses"
+    para_fam = MagicMock()
+    para_fam.getElementNames.return_value = ["Standard"]
+    model.getStyleFamilies.return_value.getByName.side_effect = (
+        lambda name: num_fam if name == "NumberingStyles" else para_fam
+    )
+
+    text = MagicMock()
+    walk_cur = MagicMock()
+    direct_para = MagicMock()
+    direct_para.getPropertyState.return_value = MagicMock(value="DIRECT_VALUE")
+    style_para = MagicMock()
+    style_para.getPropertyState.return_value = MagicMock(value="DEFAULT_VALUE")
+    # 5 paragraphs:
+    # 0: named style + level 1 + unnumbered
+    # 1: automatic list id from auto_list_rules + level 2 + restart 5
+    # 2: fresh unknown automatic list id (no rule in auto_list_rules)
+    # 3: non-list block with exit_list=True and direct inherited numbering -> cleared
+    # 4: non-list block with exit_list=True and style-inherited numbering -> kept
+    walk_cur.getPropertyValues.side_effect = [
+        ("otherList", "999999"),  # para 1 current (ListId, NumberingStyleName)
+    ]
+    walk_cur.getPropertyValue.side_effect = [
+        "888888",  # para 2 current NumberingStyleName (fresh auto id)
+        "Clauses",  # para 3 inherited direct NumberingStyleName (exit_list)
+        "",  # para 3 NumberingStyleName after clear_direct_numbering
+        "Clauses",  # para 4 style-linked NumberingStyleName (DEFAULT_VALUE -> untouched)
+        "Clauses",  # para 4 NumberingStyleName after clear_direct_numbering no-op
+    ]
+    walk_cur.createEnumeration.side_effect = [
+        FakeUnoEnum([direct_para]),
+        FakeUnoEnum([style_para]),
+    ]
+    walk_cur.gotoNextParagraph.side_effect = [True, True, True, True, False]
+    text.createTextCursorByRange.return_value = walk_cur
+
+    html_import_styles.apply_block_lo_styles(
+        model,
+        text,
+        MagicMock(),
+        [None, None, None, None, None],
+        list_styles=["Clauses", None, None, None, None],
+        list_ids=[None, "autoList1", "freshAuto", None, None],
+        list_levels=[1, 2, None, None, None],
+        list_restarts=[None, 5, None, None, None],
+        list_unnumbered=[True, False, False, False, False],
+        in_list=[True, True, True, False, False],
+        auto_list_rules={"autoList1": "5012235381"},
+        exit_list=True,
+    )
+
+    walk_cur.setPropertyValues.assert_any_call(("ListId", "NumberingStyleName"), ("autoList1", "5012235381"))
+    calls = [c.args for c in walk_cur.setPropertyValue.call_args_list]
+    assert ("NumberingStyleName", "Clauses") in calls
+    assert ("NumberingLevel", 1) in calls
+    assert ("NumberingIsNumber", False) in calls
+    assert ("NumberingLevel", 2) in calls
+    assert ("ParaIsNumberingRestart", True) in calls
+    assert ("NumberingStartValue", 5) in calls
+    assert ("ListId", "freshAuto") in calls
+    assert calls.count(("NumberingRules", None)) == 1
+    assert ("NumberingStyleName", "") not in calls
+
+
+def test_apply_block_lo_styles_restart_at_one_sets_start_value_only_for_auto_list():
+    from plugin.writer import html_import_styles
+
+    def _run(*, list_style: str | None, list_id: str | None, auto_rules: dict[str, str]):
+        model = MagicMock()
+        num_fam = MagicMock()
+        num_fam.hasByName.side_effect = lambda name: name == "Clauses"
+        para_fam = MagicMock()
+        para_fam.getElementNames.return_value = ["Standard"]
+        model.getStyleFamilies.return_value.getByName.side_effect = (
+            lambda name: num_fam if name == "NumberingStyles" else para_fam
+        )
+
+        text = MagicMock()
+        walk_cur = MagicMock()
+        walk_cur.getPropertyValues.return_value = ("otherList", "999999")
+        walk_cur.gotoNextParagraph.return_value = False
+        text.createTextCursorByRange.return_value = walk_cur
+
+        html_import_styles.apply_block_lo_styles(
+            model,
+            text,
+            MagicMock(),
+            [None],
+            list_styles=[list_style],
+            list_ids=[list_id],
+            list_restarts=[1],
+            auto_list_rules=auto_rules,
+        )
+        return [c.args for c in walk_cur.setPropertyValue.call_args_list]
+
+    auto_calls = _run(
+        list_style=None,
+        list_id="autoList1",
+        auto_rules={"autoList1": "5012235381"},
+    )
+    assert ("ParaIsNumberingRestart", True) in auto_calls
+    assert ("NumberingStartValue", 1) in auto_calls
+
+    named_calls = _run(
+        list_style="Clauses",
+        list_id=None,
+        auto_rules={},
+    )
+    assert ("ParaIsNumberingRestart", True) in named_calls
+    assert not any(c[0] == "NumberingStartValue" for c in named_calls)
+
+
+def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
+    from plugin.writer import html_import_styles
+    from tests.testing_utils import FakeUnoEnum
+
+    model = MagicMock()
+    model.getStyleFamilies.return_value.getByName.return_value = None
+    text = MagicMock()
+    walk_cur = MagicMock()
+    pos = [0]
+    walk_cur.getStart.side_effect = lambda: pos[0]
+
+    def _next(_expand):
+        pos[0] += 1
+        return pos[0] < 5
+
+    direct_para = MagicMock()
+    direct_para.getPropertyState.return_value = MagicMock(value="DIRECT_VALUE")
+
+    walk_cur.gotoNextParagraph.side_effect = _next
+    # 1 block slot expanded into 3 paragraphs before end: para 0 (in slot), para 1 (Outline,
+    # kept), para 2 (beyond slot_count, still cleared because exit_list is bounded by end);
+    # para 3 at end=3 is beyond the end bound and must not be reached or cleared.
+    walk_cur.getPropertyValue.side_effect = [
+        "Steps",  # para 0 before clear
+        "",  # para 0 after clear
+        "Outline",  # para 1 (Outline -> untouched)
+        "Steps",  # para 2 (extra trailing paragraph beyond slot_count) before clear
+        "",  # para 2 after clear
+        "Steps",  # para 3 (beyond end; only read if end bound is ignored)
+        "",  # para 3 after clear
+    ]
+    walk_cur.createEnumeration.side_effect = [
+        FakeUnoEnum([direct_para]),
+        FakeUnoEnum([direct_para]),
+        FakeUnoEnum([direct_para]),
+    ]
+    text.createTextCursorByRange.return_value = walk_cur
+    text.compareRegionStarts.side_effect = lambda a, b: 1 if a < b else 0
+
+    html_import_styles.apply_block_lo_styles(
+        model,
+        text,
+        MagicMock(),
+        [None],
+        end=3,
+        in_list=[False],
+        exit_list=True,
+    )
+    assert walk_cur.setPropertyValue.call_args_list == [
+        (("NumberingRules", None),),
+        (("NumberingRules", None),),
+    ]
+
+
+def test_apply_block_lo_styles_exit_list_outline_reset_preserves_direct_para_props():
+    from plugin.writer import html_import_styles
+    from tests.testing_utils import FakeUnoEnum
+
+    model = MagicMock()
+    model.getStyleFamilies.return_value.getByName.return_value = None
+    text = MagicMock()
+    walk_cur = MagicMock()
+    reset_cur = MagicMock()
+    direct_para = MagicMock()
+    direct_para.getPropertyState.return_value.value = "DIRECT_VALUE"
+
+    heading_para = MagicMock()
+    heading_para.getPropertyState.side_effect = lambda name: MagicMock(
+        value="DIRECT_VALUE" if name in ("ParaAdjust", "ParaLeftMargin") else "DEFAULT_VALUE"
+    )
+    heading_para.getPropertyValue.side_effect = lambda name: 3 if name == "ParaAdjust" else 500
+    reset_cur.createEnumeration.return_value = FakeUnoEnum([heading_para])
+
+    walk_cur.getPropertyValue.side_effect = [
+        "Numbering 123",  # initial cur_num (inherited list)
+        "Outline",  # NumberingStyleName after clear_direct_numbering
+        False,  # NumberingIsNumber after DelNumRules
+        "Heading 1",  # prev_style
+    ]
+    walk_cur.createEnumeration.return_value = FakeUnoEnum([direct_para])
+    walk_cur.gotoNextParagraph.return_value = False
+    text.createTextCursorByRange.side_effect = [walk_cur, reset_cur]
+
+    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as reapply:
+        html_import_styles.apply_block_lo_styles(
+            model,
+            text,
+            MagicMock(),
+            [None],
+            in_list=[False],
+            exit_list=True,
+        )
+
+    assert [c.args[2] for c in reapply.call_args_list] == ["Standard", "Heading 1"]
+    assert reset_cur.setPropertyValue.call_args_list == [
+        (("ParaAdjust", 3),),
+        (("ParaLeftMargin", 500),),
+    ]
 
 
 def test_mark_inline_tabs_marks_text_tabs_and_skips_html_indentation():

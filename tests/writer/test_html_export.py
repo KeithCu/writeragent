@@ -63,6 +63,18 @@ def _run_range_export(
     temp_text.createTextCursor.return_value = temp_cursor
     styles = MagicMock()
     styles.hasByName.return_value = has_style
+    elems = list(elements) if elements is not None else [_para("Standard"), _para("Standard")]
+    style_names = list(
+        dict.fromkeys(
+            ["Standard", "Text body"]
+            + [
+                el.getPropertyValue("ParaStyleName")
+                for el in elems
+                if not el.supportsService("com.sun.star.text.TextTable")
+            ]
+        )
+    )
+    styles.getElementNames.return_value = style_names
     temp_doc.getStyleFamilies.return_value.getByName.return_value = styles
     if set_style_raises:
         def _set(name: str, value: object) -> None:
@@ -71,11 +83,14 @@ def _run_range_export(
 
         temp_cursor.setPropertyValue.side_effect = _set
 
-    elems = list(elements) if elements is not None else [_para("Standard"), _para("Standard")]
     text = MagicMock()
     text.createEnumeration.side_effect = lambda: FakeUnoEnum(elems)
     source = MagicMock()
     source.getText.return_value = text
+    source.getStyleFamilies.return_value.getByName.return_value = styles
+
+    model = MagicMock()
+    model.getStyleFamilies.return_value.getByName.return_value = styles
 
     if portions_fn is None:
         def portions_fn(element, truncated_out=None, state=None):
@@ -109,7 +124,7 @@ def _run_range_export(
                 )
             )
         html = _range_to_content_via_temp_doc(
-            MagicMock(), MagicMock(), 0, 0, None, source_range=source,
+            model, MagicMock(), 0, 0, None, source_range=source,
         )
     return html, temp_cursor, temp_doc, autostyle_mock
 
@@ -903,8 +918,29 @@ def test_range_export_skips_flat_odf_when_no_autostyle():
         autostyle_return=_AutostyleMaps(parents={"P1": "Standard"}, overrides={"P1": "color:red"}, has_ruby=False),
         passthrough_semantic=False,
     )
-    autostyle_mock2.assert_called_once_with(temp_doc2, None)
+    autostyle_mock2.assert_called_once()
+    assert autostyle_mock2.call_args.args == (temp_doc2, None)
     assert '<p data-lo-style="Standard" data-lo-para="color:red">Hello</p>' in out_auto
+
+
+def test_picture_urls_maps_exported_ids_and_skips_collisions():
+    from plugin.writer.html_export import _picture_urls
+
+    doc = MagicMock()
+    graphics = doc.getGraphicObjects.return_value
+    graphics.getElementNames.return_value = ("Picture 1", "Pic 2", "Pic_2")
+
+    def _get(name: str) -> MagicMock:
+        g = MagicMock()
+        g.getPropertyValue.return_value = f"https://example.org/{name.replace(' ', '_')}"
+        return g
+
+    graphics.getByName.side_effect = _get
+    urls = _picture_urls(doc)
+    assert urls["Picture_1"] == "https://example.org/Picture_1"
+    assert urls["Picture 1"] == "https://example.org/Picture_1"
+    # Colliding exported id "Pic_2" is omitted instead of silently picking one picture.
+    assert "Pic_2" not in urls
 
 
 def test_stripping():
@@ -1069,6 +1105,19 @@ def test_put_outline_urls_restores_picture_by_name_even_on_text_mismatch():
     assert _put_outline_urls(mismatch, ["#One|outline"], {"Pic1": "#PicTarget|outline"}) == (
         '<p><a href="#PicTarget|outline"><span id="Pic1"><img src=""/></span></a> <a href="#a_one">one</a> <a href="#a_two">two</a></p>'
     )
+
+
+def test_put_outline_urls_restores_outline_link_sharing_bookmark_name():
+    from plugin.writer.html_export import _put_outline_urls
+    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+
+    semantic = xhtml_to_semantic_html(
+        '<html><body><p><a href="#a_1_Intro">1 Intro</a> and <a href="#a_9Lead">Lead</a></p></body></html>',
+        bookmark_names=["1 Intro", "9Lead"],
+    )
+    out = _put_outline_urls(semantic, ["#1 Intro|outline"], {})
+    assert 'href="#1 Intro|outline"' in out, out
+    assert 'href="#9Lead"' in out, out
 
 
 def test_restore_anchor_hrefs_pairs_unlinked_picture_at_start_of_text_link_as_text():
@@ -1408,7 +1457,7 @@ def test_full_read_with_pending_deletions_reads_a_hidden_copy():
     copy_a = MagicMock()
     read_docs: list[object] = []
 
-    def fake_export(doc, _ctx, deletions, _live_doc=None):
+    def fake_export(doc, _ctx, deletions, _live_doc=None, **_kwargs):
         read_docs.append(doc)
         assert deletions is True
         return "<p>Copy</p>", False
@@ -1450,13 +1499,14 @@ def test_full_read_without_deletions_exports_the_model_itself():
     assert exp.call_args.args[2] is False
 
 
-def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
+def test_list_paragraph_ids_skips_outline_and_reports_named_and_auto_lists():
     from plugin.writer.html_export import _list_paragraph_ids
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
 
-    def _body_para(num_style, list_id):
+    def _body_para(num_style, list_id, level=0, is_number=True):
         p = MagicMock()
         p.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
-        p.getPropertyValues.return_value = (num_style, list_id)
+        p.getPropertyValues.return_value = (num_style, list_id, level, is_number)
         return p
 
     table = MagicMock()
@@ -1467,7 +1517,7 @@ def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
     num_style_obj = MagicMock()
     num_style_obj.getPropertyValue.side_effect = lambda name: rules if name == "NumberingRules" else None
     num_styles = MagicMock()
-    num_styles.hasByName.side_effect = lambda name: name == "WWNum1"
+    num_styles.getElementNames.return_value = ("WWNum1",)
     num_styles.getByName.side_effect = lambda name: num_style_obj
 
     families = MagicMock()
@@ -1477,28 +1527,33 @@ def test_list_paragraph_ids_skips_outline_and_reports_only_non_default_lists():
         _body_para("", ""),
         _body_para("Outline", "outlineList"),
         table,
-        _body_para("WWNum1", "listDefault"),
-        _body_para("WWNum1", "listCustom"),
+        _body_para("WWNum1", "listDefault", level=0, is_number=False),
+        _body_para("WWNum1", "listCustom", level=2, is_number=True),
+        _body_para("5012235381", "listAuto1", level=1, is_number=True),
     ])
     model = MagicMock()
     model.getText.return_value = text
     model.getStyleFamilies.return_value = families
 
     assert _list_paragraph_ids(model) == [
-        ("WWNum1", None),
-        ("WWNum1", "listCustom"),
+        ListParagraphMeta("WWNum1", None, 0, False),
+        ListParagraphMeta("WWNum1", "listCustom", 2, True),
+        ListParagraphMeta("", "listAuto1", 1, True),
     ]
+    families.getByName.assert_called_once_with("NumberingStyles")
 
 
-def test_export_semantic_skips_list_walk_for_marker_only_list_styles():
+def test_export_semantic_walks_live_lists_for_automatic_lists_and_skips_without_lists():
     from plugin.writer import html_export as hx
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
 
     maps = hx._AutostyleMaps(list_styles={"P1": ""})
     live_doc = MagicMock()
+    auto_meta = [ListParagraphMeta("", "listAuto1", 0, True)]
     with (
         patch.object(hx, "_export_xhtml", return_value="<html><body><ul><li><p>Item</p></li></ul></body></html>"),
         patch.object(hx, "_autostyle_maps", return_value=maps),
-        patch.object(hx, "_list_paragraph_ids") as list_walk,
+        patch.object(hx, "_list_paragraph_ids", return_value=auto_meta) as list_walk,
         patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<ul><li>Item</li></ul>") as post,
     ):
         out, has_ruby = hx._export_semantic(
@@ -1509,8 +1564,19 @@ def test_export_semantic_skips_list_walk_for_marker_only_list_styles():
 
     assert out == "<ul><li>Item</li></ul>"
     assert has_ruby is None
-    list_walk.assert_not_called()
-    assert post.call_args.kwargs["list_paragraphs"] is None
+    list_walk.assert_called_once_with(live_doc)
+    assert post.call_args.kwargs["list_paragraphs"] == auto_meta
+
+    with (
+        patch.object(hx, "_export_xhtml", return_value="<html><body><p>Plain</p></body></html>"),
+        patch.object(hx, "_autostyle_maps", return_value=hx._AutostyleMaps()),
+        patch.object(hx, "_list_paragraph_ids") as no_list_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<p>Plain</p>") as post2,
+    ):
+        hx._export_semantic(MagicMock(), read_ruby=False, live_doc=live_doc)
+
+    no_list_walk.assert_not_called()
+    assert post2.call_args.kwargs["list_paragraphs"] is None
 
 
 def test_flat_odf_copy_failure_raises_and_restores_set_modified():

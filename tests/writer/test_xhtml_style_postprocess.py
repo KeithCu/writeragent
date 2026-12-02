@@ -11,12 +11,17 @@
 import pytest
 
 from plugin.writer.xhtml_style_postprocess import (
-    parse_fodt_autostyles,
+    build_xhtml_id_map,
     compact_lo_style_name,
-    decode_lo_css_class_suffix,
+    encode_css_style_suffix,
+    encode_odf_style_name,
+    encode_xhtml_id,
+    parse_fodt_autostyles,
     parse_style_block,
     xhtml_to_semantic_html,
 )
+
+_REF_STYLES = ("Caption", "Heading 1", "Standard", "Table Contents", "Text body")
 
 # Faithful slice of real LO XHTML export (see docs/writer/html-style-model-plan.md, Phase 0).
 # P1 = Standard + a bold child span; P2 = Standard + whole-paragraph center+red overrides.
@@ -52,15 +57,50 @@ REFERENCE_XHTML = """<?xml version="1.0" encoding="UTF-8"?>
 
 # --- small helpers ---------------------------------------------------------
 
-def test_decode_lo_css_class_suffix():
-    assert decode_lo_css_class_suffix("Heading_20_1") == "Heading 1"
-    assert decode_lo_css_class_suffix("Text_20_body") == "Text body"
-    assert decode_lo_css_class_suffix("Table_20_Contents") == "Table Contents"
-    assert decode_lo_css_class_suffix("Caption") == "Caption"
-    assert decode_lo_css_class_suffix("Standard") == "Standard"
-    assert decode_lo_css_class_suffix("Note_2019_s") == "Note\u2019s"
-    assert decode_lo_css_class_suffix(b"") == ""
-    assert decode_lo_css_class_suffix(None) == ""
+def test_encode_odf_style_name_and_css_suffix():
+    assert encode_odf_style_name("Heading 1") == "Heading_20_1"
+    assert encode_odf_style_name("Text body") == "Text_20_body"
+    assert encode_odf_style_name("Table Contents") == "Table_20_Contents"
+    assert encode_odf_style_name("Caption") == "Caption"
+    assert encode_odf_style_name("Standard") == "Standard"
+    assert encode_odf_style_name("Note\u2019s") == "Note_2019_s"
+    assert encode_odf_style_name("1Clause") == "_31_Clause"
+    assert encode_odf_style_name("A_B") == "A_5f_B"
+    assert encode_odf_style_name("Art.25.Text") == "Art.25.Text"
+    assert encode_css_style_suffix("Art.25.Text") == "Art_25_Text"
+    assert encode_css_style_suffix("Art%Text") == "Art_25_Text"
+    assert encode_css_style_suffix("Heading 1.1.1") == "Heading_20_1_1_1"
+    assert encode_odf_style_name("Titre Été") == "Titre_20_Été"
+    assert encode_odf_style_name("Clause·Num") == "Clause·Num"
+    assert encode_odf_style_name("正文样式") == "正文样式"
+    assert encode_odf_style_name("Заголовок") == "Заголовок"
+    assert encode_odf_style_name("A\U0001f600B") == "A_d83d__de00_B"
+    assert encode_odf_style_name("A\U0002000bB") == "A_d840__dc0b_B"
+    assert encode_odf_style_name("A\ud83dB") == "A_d83d_B"
+    assert encode_odf_style_name(b"") == ""  # type: ignore[arg-type]
+    assert encode_odf_style_name(None) == ""  # type: ignore[arg-type]
+
+
+def test_encode_xhtml_id_and_map():
+    assert encode_xhtml_id("Picture 1") == "Picture_1"
+    assert encode_xhtml_id("1.Logo (a)") == "a_1_Logo__a_"
+    assert encode_xhtml_id("0Lead") == "0Lead"
+    assert encode_xhtml_id("9Lead") == "a_9Lead"
+    assert encode_xhtml_id("Ünïcode 图") == "_n_code__"
+    assert encode_xhtml_id('Logo & "Co" <1>') == "Logo____Co___1_"
+    assert encode_xhtml_id("it's") == "it_s"
+    assert encode_xhtml_id("Séc7") == "S_c7"
+    assert encode_xhtml_id("Sec.One") == "Sec_One"
+    assert encode_xhtml_id("") == ""
+
+    id_map = build_xhtml_id_map(["Picture 1", "Ünïcode 图", "Pic 1", "Pic_1"])
+    assert id_map["Picture_1"] == ["Picture 1"]
+    assert id_map["Picture 1"] == ["Picture 1"]
+    # Both current LO sanitize-id and legacy translate forms resolve to the real name.
+    assert id_map["_n_code__"] == ["Ünïcode 图"]
+    assert id_map["Ünïcode_图"] == ["Ünïcode 图"]
+    # Colliding names stay listed together so callers refuse instead of guessing.
+    assert id_map["Pic_1"] == ["Pic 1", "Pic_1"]
 
 
 def test_compact_lo_style_name():
@@ -82,7 +122,7 @@ def test_parse_style_block_extracts_class_declarations():
 # --- full pipeline ---------------------------------------------------------
 
 def test_named_styles_become_compact_data_lo_style():
-    out = xhtml_to_semantic_html(REFERENCE_XHTML)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, paragraph_styles=_REF_STYLES)
     assert 'data-lo-style="Heading1"' in out, out
     assert 'data-lo-style="Caption"' in out, out
     assert 'data-lo-style="Textbody"' in out, out
@@ -90,7 +130,7 @@ def test_named_styles_become_compact_data_lo_style():
 
 
 def test_char_override_inlined_no_synthetic_classes_leak():
-    out = xhtml_to_semantic_html(REFERENCE_XHTML)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, paragraph_styles=_REF_STYLES)
     assert "font-weight:bold" in out, out
     assert "paragraph-" not in out, out
     assert "text-T" not in out, out
@@ -101,7 +141,7 @@ def test_autostyle_paragraphs_omit_data_lo_style():
 
     The write path treats a missing data-lo-style as the default body style, so this still
     round-trips for Standard. The char override (bold) survives via the inline span."""
-    out = xhtml_to_semantic_html(REFERENCE_XHTML)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, paragraph_styles=_REF_STYLES)
     # The "normal BOLD end" paragraph (P1) must carry no data-lo-style but keep the bold span.
     line = next(ln for ln in out.splitlines() if "BOLD" in ln)
     assert "data-lo-style" not in line, line
@@ -110,7 +150,7 @@ def test_autostyle_paragraphs_omit_data_lo_style():
 
 def test_trailing_empty_paragraph_dropped():
     import re
-    out = xhtml_to_semantic_html(REFERENCE_XHTML)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, paragraph_styles=_REF_STYLES)
     # The trailing ghost <p ...> </p> LO appends is gone; the last real block is the table.
     assert out.rstrip().endswith("</table>"), out
     assert re.search(r"<p\b[^>]*>(?:\s|&nbsp;)*</p>\s*$", out) is None, out
@@ -119,7 +159,7 @@ def test_trailing_empty_paragraph_dropped():
 
 
 def test_table_preserved_cell_classes_stripped():
-    out = xhtml_to_semantic_html(REFERENCE_XHTML)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, paragraph_styles=_REF_STYLES)
     assert "<table" in out, out
     assert "MinerU" in out, out
     # Order: heading before the table, the table, the standard tail before it.
@@ -142,7 +182,7 @@ _FINGERPRINT_XHTML = """<html><head><style>
 
 def test_autostyle_uniquely_matching_named_rule_resolves():
     """P7's CSS equals Quotations' (order-independent) -> resolve to that named token."""
-    out = xhtml_to_semantic_html(_FINGERPRINT_XHTML)
+    out = xhtml_to_semantic_html(_FINGERPRINT_XHTML, paragraph_styles=["Quotations"])
     assert 'data-lo-style="Quotations"' in out, out
 
 
@@ -157,7 +197,7 @@ _AMBIGUOUS_XHTML = """<html><head><style>
 
 def test_autostyle_ambiguous_match_omitted():
     """Two named rules share the autostyle's CSS -> omit (do not guess)."""
-    out = xhtml_to_semantic_html(_AMBIGUOUS_XHTML)
+    out = xhtml_to_semantic_html(_AMBIGUOUS_XHTML, paragraph_styles=["Foo", "Bar"])
     assert "data-lo-style" not in out, out
     assert "paragraph-" not in out, out
 
@@ -165,15 +205,19 @@ def test_autostyle_ambiguous_match_omitted():
 # --- Issue 1: whole-paragraph direct overrides are REPORTED (read-only), not applied ---
 
 _FODT_OVERRIDES = """<office:document>
- <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
-  <style:text-properties fo:font-size="12pt" style:font-name="Times New Roman"/>
- </style:style>
- <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
-  <style:paragraph-properties fo:margin-left="3.25cm" fo:text-indent="0cm" fo:text-align="start"/>
- </style:style>
- <style:style style:name="Standard" style:family="paragraph">
-  <style:paragraph-properties fo:margin-left="0cm"/>
- </style:style>
+ <office:styles>
+  <style:style style:name="Standard" style:family="paragraph">
+   <style:paragraph-properties fo:margin-left="0cm"/>
+  </style:style>
+ </office:styles>
+ <office:automatic-styles>
+  <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties fo:font-size="12pt" style:font-name="Times New Roman"/>
+  </style:style>
+  <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
+   <style:paragraph-properties fo:margin-left="3.25cm" fo:text-indent="0cm" fo:text-align="start"/>
+  </style:style>
+ </office:automatic-styles>
 </office:document>"""
 
 
@@ -188,7 +232,9 @@ def test_extract_autostyle_overrides_reads_only_the_direct_values():
 def test_whole_paragraph_override_is_reported_from_the_fodt_map():
     """The paragraph geometry AND its hand-set font reach the agent via data-lo-para --
     without it an indented block quote is indistinguishable from body text."""
-    out = xhtml_to_semantic_html(REFERENCE_XHTML, None, parse_fodt_autostyles(_FODT_OVERRIDES)[1])
+    out = xhtml_to_semantic_html(
+        REFERENCE_XHTML, None, parse_fodt_autostyles(_FODT_OVERRIDES)[1], paragraph_styles=_REF_STYLES
+    )
     line = next(ln for ln in out.splitlines() if "centered red whole paragraph" in ln)
     assert 'data-lo-para="margin-left:3.25cm; text-indent:0cm; text-align:left"' in line, line
     body = next(ln for ln in out.splitlines() if "normal " in ln and "BOLD" in ln)
@@ -198,16 +244,18 @@ def test_whole_paragraph_override_is_reported_from_the_fodt_map():
 def test_no_para_override_reported_without_the_fodt_map():
     """The XHTML rule for an autostyle is FLATTENED (base + override merged, and no rule is emitted
     for the base at all), so with no sidecar nothing is reported rather than a guess."""
-    out = xhtml_to_semantic_html(REFERENCE_XHTML)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, paragraph_styles=_REF_STYLES)
     assert "data-lo-para" not in out, out
 
 
 # Issue-1-style FODT: P2 is center + red (matches REFERENCE_XHTML's "centered red" paragraph).
 _FODT_CENTER_RED = """<office:document>
- <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
-  <style:paragraph-properties fo:text-align="center"/>
-  <style:text-properties fo:color="#ff0000"/>
- </style:style>
+ <office:automatic-styles>
+  <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
+   <style:paragraph-properties fo:text-align="center"/>
+   <style:text-properties fo:color="#ff0000"/>
+  </style:style>
+ </office:automatic-styles>
 </office:document>"""
 
 
@@ -216,15 +264,17 @@ def test_fodt_fo_color_appears_in_data_lo_para():
     data-lo-para (char spans could still show colour). Map it so Issue-1 center+red is honest."""
     overrides = parse_fodt_autostyles(_FODT_CENTER_RED)[1]
     assert overrides["P2"] == "text-align:center; color:#ff0000"
-    out = xhtml_to_semantic_html(REFERENCE_XHTML, None, overrides)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, None, overrides, paragraph_styles=_REF_STYLES)
     line = next(ln for ln in out.splitlines() if "centered red whole paragraph" in ln)
     assert 'data-lo-para="text-align:center; color:#ff0000"' in line, line
 
 
 _FODT_QUOTED_FONT = """<office:document>
- <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
-  <style:text-properties style:font-name="Times &quot;Special&quot;"/>
- </style:style>
+ <office:automatic-styles>
+  <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties style:font-name="Times &quot;Special&quot;"/>
+  </style:style>
+ </office:automatic-styles>
 </office:document>"""
 
 
@@ -235,7 +285,7 @@ def test_quoted_font_name_emits_well_formed_data_lo_para():
 
     overrides = parse_fodt_autostyles(_FODT_QUOTED_FONT)[1]
     assert overrides["P1"] == 'font-family:Times "Special"'
-    out = xhtml_to_semantic_html(REFERENCE_XHTML, None, overrides)
+    out = xhtml_to_semantic_html(REFERENCE_XHTML, None, overrides, paragraph_styles=_REF_STYLES)
     line = next(ln for ln in out.splitlines() if "normal " in ln and "BOLD" in ln)
     assert "font-family:Times &quot;Special&quot;" in line, line
 
@@ -260,7 +310,7 @@ def test_quoted_style_name_emits_well_formed_data_lo_style():
         "<html><head><style>.paragraph-A_22_B_22_{font-style:italic;}</style></head>"
         '<body><p class="paragraph-A_22_B_22_">x</p></body></html>'
     )
-    out = xhtml_to_semantic_html(inp)
+    out = xhtml_to_semantic_html(inp, paragraph_styles=['A"B"'])
     assert 'data-lo-style="A&quot;B&quot;"' in out
     from plugin.writer.html_import_styles import extract_block_lo_styles
     assert extract_block_lo_styles(out)[1] == ['A"B"']
@@ -284,20 +334,28 @@ def test_div_is_a_transparent_container_on_read():
     assert "div" not in BLOCK_TAGS
     xhtml = ('<html><head><style>.paragraph-Caption{ font-style:italic; }</style></head>'
              '<body><div><p class="paragraph-Caption">x</p></div></body></html>')
-    out = xhtml_to_semantic_html(xhtml)
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=["Caption"])
     assert '<div>' in out, out                       # wrapper preserved verbatim
     assert 'data-lo-style="Caption"' in out, out      # token landed on the <p>, not the <div>
     assert "data-lo-style" not in out.split("<p", 1)[0], out  # nothing on the <div> itself
     assert "paragraph-" not in out, out
 
 
-def test_colliding_tokens_are_omitted_on_read():
-    """`Heading 1` and a literal `Heading1` both compact to `Heading1` -> ambiguous -> omit both
-    (the write path could not tell them apart). Issue 2 read side."""
-    out = xhtml_to_semantic_html(_COLLISION_XHTML)
-    assert "data-lo-style" not in out, out
+def test_colliding_tokens_emit_exact_names_on_read():
+    """`Heading 1` and a literal `Heading1` both compact to `Heading1`, so read emits their
+    exact UNO names (even when one style is unused) and both round-trip cleanly."""
+    out = xhtml_to_semantic_html(_COLLISION_XHTML, paragraph_styles=["Heading 1", "Heading1"])
+    assert '<p data-lo-style="Heading 1">spaced heading</p>' in out, out
+    assert '<p data-lo-style="Heading1">literal heading</p>' in out, out
     assert "paragraph-" not in out, out
-    assert "spaced heading" in out and "literal heading" in out, out
+
+    # Unused colliding style in the document's ParagraphStyles still forces exact name on Heading 1.
+    only_h1 = (
+        '<html><head><style>.paragraph-Heading_20_1{ font-weight:bold; }</style></head>'
+        '<body><h1 class="paragraph-Heading_20_1">Definitions</h1></body></html>'
+    )
+    out_unused = xhtml_to_semantic_html(only_h1, paragraph_styles=["Heading 1", "Heading1"])
+    assert '<h1 data-lo-style="Heading 1">Definitions</h1>' in out_unused, out_unused
 
 
 # --- FODT autostyle-parent recovery (fixes the write->read round-trip wall) -----
@@ -327,16 +385,22 @@ _AUTOSTYLE_NO_NAMED_MATCH_XHTML = """<html><head><style>
 
 def test_fodt_parent_recovers_name_when_fingerprint_fails():
     # Without the FODT map: the autostyle resolves to nothing (the round-trip wall).
-    assert "data-lo-style" not in xhtml_to_semantic_html(_AUTOSTYLE_NO_NAMED_MATCH_XHTML)
+    assert "data-lo-style" not in xhtml_to_semantic_html(
+        _AUTOSTYLE_NO_NAMED_MATCH_XHTML, paragraph_styles=["Standard", "Caption"]
+    )
     # With the FODT parent map: the real name is recovered as a compact token.
-    out = xhtml_to_semantic_html(_AUTOSTYLE_NO_NAMED_MATCH_XHTML, {"P1": "Caption"})
+    out = xhtml_to_semantic_html(
+        _AUTOSTYLE_NO_NAMED_MATCH_XHTML, {"P1": "Caption"}, paragraph_styles=["Standard", "Caption"]
+    )
     assert 'data-lo-style="Caption"' in out, out
     assert "paragraph-P1" not in out, out
 
 
 def test_fodt_parent_encoded_name_is_decoded_and_compacted():
-    out = xhtml_to_semantic_html(_AUTOSTYLE_NO_NAMED_MATCH_XHTML, {"P1": "Text_20_body"})
-    assert 'data-lo-style="Textbody"' in out, out  # decode _20_ -> space, then compact
+    out = xhtml_to_semantic_html(
+        _AUTOSTYLE_NO_NAMED_MATCH_XHTML, {"P1": "Text_20_body"}, paragraph_styles=["Standard", "Text body"]
+    )
+    assert 'data-lo-style="Textbody"' in out, out
 
 
 def test_paragraph_div_holding_a_frame_gets_its_style():
@@ -345,7 +409,7 @@ def test_paragraph_div_holding_a_frame_gets_its_style():
     xhtml = ('<html><head><style>.paragraph-Standard { }</style></head><body>'
              '<div class="paragraph-Standard"><div class="graphic-fr1" id="Assinatura">'
              '<img src=""/></div>Pelotas.</div><div style="margin:0">x</div></body></html>')
-    out = xhtml_to_semantic_html(xhtml)
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=["Standard"])
     assert '<div data-lo-style="Standard">' in out, out
     assert 'class="graphic-fr1" id="Assinatura"' in out, out
     assert '<div style="margin:0">' in out, out
@@ -356,6 +420,9 @@ def test_xhtml_has_paragraph_autostyle():
 
     assert xhtml_has_paragraph_autostyle("<body><p class='paragraph-P1'>text</p></body>") is True
     assert xhtml_has_paragraph_autostyle("<body><p class='paragraph-P12'>text</p></body>") is True
+    assert xhtml_has_paragraph_autostyle("<body><p class='P1_borderStart'>text</p></body>") is True
+    assert xhtml_has_paragraph_autostyle("<body><p class='P2_borderSides'>text</p></body>") is True
+    assert xhtml_has_paragraph_autostyle("<body><p class='P3_borderEnd'>text</p></body>") is True
     assert xhtml_has_paragraph_autostyle("<body><p class='paragraph-Standard'>text</p></body>") is False
     assert xhtml_has_paragraph_autostyle("<body><p class='paragraph-Heading_20_1'>text</p></body>") is False
     assert xhtml_has_paragraph_autostyle("<body><p class='paragraph-P1extra'>text</p></body>") is False
@@ -650,7 +717,7 @@ def test_xhtml_to_semantic_html_deleted_mark():
         '<p class="paragraph-Standard">\xa0</p>'
         "</body></html>"
     )
-    out = xhtml_to_semantic_html(raw_xhtml)
+    out = xhtml_to_semantic_html(raw_xhtml, paragraph_styles=["Standard", "Heading 1"])
     assert DELETED_MARK not in out
     assert "data-lo-deleted" not in out
     assert out == (
@@ -908,7 +975,9 @@ def test_parse_fodt_list_restarts_tracks_continue_vs_restart():
         '<ol><li><p class="P1">separate</p></li></ol>'
         "</body></html>"
     )
-    out = xhtml_to_semantic_html(xhtml, autostyle_list_styles={"P1": "WWNum1"}, list_restarts=restarts)
+    out = xhtml_to_semantic_html(
+        xhtml, autostyle_list_styles={"P1": "WWNum1"}, list_restarts=restarts, paragraph_styles=["Standard"]
+    )
     assert '<ol><li><p class="P1" data-lo-list="WWNum1">c</p></li></ol>' in out
     assert '<ol><li data-lo-list-restart="1"><p class="P1" data-lo-list="WWNum1">restart</p></li></ol>' in out
     assert '<ol><li data-lo-list-restart="1"><p class="P1" data-lo-list="WWNum1">separate</p></li></ol>' in out
@@ -930,7 +999,7 @@ def test_parse_fodt_list_styles_and_emit_data_lo_list():
         "</office:automatic-styles>"
         "</office:document>"
     )
-    list_map = parse_fodt_list_styles(fodt)
+    list_map = parse_fodt_list_styles(fodt, numbering_styles=["WWNum1", "List 1"])
     assert list_map == {"P1": "WWNum1", "P2": "List 1", "P3": ""}
 
     xhtml = (
@@ -942,16 +1011,20 @@ def test_parse_fodt_list_styles_and_emit_data_lo_list():
         '<table><tr><td><ol><li><p class="P1">In table</p></li></ol></td></tr></table>'
         "</body></html>"
     )
-    out = xhtml_to_semantic_html(xhtml, autostyle_list_styles=list_map)
-    assert '<p class="P1" style="margin-left:0cm;" data-lo-list="WWNum1">Alpha</p>' in out
-    assert '<p class="P2" style="margin-left:0cm;" data-lo-list="List 1">Bullet</p>' in out
-    assert '<p class="P3" style="margin-left:0cm;">Auto</p>' in out
+    out = xhtml_to_semantic_html(xhtml, autostyle_list_styles=list_map, paragraph_styles=["Standard"])
+    assert '<p class="P1" data-lo-list="WWNum1">Alpha</p>' in out
+    assert '<p class="P2" data-lo-list="List 1">Bullet</p>' in out
+    assert '<p class="P3">Auto</p>' in out
     assert '<p class="P1">Not in list</p>' in out
     assert '<p class="P1">In table</p>' in out
 
 
 def test_list_paragraph_ids_emit_data_lo_list_id():
-    from plugin.writer.xhtml_style_postprocess import parse_fodt_list_restarts, xhtml_to_semantic_html
+    from plugin.writer.xhtml_style_postprocess import (
+        ListParagraphMeta,
+        parse_fodt_list_restarts,
+        xhtml_to_semantic_html,
+    )
 
     fodt = (
         "<office:document><office:body><office:text>"
@@ -980,31 +1053,32 @@ def test_list_paragraph_ids_emit_data_lo_list_id():
         "</body></html>"
     )
     list_paragraphs = [
-        ("WWNum1", None),
-        ("WWNum1", "listB"),
-        ("WWNum1", "listB"),
-        ("WWNum1", "listB"),
-        ("WWNum1", "listB"),
+        ListParagraphMeta("WWNum1", None, 0, True),
+        ListParagraphMeta("WWNum1", "listB", 0, True),
+        ListParagraphMeta("WWNum1", "listB", 0, False),
+        ListParagraphMeta("WWNum1", "listB", 0, True),
+        ListParagraphMeta("WWNum1", "listB", 1, True),
     ]
     out = xhtml_to_semantic_html(
         xhtml,
         autostyle_list_styles={"P1": "WWNum1"},
         list_restarts=restarts,
         list_paragraphs=list_paragraphs,
+        paragraph_styles=["Standard"],
     )
     assert '<ol><li><p class="P1" data-lo-list="WWNum1">A1</p></li></ol>' in out
     assert (
         '<ol><li data-lo-list-restart="1">'
         '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B1</p>'
-        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B1b</p></li>'
+        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-unnumbered="true">B1b</p></li>'
     ) in out
     assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B2</p>' in out
-    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B2.1</p>' in out
+    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-level="1">B2.1</p>' in out
     assert '<p class="P1">Table item</p>' in out
 
 
 def test_list_paragraph_ids_dropped_when_misaligned():
-    from plugin.writer.xhtml_style_postprocess import xhtml_to_semantic_html
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html
 
     xhtml = (
         "<html><body>"
@@ -1017,16 +1091,89 @@ def test_list_paragraph_ids_dropped_when_misaligned():
     too_few = xhtml_to_semantic_html(
         xhtml,
         autostyle_list_styles={"P1": "WWNum1"},
-        list_paragraphs=[("WWNum1", "listB")],
+        list_paragraphs=[ListParagraphMeta("WWNum1", "listB", 1, True)],
     )
     assert too_few == baseline
 
     style_mismatch = xhtml_to_semantic_html(
         xhtml,
         autostyle_list_styles={"P1": "WWNum1"},
-        list_paragraphs=[("WWNum1", "listB"), ("WWNum2", "listB")],
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNum2", "listB", 1, True),
+        ],
     )
     assert style_mismatch == baseline
+
+    auto_vs_named_mismatch = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("", "listAuto", 0, True),
+        ],
+    )
+    assert auto_vs_named_mismatch == baseline
+
+    # Unmapped sidecar style (list_style is None) accepts a live named style not seen in the
+    # sidecar map so level/id metadata are not dropped across the whole document, while a
+    # known sidecar style in an unmapped slot still trips alignment.
+    unmapped_xhtml = (
+        "<html><body>"
+        '<ol><li><p class="P1">Mapped</p></li>'
+        '<li><p class="P2">Unmapped</p></li></ol>'
+        "</body></html>"
+    )
+    kept = xhtml_to_semantic_html(
+        unmapped_xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNumUnmapped", "listU", 1, True),
+        ],
+    )
+    assert 'data-lo-list="WWNumUnmapped" data-lo-list-id="listU" data-lo-list-level="1">Unmapped</p>' in kept
+
+    known_in_unmapped = xhtml_to_semantic_html(
+        unmapped_xhtml,
+        autostyle_list_styles={"P1": "WWNum1"},
+        list_paragraphs=[
+            ListParagraphMeta("WWNum1", "listB", 0, True),
+            ListParagraphMeta("WWNum1", "listB", 1, True),
+        ],
+    )
+    assert "data-lo-list-id" not in known_in_unmapped
+    assert "data-lo-list-level" not in known_in_unmapped
+
+
+def test_automatic_list_emits_id_level_unnumbered_and_strips_list_indent():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta, xhtml_to_semantic_html
+
+    xhtml = (
+        "<html><body>"
+        "<ol>"
+        '<li><p class="P1" style="margin-left:0.7521cm;">Lead-in</p></li>'
+        '<li><p class="P1" style="margin-left:0.7521cm;">Top</p>'
+        '<ol><li><p class="P1" style="margin-right:1.25cm;">Sub</p></li></ol></li>'
+        "</ol>"
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P1": "Text_20_body"},
+        autostyle_list_styles={"P1": ""},
+        list_paragraphs=[
+            ListParagraphMeta("", "listAuto9", 0, False),
+            ListParagraphMeta("", "listAuto9", 0, True),
+            ListParagraphMeta("", "listAuto9", 1, True),
+        ],
+        paragraph_styles=["Text body"],
+    )
+    assert " style=" not in out
+    assert "data-lo-list=" not in out
+    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-unnumbered="true">Lead-in</p>' in out
+    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9">Top</p>' in out
+    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-level="1">Sub</p>' in out
 
 
 def test_list_item_paragraph_gets_style_and_para_tokens():
@@ -1045,6 +1192,7 @@ def test_list_item_paragraph_gets_style_and_para_tokens():
         xhtml,
         autostyle_parents={"P2": "List_20_Paragraph"},
         autostyle_overrides={"P2": "text-align:justify"},
+        paragraph_styles=["List Paragraph", "Clause Num"],
     )
     assert '<p class="P2" data-lo-style="ListParagraph" data-lo-para="text-align:justify">Autostyle item</p>' in out
     assert '<p class="Clause_20_Num" data-lo-style="ClauseNum">Named item</p>' in out
@@ -1052,6 +1200,7 @@ def test_list_item_paragraph_gets_style_and_para_tokens():
 
 
 def test_css_class_suffix_dot_and_unicode_escapes():
+    styles = ["Heading 1", "Heading 1.1.1", "Clause.Num", "Note\u2019s", "A_B"]
     xhtml = (
         "<html><head><style>"
         ".paragraph-Heading_20_1{ font-weight:bold; }"
@@ -1068,7 +1217,7 @@ def test_css_class_suffix_dot_and_unicode_escapes():
         '<p class="paragraph-A_5f_B">Underscore</p>'
         "</body></html>"
     )
-    out = xhtml_to_semantic_html(xhtml)
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=styles)
     assert '<h1 data-lo-style="Heading1">Title</h1>' in out
     assert '<p data-lo-style="Heading1.1.1">Numeric dots</p>' in out
     assert '<p data-lo-style="Clause.Num">Dotted</p>' in out
@@ -1078,6 +1227,8 @@ def test_css_class_suffix_dot_and_unicode_escapes():
 
 
 def test_autostyle_list_paragraph_inherits_parent_list_style():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
+
     xhtml = (
         "<html><body>"
         '<ol><li><p class="P1">Inherited</p></li></ol>'
@@ -1087,7 +1238,8 @@ def test_autostyle_list_paragraph_inherits_parent_list_style():
         xhtml,
         autostyle_parents={"P1": "Clause.Num"},
         autostyle_list_styles={"Clause.Num": "Numbering 123"},
-        list_paragraphs=[("Numbering 123", "listA")],
+        list_paragraphs=[ListParagraphMeta("Numbering 123", "listA")],
+        paragraph_styles=["Clause.Num"],
     )
     assert 'data-lo-style="Clause.Num"' in out
     assert 'data-lo-list="Numbering 123"' in out
@@ -1108,17 +1260,20 @@ def test_autostyle_with_own_automatic_list_does_not_inherit_parent_list_style():
         "</office:automatic-styles>"
         "</office:document>"
     )
-    list_map = parse_fodt_list_styles(fodt)
+    list_map = parse_fodt_list_styles(fodt, numbering_styles=["Numbering 123"])
     out = xhtml_to_semantic_html(
         '<html><body><ul><li><p class="P1">Direct bullets</p></li></ul></body></html>',
         autostyle_parents={"P1": "Clause.Num"},
         autostyle_list_styles=list_map,
+        paragraph_styles=["Clause.Num"],
     )
     assert 'data-lo-style="Clause.Num"' in out
     assert "data-lo-list" not in out
 
 
 def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
+
     xhtml = (
         "<html><head><style>"
         ".paragraph-Framecontents{ font-size:10pt; }"
@@ -1135,46 +1290,271 @@ def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
         xhtml,
         autostyle_parents={"P2": "Standard"},
         autostyle_list_styles={"P2": "Numbering 123"},
-        list_paragraphs=[("Numbering 123", "listA"), ("Numbering 123", "listA")],
+        list_paragraphs=[
+            ListParagraphMeta("Numbering 123", "listA"),
+            ListParagraphMeta("Numbering 123", "listA"),
+        ],
+        paragraph_styles=["Standard", "Framecontents"],
     )
     assert '<div class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">' in out
     assert '<p data-lo-style="Framecontents">Box</p>' in out
     assert '<p class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">Second item</p>' in out
 
 
-def test_decode_lo_css_class_suffix_joins_surrogate_pairs():
-    decoded = decode_lo_css_class_suffix("A_d83d__de00_B")
-    assert decoded == "A\U0001f600B"
-    assert len(decoded) == 3
-    decoded.encode("utf-8")
-
-    cjk_ext_b = decode_lo_css_class_suffix("A_d840__dc0b_B")
-    assert cjk_ext_b == "A\U0002000bB"
-    assert len(cjk_ext_b) == 3
-
-    pair_run = decode_lo_css_class_suffix("_D83D__DE00__d83d__de01_")
-    assert pair_run == "\U0001f600\U0001f601"
-
-    # An unpaired surrogate escape must not produce a lone surrogate or U+FFFD.
-    unpaired = decode_lo_css_class_suffix("A_d83d_B")
-    assert unpaired == "A_d83d_B"
-    unpaired.encode("utf-8")
-
-
 def test_xhtml_to_semantic_html_astral_style_name_emits_valid_utf8_token():
+    styles = ["A\U0001f600B", "A.\U0001f600B", "A.d83d.B", "A\U0002000bB"]
     xhtml = (
         "<html><head><style>"
         ".paragraph-A_d83d__de00_B{ margin-left:0.5in; }"
         ".paragraph-A__d83d__de00_B{ margin-left:0.5in; }"
         ".paragraph-A_d83d_B{ margin-left:0.5in; }"
+        ".paragraph-A_d840__dc0b_B{ margin-left:0.5in; }"
         "</style></head><body>"
         '<p class="paragraph-A_d83d__de00_B">Emoji style.</p>'
         '<p class="paragraph-A__d83d__de00_B">Dotted emoji style.</p>'
         '<p class="paragraph-A_d83d_B">Hex lookalike style.</p>'
+        '<p class="paragraph-A_d840__dc0b_B">CJK Ext B style.</p>'
         "</body></html>"
     )
-    out = xhtml_to_semantic_html(xhtml)
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=styles)
     out.encode("utf-8")
     assert 'data-lo-style="A\U0001f600B"' in out, out
     assert 'data-lo-style="A.\U0001f600B"' in out, out
     assert 'data-lo-style="A.d83d.B"' in out, out
+    assert 'data-lo-style="A\U0002000bB"' in out, out
+
+
+def test_merged_border_classes_resolve_named_and_auto_styles():
+    # PARAGRAPH-05: adjacent bordered paragraphs use bare <style>_borderStart/Sides/End.
+    xhtml = (
+        "<html><body>"
+        '<p class="Boxed_20_Note_borderStart">One</p>'
+        '<p class="Boxed_20_Note_borderSides">Two</p>'
+        '<p class="P1_borderEnd">Three</p>'
+        '<table><tr><td><p class="Boxed_20_Note_borderStart">Cell</p></td></tr></table>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P1": "Boxed_20_Note"},
+        autostyle_overrides={"P1": "margin-left:0.5in"},
+        paragraph_styles=["Boxed Note", "Standard"],
+    )
+    assert '<p data-lo-style="BoxedNote">One</p>' in out, out
+    assert '<p data-lo-style="BoxedNote">Two</p>' in out, out
+    assert '<p data-lo-style="BoxedNote" data-lo-para="margin-left:0.5in">Three</p>' in out, out
+    assert "<td><p>Cell</p></td>" in out, out
+    assert "_border" not in out, out
+
+
+def test_non_ascii_paragraph_and_char_styles_resolve_and_inline_css():
+    # PARAGRAPH-07 + CHARACTER-01 (part): non-ASCII letters in CSS rules and classes.
+    styles = ["Titre", "Titre Été", "Clé Titre", "Überschrift Anhang", "Clause·Num", "正文样式", "Заголовок"]
+    xhtml = (
+        "<html><head><style>"
+        ".paragraph-Titre{ margin-left:1cm; }"
+        ".paragraph-Titre_20_Été{ margin-left:2cm; }"
+        ".paragraph-Clé_20_Titre{ margin-left:1cm; }"
+        ".paragraph-Überschrift_20_Anhang{ margin-left:1cm; }"
+        ".paragraph-Clause·Num{ margin-left:1cm; }"
+        ".paragraph-正文样式{ margin-left:1cm; }"
+        ".paragraph-Заголовок{ margin-left:1cm; }"
+        ".text-Définition{ font-weight:bold; }"
+        "</style></head><body>"
+        '<p class="paragraph-Titre">A</p>'
+        '<p class="paragraph-Titre_20_Été">B <span class="text-Définition">term</span></p>'
+        '<p class="paragraph-Clé_20_Titre">C</p>'
+        '<p class="paragraph-Überschrift_20_Anhang">D</p>'
+        '<p class="paragraph-Clause·Num">E</p>'
+        '<p class="paragraph-正文样式">F</p>'
+        '<p class="paragraph-Заголовок">G</p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(xhtml, paragraph_styles=styles)
+    assert '<p data-lo-style="Titre">A</p>' in out, out
+    assert '<p data-lo-style="TitreÉté">B <span style="font-weight:bold">term</span></p>' in out, out
+    assert '<p data-lo-style="CléTitre">C</p>' in out, out
+    assert '<p data-lo-style="ÜberschriftAnhang">D</p>' in out, out
+    assert '<p data-lo-style="Clause·Num">E</p>' in out, out
+    assert '<p data-lo-style="正文样式">F</p>' in out, out
+    assert '<p data-lo-style="Заголовок">G</p>' in out, out
+    assert "paragraph-" not in out, out
+    assert "text-Définition" not in out, out
+
+
+def test_hex_lookalike_style_names_and_fodt_disambiguation():
+    # PARAGRAPH-08: Art.25.Text and Sec.2B.x resolve directly; colliding Art.25.Text + Art%Text disambiguates via FODT.
+    from plugin.writer.xhtml_style_postprocess import (
+        ambiguous_css_style_odf_names,
+        parse_fodt_ambiguous_para_styles,
+    )
+
+    xhtml_single = (
+        '<html><body><p class="paragraph-Art_25_Text">A</p>'
+        '<p class="paragraph-Sec_2B_x">B</p></body></html>'
+    )
+    out_single = xhtml_to_semantic_html(xhtml_single, paragraph_styles=["Art.25.Text", "Sec.2B.x"])
+    assert '<p data-lo-style="Art.25.Text">A</p>' in out_single, out_single
+    assert '<p data-lo-style="Sec.2B.x">B</p>' in out_single, out_single
+
+    pair = ["Art.25.Text", "Art%Text"]
+    ambig = ambiguous_css_style_odf_names(pair)
+    assert ambig == {"Art_25_Text": {"Art.25.Text", "Art_25_Text"}}
+    fodt = (
+        "<office:document><office:body><office:text>"
+        '<text:p text:style-name="Art.25.Text">One</text:p>'
+        '<text:p text:style-name="Art_25_Text">Two</text:p>'
+        "</office:text></office:body></office:document>"
+    )
+    fodt_ambig = parse_fodt_ambiguous_para_styles(fodt, ambig)
+    xhtml_pair = (
+        '<html><body><p class="paragraph-Art_25_Text">One</p>'
+        '<p class="paragraph-Art_25_Text">Two</p></body></html>'
+    )
+    out_pair = xhtml_to_semantic_html(xhtml_pair, paragraph_styles=pair, fodt_ambiguous_styles=fodt_ambig)
+    assert '<p data-lo-style="Art.25.Text">One</p>' in out_pair, out_pair
+    assert '<p data-lo-style="Art%Text">Two</p>' in out_pair, out_pair
+
+
+@pytest.mark.parametrize("art_pct_first", [False, True])
+def test_colliding_css_styles_keep_own_list_style_in_both_fodt_orders(art_pct_first: bool):
+    from plugin.writer.xhtml_style_postprocess import (
+        ambiguous_css_style_odf_names,
+        parse_fodt_ambiguous_para_styles,
+        parse_fodt_list_styles,
+    )
+
+    pair = ["Art.25.Text", "Art%Text"]
+    style_dot = '<style:style style:name="Art.25.Text" style:family="paragraph" style:list-style-name="ListA"/>'
+    style_pct = '<style:style style:name="Art_25_Text" style:family="paragraph" style:list-style-name="ListB"/>'
+    styles_xml = (style_pct + style_dot) if art_pct_first else (style_dot + style_pct)
+    fodt = (
+        f"<office:document><office:styles>{styles_xml}</office:styles>"
+        "<office:body><office:text><text:list>"
+        '<text:list-item><text:p text:style-name="Art_25_Text">One</text:p></text:list-item>'
+        '<text:list-item><text:p text:style-name="Art.25.Text">Two</text:p></text:list-item>'
+        "</text:list></office:text></office:body></office:document>"
+    )
+    xhtml = (
+        "<html><body><ol>"
+        '<li><p class="paragraph-Art_25_Text">One</p></li>'
+        '<li><p class="paragraph-Art_25_Text">Two</p></li>'
+        "</ol></body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_list_styles=parse_fodt_list_styles(fodt, numbering_styles=["ListA", "ListB"]),
+        paragraph_styles=pair,
+        fodt_ambiguous_styles=parse_fodt_ambiguous_para_styles(
+            fodt, ambiguous_css_style_odf_names(pair)
+        ),
+    )
+    assert '<p data-lo-style="Art%Text" data-lo-list="ListB">One</p>' in out, out
+    assert '<p data-lo-style="Art.25.Text" data-lo-list="ListA">Two</p>' in out, out
+
+
+def test_named_style_p1_not_mistaken_for_autostyle():
+    # PARAGRAPH-09: named P1 in <office:styles> must not appear in parse_fodt_autostyles or get data-lo-para.
+    fodt = (
+        "<office:document>"
+        "<office:styles>"
+        '<style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">'
+        '<style:paragraph-properties fo:margin-left="0.5902in"/>'
+        "</style:style>"
+        "</office:styles>"
+        "<office:automatic-styles>"
+        '<style:style style:name="P2" style:family="paragraph" style:parent-style-name="Text_20_body">'
+        '<style:paragraph-properties fo:margin-left="0.2756in"/>'
+        "</style:style>"
+        "</office:automatic-styles>"
+        "</office:document>"
+    )
+    parents, overrides = parse_fodt_autostyles(fodt)
+    assert "P1" not in parents and "P1" not in overrides
+    assert parents == {"P2": "Text_20_body"}
+    assert overrides == {"P2": "margin-left:0.2756in"}
+
+    xhtml = (
+        '<html><body><p class="paragraph-P1">Named P1</p>'
+        '<p class="paragraph-P2">Auto P2</p></body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml, parents, overrides, paragraph_styles=["Standard", "Text body", "P1"]
+    )
+    assert '<p data-lo-style="P1">Named P1</p>' in out, out
+    assert '<p data-lo-style="Textbody" data-lo-para="margin-left:0.2756in">Auto P2</p>' in out, out
+
+
+def test_section_div_ids_and_bookmark_hrefs_restored_from_name_maps():
+    # PAGE-07 + NOTES-07 (link half): restore mangled section ids and bookmark-ref hrefs.
+    from plugin.writer.xhtml_style_postprocess import parse_fodt_section_names
+
+    xhtml = (
+        "<html><body>"
+        '<div class="section-Sect1" id="Sec_One"><p class="paragraph-Standard">A</p></div>'
+        '<div class="section-Sect2" id="Sec__2_"><p class="paragraph-Standard">B</p></div>'
+        '<div class="section-Sect3" id="Sec___Co"><p class="paragraph-Standard">C</p></div>'
+        '<div class="section-Sect4" id="a_6Sec"><p class="paragraph-Standard">D</p></div>'
+        '<div class="section-Sect5" id="S_c7"><p class="paragraph-Standard">E</p></div>'
+        '<p class="paragraph-Standard">'
+        '<a href="#Signature_Block">Sig</a> '
+        '<a href="#Clause_4_a_">Cl</a> '
+        '<a href="#a_9Lead">Lead</a>'
+        "</p>"
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        paragraph_styles=["Standard"],
+        section_names=["Sec.One", "Sec (2)", "Sec & Co", "6Sec", "Séc7"],
+        bookmark_names=["Signature Block", "Clause.4(a)", "9Lead"],
+    )
+    assert '<div class="section-Sect1" id="Sec.One">' in out, out
+    assert '<div class="section-Sect2" id="Sec (2)">' in out, out
+    assert '<div class="section-Sect3" id="Sec &amp; Co">' in out, out
+    assert '<div class="section-Sect4" id="6Sec">' in out, out
+    assert '<div class="section-Sect5" id="Séc7">' in out, out
+    assert '<a href="#Signature Block">Sig</a>' in out, out
+    assert '<a href="#Clause.4(a)">Cl</a>' in out, out
+    assert '<a href="#9Lead">Lead</a>' in out, out
+
+    # Colliding section ids (Sec.One beside Sec_One) disambiguate via FODT section sequence.
+    fodt_sec = (
+        "<office:document><office:body><office:text>"
+        '<text:section text:name="Sec.One"><text:p>1</text:p></text:section>'
+        '<text:section text:name="Sec_One"><text:p>2</text:p></text:section>'
+        "</office:text></office:body></office:document>"
+    )
+    xhtml_sec = (
+        '<html><body>'
+        '<div class="section-Sect1" id="Sec_One"><p>1</p></div>'
+        '<div class="section-Sect2" id="Sec_One"><p>2</p></div>'
+        "</body></html>"
+    )
+    out_sec = xhtml_to_semantic_html(
+        xhtml_sec,
+        section_names=["Sec.One", "Sec_One"],
+        fodt_sections=parse_fodt_section_names(fodt_sec),
+    )
+    assert '<div class="section-Sect1" id="Sec.One">' in out_sec, out_sec
+    assert '<div class="section-Sect2" id="Sec_One">' in out_sec, out_sec
+
+
+def test_outline_link_a_prefix_not_rewritten_to_bookmark():
+    out = xhtml_to_semantic_html(
+        '<html><body><p><a href="#a_1_Intro">1 Intro</a> and <a href="#a_9Lead">Lead</a></p></body></html>',
+        bookmark_names=["1 Intro", "9Lead"],
+    )
+    assert 'href="#a_1_Intro"' in out, out
+    assert 'href="#9Lead"' in out, out
+
+
+def test_missing_paragraph_styles_does_not_guess_tokens():
+    """Without a UNO ParagraphStyles list, no paragraph class is guessed as a named style."""
+    xhtml = (
+        "<html><head><style>.paragraph-P1{ font-size:12pt; }.paragraph-Standard{ font-size:12pt; }</style></head>"
+        '<body><p class="paragraph-P1">auto</p><p class="paragraph-Standard">std</p></body></html>'
+    )
+    out = xhtml_to_semantic_html(xhtml)
+    assert "data-lo-style" not in out, out
+    assert "paragraph-" not in out, out

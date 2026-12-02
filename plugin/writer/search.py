@@ -18,8 +18,10 @@
 
 from __future__ import annotations
 
+import difflib
 import logging
 import re as re_mod
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from itertools import islice
@@ -36,7 +38,6 @@ from plugin.doc.text_helpers import (
     iter_elements,
     normalize_linebreaks,
     read_visible_body,
-    starts_at_or_after,
     visible_point_in_paragraph,
     with_view_cursor_left_body_locked,
 )
@@ -46,7 +47,7 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.uno_context import get_ctx, get_service_manager, supports_service, uno_same
 from plugin.framework.worker_pool import run_in_background
-from plugin.writer import html_import, review_authors
+from plugin.writer import html_import, html_import_styles, review_authors
 from plugin.writer.record_changes import redline_authors_per_range
 from plugin.writer.review_scan import document_has_tracked_deletions
 
@@ -113,6 +114,13 @@ def _char_class(cps: tuple[int, ...]) -> str:
 
 
 HORIZONTAL_SPACE_CLASS = _char_class((0x20, 0x09, *_SPACE_CODEPOINTS))
+_HORIZONTAL_SPACE_CHARS = frozenset(chr(cp) for cp in (0x20, 0x09, *_SPACE_CODEPOINTS))
+_SOFT_HYPHEN = "\u00ad"
+
+
+def is_horizontal_space(s: str) -> bool:
+    """True when *s* is non-empty and consists solely of horizontal whitespace."""
+    return bool(s) and all(ch in _HORIZONTAL_SPACE_CHARS for ch in s)
 
 
 # Quotes and dashes folding for lenient search. Straight or curly quotes and
@@ -154,12 +162,15 @@ class MatchMode:
 
     case_sensitive means letters must match the needle's case.
     folded means straight/curly quotes and hyphen/dash variants match each other.
+    decoded_entities means the needle matched only after HTML character references were
+    decoded, so callers diff against the decoded old_content.
     Spaces always fold because normalize_search_string_for_find already collapsed
     the needle's whitespace.
     """
 
     case_sensitive: bool
     folded: bool
+    decoded_entities: bool = False
 
     def result_fields(self) -> dict[str, bool]:
         return {
@@ -310,20 +321,254 @@ def search_results_cap_hint(returned: int, total_count: int) -> str:
     return "Showing %d of %d. Narrow the query. This tool has no offset." % (returned, total_count)
 
 
+_ANNOTATION_SPAN_OPEN_RE = re_mod.compile(
+    r"""<span\b[^>]*\btitle=(?:"annotation"|'annotation')[^>]*>""",
+    re_mod.IGNORECASE,
+)
+_SPAN_TAG_RE = re_mod.compile(r"<(/?)span\b[^>]*>", re_mod.IGNORECASE)
+
+
+def _strip_export_annotations(html: str) -> str:
+    """Remove XHTML-exported annotation spans (which nest inner ``<span>`` elements).
+
+    ``filter/source/xslt/odf2xhtml/export/common/body.xsl`` wraps each comment in
+    ``<span title="annotation">`` with nested ``<span>`` children for author, date, and note.
+    """
+    if "annotation" not in html.lower():
+        return html
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _ANNOTATION_SPAN_OPEN_RE.search(html, pos)
+        if match is None:
+            out.append(html[pos:])
+            return "".join(out)
+        out.append(html[pos : match.start()])
+        depth = 1
+        scan = match.end()
+        while depth > 0:
+            tag = _SPAN_TAG_RE.search(html, scan)
+            if tag is None:
+                return "".join(out)
+            if tag.group(1):
+                depth -= 1
+            elif not tag.group(0).endswith("/>"):
+                depth += 1
+            scan = tag.end()
+        pos = scan
+
+
+def _fold_cluster(cluster: str, *, case_sensitive: bool, folded: bool) -> str:
+    """Canonicalize one non-space text cluster using the shared search-folding rules.
+
+    Final sigma is the only context-dependent mapping in ``str.lower``, so folding
+    ``ς`` to ``σ`` keeps per-cluster folding equal to whole-string lowering.
+    """
+    norm = unicodedata.normalize("NFC", cluster).replace(_SOFT_HYPHEN, "")
+    norm = norm.translate(_FOLD_NORMALIZE_MAP if folded else SPACE_NORMALIZE_MAP)
+    return norm if case_sensitive else norm.lower().replace("ς", "σ")
+
+
+def _fold_with_spans(
+    s: str, *, case_sensitive: bool, folded: bool
+) -> tuple[str, list[tuple[int, int]]]:
+    """Fold *s* with the shared search-folding rules and map each char to ``(start, end)`` in *s*.
+
+    Collapses runs of horizontal whitespace (including tabs and exotic spaces) to one ASCII space,
+    drops soft hyphens, NFC-normalizes combining clusters, and optionally folds quotes/dashes/case.
+    """
+    chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    n = len(s)
+    i = 0
+    while i < n:
+        ch = s[i]
+        if ch == _SOFT_HYPHEN:
+            i += 1
+            continue
+        if ch in _HORIZONTAL_SPACE_CHARS:
+            j = i + 1
+            while j < n and (s[j] in _HORIZONTAL_SPACE_CHARS or s[j] == _SOFT_HYPHEN):
+                j += 1
+            chars.append(" ")
+            spans.append((i, j))
+            i = j
+            continue
+        j = i + 1
+        while j < n and unicodedata.category(s[j]).startswith("M"):
+            j += 1
+        cluster = _fold_cluster(s[i:j], case_sensitive=case_sensitive, folded=folded)
+        for out_ch in cluster:
+            chars.append(out_ch)
+            spans.append((i, j))
+        i = j
+    return "".join(chars), spans
+
+
 def normalize_search_string_for_find(s: str) -> str:
-    """Normalize linebreaks and collapse horizontal whitespace (incl. NBSP)."""
-    return re_mod.sub(HORIZONTAL_SPACE_CLASS + "+", " ", normalize_linebreaks(s)).strip()
+    """Normalize linebreaks, NFC, soft hyphens, and horizontal space runs while keeping edge spaces."""
+    # Literal search runs with SearchRegularExpression=True, where LibreOffice always strips
+    # U+00AD from searched text unless the regex explicitly escapes it
+    # (sw/source/core/crsr/findtxt.cxx:758-769).
+    norm = normalize_linebreaks(s).replace(_SOFT_HYPHEN, "")
+    if not norm.strip():
+        return ""
+    norm = unicodedata.normalize("NFC", norm.strip("\n"))
+    return re_mod.sub(HORIZONTAL_SPACE_CLASS + "+", " ", norm)
 
 
 def prepare_old_content(raw: Any) -> str:
-    """Normalize old_content needle: strip tags, collapse horizontal whitespace, preserve newlines."""
+    """Normalize old_content needle: strip markup, collapse horizontal space runs, keep edge spaces."""
     if raw is None:
         return ""
-    text = str(raw).strip()
-    if not text:
+    text = str(raw)
+    if not text.strip():
         return ""
-    plain = html_import.plain_text_if_markup(text)
+    if html_import.content_has_markup(text):
+        plain = html_import.plain_text_if_markup(_strip_export_annotations(text))
+    else:
+        plain = text
     return normalize_search_string_for_find(plain)
+
+
+def plain_old_content_for_diff(raw: Any) -> str:
+    """Plain text of *raw* ``old_content`` preserving raw spacing/punctuation for lenient diffing."""
+    if raw is None:
+        return ""
+    text = str(raw)
+    if not text.strip():
+        return ""
+    if html_import.content_has_markup(text):
+        return normalize_linebreaks(html_import.plain_text_if_markup(_strip_export_annotations(text)))
+    return normalize_linebreaks(text).strip("\n")
+
+
+def _is_diff_word_char(ch: str) -> bool:
+    return ch.isalnum() or ch == _SOFT_HYPHEN or unicodedata.category(ch).startswith("M")
+
+
+def _is_hspace_token(tok: str) -> bool:
+    return bool(tok) and tok[0] in _HORIZONTAL_SPACE_CHARS
+
+
+def _tokenize_for_projection(text: str) -> list[str]:
+    """Split *text* into lossless tokens: word runs, horizontal-space runs, linebreaks, or single chars."""
+    tokens: list[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "\r":
+            if i + 1 < n and text[i + 1] == "\n":
+                tokens.append("\r\n")
+                i += 2
+            else:
+                tokens.append("\r")
+                i += 1
+        elif ch == "\n":
+            tokens.append("\n")
+            i += 1
+        elif ch in _HORIZONTAL_SPACE_CHARS:
+            j = i + 1
+            while j < n and text[j] in _HORIZONTAL_SPACE_CHARS:
+                j += 1
+            tokens.append(text[i:j])
+            i = j
+        elif _is_diff_word_char(ch):
+            j = i + 1
+            while j < n and _is_diff_word_char(text[j]):
+                j += 1
+            tokens.append(text[i:j])
+            i = j
+        else:
+            tokens.append(ch)
+            i += 1
+    return tokens
+
+
+def _canonical_token(tok: str) -> str:
+    """Fold *tok* under the shared search-folding rules."""
+    if tok in ("\n", "\r", "\r\n") or _is_hspace_token(tok):
+        return " "
+    return _fold_cluster(tok, case_sensitive=False, folded=True)
+
+
+def _tokens_align(doc_tokens: list[str], old_tokens: list[str]) -> bool:
+    return len(doc_tokens) == len(old_tokens) and all(
+        _canonical_token(dt) == _canonical_token(ot) for dt, ot in zip(doc_tokens, old_tokens)
+    )
+
+
+def project_lenient_replacement(doc_text: str, old_text: str, new_text: str) -> str:
+    """Apply the model's ``old_text -> new_text`` diff onto *doc_text*, keeping edge spaces as context.
+
+    - Edge spaces on *old_text* are match context: a deletion takes one separating space
+      (so ``" paragrafo "`` → ``""`` or ``" "`` keeps one space instead of gluing words,
+      while ``" paragrafo"`` → ``""`` takes that one space and ``"_"`` → ``" "`` stays a
+      space), and a stray edge space on the needle alone is kept on a non-empty replacement
+      (``"Primeiro "`` → ``"Um"`` keeps the trailing space; ``" is "`` → ``"was"`` keeps both).
+    - When literal search matched *doc_text* leniently (folded quotes/dashes, case, tabs,
+      NBSP/exotic spaces, space runs, soft hyphens, or NFC/NFD), tokens unchanged between
+      *old_text* and *new_text* keep *doc_text*'s original characters instead of rewriting
+      every folded difference across the match.
+    """
+    if not old_text:
+        return new_text
+    doc_tokens = _tokenize_for_projection(doc_text)
+    old_tokens = _tokenize_for_projection(old_text)
+    if not _tokens_align(doc_tokens, old_tokens):
+        return new_text
+
+    old_lead = _is_hspace_token(old_tokens[0])
+    old_trail = _is_hspace_token(old_tokens[-1])
+    if not new_text or is_horizontal_space(new_text):
+        # A deletion takes one separating space: keep the document's leading space when both
+        # edges were spaces, take that single space when only one edge was a space, and keep
+        # literal space replacements when old_text had no edge spaces ("_" -> " ").
+        if old_lead and old_trail:
+            return doc_tokens[0]
+        if old_lead or old_trail:
+            return ""
+        return new_text
+
+    new_tokens = _tokenize_for_projection(new_text)
+    # A stray edge space on old_text alone is match context, not text to delete on replace.
+    if old_lead and not _is_hspace_token(new_tokens[0]):
+        new_tokens = [old_tokens[0], *new_tokens]
+    if old_trail and not _is_hspace_token(new_tokens[-1]):
+        new_tokens = [*new_tokens, old_tokens[-1]]
+
+    if doc_text == old_text:
+        return "".join(new_tokens)
+    if old_tokens == new_tokens:
+        return doc_text
+
+    # Strip matching token prefix/suffix before SequenceMatcher so long passages stay fast.
+    n_min = min(len(old_tokens), len(new_tokens))
+    prefix = 0
+    while prefix < n_min and old_tokens[prefix] == new_tokens[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < n_min - prefix and old_tokens[-1 - suffix] == new_tokens[-1 - suffix]:
+        suffix += 1
+
+    mid_old = old_tokens[prefix : len(old_tokens) - suffix]
+    mid_new = new_tokens[prefix : len(new_tokens) - suffix]
+    # SequenceMatcher is quadratic on unmatched middle tokens; past 8000 tokens write the
+    # model's text whole (with edge context applied) rather than stalling the UI thread.
+    if len(mid_old) + len(mid_new) > 8000:
+        return "".join(new_tokens)
+
+    out: list[str] = list(doc_tokens[:prefix])
+    sm = difflib.SequenceMatcher(a=mid_old, b=mid_new, autojunk=False)
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            out.extend(doc_tokens[prefix + i1 : prefix + i2])
+        elif tag in ("replace", "insert"):
+            out.extend(mid_new[j1:j2])
+    if suffix:
+        out.extend(doc_tokens[len(doc_tokens) - suffix :])
+    return "".join(out)
 
 
 # LibreOffice search runs on raw node text without a layout, so matches wholly inside pending
@@ -392,10 +637,11 @@ def build_search_not_found_response(
     if shape_name:
         return shape_only_search_response(subject, shape_name, review=review)
 
-    # Near-miss mismatch detection: check if there is a close match in the document.
-    # We compute closest first so that a typo in a needle covering >50% of the body
-    # still receives the helpful near-miss hint rather than an oversized refusal.
-    closest = search_closest_mismatch(doc, needle, lenient=lenient) if not use_regex else None
+    # Near-miss mismatch detection: read the visible haystack once and share it between
+    # closest_mismatch and the visible-text presence check below. Compute closest first so a
+    # typo in a needle covering >50% of the body still gets a near-miss hint.
+    hay = get_search_miss_haystack(doc) if not use_regex else ""
+    closest = search_closest_mismatch(doc, needle, lenient=lenient, hay=hay) if not use_regex else None
 
     # The oversized refusal tells the model to use target='full_document', which
     # only the old_content edit tools have; callers opt in via refuse_oversized=True.
@@ -417,6 +663,19 @@ def build_search_not_found_response(
 
     if closest:
         base_msg = f"{base_msg} {closest['message']}"
+    elif not use_regex and _visible_text_contains_needle(hay, needle, lenient=lenient):
+        if document_has_indexes(doc):
+            base_msg = (
+                f"{base_msg} The text is present in the document, but may sit inside a table of "
+                "contents / index (not editable by search) or span a field, embedded object, or "
+                "manual line break; edit a shorter piece outside the index or on one side of the break."
+            )
+        else:
+            base_msg = (
+                f"{base_msg} The text is present in the document, but LibreOffice search cannot match "
+                "across a field, embedded object, or manual line break inside it; try a shorter piece "
+                "on one side of the field, object, or break."
+            )
 
     resp: dict[str, Any] = {
         "status": "error",
@@ -430,7 +689,7 @@ def build_search_not_found_response(
     return resp
 
 
-AnchorMissKind = Literal["start", "end", "different_text"]
+AnchorMissKind = Literal["start", "end", "different_text", "overlap"]
 
 
 def anchor_miss_message(kind: AnchorMissKind, *, tracked_deletions: bool = False) -> str:
@@ -439,6 +698,11 @@ def anchor_miss_message(kind: AnchorMissKind, *, tracked_deletions: bool = False
         msg = "start_anchor not found in document."
     elif kind == "different_text":
         msg = "end_anchor after start_anchor is not in the same text, so it cannot be one range."
+    elif kind == "overlap":
+        msg = (
+            "end_anchor falls inside start_anchor instead of ending at or after it; "
+            "choose an end_anchor that ends at or after start_anchor, or use old_content for a single phrase."
+        )
     else:
         msg = "end_anchor not found after start_anchor."
     hint = _TRACKED_DELETION_HINT if tracked_deletions else ""
@@ -620,15 +884,34 @@ def find_text_ranges(
     return matches[:limit]
 
 
-def escape_for_lo_regex(s: str, *, fold: bool) -> str:
+_REGEX_META_RE = re_mod.compile(r'([\\^$.|?*+()\[\]{}])')
+
+
+def _expand_nfd_alternations(escaped: str) -> str:
+    """Expand precomposed characters in an already-escaped regex to match NFC or NFD."""
+    out: list[str] = []
+    for ch in escaped:
+        nfd = unicodedata.normalize("NFD", ch)
+        if nfd != ch:
+            nfd_escaped = _REGEX_META_RE.sub(r'\\\1', nfd)
+            out.append(f"(?:{ch}|{nfd_escaped})")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def escape_for_lo_regex(s: str, *, fold: bool, allow_nfd: bool = False) -> str:
     """Escape regex characters and expand spaces; fold quotes and dashes when *fold* is True.
 
     Spaces always expand to HORIZONTAL_SPACE_CLASS+ because normalize_search_string_for_find
     collapsed horizontal whitespace in the needle. When *fold* is True, straight and curly
     quotes and hyphen/dash variants match interchangeably while keeping match length 1:1.
+    When *allow_nfd* is True, precomposed characters also match their NFD decomposition.
     """
     s = s.translate(SPACE_NORMALIZE_MAP)
-    escaped = re_mod.sub(r'([\\^$.|?*+()\[\]{}])', r'\\\1', s)
+    escaped = _REGEX_META_RE.sub(r'\\\1', s)
+    if allow_nfd:
+        escaped = _expand_nfd_alternations(escaped)
     if fold:
         escaped = _SINGLE_QUOTE_RE.sub(lambda match: SINGLE_QUOTE_CLASS, escaped)
         escaped = _DOUBLE_QUOTE_RE.sub(lambda match: DOUBLE_QUOTE_CLASS, escaped)
@@ -636,9 +919,9 @@ def escape_for_lo_regex(s: str, *, fold: bool) -> str:
     return re_mod.sub(r' +', lambda match: HORIZONTAL_SPACE_CLASS + '+', escaped)
 
 
-def _compare_normalize(s: str, mode: MatchMode) -> str:
-    norm = normalize_linebreaks(s).translate(_FOLD_NORMALIZE_MAP if mode.folded else SPACE_NORMALIZE_MAP).strip()
-    return norm if mode.case_sensitive else norm.lower()
+def _compare_normalize_with_spans(s: str, mode: MatchMode) -> tuple[str, list[tuple[int, int]]]:
+    """Normalize *s* for paragraph-chain matching using the shared search-folding rules."""
+    return _fold_with_spans(normalize_linebreaks(s), case_sensitive=mode.case_sensitive, folded=mode.folded)
 
 
 def _paragraph_matches_part(
@@ -657,19 +940,23 @@ def _paragraph_matches_part(
     """
     para_text = normalize_linebreaks(para_text)
     part = normalize_linebreaks(part)
-    expected_norm = _compare_normalize(part, mode)
-    actual_norm = _compare_normalize(para_text, mode)
+    expected_norm, _expected_spans = _compare_normalize_with_spans(part, mode)
+    actual_norm, spans = _compare_normalize_with_spans(para_text, mode)
     if head:
-        if not actual_norm.startswith(expected_norm):
+        start_idx = 1 if (not expected_norm.startswith(" ") and actual_norm.startswith(" ")) else 0
+        if not actual_norm[start_idx:].startswith(expected_norm):
             return False, None
-        skipped_leading = len(para_text) - len(para_text.lstrip())
-        return True, skipped_leading + len(part.strip())
+        if not expected_norm:
+            return True, spans[start_idx - 1][1] if start_idx else 0
+        return True, spans[start_idx + len(expected_norm) - 1][1]
     if tail:
-        if not actual_norm.endswith(expected_norm):
+        end_idx = len(actual_norm) - 1 if (not expected_norm.endswith(" ") and actual_norm.endswith(" ")) else len(actual_norm)
+        if not actual_norm[:end_idx].endswith(expected_norm):
             return False, None
-        trimmed_trailing = para_text.rstrip()
-        return True, max(0, len(trimmed_trailing) - len(part.strip()))
-    return actual_norm == expected_norm, None
+        if not expected_norm:
+            return True, spans[end_idx][0] if end_idx < len(spans) else len(para_text)
+        return True, spans[end_idx - len(expected_norm)][0]
+    return actual_norm.strip(" ") == expected_norm.strip(" "), None
 
 
 def _in_body(body: Any, rng: Any) -> bool:
@@ -759,10 +1046,10 @@ def _iter_descriptor_hits(
         yield hit
 
 
-def _lo_regex_descriptor(doc: Any, text: str, *, fold: bool) -> Any:
+def _lo_regex_descriptor(doc: Any, text: str, *, fold: bool, allow_nfd: bool = False) -> Any:
     sd = doc.createSearchDescriptor()
     sd.SearchRegularExpression = True
-    sd.SearchString = escape_for_lo_regex(text, fold=fold)
+    sd.SearchString = escape_for_lo_regex(text, fold=fold, allow_nfd=allow_nfd)
     return sd
 
 
@@ -772,8 +1059,10 @@ def _iter_lo_matches(
     mode: MatchMode,
     deletions: TrackedDeletions,
     after: Any = None,
+    *,
+    allow_nfd: bool = False,
 ) -> Iterator[Any]:
-    sd = _lo_regex_descriptor(doc, candidate, fold=mode.folded)
+    sd = _lo_regex_descriptor(doc, candidate, fold=mode.folded, allow_nfd=allow_nfd)
     sd.SearchCaseSensitive = mode.case_sensitive
     yield from _iter_descriptor_hits(doc, sd, deletions, after=after)
 
@@ -886,9 +1175,11 @@ def _iter_chain_matches(
     mode: MatchMode,
     deletions: TrackedDeletions,
     after: Any = None,
+    *,
+    allow_nfd: bool = False,
 ) -> Iterator[Any]:
     """Iterate matches across paragraph breaks via anchor search and chaining."""
-    sd = _lo_regex_descriptor(doc, parts[anchor_idx], fold=mode.folded)
+    sd = _lo_regex_descriptor(doc, parts[anchor_idx], fold=mode.folded, allow_nfd=allow_nfd)
     sd.SearchCaseSensitive = mode.case_sensitive
     for found in _iter_descriptor_hits(doc, sd, deletions, after=after):
         match_range = _chain_hit_range(found, parts, anchor_idx, mode, deletions)
@@ -909,19 +1200,21 @@ def _literal_sources(
     mode: MatchMode,
     deletions: TrackedDeletions,
     after: Any,
+    *,
+    allow_nfd: bool = False,
 ) -> Iterator[Iterator[Any]]:
     """Yield lazy match iterators in priority order: typed literal, paragraph chain, collapsed."""
-    yield _iter_lo_matches(doc, search_string, mode, deletions, after=after)
+    yield _iter_lo_matches(doc, search_string, mode, deletions, after=after, allow_nfd=allow_nfd)
 
     parts = search_string.split("\n")
     if len(parts) > 1:
         anchor_idx = _anchor_index(parts)
         if anchor_idx != -1:
-            yield _iter_chain_matches(doc, parts, anchor_idx, mode, deletions, after=after)
+            yield _iter_chain_matches(doc, parts, anchor_idx, mode, deletions, after=after, allow_nfd=allow_nfd)
 
-    collapsed = re_mod.sub(r" +", " ", search_string.replace("\n", " ")).strip()
-    if collapsed and collapsed != search_string:
-        yield _iter_lo_matches(doc, collapsed, mode, deletions, after=after)
+        collapsed = re_mod.sub(r" +", " ", search_string.replace("\n", " "))
+        if collapsed.strip() and collapsed != search_string:
+            yield _iter_lo_matches(doc, collapsed, mode, deletions, after=after, allow_nfd=allow_nfd)
 
 
 def iter_literal_ranges(
@@ -931,6 +1224,8 @@ def iter_literal_ranges(
     deletions: TrackedDeletions,
     after: Any = None,
     all_candidates: bool = False,
+    *,
+    allow_nfd: bool = False,
 ) -> Iterator[Any]:
     """Iterate matches in document order for one MatchMode pass.
 
@@ -951,13 +1246,29 @@ def iter_literal_ranges(
     # candidate generation and "\n" paragraph splitting never leave trailing "\r".
     search_string = normalize_linebreaks(search_string)
 
-    for source in _literal_sources(doc, search_string, mode, deletions, after):
+    for source in _literal_sources(doc, search_string, mode, deletions, after, allow_nfd=allow_nfd):
         matched = False
         for hit in source:
             matched = True
             yield hit
         if matched and not all_candidates:
             return
+
+
+def _literal_needle_variants(search_string: str) -> list[tuple[str, bool, bool]]:
+    """Return ordered ``(needle, allow_nfd, decoded_entities)`` fallbacks: literal, entity-decoded, then NFD-tolerant."""
+    candidates: list[tuple[str, bool]] = [(search_string, False)]
+    if "&" in search_string:
+        decoded = html_import_styles.decode_complete_character_references(search_string)
+        if decoded != search_string:
+            decoded_norm = normalize_search_string_for_find(decoded)
+            if decoded_norm and decoded_norm != search_string:
+                candidates.append((decoded_norm, True))
+    variants: list[tuple[str, bool, bool]] = [(cand, False, is_dec) for cand, is_dec in candidates]
+    for cand, is_dec in candidates:
+        if unicodedata.normalize("NFD", cand) != cand:
+            variants.append((cand, True, is_dec))
+    return variants
 
 
 def find_literal_ranges(
@@ -971,19 +1282,24 @@ def find_literal_ranges(
     """Run the MatchMode ladder for *search_string* and return (hits, winning_mode).
 
     Tries each mode in match_modes(search_string, case_sensitive) until one yields
-    at least one hit (after optional *keep* filtering), capped at *limit*.
-    On a total miss, returns ([], modes[-1]) — the last (most lenient) pass tried.
+    at least one hit (after optional *keep* filtering), capped at *limit*. When the
+    literal needle misses, retries with HTML character references decoded (for excerpts
+    copied from get_content such as ``R&amp;D`` or ``&lt;u&gt;``) and with NFC/NFD
+    decomposition alternations. On a total miss, returns ([], modes[-1]).
     """
-    modes = match_modes(search_string, case_sensitive)
     deletions = TrackedDeletions(doc)
-    for mode in modes:
-        hits_iter = iter_literal_ranges(doc, search_string, mode, deletions)
-        if keep is not None:
-            hits_iter = filter(keep, hits_iter)
-        hits = list(islice(hits_iter, limit))
-        if hits:
-            return hits, mode
-    return [], modes[-1]
+    last_mode = match_modes(search_string, case_sensitive)[-1]
+    for candidate, allow_nfd, is_decoded in _literal_needle_variants(search_string):
+        modes = match_modes(candidate, case_sensitive)
+        last_mode = modes[-1]
+        for mode in modes:
+            hits_iter = iter_literal_ranges(doc, candidate, mode, deletions, allow_nfd=allow_nfd)
+            if keep is not None:
+                hits_iter = filter(keep, hits_iter)
+            hits = list(islice(hits_iter, limit))
+            if hits:
+                return hits, MatchMode(mode.case_sensitive, mode.folded, decoded_entities=is_decoded)
+    return [], last_mode
 
 
 def find_first_range(
@@ -1075,13 +1391,20 @@ def _miss_kind(saw_different_text: bool) -> AnchorMissKind:
 def pick_end_after_start(
     start: Any, ends: Iterator[Any] | Iterable[Any]
 ) -> tuple[Any | None, AnchorMissKind | None]:
-    """Select the first end match at or after start.getEnd() and combine them into a single cursor.
+    """Select the first valid end match for *start* and combine them into a single cursor.
 
-    Walks candidate end matches. Candidates whose start falls before start.getEnd()
-    (e.g. from backward chaining) are skipped. Candidates in a different XText are skipped,
-    remembering that one was seen so if no same-text candidate is found, 'different_text' is
-    returned rather than 'end'. Returns (cursor, None) on success.
+    Walks candidate end matches in the same XText as *start*. A candidate starting at or after
+    ``start.getEnd()`` wins directly. A candidate starting inside *start* (``S0 <= E0 < S1``)
+    is handled without jumping to a later occurrence:
+    - exact same span as *start* (``E0 == S0 and E1 == S1``): skipped so identical anchors
+      reach the next occurrence;
+    - overlapping and extending to or past ``start.getEnd()`` (``E1 >= S1``): accepted as
+      ``[S0, E1]``;
+    - ending strictly before ``start.getEnd()`` (``E1 < S1``): refused with ``'overlap'``.
+    Candidates starting before ``start.getStart()`` (e.g. backward chaining) are skipped.
+    Candidates in a different XText are skipped, returning ``'different_text'`` if none match.
     """
+    boundary_start = start.getStart()
     boundary_end = start.getEnd()
     bound_text = uno_read(lambda: boundary_end.getText(), None)
     saw_different_text = False
@@ -1090,10 +1413,23 @@ def pick_end_after_start(
         if cand_text is None or bound_text is None or not uno_read(lambda: uno_same(cand_text, bound_text), False):
             saw_different_text = True
             continue
-        if not starts_at_or_after(cand_text, end.getStart(), boundary_end):
+        end_start = end.getStart()
+        e0_vs_s1 = uno_read(lambda: cand_text.compareRegionStarts(end_start, boundary_end), None)
+        if e0_vs_s1 is None:
             continue
+        if e0_vs_s1 == 1:
+            e0_vs_s0 = uno_read(lambda: cand_text.compareRegionStarts(end_start, boundary_start), None)
+            if e0_vs_s0 is None or e0_vs_s0 == 1:
+                continue
+            e1_vs_s1 = uno_read(lambda: cand_text.compareRegionStarts(end.getEnd(), boundary_end), None)
+            if e1_vs_s1 is None:
+                continue
+            if e0_vs_s0 == 0 and e1_vs_s1 == 0:
+                continue
+            if e1_vs_s1 == 1:
+                return None, "overlap"
         text = start.getText()
-        cursor = text.createTextCursorByRange(start.getStart())
+        cursor = text.createTextCursorByRange(boundary_start)
         cursor.gotoRange(end.getEnd(), True)
         return cursor, None
     return None, _miss_kind(saw_different_text)
@@ -1109,10 +1445,12 @@ def find_anchor_span(
 ) -> tuple[Any | None, AnchorMissKind | None, MatchMode]:
     """Find a range spanning from start_anchor through end_anchor.
 
-    The end search starts at the start match's end so a repeated heading reaches the next
-    occurrence, and the cursor includes both anchors. If occurrence is out of range,
-    OccurrenceOutOfRange propagates from find_occurrence_range. Returns (cursor, None, mode) or
-    (None, 'start' | 'end' | 'different_text', mode).
+    The end search starts at ``start.getStart()`` so an end anchor that overlaps *start* and
+    ends at or after ``start.getEnd()`` closes the span on that same passage rather than jumping
+    to a later occurrence; when both anchors match the exact same span, the search advances to
+    the next occurrence after ``start.getEnd()``. An end anchor ending strictly inside *start*
+    returns ``'overlap'``. If *occurrence* is out of range, ``OccurrenceOutOfRange`` propagates.
+    Returns ``(cursor, None, mode)`` or ``(None, 'start' | 'end' | 'different_text' | 'overlap', mode)``.
     """
     start, start_mode = find_occurrence_range(
         doc,
@@ -1123,32 +1461,33 @@ def find_anchor_span(
     if start is None:
         return None, "start", start_mode
 
-    end_modes = match_modes(end_string, case_sensitive)
     deletions = TrackedDeletions(doc)
     saw_different_text = False
-    for mode in end_modes:
-        ends = iter_literal_ranges(
-            doc,
-            end_string,
-            mode,
-            deletions,
-            after=start.getEnd(),
-            all_candidates=True,
-        )
-        cursor, kind = pick_end_after_start(start, ends)
-        if cursor is not None:
-            combined = MatchMode(
-                start_mode.case_sensitive and mode.case_sensitive,
-                start_mode.folded or mode.folded,
+    last_end = match_modes(end_string, case_sensitive)[-1]
+    last_decoded = False
+    for candidate, allow_nfd, is_decoded in _literal_needle_variants(end_string):
+        end_modes = match_modes(candidate, case_sensitive)
+        last_end = end_modes[-1]
+        last_decoded = is_decoded
+        for mode in end_modes:
+            ends = iter_literal_ranges(
+                doc, candidate, mode, deletions, after=start.getStart(), all_candidates=True, allow_nfd=allow_nfd
             )
-            return cursor, None, combined
-        if kind == "different_text":
-            saw_different_text = True
+            cursor, kind = pick_end_after_start(start, ends)
+            if cursor is not None or kind == "overlap":
+                combined = MatchMode(
+                    start_mode.case_sensitive and mode.case_sensitive,
+                    start_mode.folded or mode.folded,
+                    decoded_entities=start_mode.decoded_entities or is_decoded,
+                )
+                return cursor, kind, combined
+            if kind == "different_text":
+                saw_different_text = True
 
-    last_end = end_modes[-1]
     combined_miss = MatchMode(
         start_mode.case_sensitive and last_end.case_sensitive,
         start_mode.folded or last_end.folded,
+        decoded_entities=start_mode.decoded_entities or last_decoded,
     )
     return None, _miss_kind(saw_different_text), combined_miss
 
@@ -1640,6 +1979,22 @@ def old_content_covers_most(doc: Any, needle_len: int) -> bool:
     return 0 < length < 2 * needle_len
 
 
+def _fold_for_miss_compare(s: str, *, lenient: bool) -> tuple[str, list[int]]:
+    if not lenient:
+        return s, list(range(len(s)))
+    folded_s, spans = _fold_with_spans(s, case_sensitive=False, folded=True)
+    return folded_s, [span[0] for span in spans]
+
+
+def _visible_text_contains_needle(hay: str, needle: str, *, lenient: bool) -> bool:
+    """True when *needle* appears in the document's visible haystack even though LO search missed it."""
+    if not needle or not hay:
+        return False
+    folded_needle, _needle_map = _fold_for_miss_compare(normalize_linebreaks(needle), lenient=lenient)
+    folded_hay, _hay_map = _fold_for_miss_compare(normalize_linebreaks(hay), lenient=lenient)
+    return bool(folded_needle) and folded_needle in folded_hay
+
+
 def closest_mismatch(
     needle: str,
     hay: str,
@@ -1655,28 +2010,8 @@ def closest_mismatch(
     if not needle or not hay:
         return None
 
-    def _fold_with_map(s: str) -> tuple[str, list[int]]:
-        if not lenient:
-            return s, list(range(len(s)))
-        translated = s.translate(_FOLD_NORMALIZE_MAP)
-        chars: list[str] = []
-        idx_map: list[int] = []
-        in_space = False
-        for i, c in enumerate(translated):
-            c_folded = c.lower() if len(c.lower()) == 1 else c
-            if c_folded == " ":
-                if not in_space:
-                    chars.append(" ")
-                    idx_map.append(i)
-                    in_space = True
-            else:
-                in_space = False
-                chars.append(c_folded)
-                idx_map.append(i)
-        return "".join(chars), idx_map
-
-    folded_needle, needle_map = _fold_with_map(needle)
-    folded_hay, hay_map = _fold_with_map(hay)
+    folded_needle, needle_map = _fold_for_miss_compare(needle, lenient=lenient)
+    folded_hay, hay_map = _fold_for_miss_compare(hay, lenient=lenient)
 
     needle_len = len(folded_needle)
     hay_len = len(folded_hay)
@@ -1801,9 +2136,11 @@ def search_closest_mismatch(
     needle: str,
     *,
     lenient: bool = True,
+    hay: str | None = None,
 ) -> dict[str, Any] | None:
     """Find the closest matching passage in the document for a failed search needle."""
-    hay = get_search_miss_haystack(doc)
+    if hay is None:
+        hay = get_search_miss_haystack(doc)
     return closest_mismatch(needle, hay, lenient=lenient)
 
 

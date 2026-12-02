@@ -2473,3 +2473,13 @@ def test_header_set_does_not_bleed_last_paragraph_font_or_custom_style_uno(ctx, 
     assert float(paras4[1].getPropertyValue("CharHeight")) == before_h1
     assert paras4[1].getPropertyValue("CharPosture") == SLANT_NONE
     assert int(paras4[1].getPropertyValue("CharColor")) == -1
+
+    # 5. Table-only header write preserves any surviving paragraph style (not just Header/Footer).
+    header = _region_text(doc, "header")
+    header.setString("")
+    cur = header.createTextCursor()
+    cur.setPropertyValue("ParaStyleName", "Header left")
+    res5 = _set(doc, ctx, "header", "<table><tr><td>h</td></tr></table>")
+    assert res5["status"] == "ok", res5
+    elems5 = list(iter_elements(_region_text(doc, "header").createEnumeration()))
+    assert elems5[-1].getPropertyValue("ParaStyleName") == "Header left"
