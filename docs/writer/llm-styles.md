@@ -19,11 +19,7 @@ Instruct the LLM to output a `<p>` tag with the class name matching the exact na
 
 ### Character Styles
 
-Instruct the LLM to use a `<span>` tag with the character style name:
-
-```html
-Check out this <span class="Code Snippet">inline code</span> right here.
-```
+StarWriter HTML import does not map `<span class="Style Name">` to LibreOffice character styles; use `apply_style` (with `family="CharacterStyles"`) or `style_format_text` for inline formatting.
 
 ### Built-in Styles
 
@@ -34,7 +30,7 @@ Standard HTML tags are also automatically mapped to their LibreOffice equivalent
 
 ## The `data-lo-style` Convention (Agent Read/Write)
 
-The `class="Style Name"` mapping above is the **legacy** path: it relies on LibreOffice's `HTML (StarWriter)` import and is still honored for hand-written or non-agent HTML.
+The `class="Style Name"` mapping above is the **legacy** path; StarWriter HTML import ignores `class="Style Name"` on `<p>` and `<span>` (those fall back to `Text body`), so agent writes must use `data-lo-style`.
 
 For the agent, WriterAgent uses a tighter, symmetric convention so reads and writes speak the same language:
 

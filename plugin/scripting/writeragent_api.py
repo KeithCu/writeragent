@@ -1966,7 +1966,7 @@ class _PageProxy:
         """Get the column layout for a page style. Column widths are relative weights, not millimetres. Margins are millimetres.
 
         Args:
-            style (optional): The name of the page style (e.g., 'Standard' or 'Default Style').
+            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
         """
         return _result(call_host_tool("page_get_columns", style=style))
 
@@ -1975,7 +1975,7 @@ class _PageProxy:
 
         Args:
             region (required): Which region to read. 'header'/'footer' are the shared ones. Use the '_first' variants for a 'different first page' letterhead and the '_left' variants when left/right pages differ (see first_is_shared / header_is_shared in page_get_style_properties). One of: header, footer, header_first, footer_first, header_left, footer_left.
-            style (optional): The name of the page style (e.g., 'Standard' or 'Default Style').
+            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
             include_images (optional): Include embedded logo/image bytes in the HTML. Headers are small; omitting images would hide the letterhead the caller is about to edit.
         """
         return _result(call_host_tool("page_get_header_footer_text", style=style, region=region, include_images=include_images))
@@ -2006,7 +2006,7 @@ class _PageProxy:
         """Get dimensions, margins, and header/footer states of a page style.
 
         Args:
-            style (optional): The name of the page style (e.g., 'Standard' or 'Default Style').
+            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
         """
         return _result(call_host_tool("page_get_style_properties", style=style))
 
@@ -2034,7 +2034,7 @@ class _PageProxy:
             region (required): Which region to edit. 'header'/'footer' are the shared ones. '_first' and '_left' are skipped when they only mirror the shared region. One of: header, footer, header_first, footer_first, header_left, footer_left.
             old_content (required): Exact substring to find in the region's text. Does not match inside a field.
             content (required): Text to write in place of old_content. Empty deletes the match.
-            style (optional): The name of the page style (e.g., 'Standard' or 'Default Style').
+            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
             case_sensitive (optional): Omit to match exact case first and ignore case only when nothing matches; true or false forces that mode.
             occurrence (optional): 0-based match to replace (default 0). Cannot be combined with all_matches=true.
             all_matches (optional): Replace every match. Cannot be combined with occurrence.
@@ -2046,7 +2046,7 @@ class _PageProxy:
 
         Args:
             column_count (required): Number of columns (1-99).
-            style (optional): The name of the page style (e.g., 'Standard' or 'Default Style').
+            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
             spacing_mm (optional): Spacing between columns in mm.
         """
         return _result(call_host_tool("page_set_columns", style=style, column_count=column_count, spacing_mm=spacing_mm))
@@ -2057,7 +2057,7 @@ class _PageProxy:
         Args:
             region (required): Which region to set. 'header'/'footer' are the shared ones; '_first' targets a 'different first page' letterhead and '_left' the left-hand pages. One of: header, footer, header_first, footer_first, header_left, footer_left.
             content (required): HTML (or plain text) to put in the region. Prefer the HTML returned by page_get_header_footer_text so fields are <span title="page-number"/> and images are <img> — those round-trip.
-            style (optional): The name of the page style (e.g., 'Standard' or 'Default Style').
+            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
             auto_height (optional): Let the region grow with its content so taller content is not clipped and does not overlap the body. Left unchanged when omitted.
         """
         return _result(call_host_tool("page_set_header_footer_text", style=style, region=region, content=content, auto_height=auto_height))
@@ -2066,7 +2066,7 @@ class _PageProxy:
         """Modify dimensions, margins, and header/footer toggles of a page style. header_is_on=false / footer_is_on=false refuse if that region still has text, fields, images, or tables — clear with page_set_header_footer_text first, then disable. Enabling (true) is always allowed. No force-off.
 
         Args:
-            style (optional): The name of the page style (e.g., 'Standard' or 'Default Style').
+            style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
             width_mm (optional): New width in mm.
             height_mm (optional): New height in mm.
             is_landscape (optional): Sets the IsLandscape flag only. Does not change Width or Height unless width_mm and height_mm are also passed. Landscape A4 is width_mm 297 and height_mm 210.
@@ -2909,7 +2909,7 @@ class _StyleProxy:
         Args:
             style (required): Name of the new style.
             family (optional): Style family. One of: ParagraphStyles, CharacterStyles.
-            parent_style (optional): Name of the style to inherit from (e.g. 'Standard', 'Default Paragraph Style').
+            parent_style (optional): Name of the style to inherit from (programmatic name, e.g. 'Standard', 'Text body').
             property_updates (optional): Initial properties to set on the style.
             conditional_rules (optional): Optional conditional rules (ParagraphStyles only).
         """
@@ -3148,14 +3148,14 @@ class _WriterProxy:
         """Insert or replace content. To replace the ENTIRE document use target='full_document' with content only — do NOT pass the whole document as old_content. Use target='beginning', 'end', or 'selection' to insert. Use target='search' with old_content or both start_anchor and end_anchor for find-and-replace of a specific substring or range. selection, end, beginning and anchors refuse protected cells and protected, index or linked sections like search does (PROTECTED_SECTION, LINKED_SECTION, CELLS_PROTECTED); full_document also refuses any body table with a protected cell and any document with a table of contents or other index (DOCUMENT_INDEX). An empty replacement that removes the last text in a table deletes that table.
 
         Args:
-            content (required): HTML or plain-text fragments: prefer a list with one block per item; one string is also accepted and is read the same way (a list is joined with newlines). Shape and math per the APPLY_DOCUMENT_CONTENT AND HTML rules — the editing-html guidance covers them if they are not already in your context. No Markdown. An empty search replacement deletes the match.
+            content (required): HTML or plain-text fragments: prefer a list with one HTML block (<p>, <h1>, ...) per item; one string is also accepted and is read the same way (a list is joined with single newlines, so plain-text items become line breaks in one paragraph unless separated by a blank line). Shape and math per the APPLY_DOCUMENT_CONTENT AND HTML rules — the editing-html guidance covers them if they are not already in your context. No Markdown. An empty search replacement deletes the match.
             target (optional): Where to apply the content. One of: beginning, end, selection, full_document, search.
             old_content (optional): Substring to find when target='search'; may span paragraphs (newlines). Not for whole-document replace — use target='full_document' instead.
             start_anchor (optional): Literal substring marking the start of a range to replace (target='search'); requires end_anchor. The replaced range includes both anchors and the text between them, so the middle is not copied into the call; it ends at the first end_anchor match in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (when both match the exact same span, it advances to the next occurrence after start_anchor's end; an end_anchor ending strictly inside start_anchor is refused with ANCHOR_OVERLAP). Multi-line plain text becomes new paragraphs; single-line plain text replaces the span inline and keeps the host paragraph and its style; a renamed heading's links follow it.
             end_anchor (optional): Literal substring marking the end of a range to replace; requires start_anchor, matching the first occurrence in the same text that begins at or after start_anchor's start and ends at or after start_anchor's end (or the next occurrence after start_anchor's end when both match the exact same span), and the middle is not copied.
             all_matches (optional): Replace all occurrences (true) or first only. Only for target='search' with position='replace' and old_content.
             occurrence (optional): For target='search': 0-based index into replaceable Writer text matches (body/table/frame) or the start_anchor match (not dry_run shape/comment rows). Index rows (TOC) are not counted, though search lists them; dry_run shows the numbering. Omit for the existing first-match behavior.
-            position (optional): For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it). One of: replace, before, after.
+            position (optional): For target='search': 'replace' replaces the match; 'before'/'after' INSERT the content next to the match (refused inside table cells) and leave the matched text untouched, so content must not repeat the matched text (result reports inserted=true instead of replaced_count). Inline content (plain text, <b>, <i>, math, ...) goes at the exact match edge; block content (<p>, headings, lists, tables) goes before/after the whole paragraph that holds the match (result reports snapped_to_paragraph=true when that moved it). One of: replace, before, after.
             dry_run (optional): For target='search' with old_content: do NOT edit. Return replaceable matches (each tagged with occurrence) plus shape/comment previews, so you can check before committing.
             regex (optional): For target='search': treat old_content as a regular expression (false = literal). Regex mode is single-paragraph (no cross-paragraph chaining). Patterns use ICU regex syntax (LibreOffice's engine): (?<name>...) for named groups, not (?P<name>...); \\p{Lu} classes are allowed. Floating drawing shapes are matched with Python re instead, so ICU-only syntax does not match inside shapes.
             case_sensitive (optional): For target='search': Omit to match exact case first and ignore case only when nothing matches; true or false forces that mode.
@@ -3184,8 +3184,8 @@ class _WriterProxy:
         Args:
             scope (optional): Return full document, current selection/cursor region, or a character range (requires start and end). One of: full, selection, range.
             max_chars (optional): Maximum characters of exported HTML to return (approximate: the truncation marker adds about 20 characters).
-            start (optional): Plain-text start offset (0-based), same coordinate space as document_length. Required for scope 'range'; must be less than end.
-            end (optional): Plain-text end offset (exclusive), same coordinate space as document_length. Required for scope 'range'.
+            start (optional): Plain-text start offset (0-based, Unicode code points), same coordinate space as document_length. Required for scope 'range'; must be less than end.
+            end (optional): Plain-text end offset (exclusive, Unicode code points), same coordinate space as document_length. Required for scope 'range'.
             include_images (optional): Include embedded image data (base64) in export. When false, an image comes back as its wrapper with the picture's name (<div|span ... id="Name"><img src=""/></...>); keep that wrapper in apply_content content to keep the picture there, drop it to delete the picture.
         """
         return _result(call_host_tool("get_content", scope=scope, max_chars=max_chars, start=start, end=end, include_images=include_images))

@@ -1242,9 +1242,10 @@ def document_to_content(
             content = finish(content, None, "the HTML export came back empty")
             if walk_warnings is not None:
                 warning = (
-                    "XHTML export failed, so this content came from the legacy HTML export and has no "
-                    "style tokens. LibreOffice's XHTML filter stops on long numbered lists that share one "
-                    "list style. For style tokens, read the document in parts with scope='range'."
+                    "XHTML export failed, so this content is a plain legacy HTML export: it has no style "
+                    "tokens and must not be written back. Use it to read, and edit with target='search' "
+                    "and plain text or with content from scope='range' reads (which carry styles but not "
+                    "list numbering)."
                 )
                 if deletions:
                     warning += " Pending tracked deletions are left out; a wholly deleted paragraph shows as an empty one."

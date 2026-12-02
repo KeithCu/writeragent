@@ -1239,6 +1239,8 @@ def _typed_property_value(prop_name: str, value: Any) -> Any:
     """Wrap sequence-of-struct values in uno.Any so PyUNO passes a typed sequence."""
     if prop_name == "ParaTabStops" and isinstance(value, tuple):
         return uno_any("[]com.sun.star.style.TabStop", value)
+    if prop_name == "ParaStyleConditions" and isinstance(value, tuple):
+        return uno_any("[]com.sun.star.beans.NamedValue", value)
     return value
 
 
@@ -2519,7 +2521,7 @@ class StyleCreate(ToolWriterStyleBase):
         "properties": {
             "style": {"type": "string", "description": "Name of the new style."},
             "family": enum_param(_TEXT_STYLE_FAMILIES, "Style family.", default="ParagraphStyles"),
-            "parent_style": {"type": "string", "description": "Name of the style to inherit from (e.g. 'Standard', 'Default Paragraph Style')."},
+            "parent_style": {"type": "string", "description": "Name of the style to inherit from (programmatic name, e.g. 'Standard', 'Text body')."},
             "property_updates": {
                 "type": "object",
                 "description": "Initial properties to set on the style.",
@@ -2601,7 +2603,7 @@ class StyleCreate(ToolWriterStyleBase):
                     nv.Name = rule["context"]
                     nv.Value = rule["target_style"]
                     conditions.append(nv)
-                new_style.setPropertyValue("ParaStyleConditions", tuple(conditions))
+                _set_style_property(new_style, "ParaStyleConditions", tuple(conditions))
             except Exception as cond_err:
                 if is_disposal(cond_err):
                     raise
