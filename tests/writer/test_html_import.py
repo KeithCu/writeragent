@@ -2943,6 +2943,119 @@ def test_insert_content_at_position_refuses_when_undo_locked():
     mock_end.assert_not_called()
 
 
+def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamps():
+    from plugin.writer.html_import import _capture_absorb_style_stamp, _clear_stamped_style_attrs
+
+    class _State:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    class _Style:
+        def __init__(self, name: str, values: dict[str, Any], direct: set[str], parent: str = "", follow: str = "") -> None:
+            self.name = name
+            self._values = values
+            self._direct = direct
+            self._parent = parent
+            self._follow = follow or name
+
+        def getPropertyValue(self, prop: str) -> Any:
+            if prop == "FollowStyle":
+                return self._follow
+            return self._values.get(prop)
+
+        def getPropertyState(self, prop: str) -> _State:
+            return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def getParentStyle(self) -> str:
+            return self._parent
+
+    class _Fam:
+        def __init__(self, styles: dict[str, _Style]) -> None:
+            self._styles = styles
+
+        def getElementNames(self) -> tuple[str, ...]:
+            return tuple(self._styles.keys())
+
+        def getByName(self, name: str) -> _Style:
+            return self._styles[name]
+
+    base_vals = {
+        "CharHeight": 12.0,
+        "CharHeightAsian": 12.0,
+        "CharHeightComplex": 12.0,
+        "CharPosture": "NONE",
+        "CharPostureAsian": "NONE",
+        "CharPostureComplex": "NONE",
+        "CharColor": -1,
+        "CharWeight": 100.0,
+        "CharWeightAsian": 100.0,
+        "CharWeightComplex": 100.0,
+        "CharFontName": "Serif",
+        "CharFontNameAsian": "Serif",
+        "CharFontNameComplex": "Serif",
+        "ParaAdjust": 0,
+    }
+    lead = _Style(
+        "Big Lead",
+        {**base_vals, "CharHeight": 20.0, "CharPosture": "ITALIC", "CharColor": 0x336699, "ParaAdjust": 3},
+        {"CharHeight", "CharPosture", "CharColor", "ParaAdjust"},
+        parent="Standard",
+        follow="Big Lead",
+    )
+    body = _Style("Text body", base_vals, set(), parent="Standard")
+    std = _Style("Standard", base_vals, set())
+    fam = _Fam({"Big Lead": lead, "Text body": body, "Standard": std})
+
+    model = MagicMock()
+    model.getPropertyValue.return_value = False
+    model.getStyleFamilies.return_value.getByName.return_value = fam
+
+    # Cursor has ParaStyleName="Big Lead" and a direct CharColor override (must not be captured).
+    cursor = MagicMock()
+    cursor.getPropertyValue.return_value = "Big Lead"
+    cursor.isEndOfParagraph.return_value = True
+    cursor.getPropertyState.side_effect = lambda n: _State("DIRECT_VALUE" if n == "CharColor" else "DEFAULT_VALUE")
+
+    source_style, stamped = _capture_absorb_style_stamp(model, cursor)
+    assert source_style == "Big Lead"
+    assert stamped == {"CharHeight": 20.0, "CharPosture": "ITALIC", "ParaAdjust": 3}
+
+    # Paragraph 1 has style "Big Lead" (same as source_style -> skipped without enumeration).
+    # Paragraph 2 has style "Text body" with stamped CharHeight=20.0 and ParaAdjust=3, plus an
+    # explicit CharPosture="OBLIQUE" (different from stamped "ITALIC") that must stay untouched.
+    reset_props: list[str] = []
+
+    class _Para:
+        def __init__(self, vals: dict[str, Any], direct: set[str]) -> None:
+            self._vals = vals
+            self._direct = direct
+
+        def getPropertyValue(self, prop: str) -> Any:
+            return self._vals.get(prop)
+
+        def getPropertyState(self, prop: str) -> _State:
+            return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
+            reset_props.extend(names)
+
+    para_body = _Para(
+        {**base_vals, "CharHeight": 20.0, "CharPosture": "OBLIQUE", "ParaAdjust": 3},
+        {"CharHeight", "CharPosture", "ParaAdjust"},
+    )
+    walk_cur = MagicMock()
+    walk_cur.getPropertyValue.side_effect = ["Big Lead", "Text body"]
+    walk_cur.gotoNextParagraph.side_effect = [True, False]
+    para_cur = MagicMock()
+    para_cur.createEnumeration.return_value = FakeUnoEnum([para_body])
+    text_obj = MagicMock()
+    text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
+
+    _clear_stamped_style_attrs(model, text_obj, MagicMock(), None, source_style, stamped)
+    assert reset_props == ["CharHeight", "ParaAdjust"]
+    assert text_obj.createTextCursorByRange.call_count == 2
+
+
 def test_drop_leftover_paragraph_joins_at_char_frame_but_keeps_as_char_frame():
     from types import SimpleNamespace
     from plugin.writer.html_import import _drop_leftover_paragraph, non_text_portion_type
@@ -3443,3 +3556,24 @@ def test_check_bookmark_edit_hazard_point_bookmark_and_clipped_range():
     with pytest.raises(ToolExecutionError) as exc_info:
         html_import._check_bookmark_edit_hazard(whole_parsed, 0, 3, "")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
+    """Cleanup failure on the left marker must not mask an active error or skip the right marker."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    right_mark = MagicMock()
+    right_mark.getString.return_value = "\u200b"
+    guard = html_import._IsolateInlineImportCursor(MagicMock(), MagicMock(), MagicMock())
+    guard._mode = "bracket"
+    guard._right_mark = right_mark
+
+    with (
+        patch("plugin.writer.html_import._insert_start_from_anchor", side_effect=RuntimeError("boom")),
+        pytest.raises(ToolExecutionError),
+        guard,
+    ):
+        raise ToolExecutionError("fail")
+
+    right_mark.setString.assert_called_once_with("")
