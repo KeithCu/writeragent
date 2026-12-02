@@ -1117,27 +1117,27 @@ def _with_fix_hint(message: str) -> tuple[str, str]:
     return f"{message.rstrip('.')} — {hint}", hint
 
 
-def _static_rejection_traceback(message: str, code: str, *, filename: str) -> str:
-    """Build a <sandbox> traceback when pre-execution AST validation rejects *code*.
+def _static_rejection_traceback(message: str, *, filename: str) -> str:
+    """Build a <sandbox> traceback from a cached static AST rejection *message*.
 
     The pre-check fails before evaluation, so there are no live user frames for
     ``local_python_executor._format_user_frames``; ``evaluate_python_code``
     (in contrib) raises ``InterpreterError(hot.error)`` as a plain string, so we
-    recover the line number via ``rejection_lineno``.
+    recover the line number via ``rejection_lineno`` and read the source line
+    from the cached rejection message.
     """
     lineno = rejection_lineno(message)
     if lineno is None:
         return ""
-    first_line = message.splitlines()[0] if message else ""
-    lines = code.splitlines()
-    source_line = lines[lineno - 1].strip() if 1 <= lineno <= len(lines) else ""
+    first_line, _unused, source_line = message.partition("\n")
+    source_line = source_line.strip()
     tb_lines = [
         "Traceback (most recent call last):",
         f'  File "{filename}", line {lineno}, in <module>',
     ]
     if source_line:
         tb_lines.append(f"    {source_line}")
-    tb_lines.append(f"InterpreterError: {first_line}" if first_line else "InterpreterError")
+    tb_lines.append(f"InterpreterError: {first_line}")
     return "\n".join(tb_lines)
 
 
@@ -1261,7 +1261,7 @@ def _run_on_executor(
         raw_message = str(e)
         user_tb = e.user_traceback
         if not user_tb:
-            user_tb = _static_rejection_traceback(raw_message, code, filename=filename)
+            user_tb = _static_rejection_traceback(raw_message, filename=filename)
             if user_tb:
                 # Keep the message to the single header line since user_tb already carries the source line.
                 raw_message = raw_message.splitlines()[0]

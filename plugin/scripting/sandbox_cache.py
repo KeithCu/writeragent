@@ -59,7 +59,7 @@ _MAX_CACHED_SOURCE_CHARS = 65536
 
 @deal.pre(lambda module, authorized_imports: _deal_sandbox_imports_ok(authorized_imports))
 @deal.post(lambda result: result is None or (isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str)))
-def _validate_sandbox_ast(
+def validate_sandbox_ast(
     module: ast.Module,
     authorized_imports: Sequence[str],
 ) -> tuple[str, int | None] | None:
@@ -102,22 +102,6 @@ def _validate_sandbox_ast(
     return None
 
 
-@deal.pre(lambda module, authorized_imports: _deal_sandbox_imports_ok(authorized_imports))
-@deal.post(lambda result: result is None or isinstance(result, str))
-def validate_sandbox_ast(
-    module: ast.Module,
-    authorized_imports: Sequence[str],
-) -> str | None:
-    """Return an error message if *module* violates sandbox policy, else ``None``.
-
-    Message-only wrapper over ``_validate_sandbox_ast`` for callers and tests
-    that do not need the structured line number.
-    """
-    # crosshair: off
-    rejection = _validate_sandbox_ast(module, authorized_imports)
-    return rejection[0] if rejection is not None else None
-
-
 @dataclass(frozen=True)
 class HotEntry:
     """Cached parse + static validation for one code + import-policy key."""
@@ -157,6 +141,7 @@ def _cache_key(
 
 
 _LINE_NUMBER_RE = re.compile(r" on line (\d+)\.")
+_PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
 def rejection_lineno(message: str) -> int | None:
@@ -206,12 +191,13 @@ def _build_entry(
                 error=f"Code parsing failed due to: {type(exc).__name__}: {exc}",
             )
         compile(module, "<sandbox>", "exec", dont_inherit=True)
-        rejection = _validate_sandbox_ast(module, authorized_imports)
+        rejection = validate_sandbox_ast(module, authorized_imports)
         if rejection is None:
             return HotEntry(module=module, error=None)
         msg, lineno = rejection
         if lineno is not None:
-            lines = code.splitlines()
+            # str.splitlines also breaks on form feed and Unicode separators, which CPython's tokenizer does not count as line ends.
+            lines = _PHYSICAL_LINE_END_RE.split(code)
             if 1 <= lineno <= len(lines):
                 msg = _format_line_context(msg, lines[lineno - 1])
         return HotEntry(module=module, error=msg)

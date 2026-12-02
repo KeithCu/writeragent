@@ -120,8 +120,7 @@ def test_fresh_namespace_after_hot_cache_hit() -> None:
 def test_validate_sandbox_ast_rejects_global() -> None:
     module = ast.parse("global x\nresult = 1")
     err = validate_sandbox_ast(module, list(BASE_BUILTIN_MODULES))
-    assert err is not None
-    assert "Global is not supported on line 1." == err
+    assert err == ("Global is not supported on line 1.", 1)
 
     entry = get_hot_entry("y = 1\nglobal x\nresult = 2", list(BASE_BUILTIN_MODULES))
     assert entry.error is not None
@@ -139,13 +138,13 @@ def test_validate_sandbox_ast_writeragent_star_still_blocks_secrets() -> None:
     allowed = ["writeragent.*", "plugin.scripting.analysis", "duckdb", "duckdb.*"]
     config_err = validate_sandbox_ast(ast.parse("import writeragent.framework.config"), allowed)
     assert config_err is not None
-    assert "writeragent.framework.config" in config_err
+    assert "writeragent.framework.config" in config_err[0]
     llm_err = validate_sandbox_ast(
         ast.parse("from writeragent.framework.client.llm_client import LlmClient"),
         allowed,
     )
     assert llm_err is not None
-    assert "llm_client" in llm_err
+    assert "llm_client" in llm_err[0]
     assert validate_sandbox_ast(
         ast.parse("from writeragent.scripting.analysis import run_analysis"),
         allowed,
@@ -159,7 +158,7 @@ def test_validate_sandbox_ast_allows_future_and_collections_abc() -> None:
     assert validate_sandbox_ast(ast.parse("from __future__ import annotations\nresult = 1\n"), imports) is None
     assert validate_sandbox_ast(ast.parse("import collections.abc\n"), imports) is None
     assert validate_sandbox_ast(ast.parse("from collections.abc import Mapping\n"), imports) is None
-    assert validate_sandbox_ast(ast.parse("import subprocess\n"), ["*"]) == "Import of subprocess is not allowed."
+    assert validate_sandbox_ast(ast.parse("import subprocess\n"), ["*"]) == ("Import of subprocess is not allowed.", None)
 
 
 def test_recursion_error_is_parse_error() -> None:
@@ -263,9 +262,9 @@ def test_blocked_entries_fit_cache_key() -> None:
 
 def test_validate_sandbox_ast_rejects_importfrom_forbidden_dunder() -> None:
     imports = list(BASE_BUILTIN_MODULES)
-    assert validate_sandbox_ast(ast.parse("from re import __loader__"), imports) == "Forbidden access to dunder attribute: __loader__"
-    assert validate_sandbox_ast(ast.parse("from re import __spec__"), imports) == "Forbidden access to dunder attribute: __spec__"
-    assert validate_sandbox_ast(ast.parse("from re import __dict__"), imports) == "Forbidden access to dunder attribute: __dict__"
+    assert validate_sandbox_ast(ast.parse("from re import __loader__"), imports) == ("Forbidden access to dunder attribute: __loader__", None)
+    assert validate_sandbox_ast(ast.parse("from re import __spec__"), imports) == ("Forbidden access to dunder attribute: __spec__", None)
+    assert validate_sandbox_ast(ast.parse("from re import __dict__"), imports) == ("Forbidden access to dunder attribute: __dict__", None)
     assert validate_sandbox_ast(ast.parse("from re import __version__"), imports) is None
     assert validate_sandbox_ast(ast.parse("from collections.abc import Mapping"), imports) is None
 
@@ -326,7 +325,7 @@ def test_all_ast_stmt_and_expr_subclasses_covered() -> None:
         instance.lineno = 1
         mod = ast.Module(body=[cast("ast.stmt", instance)], type_ignores=[])
         err = validate_sandbox_ast(mod, imports)
-        assert err is not None and f"{node_cls.__name__} is not supported" in err
+        assert err is not None and f"{node_cls.__name__} is not supported" in err[0]
 
 
 @pytest.mark.verification
@@ -350,7 +349,7 @@ def test_validate_sandbox_ast_forbidden_dunder(value, value_2) -> None:
     module = ast.parse(code)
     error = validate_sandbox_ast(module, ["math"])
     assert error is not None
-    assert value_2 in error
+    assert value_2 in error[0]
 
 
 @pytest.mark.verification
@@ -370,7 +369,7 @@ def test_validate_sandbox_ast_forbidden_dunder_attributes(attr: str) -> None:
     module = ast.parse(f"x = obj.{attr}")
     error = validate_sandbox_ast(module, ["math"])
     assert error is not None
-    assert "Forbidden access to dunder attribute" in error
+    assert "Forbidden access to dunder attribute" in error[0]
 
 
 @pytest.mark.verification
@@ -389,19 +388,35 @@ def test_import_failure_messages_short_and_hide_blocklist():
     token = SANDBOX_BLOCKED_MODULES.set(frozenset({"os"}))
     try:
         err_import = validate_sandbox_ast(ast.parse("import os"), allowed)
-        assert err_import == "Import of os is not allowed."
-        assert "duckdb" not in err_import
-        assert "Authorized imports" not in err_import
+        assert err_import == ("Import of os is not allowed.", None)
+        assert "duckdb" not in err_import[0]
+        assert "Authorized imports" not in err_import[0]
 
         err_from = validate_sandbox_ast(ast.parse("from os import path"), allowed)
-        assert err_from == "Import from os is not allowed."
-        assert "duckdb" not in err_from
-        assert "Authorized imports" not in err_from
+        assert err_from == ("Import from os is not allowed.", None)
+        assert "duckdb" not in err_from[0]
+        assert "Authorized imports" not in err_from[0]
     finally:
         SANDBOX_BLOCKED_MODULES.reset(token)
 
     err_rel = validate_sandbox_ast(ast.parse("from . import helper"), allowed)
-    assert err_rel == "Relative imports are not allowed."
+    assert err_rel == ("Relative imports are not allowed.", None)
 
     err_rel_dotted = validate_sandbox_ast(ast.parse("from .numpy import foo"), allowed)
-    assert err_rel_dotted == "Relative imports are not allowed."
+    assert err_rel_dotted == ("Relative imports are not allowed.", None)
+
+
+def test_blocked_statement_context_uses_python_physical_lines() -> None:
+    imports = list(BASE_BUILTIN_MODULES)
+    assert (
+        get_hot_entry("s = 'a\u2028b'\nglobal x", imports).error
+        == "Global is not supported on line 2.\nglobal x"
+    )
+    assert (
+        get_hot_entry("x = 1\n\x0cy = 2\nglobal z", imports).error
+        == "Global is not supported on line 3.\nglobal z"
+    )
+    assert (
+        get_hot_entry("x = 1\rglobal z", imports).error
+        == "Global is not supported on line 2.\nglobal z"
+    )
