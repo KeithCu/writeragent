@@ -12,6 +12,7 @@ import, and resolves/applies paragraph styles via UNO after import.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import difflib
 import html as html_mod
 import logging
 import re
@@ -609,16 +610,44 @@ def decode_complete_character_references(text: str) -> str:
 
 
 def normalize_character_references(text: str) -> str:
-    """Decode complete character references, keeping < > & " ' escaped so escaped markup stays text.
+    """Decode complete character references, keeping < > & " ' and \\ escaped so escaped markup and literal backslashes stay text.
 
     Needed because ``&#36;`` must become ``$`` before math detection (``R&#36;5.000,00``),
-    StarWriter prints HTML5-only names such as ``&check;`` literally, and a full decode would
-    turn ``&lt;table&gt;`` into a live table. Incomplete references like ``&sect 2o`` and bare
-    ``&`` in ``Banco & Cia`` are left untouched.
+    StarWriter prints HTML5-only names such as ``&check;`` literally, a full decode would
+    turn ``&lt;table&gt;`` into a live table, and keeping ``&#92;`` escaped prevents
+    ``expand_escapes`` and TeX math segmentation from reinterpreting existing ``\\n``,
+    ``\\t``, ``\\(``, or ``\\[`` emitted by ``get_content``. Incomplete references like
+    ``&sect 2o`` and bare ``&`` in ``Banco & Cia`` are left untouched.
     """
     if "&" not in text:
         return text
-    return _COMPLETE_ENTITY_RE.sub(lambda m: html_mod.escape(html_mod.unescape(m.group(0))), text)
+
+    def _keep_special(m: re.Match[str]) -> str:
+        ch = html_mod.unescape(m.group(0))
+        return "&#92;" if ch == "\\" else html_mod.escape(ch)
+
+    return _COMPLETE_ENTITY_RE.sub(_keep_special, text)
+
+
+def protect_existing_escapes(content: str, old_content: str) -> str:
+    """Escape ``\\n``, ``\\t``, ``\\(``, and ``\\[`` in parts of *content* echoed unchanged from *old_content*.
+
+    Plain-text search edits often carry existing document text (such as a Windows path
+    ``C:\\new\\table.txt`` or literal ``\\(x\\)``) alongside the actual edit; turning
+    unchanged backslashes into ``&#92;`` lets ``expand_escapes`` and TeX segmentation
+    act only on new escapes the caller wrote, while StarWriter import or
+    ``decode_complete_character_references`` restores the literal backslash.
+    """
+    if "\\" not in content or "\\" not in old_content:
+        return content
+    out: list[str] = []
+    matcher = difflib.SequenceMatcher(None, old_content, content, autojunk=False)
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        seg = content[j1:j2]
+        if tag == "equal" and "\\" in seg:
+            seg = xhtml_post.escape_literal_backslashes(seg)
+        out.append(seg)
+    return "".join(out)
 
 
 def expand_escapes(text: str) -> str:

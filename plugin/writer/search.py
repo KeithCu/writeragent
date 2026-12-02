@@ -315,6 +315,9 @@ def normalize_search_string_for_find(s: str) -> str:
     return re_mod.sub(HORIZONTAL_SPACE_CLASS + "+", " ", normalize_linebreaks(s)).strip()
 
 
+_BACKSLASH_ENTITY_RE = re_mod.compile(r"&#(?:92|[xX]0*5[cC]);")
+
+
 def prepare_old_content(raw: Any) -> str:
     """Normalize old_content needle: strip tags, collapse horizontal whitespace, preserve newlines."""
     if raw is None:
@@ -323,6 +326,8 @@ def prepare_old_content(raw: Any) -> str:
     if not text:
         return ""
     plain = html_import.plain_text_if_markup(text)
+    if "&#" in plain:
+        plain = _BACKSLASH_ENTITY_RE.sub(r"\\", plain)
     return normalize_search_string_for_find(plain)
 
 

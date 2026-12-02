@@ -1337,6 +1337,9 @@ class ApplyDocumentContent(ToolBase):
         if target in ("beginning", "end", "selection") and content.strip() == "":
             return self._tool_error("content is empty; nothing was inserted.", code="INVALID_PARAM")
 
+        if target == "search" and position == "replace" and old_content and not kwargs.get("regex"):
+            content = html_import_styles.protect_existing_escapes(content, str(old_content))
+
         # Plain anchor text with newlines is imported as new paragraphs so existing character-level
         # styles and headings across the span do not bleed into the new text. Single-line plain
         # anchor text remains unwrapped so mid-paragraph edits stay on the inline path without splitting

@@ -48,6 +48,7 @@ from plugin.framework.uno_context import create_property_value, get_desktop, lo_
 from plugin.writer.math.math_mml_export import (
     OBJECT_REPLACEMENT,
     inject_exported_math_tex,
+    is_display_math_paragraph,
     portion_math_embed,
     substitute_math_placeholders,
 )
@@ -709,6 +710,7 @@ def _offset_window(start: int, end: int) -> tuple[Callable[[Any], bool], _Window
 
 
 def _copy_formula_runs(
+    para: Any,
     portions: list[tuple[Any, str]],
     trim_start: int,
     trim_end: int,
@@ -718,8 +720,8 @@ def _copy_formula_runs(
     math_records: list[tuple[str, str, bool]],
 ) -> None:
     """Copy formula, graphic, and text runs into *temp_text*, recording placeholders."""
-    # Standalone formula: paragraph has no other visible text.
-    display_block = not any(
+    # Standalone centered formula: paragraph is centered and has no other visible text.
+    display_block = is_display_math_paragraph(para) and not any(
         chunk.strip() and chunk != OBJECT_REPLACEMENT and not portion_math_embed(p)
         for p, chunk in portions
     )
@@ -831,7 +833,7 @@ def _copy_window_to_scratch(
             range_copy.clone_window_objects(model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
         else:
             _copy_formula_runs(
-                portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records
+                el, portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records
             )
             if trim_start == 0:
                 range_copy.clone_graphics(el, temp_doc, temp_text, temp_cursor, deletions)
@@ -879,6 +881,17 @@ def _list_paragraph_ids(model: Any) -> list[tuple[str, str | None]]:
     return result
 
 
+def _doc_has_tab(doc: Any) -> bool | None:
+    """True when any body or table paragraph in *doc* contains a tab, False when none, None on failure."""
+    def _scan() -> bool:
+        for para, _state in iter_xtext_paragraphs(doc.getText(), DeletionState()):
+            if "\t" in (uno_read(lambda: para.getString(), "") or ""):
+                return True
+        return False
+
+    return best_effort(_scan, "_doc_has_tab: paragraph walk failed", None)
+
+
 def _export_semantic(
     doc: Any,
     *,
@@ -904,6 +917,9 @@ def _export_semantic(
         maps = _autostyle_maps(doc, fodt)
     else:
         maps = _AutostyleMaps()
+    has_tabs = maps.has_tabs
+    if has_tabs is None and ("\xa0 " * 4) in xhtml:
+        has_tabs = _doc_has_tab(doc)
     # Empty-string entries in list_styles are only markers that block the parent fallback;
     # only walk live_doc when at least one style maps to a named UNO list style.
     list_paragraphs = (
@@ -918,7 +934,7 @@ def _export_semantic(
             maps.overrides,
             maps.list_styles,
             list_restarts=maps.list_restarts,
-            has_tabs=maps.has_tabs,
+            has_tabs=has_tabs,
             list_paragraphs=list_paragraphs,
         ),
         maps.has_ruby,

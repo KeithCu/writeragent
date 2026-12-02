@@ -80,7 +80,7 @@ Each operation has one `@native_test` (`test_roundtrip_{full,paragraph,list,span
 - `AT_CHAR_SPLIT`: a selected paragraph holding a character-anchored image is written back with an extra empty paragraph.
 - `STRIKE`: strikethrough is dropped on read.
 - `SUPERSCRIPT`: superscript is dropped on read.
-- `TAB`: a tab in unformatted text reads back as a no-break space.
+- `TAB`: fixed on HEAD (`_SemanticTransformer` restores all three `odf2xhtml` tab shapes, including `mode="tabHandling"` spans in body, cells, and headers/footers; direct `ParaTabStops` stay tracked under paragraph-property preservation).
 - `PARA_WIDE_CHAR`: formatting over a whole paragraph reads back only in `data-lo-para`, which writes do not apply.
 - `NON_ASCII_STYLE`: a style name with non-ASCII letters reads back without `data-lo-style`.
 - `ADJACENT_IDS`: adjacent lists with separate list ids are written back as one list.

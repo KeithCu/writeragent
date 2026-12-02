@@ -1654,3 +1654,17 @@ def test_store_with_hidden_deletions_noop_on_25_8_plus():
 
     doc.storeToURL.assert_called_once_with("file:///tmp/x.fodt", ())
     doc.setPropertyValue.assert_not_called()
+
+
+def test_doc_has_tab_distinguishes_spaces_from_tabs():
+    from plugin.writer import html_export as hx
+    from tests.testing_utils import FakeUnoEnum, FakeUnoPara, FakeUnoPortion
+
+    def _doc_with(*lines: str) -> MagicMock:
+        paras = [FakeUnoPara([FakeUnoPortion("Text", line)]) for line in lines]
+        doc = MagicMock()
+        doc.getText.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum(paras)
+        return doc
+
+    assert hx._doc_has_tab(_doc_with("        eight leading spaces")) is False
+    assert hx._doc_has_tab(_doc_with("alpha", "name\tvalue")) is True

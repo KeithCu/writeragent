@@ -1753,6 +1753,8 @@ def test_escape_for_lo_regex_escapes_regex_metacharacters():
 def test_prepare_old_content_strips_tags_and_preserves_newlines():
     assert prepare_old_content("<p>Hello <b>World</b></p>") == "Hello World"
     assert prepare_old_content("<p>Hello</p><p>World</p>") == "Hello\nWorld"
+    assert prepare_old_content("C:&#92;new&#92;table.txt") == "C:\\new\\table.txt"
+    assert prepare_old_content("write &#x5c;(x\\) inline") == "write \\(x\\) inline"
     assert prepare_old_content(None) == ""
     assert prepare_old_content("   ") == ""
 
