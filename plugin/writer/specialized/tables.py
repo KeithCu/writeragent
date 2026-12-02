@@ -26,7 +26,6 @@ from plugin.doc.text_helpers import (
     TrackedDeletions,
     bounds_cover,
     get_string_without_tracked_deletions,
-    iter_elements,
     normalize_linebreaks,
     redline_endpoints,
 )
@@ -66,7 +65,7 @@ from ..table_nesting import (
     host_paragraphs,
     set_host_paragraphs,
 )  # range_copy/table_nesting also ship in LibrePy and must not import this module.
-from ..target_resolver import request_selection_range
+from ..target_resolver import leading_tables, request_selection_range
 
 log = logging.getLogger("writeragent.writer.specialized.tables")
 
@@ -877,8 +876,8 @@ def _leading_tables(doc: Any) -> list[Any]:
     """Return leading body TextTables; a table inside a section stops the walk because ``replace_full_document`` deletes that section whole."""
     return list(
         itertools.takewhile(
-            lambda el: supports_service(el, "com.sun.star.text.TextTable") and el.getPropertyValue("TextSection") is None,
-            iter_elements(doc.getText().createEnumeration()),
+            lambda t: t.getPropertyValue("TextSection") is None,
+            leading_tables(doc.getText()),
         )
     )
 

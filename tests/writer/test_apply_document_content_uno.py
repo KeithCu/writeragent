@@ -4940,6 +4940,55 @@ def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
+    """full_document refuses formatted leading tables (body or section) and keeps a first-paragraph break."""
+    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    # 1. Leading formula table in the body is refused and survives.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "After table")])
+    lead_tbl = insert_named_table(doc, "LeadCalc", 1, 2, {"A1": "10", "B1": "20"}, at=text.getStart())
+    lead_tbl.getCellByName("A1").setValue(10.0)
+    lead_tbl.getCellByName("B1").setFormula("=<A1>*2")
+    res_lead = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_lead.get("code") == "OBJECT_IN_REPLACE_RANGE", res_lead
+    assert "LeadCalc" in res_lead.get("message", ""), res_lead
+    assert "LeadCalc" in list(doc.getTextTables().getElementNames())
+
+    # 2. Leading formula table inside a plain section is refused and survives.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "In section"), ("Standard", "Tail")])
+    first_para = body_paragraphs(text)[0]
+    sec_cur = text.createTextCursorByRange(first_para.getStart())
+    sec_cur.gotoRange(first_para.getEnd(), True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("Plain")
+    text.insertTextContent(sec_cur, sec, True)
+    sec_tbl = insert_named_table(
+        doc, "LeadSecCalc", 1, 2, {"A1": "10", "B1": "20"}, at=body_paragraphs(text)[0].getStart()
+    )
+    sec_tbl.getCellByName("A1").setValue(10.0)
+    sec_tbl.getCellByName("B1").setFormula("=<A1>*2")
+    res_sec = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
+    assert res_sec.get("code") == "OBJECT_IN_REPLACE_RANGE", res_sec
+    assert "LeadSecCalc" in res_sec.get("message", ""), res_sec
+    assert "LeadSecCalc" in list(doc.getTextTables().getElementNames())
+
+    # 3. Direct BreakType=PAGE_BEFORE on the first paragraph succeeds and survives full_document.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "First"), ("Standard", "Second")])
+    body_paragraphs(text)[0].setPropertyValue("BreakType", PAGE_BEFORE)
+    res_first_brk = tool.execute(tctx, target="full_document", content="<p>NEW</p><p>two</p>")
+    assert res_first_brk.get("status") == "ok", res_first_brk
+    assert body_paragraphs(text)[0].getPropertyValue("BreakType") == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_full_document_numbering_lost_warns_when_labels_change_uno(ctx, doc):
     """HEADINGS-03: NUMBERING_LOST warns when an unnumbered heading gains a number on full_document."""
     from plugin.writer.get_document_content import GetDocumentContent

@@ -42,7 +42,7 @@ from plugin.writer.edit_review import (
     attach_edited_context,
     next_agent_edit_undo_title,
 )
-from plugin.writer.target_resolver import covering_cursors, request_insert_range
+from plugin.writer.target_resolver import covering_cursors, leading_tables, request_insert_range
 from plugin.doc.compound_undo import commit_or_rollback
 from plugin.writer.record_changes import inside_insertion_by, is_recording_changes, redline_spans
 from plugin.writer.review_scan import document_has_tracked_deletions
@@ -1498,8 +1498,8 @@ class ApplyDocumentContent(ToolBase):
                     full_document=True,
                     recurse_tables=True,
                     include_paragraph_anchored=True,
-                    include_first_break=True,
                     check_table_formatting=True,
+                    tables=leading_tables(ctx.doc.getText()),
                 )
                 if obj_lock is not None:
                     raise ToolExecutionError(obj_lock.message, code=obj_lock.code)

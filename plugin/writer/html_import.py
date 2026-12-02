@@ -818,7 +818,7 @@ _PARA_ADJUST_START = 5  # SvxAdjust::ParaStart (include/editeng/svxenum.hxx:79)
 _IMPORT_DEFAULT_BORDER = 18  # 0.18 mm (~0.5 pt) thin line set by TextTable.initialize
 
 
-def _direct_page_break(elem: Any, *, include_page_desc: bool = True) -> tuple[str, str] | None:
+def _direct_page_break(elem: Any) -> tuple[str, str] | None:
     """Return ``("break", value)`` or ``("page", name)`` when *elem* has a direct break or page style.
 
     Paragraphs inherit ``BreakType`` and ``PageDescName`` from their style (``SwXParagraph`` reads
@@ -835,15 +835,14 @@ def _direct_page_break(elem: Any, *, include_page_desc: bool = True) -> tuple[st
         bt = uno_read(lambda: elem.getPropertyValue("BreakType").value, "")
         if isinstance(bt, str) and bt in _BLOCKING_BREAK_TYPES:
             return ("break", bt)
-    if include_page_desc:
-        pd_direct = (
-            not has_state
-            or uno_read(lambda: elem.getPropertyState("PageDescName").value, "") == "DIRECT_VALUE"
-        )
-        if pd_direct:
-            pd = uno_read(lambda: elem.getPropertyValue("PageDescName"), "")
-            if isinstance(pd, str) and pd:
-                return ("page", pd)
+    pd_direct = (
+        not has_state
+        or uno_read(lambda: elem.getPropertyState("PageDescName").value, "") == "DIRECT_VALUE"
+    )
+    if pd_direct:
+        pd = uno_read(lambda: elem.getPropertyValue("PageDescName"), "")
+        if isinstance(pd, str) and pd:
+            return ("page", pd)
     return None
 
 
@@ -1144,7 +1143,6 @@ def _inventory_range_portions(
     *,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
-    include_first_break: bool = False,
     check_table_formatting: bool = False,
 ) -> list[RangeObject]:
     """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
@@ -1168,10 +1166,10 @@ def _inventory_range_portions(
     single_para = len(elems) == 1 and not supports_service(elems[0], "com.sun.star.text.TextTable")
     out: list[RangeObject] = []
     for idx, elem in enumerate(elems):
-        if idx > 0 or include_first_break:
-            # First-block PageDescName survives replace_full_document via the leading-paragraph copy,
-            # and first-block layout in multi-block replaces is kept by first_block_keeps_layout.
-            brk = _direct_page_break(elem, include_page_desc=idx > 0)
+        if idx > 0:
+            # Breaks are checked from the second element onward because the first block keeps its
+            # host paragraph's break and page style across replace_full_document and multi-block replaces.
+            brk = _direct_page_break(elem)
             if brk is not None:
                 kind_tag, val = brk
                 label = f"page/column break ({val})" if kind_tag == "break" else f"page-style break ({val!r})"
@@ -1218,7 +1216,6 @@ def inventory_range_objects(
     check_portions: bool = True,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
-    include_first_break: bool = False,
     check_table_formatting: bool = False,
 ) -> list[RangeObject]:
     """Return every non-text object and section hazard held by *text_range* in order.
@@ -1227,10 +1224,9 @@ def inventory_range_objects(
     ``old_content``, regex, selection, ``full_document``, and ``table_set_cell``) and table
     empty-cell checks. Pass ``include_paragraph_anchored=True`` to also list ``AT_PARAGRAPH``
     objects via ``SwXParagraph::createContentEnumeration``. Direct page/column/page-style
-    breaks are collected from the second element onward (the first block keeps its host
-    paragraph's layout via ``first_block_keeps_layout``, and its ``PageDescName`` survives
-    ``replace_full_document``); pass ``include_first_break=True`` to also check ``BreakType``
-    on the first element, and ``check_table_formatting=True`` to include formatted tables.
+    breaks are checked from the second element onward because the first block keeps its host
+    paragraph's break and page style; pass ``check_table_formatting=True`` to include formatted
+    tables.
     """
     items: list[RangeObject] = []
     if check_sections:
@@ -1241,7 +1237,6 @@ def inventory_range_objects(
                 text_range,
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
-                include_first_break=include_first_break,
                 check_table_formatting=check_table_formatting,
             )
         )
@@ -1358,8 +1353,8 @@ def range_replace_lock(
     check_sections: bool = True,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
-    include_first_break: bool = False,
     check_table_formatting: bool = False,
+    tables: Sequence[Any] = (),
     full_document: bool = False,
     replacing: bool = True,
 ) -> EditLock | None:
@@ -1369,7 +1364,8 @@ def range_replace_lock(
     reported with their dedicated codes (``DOCUMENT_INDEX``, ``HIDDEN_SECTION``,
     ``PROTECTED_SECTION``, ``LINKED_SECTION``, ``SECTION_BOUNDARY``); inline objects, direct
     breaks, and (when ``check_table_formatting=True``) formatted tables that *content* does not
-    carry back are refused with *code* naming every distinct object found.
+    carry back are refused with *code* naming every distinct object found. Tables in *tables* are
+    checked whole for formatting, for callers whose ranges cover only those tables' cells.
     Fields and formulas are matched per instance because import recreates one object per
     carried span or formula; ruby stays a boolean because Writer reports both a start and an
     end ``Ruby`` portion per annotation.
@@ -1384,10 +1380,13 @@ def range_replace_lock(
                 check_portions=True,
                 recurse_tables=recurse_tables,
                 include_paragraph_anchored=include_paragraph_anchored,
-                include_first_break=include_first_break,
                 check_table_formatting=check_table_formatting,
             )
         )
+    for tbl in tables:
+        tbl_obj = _table_formatting_object(tbl)
+        if tbl_obj is not None:
+            objects.append(tbl_obj)
     if not objects:
         return None
     if check_sections:

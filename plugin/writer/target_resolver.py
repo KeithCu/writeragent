@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
@@ -34,6 +35,20 @@ def covering_cursors(text: Any) -> Iterator[Any]:
             return
         for name in el.getCellNames():
             yield from covering_cursors(el.getCellByName(name))
+
+
+def leading_tables(text: Any) -> list[Any]:
+    """Return leading top-level ``TextTable`` elements at the start of *text*'s enumeration.
+
+    These are the tables whose cells ``covering_cursors`` covers instead of the table element.
+    Tables inside a section are included.
+    """
+    return list(
+        itertools.takewhile(
+            lambda el: el.supportsService("com.sun.star.text.TextTable"),
+            iter_elements(text.createEnumeration()),
+        )
+    )
 
 
 def _span_cursor(rng: Any, fail: str) -> Any:

@@ -3484,12 +3484,3 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
         ("formatted_table", "FeesTable"),
         ("page_break", "Landscape"),
     ]
-
-    with_first = html_import.inventory_range_objects(
-        None, rng, check_sections=False, include_first_break=True, check_table_formatting=True,
-    )
-    assert [(o.kind, o.name) for o in with_first] == [
-        ("page_break", "PAGE_BEFORE"),
-        ("formatted_table", "FeesTable"),
-        ("page_break", "Landscape"),
-    ]
