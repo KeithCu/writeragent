@@ -1299,6 +1299,10 @@ def test_bookmark_ranges_across_and_ending_in_deleted_paragraphs():
         '<text:p><text:bookmark-start text:name="EndsInDel"/>Live lead.</text:p>'
         f'<text:p>{DELETED_MARK}<text:bookmark-end text:name="EndsInDel"/></text:p>'
         "<text:p>After deleted.</text:p>"
+        "<text:list>"
+        '<text:list-item><text:p><text:bookmark-start text:name="EndsInDelLi"/>Item one.</text:p></text:list-item>'
+        f'<text:list-item><text:p>{DELETED_MARK}<text:bookmark-end text:name="EndsInDelLi"/></text:p></text:list-item>'
+        "</text:list>"
         "</office:text></office:body></office:document>"
     )
     xhtml = (
@@ -1310,6 +1314,10 @@ def test_bookmark_ranges_across_and_ending_in_deleted_paragraphs():
         '<p><a id="EndsInDel"/>Live lead.</p>'
         f"<p>{DELETED_MARK}</p>"
         "<p>After deleted.</p>"
+        "<ol>"
+        '<li><p><a id="EndsInDelLi"/>Item one.</p></li>'
+        f"<li><p>{DELETED_MARK}</p></li>"
+        "</ol>"
         "</body></html>"
     )
     out = xhtml_to_semantic_html(xhtml, bookmark_ranges=parse_fodt_bookmark_ranges(fodt))
@@ -1321,6 +1329,11 @@ def test_bookmark_ranges_across_and_ending_in_deleted_paragraphs():
     assert (
         '<p><a id="EndsInDel"/>Live lead.<span data-lo-bookmark-end="EndsInDel"/></p>'
         "<p>After deleted.</p>"
+    ) in out, out
+    # Ending inside a wholly struck list item rescues the end marker onto the prior item's
+    # paragraph AND still drops the emptied <li> without leaving an empty <li></li>.
+    assert (
+        '<ol><li><p><a id="EndsInDelLi"/>Item one.<span data-lo-bookmark-end="EndsInDelLi"/></p></li></ol>'
     ) in out, out
 
 

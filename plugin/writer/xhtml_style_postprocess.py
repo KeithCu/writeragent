@@ -698,7 +698,13 @@ class _BookmarkEndTracker:
             )
         )
 
-    def _flush_ready(self, out: list[str], *, at_para_end: bool = False) -> None:
+    def _flush_ready(
+        self,
+        out: list[str],
+        *,
+        at_para_end: bool = False,
+        insert_at: int | None = None,
+    ) -> None:
         if not self._active:
             return
         done_indices: list[int] = []
@@ -707,11 +713,17 @@ class _BookmarkEndTracker:
                 continue
             if at_para_end or (not bm.at_para_end and bm.remaining_chars <= 0):
                 done_indices.append(idx)
+        pos = insert_at
         for idx in reversed(done_indices):
             bm = self._active.pop(idx)
             end_tag = _bookmark_end_tag(bm.name)
-            self._emitted.append((len(out), bm.start_out, end_tag))
-            out.append(end_tag)
+            if pos is None:
+                self._emitted.append((len(out), bm.start_out, end_tag))
+                out.append(end_tag)
+            else:
+                self._emitted.append((pos, bm.start_out, end_tag))
+                out.insert(pos, end_tag)
+                pos += 1
 
     def _advance(self, count: int, out: list[str]) -> None:
         if not self._active or self._skip_depth > 0 or count <= 0:
@@ -725,9 +737,28 @@ class _BookmarkEndTracker:
                 bm.remaining_chars -= count
         self._flush_ready(out)
 
-    def _li_end(self, out: list[str]) -> None:
-        self._flush_ready(out, at_para_end=True)
+    def _li_end(self, out: list[str], insert_at: int) -> None:
+        self._flush_ready(out, at_para_end=True, insert_at=insert_at)
         self._skip_odf_li_nbsp = True
+
+    def _shift_indices(self, idx: int, block_stack: list[_OpenBlock]) -> None:
+        """Shift stored ``out`` indices >= *idx* by +1 after inserting an element at *idx*."""
+        for block in block_stack:
+            if block.start >= idx:
+                block.start += 1
+        for bm in self._active:
+            if bm.start_out >= idx:
+                bm.start_out += 1
+        self._emitted = [
+            (
+                out_idx + 1 if out_idx >= idx else out_idx,
+                start_out + 1 if start_out >= idx else start_out,
+                tag,
+            )
+            for out_idx, start_out, tag in self._emitted
+        ]
+        if self._pending_anchor is not None and self._pending_anchor[1] >= idx:
+            self._pending_anchor = (self._pending_anchor[0], self._pending_anchor[1] + 1)
 
     def emit_text(self, data: str, out: list[str]) -> None:
         if not self._ranges:
@@ -796,18 +827,17 @@ class _BookmarkEndTracker:
         self._skip_odf_li_nbsp = False
         self._advance(1, out)
 
-    def emit_starttag(
+    def on_starttag(
         self,
         t: str,
         attrs: list[tuple[str, str | None]],
-        tag_html: str,
         out: list[str],
         *,
+        tag_index: int,
         is_para_block: bool = False,
         enter_box: bool = False,
     ) -> None:
         if not self._ranges:
-            out.append(tag_html)
             return
         self._pending_anchor = None
         if enter_box:
@@ -816,11 +846,10 @@ class _BookmarkEndTracker:
             self._skip_odf_li_nbsp = False
         if t == "span":
             if _is_odf_li_end(attrs):
-                self._li_end(out)
+                self._li_end(out, tag_index)
             if self._skip_depth > 0 or self._in_heading_num_anchor or _is_non_body_span(attrs):
                 self._skip_depth += 1
             self._heading_just_opened = False
-            out.append(tag_html)
             if self._skip_depth == 0 and _TAB_SPAN_STYLE_RE.search(_attr_value(attrs, "style")):
                 self._advance(1, out)
             return
@@ -829,43 +858,39 @@ class _BookmarkEndTracker:
             if self._heading_just_opened and bm_id.startswith("a_"):
                 self._in_heading_num_anchor = True
             elif bm_id in self._ranges:
-                self._pending_anchor = (bm_id, len(out))
+                self._pending_anchor = (bm_id, tag_index)
         self._heading_just_opened = t in _HEADING_TAG_SET
-        out.append(tag_html)
         if is_para_block:
             self._flush_ready(out)
 
-    def emit_startendtag(
+    def on_startendtag(
         self,
         t: str,
         attrs: list[tuple[str, str | None]],
-        tag_html: str,
         out: list[str],
+        *,
+        tag_index: int,
     ) -> None:
         if not self._ranges:
-            out.append(tag_html)
             return
         self._pending_anchor = None
         self._heading_just_opened = False
         if t == "span" and _is_odf_li_end(attrs):
-            self._li_end(out)
-        start_out = len(out)
-        out.append(tag_html)
+            self._li_end(out, tag_index)
         if t == "a" and not _attr_value(attrs, "href"):
             bm_id = _attr_value(attrs, "id")
             if bm_id in self._ranges:
-                self._activate(bm_id, start_out)
-
-    def close_anchor(self, tag: str, out: list[str]) -> None:
-        self._in_heading_num_anchor = False
-        pending = self._pending_anchor
-        self._pending_anchor = None
-        out.append("</%s>" % tag)
-        if pending is not None:
-            self._activate(pending[0], pending[1])
+                self._activate(bm_id, tag_index)
 
     def on_endtag(self, t: str, *, exit_box: bool = False) -> None:
         if not self._ranges:
+            return
+        if t == "a":
+            self._in_heading_num_anchor = False
+            pending = self._pending_anchor
+            self._pending_anchor = None
+            if pending is not None:
+                self._activate(pending[0], pending[1])
             return
         self._pending_anchor = None
         if t == "span" and self._skip_depth > 0:
@@ -881,6 +906,7 @@ class _BookmarkEndTracker:
         *,
         is_para_block: bool,
         deleted_from: int | None = None,
+        block_stack: list[_OpenBlock] | None = None,
     ) -> None:
         if not self._ranges:
             return
@@ -904,8 +930,14 @@ class _BookmarkEndTracker:
                         bm.remaining_breaks -= 1
                     still_active.append(bm)
                 self._active = still_active
-            for start_out, end_tag in rescued:
+            stack = block_stack if block_stack is not None else []
+            for i, (start_out, end_tag) in enumerate(rescued):
                 idx = _insert_rescued_end(out, start_out, end_tag)
+                if idx < len(out) - 1:
+                    self._shift_indices(idx, stack)
+                    for j in range(i + 1, len(rescued)):
+                        if rescued[j][0] >= idx:
+                            rescued[j] = (rescued[j][0] + 1, rescued[j][1])
                 self._emitted.append((idx, start_out, end_tag))
             return
         if is_para_block:
@@ -1206,8 +1238,15 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._block_stack.append(_OpenBlock(t, len(self._out), is_block=False))
         elif t == "span":
             tag_html = self._rewrite_span(raw, attrs)
-        self._bookmarks.emit_starttag(
-            t, attrs, tag_html, self._out, is_para_block=is_para_block, enter_box=enter_box
+        tag_index = len(self._out)
+        self._out.append(tag_html)
+        self._bookmarks.on_starttag(
+            t,
+            attrs,
+            self._out,
+            tag_index=tag_index,
+            is_para_block=is_para_block,
+            enter_box=enter_box,
         )
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -1217,14 +1256,16 @@ class _SemanticTransformer(HtmlPassthroughParser):
             self._box_next = False
             if self._open:
                 self._open[-1] = "after_box"
-        tag_html = self.get_starttag_text() or ("<%s/>" % tag)
-        self._bookmarks.emit_startendtag(t, attrs, tag_html, self._out)
+        tag_index = len(self._out)
+        self._out.append(self.get_starttag_text() or ("<%s/>" % tag))
+        self._bookmarks.on_startendtag(t, attrs, self._out, tag_index=tag_index)
 
     def handle_endtag(self, tag: str) -> None:
         # crosshair: off
         t = tag.lower()
         if t == "a":
-            self._bookmarks.close_anchor(tag, self._out)
+            self._out.append("</%s>" % tag)
+            self._bookmarks.on_endtag("a")
             return
         if t in BLOCK_TAGS or t in ("div", "table", "tr", "td", "th", "ul", "ol"):
             self._prev_char = ""
@@ -1248,7 +1289,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
             ):
                 del self._out[entry.start:]
                 self._bookmarks.block_closed(
-                    self._out, is_para_block=is_para_block, deleted_from=entry.start
+                    self._out,
+                    is_para_block=is_para_block,
+                    deleted_from=entry.start,
+                    block_stack=self._block_stack,
                 )
                 if self._block_stack:
                     self._block_stack[-1].lost_child = True

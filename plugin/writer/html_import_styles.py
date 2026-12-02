@@ -1559,7 +1559,8 @@ def prepare_bookmarks_for_import(
 
     Names in *struck_bookmarks* (Track Changes on, still sitting on the struck old
     text of the replaced block) are stripped silently so LibreOffice does not mint
-    ``… Copy 1`` without warning that they exist elsewhere.
+    ``… Copy 1`` without warning that they exist elsewhere; the new text carries no
+    bookmark and Accept All drops the old one with the deleted text.
     """
     if not html:
         return PreparedBookmarks(html, [], [])

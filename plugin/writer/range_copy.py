@@ -1041,8 +1041,7 @@ def attach_bookmark(
     if bm is None:
         return False
     bm.setName(name)
-
-    def _insert() -> bool:
+    try:
         if end_range is None:
             bm_text.insertTextContent(start_range, bm, False)
         else:
@@ -1050,8 +1049,10 @@ def attach_bookmark(
             span.gotoRange(end_range.getStart(), True)
             bm_text.insertTextContent(span, bm, True)
         return True
-
-    return best_effort(_insert, f"attach_bookmark: failed for {name!r}", False)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("attach_bookmark: failed for %r", name, exc_info=True)
+        return False
 
 
 def clone_paragraph_bookmarks(
