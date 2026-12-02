@@ -256,7 +256,7 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         "Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. "
         "LibreOffice's BoundRect rounds in its internal units (twips in Writer, 1/100 mm in Draw) with inclusive bounds, so bbox can slightly exceed the set size even with line_style='none', and Writer x/y/width/height round to twips (±1). "
         "For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. "
-        "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays). "
+        "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays); top_level_only=true skips group children; lines and polygons omit text when empty. "
         "Writer pictures, frames and embedded objects are listed without x, y, width or height; "
         "image_get_info and frame_get_info give their size."
     )
@@ -266,6 +266,10 @@ class GetDrawSummary(_AnyDocumentShapeTool):
             "page": DRAW_PAGE_PROPERTY,
             "match": {"type": "string", "description": "Case-sensitive fnmatch glob on shape Name, applied at every depth."},
             "fields": {"type": "array", "items": {"type": "string"}, "description": "Keep only these keys in each row (index always stays)."},
+            "top_level_only": {
+                "type": "boolean",
+                "description": "When true, return only top-level shapes and omit group children (default false).",
+            },
         },
         "required": [],
     }
@@ -274,19 +278,23 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         page, actual_idx = DrawBridge(ctx.doc).resolve_page(kwargs.get("page"), active_page_index=ctx.active_page_index)
         pattern = kwargs.get("match")
         fields = kwargs.get("fields")
+        top_level_only = bool(kwargs.get("top_level_only", False))
         keep = {"index", *fields} if fields is not None else None
         writer = is_writer(ctx.doc)
 
         shapes = []
         for addr, s, _parent in iter_shape_addresses(page):
+            if top_level_only and "." in addr:
+                continue
             shape_name = uno_read(lambda: str(s.Name or ""), "")
             if pattern is not None and not fnmatch.fnmatchcase(shape_name, pattern):
                 continue
             row_index: int | str = int(addr) if "." not in addr else addr
+            shape_type = s.getShapeType()
             info: dict[str, Any] = {
                 "index": row_index,
                 "name": shape_name,
-                "type": s.getShapeType(),
+                "type": shape_type,
             }
             # Writer pictures, frames and embedded objects have no draw-page position (SwXFrame::getPosition in
             # sw/source/core/unocore/unoframe.cxx always throws), so their rows carry no geometry, as in shape_get_tree.
@@ -303,7 +311,10 @@ class GetDrawSummary(_AnyDocumentShapeTool):
             if geom.get("MirroredY") is True:
                 info["flip_v"] = True
             if hasattr(s, "getString"):
-                info["text"] = s.getString()
+                text = s.getString()
+                # Keep empty text on box/text shapes as fill targets, but omit it on point shapes to avoid noise.
+                if text or not _is_point_shape(shape_type):
+                    info["text"] = text
             if keep is not None:
                 info = {k: v for k, v in info.items() if k in keep}
             shapes.append(info)

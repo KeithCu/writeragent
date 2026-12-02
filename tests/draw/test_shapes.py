@@ -2082,21 +2082,33 @@ def test_write_points_draw_writes_points_without_shift():
 def test_get_summary_match_fields_and_shape_count():
     from plugin.draw.shapes import ShapeCount
 
-    def _make_shape(name: str, x: int = 10):
+    def _make_shape(
+        name: str,
+        x: int = 10,
+        shape_type: str = "com.sun.star.drawing.RectangleShape",
+        text: str = "",
+    ):
         s = MagicMock()
         s.Name = name
-        s.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
+        s.getShapeType.return_value = shape_type
         s.getPosition.return_value = MagicMock(X=x, Y=20)
         s.getSize.return_value = MagicMock(Width=100, Height=50)
-        s.getString.return_value = ""
+        s.getString.return_value = text
         s.getPropertyValue.side_effect = KeyError("no prop")
         return s
 
-    s0 = _make_shape("sky_1", 10)
-    s1 = _make_shape("ground_1", 20)
+    s0 = _make_shape("sky_1", 10, text="horizon")
+    s1 = _make_shape("ground_1", 20, shape_type="com.sun.star.drawing.PolyPolygonShape", text="")
+    s2 = _make_shape("peak_1", 30, shape_type="com.sun.star.drawing.PolyPolygonShape", text="peak")
+    child = _make_shape("child_1", 40, shape_type="com.sun.star.drawing.PolyLineShape", text="")
+    grp = _make_shape("group_1", 50, shape_type="com.sun.star.drawing.GroupShape", text="")
+    grp.getCount.return_value = 1
+    grp.getByIndex.side_effect = lambda i: [child][i]
+
+    top_shapes = [s0, s1, s2, grp]
     page = MagicMock()
-    page.getCount.return_value = 2
-    page.getByIndex.side_effect = lambda i: [s0, s1][i]
+    page.getCount.return_value = len(top_shapes)
+    page.getByIndex.side_effect = lambda i: top_shapes[i]
 
     doc = MagicMock()
     doc.supportsService.return_value = False
@@ -2109,7 +2121,19 @@ def test_get_summary_match_fields_and_shape_count():
         res = GetDrawSummary().execute(ctx, match="sky_*", fields=["name"])
         assert res["shapes"] == [{"index": 0, "name": "sky_1"}]
 
-        assert ShapeCount().execute(ctx)["count"] == 2
+        full = GetDrawSummary().execute(ctx)
+        by_name = {row["name"]: row for row in full["shapes"]}
+        assert by_name["sky_1"]["text"] == "horizon"
+        assert "text" not in by_name["ground_1"]
+        assert by_name["peak_1"]["text"] == "peak"
+        assert "text" not in by_name["child_1"]
+        assert by_name["child_1"]["index"] == "3.0"
+
+        top_only = GetDrawSummary().execute(ctx, top_level_only=True)
+        assert [row["index"] for row in top_only["shapes"]] == [0, 1, 2, 3]
+        assert "child_1" not in {row["name"] for row in top_only["shapes"]}
+
+        assert ShapeCount().execute(ctx)["count"] == 4
         assert ShapeCount().execute(ctx, match="sky_*")["count"] == 1
 
 

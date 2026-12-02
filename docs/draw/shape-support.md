@@ -111,7 +111,7 @@ All coordinates and sizes are in **1/100 mm** (`1000` = 1 cm).
 Pass `z='front'`, `z='back'`, or a 0-based integer slot to `shape_upsert` (create or edit) to set `ZOrder` among siblings in the parent list. Values past the end clamp to the front, and other siblings shift accordingly. In Writer, integer slots count hidden text-box frames (the returned `index` does not); `'front'` and `'back'` always work.
 
 ## Groups, `match`, and `ungroup`
-- `shape_get_summary(match=..., fields=...)` filters rows at every depth with a case-sensitive `fnmatch` glob on `Name` and keeps only the requested keys (`index` is always kept).
+- `shape_get_summary(match=..., fields=..., top_level_only=...)` filters rows at every depth with a case-sensitive `fnmatch` glob on `Name`, keeps only the requested keys (`index` is always kept), and when `top_level_only=True` omits group children with dotted indexes. Point-based shapes (`LineShape`, `PolyPolygonShape`, `PolyLineShape`) omit empty `text` rows while keeping non-empty `text`.
 - `shape_count(match=...)` counts top-level shapes without `match` (a group counts once), or every matching shape at any depth with `match`.
 - `shape_group(indices=..., match=..., name=...)` accepts `match` (top-level shapes) or `indices` and an optional unique `name`. Nested groups work via dotted indices, though DOCX export drops nested group names.
 - `shape_ungroup(index=..., name=...)` splits a top-level group back into its shapes and returns their `names`.

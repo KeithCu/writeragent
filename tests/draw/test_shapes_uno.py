@@ -360,6 +360,12 @@ def test_draw_nested_group_shapes_summary_edit_delete(ctx, doc):
     assert len(one_dot_paths) >= 1
     assert len(two_dot_paths) >= 1
 
+    top_summary = summary_tool.execute(tctx, page=0, top_level_only=True)
+    assert top_summary.get("status") == "ok", top_summary
+    top_indices = [s["index"] for s in top_summary["shapes"]]
+    assert all(isinstance(idx, int) for idx in top_indices), top_indices
+    assert len(top_indices) < len(indices)
+
     # Pick a two-dot path (the trailing child so deleting it removes that address from the summary)
     target_path = two_dot_paths[-1]
 
@@ -2042,6 +2048,7 @@ def _assert_polygon_placement(ctx, doc, doc_type):
     summary = GetDrawSummary().execute(tctx, match="poly_closed")
     assert len(summary["shapes"]) == 1
     row = summary["shapes"][0]
+    assert "text" not in row
     assert abs(row["x"] - 1000) <= 1 and abs(row["y"] - 1000) <= 1, row
     bbox = row["bbox"]
     assert abs(bbox["x"] - 1000) <= 10 and abs(bbox["y"] - 1000) <= 10, bbox
@@ -2065,6 +2072,7 @@ def _assert_polygon_placement(ctx, doc, doc_type):
     assert open_res["status"] == "ok", open_res
     open_row = GetDrawSummary().execute(tctx, match="poly_open")["shapes"][0]
     assert "PolyLineShape" in open_row["type"]
+    assert "text" not in open_row
 
     # Adjacent filled polygons with line_style='none' keep LineStyle NONE (even with line_color/line_width),
     # do not pad bbox by line_width (only LO's inherent RecalcBoundRect margin: <=3 Draw, <=6 Writer),
