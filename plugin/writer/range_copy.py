@@ -556,17 +556,17 @@ def _finish_scratch_fields(
     best_effort(lambda: dest_doc.getTextFields().refresh(), "_finish_scratch_fields: refresh failed")
     replaced = 0
     for field_text, new_field, src_field in pending_checks:
-        src_pres = uno_read(lambda f=src_field: f.getPresentation(False), "")
-        new_pres = uno_read(lambda f=new_field: f.getPresentation(False), "")
+        src_pres = uno_read(lambda: src_field.getPresentation(False), "")
+        new_pres = uno_read(lambda: new_field.getPresentation(False), "")
         if new_pres != src_pres:
             if src_pres:
                 best_effort(
-                    lambda ft=field_text, nf=new_field, p=src_pres: ft.insertString(nf.getAnchor(), p, True),
+                    lambda: field_text.insertString(new_field.getAnchor(), src_pres, True),
                     "_finish_scratch_fields: restore presentation failed",
                 )
             else:
                 best_effort(
-                    lambda ft=field_text, nf=new_field: ft.removeTextContent(nf),
+                    lambda: field_text.removeTextContent(new_field),
                     "_finish_scratch_fields: remove mismatched field failed",
                 )
             replaced += 1
@@ -933,7 +933,7 @@ def clone_window_objects(
                 continue
             if hi > lo:
                 go_right(cursor, hi - lo, True)
-            if uno_read(lambda f=field: textfield_service_name(f), "") == "com.sun.star.text.textfield.GetReference":
+            if uno_read(lambda: textfield_service_name(field), "") == "com.sun.star.text.textfield.GetReference":
                 if hi > lo:
                     _apply_getref_link(cursor, field)
             else:
@@ -1032,7 +1032,7 @@ def _copy_visible_portions(
                         and start is not None
                         and src_doc is not None
                         and dest_doc is not src_doc
-                        and uno_read(lambda f=field: textfield_service_name(f), "") == "com.sun.star.text.textfield.GetReference"
+                        and uno_read(lambda: textfield_service_name(field), "") == "com.sun.star.text.textfield.GetReference"
                     ):
                         run = dest_text.createTextCursorByRange(start)
                         run.gotoRange(cursor.getEnd(), True)
@@ -1287,7 +1287,7 @@ def _table_merge_plan(
             return None
         c0 = _snap(row_edges[r0][box_idx])
         c1 = max(c0, _snap(row_edges[r0][box_idx + 1]) - 1)
-        row_span = max(1, uno_read(lambda n=cell_name: int(table.getCellByName(n).getPropertyValue("RowSpan")), 1))
+        row_span = max(1, uno_read(lambda: int(table.getCellByName(cell_name).getPropertyValue("RowSpan")), 1))
         r1 = min(n_rows - 1, r0 + row_span - 1)
         if r1 > r0 or c1 > c0:
             merges.append((r0, c0, r1, c1))
