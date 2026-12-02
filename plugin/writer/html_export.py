@@ -394,6 +394,7 @@ class _AutostyleMaps:
     bookmark_ranges: dict[str, xhtml_post.BookmarkRangeSpec] = field(default_factory=dict)
     sections: list[str] = field(default_factory=list)
     ambiguous_styles: dict[str, list[str]] = field(default_factory=dict)
+    text_line_through: set[str] = field(default_factory=set)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
 
@@ -449,6 +450,7 @@ def _autostyle_maps(
                 if ambiguous_para_css
                 else {}
             ),
+            text_line_through=xhtml_post.parse_fodt_text_line_through(sidecar),
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
         )
@@ -1103,6 +1105,7 @@ def _export_semantic(
     if (
         read_ruby
         or xhtml_post.xhtml_has_paragraph_autostyle(xhtml)
+        or xhtml_post.xhtml_has_text_autostyle(xhtml)
         or has_lists
         or xhtml_post.xhtml_has_user_bookmark(xhtml)
         or ambiguous_para_css
@@ -1136,6 +1139,7 @@ def _export_semantic(
             bookmark_names=bookmark_names or None,
             fodt_sections=maps.sections or None,
             fodt_ambiguous_styles=maps.ambiguous_styles or None,
+            text_line_through=maps.text_line_through or None,
         ),
         maps.has_ruby,
     )

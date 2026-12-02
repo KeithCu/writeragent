@@ -1972,3 +1972,26 @@ def test_protect_existing_escapes_large_span_is_linear():
     out = protect_existing_escapes(new, old)
     assert out.startswith("C:&#92;new ")
     assert "\\nZ" in out
+
+
+def test_parse_data_lo_para_highlight():
+    from plugin.writer.html_import_styles import parse_data_lo_para
+
+    props, dropped = parse_data_lo_para("highlight:#ffff00")
+    assert props == {"highlight": ("CharHighlight", 0xFFFF00)}
+    assert dropped == []
+
+
+def test_mark_astral_control_chars_preserves_low_control_planes_only():
+    from plugin.writer.html_import_styles import astral_token_prefix, mark_astral_control_chars
+
+    html = '<p data-lo-style="Standard">A\U0001f600B \U0002000b \U00010000</p><style>.x{content:"\U0002000b";}</style>'
+    marked, changed = mark_astral_control_chars(html, "n1")
+    assert changed is True
+    pfx = astral_token_prefix("n1")
+    assert f"<p data-lo-style=\"Standard\">A\U0001f600B {pfx}2000b]] {pfx}10000]]</p>" in marked
+    assert '<style>.x{content:"\U0002000b";}</style>' in marked
+
+    plain, plain_changed = mark_astral_control_chars("<p>A\U0001f600B</p>", "n1")
+    assert plain_changed is False
+    assert plain == "<p>A\U0001f600B</p>"

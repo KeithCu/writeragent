@@ -32,6 +32,19 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _ASCII_WS = " \t\r\n"
 _LEADING_WS_OR_TAGS_RE = re.compile(rf"(?:[{_ASCII_WS}]|<[^>]+>)*")
 _RUBY_UNDER_RE = re.compile(r"ruby-position\s*:\s*under", re.IGNORECASE)
+_RUBY_INTER_CHAR_RE = re.compile(r"ruby-position\s*:\s*inter-character", re.IGNORECASE)
+_RUBY_ALIGN_RE = re.compile(r"ruby-align\s*:\s*([a-z-]+)", re.IGNORECASE)
+_RUBY_STYLE_ATTR_RE = re.compile(r'data-lo-ruby-style\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
+_RUBY_ADJUST_TO_CSS = {1: "center", 2: "right", 3: "space-between", 4: "space-around"}
+_CSS_TO_RUBY_ADJUST = {
+    "left": 0,
+    "start": 0,
+    "center": 1,
+    "right": 2,
+    "end": 2,
+    "space-between": 3,
+    "space-around": 4,
+}
 RUBY_TOKEN_RE = re.compile(r"\[\[WA-RUBY:([a-zA-Z0-9]+):(\d+)\]\]")
 
 
@@ -53,6 +66,9 @@ class RubySpan(NamedTuple):
     start: int = 0
     end: int = 0
     is_above: bool = True
+    adjust: int = 0
+    char_style: str = ""
+    position: int | None = None
 
 
 def _inside(html: str, index: int, open_tok: str, close_tok: str) -> bool:
@@ -94,10 +110,29 @@ def _reading_after(html: str, end: int, reading: str) -> int | None:
     return None
 
 
-def _ruby_markup(base: str, reading: str, is_above: bool = True) -> str:
-    # Under-ruby would come back as over without the CSS position.
-    style = "" if is_above else ' style="ruby-position: under"'
-    return "<ruby%s>%s<rt>%s</rt></ruby>" % (style, escape(base), escape(reading))
+def _ruby_markup(
+    base: str,
+    reading: str,
+    is_above: bool = True,
+    adjust: int = 0,
+    char_style: str = "",
+    position: int | None = None,
+) -> str:
+    css_parts: list[str] = []
+    if position == 2:
+        css_parts.append("ruby-position: inter-character")
+    elif not is_above or position == 1:
+        # Under-ruby would come back as over without the CSS position.
+        css_parts.append("ruby-position: under")
+    align = _RUBY_ADJUST_TO_CSS.get(adjust)
+    if align:
+        css_parts.append(f"ruby-align: {align}")
+    attr_parts: list[str] = []
+    if css_parts:
+        attr_parts.append(' style="%s"' % "; ".join(css_parts))
+    if char_style:
+        attr_parts.append(' data-lo-ruby-style="%s"' % escape(char_style, quote=True))
+    return "<ruby%s>%s<rt>%s</rt></ruby>" % ("".join(attr_parts), escape(base), escape(reading))
 
 
 def inject_ruby_into_html(html: str, spans: Sequence[RubySpan]) -> str:
@@ -137,7 +172,7 @@ def inject_ruby_into_html(html: str, spans: Sequence[RubySpan]) -> str:
             else:
                 next_pos = end
         parts.append(html[pos:start])
-        parts.append(_ruby_markup(base, reading, is_above))
+        parts.append(_ruby_markup(base, reading, is_above, span.adjust, span.char_style, span.position))
         if extra:
             parts.append(extra)
         pos = next_pos
@@ -163,6 +198,9 @@ def _iter_ruby_spans_in_paragraph(
     in_ruby = False
     reading = ""
     is_above = True
+    adjust = 0
+    char_style = ""
+    position: int | None = None
     base_parts: list[str] = []
     base_start = 0
     offset = 0
@@ -179,13 +217,17 @@ def _iter_ruby_spans_in_paragraph(
             if not in_ruby:
                 reading = uno_read(lambda: portion.getPropertyValue("RubyText"), "")
                 is_above = uno_read(lambda: bool(portion.getPropertyValue("RubyIsAbove")), True)
+                adjust = uno_read(lambda: int(portion.getPropertyValue("RubyAdjust")), 0)
+                char_style = uno_read(lambda: str(portion.getPropertyValue("RubyCharStyleName") or ""), "")
+                raw_pos = uno_read(lambda: int(portion.getPropertyValue("RubyPosition")), 0 if is_above else 1)
+                position = raw_pos if raw_pos == 2 else None
                 in_ruby = True
                 base_parts = []
                 base_start = offset
             else:
                 base = "".join(base_parts)
                 if base and reading:
-                    yield RubySpan(base, reading, base_start, base_start + len(base), is_above)
+                    yield RubySpan(base, reading, base_start, base_start + len(base), is_above, adjust, char_style, position)
                 in_ruby = False
             continue
         chunk = uno_read(lambda: portion.getString(), "")
@@ -234,6 +276,9 @@ class ImportRubySpan(NamedTuple):
     base: str
     reading: str
     is_above: bool
+    adjust: int = 0
+    char_style: str = ""
+    position: int | None = None
 
 
 def _visible_html_text(fragment: str) -> str:
@@ -281,11 +326,20 @@ def ruby_placeholders(html: str, nonce: str) -> tuple[str, list[ImportRubySpan]]
         base_html = _ruby_base_html(inner)
         # Strip ASCII whitespace only: StarWriter keeps U+00A0 from &nbsp; and U+3000 in body text.
         base = _visible_html_text(base_html).strip(_ASCII_WS)
-        is_above = _RUBY_UNDER_RE.search(attrs) is None
+        if _RUBY_INTER_CHAR_RE.search(attrs):
+            is_above = True
+            position: int | None = 2
+        else:
+            is_above = _RUBY_UNDER_RE.search(attrs) is None
+            position = None
+        align_m = _RUBY_ALIGN_RE.search(attrs)
+        adjust = _CSS_TO_RUBY_ADJUST.get(align_m.group(1).lower(), 0) if align_m else 0
+        style_m = _RUBY_STYLE_ATTR_RE.search(attrs)
+        char_style = unescape(style_m.group(1) if style_m.group(1) is not None else style_m.group(2)) if style_m else ""
         if not base or not reading:
             return base_html
         idx = len(spans)
-        spans.append(ImportRubySpan(base, reading, is_above))
+        spans.append(ImportRubySpan(base, reading, is_above, adjust, char_style, position))
         token = f"{ruby_token_prefix(nonce)}{idx}]]"
         # Place the token after leading whitespace and opening tags so it sits right
         # before the first visible character (and leading whitespace still collapses).

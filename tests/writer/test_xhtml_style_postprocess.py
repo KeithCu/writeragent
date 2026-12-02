@@ -17,7 +17,9 @@ from plugin.writer.xhtml_style_postprocess import (
     encode_odf_style_name,
     encode_xhtml_id,
     parse_fodt_autostyles,
+    parse_fodt_text_line_through,
     parse_style_block,
+    xhtml_has_text_autostyle,
     xhtml_to_semantic_html,
 )
 
@@ -1829,3 +1831,54 @@ def test_missing_paragraph_styles_does_not_guess_tokens():
     out = xhtml_to_semantic_html(xhtml)
     assert "data-lo-style" not in out, out
     assert "paragraph-" not in out, out
+
+
+def test_fodt_text_line_through_inlined_across_css_variants():
+    fodt = """<office:document>
+ <office:automatic-styles>
+  <style:style style:name="T1" style:family="text">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+  <style:style style:name="T2" style:family="text">
+   <style:text-properties style:text-line-through-style="solid" style:text-underline-style="solid"/>
+  </style:style>
+  <style:style style:name="T3" style:family="text">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
+ </office:automatic-styles>
+</office:document>"""
+    lt = parse_fodt_text_line_through(fodt)
+    assert lt == {"T1", "T2"}
+
+    xhtml = (
+        "<html><head><style>"
+        ".text-T1{ }"
+        ".text-T2{ text-decoration:underline; color:#ff0000; }"
+        ".text-T4{ text-decoration:none ! important; }"
+        "</style></head>"
+        '<body><p><span class="text-T1">a</span>'
+        '<span class="text-T2">b</span>'
+        '<span class="text-T4">c</span></p></body></html>'
+    )
+    assert xhtml_has_text_autostyle(xhtml) is True
+    assert xhtml_has_text_autostyle("<p>plain</p>") is False
+    out = xhtml_to_semantic_html(xhtml, text_line_through=lt | {"T4"})
+    assert '<span style="text-decoration:line-through">a</span>' in out, out
+    assert '<span style="text-decoration:underline line-through; color:#ff0000">b</span>' in out, out
+    assert '<span style="text-decoration:line-through">c</span>' in out, out
+
+
+def test_fodt_paragraph_background_vs_text_highlight():
+    fodt = """<office:document>
+ <office:automatic-styles>
+  <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties fo:background-color="#ffff00"/>
+  </style:style>
+  <style:style style:name="P2" style:family="paragraph" style:parent-style-name="Standard">
+   <style:paragraph-properties fo:background-color="#ffffcc"/>
+  </style:style>
+ </office:automatic-styles>
+</office:document>"""
+    overrides = parse_fodt_autostyles(fodt)[1]
+    assert overrides["P1"] == "highlight:#ffff00"
+    assert overrides["P2"] == "background-color:#ffffcc"

@@ -300,6 +300,7 @@ def test_every_para_writer_property_is_copied_by_range_reads(monkeypatch) -> Non
         "text-align": "center",
         "line-height": "150%",
         "background-color": "#ff0000",
+        "highlight": "#ffff00",
     }
     written_props: set[str] = set()
     for name, converter in writers.items():

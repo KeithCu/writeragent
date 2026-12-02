@@ -115,8 +115,8 @@ def _copy_math_or_text(
 # export instead rewrites HTML from source spans (inject_ruby_into_html).
 _COPIED_CHAR_PROPERTIES = (
     "CharStyleName", "CharFontName", "CharHeight", "CharWeight", "CharPosture",
-    "CharUnderline", "CharStrikeout", "CharColor", "CharBackColor", "CharCaseMap",
-    "CharEscapement", "CharEscapementHeight", "CharHidden",
+    "CharUnderline", "CharStrikeout", "CharColor", "CharBackColor", "CharHighlight",
+    "CharCaseMap", "CharEscapement", "CharEscapementHeight", "CharHidden",
     "HyperLinkURL", "HyperLinkName", "HyperLinkTarget",
 )
 # Every UNO property that html_import_styles._para_writers() sets must be listed
@@ -129,11 +129,11 @@ _COPIED_CHAR_PROPERTIES = (
 # reads.
 _COPIED_PARA_PROPERTIES = (
     "ParaLeftMargin", "ParaRightMargin", "ParaTopMargin", "ParaBottomMargin",
-    "ParaFirstLineIndent", "ParaAdjust", "ParaBackColor", "ParaLineSpacing",
-    "OutlineLevel",
+    "ParaFirstLineIndent", "ParaAdjust", "ParaBackColor", "CharHighlight",
+    "ParaLineSpacing", "OutlineLevel",
 )
-# UNO names behind the five paragraph-font and colour names that
-# xhtml_style_postprocess._FODT_OVERRIDE_ATTRS reports in data-lo-para. Range and
+# UNO names behind the paragraph-level character properties that
+# xhtml_style_postprocess._FODT_TEXT_OVERRIDE_ATTRS reports in data-lo-para. Range and
 # selection reads paint them on the scratch paragraph before any run exists so
 # the export reports them on the paragraph like the full read does:
 # sw/source/core/txtnode/thints.cxx SwTextNode::SetAttr stores character
@@ -141,7 +141,7 @@ _COPIED_PARA_PROPERTIES = (
 # there are no CharFormat hints. Other Char* stay per run because the full read
 # does not report them on the paragraph.
 _PARA_LEVEL_CHAR_PROPERTIES: tuple[str, ...] = (
-    "CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor",
+    "CharFontName", "CharHeight", "CharWeight", "CharPosture", "CharColor", "CharHighlight",
 )
 _RUN_ONLY_CHAR_PROPERTIES: tuple[str, ...] = tuple(
     n for n in _COPIED_CHAR_PROPERTIES if n not in _PARA_LEVEL_CHAR_PROPERTIES
@@ -319,7 +319,9 @@ def _clone_missing_paragraph_style(
     return True
 
 
-_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES
+_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = tuple(
+    dict.fromkeys(_COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES)
+)
 
 
 def _sync_existing_paragraph_style(
@@ -461,9 +463,7 @@ def paint_direct_formatting(
 
     def paint_paragraph() -> bool:
         para_cursor.gotoEndOfParagraph(True)
-        _copy_properties(
-            para, para_cursor, _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES, style
-        )
+        _copy_properties(para, para_cursor, _SYNCED_STYLE_PROPERTIES, style)
         return True
 
     # Must run before any run hint exists, otherwise SwTextNode::SetAttr sees CharFormat hints

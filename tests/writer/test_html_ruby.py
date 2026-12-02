@@ -188,3 +188,22 @@ def test_ruby_placeholders_skips_leading_tags_and_nbsp():
     clean5, spans5 = ruby_placeholders("<ruby>\u00a0漢字<rt>かんじ</rt></ruby>", "n1")
     assert clean5 == f"{pfx}0]]\u00a0漢字"
     assert spans5 == [ImportRubySpan("\u00a0漢字", "かんじ", True)]
+
+
+def test_ruby_align_char_style_and_inter_character_round_trip():
+    spans_in = [
+        RubySpan("漢字", "かんじ", is_above=True, adjust=4, char_style="ListLabel 3"),
+        RubySpan("東京", "とうきょう", is_above=False, adjust=1, char_style="Rubies"),
+        RubySpan("京都", "きょうと", is_above=True, adjust=2, position=2),
+    ]
+    html = inject_ruby_into_html("<p>漢字かんじ 東京 京都</p>", spans_in)
+    assert 'style="ruby-align: space-around" data-lo-ruby-style="ListLabel 3"' in html
+    assert 'style="ruby-position: under; ruby-align: center" data-lo-ruby-style="Rubies"' in html
+    assert 'style="ruby-position: inter-character; ruby-align: right"' in html
+
+    _clean, parsed = ruby_placeholders(html, "n1")
+    assert parsed == [
+        ImportRubySpan("漢字", "かんじ", True, 4, "ListLabel 3", None),
+        ImportRubySpan("東京", "とうきょう", False, 1, "Rubies", None),
+        ImportRubySpan("京都", "きょうと", True, 2, "", 2),
+    ]

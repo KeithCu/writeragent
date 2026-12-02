@@ -15,8 +15,8 @@
 #
 # v1 limitations (see docs/writer/html-style-model-plan.md#v1-limitations-shipped):
 #   - Whole-paragraph Para* overrides in data-lo-para: on write, the geometry properties
-#     (alignment, margins, indent, line-height) and background-color round-trip on
-#     full_document, beginning, end, position='before'/'after' block inserts, and
+#     (alignment, margins, indent, line-height), background-color, and highlight (CharHighlight)
+#     round-trip on full_document, beginning, end, position='before'/'after' block inserts, and
 #     whole-paragraph selection and search replacements with Track Changes on or off;
 #     paragraph-level font properties and color are read-only and arrive in warnings
 #     (html_import_styles._READ_ONLY_PARA_NAMES says why). Table cells and partial
@@ -63,6 +63,7 @@ _TABLE_TRAILING_EMPTY_P_RE = re.compile(r"(</table>)\s*" + _EMPTY_P_BODY + r"\s*
 _BODY_AUTOSTYLE_RE = re.compile(
     r'(?:^|[\s"\'])(?:paragraph-P\d+|P\d+_border(?:Start|Sides|End))(?=[\s"\'])'
 )
+_BODY_TEXT_AUTOSTYLE_RE = re.compile(r'(?:^|[\s"\'])text-T\d+(?=[\s"\'])')
 # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:738-755 emits bare <style>_borderStart/Sides/End
 # (no paragraph- prefix) for adjacent paragraphs with merged top/bottom borders.
 _BORDER_SUFFIXES = ("_borderStart", "_borderSides", "_borderEnd")
@@ -264,15 +265,27 @@ def compact_lo_style_name(uno_name: str) -> str:
     return uno_name.replace(" ", "")
 
 
+def _xhtml_body_for_scan(xhtml: str) -> str:
+    # crosshair: off
+    match = _BODY_RE.search(xhtml)
+    return match.group(1) if match else _STYLE_BLOCK_RE.sub("", xhtml)
+
+
 @deal.post(lambda result: isinstance(result, bool))
 def xhtml_has_paragraph_autostyle(xhtml: str) -> bool:
     """True when body contains at least one paragraph-P<digits> autostyle class."""
     # crosshair: off — regex search over unbounded XHTML
     if type(xhtml) is not str:
         return False
-    match = _BODY_RE.search(xhtml)
-    body = match.group(1) if match else _STYLE_BLOCK_RE.sub("", xhtml)
-    return bool(_BODY_AUTOSTYLE_RE.search(body))
+    return bool(_BODY_AUTOSTYLE_RE.search(_xhtml_body_for_scan(xhtml)))
+
+
+def xhtml_has_text_autostyle(xhtml: str) -> bool:
+    """True when body contains at least one ``text-T<digits>`` autostyle class."""
+    # crosshair: off — regex search over unbounded XHTML
+    if type(xhtml) is not str:
+        return False
+    return bool(_BODY_TEXT_AUTOSTYLE_RE.search(_xhtml_body_for_scan(xhtml)))
 
 
 def xhtml_has_user_bookmark(xhtml: str) -> bool:
@@ -306,8 +319,10 @@ def xhtml_has_user_bookmark(xhtml: str) -> bool:
 # range_copy._COPIED_PARA_PROPERTIES must hold every UNO property a writer sets; test_every_para_writer_property_is_copied_by_range_reads pins that.
 # Range and selection reads also paint the five font and colour names through range_copy._PARA_LEVEL_CHAR_PROPERTIES.
 # Not emitted as style="": the import reads style="" as a character override.
-# ODF attribute -> CSS name, in emit order.
-_FODT_OVERRIDE_ATTRS = (
+# ODF attribute -> CSS name, in emit order. Paragraph-properties vs text-properties are scanned
+# separately because fo:background-color on <style:paragraph-properties> is ParaBackColor while
+# fo:background-color on <style:text-properties> is CharHighlight (xmloff/source/text/txtprmap.cxx).
+_FODT_PARA_OVERRIDE_ATTRS = (
     ("fo:margin-left", "margin-left"),
     ("fo:margin-right", "margin-right"),
     ("fo:margin-top", "margin-top"),
@@ -316,6 +331,9 @@ _FODT_OVERRIDE_ATTRS = (
     ("fo:text-align", "text-align"),
     ("fo:line-height", "line-height"),
     ("fo:background-color", "background-color"),
+)
+_FODT_TEXT_OVERRIDE_ATTRS = (
+    ("fo:background-color", "highlight"),
     ("style:font-name", "font-family"),
     ("fo:font-family", "font-family"),
     ("fo:font-size", "font-size"),
@@ -323,6 +341,7 @@ _FODT_OVERRIDE_ATTRS = (
     ("fo:font-style", "font-style"),
     ("fo:color", "color"),
 )
+_FODT_OVERRIDE_ATTRS = _FODT_PARA_OVERRIDE_ATTRS + _FODT_TEXT_OVERRIDE_ATTRS
 
 # Since LibreOffice 26.2 fo:text-align "start" and "end" are the direction-relative START and
 # END. Earlier versions write LEFT and RIGHT that way (pXML_Para_Adjust_Enum in
@@ -333,6 +352,13 @@ _GENERATOR_VERSION_RE = re.compile(r"<meta:generator>[^<]*?/(\d+)\.(\d+)")
 _FODT_PARA_STYLE_RE = re.compile(
     r'<style:style\b([^>]*?)style:family="paragraph"([^>]*?)(?:/>|>(.*?)</style:style>)',
     re.IGNORECASE | re.DOTALL)
+_FODT_TEXT_STYLE_RE = re.compile(
+    r'<style:style\b([^>]*?)style:family="text"([^>]*?)(?:/>|>(.*?)</style:style>)',
+    re.IGNORECASE | re.DOTALL)
+_FODT_PARA_PROPS_RE = re.compile(r"<style:paragraph-properties\b[^>]*>", re.IGNORECASE)
+_FODT_TEXT_PROPS_RE = re.compile(r"<style:text-properties\b[^>]*>", re.IGNORECASE)
+_FODT_LINE_THROUGH_RE = re.compile(r'\bstyle:text-line-through-style="([^"]*)"', re.IGNORECASE)
+_TEXT_DECORATION_DECL_RE = re.compile(r"(^|;\s*)(text-decoration\s*:\s*)([^;]+)", re.IGNORECASE)
 _FODT_NAMED_STYLES_RE = re.compile(
     r"<office:styles\b[^>]*>(.*?)</office:styles>",
     re.IGNORECASE | re.DOTALL,
@@ -374,22 +400,79 @@ class ListParagraphMeta(NamedTuple):
 def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
     """CSS-ish ``prop: value`` list for one flat-ODF automatic paragraph style's own attributes."""
     # crosshair: off
-    parts = []
-    seen = set()
-    for odf_attr, css_name in _FODT_OVERRIDE_ATTRS:
-        if css_name in seen:
+    para_block = " ".join(_FODT_PARA_PROPS_RE.findall(style_block))
+    text_block = " ".join(_FODT_TEXT_PROPS_RE.findall(style_block))
+    parts: list[str] = []
+    seen: set[str] = set()
+    for attrs, target in (
+        (_FODT_PARA_OVERRIDE_ATTRS, para_block),
+        (_FODT_TEXT_OVERRIDE_ATTRS, text_block),
+    ):
+        if not target:
             continue
-        m = re.search(r'\b%s="([^"]*)"' % re.escape(odf_attr), style_block)
-        if not m:
-            continue
-        value = _html.unescape(m.group(1)).strip()
-        if not value:
-            continue
-        if css_name == "text-align":
-            value = text_align.get(value, value)
-        parts.append("%s:%s" % (css_name, value))
-        seen.add(css_name)
+        for odf_attr, css_name in attrs:
+            if css_name in seen:
+                continue
+            m = re.search(r'\b%s="([^"]*)"' % re.escape(odf_attr), target)
+            if not m:
+                continue
+            value = _html.unescape(m.group(1)).strip()
+            if not value:
+                continue
+            if css_name == "text-align":
+                value = text_align.get(value, value)
+            parts.append("%s:%s" % (css_name, value))
+            seen.add(css_name)
     return "; ".join(parts)
+
+
+def parse_fodt_text_line_through(fodt: str) -> set[str]:
+    """Return automatic text style names (e.g. ``{"T1"}``) whose FODT sets line-through.
+
+    ``odf2xhtml`` (``filter/source/xslt/odf2xhtml/export/common/styles/style_mapping_css.xsl:265``)
+    matches ``@svg:strikethrough-position`` instead of ``@style:text-line-through-style``, so it
+    emits an empty rule for ODF strikethrough text styles.
+    """
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    if "style:text-line-through-style" not in text:
+        return set()
+    names: set[str] = set()
+    for block in _FODT_AUTO_STYLES_RE.findall(text):
+        for m in _FODT_TEXT_STYLE_RE.finditer(block):
+            head = m.group(1) + m.group(2)
+            name_m = re.search(r'style:name="([^"]*)"', head)
+            if not name_m:
+                continue
+            body = m.group(3) or ""
+            for text_props in _FODT_TEXT_PROPS_RE.findall(body):
+                lt_m = _FODT_LINE_THROUGH_RE.search(text_props)
+                if lt_m:
+                    val = _html.unescape(lt_m.group(1)).strip().lower()
+                    if val and val != "none":
+                        names.add(_html.unescape(name_m.group(1)))
+                        break
+    return names
+
+
+def _merge_line_through_css(css: str) -> str:
+    """Add ``line-through`` to a CSS declaration list without dropping existing decorations."""
+    # crosshair: off
+    m = _TEXT_DECORATION_DECL_RE.search(css)
+    if m is None:
+        return f"{css}; text-decoration:line-through" if css else "text-decoration:line-through"
+    val = m.group(3).strip()
+    if "line-through" in val.lower():
+        return css
+    if val.lower().startswith("none"):
+        new_val = "line-through"
+    else:
+        bang = re.search(r"\s*!\s*important\s*$", val, re.IGNORECASE)
+        if bang:
+            new_val = f"{val[:bang.start()].rstrip()} line-through{val[bang.start():]}"
+        else:
+            new_val = f"{val} line-through"
+    return f"{css[:m.start(3)]}{new_val}{css[m.end(3):]}"
 
 
 def parse_fodt_autostyles(fodt: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -1215,6 +1298,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     """
 
     _raw: dict[str, str]
+    _text_line_through: frozenset[str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
@@ -1267,10 +1351,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
         bookmark_names: Iterable[str] | None = None,
         fodt_sections: list[str] | None = None,
         fodt_ambiguous_styles: dict[str, list[str]] | None = None,
+        text_line_through: Iterable[str] | None = None,
     ) -> None:
         # crosshair: off
         super().__init__()
         self._raw = raw_map
+        self._text_line_through = frozenset(text_line_through or ())
         self._autostyle_parents = autostyle_parents or {}
         self._autostyle_overrides = autostyle_overrides or {}
         self._list_styles = autostyle_list_styles or {}
@@ -1555,7 +1641,13 @@ class _SemanticTransformer(HtmlPassthroughParser):
         text_names = [c for c in names if c.startswith("text-")]
         if not text_names:
             return raw
-        css_parts = [self._raw[c] for c in text_names if c in self._raw]
+        css_parts: list[str] = []
+        for c in text_names:
+            decl = self._raw.get(c, "")
+            if c[5:] in self._text_line_through:
+                decl = _merge_line_through_css(decl)
+            if decl:
+                css_parts.append(decl)
         remaining = [c for c in names if not c.startswith("text-")]
         raw = re.sub(r'\s+class=(["\']).*?\1', "", raw)
         ins = ""
@@ -2002,6 +2094,7 @@ def xhtml_to_semantic_html(
     bookmark_names: Iterable[str] | None = None,
     fodt_sections: list[str] | None = None,
     fodt_ambiguous_styles: dict[str, list[str]] | None = None,
+    text_line_through: Iterable[str] | None = None,
 ) -> str:
     """Convert raw LO ``XHTML Writer File`` output to the agent-facing semantic HTML.
 
@@ -2060,6 +2153,7 @@ def xhtml_to_semantic_html(
             bookmark_names=bookmark_tuple,
             fodt_sections=sections,
             fodt_ambiguous_styles=ambig_styles,
+            text_line_through=text_line_through,
         )
         tr.feed(body)
         tr.close()

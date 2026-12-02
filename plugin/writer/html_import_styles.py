@@ -170,10 +170,12 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
             return None
         return ("ParaLineSpacing", dict_to_uno_struct("ParaLineSpacing", "com.sun.star.style.LineSpacing", fields))
 
-    def background(val: str) -> tuple[str, Any] | None:
-        col = style_color_to_uno(val)
-        # _apply_para_props turns ParaBackColor into the FillColor/FillStyle pair.
-        return None if col is None else ("ParaBackColor", col)
+    def _color_writer(uno_prop: str) -> Callable[[str], tuple[str, Any] | None]:
+        def _write(val: str) -> tuple[str, Any] | None:
+            col = style_color_to_uno(val)
+            return None if col is None else (uno_prop, col)
+
+        return _write
 
     return {
         "text-align": text_align,
@@ -184,7 +186,9 @@ def _para_writers() -> dict[str, Callable[[str], tuple[str, Any] | None]]:
         # Negative is valid here: it is a hanging first line.
         "text-indent": _length_writer("ParaFirstLineIndent"),
         "line-height": line_height,
-        "background-color": background,
+        # _apply_para_props turns ParaBackColor into the FillColor/FillStyle pair.
+        "background-color": _color_writer("ParaBackColor"),
+        "highlight": _color_writer("CharHighlight"),
     }
 
 
@@ -1528,6 +1532,62 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
     if "\t" not in html:
         return html, False
     marker = _InlineTabMarker(tab_token(nonce))
+    marker.feed(html)
+    marker.close()
+    return marker.result(), marker.marked
+
+
+# HTMLParser::ScanText (svtools/source/svhtml/parhtml.cxx:463,751) passes sal_uInt32 code
+# points to linguistic::IsControlChar(sal_Unicode) (include/svl/lngmisc.hxx:40), truncating
+# to 16 bits and dropping astral characters whose low 16 bits are < 0x20 (such as U+2000B).
+_ASTRAL_LOW_CONTROL_RE = re.compile(
+    "[" + "".join(f"{chr(p << 16)}-{chr((p << 16) | 0x1F)}" for p in range(1, 17)) + "]"
+)
+ASTRAL_TOKEN_RE = re.compile(r"\[\[WA-CHR:([a-zA-Z0-9]+):([0-9a-fA-F]+)\]\]")
+_ASTRAL_SKIP_TAGS = frozenset({"script", "style"})
+
+
+def astral_token_prefix(nonce: str) -> str:
+    """Return the per-import placeholder prefix for astral characters with low 16 bits < 0x20."""
+    return f"[[WA-CHR:{nonce}:"
+
+
+@final
+class _AstralCharMarker(xhtml_post.HtmlPassthroughParser):
+    def __init__(self, prefix: str) -> None:
+        super().__init__()
+        self._prefix = prefix
+        self._skip_depth = 0
+        self.marked = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in _ASTRAL_SKIP_TAGS:
+            self._skip_depth += 1
+        self._out.append(self.get_starttag_text() or ("<%s>" % tag))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._out.append(self.get_starttag_text() or ("<%s/>" % tag))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in _ASTRAL_SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        self._out.append("</%s>" % tag)
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and _ASTRAL_LOW_CONTROL_RE.search(data):
+            self.marked = True
+            self._out.append(
+                _ASTRAL_LOW_CONTROL_RE.sub(lambda m: f"{self._prefix}{ord(m.group(0)):x}]]", data)
+            )
+            return
+        super().handle_data(data)
+
+
+def mark_astral_control_chars(html: str, nonce: str) -> tuple[str, bool]:
+    """Replace astral chars with low 16 bits < 0x20 in HTML text with placeholder tokens."""
+    if not html or html.isascii() or not _ASTRAL_LOW_CONTROL_RE.search(html):
+        return html, False
+    marker = _AstralCharMarker(astral_token_prefix(nonce))
     marker.feed(html)
     marker.close()
     return marker.result(), marker.marked
