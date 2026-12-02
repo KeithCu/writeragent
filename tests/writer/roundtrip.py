@@ -174,7 +174,14 @@ _FIELD_KEY_PROPS = ("IsFixed", "IsDate", "SourceName", "ReferenceFieldPart", "Nu
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
 # Documented product guards that intentionally refuse an op without modifying the document.
 _GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
-    "full": frozenset({"DOCUMENT_INDEX", "HIDDEN_SECTION"}),
+    "full": frozenset({
+        "DOCUMENT_INDEX",
+        "HIDDEN_SECTION",
+        "LINKED_SECTION",
+        "OBJECT_IN_REPLACE_RANGE",
+        "PROTECTED_SECTION",
+        "SECTION_BOUNDARY",
+    }),
     "edit3": frozenset({"OBJECT_IN_ANCHOR_RANGE"}),
 }
 _TABLE = "com.sun.star.text.TextTable"

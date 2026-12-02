@@ -10,6 +10,7 @@ from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
 from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
 from tests.writer.doc_builders import list_redline_types, list_redlines, reject_all_changes
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 
 def _insert_note(doc, note_type, text):
@@ -376,7 +377,7 @@ def test_footnote_edit_refuses_unrecorded_rewrite_over_pending_changes_uno(ctx, 
 
         before_note = note.getString()
         refused = FootnotesEdit().execute(
-            tctx, note="footnote", index=0, text=listed["notes"][0]["text"]
+            tctx, note="footnote", index=0, text="Changed note"
         )
         assert refused.get("status") == "error", refused
         assert refused.get("code") == "PENDING_TRACKED_CHANGES", refused
@@ -417,7 +418,6 @@ def test_footnote_insert_is_one_undo_step_with_review_off_uno(ctx, doc):
                 doc.setPropertyValue("RecordChanges", False)
             assert res["status"] == "ok", res
             assert _supplier(doc, "footnote").getCount() == 1
-
             doc.getUndoManager().undo()
 
             assert _supplier(doc, "footnote").getCount() == 0, user_records
@@ -425,3 +425,84 @@ def test_footnote_insert_is_one_undo_step_with_review_off_uno(ctx, doc):
             assert doc.getRedlines().getCount() == 0, user_records
     finally:
         save({"doc.agent_edit_review_mode": prev})
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_refuses_rich_content_and_keeps_noop_uno(ctx, doc):
+    """footnote_edit keeps a no-op unchanged and refuses editing notes with more than plain text."""
+    from plugin.framework.uno_context import enum_has_more
+    from plugin.writer.specialized.footnotes import FootnotesList
+
+    text = doc.getText()
+    text.setString("Body ")
+    cur = text.createTextCursor()
+    cur.gotoEnd(False)
+    fn = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(cur, fn, False)
+    fn_cur = fn.createTextCursor()
+    fn.insertString(fn_cur, "See ", False)
+    fn_cur.gotoEnd(False)
+    fn_cur.setPropertyValue("CharWeight", 150.0)
+    fn.insertString(fn_cur, "Smith", False)
+    fn_cur.gotoEnd(False)
+    fn_cur.setPropertyValue("CharWeight", 100.0)
+    fn.insertControlCharacter(fn_cur, PARAGRAPH_BREAK, False)
+    fn.insertString(fn_cur, "Second paragraph.", False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    listed = FootnotesList().execute(tctx, note="footnote")
+    assert listed["status"] == "ok", listed
+    noop = FootnotesEdit().execute(tctx, note="footnote", index=0, text=listed["notes"][0]["text"])
+    assert noop["status"] == "ok", noop
+
+    paras = []
+    e = fn.createEnumeration()
+    while enum_has_more(e):
+        paras.append(e.nextElement())
+    assert len(paras) == 2
+
+    refused = FootnotesEdit().execute(tctx, note="footnote", index=0, text="Flattened")
+    assert refused["status"] == "error", refused
+    assert refused["code"] == "RICH_CONTENT_NOT_SUPPORTED", refused
+    assert "more than plain text" in refused["message"], refused
+    paras_after = []
+    e2 = fn.createEnumeration()
+    while enum_has_more(e2):
+        paras_after.append(e2.nextElement())
+    assert len(paras_after) == 2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_label_only_with_unchanged_text_and_pending_changes_uno(ctx, doc):
+    """footnote_edit allows updating label when text matches the note's live text over pending changes."""
+    from plugin.writer.specialized.footnotes import FootnotesList
+
+    doc.setPropertyValue("RecordChanges", False)
+    doc.getText().setString("Body ")
+    fn = _insert_note(doc, "footnote", "Note text")
+    cur = fn.createTextCursor()
+    cur.gotoEnd(False)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        fn.insertString(cur, " added", False)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    redlines_before = doc.getRedlines().getCount()
+    tctx = native_writer_tool_context(doc, ctx)
+    listed = FootnotesList().execute(tctx, note="footnote")
+    assert listed["status"] == "ok", listed
+    live_text = listed["notes"][0]["text"]
+
+    res = FootnotesEdit().execute(
+        tctx,
+        note="footnote",
+        index=0,
+        text=live_text,
+        label="*",
+    )
+    assert res["status"] == "ok", res
+    assert fn.getLabel() == "*"
+    assert doc.getRedlines().getCount() == redlines_before

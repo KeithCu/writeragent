@@ -17,7 +17,7 @@
 
 from typing import Any
 
-from plugin.doc.text_helpers import TrackedDeletions
+from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
 from plugin.writer.specialized_base import (
     ToolWriterFootnoteBase,
     enum_param,
@@ -26,7 +26,7 @@ from plugin.writer.specialized_base import (
 from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 from plugin.writer.edit_review import flag_tracked, flag_tracked_delete, flag_untracked, record_write
-from plugin.writer.html_import import raise_if_pending_changes_untracked
+from plugin.writer.html_import import plain_text_blockers, raise_if_pending_changes_untracked
 from plugin.writer.search import (
     LADDER_CASE_SENSITIVE_DESCRIPTION,
     explicit_case_sensitive,
@@ -170,7 +170,12 @@ class FootnotesList(ToolWriterFootnoteBase):
 
 class FootnotesEdit(ToolWriterFootnoteBase):
     name: str | None = "footnote_edit"
-    description: str = "Edits an existing footnote or endnote. You must provide the index (from footnote_list) and the new text content. You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering."
+    description: str = (
+        "Edits a plain-text footnote or endnote. You must provide the index (from footnote_list) "
+        "and the new text content. Refuses notes with formatting, links, fields, or multiple paragraphs "
+        "(use apply_content with target='search' and old_content instead). You can optionally provide a "
+        "new custom label, or set it to an empty string to revert to auto-numbering."
+    )
     parameters: dict[str, Any] | None = {
         "type": "object",
         "properties": {
@@ -193,9 +198,22 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             return err
 
         old_label = note.getLabel() if "label" in kwargs else None
+        text_changed = False
+        if "text" in kwargs:
+            current_text = TrackedDeletions(ctx.doc).text_of(note)
+            if normalize_linebreaks(kwargs["text"]) != current_text:
+                blockers = plain_text_blockers(ctx.doc, note)
+                if blockers:
+                    return self._tool_error(
+                        "Cannot edit %s at index %d with footnote_edit because it contains more than plain text (%s). "
+                        "Use apply_content with target='search' and old_content to edit text inside it."
+                        % (note_type, index, ", ".join(blockers)),
+                        code="RICH_CONTENT_NOT_SUPPORTED",
+                    )
+                text_changed = True
 
         def _edit() -> None:
-            if "text" in kwargs:
+            if text_changed:
                 raise_if_pending_changes_untracked(
                     ctx.doc,
                     note,
@@ -212,7 +230,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             return self._tool_error(str(e), code=e.code)
 
         result: dict[str, Any] = {"status": "ok", "message": f"Successfully edited {note_type} at index {index}."}
-        if recording and "text" in kwargs:
+        if recording and text_changed:
             flag_tracked(result)
         if "label" in kwargs and kwargs["label"] != old_label:
             flag_untracked(

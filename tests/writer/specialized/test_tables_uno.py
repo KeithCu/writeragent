@@ -2729,3 +2729,112 @@ def test_table_set_cell_refuses_bookmark_delete_and_host_or_value_cell_objects_u
     assert r_val.get("code") == "OBJECT_IN_REPLACE_RANGE", r_val
     assert "Bob" in r_val.get("message", ""), r_val
     assert c1.getValue() == 42.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_multi_paragraph_plain_and_rich_refusal_uno(ctx, doc):
+    """table_set_cell keeps multi-paragraph plain text as paragraphs and refuses rich multi-paragraph cells."""
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = insert_named_table(doc, "MultiParaTbl", 2, 2)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    set_cell = TableSetCell()
+
+    def _cell_para_texts(c) -> list[str]:
+        out: list[str] = []
+        e = c.createEnumeration()
+        while enum_has_more(e):
+            out.append(e.nextElement().getString())
+        return out
+
+    a1 = tbl.getCellByName("A1")
+    cur = a1.createTextCursor()
+    a1.insertString(cur, "one", False)
+    for line in ("two", "three"):
+        cur.gotoEnd(False)
+        a1.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        a1.insertString(cur, line, False)
+
+    res_edit = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\ntwo and more\nthree")
+    assert res_edit["status"] == "ok", res_edit
+    assert _cell_para_texts(a1) == ["one", "two and more", "three"]
+
+    res_add = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\ntwo and more\nthree\nfour")
+    assert res_add["status"] == "ok", res_add
+    assert _cell_para_texts(a1) == ["one", "two and more", "three", "four"]
+
+    res_del = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\nfour")
+    assert res_del["status"] == "ok", res_del
+    assert _cell_para_texts(a1) == ["one", "four"]
+
+    # Track Changes on: multi-paragraph cell keeps paragraphs instead of merging via line breaks.
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res_tc = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A1", text="one\nfour updated")
+        assert res_tc["status"] == "ok", res_tc
+        assert res_tc.get("tracked") is True, res_tc
+        assert len(_cell_para_texts(a1)) == 2
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # Multi-paragraph cell with uniform direct font size succeeds and preserves that size.
+    a2 = tbl.getCellByName("A2")
+    a2cur = a2.createTextCursor()
+    a2.insertString(a2cur, "Line one", False)
+    a2cur.gotoEnd(False)
+    a2.insertControlCharacter(a2cur, PARAGRAPH_BREAK, False)
+    a2.insertString(a2cur, "Line two", False)
+    a2cur.gotoStart(False)
+    a2cur.gotoEnd(True)
+    a2cur.setPropertyValue("CharHeight", 14.0)
+    res_font = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="A2", text="Line one\nLine two edited")
+    assert res_font["status"] == "ok", res_font
+    assert _cell_para_texts(a2) == ["Line one", "Line two edited"]
+    e_a2 = a2.createEnumeration()
+    while enum_has_more(e_a2):
+        p = e_a2.nextElement()
+        assert p.createEnumeration().nextElement().getPropertyValue("CharHeight") == 14.0
+
+    # Multi-paragraph cell with a hyperlink is refused as rich content.
+    b1 = tbl.getCellByName("B1")
+    bcur = b1.createTextCursor()
+    b1.insertString(bcur, "See terms", False)
+    bcur.gotoStart(False)
+    bcur.gotoEnd(True)
+    bcur.setPropertyValue("HyperLinkURL", "https://example.com")
+    bcur.gotoEnd(False)
+    b1.insertControlCharacter(bcur, PARAGRAPH_BREAK, False)
+    b1.insertString(bcur, "Second line", False)
+
+    res_rich = set_cell.execute_safe(tool_ctx, name="MultiParaTbl", cell="B1", text="Plain\nSecond line")
+    assert res_rich["status"] == "error", res_rich
+    assert res_rich["code"] == "RICH_CONTENT_NOT_SUPPORTED", res_rich
+    assert "more than plain text" in res_rich["message"], res_rich
+    assert _cell_para_texts(b1) == ["See terms", "Second line"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_multi_paragraph_in_tracked_inserted_row_rejects_cleanly_uno(ctx, doc):
+    """Writing multi-paragraph text into a tracked-inserted row keeps the U+200D anchor so Reject All removes the row."""
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = insert_named_table(doc, "InsRowMultiTbl", 2, 2)
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        ins = ManageTableStructure().execute_safe(
+            tool_ctx, action="insert", axis="row", name="InsRowMultiTbl", index=2
+        )
+        assert ins["status"] == "ok", ins
+        assert tbl.getRows().getCount() == 3
+
+        res = TableSetCell().execute_safe(
+            tool_ctx, name="InsRowMultiTbl", cell="B3", text="Acme LLP\n1 Main Street"
+        )
+        assert res["status"] == "ok", res
+        assert res.get("tracked") is True, res
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    reject_all_changes(doc, ctx)
+    assert tbl.getRows().getCount() == 2

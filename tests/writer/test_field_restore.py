@@ -973,6 +973,71 @@ def test_find_tokens_finds_token_nested_in_content_control():
     xtext.createTextCursorByRange.assert_called_once_with("NESTED_START")
 
 
+def test_find_tokens_walks_document_text_frames_and_nested_frame_tables():
+    import re
+    from plugin.writer import field_restore
+    from tests.testing_utils import FakeUnoPara, FakeUnoPortion
+
+    token = "[[WA-EMPTY:abcd1234]]"
+    token_re = re.compile(re.escape(token))
+
+    body = MagicMock()
+    body.getString.return_value = "Body only"
+    body.createEnumeration.return_value = FakeUnoEnum([])
+
+    frame_portion = FakeUnoPortion("Text", token)
+    setattr(frame_portion, "getStart", lambda: "FRAME_START")
+    frame_para = FakeUnoPara([frame_portion])
+    frame_para.getString = lambda: token
+
+    cell_portion = FakeUnoPortion("Text", token)
+    setattr(cell_portion, "getStart", lambda: "CELL_START")
+    cell_para = FakeUnoPara([cell_portion])
+    cell_para.getString = lambda: token
+    cell = MagicMock()
+    cell.getString.return_value = token
+    cell.createEnumeration.side_effect = lambda: FakeUnoEnum([cell_para])
+    cell_cur = MagicMock()
+    cell_cur.goRight.return_value = True
+    cell_cur.getString.return_value = token
+    cell.createTextCursorByRange.return_value = cell_cur
+
+    table = MagicMock()
+    table.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextTable"
+    table.getCellNames.return_value = ("A1",)
+    table.getCellByName.return_value = cell
+
+    frame_text = MagicMock()
+    frame_text.getString.return_value = token
+    frame_text.createEnumeration.side_effect = lambda: FakeUnoEnum([frame_para, table])
+    frame_cur = MagicMock()
+    frame_cur.goRight.return_value = True
+    frame_cur.getString.return_value = token
+    frame_text.createTextCursorByRange.return_value = frame_cur
+
+    frame = MagicMock()
+    frame.getText.return_value = frame_text
+    model = MagicMock()
+    model.getTextFrames().getElementNames.return_value = ("Box1",)
+    model.getTextFrames().getByName.return_value = frame
+
+    with patch.object(field_restore, "uno_same", side_effect=lambda a, b: a is b):
+        hits = field_restore.find_tokens(body, token, token_re, model=model)
+    assert len(hits) == 2
+    assert hits[0][0] is frame_cur
+    assert hits[1][0] is cell_cur
+
+    # Passing frame_text directly as text_obj must not visit it twice.
+    with patch.object(field_restore, "uno_same", side_effect=lambda a, b: a is b):
+        direct_hits = field_restore.find_tokens(frame_text, token, token_re, model=model)
+    assert len(direct_hits) == 2
+
+    # Passing a cell inside a frame's table must not revisit that cell via the frame walk.
+    with patch.object(field_restore, "uno_same", side_effect=lambda a, b: a is b):
+        cell_hits = field_restore.find_tokens(cell, token, token_re, model=model)
+    assert [h[0] for h in cell_hits] == [cell_cur, frame_cur]
+
+
 def test_insert_restored_field_resolves_number_format():
     import uno
 

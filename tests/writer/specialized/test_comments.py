@@ -1045,7 +1045,7 @@ def test_comment_list_paging_and_author_filter_order():
             "author": field.getPropertyValue("Author"),
         }
 
-    with patch.object(comments_mod, "_annotation_reader", lambda _ctx: _reader):
+    with patch.object(comments_mod, "_annotation_reader", lambda _ctx, *_args: _reader):
         page1 = CommentList().execute(ctx, start_index=0, max_comments=2)
         assert page1["count"] == 2
         assert page1["has_more"] is True

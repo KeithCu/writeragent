@@ -247,14 +247,14 @@ def test_restore_image_placeholders_passes_name():
     kept = [_kept()]
     with patch.object(image_placeholders, "_deleted_by_the_edit", return_value=True) as mock_deleted:
         image_placeholders._restore_image_placeholders(model, kept)
-    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name)
+    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name, kind="image")
 
     # Missing marker case:
     model = MagicMock()
     model.findFirst.return_value = None
     with patch.object(image_placeholders, "_deleted_by_the_edit", return_value=False) as mock_deleted:
         image_placeholders._restore_image_placeholders(model, kept)
-    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name)
+    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name, kind="image")
 
 
 
@@ -640,6 +640,225 @@ def test_keep_placeholder_images_restores_on_clean_exit():
             assert swapped == "<p>swapped</p>"
 
     restore.assert_called_once_with(model, kept_sentinel)
+
+
+def _frame_doc(frames=(), shapes=(), embedded=()):
+    from types import SimpleNamespace
+
+    model = MagicMock()
+    model.getGraphicObjects.return_value.getElementNames.return_value = ()
+    model.getGraphicObjects.return_value.hasByName.return_value = False
+    frame_map = {}
+    for spec in frames:
+        name, anchor = spec[0], spec[1]
+        body_text = spec[2] if len(spec) > 2 else ""
+        obj = MagicMock()
+        obj.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        obj.getText.return_value.createEnumeration.return_value = None
+        obj.getText.return_value.getString.return_value = body_text
+        frame_map[name] = obj
+    tf = model.getTextFrames.return_value
+    tf.getElementNames.return_value = list(frame_map.keys())
+    tf.hasByName.side_effect = lambda name: name in frame_map
+    tf.getByName.side_effect = lambda name: frame_map[name]
+
+    shape_objs = []
+    for spec in shapes:
+        name, shape_type, anchor = spec[0], spec[1], spec[2]
+        body_text = spec[3] if len(spec) > 3 else ""
+        s = MagicMock()
+        s.getName.return_value = name
+        s.getShapeType.return_value = shape_type
+        s.getPropertyValue.side_effect = lambda p, a=anchor: (
+            SimpleNamespace(value=a) if p == "AnchorType" else (False if p == "TextBox" else None)
+        )
+        s.getText.return_value.createEnumeration.return_value = None
+        s.getText.return_value.getString.return_value = body_text
+        shape_objs.append(s)
+    dp = model.getDrawPage.return_value
+    dp.getCount.return_value = len(shape_objs)
+    dp.getByIndex.side_effect = lambda idx: shape_objs[idx]
+
+    emb_map = {}
+    for spec in embedded:
+        name, anchor = spec[0], spec[1]
+        formula = spec[2] if len(spec) > 2 else ""
+        e = MagicMock()
+        e.getPropertyValue.side_effect = lambda p, a=anchor: SimpleNamespace(value=a) if p == "AnchorType" else None
+        e.getEmbeddedObject.return_value.Formula = formula
+        emb_map[name] = e
+    em = model.getEmbeddedObjects.return_value
+    em.getElementNames.return_value = list(emb_map.keys())
+    em.hasByName.side_effect = lambda name: name in emb_map
+    em.getByName.side_effect = lambda name: emb_map[name]
+
+    ctrl = model.getCurrentController.return_value
+    ctrl.select.side_effect = lambda target: setattr(ctrl.getSelection, "return_value", target)
+    return model
+
+
+def test_capture_swaps_existing_text_frame_wrapper_and_drops_at_page():
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(frames=[("Box1", "AT_PARAGRAPH", "Figure 1"), ("PageBox", "AT_PAGE", "Page text")])
+    html = (
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="PageBox">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>Page text</p></div></div><div style="clear:both;">&nbsp;</div>\n'
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Box1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><div data-lo-style="Illustration"><span id="CapPic"><img src=""/></span>Figure 1</div></div></div>'
+        '<div style="clear:both;">&nbsp;</div>Host text.</div>'
+        '<div style="width:1in; float:left" id="BrandNew">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>New frame</p></div></div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert len(kept) == 1
+    assert isinstance(kept[0], _KeptFrame)
+    assert kept[0].name == "Box1" and kept[0].kind == "frame"
+    assert "PageBox" not in swapped and "Page text" not in swapped
+    assert "CapPic" not in swapped and "<img" not in swapped
+    assert kept[0].marker in swapped and "Host text." in swapped
+    assert 'id="BrandNew"' in swapped and "New frame" in swapped
+
+
+def test_capture_prefers_draw_shape_over_hidden_textbox_frame_and_handles_floating_math():
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(
+        frames=[("Shape1", "AT_PARAGRAPH", "Box")],
+        shapes=[("Shape1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "Box")],
+        embedded=[("Object1", "AT_PARAGRAPH", "x = 1")],
+    )
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Shape1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>Box</p></div></div><div style="clear:both;">&nbsp;</div>\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="Object1">$x = 1$ </div><div style="clear:both;">&nbsp;</div>Host.</div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert [(k.name, k.kind) for k in kept if isinstance(k, _KeptFrame)] == [
+        ("Shape1", "shape"),
+        ("Object1", "embedded"),
+    ]
+    assert "$x = 1$" not in swapped and "Box" not in swapped and "Host." in swapped
+
+
+def test_capture_leaves_edited_frame_or_floating_math_unswapped():
+    from plugin.writer.image_placeholders import capture_placeholder_images
+
+    model = _frame_doc(
+        frames=[("Box1", "AT_PARAGRAPH", "DRAFT")],
+        embedded=[("Object1", "AT_PARAGRAPH", "x = 1")],
+    )
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Box1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><p>FINAL</p></div></div><div style="clear:both;">&nbsp;</div>\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="Object1">$x = 2$ </div><div style="clear:both;">&nbsp;</div>Host.</div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert kept == []
+    assert "FINAL" in swapped and "$x = 2$" in swapped
+
+
+def test_capture_resolves_translated_ids_and_leaves_ambiguous_names_unswapped():
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(
+        frames=[("Text Box 1", "AT_PARAGRAPH", "Inside")],
+        embedded=[("1st Formula", "AT_PARAGRAPH", "y = 3")],
+    )
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="Text_Box_1"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside</p></div></div>'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div id="a_1st_Formula">$y = 3$ </div>Host.</div>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    assert [(k.name, k.kind) for k in kept if isinstance(k, _KeptFrame)] == [
+        ("Text Box 1", "frame"),
+        ("1st Formula", "embedded"),
+    ]
+    assert "Inside" not in swapped and "$y = 3$" not in swapped
+
+    # Duplicate draw-shape names without a disambiguating target_range are left unswapped, never refused.
+    dup_model = _frame_doc(
+        shapes=[
+            ("Text Box 2", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "A"),
+            ("Text Box 2", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "B"),
+        ],
+    )
+    dup_html = '<div id="Text_Box_2"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>A</p></div></div>'
+    dup_swapped, dup_kept = capture_placeholder_images(dup_model, dup_html)
+    assert dup_kept == []
+    assert dup_swapped == dup_html
+
+
+def test_markup_skeleton_detects_formatting_and_style_only_edits():
+    from plugin.writer.image_placeholders import _markup_skeleton
+
+    base = '<p class="P1" data-lo-style="Framecontents">DRAFT</p></div></div>'
+    same_layout_diff_class = '<p class="P9" data-lo-style="Framecontents">DRAFT</p></div></div>'
+    bolded = '<p class="P1" data-lo-style="Framecontents"><b>DRAFT</b></p></div></div>'
+    stronged = '<p class="P1" data-lo-style="Framecontents"><strong>DRAFT</strong></p></div></div>'
+    restyled = '<p class="P1" data-lo-style="Heading1">DRAFT</p></div></div>'
+    listed = '<ul><li><p data-lo-style="Framecontents">DRAFT</p></li></ul></div></div>'
+    colored = '<p data-lo-style="Framecontents"><span style="color:#ff0000">DRAFT</span></p></div></div>'
+
+    assert _markup_skeleton(base) == _markup_skeleton(same_layout_diff_class)
+    assert _markup_skeleton(bolded) == _markup_skeleton(stronged)
+    assert _markup_skeleton(base) != _markup_skeleton(bolded)
+    assert _markup_skeleton(base) != _markup_skeleton(restyled)
+    assert _markup_skeleton(base) != _markup_skeleton(listed)
+    assert _markup_skeleton(base) != _markup_skeleton(colored)
+    assert _markup_skeleton("<p><b>red</b> blue</p>") != _markup_skeleton("<p>red <b>blue</b></p>")
+    assert _markup_skeleton("<p><b>red</b> blue</p>") == _markup_skeleton("<p><strong>red</strong>  blue</p>")
+    assert _markup_skeleton("\n<p>DRAFT</p>\n") == _markup_skeleton("<p>DRAFT</p>")
+    assert _markup_skeleton("<p>a&nbsp;b</p>") == _markup_skeleton("<p>a b</p>")
+    assert _markup_skeleton('<p>Cap <img src=""/></p>') != _markup_skeleton(
+        '<p>Cap <img src="data:image/png;base64,AAAA"/></p>'
+    )
+    assert _markup_skeleton('<p>Cap <img src=""/></p>') == _markup_skeleton("<p>Cap <img src=''/></p>")
+
+
+def test_capture_stores_none_transferable_when_select_does_not_reach_target():
+    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
+
+    model = _frame_doc(frames=[("HiddenBox", "AT_PARAGRAPH", "Secret")])
+    ctrl = model.getCurrentController.return_value
+    # Simulate GotoFly failing: select() succeeds silently while getSelection() stays on another object.
+    ctrl.select.side_effect = None
+    ctrl.getSelection.return_value = MagicMock()
+
+    html = '<div id="HiddenBox"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Secret</p></div></div>'
+    _swapped, kept = capture_placeholder_images(model, html)
+    assert len(kept) == 1 and isinstance(kept[0], _KeptFrame)
+    assert kept[0].transferable is None
+    ctrl.getTransferable.assert_not_called()
+
+
+def test_refuse_lost_images_names_draw_layer_picture_and_notes_floating_delete():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.image_placeholders import capture_placeholder_images
+
+    draw_model = _frame_doc(shapes=[("Picture 1", "com.sun.star.drawing.GraphicObjectShape", "AT_PARAGRAPH")])
+    with pytest.raises(ToolExecutionError, match=r"drawing-layer picture.*target='search'"):
+        capture_placeholder_images(draw_model, '<div id="Picture_1"><img src=""/></div>')
+
+    with pytest.raises(ToolExecutionError, match="image_delete"):
+        capture_placeholder_images(_graphics_doc(), _FRAME)
 
 
 @pytest.mark.parametrize(("real_name", "exported_id"), [

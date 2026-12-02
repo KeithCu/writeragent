@@ -2047,6 +2047,7 @@ def test_table_set_cell_refuses_objects_in_value_or_nested_host_cell():
     doc = FakeWriterDoc({"T": table}, body=body)
 
     with patch.object(tables, "range_replace_lock", return_value=obj_lock), \
+         patch.object(html_import, "range_replace_lock", return_value=obj_lock), \
          patch.object(tables, "is_recording_changes", return_value=False), \
          patch.object(tables, "format_change_check", return_value=([], None, False)), \
          patch.object(tables, "_refuse_unrecorded_cell_write"):

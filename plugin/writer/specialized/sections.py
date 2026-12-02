@@ -35,7 +35,7 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 
 from ..edit_review import flag_style_unreviewed
-from ..page import apply_column_layout, column_layout_error
+from ..page import apply_column_layout, column_layout_error, column_spacing_mm
 from ..record_changes import record_changes, tracked_change_spans_past
 from ..specialized_base import ToolWriterSectionBase, index_error
 from ..target_resolver import resolve_target_cursor
@@ -290,6 +290,7 @@ class SectionGetInfo(ToolWriterSectionBase):
         return {
             "status": "ok",
             **_section_summary(name, section),
+            "spacing_mm": column_spacing_mm(section.getPropertyValue("TextColumns")),
             # Overrides summary's is_visible with the typed getPropertyValue read.
             **vis,
             **_margin_fields(section),
@@ -482,7 +483,10 @@ class SectionSetColumns(ToolWriterSectionBase):
         "properties": {
             "name": {"type": "string", "description": "Name of the section."},
             "column_count": {"type": "integer", "description": "Number of columns (1-99)."},
-            "spacing_mm": {"type": "number", "default": 0, "description": "Spacing between columns in mm."},
+            "spacing_mm": {
+                "type": "number",
+                "description": "Spacing between columns in mm. Omit to keep the current column gap.",
+            },
         },
         "required": ["name", "column_count"],
     }
@@ -490,9 +494,9 @@ class SectionSetColumns(ToolWriterSectionBase):
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         column_count: int = kwargs["column_count"]
-        spacing_mm = kwargs["spacing_mm"]
+        spacing_mm = kwargs.get("spacing_mm")
 
-        err = column_layout_error(column_count, spacing_mm)
+        err = column_layout_error(column_count, 0 if spacing_mm is None else spacing_mm)
         if err is not None:
             return err
 
@@ -501,9 +505,21 @@ class SectionSetColumns(ToolWriterSectionBase):
         if isinstance(section, dict):
             return section
 
+        cols = section.getPropertyValue("TextColumns")
+        # apply_column_layout calls setColumnCount, which resets widths to equal
+        # (SvxXTextColumns::setColumnCount) and writes one gap into every gap.
+        if spacing_mm is None and column_count == cols.getColumnCount():
+            return {
+                "status": "ok",
+                "section_name": name,
+                "column_count": column_count,
+                "spacing_mm": column_spacing_mm(cols),
+            }
+
+        effective_spacing_mm = column_spacing_mm(cols) if spacing_mm is None else spacing_mm
+
         def mutate() -> None:
-            cols = section.getPropertyValue("TextColumns")
-            apply_column_layout(cols, column_count, mm_to_unit(spacing_mm))
+            apply_column_layout(cols, column_count, mm_to_unit(effective_spacing_mm))
             section.setPropertyValue("TextColumns", cols)
 
         return _commit(
@@ -516,7 +532,7 @@ class SectionSetColumns(ToolWriterSectionBase):
                 "status": "ok",
                 "section_name": name,
                 "column_count": column_count,
-                "spacing_mm": spacing_mm,
+                "spacing_mm": effective_spacing_mm,
             },
         )
 

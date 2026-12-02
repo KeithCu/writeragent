@@ -365,47 +365,52 @@ def _parse_field_token_props(props_str: str | None) -> dict[str, str]:
     return props
 
 
-def _iter_field_texts(xtext: Any, depth: int = 0):
-    """Yield xtext and recurse into text tables, frames, and sections up to depth limit."""
+def _iter_field_texts(xtext: Any, depth: int = 0, *, model: Any = None, skip: Any = None):
+    """Yield xtext and recurse into text tables and (at depth 0, when *model* is given) text frames.
+
+    Frame walks never revisit the root text.
+    """
     yield xtext
     if depth >= MAX_NESTED_TEXT_DEPTH:
         return
     enum = uno_read(lambda: xtext.createEnumeration(), None)
-    if enum is None:
-        return
-    for el in iter_elements(enum):
-        if el is None:
-            break
-        # Table cells have their own XText
-        is_table = supports_service(el, "com.sun.star.text.TextTable")
-        if is_table:
-            names: tuple[str, ...] | list[str] = uno_read(lambda: el.getCellNames(), ()) or ()
-            for name in names:
-                cell = uno_read(lambda: el.getCellByName(name), None)
-                if cell is not None:
-                    yield from _iter_field_texts(cell, depth + 1)
-            continue
+    if enum is not None:
+        for el in iter_elements(enum):
+            if el is None:
+                break
+            # Table cells have their own XText.
+            if supports_service(el, "com.sun.star.text.TextTable"):
+                names: tuple[str, ...] | list[str] = uno_read(lambda: el.getCellNames(), ()) or ()
+                for name in names:
+                    cell = uno_read(lambda: el.getCellByName(name), None)
+                    if cell is not None and not (
+                        skip is not None and uno_read(lambda: uno_same(cell, skip), False) is True
+                    ):
+                        yield from _iter_field_texts(cell, depth + 1, skip=skip)
 
-        # TextFrame and TextSection expose inner text via getText()
-        is_frame_or_section = (
-            supports_service(el, "com.sun.star.text.TextFrame")
-            or supports_service(el, "com.sun.star.text.TextSection")
-        )
-        if is_frame_or_section:
-            inner_text = uno_read(lambda: el.getText(), None)
-            if inner_text is not None:
-                yield from _iter_field_texts(inner_text, depth + 1)
+    # SwXParagraphEnumerationImpl::NextElement_Impl (sw/source/core/unocore/unoobj2.cxx:549, 640-645)
+    # yields only paragraphs and tables, never anchored TextFrames. Walk model.getTextFrames() at
+    # the top level so tokens inside frames (and tables inside frames) are reached too.
+    if model is not None and depth == 0:
+        frames = uno_read(lambda: model.getTextFrames(), None)
+        if frames is not None:
+            frame_names: tuple[str, ...] | list[str] = uno_read(lambda: frames.getElementNames(), ()) or ()
+            for frame_name in frame_names:
+                frame = uno_read(lambda: frames.getByName(frame_name), None)
+                inner_text = uno_read(lambda: frame.getText(), None) if frame is not None else None
+                if inner_text is not None and uno_read(lambda: uno_same(inner_text, xtext), False) is not True:
+                    yield from _iter_field_texts(inner_text, depth + 1, skip=xtext)
 
 
-def _first_remaining_field_token(text_obj: Any, nonce: str) -> Any:
-    """Return the first remaining token as str, None if none, or FAILED if read failed."""
-    for xtext in _iter_field_texts(text_obj):
+def first_remaining_token(text_obj: Any, pattern: re.Pattern[str], *, model: Any = None) -> Any:
+    """Return the first *pattern* match in *text_obj* (tables and, with *model*, frames) as str, None if none, or FAILED if a text could not be read."""
+    for xtext in _iter_field_texts(text_obj, model=model):
         plain = uno_read(lambda: xtext.getString(), FAILED)
         if plain is FAILED:
             return FAILED
-        for m in _FIELD_TOKEN_RE.finditer(plain):
-            if m.group(1) == nonce:
-                return m.group(0)
+        match = pattern.search(plain)
+        if match is not None:
+            return match.group(0)
     return None
 
 
@@ -476,11 +481,11 @@ def paragraph_match_cursor(
 
 
 def find_tokens(
-    text_obj: Any, prefix: str, token_re: re.Pattern[str]
+    text_obj: Any, prefix: str, token_re: re.Pattern[str], *, model: Any = None,
 ) -> list[tuple[Any, re.Match[str]]]:
     """Find ``token_re`` placeholder cursors inside *text_obj*, descending into tables and frames."""
     hits: list[tuple[Any, re.Match[str]]] = []
-    for xtext in _iter_field_texts(text_obj):
+    for xtext in _iter_field_texts(text_obj, model=model):
         plain = uno_read(lambda: xtext.getString(), "")
         if prefix not in plain:
             continue
@@ -517,7 +522,7 @@ def _restore_fields_by_cursor(model: Any, text_obj: Any, nonce: str) -> int:
     and frames so unused-style headers or nested structures are fully restored.
     """
     prefix = f"[[WA-FIELD:{nonce}:"
-    hits = find_tokens(text_obj, prefix, _FIELD_TOKEN_RE)
+    hits = find_tokens(text_obj, prefix, _FIELD_TOKEN_RE, model=model)
     # Inserting a field at the end of an earlier token's cursor extends that cursor,
     # so restoring last-first would delete an adjacent field.
     for cursor, m in hits:
@@ -536,7 +541,8 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
     when the cursor walk leaves a token.
     """
     walked = _restore_fields_by_cursor(model, text_obj, nonce=nonce)
-    remaining = _first_remaining_field_token(text_obj, nonce)
+    field_pat = re.compile(r"\[\[WA-FIELD:" + re.escape(nonce) + r":[a-z-]+(?:\|[^\]]+)?\]\]", re.IGNORECASE)
+    remaining = first_remaining_token(text_obj, field_pat, model=model)
     if remaining is None:
         return walked
 
@@ -570,7 +576,7 @@ def restore_field_placeholders(model: Any, text_obj: Any, nonce: str) -> int:
 
         found = nxt
 
-    remaining = _first_remaining_field_token(text_obj, nonce)
+    remaining = first_remaining_token(text_obj, field_pat, model=model)
 
     if isinstance(remaining, str):
         raise ToolExecutionError(

@@ -80,7 +80,7 @@ def _prop(field: Any, name: str, default: Any = "") -> Any:
     return uno_read(lambda: field.getPropertyValue(name) or default, default)
 
 
-def _annotation_reader(ctx: Any) -> Callable[[Any], dict[str, Any]]:
+def _annotation_reader(ctx: Any, fields: Any = None) -> Callable[[Any], dict[str, Any]]:
     doc = ctx.doc
     doc_svc = ctx.services.document
     para_ranges = doc_svc.get_paragraph_ranges(doc)
@@ -88,10 +88,19 @@ def _annotation_reader(ctx: Any) -> Callable[[Any], dict[str, Any]]:
     entries = paragraph_entries(para_ranges)
     labeler = LocationLabeler(doc)
     deletions = TrackedDeletions(doc)
+    names: list[str] = []
+    for field in (fields if fields is not None else iter_annotations(doc)):
+        try:
+            n = _annotation_name(field)
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            n = ""
+        if n:
+            names.append(n)
 
     def reader(field: Any) -> dict[str, Any]:
         return _read_annotation(
-            field, para_ranges, text_obj, doc_svc, deletions, doc, entries, labeler
+            field, para_ranges, text_obj, doc_svc, deletions, doc, entries, labeler, names=names
         )
 
     return reader
@@ -147,7 +156,7 @@ class CommentList(ToolWriterCommentBase):
         fields = list(iter_annotations(doc))
         comments = []
         if fields:
-            reader = _annotation_reader(ctx)
+            reader = _annotation_reader(ctx, fields)
             for field in fields:
                 if author_filter and author_filter.lower() not in _prop(field, "Author").lower():
                     continue
@@ -532,7 +541,7 @@ class CommentScanTasks(ToolWriterCommentBase):
         fields = list(iter_annotations(doc))
         if not fields:
             return {"status": "ok", "tasks": [], "count": 0}
-        reader = _annotation_reader(ctx)
+        reader = _annotation_reader(ctx, fields)
         tasks = []
         for field in fields:
             content = _prop(field, "Content")
@@ -595,6 +604,7 @@ class CommentWorkflowSet(ToolWriterCommentBase):
             annotation = doc.createInstance("com.sun.star.text.textfield.Annotation")
             annotation.setPropertyValue("Author", _WORKFLOW_AUTHOR)
             annotation.setPropertyValue("Content", content)
+            _ensure_annotation_name(annotation, _annotation_field_names(doc))
             _set_annotation_date(annotation)
             doc_text = doc.getText()
             cursor = doc_text.createTextCursor()
@@ -635,6 +645,12 @@ def _annotation_or_error(doc: Any, comment_name: str, **top_level: Any) -> Any:
     ("Comment '%s' not found. Call comment_list to see the current names.") with
     details.hint / details.similar from _comment_miss_details. top_level fields
     (comment_added=False on the reply path) sit beside code and message."""
+    if not comment_name:
+        return _comment_not_found(
+            "Comment name cannot be empty. Call comment_list to see the current names.",
+            details=_comment_miss_details(doc, comment_name),
+            **top_level,
+        )
     for field in iter_annotations(doc):
         if field.getPropertyValue("Name") == comment_name:
             return field
@@ -733,6 +749,8 @@ def _read_annotation(
     doc: Any,
     entries: Any,
     labeler: Any,
+    *,
+    names: list[str] | None = None,
 ) -> dict[str, Any]:
     """Extract annotation properties into a plain dict."""
     entry: dict[str, Any] = {}
@@ -748,6 +766,32 @@ def _read_annotation(
         except Exception as exc:
             reraise_if_disposed(exc)
             last_exc = exc
+
+    # Point comments (inserted at a collapsed cursor without an annotation mark) have Name '';
+    # assign a unique Name so comment_edit/comment_resolve/comment_delete can address them.
+    # SwXTextField::setPropertyValue appends SwUndoFieldFromAPI and calls SetModified()
+    # (unofield.cxx:2165-2220, DocumentFieldsManager.cxx:483-497), so lock UndoManager and
+    # restore isModified to keep list reads undo-free and non-dirtying.
+    if names is not None and "name" in entry and not entry["name"]:
+        undo_mgr = uno_read(lambda: doc.getUndoManager(), None)
+        was_modified = uno_read(lambda: bool(doc.isModified()), True)
+        if undo_mgr is not None:
+            undo_mgr.lock()
+        try:
+            assigned = _ensure_annotation_name(field, names)
+            entry["name"] = assigned
+            if assigned not in names:
+                names.append(assigned)
+        except Exception as exc:
+            reraise_if_disposed(exc)
+        finally:
+            if undo_mgr is not None:
+                undo_mgr.unlock()
+            if not was_modified:
+                try:
+                    doc.setModified(False)
+                except Exception as exc:
+                    reraise_if_disposed(exc)
 
     try:
         dt = field.getPropertyValue("DateTimeValue")

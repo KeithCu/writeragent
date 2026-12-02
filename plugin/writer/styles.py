@@ -1261,16 +1261,41 @@ def _set_style_property(style: Any, prop_name: str, value: Any) -> None:
     style.setPropertyValue(prop_name, value)
 
 
-def _apply_style_updates(style: Any, updates: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
-    """Apply style updates with color conversion and font slant checking. Returns (applied, failed)."""
+def _apply_style_updates(
+    style: Any,
+    updates: dict[str, Any],
+    *,
+    skip_unchanged_inherited: bool = False,
+) -> tuple[dict[str, Any], dict[str, str], list[str]]:
+    """Apply style updates with color conversion and font slant checking.
+
+    Returns (applied, failed, skipped_inherited). When *skip_unchanged_inherited* is True
+    (StyleUpdate only; StyleCreate passes an uninserted descriptor whose getPropertyState
+    throws because m_pBasePool is null, unostyle.cxx:2614-2626), properties whose state is
+    not DIRECT_VALUE and whose value already equals the effective value are skipped so
+    echoing style_get_info back does not pin inherited properties.
+    """
     applied: dict[str, Any] = {}
     failed: dict[str, str] = {}
+    skipped: list[str] = []
     for prop_name, prop_val in updates.items():
         try:
             prop_val = _convert_value(prop_name, prop_val)
         except ValueError as exc:
             failed[prop_name] = str(exc)
             continue
+
+        if skip_unchanged_inherited:
+            try:
+                state = style.getPropertyState(prop_name)
+                if state is not None and state.value != "DIRECT_VALUE":
+                    current = _schema_prop_value(prop_name, _get_style_prop(style, prop_name))
+                    if _schema_prop_value(prop_name, prop_val) == current:
+                        skipped.append(prop_name)
+                        continue
+            except Exception as e:
+                if is_disposal(e):
+                    raise
 
         try:
             _set_style_property(style, prop_name, prop_val)
@@ -1285,7 +1310,7 @@ def _apply_style_updates(style: Any, updates: dict[str, Any]) -> tuple[dict[str,
                 hint = " Did you mean '%s'?" % close[0]
             failed[prop_name] = "%s%s" % (e, hint)
 
-    return applied, failed
+    return applied, failed, skipped
 
 
 def _validate_conditional_rules(rules: Any, style_family: Any) -> str | None:
@@ -2480,7 +2505,9 @@ class StyleUpdate(ToolWriterStyleBase):
                 log.warning("Failed to set ParentStyle on %s: %s", style_name, e, exc_info=True)
                 failed["ParentStyle"] = str(e)
 
-        applied_props, failed_props = _apply_style_updates(style, updates)
+        applied_props, failed_props, skipped_inherited = _apply_style_updates(
+            style, updates, skip_unchanged_inherited=True
+        )
         applied.update(applied_props)
         failed.update(failed_props)
 
@@ -2492,6 +2519,8 @@ class StyleUpdate(ToolWriterStyleBase):
             fields["after"] = after
         if applied:
             fields["updated_properties"] = applied
+        if skipped_inherited:
+            fields["unchanged_inherited"] = skipped_inherited
         if failed:
             fields["failed_properties"] = failed
 
@@ -2588,7 +2617,7 @@ class StyleCreate(ToolWriterStyleBase):
                 log.warning("Failed to set parent_style '%s' on new style", actual_parent, exc_info=True)
                 return self._tool_error(f"Failed to set parent_style '{actual_parent}': {e}", code="TOOL_EXECUTION_ERROR")
 
-        applied, failed = _apply_style_updates(new_style, updates)
+        applied, failed, _skipped = _apply_style_updates(new_style, updates)
         if failed:
             return self._tool_error(
                 "Style was not created. Failed properties: %s" % (failed,),

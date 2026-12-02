@@ -477,6 +477,85 @@ def test_overlapping_anchors_do_not_jump_to_later_occurrence_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_number_and_formula_cells_persist_on_reload_uno(ctx, doc):
+    """apply_content search replace on VALUE/FORMULA cells clears value/formula so edits survive .odt reload."""
+    import os
+    import tempfile
+    from plugin.framework.uno_context import create_property_value
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(2, 2)
+    doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+    tbl.getCellByName("A1").setString("Price")
+    tbl.getCellByName("B1").setString("Double")
+    tbl.getCellByName("A2").setValue(1234.5)
+    tbl.getCellByName("B2").setFormula("<A2>*2")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    r1 = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="1234.5", content="1300"
+    )
+    assert r1["status"] == "ok", r1
+    r2 = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="2469", content="2600"
+    )
+    assert r2["status"] == "ok", r2
+
+    fd, path = tempfile.mkstemp(suffix=".odt")
+    os.close(fd)
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    try:
+        doc.storeToURL(uno.systemPathToFileUrl(path), ())
+        reloaded = desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(path),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        try:
+            rtbl = reloaded.getTextTables().getByIndex(0)
+            assert rtbl.getCellByName("A2").getString() == "1300"
+            assert rtbl.getCellByName("B2").getString() == "2600"
+        finally:
+            TestingFactory.close_doc(reloaded)
+    finally:
+        os.remove(path)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_apply_content_refuses_value_cell_with_comment_uno(ctx, doc):
+    """apply_content on a VALUE cell holding a comment refuses before mutating and keeps the comment."""
+    from plugin.tests.testing_utils import TestingFactory
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    doc.setPropertyValue("RecordChanges", False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    doc.getText().insertTextContent(doc.getText().getStart(), tbl, False)
+    a1 = tbl.getCellByName("A1")
+    a1.setValue(1234.5)
+    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    ann.setPropertyValue("Author", "Alice")
+    ann.setPropertyValue("Content", "Check fee")
+    a1.insertTextContent(a1.getStart(), ann, False)
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    refused = ApplyDocumentContent().execute(
+        tool_ctx, target="search", old_content="1234.5", content="1300"
+    )
+    assert refused["status"] == "error", refused
+    assert refused["code"] == "OBJECT_IN_REPLACE_RANGE", refused
+    assert "Alice" in refused["message"], refused
+    assert a1.getValue() == 1234.5
+    assert doc.getTextFields().createEnumeration().hasMoreElements()
+
+
+@native_test
 @with_native_doc("writer")
 def test_inline_unknown_tags_preserve_text_uno(ctx, doc):
     from plugin.writer.apply_document_content import ApplyDocumentContent
