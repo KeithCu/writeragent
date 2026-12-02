@@ -335,6 +335,313 @@ def write_word_lists(path: Path) -> None:
     write_docx(path, body, styles=_WORD_LIST_STYLES, numbering=_WORD_LIST_NUMBERING)
 
 
+def _r_props(text: str, props: str = "") -> str:
+    rpr = f"<w:rPr>{props}</w:rPr>" if props else ""
+    return f'<w:r>{rpr}<w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+def _p_simple(content: str, style: str = "Normal", ppr: str = "") -> str:
+    return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{ppr}</w:pPr>{content}</w:p>'
+
+
+def write_word_contract(path: Path) -> None:
+    """Word contract with a _Ref bookmark, REF field, range comment, curly quotes and a tab."""
+    body = (
+        _p_simple('<w:bookmarkStart w:id="1" w:name="_Ref100"/>' + run("Definitions") + '<w:bookmarkEnd w:id="1"/>', "Heading1")
+        + _p_simple(run("“Supplier” means ACME Corp – the seller’s parent."))
+        + _p_simple(
+            run("The Supplier shall deliver the Goods within ten days, subject to Clause ")
+            + field("REF _Ref100 \\h", run("Definitions"))
+            + run(" of this Agreement.")
+        )
+        + _p_simple(
+            run("The Buyer shall ")
+            + '<w:commentRangeStart w:id="0"/>' + run("pay the Price") + '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>'
+            + run(" within thirty days.")
+        )
+        + _p_simple(run("Name:") + "<w:r><w:tab/></w:r>" + run("John Smith"))
+        + _p_simple(run("End of agreement."))
+    )
+    comments = '<w:comment w:id="0" w:author="Ana" w:date="2026-01-05T10:00:00Z" w:initials="A"><w:p>' + run("Check the amount.") + "</w:p></w:comment>"
+    write_docx(path, body, notes={"comments": comments})
+
+
+def write_word_legal_headings(path: Path) -> None:
+    """Word legal numbering (Article I. / 1.1 with isLgl), unnumbered Heading 1, and direct outlineLvl."""
+    styles = (
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>'
+        '<w:pPr><w:keepNext/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/>'
+        '<w:pPr><w:keepNext/><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+        '<w:style w:type="paragraph" w:customStyle="1" w:styleId="ClauseHead"><w:name w:val="Clause Head"/><w:basedOn w:val="Normal"/>'
+        '<w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:u w:val="single"/></w:rPr></w:style>'
+    )
+    numbering = (
+        '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="Article %1."/>'
+        '<w:pPr><w:ind w:left="432" w:hanging="432"/></w:pPr></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading2"/><w:isLgl/><w:lvlText w:val="%1.%2"/>'
+        '<w:pPr><w:ind w:left="720" w:hanging="720"/></w:pPr></w:lvl></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    )
+    body = (
+        _p_simple(run("SERVICES AGREEMENT"))
+        + _p_simple(run("Definitions"), "Heading1")
+        + _p_simple(run("Interpretation rules"), "Heading2")
+        + _p_simple(run("Headings do not affect interpretation."))
+        + _p_simple(run("Direct outline paragraph"), "Normal", '<w:outlineLvl w:val="1"/>')
+        + _p_simple(run("Custom clause head"), "ClauseHead")
+        + _p_simple(run("Unnumbered heading one"), "Heading1", '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr>')
+        + _p_simple(run("Fees"), "Heading1")
+        + _p_simple(run("Fees are payable in thirty days."))
+    )
+    write_docx(path, body, styles=styles, numbering=numbering)
+
+
+def write_word_shared_abstract(path: Path) -> None:
+    """Two w:num sharing one abstractNum plus a third with w:lvlOverride startOverride=5."""
+    numbering = (
+        '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>'
+        '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2."/>'
+        '<w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride></w:num>'
+    )
+    body = "".join((
+        _word_list_para("Intro paragraph", style="Normal"),
+        _word_list_para("Alpha one", 1),
+        _word_list_para("Alpha sub", 1, 1),
+        _word_list_para("Separator paragraph", style="Normal"),
+        _word_list_para("Beta one", 2),
+        _word_list_para("Beta two", 2),
+        _word_list_para("Beta three", 2),
+        _word_list_para("Middle paragraph", style="Normal"),
+        _word_list_para("Gamma five", 3),
+        _word_list_para("Gamma six", 3),
+        _word_list_para("Alpha continued", 1),
+        _word_list_para("Outro paragraph", style="Normal"),
+    ))
+    write_docx(path, body, styles=_WORD_LIST_STYLES, numbering=numbering)
+
+
+def write_word_sections(path: Path) -> None:
+    """Word sections: first-page header, landscape section, continuous two-column section and page breaks."""
+    w_ns = f'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="{_OFFICE}/relationships"'
+    mar = '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>'
+    sect1 = f'<w:sectPr><w:headerReference w:type="default" r:id="rId1"/><w:headerReference w:type="first" r:id="rId2"/><w:footerReference w:type="default" r:id="rId3"/><w:pgSz w:w="11906" w:h="16838"/>{mar}<w:titlePg/></w:sectPr>'
+    sect2 = f'<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>{mar}</w:sectPr>'
+    sect3 = f'<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="11906" w:h="16838"/>{mar}<w:cols w:num="2" w:space="708"/></w:sectPr>'
+    sect4 = f'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgNumType w:start="1"/>{mar}</w:sectPr>'
+    body = "".join((
+        _p_simple(run("Title paragraph")),
+        _p_simple(run("Clause one text")),
+        '<w:p><w:r><w:t>Before inline break</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>After inline break</w:t></w:r></w:p>',
+        _p_simple(run("Clause three new page"), "Normal", "<w:pageBreakBefore/>"),
+        _p_simple(run("Portrait last para"), "Normal", sect1),
+        _p_simple(run("Landscape intro")),
+        _p_simple(run("Landscape last para"), "Normal", sect2),
+        _p_simple(run("Column text one")),
+        _p_simple(run("Columns last para"), "Normal", sect3),
+        _p_simple(run("Signature page")),
+    ))
+    relation = f'<Relationship Id="%s" Type="{_OFFICE}/relationships/%s" Target="%s"/>'
+    relations = f'<Relationships xmlns="{_PACKAGE}/relationships">%s</Relationships>'
+    override = '<Override PartName="/word/%s.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.%s+xml"/>'
+    parts = {
+        "[Content_Types].xml": f'<Types xmlns="{_PACKAGE}/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        + override % ("document", "document.main")
+        + override % ("header1", "header") + override % ("header2", "header") + override % ("footer1", "footer")
+        + "</Types>",
+        "_rels/.rels": relations % (relation % ("rId1", "officeDocument", "word/document.xml")),
+        "word/_rels/document.xml.rels": relations % (
+            relation % ("rId1", "header", "header1.xml")
+            + relation % ("rId2", "header", "header2.xml")
+            + relation % ("rId3", "footer", "footer1.xml")
+        ),
+        "word/document.xml": f"<w:document {w_ns}><w:body>{body}{sect4}</w:body></w:document>",
+        "word/header1.xml": f'<w:hdr {w_ns}><w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="9026"/></w:tabs></w:pPr>'
+        + run("Contract header") + "<w:r><w:tab/></w:r>" + run("Page ") + field("PAGE", run("1")) + "</w:p></w:hdr>",
+        "word/header2.xml": f"<w:hdr {w_ns}>{_p_simple(run('FIRST PAGE LETTERHEAD'))}</w:hdr>",
+        "word/footer1.xml": f"<w:ftr {w_ns}>{_p_simple(run('Page ') + field('PAGE', run('1')) + run(' of ') + field('NUMPAGES', run('2')))}</w:ftr>",
+    }
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, xml in parts.items():
+            archive.writestr(name, _XML + xml)
+
+
+def write_word_shapes(path: Path) -> None:
+    """Word floating picture, wps text box, and wpg group of two text shapes."""
+    ns = (
+        _NS
+        + ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+        + ' xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"'
+    )
+    pic = (
+        f'<a:graphic><a:graphicData uri="{_DRAWING}/picture"><pic:pic>'
+        '<pic:nvPicPr><pic:cNvPr id="2" name="logo.png"/><pic:cNvPicPr/></pic:nvPicPr>'
+        '<pic:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="360000" cy="360000"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+    )
+
+    def _anchor(doc_id: int, name: str, cx: int, cy: int, graphic: str) -> str:
+        return (
+            f'<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="25165824{doc_id}" '
+            'behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>'
+            '<wp:positionH relativeFrom="column"><wp:posOffset>3000000</wp:posOffset></wp:positionH>'
+            '<wp:positionV relativeFrom="paragraph"><wp:posOffset>100000</wp:posOffset></wp:positionV>'
+            f'<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapSquare wrapText="bothSides"/>'
+            f'<wp:docPr id="{doc_id}" name="{name}"/><wp:cNvGraphicFramePr/>{graphic}</wp:anchor></w:drawing></w:r>'
+        )
+
+    def _wsp(text: str, x: int = 0, cnv: str = "") -> str:
+        box = f"<wps:txbx><w:txbxContent><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:txbxContent></wps:txbx>"
+        return (
+            f'<wps:wsp>{cnv}<wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="1800000" cy="540000"/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>'
+            f'<a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr>{box}<wps:bodyPr/></wps:wsp>'
+        )
+
+    wps_g = '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">%s</a:graphicData></a:graphic>'
+    group_g = (
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp><wpg:cNvGrpSpPr/>'
+        '<wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3600000" cy="540000"/><a:chOff x="0" y="0"/><a:chExt cx="3600000" cy="540000"/></a:xfrm></wpg:grpSpPr>'
+        + _wsp("Group box A", 0, '<wps:cNvPr id="11" name="Text Box 11"/>')
+        + _wsp("Group box B", 1800000, '<wps:cNvPr id="12" name="Text Box 12"/>')
+        + "</wpg:wgp></a:graphicData></a:graphic>"
+    )
+    body = (
+        _p_simple(run("Intro paragraph one."))
+        + _p_simple(run("Floating picture paragraph.") + _anchor(2, "Picture 2", 360000, 360000, pic))
+        + _p_simple(run("Text box HOST paragraph.") + _anchor(3, "Text Box 3", 1800000, 540000, wps_g % _wsp("Inside Word text box")))
+        + _p_simple(run("Group shape paragraph.") + _anchor(4, "Group 4", 3600000, 540000, group_g))
+        + _p_simple(run("Tail paragraph three."))
+    )
+    relation = f'<Relationship Id="%s" Type="{_OFFICE}/relationships/%s" Target="%s"/>'
+    relations = f'<Relationships xmlns="{_PACKAGE}/relationships">%s</Relationships>'
+    page = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708"/>'
+    parts = {
+        "[Content_Types].xml": f'<Types xmlns="{_PACKAGE}/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="png" ContentType="image/png"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "_rels/.rels": relations % (relation % ("rId1", "officeDocument", "word/document.xml")),
+        "word/_rels/document.xml.rels": relations % (relation % ("rId1", "image", "media/image1.png")),
+        "word/document.xml": f"<w:document {ns}><w:body>{body}<w:sectPr>{page}</w:sectPr></w:body></w:document>",
+    }
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, xml in parts.items():
+            archive.writestr(name, _XML + xml)
+        archive.write(logo_32_path(), "word/media/image1.png")
+
+
+def write_word_run_features(path: Path) -> None:
+    """Word character styles, small/all caps, vanish, highlight vs shading, underline kinds and run language."""
+    styles = _STYLES + (
+        '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>'
+        '<w:style w:type="character" w:customStyle="1" w:styleId="DefinedTerm"><w:name w:val="Defined Term"/><w:rPr><w:b/></w:rPr></w:style>'
+        '<w:style w:type="character" w:customStyle="1" w:styleId="PartyName"><w:name w:val="Party Name"/></w:style>'
+    )
+    body = "".join((
+        _p_simple(
+            _r_props("The ") + _r_props("Supplier", '<w:rStyle w:val="DefinedTerm"/>')
+            + _r_props(" delivers to ") + _r_props("Acme Ltd", '<w:rStyle w:val="PartyName"/>') + _r_props(".")
+        ),
+        _p_simple(_r_props("Caps: ") + _r_props("small caps", "<w:smallCaps/>") + _r_props(" and ") + _r_props("all caps", "<w:caps/>") + _r_props(".")),
+        _p_simple(_r_props("Mark: ") + _r_props("highlighted", '<w:highlight w:val="yellow"/>') + _r_props(" and ") + _r_props("shaded", '<w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/>') + _r_props(".")),
+        _p_simple(_r_props("Lang: ") + _r_props("force majeure", '<w:lang w:val="fr-FR"/>') + _r_props(" and hidden ") + _r_props("secret ", "<w:vanish/>") + _r_props("end.")),
+        _p_simple(_r_props("Underline: ") + _r_props("double", '<w:u w:val="double"/>') + _r_props(" and ") + _r_props("red wave", '<w:u w:val="wave" w:color="FF0000"/>') + _r_props(".")),
+        _p_simple(_r_props("Final plain paragraph.")),
+    ))
+    write_docx(path, body, styles=styles)
+
+
+def write_word_bidi(path: Path) -> None:
+    """Word Arabic and Hebrew paragraphs with w:bidi, w:rtl, w:bCs, w:szCs and a bidiVisual table."""
+    styles = (
+        '<w:docDefaults><w:rPrDefault><w:rPr>'
+        '<w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif" w:cs="Noto Naskh Arabic"/>'
+        '<w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="en-US" w:bidi="ar-SA"/></w:rPr></w:rPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="ArabicBody"><w:name w:val="Arabic Body"/><w:basedOn w:val="Normal"/><w:pPr><w:bidi/></w:pPr></w:style>'
+    )
+    body = "".join((
+        _p_simple(_r_props("English opening paragraph.")),
+        _p_simple(_r_props("هذا نص عربي عادي.", "<w:rtl/>"), "Normal", "<w:bidi/>"),
+        _p_simple(_r_props("غامق معقد", "<w:rtl/><w:bCs/><w:szCs w:val=\"32\"/>") + _r_props(" ثم نص.", "<w:rtl/>"), "ArabicBody"),
+        _p_simple(_r_props("זהו טקסט בעברית.", '<w:rtl/><w:lang w:bidi="he-IL"/>'), "Normal", "<w:bidi/>"),
+        '<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>'
+        '<w:tr><w:tc><w:p><w:pPr><w:bidi/></w:pPr>' + _r_props("الاسم", "<w:rtl/>") + '</w:p></w:tc>'
+        '<w:tc><w:p><w:pPr><w:bidi/></w:pPr>' + _r_props("القيمة", "<w:rtl/>") + "</w:p></w:tc></w:tr></w:tbl>",
+        _p_simple(_r_props("English closing paragraph.")),
+    ))
+    write_docx(path, body, styles=styles)
+
+
+def write_word_cjk_ruby(path: Path) -> None:
+    """Word CJK paragraphs with eastAsia font, w:ruby, emphasis dot and zh-CN run language."""
+    styles = (
+        '<w:docDefaults><w:rPrDefault><w:rPr>'
+        '<w:rFonts w:ascii="Liberation Serif" w:hAnsi="Liberation Serif" w:eastAsia="Noto Serif CJK JP"/>'
+        '<w:sz w:val="24"/><w:lang w:val="ja-JP" w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault></w:docDefaults>'
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    )
+    ruby = (
+        '<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/>'
+        '<w:hpsBaseText w:val="24"/><w:lid w:val="ja-JP"/></w:rubyPr>'
+        '<w:rt><w:r><w:rPr><w:sz w:val="10"/></w:rPr><w:t>かんじ</w:t></w:r></w:rt>'
+        '<w:rubyBase><w:r><w:t>漢字</w:t></w:r></w:rubyBase></w:ruby></w:r>'
+    )
+    body = "".join((
+        _p_simple(_r_props("English opening paragraph.")),
+        _p_simple(_r_props("これは", '<w:rFonts w:hint="eastAsia"/>') + ruby + _r_props("のルビです。", '<w:rFonts w:hint="eastAsia"/>')),
+        _p_simple(_r_props("傍点の文字。", '<w:rFonts w:hint="eastAsia"/><w:em w:val="dot"/>')),
+        _p_simple(_r_props("中文简体段落。", '<w:rFonts w:hint="eastAsia"/><w:lang w:eastAsia="zh-CN"/>')),
+        _p_simple(_r_props("English closing paragraph.")),
+    ))
+    write_docx(path, body, styles=styles)
+
+
+def write_word_content_controls(path: Path) -> None:
+    """Word inline and block content controls, FORMTEXT, REF field, footnote, endnote and range comment."""
+    sdt_text = '<w:sdt><w:sdtPr><w:alias w:val="Client"/><w:tag w:val="client"/><w:id w:val="101"/><w:text/></w:sdtPr><w:sdtContent>' + run("Acme Ltd") + "</w:sdtContent></w:sdt>"
+    sdt_date = (
+        '<w:sdt><w:sdtPr><w:alias w:val="Signed"/><w:id w:val="103"/><w:date w:fullDate="2026-05-01T00:00:00Z">'
+        '<w:dateFormat w:val="d MMMM yyyy"/><w:lid w:val="en-US"/></w:date></w:sdtPr><w:sdtContent>'
+        + run("1 May 2026") + "</w:sdtContent></w:sdt>"
+    )
+    sdt_block = '<w:sdt><w:sdtPr><w:alias w:val="Block"/><w:id w:val="105"/></w:sdtPr><w:sdtContent>' + _p_simple(run("Block content control paragraph.")) + "</w:sdtContent></w:sdt>"
+    formtext = (
+        '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Text1"/><w:enabled/><w:textInput/></w:ffData></w:fldChar></w:r>'
+        '<w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        + run("typed value") + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+    body = (
+        _p_simple('<w:bookmarkStart w:id="50" w:name="_Ref1"/>' + run("Definitions") + '<w:bookmarkEnd w:id="50"/>', "Heading1")
+        + _p_simple(run("Opening plain paragraph."))
+        + _p_simple(run("SDT client ") + sdt_text + run(" signed ") + sdt_date + run(" and form ") + formtext + run(" end."))
+        + sdt_block
+        + _p_simple(run("See note") + '<w:r><w:footnoteReference w:id="2"/></w:r>' + run(" and clause ") + field("REF _Ref1 \\h", run("Definitions")) + run("."))
+        + _p_simple(run("Plain closing paragraph."))
+    )
+    notes = {
+        "footnotes": (
+            '<w:footnote w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+            '<w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
+            '<w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r>' + run(" footnote text.") + "</w:p></w:footnote>"
+        ),
+    }
+    write_docx(path, body, notes=notes)
+
+
 CONTRACT = CorpusDoc(
     "contract", ".docx", write_contract, "Fees are payable within thirty days.", "Fees are payable within sixty days.",
     redline_authors=(OPPOSING, ASSOCIATE),
