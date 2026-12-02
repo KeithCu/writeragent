@@ -2142,6 +2142,69 @@ def test_polygon_placement_writer_uno(ctx, doc):
 
 
 @native_test
+@with_native_doc("writer", reuse=False)
+def test_polygon_batch_placement_writer_uno(ctx, doc):
+    """UpsertShapesMany under lockControllers() places adjacent polygons and a line at the same layout origin as single upserts."""
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    page = DrawBridge(doc).get_pages().getByIndex(0)
+
+    pts_a = [[1000, 1000], [5000, 1000], [3137, 2500]]
+    pts_b = [[1000, 2500], [3137, 2500], [3137, 2917]]
+    pts_c = [[3137, 2500], [5000, 2500], [3137, 2917]]
+
+    single = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="polygon",
+        name="single_ref",
+        points=pts_a,
+        fill_color="#FF0000",
+        line_style="none",
+    )
+    assert single["status"] == "ok", single
+    ref_shape = settled_shape(page, single["index"])
+    ref_poly = [(p.X, p.Y) for p in ref_shape.getPropertyValue("PolyPolygon")[0][:3]]
+    ox, oy = ref_poly[0][0] - 1000, ref_poly[0][1] - 1000
+
+    batch = UpsertShapesMany().execute(
+        tctx,
+        shapes=[
+            {"action": "create", "shape_type": "polygon", "name": "batch_a", "points": pts_a, "fill_color": "#FF0000", "line_style": "none"},
+            {"action": "create", "shape_type": "polygon", "name": "batch_b", "points": pts_b, "fill_color": "#00FF00", "line_style": "none"},
+            {"action": "create", "shape_type": "polygon", "name": "batch_c", "points": pts_c, "fill_color": "#0000FF", "line_style": "none"},
+            {"action": "create", "shape_type": "line", "name": "batch_line", "x": 5000, "y": 3000, "width": -2000, "height": 0},
+        ],
+    )
+    assert batch["status"] == "ok", batch
+    by_name = {entry["name"]: settled_shape(page, entry["index"]) for entry in batch["shapes"]}
+
+    poly_a = [(p.X, p.Y) for p in by_name["batch_a"].getPropertyValue("PolyPolygon")[0][:3]]
+    poly_b = [(p.X, p.Y) for p in by_name["batch_b"].getPropertyValue("PolyPolygon")[0][:3]]
+    poly_c = [(p.X, p.Y) for p in by_name["batch_c"].getPropertyValue("PolyPolygon")[0][:3]]
+    poly_line = [(p.X, p.Y) for p in by_name["batch_line"].getPropertyValue("PolyPolygon")[0]]
+
+    # Batch origin matches the single-upsert origin and shared vertices coincide identically.
+    assert poly_a == ref_poly, (poly_a, ref_poly)
+    assert poly_a[2] == poly_b[1] == poly_c[0], (poly_a, poly_b, poly_c)
+    assert poly_b[2] == poly_c[2], (poly_b, poly_c)
+    assert [(x - ox, y - oy) for x, y in poly_a] == [tuple(p) for p in pts_a]
+    assert [(x - ox, y - oy) for x, y in poly_b] == [tuple(p) for p in pts_b]
+    assert [(x - ox, y - oy) for x, y in poly_c] == [tuple(p) for p in pts_c]
+    assert [(x - ox, y - oy) for x, y in poly_line] == [(5000, 3000), (3000, 3000)]
+
+    rows = {row["name"]: row for row in GetDrawSummary().execute(tctx, match="batch_*")["shapes"]}
+    expected_xy = {
+        "batch_a": (1000, 1000),
+        "batch_b": (1000, 2500),
+        "batch_c": (3137, 2500),
+        "batch_line": (3000, 3000),
+    }
+    for name, (ex, ey) in expected_xy.items():
+        row = rows[name]
+        assert abs(row["x"] - ex) <= 1 and abs(row["y"] - ey) <= 1, (name, row, (ex, ey))
+
+
+@native_test
 @with_native_doc("draw", reuse=False)
 def test_polygon_placement_draw_uno(ctx, doc):
     _assert_polygon_placement(ctx, doc, "draw")
