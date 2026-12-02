@@ -606,6 +606,16 @@ def script_saved_message(name: str, origin: str) -> str:
     return _("Script '%s' saved successfully.") % name
 
 
+def builtin_delete_message() -> str:
+    """Error message shown when a caller attempts to delete a built-in script."""
+    return _("Built-in helpers cannot be deleted.")
+
+
+def script_code_is_unchanged(stored: str | None, current: str) -> bool:
+    """True when *current* matches *stored* ignoring trailing whitespace."""
+    return (stored or "").rstrip() == current.rstrip()
+
+
 def delete_script_from_origin(doc: Any, name: str, origin: str) -> DocumentScriptError | None:
     """Delete storage *name* from the store *origin* names (document map or My Scripts).
 
@@ -617,7 +627,7 @@ def delete_script_from_origin(doc: Any, name: str, origin: str) -> DocumentScrip
             return DocumentScriptError(_("No document is open."), DocumentScriptErrorCode.NO_DOCUMENT)
         return delete_document_script(doc, name)
     if get_picker_wiring(origin) is not None:
-        return DocumentScriptError(_("Built-in helpers cannot be deleted."), DocumentScriptErrorCode.READONLY)
+        return DocumentScriptError(builtin_delete_message(), DocumentScriptErrorCode.READONLY)
     return delete_user_script(name)
 
 
@@ -625,27 +635,37 @@ def save_selected_script(
     doc: Any | None,
     display_name: str,
     code: str,
+    *,
+    only_if_changed: bool = False,
 ) -> str | None:
     """Save *code* to user scripts, built-in scripts, or *doc* matching *display_name*.
 
-    Returns None on success and an error message string on failure.
-    A built-in template name never reads the document, so running or saving one
-    still works after the document is closed. A read-only document returns its
-    READONLY error; nothing is written to My Scripts.
+    When *only_if_changed* is True, skip the write if *code* matches the stored
+    text (ignoring trailing whitespace) so Run on an untouched script succeeds
+    even on a read-only install. Returns None on success and an error message
+    string on failure. A built-in template name never reads the document, so
+    running or saving one still works after the document is closed. A read-only
+    document returns its READONLY error; nothing is written to My Scripts.
     """
     if not display_name:
         return None
     user_scripts = get_user_scripts()
     if display_name in user_scripts:
+        if only_if_changed and script_code_is_unchanged(user_scripts[display_name], code):
+            return None
         return save_user_script(display_name, code)
     if (entry := resolve_picker_domain_entry(display_name)) is not None:
         domain, real_name = entry
+        if only_if_changed and script_code_is_unchanged(domain.templates().get(real_name), code):
+            return None
         return save_builtin_script(domain.origin, real_name, code)
     stored, load_err = _load_document_script_map(doc)
     if load_err is not None:
         return str(load_err)
     real_doc_name = parse_document_script_display_name(display_name) or display_name
     if real_doc_name in stored:
+        if only_if_changed and script_code_is_unchanged(stored[real_doc_name], code):
+            return None
         return save_document_script(doc, real_doc_name, code)
     return _("Script '{0}' is not in My Scripts or this document, so it was not saved.").format(display_name)
 
@@ -716,9 +736,6 @@ def _validate_script_target(
             return None
         storage_name = parse_document_script_display_name(name) or name
     elif (domain := get_picker_wiring(origin)) is not None:
-        if not saving:
-            send_list(status_error_text=_("Built-in helpers cannot be deleted."))
-            return None
         storage_name = parse_picker_display_name(domain.display_prefix, name) or name
     else:
         storage_name = name

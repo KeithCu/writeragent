@@ -39,6 +39,7 @@ from plugin.chatbot.dialogs import (
 )
 from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
+    builtin_delete_message,
     delete_script_from_origin,
     document_script_display_name,
     get_document_scripts,
@@ -48,6 +49,7 @@ from plugin.scripting.document_scripts import (
     save_document_script,
     save_script_to_origin,
     save_user_script,
+    script_code_is_unchanged,
     script_saved_message,
 )
 from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER, get_picker_wiring
@@ -270,7 +272,7 @@ class NativePythonScriptDialog:
     def _save_script(self, display_name: str, t: str, *, only_if_changed: bool = False) -> _ScriptSaveResult:
         if not display_name:
             return _ScriptSaveResult(None, None)
-        if only_if_changed and self._current_scripts.get(display_name) == t:
+        if only_if_changed and script_code_is_unchanged(self._current_scripts.get(display_name), t):
             return _ScriptSaveResult(None, None)
         real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
         # A read-only document returns its error here; nothing is written to My Scripts.
@@ -286,8 +288,10 @@ class NativePythonScriptDialog:
     def _has_unsaved_edits(self) -> bool:
         if self._dlg is None:
             return False
-        saved_code = self._current_scripts.get(self._active_script_name, "").rstrip()
-        return _editor_code(self._dlg) != saved_code
+        return not script_code_is_unchanged(
+            self._current_scripts.get(self._active_script_name),
+            _editor_code(self._dlg),
+        )
 
     def _confirm_unsaved_before_replace(self) -> bool:
         """Prompt Save / Don't save / Cancel when the editor has unsaved changes.
@@ -481,7 +485,8 @@ class NativePythonScriptDialog:
                 lbl = dlg.getControl("InstructionLbl")
                 real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
                 if get_picker_wiring(origin) is not None:
-                    set_control_text(lbl, _("Built-in helpers cannot be deleted."))
+                    # Reject built-ins before the delete confirmation prompt.
+                    set_control_text(lbl, builtin_delete_message())
                     return
                 if not self._confirm_unsaved_before_replace():
                     return

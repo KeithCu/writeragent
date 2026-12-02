@@ -538,6 +538,23 @@ def test_save_current_script_builtin_updates_catalog():
     assert inst._current_scripts["[Vision] extract_text"] == "new code"
 
 
+def test_save_current_script_only_if_changed_ignores_trailing_newline():
+    inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
+    inst._select_ctrl = MagicMock()
+    inst._doc = MagicMock()
+    inst._current_scripts = {"[Samples] LowPolySunset": "line1\n"}
+    inst._script_origin_map = {"[Samples] LowPolySunset": "samples"}
+
+    with (
+        patch.object(ui, "_picker_selected_name", return_value="[Samples] LowPolySunset"),
+        patch.object(ui, "save_script_to_origin") as mock_save,
+    ):
+        res = inst._save_current_script("line1", only_if_changed=True)
+
+    assert res == ui._ScriptSaveResult(None, None)
+    mock_save.assert_not_called()
+
+
 def test_save_current_script_failure_leaves_catalog_unchanged():
     inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
     inst._select_ctrl = MagicMock()

@@ -648,6 +648,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
                 doc,
                 last_name,
                 code,
+                only_if_changed=(action != "save"),
             )
             if err:
                 return {"type": "error", "message": err}

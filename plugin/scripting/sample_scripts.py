@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.framework.doc_type import DocumentType, get_document_type
 from plugin.scripting import host_rpc
-from plugin.scripting.domain_registry import PICKER_WIRING, picker_display_name
+from plugin.scripting.domain_registry import PICKER_WIRING, SCRIPT_ORIGIN_SAMPLES, picker_display_name
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -23,7 +23,7 @@ SAMPLE_FILES: tuple[tuple[str, str], ...] = (
     ("Penguin E-Bike", "penguin_ebike.py"),
 )
 
-_SAMPLES_DISPLAY_PREFIX = next(row.display_prefix for row in PICKER_WIRING if row.origin == "samples")
+_SAMPLES_DISPLAY_PREFIX = next(row.display_prefix for row in PICKER_WIRING if row.origin == SCRIPT_ORIGIN_SAMPLES)
 
 # LowPolySunset spans full Draw-page width, so Writer defaults to the more compact Penguin E-Bike.
 _DEFAULT_SAMPLE_BY_DOC_TYPE: dict[DocumentType, str] = {
@@ -65,10 +65,8 @@ def sample_script_path(name: str) -> str | None:
 def get_sample_script_templates() -> dict[str, str]:
     """Return built-in sample scripts keyed by display name, read from disk."""
     templates: dict[str, str] = {}
-    for display_name, _filename in SAMPLE_FILES:
-        path = sample_script_path(display_name)
-        if path is None:
-            continue
+    for display_name, filename in SAMPLE_FILES:
+        path = os.path.join(_SAMPLES_DIR, filename)
         with open(path, encoding="utf-8") as fh:
             templates[display_name] = fh.read()
     return templates

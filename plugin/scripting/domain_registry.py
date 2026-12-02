@@ -41,6 +41,7 @@ log = logging.getLogger("writeragent.scripting")
 
 SCRIPT_ORIGIN_USER = "user"
 SCRIPT_ORIGIN_DOCUMENT = "document"
+SCRIPT_ORIGIN_SAMPLES = "samples"
 
 DOC_SCRIPT_DISPLAY_PREFIX = "[Doc] "
 
@@ -427,8 +428,14 @@ class PickerWiring:
         return _resolve_module_attr(self.templates_ref)()
 
     def templates(self) -> dict[str, str]:
+        """Return built-in templates for this origin, overlaying any saved in-place edits.
+
+        Samples are real files under ``samples/`` edited in place. Other helper domains
+        generate their defaults from specs, so edits are written to ``templates/<origin>/``
+        inside the extension directory (overwritten on extension upgrade).
+        """
         templates = self._raw_templates()
-        if self.origin == "samples":
+        if self.origin == SCRIPT_ORIGIN_SAMPLES:
             return templates
         override_dir = os.path.join(_BUILTIN_TEMPLATES_DIR, self.origin)
         for name in list(templates):
@@ -437,6 +444,10 @@ class PickerWiring:
                 with open(override_path, encoding="utf-8") as fh:
                     templates[name] = fh.read()
         return templates
+
+    def has_template(self, name: str) -> bool:
+        """True when *name* is a known built-in script in this domain."""
+        return name in self._raw_templates()
 
 
 def get_picker_wiring(origin: str) -> PickerWiring | None:
@@ -448,16 +459,21 @@ def get_picker_wiring(origin: str) -> PickerWiring | None:
 
 
 def builtin_script_path(origin: str, name: str) -> str | None:
-    """Return the disk path for built-in script (*origin*, *name*), or None if unknown."""
+    """Return the disk path for built-in script (*origin*, *name*), or None if unknown.
+
+    Samples resolve to their shipped ``samples/`` file; other origins resolve to
+    ``templates/<origin>/<name>.py`` inside the extension directory so upgrades
+    overwrite them. Only known template names are accepted to prevent path traversal.
+    """
     domain = get_picker_wiring(origin)
     if domain is None:
         return None
-    if origin == "samples":
+    if origin == SCRIPT_ORIGIN_SAMPLES:
         # cycle: sample_scripts imports domain_registry
         from plugin.scripting.sample_scripts import sample_script_path
 
         return sample_script_path(name)
-    if name not in domain._raw_templates():
+    if not domain.has_template(name):
         return None
     return os.path.join(_BUILTIN_TEMPLATES_DIR, origin, f"{name}.py")
 
@@ -521,7 +537,7 @@ PICKER_WIRING: tuple[PickerWiring, ...] = (
         supports_ref="plugin.framework.doc_type:is_calc",
     ),
     PickerWiring(
-        origin="samples",
+        origin=SCRIPT_ORIGIN_SAMPLES,
         display_prefix="[Samples] ",
         title=N_("Samples"),
         supports_ref="plugin.scripting.sample_scripts:supports_samples_manual",
