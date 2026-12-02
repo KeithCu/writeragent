@@ -1020,7 +1020,7 @@ CASES: tuple[Case, ...] = (
     Case("word_sections_docx", write=write_word_sections, host="Clause three"),
     Case("word_shapes_docx", write=write_word_shapes, host="Text box HOST"),
     Case("word_run_features_docx", write=write_word_run_features, host="force majeure"),
-    Case("word_bidi_docx", write=write_word_bidi, host="هذا نص", edit_word=("عادي", "جديد")),
+    Case("word_bidi_docx", write=write_word_bidi, host="غامق معقد", edit_word=("معقد", "جديد")),
     Case("word_cjk_ruby_docx", write=write_word_cjk_ruby, host="ルビ", edit_word=("ルビ", "振り")),
     Case("word_content_controls_docx", write=write_word_content_controls, host="SDT client"),
     # Lists (UNO)
@@ -1186,6 +1186,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
+    ("word_bidi_docx", "search"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "search"): _RUBY_ATTRS,
     ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
     ("para_direct_props", "search"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on block write",
@@ -1249,8 +1250,10 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_legal_headings_docx", "range"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "range"): "CHARACTER-02: range write drops run language and hidden text",
+    ("word_bidi_docx", "range"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "range"): _RUBY_ATTRS,
     ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
+    ("para_direct_props", "range"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on range write",
     ("style_heading1_literal", "range"): _STYLE_H1,
     ("style_p1_named", "range"): _STYLE_P1,
     ("style_hex_dotted", "range"): _STYLE_HEX,
@@ -1271,7 +1274,7 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W5 plain ---
     ("word_contract_docx", "plain"): "ADDRESSING-04: lenient ASCII paragraph match rewrites curly quotes and en-dash",
     ("text_spaces_and_tabs", "plain"): "ADDRESSING-04: lenient ASCII paragraph match rewrites tab to space",
-    ("comments_point_and_range", "plain"): "ADDRESSING-01: length-changing plain edit across comment shifts characters",
+    ("text_unicode_astral", "plain"): "in-place plain replace fails to advance selection past astral character",
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("strikethrough", "paragraph"): _STRIKE,
@@ -1285,10 +1288,11 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_legal_headings_docx", "paragraph"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "paragraph"): _WORD_SHAPES_PIC,  # first of several; also FRAMES-02
     ("word_run_features_docx", "paragraph"): "CHARACTER-01: selection write drops Word character styles and run properties",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
-    ("word_bidi_docx", "paragraph"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
+    ("word_bidi_docx", "paragraph"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",  # also SCRIPTS-05 on LO 26.2
     ("word_cjk_ruby_docx", "paragraph"): _RUBY_ATTRS,
     ("word_content_controls_docx", "paragraph"): _HEADING_BOOKMARK,  # first of several; also NOTES-08, NOTES-15
     ("list_in_cell_frame_footnote", "paragraph"): _FOOTNOTES_DEL,
+    ("para_direct_props", "paragraph"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on selection write",
     ("style_heading1_literal", "paragraph"): _STYLE_H1,
     ("style_p1_named", "paragraph"): _STYLE_P1,
     ("style_hex_dotted", "paragraph"): _STYLE_HEX,
