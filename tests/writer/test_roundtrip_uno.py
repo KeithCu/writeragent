@@ -1272,8 +1272,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("ruby_japanese", "range"): _RUBY_OKURIGANA,
     ("empty_heading", "range"): _HEADING_SPACING,
     # --- W5 plain ---
-    ("word_contract_docx", "plain"): "ADDRESSING-04: lenient ASCII paragraph match rewrites curly quotes and en-dash",
-    ("text_spaces_and_tabs", "plain"): "ADDRESSING-04: lenient ASCII paragraph match rewrites tab to space",
     ("text_unicode_astral", "plain"): "in-place plain replace fails to advance selection past astral character",
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
