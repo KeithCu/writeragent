@@ -264,3 +264,10 @@ def test_sample_sunset_calc_uno(ctx, doc):
         assert summary["errors"] == [], summary
         assert summary["group_err"] is None, summary
         assert summary["pieces_created"] == 188, summary
+
+
+@native_test(timeout=90)
+@with_native_doc("calc", reuse=False)
+def test_sample_penguin_calc_uno(ctx, doc):
+    penguin_code = get_sample_script_templates()["Penguin E-Bike"]
+    _run_sample_twice_in_sandbox(ctx, doc, "calc", penguin_code, "PenguinFoldingEBike")

@@ -1557,7 +1557,7 @@ def test_resolve_run_script_selection_first_run_default_by_doc_type(service_name
             doc, build_xdl_script_picker_state(doc, saved)
         )
     assert name == expected_default
-    assert code
+    assert code == get_sample_script_templates()[expected_default.removeprefix("[Samples] ")]
     mock_save.assert_called_once()
 
 
@@ -1578,7 +1578,7 @@ def test_resolve_run_script_selection_saved_wins_and_missing_falls_back_to_defau
     ) as mock_save:
         name, code = resolve_run_script_selection(calc_doc, calc_picker_state)
     assert name == "[Samples] LowPolySunset"
-    assert code
+    assert code == get_sample_script_templates()["LowPolySunset"]
     mock_save.assert_called_once_with({"last_python_script_name_calc": "[Samples] LowPolySunset"})
 
 

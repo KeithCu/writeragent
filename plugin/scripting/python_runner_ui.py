@@ -201,6 +201,7 @@ class NativePythonScriptDialog:
         config_key = self._name_config_key
 
         picked = select_display if select_display and select_display in names else get_config(config_key)
+        # Missing or stale saved names land on the doc-type sample before names[0] so users see a working script.
         selected_name = picked if picked and picked in names else default_sample_script_name(self._doc, names)
 
         # Programmatic item updates can fire itemStateChanged; keep _on_select from treating them as a user switch.

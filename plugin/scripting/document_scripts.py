@@ -438,6 +438,7 @@ def resolve_run_script_selection(
         if display in merged_scripts:
             last_name = display
     if not last_name or last_name not in merged_scripts:
+        # Missing or stale saved names land on the doc-type sample before names[0] so users see a working script.
         last_name = default_sample_script_name(doc, names)
         if last_name:
             config.save({name_config_key: last_name})
