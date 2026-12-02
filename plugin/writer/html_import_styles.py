@@ -1546,7 +1546,7 @@ def collect_auto_list_rules(
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
         num_style, list_id = uno_read(
-            lambda e=el: e.getPropertyValues(("NumberingStyleName", "ListId")),
+            lambda: el.getPropertyValues(("NumberingStyleName", "ListId")),
             ("", ""),
         )
         if (
@@ -1588,7 +1588,7 @@ def apply_block_lo_styles(
     carry ``data-lo-list-id`` without ``data-lo-list`` and resolve back to their existing
     internal numbering rule via *auto_list_rules* without creating a named style.
     ``data-lo-list-level`` sets ``NumberingLevel`` (0..9), ``data-lo-list-restart`` sets
-    ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1), and
+    ``ParaIsNumberingRestart`` (and ``NumberingStartValue`` when > 1, or for any restart on an automatic list), and
     ``data-lo-list-unnumbered`` sets ``NumberingIsNumber=False``. When *exit_list* is True,
     inserted paragraphs whose source block is not inside a list clear direct numbering
     inherited from a preceding list paragraph so style-linked and ``Outline`` chapter
@@ -1715,7 +1715,14 @@ def apply_block_lo_styles(
                         walk_cur.setPropertyValue("NumberingLevel", list_level)
                     if list_restart is not None:
                         walk_cur.setPropertyValue("ParaIsNumberingRestart", True)
-                        if list_restart != 1:
+                        # Automatic lists emit data-lo-list-restart only from an explicit
+                        # text:start-value (level-1 restarts without one export the rule's start,
+                        # xmloff/source/text/txtparae.cxx:1273-1283), so 1 means "number this
+                        # item 1" rather than the rule's StartWith (SwTextNode::GetActualListStartValue,
+                        # sw/source/core/txtnode/ndtxt.cxx:4519-4541). Named styles infer 1 for a
+                        # new list (parse_fodt_list_restarts in xhtml_style_postprocess.py), so a
+                        # named restart at 1 leaves the start to the style.
+                        if list_restart != 1 or not has_named:
                             walk_cur.setPropertyValue("NumberingStartValue", list_restart)
                     if is_unnumbered:
                         walk_cur.setPropertyValue("NumberingIsNumber", False)
