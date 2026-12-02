@@ -1732,6 +1732,41 @@ def test_mark_inline_tabs_marks_text_tabs_and_skips_html_indentation():
         assert unchanged == raw
 
 
+def test_extract_block_lo_styles_skips_draw_textbox_blocks():
+    from plugin.writer.html_import_styles import extract_block_lo_styles, summarize_written_blocks
+
+    html = (
+        '<div data-lo-style="Standard">\n'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Box1">\n'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
+        '<div><ol><li><p data-lo-style="Framecontents" data-lo-list="Steps">Item 1</p></li>'
+        '<li><p data-lo-style="Framecontents" data-lo-list="Steps">Item 2</p></li></ol></div></div>'
+        '<div style="clear:both;">&nbsp;</div>Host paragraph.</div>'
+        '<p data-lo-style="Standard">Following body paragraph.</p>'
+    )
+    extracted = extract_block_lo_styles(html)
+    assert "data-lo-style" not in extracted.html
+    assert "data-lo-list" not in extracted.html
+    assert extracted.styles == ["Standard", "Standard"]
+    assert extracted.list_styles == [None, None]
+    summary = summarize_written_blocks(html)
+    assert summary["paragraph_count"] == 2
+
+    # A nested draw:text-box inside an unswapped outer box must not leak _box_next to a later body <div>.
+    nested_html = (
+        '<div data-lo-style="Standard">'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p data-lo-style="Framecontents">Outer</p>'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p data-lo-style="Framecontents">Inner</p></div>'
+        '</div>Host.</div>'
+        '<div data-lo-style="Heading1">Next body block.</div>'
+    )
+    nested_extracted = extract_block_lo_styles(nested_html)
+    assert nested_extracted.styles == ["Standard", "Heading1"]
+
+
 def test_normalize_character_references_preserves_backslash_entity():
     from plugin.writer.html_import_styles import (
         expand_prose_escapes,

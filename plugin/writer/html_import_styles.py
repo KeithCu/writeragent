@@ -244,7 +244,8 @@ _CONTENT_TAGS: frozenset[str] = frozenset({
 class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     """Collect data-lo-style and data-lo-para per TOP-LEVEL block (document order) and strip
     the attributes from the HTML, so the StarWriter import sees clean markup and we apply the
-    formatting ourselves afterwards. Content inside <table> is left to the import (avoids order desync)."""
+    formatting ourselves afterwards. Content inside <table> or a draw:text-box frame div is left
+    to the import (avoids body-paragraph slot desync)."""
 
     # Paragraph-level blocks cannot contain blocks: a new one closes the open one (<p>a<p>b).
     _PARA_LEVEL: ClassVar[frozenset[str]] = frozenset({"p", "pre", "h1", "h2", "h3", "h4", "h5", "h6"})
@@ -265,6 +266,16 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         self._list_depth: int = 0
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
         self._open: list[_OpenBlock] = []
+        self._box_next: bool = False
+        self._box_div_depth: int = 0
+
+    def _in_nested_container(self) -> bool:
+        return self._table_depth > 0 or self._box_div_depth > 0
+
+    def handle_comment(self, data: str) -> None:
+        if data.strip() == "Next 'div' was a 'draw:text-box'.":
+            self._box_next = True
+        super().handle_comment(data)
 
     @staticmethod
     def _style_of(attrs: list[tuple[str, str | None]]) -> str | None:
@@ -404,7 +415,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def _mark_filled(self) -> None:
         slot = self._innermost_slot()
-        if slot is not None and not self._table_depth:
+        if slot is not None and not self._in_nested_container():
             self.filled[slot] = True
 
     def handle_data(self, data: str) -> None:
@@ -445,6 +456,21 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s>" % tag)
         t = tag.lower()
+        if self._box_div_depth > 0:
+            self._box_next = False
+            if t == "div":
+                self._box_div_depth += 1
+            para = self._para_of(attrs)
+            if para is not None:
+                self.skipped_para.append(para)
+            self._out.append(_strip_data_lo_attrs(raw))
+            return
+        if self._box_next:
+            self._box_next = False
+            if t == "div":
+                self._box_div_depth = 1
+                self._out.append(_strip_data_lo_attrs(raw))
+                return
         if t in _CONTENT_TAGS:
             self._mark_filled()
         if t == "table":
@@ -489,6 +515,18 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         raw = self.get_starttag_text() or ("<%s/>" % tag)
         t = tag.lower()
+        if self._box_div_depth > 0:
+            self._box_next = False
+            para = self._para_of(attrs)
+            if para is not None:
+                self.skipped_para.append(para)
+            self._out.append(_strip_data_lo_attrs(raw))
+            return
+        if self._box_next:
+            self._box_next = False
+            if t == "div":
+                self._out.append(_strip_data_lo_attrs(raw))
+                return
         if t in _CONTENT_TAGS:
             self._mark_filled()
         if self._table_depth == 0 and t == "hr":
@@ -516,6 +554,13 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if self._box_div_depth > 0:
+            if t == "div":
+                self._box_div_depth -= 1
+                if self._box_div_depth == 0:
+                    self._box_next = False
+            self._out.append("</%s>" % tag)
+            return
         if t == "table" and self._table_depth > 0:
             self._table_depth -= 1
         elif self._table_depth == 0 and t in ("ol", "ul") and self._list_depth > 0:
@@ -613,7 +658,7 @@ class _BlockSummarizer(_BlockLoStyleExtractor):
             })
 
     def _append_text(self, text: str) -> None:
-        if self._table_depth > 0:
+        if self._in_nested_container():
             return
         slot_index = self._innermost_slot()
         if slot_index is not None and slot_index < len(self.slots):
