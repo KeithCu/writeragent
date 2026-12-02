@@ -583,7 +583,7 @@ def _restore_omitted_replaced_bookmarks(
     end_cursor: Any,
     saved: Sequence[_SavedBookmark],
 ) -> None:
-    """Restore whole-paragraph or paragraph-start bookmarks from a replaced range if omitted in the new HTML."""
+    """Restore whole-paragraph, paragraph-start, or whole-range bookmarks from a replaced range if omitted in the new HTML."""
     if not saved:
         return
     bookmarks = uno_read(model.getBookmarks, None)
@@ -604,6 +604,7 @@ def _restore_omitted_replaced_bookmarks(
     old_para_count = saved[0].range_para_count
     restored = 0
     for bm in missing:
+        # Checked first: a whole-range bookmark has para_index 0 and would otherwise fall into the same-count branch and attach nothing.
         if bm.covers_whole_range:
             if attach_bookmark(model, text_obj, new_paras[0].getStart(), new_paras[-1].getEnd(), bm.name):
                 restored += 1

@@ -328,11 +328,27 @@ class _AutostyleMaps:
     list_styles: dict[str, str] = field(default_factory=dict)
     list_restarts: dict[int, int] = field(default_factory=dict)
     bookmark_ranges: dict[str, xhtml_post.BookmarkRangeSpec] = field(default_factory=dict)
+    sections: list[str] = field(default_factory=list)
+    ambiguous_styles: dict[str, list[str]] = field(default_factory=dict)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
 
 
-def _autostyle_maps(doc: Any, fodt: str | None = None) -> _AutostyleMaps:
+def _collection_names(getter: Callable[[], Any]) -> tuple[str, ...]:
+    coll = uno_read(getter, None)
+    if coll is None:
+        return ()
+    return tuple(uno_read(lambda: coll.getElementNames(), ()))
+
+
+def _autostyle_maps(
+    doc: Any,
+    fodt: str | None = None,
+    *,
+    numbering_styles: tuple[str, ...] | None = None,
+    ambiguous_para_css: dict[str, set[str]] | None = None,
+    need_sections: bool = False,
+) -> _AutostyleMaps:
     """Return an ``_AutostyleMaps`` from *doc*'s flat-ODF sidecar.
 
     Exports *doc* as flat ODF when *fodt* is None; otherwise parses *fodt*.
@@ -344,6 +360,8 @@ def _autostyle_maps(doc: Any, fodt: str | None = None) -> _AutostyleMaps:
     and ``list_restarts`` (body li index -> start value) preserve custom numbering formats and
     continuation vs restart. ``bookmark_ranges`` maps range bookmark names to their end locations
     (since ``xhtml/body.xsl:3307`` drops ``text:bookmark-end``).
+    ``sections`` and ``ambiguous_styles`` are populated only when section ids or CSS style suffixes
+    collide in the document, to disambiguate them in document order.
     ``has_ruby`` is True when the sidecar contains ``<text:ruby`` (None on failure so the caller
     walks portions); ``has_tabs`` is True when ``<text:tab`` is present (False lets the read
     side keep 8 leading spaces at paragraph start as spaces).
@@ -358,9 +376,15 @@ def _autostyle_maps(doc: Any, fodt: str | None = None) -> _AutostyleMaps:
         return _AutostyleMaps(
             parents=parents,
             overrides=overrides,
-            list_styles=xhtml_post.parse_fodt_list_styles(sidecar),
+            list_styles=xhtml_post.parse_fodt_list_styles(sidecar, numbering_styles=numbering_styles),
             list_restarts=xhtml_post.parse_fodt_list_restarts(sidecar),
             bookmark_ranges=xhtml_post.parse_fodt_bookmark_ranges(sidecar),
+            sections=xhtml_post.parse_fodt_section_names(sidecar) if need_sections else [],
+            ambiguous_styles=(
+                xhtml_post.parse_fodt_ambiguous_para_styles(sidecar, ambiguous_para_css)
+                if ambiguous_para_css
+                else {}
+            ),
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
         )
@@ -433,18 +457,28 @@ def _hyperlink_urls(portions: list[tuple[Any, str]]) -> list[str]:
 
 
 def _picture_urls(doc: Any) -> dict[str, str]:
-    """Map graphic object names to non-empty ``HyperLinkURL`` values for name-based lookup.
+    """Map exported picture wrapper ids to non-empty ``HyperLinkURL`` values.
 
     ``create-href`` (``common/body.xsl``) builds ``#a_`` from all descendant text including
-    base64 image data, so picture links cannot be paired by count.
+    base64 image data, so picture links cannot be paired by count. Keys are built through
+    ``build_xhtml_id_map`` so names with spaces or punctuation (e.g. ``Picture 1`` ->
+    ``Picture_1``) resolve to their URL, while colliding ids are skipped.
     """
     graphics = doc.getGraphicObjects()
-    urls: dict[str, str] = {}
-    for name in graphics.getElementNames():
+    names = list(graphics.getElementNames())
+    by_name: dict[str, str] = {}
+    for name in names:
         url = graphics.getByName(name).getPropertyValue("HyperLinkURL")
         if url:
-            urls[name] = url
-    return urls
+            by_name[name] = url
+    if not by_name:
+        return {}
+    id_map = xhtml_post.build_xhtml_id_map(names)
+    return {
+        key: by_name[matches[0]]
+        for key, matches in id_map.items()
+        if len(matches) == 1 and matches[0] in by_name
+    }
 
 
 def _picture_url(match: re.Match[str], picture_urls: dict[str, str]) -> str | None:
@@ -899,19 +933,29 @@ def _export_semantic(
     read_ruby: bool,
     fodt: str | None = None,
     live_doc: Any = None,
+    name_doc: Any = None,
 ) -> tuple[str, bool | None]:
     """Export *doc* as XHTML and convert to semantic HTML using flat-ODF autostyles.
 
     The sidecar is a second full export unless the caller already has *fodt*. It
-    runs when there are autostyles to name, or when the caller needs the ruby
-    flag (the full read skips a portion walk with it). has_ruby is None when the
-    sidecar did not run, and finish() then walks portions itself. *live_doc* is
-    the user's document; scratch copies regenerate ``ListId`` on import
-    (``xmloff/source/text/XMLTextListBlockContext.cxx``), so list identity is
-    walked on *live_doc*. The function raises on export failure, and each caller
-    owns its fallback.
+    runs when there are autostyles to name, when CSS style suffixes or section ids
+    collide, or when the caller needs the ruby flag (the full read skips a portion
+    walk with it). has_ruby is None when the sidecar did not run, and finish() then
+    walks portions itself. *live_doc* is the user's document for full-body ``ListId``
+    walks; *name_doc* supplies the document's real style, section, and bookmark names
+    for the filter name map (including unused styles on scratch-copy reads). The
+    function raises on export failure, and each caller owns its fallback.
     """
     xhtml = _export_xhtml(doc)
+    source = name_doc if name_doc is not None else (live_doc if live_doc is not None else doc)
+    paragraph_styles = _collection_names(lambda: source.getStyleFamilies().getByName("ParagraphStyles"))
+    numbering_styles = _collection_names(lambda: source.getStyleFamilies().getByName("NumberingStyles"))
+    section_names = _collection_names(lambda: source.getTextSections())
+    bookmark_names = _collection_names(lambda: source.getBookmarks())
+    ambiguous_para_css = (
+        xhtml_post.ambiguous_css_style_odf_names(paragraph_styles) if paragraph_styles else {}
+    )
+    section_collision = bool(section_names) and xhtml_post.has_xhtml_id_collision(section_names)
     # Named list styles, list-restart markers, and range bookmark ends live only in the flat-ODF
     # sidecar (the XHTML export strips style:list-style-name, text:continue-numbering, and
     # text:bookmark-end), so reads holding any of those need it too.
@@ -921,8 +965,16 @@ def _export_semantic(
         or "<ol" in xhtml
         or "<ul" in xhtml
         or xhtml_post.xhtml_has_user_bookmark(xhtml)
+        or ambiguous_para_css
+        or section_collision
     ):
-        maps = _autostyle_maps(doc, fodt)
+        maps = _autostyle_maps(
+            doc,
+            fodt,
+            numbering_styles=numbering_styles or None,
+            ambiguous_para_css=ambiguous_para_css or None,
+            need_sections=section_collision,
+        )
     else:
         maps = _AutostyleMaps()
     # Empty-string entries in list_styles are only markers that block the parent fallback;
@@ -942,6 +994,11 @@ def _export_semantic(
             has_tabs=maps.has_tabs,
             list_paragraphs=list_paragraphs,
             bookmark_ranges=maps.bookmark_ranges,
+            paragraph_styles=paragraph_styles or None,
+            section_names=section_names or None,
+            bookmark_names=bookmark_names or None,
+            fodt_sections=maps.sections or None,
+            fodt_ambiguous_styles=maps.ambiguous_styles or None,
         ),
         maps.has_ruby,
     )
@@ -987,7 +1044,7 @@ def _range_to_content_via_temp_doc(
         copied_ruby, math_records = copied
 
         try:
-            content, _unused_ruby = _export_semantic(temp_doc, read_ruby=False)
+            content, _unused_ruby = _export_semantic(temp_doc, read_ruby=False, name_doc=model)
         except Exception as e:
             # A closed document must not start a second export.
             reraise_if_disposed(e)
@@ -1018,7 +1075,7 @@ def _range_to_content_via_temp_doc(
 
 
 def _export_full(
-    model: Any, ctx: Any, deletions: bool, live_doc: Any = None
+    model: Any, ctx: Any, deletions: bool, live_doc: Any = None, name_doc: Any = None
 ) -> tuple[str, bool | None]:
     """Export the full document via XHTML, simplifying drawings and expanding deletions/hidden sections first.
 
@@ -1049,7 +1106,7 @@ def _export_full(
     if deletions:
         readable = xhtml_post.expand_tracked_deletions(readable) or readable
     if readable == fodt and not struck:
-        return _export_semantic(model, read_ruby=True, fodt=fodt, live_doc=live_doc)
+        return _export_semantic(model, read_ruby=True, fodt=fodt, live_doc=live_doc, name_doc=name_doc)
     with with_temp_buffer(readable, ext=FODT_EXTENSION) as (_path, url):
         copy = load_scratch_document(get_desktop(ctx), url)
         if copy is None:
@@ -1060,7 +1117,7 @@ def _export_full(
                 if copy_tables.hasByName(name):  # a nested one goes with its host
                     copy_tables.getByName(name).dispose()
             # The copy numbers its autostyles (P1...) again, so it needs its own sidecar.
-            return _export_semantic(copy, read_ruby=True, live_doc=live_doc)
+            return _export_semantic(copy, read_ruby=True, live_doc=live_doc, name_doc=name_doc)
         finally:
             best_effort(lambda: close_scratch_document(copy), "_export_full: close copy failed")
 
@@ -1096,6 +1153,7 @@ def document_to_content(
     include_images: bool = False,
     walk_warnings: list[str] | None = None,
     selection: Any | None = None,
+    name_doc: Any = None,
 ) -> str:
     """Export a Writer document (or part of it) as HTML.
 
@@ -1151,7 +1209,7 @@ def document_to_content(
     with (_hidden_copy_showing_changes(model, ctx) if deletions else nullcontext(model)) as source:
         xhtml_error: Exception | None = None
         try:
-            content, fodt_has_ruby = _export_full(source, ctx, deletions, model)
+            content, fodt_has_ruby = _export_full(source, ctx, deletions, model, name_doc=name_doc)
             content = _restore_outline_hrefs(model, content)
             return finish(content, fodt_has_ruby, "the XHTML export came back empty")
         except Exception as e:
@@ -1576,6 +1634,7 @@ def xtext_to_content(
             max_chars=max_chars,
             scope="full",
             include_images=include_images,
+            name_doc=model,
         )
         content = substitute_math_placeholders(content, math_records, ctx)
 
