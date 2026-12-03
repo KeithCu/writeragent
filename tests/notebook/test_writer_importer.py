@@ -782,21 +782,6 @@ def test_import_ipynb_to_writer_does_not_pump_vcl_idle(tmp_path, monkeypatch):
     vc.gotoRange.assert_called()
 
 
-def test_batch_document_updates_unlocks_after_error():
-    doc = MagicMock()
-
-    def boom() -> None:
-        raise RuntimeError("insert failed")
-
-    from plugin.notebook.writer_importer import _batch_document_updates
-
-    with pytest.raises(RuntimeError, match="insert failed"):
-        with _batch_document_updates(doc):
-            boom()
-    doc.lockControllers.assert_called_once()
-    doc.unlockControllers.assert_called_once()
-
-
 def test_import_ipynb_code_cells_use_insert_text_content(tmp_path, monkeypatch):
     ipynb = tmp_path / "mixed.ipynb"
     ipynb.write_text(
@@ -1983,19 +1968,3 @@ def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.M
     monkeypatch.setattr(writer_importer, "_display_size_units", lambda *_a, **_k: (1000, 1000))
     with pytest.raises(DocumentDisposedError):
         writer_importer._insert_image_in_flow(MagicMock(), raw=b"\x89PNG", mime="image/png", images_before=0, ctx=MagicMock(), field_w=10000)
-
-
-def test_batch_document_updates_preserves_pyuno_exception_and_unlocks() -> None:
-    from plugin.notebook.writer_importer import _batch_document_updates
-    from tests.uno_fakes import PyUnoSimulatedException
-
-    doc = MagicMock()
-    err = PyUnoSimulatedException("control insert boom")
-
-    with pytest.raises(PyUnoSimulatedException) as caught:
-        with _batch_document_updates(doc):
-            raise err
-
-    assert caught.value is err
-    doc.lockControllers.assert_called_once_with()
-    doc.unlockControllers.assert_called_once_with()

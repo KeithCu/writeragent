@@ -103,8 +103,9 @@ def _render_toolcalling_system_prompt(
     managed_agents: dict,
     custom_instructions: str,
     examples_block: str,
+    final_answer_tool_name: str = "final_answer",
 ) -> str:
-    """Build system prompt without Jinja2. Replaces __EXAMPLES_BLOCK__, __TOOLS_LIST__, __MANAGED_AGENTS_BLOCK__, __CUSTOM_INSTRUCTIONS__."""
+    """Build system prompt without Jinja2. Replaces __EXAMPLES_BLOCK__, __TOOLS_LIST__, __MANAGED_AGENTS_BLOCK__, __CUSTOM_INSTRUCTIONS__, __FINAL_ANSWER_TOOL__."""
     tools_list = "\n".join("- " + (t.to_tool_calling_prompt() or "") for t in tools.values())
     managed_agents_block = ""
     if managed_agents and list(managed_agents.values()):
@@ -125,6 +126,7 @@ def _render_toolcalling_system_prompt(
         .replace("__TOOLS_LIST__", tools_list)
         .replace("__MANAGED_AGENTS_BLOCK__", managed_agents_block)
         .replace("__CUSTOM_INSTRUCTIONS__", custom_block)
+        .replace("__FINAL_ANSWER_TOOL__", final_answer_tool_name)
     )
 
 
@@ -929,19 +931,16 @@ class ToolCallingAgent(MultiStepAgent):
     def initialize_system_prompt(self) -> str:
         from .toolcalling_agent_prompts import DEFAULT_EXAMPLES_BLOCK
 
-        # Inject the dynamically configured final_answer tool name
-        template_str = self.prompt_templates["system_prompt"].replace("final_answer", self.final_answer_tool_name)
         examples_block = (
             self.system_prompt_examples if self.system_prompt_examples is not None else DEFAULT_EXAMPLES_BLOCK
         )
-        if self.final_answer_tool_name != "final_answer":
-            examples_block = examples_block.replace("final_answer", self.final_answer_tool_name)
         return _render_toolcalling_system_prompt(
-            template_str,
+            self.prompt_templates["system_prompt"],
             tools=self.tools,
             managed_agents=self.managed_agents,
             custom_instructions=self.instructions or "",
             examples_block=examples_block,
+            final_answer_tool_name=self.final_answer_tool_name,
         )
 
     def augment_messages_for_step(self, messages: list[ChatMessage]) -> list[ChatMessage]:

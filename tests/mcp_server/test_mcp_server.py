@@ -41,14 +41,20 @@ def test_drain_request_body_reads_up_to_content_length():
 
 
 def test_drain_request_body_swallows_valueerror_and_oserror():
+    from tests.mcp_server.conftest import StubConnection
+
     class _BadLength:
         headers = {"Content-Length": "nope"}
-        rfile = None
+        rfile = BytesIO(b"extra")
+        connection = StubConnection()
 
-    drain_request_body(_BadLength())
+    bad = _BadLength()
+    drain_request_body(bad)
+    assert bad.rfile.read() == b""
 
     class _Reset:
         headers = {"Content-Length": "4"}
+        connection = StubConnection()
 
         class _R:
             def read(self, n):
@@ -60,8 +66,11 @@ def test_drain_request_body_swallows_valueerror_and_oserror():
 
 
 def test_drain_request_body_other_error_propagates():
+    from tests.mcp_server.conftest import StubConnection
+
     class _Bug:
         headers = {"Content-Length": "4"}
+        connection = StubConnection()
 
         class _R:
             def read(self, n):
@@ -260,8 +269,9 @@ def test_handle_mcp_post_chunked_is_parse_error_not_jsonrpc():
     assert response_data.get("code") == "PARSE_ERROR"
     assert "Chunked" in response_data.get("message", "")
     assert response_data.get("error", {}).get("code") != -32600
-    assert handler.rfile.tell() == 0
+    assert handler.rfile.read() == b""
     assert handler.close_connection is True
+    assert dict(handler.sent_headers).get("Connection") == "close"
 
 
 def test_handle_mcp_post_missing_content_length():
@@ -308,11 +318,13 @@ def test_handle_mcp_post_negative_content_length():
 def _bare_generic_handler(headers, body=b""):
     """Skip BaseHTTPRequestHandler.__init__ (it wants a live socket)."""
     from plugin.mcp_server.server import GenericRequestHandler
+    from tests.mcp_server.conftest import StubConnection
 
     handler = GenericRequestHandler.__new__(GenericRequestHandler)
     handler.headers = headers
     handler.rfile = BytesIO(body)
     handler.wfile = BytesIO()
+    handler.connection = StubConnection()
     handler.client_address = ("127.0.0.1", 9)
     handler.requestline = "POST /mcp HTTP/1.0"
     handler.request_version = "HTTP/1.0"
@@ -327,14 +339,22 @@ def _response_json(handler) -> tuple[int, dict]:
     return status, json.loads(payload)
 
 
+def _has_connection_close(handler) -> bool:
+    raw = handler.wfile.getvalue().decode("utf-8")
+    head, _, _ = raw.partition("\r\n\r\n")
+    return any(line.lower() == "connection: close" for line in head.split("\r\n")[1:])
+
+
 def test_generic_handler_body_cap_timeout_and_negative_length():
-    from plugin.mcp_server.server import MCP_HTTP_MAX_BODY_BYTES
+    from plugin.mcp_server.server import MCP_HTTP_MAX_BODY_BYTES, _DRAIN_CHUNK_BYTES
 
     oversized = _bare_generic_handler({"Content-Length": str(MCP_HTTP_MAX_BODY_BYTES + 1)}, b"{}")
     reads: list[int] = []
-    oversized.rfile.read = lambda n=-1: reads.append(n)
+    oversized.rfile.read1 = lambda n=-1: reads.append(n) or b""
     assert read_json_body(oversized) is None
-    assert reads == []
+    assert reads == [_DRAIN_CHUNK_BYTES]
+    assert oversized.close_connection is True
+    assert _has_connection_close(oversized)
     status, body = _response_json(oversized)
     assert status == 413
     assert body.get("code") == "PARSE_ERROR"
@@ -348,18 +368,27 @@ def test_generic_handler_body_cap_timeout_and_negative_length():
 
     stalled.rfile.read = _timeout
     assert read_json_body(stalled) is None
+    assert stalled.close_connection is True
+    assert _has_connection_close(stalled)
     status, body = _response_json(stalled)
     assert status == 408
     assert body.get("code") == "PARSE_ERROR"
 
     negative = _bare_generic_handler({"Content-Length": "-1"}, b"{}")
+    neg_reads: list[int] = []
+    orig_neg_read = negative.rfile.read1
 
-    def _refuse_read(n=-1):
-        del n
-        raise AssertionError("negative length was read")
+    def _bounded_read(n=-1):
+        assert 0 < n <= _DRAIN_CHUNK_BYTES
+        neg_reads.append(n)
+        return orig_neg_read(n)
 
-    negative.rfile.read = _refuse_read
+    negative.rfile.read1 = _bounded_read
     assert read_json_body(negative) is None
+    assert neg_reads
+    assert orig_neg_read() == b""
+    assert negative.close_connection is True
+    assert _has_connection_close(negative)
     status, body = _response_json(negative)
     assert status == 400
     assert body.get("code") == "PARSE_ERROR"
@@ -377,39 +406,236 @@ def test_generic_handler_body_cap_timeout_and_negative_length():
     assert seen == [MCP_HTTP_MAX_BODY_BYTES]
 
 
-def test_read_json_body_rejects_chunked_and_does_not_read():
+def test_read_json_body_rejects_chunked_and_drains_bounded():
+    from plugin.mcp_server.server import _DRAIN_CHUNK_BYTES
+
     chunked = _bare_generic_handler({"Transfer-Encoding": "chunked"}, b"5\r\nhello\r\n0\r\n\r\n")
+    reads: list[int] = []
+    orig_read = chunked.rfile.read1
 
-    def _refuse_read(n=-1):
-        del n
-        raise AssertionError("chunked body was read")
+    def _bounded_read(n=-1):
+        assert 0 < n <= _DRAIN_CHUNK_BYTES
+        reads.append(n)
+        return orig_read(n)
 
-    chunked.rfile.read = _refuse_read
+    chunked.rfile.read1 = _bounded_read
     assert read_json_body(chunked) is None
+    assert reads
+    assert orig_read() == b""
     status, body = _response_json(chunked)
     assert status == 400
     assert body.get("code") == "PARSE_ERROR"
     assert "chunked" in body.get("message", "").lower()
     assert chunked.close_connection is True
+    assert _has_connection_close(chunked)
 
     ping_bytes = b'{"jsonrpc":"2.0","method":"ping"}'
     with_both = _bare_generic_handler(
         {"Content-Length": str(len(ping_bytes)), "Transfer-Encoding": "Chunked"},
         ping_bytes,
     )
-    with_both.rfile.read = _refuse_read
     assert read_json_body(with_both) is None
+    assert with_both.rfile.read() == b""
     status, body = _response_json(with_both)
     assert status == 400
     assert body.get("code") == "PARSE_ERROR"
     assert "chunked" in body.get("message", "").lower()
     assert with_both.close_connection is True
+    assert _has_connection_close(with_both)
 
     identity = _bare_generic_handler(
         {"Transfer-Encoding": "identity", "Content-Length": str(len(b"{}"))},
         b"{}",
     )
     assert read_json_body(identity) == {}
+
+
+def test_write_http_json_and_close_shuts_down_write_side_and_caps_drain():
+    import socket
+    from plugin.mcp_server.server import MCP_HTTP_MAX_DRAIN_BYTES
+
+    events: list[str] = []
+
+    class _FakeConn:
+        def shutdown(self, how):
+            events.append(f"shutdown:{how}")
+
+        def settimeout(self, timeout):
+            events.append(f"timeout:{timeout}")
+
+    handler = _bare_generic_handler({"Content-Length": str(MCP_HTTP_MAX_DRAIN_BYTES + 1024)}, b"")
+    handler.connection = _FakeConn()
+    drained = 0
+
+    def _fake_read(n=-1):
+        nonlocal drained
+        drained += n
+        return b"x" * n
+
+    handler.rfile.read1 = _fake_read
+    write_http_json_and_close(handler, 413, {"error": "too big"})
+    assert drained == MCP_HTTP_MAX_DRAIN_BYTES
+    assert events[0] == f"shutdown:{socket.SHUT_WR}"
+    assert events[1].startswith("timeout:")
+    assert _has_connection_close(handler)
+
+    # Known-length under-cap drain keeps the handler timeout (no linger override).
+    known_events: list[str] = []
+
+    class _KnownConn:
+        def shutdown(self, how):
+            known_events.append(f"shutdown:{how}")
+
+        def settimeout(self, timeout):
+            known_events.append(f"timeout:{timeout}")
+
+    known = _bare_generic_handler({"Content-Length": "5"}, b"hello")
+    known.connection = _KnownConn()
+    write_http_json_and_close(known, 400, {"error": "bad version"})
+    assert known.rfile.read() == b""
+    assert known_events == [f"shutdown:{socket.SHUT_WR}"]
+
+
+def test_drain_request_body_discard_stops_at_total_deadline(monkeypatch):
+    import socket
+    import threading
+    from types import SimpleNamespace
+    import plugin.mcp_server.server as server_module
+
+    monkeypatch.setattr(server_module, "_DRAIN_DEADLINE_SEC", 0.5)
+    a, b = socket.socketpair()
+    stop = threading.Event()
+    eof_reached = threading.Event()
+
+    def _trickle():
+        try:
+            for _ in range(60):
+                if stop.wait(0.05):
+                    return
+                b.sendall(b"x")
+            eof_reached.set()
+        except OSError:
+            pass
+        finally:
+            b.close()
+
+    sender = threading.Thread(target=_trickle, daemon=True)
+    rfile = a.makefile("rb", -1)
+    handler = SimpleNamespace(
+        headers={"Transfer-Encoding": "chunked"},
+        connection=a,
+        rfile=rfile,
+    )
+    sender.start()
+    try:
+        drain_request_body(handler)
+        # Stands in for "returned before the sender's ~3 s EOF" without a wall-clock assert.
+        assert not eof_reached.is_set()
+    finally:
+        stop.set()
+        rfile.close()
+        a.close()
+        sender.join(timeout=2.0)
+
+
+def test_cors_write_forbidden_writes_403_before_shutdown_and_drain():
+    import socket
+    from plugin.mcp_server.cors import _write_forbidden
+
+    events: list[str] = []
+
+    class _Conn:
+        def shutdown(self, how):
+            events.append(f"shutdown:{how}")
+
+        def settimeout(self, timeout):
+            events.append(f"timeout:{timeout}")
+
+    handler = _bare_generic_handler({"Transfer-Encoding": "chunked"}, b"5\r\nhello\r\n0\r\n\r\n")
+    handler.connection = _Conn()
+    orig_end_headers = handler.end_headers
+
+    def _end_headers():
+        events.append("end_headers")
+        orig_end_headers()
+
+    handler.end_headers = _end_headers
+    _write_forbidden(handler)
+    assert handler.close_connection is True
+    assert handler.rfile.read() == b""
+    assert events[0] == "end_headers"
+    assert events[1] == f"shutdown:{socket.SHUT_WR}"
+    assert events[2].startswith("timeout:")
+
+
+@pytest.mark.parametrize(
+    ("headers_text", "body", "expected_status"),
+    [
+        (
+            "Transfer-Encoding: chunked\r\n",
+            b"5\r\nhello\r\n0\r\n\r\n",
+            400,
+        ),
+        (
+            f"Content-Length: {4 * 1024 * 1024 + 1024}\r\n",
+            b"x" * (4 * 1024 * 1024 + 1024),
+            413,
+        ),
+        (
+            "Content-Length: -1\r\n",
+            b"{}",
+            400,
+        ),
+        (
+            "Content-Length: not-a-number\r\n",
+            b"x" * 16384,
+            400,
+        ),
+    ],
+    ids=["chunked_400", "oversized_413", "negative_length_400", "invalid_length_400"],
+)
+def test_read_json_body_refusals_deliver_response_over_tcp_without_rst(headers_text, body, expected_status):
+    import socket
+    import threading
+    from plugin.mcp_server.routes import HttpRouteRegistry, json_route
+    from plugin.mcp_server.server import GenericRequestHandler, _ThreadedHTTPServer
+
+    reg = HttpRouteRegistry()
+    reg.add("POST", "/echo", json_route(lambda data, _h, _q: (200, data)))
+    srv = _ThreadedHTTPServer(("127.0.0.1", 0), GenericRequestHandler)
+    srv.route_registry = reg
+    srv.bind_host = "127.0.0.1"
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        req_head = (
+            f"POST /echo HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Content-Type: application/json\r\n"
+            f"{headers_text}"
+            f"Connection: close\r\n\r\n"
+        ).encode("ascii")
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(req_head)
+            sock.sendall(body)
+            chunks = []
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0
+        raw = b"".join(chunks)
+        head, _sep, response_body = raw.partition(b"\r\n\r\n")
+        assert int(head.split(b" ", 2)[1]) == expected_status
+        assert any(line.lower() == b"connection: close" for line in head.split(b"\r\n")[1:])
+        payload = json.loads(response_body.decode("utf-8"))
+        assert payload.get("code") == "PARSE_ERROR"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=5)
 
 
 def test_handle_error_timeout_does_not_call_super():

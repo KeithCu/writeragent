@@ -93,12 +93,19 @@ def test_is_safe_host_configured_tunnel_host(monkeypatch):
 
 
 def test_reject_forbidden_host():
+    from io import BytesIO
+    from tests.mcp_server.conftest import StubConnection
+
     class DummyHandler:
         def __init__(self, headers):
             self.headers = headers
+            self.rfile = BytesIO()
+            self.wfile = BytesIO()
+            self.connection = StubConnection()
             self.sent_responses = []
             self.sent_headers = []
             self._response_started = False
+            self.close_connection = False
 
         def send_response(self, code):
             self.sent_responses.append(code)

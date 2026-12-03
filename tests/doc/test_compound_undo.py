@@ -976,6 +976,42 @@ def test_add_undo_action_reuses_action_class_across_calls() -> None:
     assert calls == ["u1", "r2"]
 
 
+def test_controller_lock_unlocks_on_error_and_respects_outer_lock() -> None:
+    from plugin.doc.compound_undo import ControllerLock
+
+    doc = MagicMock()
+    doc.hasControllersLocked.return_value = False
+    with pytest.raises(RuntimeError, match="boom"):
+        with ControllerLock(doc):
+            raise RuntimeError("boom")
+    doc.lockControllers.assert_called_once()
+    doc.unlockControllers.assert_called_once()
+
+    locked_doc = MagicMock()
+    locked_doc.hasControllersLocked.return_value = True
+    with ControllerLock(locked_doc):
+        pass
+    locked_doc.lockControllers.assert_not_called()
+    locked_doc.unlockControllers.assert_not_called()
+
+
+def test_controller_lock_preserves_pyuno_exception_and_unlocks() -> None:
+    from plugin.doc.compound_undo import ControllerLock
+    from tests.uno_fakes import PyUnoSimulatedException
+
+    doc = MagicMock()
+    doc.hasControllersLocked.return_value = False
+    err = PyUnoSimulatedException("control insert boom")
+
+    with pytest.raises(PyUnoSimulatedException) as caught:
+        with ControllerLock(doc):
+            raise err
+
+    assert caught.value is err
+    doc.lockControllers.assert_called_once_with()
+    doc.unlockControllers.assert_called_once_with()
+
+
 def test_undo_unavailable_user_text_maps_only_undo_unavailable() -> None:
     from plugin.doc.compound_undo import (
         undo_unavailable_error,

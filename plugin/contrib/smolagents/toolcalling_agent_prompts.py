@@ -31,7 +31,7 @@ Observation: '26 million (2019)'
 
 Action:
 {
-  "name": "final_answer",
+  "name": "__FINAL_ANSWER_TOOL__",
   "arguments": "Shanghai"
 }
 """
@@ -66,8 +66,7 @@ Action:
 # Default few-shot when ToolCallingAgent gets system_prompt_examples=None (CLI harnesses).
 DEFAULT_EXAMPLES_BLOCK = WEB_RESEARCH_EXAMPLES_BLOCK
 
-# Not Jinja: only __X__ markers are substituted, and ToolCallingAgent.initialize_system_prompt
-# swaps the literal token "final_answer" for the configured finish tool name.
+# Not Jinja: only __X__ markers are substituted (including __FINAL_ANSWER_TOOL__ for the configured finish tool name).
 SYSTEM_PROMPT_TEMPLATE = """You are an expert assistant who can solve any task using tool calls. You will be given a task to solve as best you can.
 To do so, you have been given access to some tools.
 
@@ -93,7 +92,7 @@ __CUSTOM_INSTRUCTIONS__
 Here are the rules you should always follow to solve your task:
 1. ALWAYS provide a tool call, else you will fail.
 2. Always use the right arguments for the tools. Never use variable names as the action arguments, use the value instead.
-3. Call a tool only when needed: do not call extra lookup or research tools if you already have enough context. If you can answer from the task alone, use final_answer.
+3. Call a tool only when needed: do not call extra lookup or research tools if you already have enough context. If you can answer from the task alone, use __FINAL_ANSWER_TOOL__.
 4. Never re-do a tool call that you previously did with the exact same parameters.
 
 Now Begin!"""

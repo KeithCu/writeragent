@@ -17,11 +17,9 @@ from unittest.mock import patch
 
 import pytest
 
-from plugin.contrib.smolagents.local_python_executor import BASE_BUILTIN_MODULES
 from plugin.framework.ipc import read_pickle_frame, write_pickle_frame
 from plugin.scripting.payload_codec import find_image_payloads, host_unpack_data, is_image_payload
 from plugin.scripting.sandbox import build_sandbox_policy
-from plugin.scripting.sandbox_cache import get_hot_entry
 from plugin.scripting.venv import venv_sandbox as vs
 from plugin.scripting.venv.venv_sandbox import (
     reset_sandbox_session,
@@ -2311,20 +2309,17 @@ def test_shared_run_without_init_session_keeps_init_bindings(fresh_sandbox_sessi
     assert second["status"] == "ok" and second["result"] == 2, second
 
 
-def test_static_rejection_traceback_reads_source_line_from_message() -> None:
-    msg = get_hot_entry("s = 'a\u2028b'\nglobal x", list(BASE_BUILTIN_MODULES)).error
-    assert msg is not None
-    tb = vs._static_rejection_traceback(msg, filename="<sandbox>")
-    assert (
-        '  File "<sandbox>", line 2, in <module>\n'
-        "    global x\n"
-        "InterpreterError: Global is not supported on line 2."
-    ) in tb
-
-
 def test_import_refusal_includes_lineno_traceback_and_hint() -> None:
     res = sandbox_run("x = 1\nimport socket\nresult = x")
     assert res["status"] == "error"
     assert "Import of socket is not allowed on line 2" in res["message"]
+    assert "\nimport socket" not in res["message"]
     assert "Allow network access" in res["message"]
     assert 'line 2, in <module>\n    import socket\nInterpreterError: Import of socket is not allowed on line 2.' in res["user_traceback"]
+
+
+def test_multiline_runtime_error_keeps_full_message() -> None:
+    res = sandbox_run("x = (\n    1 / 0\n)")
+    assert res["status"] == "error"
+    assert "x = (\n    1 / 0\n)" in res["message"]
+    assert "ZeroDivisionError: division by zero" in res["message"]

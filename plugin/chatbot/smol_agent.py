@@ -501,7 +501,10 @@ class StepConsoleLogger(AgentLogger):
 
 
 def build_toolcalling_agent(ctx: ToolContext, tools: Sequence[SmolTool], *, instructions: str, final_answer_tool_name: str, examples_block: str) -> WriterAgentToolCallingAgent:
-    """Shared construction for smolagents runs (same config as main chat: model, max_tokens, max_steps)."""
+    """Shared construction for smolagents runs (same config as main chat: model, max_tokens, max_steps).
+
+    ``examples_block`` may use ``__FINAL_ANSWER_TOOL__`` or the literal finish tool name.
+    """
     max_steps = get_config("chatbot.max_tool_rounds")
     smol_model = create_smol_model(ctx)
     return WriterAgentToolCallingAgent(
