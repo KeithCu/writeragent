@@ -41,14 +41,20 @@ def test_drain_request_body_reads_up_to_content_length():
 
 
 def test_drain_request_body_swallows_valueerror_and_oserror():
+    from tests.mcp_server.conftest import StubConnection
+
     class _BadLength:
         headers = {"Content-Length": "nope"}
-        rfile = None
+        rfile = BytesIO(b"extra")
+        connection = StubConnection()
 
-    drain_request_body(_BadLength())
+    bad = _BadLength()
+    drain_request_body(bad)
+    assert bad.rfile.read() == b""
 
     class _Reset:
         headers = {"Content-Length": "4"}
+        connection = StubConnection()
 
         class _R:
             def read(self, n):
@@ -60,8 +66,11 @@ def test_drain_request_body_swallows_valueerror_and_oserror():
 
 
 def test_drain_request_body_other_error_propagates():
+    from tests.mcp_server.conftest import StubConnection
+
     class _Bug:
         headers = {"Content-Length": "4"}
+        connection = StubConnection()
 
         class _R:
             def read(self, n):
@@ -309,11 +318,13 @@ def test_handle_mcp_post_negative_content_length():
 def _bare_generic_handler(headers, body=b""):
     """Skip BaseHTTPRequestHandler.__init__ (it wants a live socket)."""
     from plugin.mcp_server.server import GenericRequestHandler
+    from tests.mcp_server.conftest import StubConnection
 
     handler = GenericRequestHandler.__new__(GenericRequestHandler)
     handler.headers = headers
     handler.rfile = BytesIO(body)
     handler.wfile = BytesIO()
+    handler.connection = StubConnection()
     handler.client_address = ("127.0.0.1", 9)
     handler.requestline = "POST /mcp HTTP/1.0"
     handler.request_version = "HTTP/1.0"
@@ -468,6 +479,52 @@ def test_write_http_json_and_close_shuts_down_write_side_and_caps_drain():
     assert events[1].startswith("timeout:")
     assert _has_connection_close(handler)
 
+    # Known-length under-cap drain keeps the handler timeout (no linger override).
+    known_events: list[str] = []
+
+    class _KnownConn:
+        def shutdown(self, how):
+            known_events.append(f"shutdown:{how}")
+
+        def settimeout(self, timeout):
+            known_events.append(f"timeout:{timeout}")
+
+    known = _bare_generic_handler({"Content-Length": "5"}, b"hello")
+    known.connection = _KnownConn()
+    write_http_json_and_close(known, 400, {"error": "bad version"})
+    assert known.rfile.read() == b""
+    assert known_events == [f"shutdown:{socket.SHUT_WR}"]
+
+
+def test_cors_write_forbidden_writes_403_before_shutdown_and_drain():
+    import socket
+    from plugin.mcp_server.cors import _write_forbidden
+
+    events: list[str] = []
+
+    class _Conn:
+        def shutdown(self, how):
+            events.append(f"shutdown:{how}")
+
+        def settimeout(self, timeout):
+            events.append(f"timeout:{timeout}")
+
+    handler = _bare_generic_handler({"Transfer-Encoding": "chunked"}, b"5\r\nhello\r\n0\r\n\r\n")
+    handler.connection = _Conn()
+    orig_end_headers = handler.end_headers
+
+    def _end_headers():
+        events.append("end_headers")
+        orig_end_headers()
+
+    handler.end_headers = _end_headers
+    _write_forbidden(handler)
+    assert handler.close_connection is True
+    assert handler.rfile.read() == b""
+    assert events[0] == "end_headers"
+    assert events[1] == f"shutdown:{socket.SHUT_WR}"
+    assert events[2].startswith("timeout:")
+
 
 @pytest.mark.parametrize(
     ("headers_text", "body", "expected_status"),
@@ -489,7 +546,7 @@ def test_write_http_json_and_close_shuts_down_write_side_and_caps_drain():
         ),
         (
             "Content-Length: not-a-number\r\n",
-            b"{}",
+            b"x" * 16384,
             400,
         ),
     ],

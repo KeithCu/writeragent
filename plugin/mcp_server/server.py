@@ -106,6 +106,12 @@ def write_http_json(handler: Any, status: int, data: Any, extra_headers: Any = N
         pass
 
 
+def _is_chunked(headers: Any) -> bool:
+    """True when Transfer-Encoding includes chunked (mirrors compute_service._transfer_encoding_is_chunked)."""
+    raw_te = headers.get("Transfer-Encoding", "")
+    return isinstance(raw_te, str) and "chunked" in raw_te.lower()
+
+
 def drain_request_body(handler: Any) -> None:
     """Drain any pending request body so unread bytes do not cause a TCP RST on close.
 
@@ -113,37 +119,40 @@ def drain_request_body(handler: Any) -> None:
     receive buffer sends an immediate abortive TCP RST instead of a graceful
     FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
     can read the refusal response. Known lengths up to MCP_HTTP_MAX_BODY_BYTES
-    are read directly; chunked, oversized, or negative-length requests are
-    discarded in bounded chunks with a short linger timeout so the worker
-    cannot block or allocate without bound.
+    are read directly with the handler timeout; chunked, oversized, negative,
+    or unparseable-length requests are discarded in bounded chunks with a short
+    linger timeout so the worker cannot block or allocate without bound.
     """
-    if handler.rfile is None:
-        return
-    conn = getattr(handler, "connection", None)
-    if conn is not None:
-        with contextlib.suppress(OSError):
-            conn.settimeout(_DRAIN_LINGER_TIMEOUT_SEC)
-    raw_te = handler.headers.get("Transfer-Encoding", "")
-    is_chunked = isinstance(raw_te, str) and "chunked" in raw_te.lower()
     try:
-        if not is_chunked:
-            raw_length = handler.headers.get("Content-Length", 0)
-            content_length = int(raw_length)
+        if not _is_chunked(handler.headers):
+            try:
+                content_length = int(handler.headers.get("Content-Length", 0))
+            except (TypeError, ValueError):
+                content_length = None
             if content_length == 0:
                 return
-            if 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
+            if content_length is not None and 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
                 handler.rfile.read(content_length)
                 return
+        with contextlib.suppress(OSError):
+            handler.connection.settimeout(_DRAIN_LINGER_TIMEOUT_SEC)
         remaining = MCP_HTTP_MAX_DRAIN_BYTES
         while remaining > 0:
             chunk = handler.rfile.read(min(_DRAIN_CHUNK_BYTES, remaining))
             if not chunk:
                 break
             remaining -= len(chunk)
-    except (ValueError, OSError):
-        # Bad Content-Length is ValueError. A client socket read or linger
-        # timeout is OSError. Other exceptions are bugs.
+    except OSError:
+        # A client socket read or linger timeout is OSError; other exceptions are bugs.
         pass
+
+
+def close_after_refusal(handler: Any, *, drain: bool = True) -> None:
+    """Shut down the write side so the client sees EOF, then drain unread request bytes."""
+    with contextlib.suppress(OSError):
+        handler.connection.shutdown(socket.SHUT_WR)
+    if drain:
+        drain_request_body(handler)
 
 
 def write_http_json_and_close(
@@ -156,11 +165,12 @@ def write_http_json_and_close(
 ) -> None:
     """Send a JSON refusal and close the connection cleanly.
 
-    Writes the response with ``Connection: close``, shuts down the write side
-    so the client receives EOF immediately, and drains unread request bytes
-    (when ``drain`` is True) so closing the socket does not emit a TCP RST
-    (WinError 10053 on Windows / Errno 104 on Linux) before the client reads
-    the refusal.
+    Writes the response with ``Connection: close`` (and sets ``close_connection``
+    so the socket still closes cleanly if HTTP/1.1 keep-alive is ever enabled on
+    the handler), shuts down the write side so the client receives EOF
+    immediately, and drains unread request bytes (when ``drain`` is True) so
+    closing the socket does not emit a TCP RST (WinError 10053 on Windows /
+    Errno 104 on Linux) before the client reads the refusal.
     """
     handler.close_connection = True
 
@@ -169,12 +179,7 @@ def write_http_json_and_close(
         h.send_header("Connection", "close")
 
     write_http_json(handler, status, data, extra_headers=_headers)
-    conn = getattr(handler, "connection", None)
-    if conn is not None:
-        with contextlib.suppress(OSError):
-            conn.shutdown(socket.SHUT_WR)
-    if drain:
-        drain_request_body(handler)
+    close_after_refusal(handler, drain=drain)
 
 
 def read_json_body(handler: Any, extra_headers: Any = None) -> Any:
@@ -198,8 +203,8 @@ def read_json_body(handler: Any, extra_headers: Any = None) -> Any:
             write_http_json(handler, status, payload, extra_headers=extra_headers)
         return None
 
-    raw_te = handler.headers.get("Transfer-Encoding", "")
-    if isinstance(raw_te, str) and "chunked" in raw_te.lower():
+    if _is_chunked(handler.headers):
+        # A chunked body is refused with 400 because there is no chunk parser.
         log.warning("Rejecting chunked Transfer-Encoding")
         return _fail(
             400,
@@ -220,7 +225,8 @@ def read_json_body(handler: Any, extra_headers: Any = None) -> Any:
     if content_length == 0:
         return {}
     if content_length > MCP_HTTP_MAX_BODY_BYTES:
-        # Refuse oversized bodies without allocating the declared Content-Length.
+        # Refuse oversized bodies before reading to avoid allocating the declared length;
+        # the handler/server timeout covers a stall whose declared length is still under the cap.
         log.warning("Rejecting oversized Content-Length: %s", content_length)
         return _fail(
             413,
