@@ -81,7 +81,6 @@ class TestOnlinePyJsonContract:
         "code",
         [
             pytest.param("result = (1,", id="syntax_error"),
-            pytest.param("import subprocess\nresult = subprocess", id="blocked_import"),
             pytest.param("import threading\nresult = threading.Lock()", id="unserialisable_result"),
             pytest.param("raise SystemExit(3)", id="system_exit"),
         ],
@@ -90,6 +89,14 @@ class TestOnlinePyJsonContract:
         out = _execute_code(code)
         assert out["status"] == "error"
         assert "traceback" not in out
+
+    def test_blocked_import_traceback_on_wire(self) -> None:
+        out = _execute_code("import subprocess\nresult = subprocess")
+        assert out["status"] == "error"
+        tb = out.get("traceback", "")
+        assert 'File "<sandbox>", line 1, in <module>' in tb
+        assert "    import subprocess" in tb
+        assert "/plugin/" not in tb
 
     def test_ragged_grid_passes_through_unpadded(self) -> None:
         # The Python service does not pad ragged grids; the result must stay
