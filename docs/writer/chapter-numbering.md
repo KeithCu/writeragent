@@ -41,15 +41,18 @@ spans or a default-template recount.
 `xhtml_style_postprocess.relabel_export_heading_numbers` matches exported
 `<hN><a id="a_..."><span>...</span></a>` anchors in document order against the
 next live outline paragraph by checking that `min(OutlineLevel, 6) == N` and
-that the live paragraph text's alphanumeric fold appears in the anchor's title
-fold. Anchors with no body or table counterpart (such as headings inside text
+that the live paragraph text's alphanumeric fold appears in either the anchor's
+id title or its visible heading text (LibreOffice writes non-ASCII id characters
+as `_`). Anchors with no body or table counterpart (such as headings inside text
 frames, footnotes, or shapes) show an empty span and an `a__<title>` id rather
-than a wrong filter recount. On a miss, the matcher skips a live entry only
-when it matches no remaining anchor (preventing a single stray live heading
-from stalling every later heading); an unmatched live entry that shares a level
-and title substring with a later anchor pauses the pointer until that anchor,
-so the live walk excludes tracked-deleted text, struck tables, empty-fold
-headings, and list-rule paragraphs to stay aligned.
+than a wrong filter recount. A substring-only match yields to a later exact
+match at the same level so an earlier frame heading containing a body title does
+not steal its number. On a miss, the matcher skips a live entry only when it
+matches no remaining anchor (preventing a single stray live heading from stalling
+every later heading); an unmatched live entry that matches a later anchor
+pauses the pointer until that anchor, so the live walk excludes tracked-deleted
+text, struck tables, empty-fold headings, and list-rule paragraphs to stay
+aligned.
 
 On HTML write-back, `html_import_styles.strip_export_heading_numbers` uses the
 shared `EXPORT_HEADING_ANCHOR_RE` and `export_heading_title_start` helpers to

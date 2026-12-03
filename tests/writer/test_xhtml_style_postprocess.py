@@ -2185,6 +2185,25 @@ def test_relabel_export_heading_numbers_takes_live_labels():
         assert m["span"] == exp_span
 
 
+def test_relabel_export_heading_numbers_matches_non_ascii_visible_text():
+    from plugin.writer.xhtml_style_postprocess import (
+        HeadingLabel,
+        relabel_export_heading_numbers,
+    )
+
+    xhtml = (
+        '<h1 class="P1"><a id="a_2_________"><span>2</span></a>Введение</h1>'
+        '<h1 class="P1"><a id="a_3_________________"><span>3</span></a>Ελληνικά — τέλος</h1>'
+    )
+    live = [
+        HeadingLabel(1, "7", "Введение"),
+        HeadingLabel(1, "8", "Ελληνικά — τέλος"),
+    ]
+    out = relabel_export_heading_numbers(xhtml, live)
+    assert '<a id="a_7_________"><span>7</span></a>' in out, out
+    assert '<a id="a_8_________________"><span>8</span></a>' in out, out
+
+
 def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
     from plugin.writer.xhtml_style_postprocess import (
         HeadingLabel,
@@ -2249,6 +2268,20 @@ def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
     # A list-heading look-alike whose span text does not match the anchor id prefix stays untouched.
     lookalike = '<h1><a id="a_2__Services"><span class="T1">Services</span></a></h1>'
     assert relabel_export_heading_numbers(lookalike, [HeadingLabel(1, "2.", "Services")]) == lookalike
+
+    # A substring-only match yields to a later exact match at the same level.
+    substring_yield_xhtml = (
+        '<h2><a id="a_1_Frame_heading"><span>1</span></a>Frame heading</h2>'
+        '<h2><a id="a_2_Heading"><span>2</span></a>Heading</h2>'
+    )
+    substring_yield_out = relabel_export_heading_numbers(
+        substring_yield_xhtml,
+        [HeadingLabel(2, "1.2", "Heading")],
+    )
+    assert substring_yield_out == (
+        '<h2><a id="a__Frame_heading"><span/></a>Frame heading</h2>'
+        '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
+    )
 
 
 def test_relabelled_read_strips_like_the_filter_read():

@@ -2646,8 +2646,33 @@ def export_heading_title_start(label: str, anchor_id: str) -> int | None:
     return m.end() if m is not None else None
 
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HEADING_BOUNDARY_RE = re.compile(r"</?h[1-6]\b")
+
+
+def visible_html_text(fragment: str) -> str:
+    """Tag-stripped, entity-unescaped text of an HTML fragment."""
+    return _html.unescape(_HTML_TAG_RE.sub("", fragment))
+
+
 def _fold(text: str) -> str:
     return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def _heading_visible_fold(xhtml: str, pos: int) -> str:
+    end_m = _HEADING_BOUNDARY_RE.search(xhtml, pos)
+    frag = xhtml[pos : end_m.start()] if end_m is not None else xhtml[pos:]
+    return _fold(visible_html_text(frag))
+
+
+def _anchor_matches(
+    live_level: int,
+    live_fold: str,
+    anchor_level: int,
+    id_fold: str,
+    text_fold: str,
+) -> bool:
+    return live_level == anchor_level and (live_fold in id_fold or live_fold in text_fold)
 
 
 def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel]) -> str:
@@ -2660,11 +2685,14 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     restarts, sections, tables, legal numbering, and scratch-copy range/selection reads.
 
     Each matching anchor takes the next live heading with the same ``<hN>`` level whose
-    alphanumeric fold appears in the anchor's title; anchors with no live match (such as
-    headings inside text frames or footnotes) show no number. On a miss, any live entry
-    that matches no remaining anchor is skipped so a stray live heading does not stall
-    the rest of the document; if an unmatched live entry still matches a later anchor's
-    level and title fold, the pointer pauses until that anchor is reached. To avoid stalls
+    alphanumeric fold appears in either the anchor's id title or its visible heading text
+    (LibreOffice writes non-ASCII id characters as ``_``); anchors with no live match
+    (such as headings inside text frames or footnotes) show no number. A substring-only
+    match yields to a later exact match at the same level so an earlier frame heading
+    containing a body title does not steal its number. On a miss, any live entry that
+    matches no remaining anchor is skipped so a stray live heading does not stall the
+    rest of the document; if an unmatched live entry still matches a later anchor's
+    level and fold, the pointer pauses until that anchor is reached. To avoid stalls
     or mis-pairing, the live walk excludes tracked-deleted text, struck tables, empty-fold
     headings, and list-rule paragraphs.
     """
@@ -2672,7 +2700,13 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     if 'id="a_' not in xhtml:
         return xhtml
     matches = [
-        (m, start, int(m["level"]), _fold(_html.unescape(m["id"][start:])))
+        (
+            m,
+            start,
+            int(m["level"]),
+            _fold(_html.unescape(m["id"][start:])),
+            _heading_visible_fold(xhtml, m.end()),
+        )
         for m in EXPORT_HEADING_ANCHOR_RE.finditer(xhtml)
         if (start := export_heading_title_start(_html.unescape(m["label"] or ""), m["id"])) is not None
     ]
@@ -2682,26 +2716,31 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     out: list[str] = []
     cursor = 0
     idx = 0
-    for a_idx, (m, start, anchor_level, anchor_fold) in enumerate(matches):
+    for a_idx, (m, start, anchor_level, id_fold, text_fold) in enumerate(matches):
         # Skip live entries that cannot match this or any remaining anchor so one stray live
         # heading does not blank every later heading; pause when live[idx] still matches a
         # later anchor (this anchor is an extra, e.g. a text frame or footnote heading).
         while idx < len(live):
             live_level, _live_label, live_fold = live[idx]
-            if live_level == anchor_level and live_fold in anchor_fold:
+            if _anchor_matches(live_level, live_fold, anchor_level, id_fold, text_fold):
                 break
             if any(
-                live_level == later_level and live_fold in later_fold
-                for _lm, _ls, later_level, later_fold in matches[a_idx + 1 :]
+                _anchor_matches(live_level, live_fold, matches[j][2], matches[j][3], matches[j][4])
+                for j in range(a_idx + 1, len(matches))
             ):
                 break
             idx += 1
         label = ""
         if idx < len(live):
             live_level, live_label, live_fold = live[idx]
-            if live_level == anchor_level and live_fold in anchor_fold:
-                label = live_label
-                idx += 1
+            if _anchor_matches(live_level, live_fold, anchor_level, id_fold, text_fold):
+                is_exact = live_fold == id_fold or live_fold == text_fold
+                if is_exact or not any(
+                    live_level == matches[j][2] and (live_fold == matches[j][3] or live_fold == matches[j][4])
+                    for j in range(a_idx + 1, len(matches))
+                ):
+                    label = live_label
+                    idx += 1
         title = m["id"][start:]
         # heading_id_pattern accepts "_" for every character that is not an ASCII letter or
         # digit, so strip_export_heading_numbers always recognises the rebuilt id, and the id

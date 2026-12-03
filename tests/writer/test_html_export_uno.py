@@ -2912,6 +2912,7 @@ def test_read_heading_numbers_match_live_labels_uno(ctx: Any, doc: Any) -> None:
     _add_para("Standard", "Plain outline", OutlineLevel=2)
     _add_para("Heading 1", "\t")
     _add_para("Heading 1", "Tab\tinside")
+    _add_para("Heading 1", "Введение")
 
     sec_cur = text.createTextCursorByRange(sec_start)
     sec_cur.gotoRange(sec_end, True)
