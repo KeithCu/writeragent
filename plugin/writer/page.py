@@ -234,7 +234,7 @@ def _region_holds_content(
     return bool(scan["fields"] or has_images or scan["has_table"] or scan["has_struck"])
 
 
-def _region_mirrors_shared(style: Any, region: str) -> bool:
+def region_mirrors_shared(style: Any, region: str) -> bool:
     """True when a first/left variant is only a view of the shared region.
 
     ``FirstIsShared=True`` means HeaderTextFirst / FooterTextFirst mirror
@@ -276,7 +276,7 @@ def _disable_blocked_by_content(doc: Any, style: Any, kwargs: dict[str, Any]) ->
         for region, (_unused_is_on, text_prop) in REGION_PROPS.items():
             if _region_kind(region) != kind:
                 continue
-            if _region_mirrors_shared(style, region):
+            if region_mirrors_shared(style, region):
                 continue
             try:
                 text_obj = style.getPropertyValue(text_prop)
@@ -543,7 +543,7 @@ def _copy_page_regions(
     skipped_shapes: list[str] = []
     for region, (is_on_prop, text_prop) in REGION_PROPS.items():
         # First/left variants that only mirror the shared region would duplicate it.
-        if _region_mirrors_shared(source, region):
+        if region_mirrors_shared(source, region):
             continue
         if not _region_is_on(source, is_on_prop):
             continue
@@ -1054,7 +1054,7 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
         style = resolved
 
         # Mirrors cannot be set independently without turning sharing off first.
-        if _region_mirrors_shared(style, region):
+        if region_mirrors_shared(style, region):
             return _mirrored_region_skip(style_name, region)
 
         is_on_prop, text_prop = REGION_PROPS[region]
@@ -1408,7 +1408,7 @@ class PageReplaceHeaderFooterText(ToolWriterPageBase):
 
         # A shared mirror is the same text as header/footer. Editing it would
         # surprise the caller who asked for the first or left page only.
-        if _region_mirrors_shared(style, region):
+        if region_mirrors_shared(style, region):
             return _mirrored_region_skip(style_name, region)
 
         is_on_prop, text_prop = REGION_PROPS[region]
