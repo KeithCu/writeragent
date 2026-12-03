@@ -10,6 +10,7 @@ import pytest
 from plugin.framework.log_redaction import (
     RedactingFormatter,
     is_secret_key,
+    redact_log_text,
     redact_secret_pairs_in_text,
     redact_urls_in_text,
     register_known_secret,
@@ -127,9 +128,93 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
         '{"max_tokens": 1024, "has_password": true, "password": null}',
         '{"password": {"type": "string", "description": "Section password"}}',
         "The user set the password to hunter2 in prose.",
+        "The bearer of bad news arrived.",
+        "Authorization is required for this endpoint.",
+        "Authorization: failed",
+        "passwordless=true max_tokens=1024 tokenizer=cl100k model=latest",
+        "has_password=true password=null token=none",
+        "if password == 'expected':",
+        'command="status"',
     ]
     for text in cases:
         assert redact_secret_pairs_in_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("raw", "hidden", "expected"),
+    [
+        ("Authorization: Bearer sk-secret-1234", "sk-secret-1234", "Authorization: Bearer <redacted>"),
+        (
+            "HTTP 401 on GET /v1: authorization: bearer eyJ.eyJ.sig== (retrying)",
+            "eyJ.eyJ.sig==",
+            "HTTP 401 on GET /v1: authorization: bearer <redacted> (retrying)",
+        ),
+        (
+            '{"error": "Proxy-Authorization: Bearer tok-999\\nfailed"}',
+            "tok-999",
+            '{"error": "Proxy-Authorization: Bearer <redacted>\\nfailed"}',
+        ),
+        ("Authorization=Bearer sk-abcdef123", "sk-abcdef123", "Authorization=<redacted> <redacted>"),
+        ("password=hunter2", "hunter2", "password=<redacted>"),
+        (
+            "npx server --password=hunter2 --api-key=sk-abcdef123 -token=tok1",
+            "hunter2",
+            "npx server --password=<redacted> --api-key=<redacted> -token=<redacted>",
+        ),
+        (
+            "Connecting user=alice db_password=s3cr3t, host=localhost; api_key=sk-99",
+            "s3cr3t",
+            "Connecting user=alice db_password=<redacted>, host=localhost; api_key=<redacted>",
+        ),
+        (
+            'auth failed (password="my pass")',
+            "my pass",
+            'auth failed (password="<redacted>")',
+        ),
+        (
+            r'{"cmd": "mysql password=\"s3cr3t\" --host=db"}',
+            "s3cr3t",
+            r'{"cmd": "mysql password=\"<redacted>\" --host=db"}',
+        ),
+        ('password="abc', "abc", 'password="<redacted>'),
+        ('password="abc\nnext line', "abc", 'password="<redacted>\nnext line'),
+        ('command="mysql --password=hunter2"', "hunter2", 'command="mysql --password=<redacted>"'),
+        ("set=password=hunter2", "hunter2", "set=password=<redacted>"),
+        ("see ?password=abc and password=def", "abc", "see ?password=<redacted> and password=<redacted>"),
+        ("see https://h/x?q=1&password=abc and password=def", "abc", "see https://h/x and password=<redacted>"),
+    ],
+)
+def test_redact_log_text_bearer_and_bare_kv(raw: str, hidden: str, expected: str) -> None:
+    redacted = redact_log_text(raw)
+    assert hidden not in redacted
+    assert redacted == expected
+    assert redact_log_text(redacted) == redacted
+
+
+@pytest.mark.timeout(5)
+def test_redact_log_text_unterminated_quote_no_backtrack_hang() -> None:
+    text = 'tool args: password="' + "para\\n" * 60 + "\nTraceback (most recent call last):"
+    assert redact_log_text(text) == 'tool args: password="<redacted>\nTraceback (most recent call last):'
+
+
+def test_redact_log_text_known_secret_with_delimiter() -> None:
+    register_known_secret("ab,cdefgh12345")
+    redacted = redact_log_text("api_key=ab,cdefgh12345")
+    assert redacted == "api_key=<redacted>"
+    assert "cdefgh12345" not in redacted
+
+
+def test_redact_log_text_known_secret_in_url_path_and_query() -> None:
+    register_known_secret("KnownKey12345")
+    path_out = redact_log_text("GET https://api.x.com/bot/KnownKey12345/sessions/AbCdEf123456XyZ789qq")
+    assert "KnownKey12345" not in path_out
+    assert "AbCdEf123456XyZ789qq" not in path_out
+    assert path_out == "GET https://api.x.com/bot/<redacted>/sessions/<redacted>"
+
+    query_out = redact_log_text("https://api.x.com/v1/run?key=KnownKey12345&session=AbCdEf123456XyZ789")
+    assert "KnownKey12345" not in query_out
+    assert "AbCdEf123456XyZ789" not in query_out
+    assert query_out == "https://api.x.com/v1/run"
 
 
 def test_redact_urls_in_text() -> None:
