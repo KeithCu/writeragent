@@ -112,6 +112,8 @@ def test_select_narrow_ignores_module_importers_and_package_wildcards(tmp_path: 
     _write(tmp_path, "plugin/draw/placeholders.py", "from plugin.draw.shapes import add\n")
     _write(tmp_path, "plugin/calc/__init__.py", "x = 1\n")
     _write(tmp_path, "plugin/writer/__init__.py", "x = 1\n")
+    _write(tmp_path, "plugin/framework/tool.py", "x = 1\n")
+    _write(tmp_path, "plugin/chatbot/tool_loop.py", "x = 1\n")
 
     _write(tmp_path, "tests/draw/test_shapes.py", "import plugin.draw.shapes\n")
     _write(tmp_path, "tests/draw/test_shapes_uno.py", "import plugin.draw.shapes\n")
@@ -122,6 +124,10 @@ def test_select_narrow_ignores_module_importers_and_package_wildcards(tmp_path: 
     _write(tmp_path, "tests/draw/test_placeholders.py", "import plugin.draw.placeholders\n")
     _write(tmp_path, "tests/draw/test_placeholders_uno.py", "import plugin.draw.placeholders\n")
     _write(tmp_path, "tests/framework/test_tool.py", 'PATCH = "plugin.draw.shapes.add"\n')
+    _write(tmp_path, "tests/framework/test_tool_extra.py", "x = 1\n")
+    _write(tmp_path, "tests/chatbot/test_tool_loop.py", "x = 1\n")
+    _write(tmp_path, "tests/chatbot/test_tool_loop_actions.py", "x = 1\n")
+    _write(tmp_path, "tests/chatbot/test_tool_loop_uno.py", "x = 1\n")
     _write(tmp_path, "tests/calc/test_calc_utils.py", "import plugin.calc.utils\n")
     _write(tmp_path, "tests/calc/test_calc_uno.py", "import plugin.calc.cells\n")
     _write(tmp_path, "tests/calc/test_calc_analysis_uno.py", "import plugin.calc.analysis\n")
@@ -134,6 +140,12 @@ def test_select_narrow_ignores_module_importers_and_package_wildcards(tmp_path: 
     assert tst.select_uno_files(["plugin/draw/shapes.py"], repo_root=tmp_path) == [
         "tests/draw/test_shapes_uno.py",
     ]
+    # Prefix matches claimed by a longer existing module stem stay with that module.
+    assert tst.select_pytest_files(["plugin/framework/tool.py"], repo_root=tmp_path) == [
+        "tests/framework/test_tool.py",
+        "tests/framework/test_tool_extra.py",
+    ]
+    assert tst.select_uno_files(["plugin/framework/tool.py"], repo_root=tmp_path) == []
     # Package __init__.py selects only exact test_<pkg>[_uno].py, not domain-wide test_<pkg>_*.py.
     assert tst.select_pytest_files(["plugin/draw/__init__.py"], repo_root=tmp_path) == []
     assert tst.select_uno_files(["plugin/draw/__init__.py"], repo_root=tmp_path) == [

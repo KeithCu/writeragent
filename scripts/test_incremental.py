@@ -12,12 +12,18 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
   mode; selecting only ``test_*_uno.py`` in ``--uno`` mode) run directly.
 - Changed non-test ``.py`` modules (e.g. ``plugin/a/b/foo.py``) map by filename
   stem to ``tests/**/test_<stem>.py`` and ``tests/**/test_<stem>_*.py`` (or
-  ``test_<stem>_uno.py`` and ``test_<stem>_*_uno.py`` in ``--uno`` mode).
-  A package ``__init__.py`` matches only the exact package test
-  (``test_<pkg>.py`` or ``test_<pkg>_uno.py``), not ``test_<pkg>_*`` submodules.
+  ``test_<stem>_uno.py`` and ``test_<stem>_*_uno.py`` in ``--uno`` mode),
+  skipping ``test_<stem>_<rest>`` when a longer prefix of ``<stem>_<rest>`` is
+  an existing module stem (so e.g. ``test_tool_loop*.py`` stays with
+  ``tool_loop.py``, not ``tool.py``). A package ``__init__.py`` matches only
+  the exact package test (``test_<pkg>.py`` or ``test_<pkg>_uno.py``), not
+  ``test_<pkg>_*`` submodules.
 - Changed non-Python files (fixtures, prompts, YAML) select the test files whose
   text contains the file's name, unless the name is one many files share
   (``module.yaml``, ``README.md``...).
+- Selection is deliberately limited to changed tests and name-matched tests;
+  importers and modules that only mention the changed file are left to CI's
+  full run.
 - Exits with ``EXIT_FALLBACK_FULL`` (10) when uncommitted changes touch
   ``pyproject.toml``, ``Makefile``, any ``conftest.py``, or any shared test
   helper under ``tests/`` so the ``Makefile`` can fall back to the full target.
@@ -26,6 +32,7 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -133,17 +140,46 @@ def _collect_uno_files(repo_root: Path) -> list[str]:
     return _collect_test_files(repo_root, "test_*_uno.py", _is_eligible_uno_file)
 
 
-def _module_stem(rel: str) -> str | None:
-    """Return the module name stem used to match ``test_<stem>.py`` files."""
+_SKIP_MODULE_DIRS = frozenset({"build", "node_modules", "tests", "vendor", "__pycache__"})
+
+
+def _collect_module_stems(repo_root: Path) -> frozenset[str]:
+    """Return stems of all non-test, non-``__init__`` Python modules in the repo."""
+    stems: set[str] = set()
+    for root_name in ("plugin", "scripts", "compute_service"):
+        base = repo_root / root_name
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            rel_dir = Path(dirpath).relative_to(repo_root).as_posix()
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if not d.startswith(".")
+                and d not in _SKIP_MODULE_DIRS
+                and not (rel_dir == "plugin" and d == "lib")
+            ]
+            for filename in filenames:
+                if filename.endswith(".py") and filename != "__init__.py":
+                    stems.add(filename[:-3])
+    return frozenset(stems)
+
+
+def _module_stem(rel: str) -> tuple[str, bool] | None:
+    """Return ``(stem, exact)`` for matching ``test_<stem>*.py`` files.
+
+    Package ``__init__.py`` files return ``(parent_name, True)`` so they match
+    only the exact ``test_<pkg>[_uno].py`` file, not domain-wide ``test_<pkg>_*.py``.
+    """
     path = Path(rel)
     if path.suffix != ".py":
         return None
     if path.stem != "__init__":
-        return path.stem
+        return (path.stem, False)
     parent_name = path.parent.name
     if not parent_name or parent_name == ".":
         return None
-    return parent_name
+    return (parent_name, True)
 
 
 # Non-Python file names too common to say which tests read them.
@@ -161,11 +197,10 @@ _GENERIC_DATA_NAMES = frozenset(
 
 
 def _files_naming_data(
-    repo_root: Path, test_files: list[str], data_names: Iterable[str]
+    repo_root: Path, test_files: list[str], data_names: list[str]
 ) -> set[str]:
     """Return test files whose text contains any filename in ``data_names``."""
-    names = list(data_names)
-    if not names:
+    if not data_names:
         return set()
     hits: set[str] = set()
     for test_rel in test_files:
@@ -173,7 +208,7 @@ def _files_naming_data(
             text = (repo_root / test_rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if any(name in text for name in names):
+        if any(name in text for name in data_names):
             hits.add(test_rel)
     return hits
 
@@ -222,21 +257,48 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
     return sorted(paths)
 
 
+def _claimed_by_longer_stem(test_stem: str, stem: str, existing_stems: frozenset[str]) -> bool:
+    """True if ``test_stem`` (starting with ``<stem>_``) belongs to a longer existing module stem."""
+    idx = len(stem)
+    while True:
+        nxt = test_stem.find("_", idx + 1)
+        cand = test_stem if nxt == -1 else test_stem[:nxt]
+        if cand in existing_stems:
+            return True
+        if nxt == -1:
+            return False
+        idx = nxt
+
+
+def _matches_stem(
+    test_name: str,
+    stem: str,
+    exact: bool,
+    suffix: str,
+    existing_stems: frozenset[str],
+) -> bool:
+    if test_name == f"test_{stem}{suffix}":
+        return True
+    if exact or not (test_name.startswith(f"test_{stem}_") and test_name.endswith(suffix)):
+        return False
+    test_stem = test_name[len("test_") : -len(suffix)]
+    return not _claimed_by_longer_stem(test_stem, stem, existing_stems)
+
+
 def _stem_matches(
     rels: Iterable[str],
     by_name: dict[str, list[str]],
-    matches_stem: Callable[[str, str, bool], bool],
+    suffix: str,
+    existing_stems: frozenset[str],
 ) -> set[str]:
     hits: set[str] = set()
     for rel in rels:
-        stem = _module_stem(rel)
-        if not stem:
+        parsed = _module_stem(rel)
+        if parsed is None:
             continue
-        # Package __init__.py matches only exact test_<pkg>[_uno].py so editing
-        # a package init does not pull in every test_<pkg>_*.py in the domain.
-        exact = Path(rel).stem == "__init__"
+        stem, exact = parsed
         for test_name, test_rels in by_name.items():
-            if matches_stem(test_name, stem, exact):
+            if _matches_stem(test_name, stem, exact, suffix, existing_stems):
                 hits.update(test_rels)
     return hits
 
@@ -246,7 +308,7 @@ def _select_test_files(
     repo_root: Path,
     all_test_files: list[str],
     is_eligible: Callable[[str], bool],
-    matches_stem: Callable[[str, str, bool], bool],
+    suffix: str,
 ) -> list[str]:
     """Map changed files to sorted, existing test files."""
     by_name: dict[str, list[str]] = {}
@@ -274,21 +336,10 @@ def _select_test_files(
     if changed_data_names:
         selected.update(_files_naming_data(repo_root, all_test_files, changed_data_names))
     if changed_non_test_py:
-        selected.update(_stem_matches(changed_non_test_py, by_name, matches_stem))
+        existing_stems = _collect_module_stems(repo_root)
+        selected.update(_stem_matches(changed_non_test_py, by_name, suffix, existing_stems))
 
     return sorted(selected)
-
-
-def _matches_pytest_stem(test_name: str, stem: str, exact: bool = False) -> bool:
-    if test_name == f"test_{stem}.py":
-        return True
-    return not exact and test_name.startswith(f"test_{stem}_")
-
-
-def _matches_uno_stem(test_name: str, stem: str, exact: bool = False) -> bool:
-    if test_name == f"test_{stem}_uno.py":
-        return True
-    return not exact and test_name.startswith(f"test_{stem}_") and test_name.endswith("_uno.py")
 
 
 def select_pytest_files(
@@ -301,7 +352,7 @@ def select_pytest_files(
         repo_root,
         _collect_pytest_files(repo_root),
         _is_eligible_pytest_file,
-        _matches_pytest_stem,
+        ".py",
     )
 
 
@@ -315,7 +366,7 @@ def select_uno_files(
         repo_root,
         _collect_uno_files(repo_root),
         _is_eligible_uno_file,
-        _matches_uno_stem,
+        "_uno.py",
     )
 
 
