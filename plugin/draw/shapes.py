@@ -2136,8 +2136,10 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         for entry, shape_obj in tracked_entries:
             live_obj = _live_shape(page, shape_obj, entry["name"])
             entry["index"] = int(live_obj.getPropertyValue("ZOrder"))
-            if writer and "bbox" in entry:
-                # Re-read after Writer layout so rotated/anchored shapes reflect painted FrameRect.
+            if writer:
+                # Items were read under lockControllers before Writer ran layout on unlock
+                # (unlockControllers -> ~UnoActionContext -> EndAllAction), so FrameRect
+                # and the derived bbox can be stale until now.
                 bbox = shape_bbox(live_obj, writer=True)
                 if bbox is not None:
                     entry["bbox"] = bbox

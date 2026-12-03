@@ -2922,7 +2922,9 @@ def test_upsert_many_batch_and_group_by_name_writer_uno(ctx, doc):
         assert live.Name == entry["name"]
         live_bbox = shape_bbox(live, writer=True)
         assert live_bbox is not None, (entry["name"], entry["bbox"], live_bbox)
-        # Writer layout can round BoundRect by 1/100 mm after unlocking controllers.
+        # Writer stores geometry in twips and BoundRect converts to 1/100 mm, so allow
+        # 1 unit for readback rounding; rotated tri_4 pins the post-layout refresh in
+        # UpsertShapesMany (~250 units off pre-layout).
         assert all(
             abs(entry["bbox"][k] - live_bbox[k]) <= 1
             for k in ("x", "y", "width", "height")
