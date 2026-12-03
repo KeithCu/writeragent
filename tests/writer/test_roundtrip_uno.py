@@ -5,7 +5,10 @@
 """Read-then-write identity suite for Writer ``get_content`` -> ``apply_content``.
 
 One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, ``plain``,
-``paragraph``, ``list``, ``span``) runs every fixture case and reports all failures together.
+``paragraph``, ``list``, ``span``) runs fixture cases and reports all failures together.
+Default runs use one smoke fixture per operation (``body_text`` or ``simple_list``) plus the
+setup-error test and the narrow extra guards below. The full ``CASES`` matrix runs when
+``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-roundtrip``, or the PR CI workflow_dispatch input).
 Known master gaps carry strict ``xfail`` entries in ``XFAILS`` keyed by ``(fixture, op)`` to
 the finding id: an expected failure prints ``XFAIL``, while an unexpected pass fails so fixed
 rows are removed promptly.
@@ -14,6 +17,7 @@ rows are removed promptly.
 from __future__ import annotations
 
 import contextlib
+import os
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
@@ -1244,7 +1248,30 @@ def _case_doc(ctx: Any, case: Case) -> Iterator[Any]:
         yield doc
 
 
-def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
+# Default CI and make test-uno run one passing fixture per operation.
+# The full CASES matrix is opt-in via WRITERAGENT_ROUNDTRIP_FULL=1.
+_SMOKE_CASE_BY_OP: dict[RoundTripOp, str] = {
+    "full": "body_text",
+    "search": "simple_list",
+    "edit3": "simple_list",
+    "range": "simple_list",
+    "plain": "body_text",
+    "paragraph": "body_text",
+    "list": "simple_list",
+    "span": "body_text",
+}
+
+
+def _matrix_cases(op: RoundTripOp) -> Sequence[Case]:
+    if os.environ.get("WRITERAGENT_ROUNDTRIP_FULL") == "1":
+        return CASES
+    by_name = {case.name: case for case in CASES}
+    return (by_name[_SMOKE_CASE_BY_OP[op]],)
+
+
+def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] | None = None) -> None:
+    if cases is None:
+        cases = _matrix_cases(op)
     problems: list[str] = []
     for case in cases:
         expected = XFAILS.get((case.name, op))

@@ -170,7 +170,7 @@ endif
         dev-deploy dev-deploy-remove \
         lo-start lo-start-full lo-kill lo-restart \
         clean-cache nuke-cache nuke-cache-force unbundle \
-        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-uno-soak test-mock-sidebar demo-video test-run test-durations slowtests vhs test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
+        log log-tail lo-log test test-bot test-full pytest test-uno test-uno-full test-roundtrip test-uno-soak test-mock-sidebar demo-video test-run test-durations slowtests vhs test-visible lo-test-threadguard lo-test-threadguard-visible typecheck typecheck-full _typecheck-full-run check-ext check-setup deploy ensure-uno _check-lo-python \
         verify crosshair-check crosshair-cover crosshair-check-all crosshair-check-all-medium crosshair-check-all-deep \
         crosshair-cover-all crosshair-cover-all-medium crosshair-cover-all-deep \
         lo-start-log opengrep-lint opengrep-lint-incr opengrep-lint-advisory opengrep-rules-sync opengrep-rules-audit uno-thread-lint uno-thread-lint-advisory opengrep-install \
@@ -248,6 +248,7 @@ help:
 	@echo "  make test-uno               Incremental UNO tests via testing_runner (3 parallel workers above 6 files; full shards on config/helper)"
 	@echo "  make test-uno FILTER=…      Same; explicit FILTER=path or test_* name skips incremental selection"
 	@echo "  make test-uno-full          Full UNO suite via testing_runner (serial live soffice)"
+	@echo "  make test-roundtrip         Full Writer read-then-write fixture matrix (WRITERAGENT_ROUNDTRIP_FULL=1)"
 	@echo "  make test-uno-soak          Repeat Draw UNO (or FILTER=/PAIR=) in one soffice; REPEAT=20"
 	@echo "  make test-mock-sidebar      Packet F+B+C+D+E+G+O+P+K+T+R mock-LLM sidebar (visible soffice, your user profile)"
 	@echo "  make test-mock-sidebar FILTER=E   Packet letter (B/C/D/E/F/G/O/P/K/T/R), case id (e12 / g17 / p1 / k1 / t1), or test_* name"
@@ -757,6 +758,11 @@ test-uno-full: proxy-stubs _check-lo-python
 	# Release runs this from a /tmp tree with no .venv. The spill UNO test
 	# needs the checkout interpreter (matplotlib); VIRTUAL_ENV is stripped below.
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner $(FILTER); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
+
+# Default UNO runs use one smoke fixture per Writer round-trip operation.
+# This target runs every Case in tests/writer/test_roundtrip_uno.py.
+test-roundtrip:
+	WRITERAGENT_ROUNDTRIP_FULL=1 $(MAKE) test-uno-full FILTER=tests/writer/test_roundtrip_uno.py
 
 test-uno: proxy-stubs _check-lo-python
 ifneq ($(strip $(FILTER)),)
