@@ -282,7 +282,12 @@ def xhtml_has_paragraph_autostyle(xhtml: str) -> bool:
 
 
 def xhtml_has_text_autostyle(xhtml: str) -> bool:
-    """True when body contains at least one ``text-T<digits>`` autostyle class."""
+    """True when body contains any ``text-*`` character-style class.
+
+    Includes named character styles as well as ``text-T<digits>`` autostyles, because
+    named character styles can carry strikethrough that ``odf2xhtml`` drops and only the
+    flat-ODF sidecar knows.
+    """
     # crosshair: off — regex search over unbounded XHTML
     if type(xhtml) is not str:
         return False
@@ -448,17 +453,17 @@ def _has_line_through(
     return False
 
 
-def _parse_fodt_line_through(
+def _parse_fodt_line_through_sets(
     fodt: str,
     *,
     family: str,
     include_named: bool,
-) -> set[str]:
-    """Return style names in *family* whose FODT sets line-through (direct or inherited)."""
+) -> tuple[set[str], set[str]]:
+    """Return ``(struck, explicit_none)`` style names in *family* from *fodt*."""
     # crosshair: off
     text = fodt if type(fodt) is str else ""
     if "style:text-line-through-style" not in text:
-        return set()
+        return set(), set()
     style_re = _FODT_TEXT_STYLE_RE if family == "text" else _FODT_PARA_STYLE_RE
     own_lt: dict[str, bool] = {}
     parents: dict[str, str] = {}
@@ -488,30 +493,57 @@ def _parse_fodt_line_through(
                     break
             if is_auto or include_named:
                 candidates.append(style_name)
-    names: set[str] = set()
+    struck: set[str] = set()
+    unstruck: set[str] = set()
     for style_name in candidates:
         if _has_line_through(style_name, own_lt, parents):
-            names.add(style_name)
+            struck.add(style_name)
             if include_named:
-                names.add(style_name.translate(_STYLE_CLASS_TRANS))
-    return names
+                struck.add(style_name.translate(_STYLE_CLASS_TRANS))
+        elif own_lt.get(style_name) is False:
+            unstruck.add(style_name)
+            if include_named:
+                unstruck.add(style_name.translate(_STYLE_CLASS_TRANS))
+    return struck, unstruck
 
 
-def parse_fodt_text_line_through(fodt: str) -> set[str]:
-    """Return text style names (automatic ``T*`` and named character styles) whose FODT sets line-through.
+def parse_fodt_text_line_through_sets(fodt: str) -> tuple[set[str], set[str]]:
+    """Return ``(struck, explicit_none)`` text style names (``T*`` and named character styles).
 
     ``odf2xhtml`` (``filter/source/xslt/odf2xhtml/export/common/styles/style_mapping_css.xsl:265``)
     matches ``@svg:strikethrough-position`` instead of ``@style:text-line-through-style``, so it
     emits an empty rule for ODF strikethrough text styles.
     """
     # crosshair: off
-    return _parse_fodt_line_through(fodt, family="text", include_named=True)
+    return _parse_fodt_line_through_sets(fodt, family="text", include_named=True)
+
+
+def parse_fodt_text_line_through(fodt: str) -> set[str]:
+    """Return text style names (automatic ``T*`` and named character styles) whose FODT sets line-through."""
+    # crosshair: off
+    return parse_fodt_text_line_through_sets(fodt)[0]
 
 
 def parse_fodt_para_line_through(fodt: str) -> set[str]:
-    """Return automatic paragraph style names (e.g. ``{"P1"}``) whose FODT sets line-through."""
+    """Return automatic paragraph style names (e.g. ``{"P1"}``) whose FODT sets line-through.
+
+    Same ``odf2xhtml`` omission as ``parse_fodt_text_line_through_sets``
+    (``style_mapping_css.xsl:265``): paragraph-level strikethrough is dropped from CSS.
+    """
     # crosshair: off
-    return _parse_fodt_line_through(fodt, family="paragraph", include_named=False)
+    return _parse_fodt_line_through_sets(fodt, family="paragraph", include_named=False)[0]
+
+
+def _merge_no_line_through_css(css: str) -> str:
+    """Emit ``text-decoration:none`` when no other decoration is present, cancelling a struck parent block."""
+    # crosshair: off
+    m = _TEXT_DECORATION_DECL_RE.search(css)
+    if m is None:
+        return f"{css}; text-decoration:none" if css else "text-decoration:none"
+    val = m.group(3).strip()
+    if val.lower().startswith("none"):
+        return f"{css[:m.start(3)]}none{css[m.end(3):]}"
+    return css
 
 
 def _merge_line_through_css(css: str) -> str:
@@ -982,6 +1014,7 @@ class _OpenBlock:
     start: int
     is_block: bool = True
     in_list: bool = False
+    struck: bool = False
     deleted: bool = False
     lost_child: bool = False
     has_tab_handling: bool = False
@@ -1358,6 +1391,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
 
     _raw: dict[str, str]
     _text_line_through: frozenset[str]
+    _text_no_line_through: frozenset[str]
     _para_line_through: frozenset[str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
@@ -1415,6 +1449,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         fodt_sections: list[str] | None = None,
         fodt_ambiguous_styles: dict[str, list[str]] | None = None,
         text_line_through: Iterable[str] | None = None,
+        text_no_line_through: Iterable[str] | None = None,
         para_line_through: Iterable[str] | None = None,
         para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
     ) -> None:
@@ -1422,6 +1457,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         super().__init__()
         self._raw = raw_map
         self._text_line_through = frozenset(text_line_through or ())
+        self._text_no_line_through = frozenset(text_no_line_through or ())
         self._para_line_through = frozenset(para_line_through or ())
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
         self._para_char_bg_index = 0
@@ -1671,7 +1707,10 @@ class _SemanticTransformer(HtmlPassthroughParser):
             and not self._is_named_style(raw_suffix)
             and raw_suffix in self._para_line_through
         ):
+            # Emit as inline style rather than data-lo-para so StarWriter import re-applies it on write-back, matching spans.
             raw = _inject_line_through_style(raw)
+            if self._block_stack:
+                self._block_stack[-1].struck = True
         if token:
             raw = inject_attr(raw, ' data-lo-style="%s"' % _html.escape(token, quote=True))
         if para_css:
@@ -1743,11 +1782,15 @@ class _SemanticTransformer(HtmlPassthroughParser):
         text_names = [c for c in names if c.startswith("text-")]
         if not text_names:
             return raw
+        in_struck_block = any(b.struck for b in self._block_stack)
         css_parts: list[str] = []
         for c in text_names:
             decl = self._raw.get(c, "")
-            if c[5:] in self._text_line_through:
+            suffix = c[5:]
+            if suffix in self._text_line_through:
                 decl = _merge_line_through_css(decl)
+            elif in_struck_block and suffix in self._text_no_line_through:
+                decl = _merge_no_line_through_css(decl)
             if decl:
                 css_parts.append(decl)
         remaining = [c for c in names if not c.startswith("text-")]
@@ -2223,6 +2266,7 @@ def xhtml_to_semantic_html(
     fodt_sections: list[str] | None = None,
     fodt_ambiguous_styles: dict[str, list[str]] | None = None,
     text_line_through: Iterable[str] | None = None,
+    text_no_line_through: Iterable[str] | None = None,
     para_line_through: Iterable[str] | None = None,
     para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
 ) -> str:
@@ -2284,6 +2328,7 @@ def xhtml_to_semantic_html(
             fodt_sections=sections,
             fodt_ambiguous_styles=ambig_styles,
             text_line_through=text_line_through,
+            text_no_line_through=text_no_line_through,
             para_line_through=para_line_through,
             para_char_bg_kinds=para_char_bg_kinds,
         )

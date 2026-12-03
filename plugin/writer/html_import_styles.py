@@ -247,6 +247,25 @@ class _BlockRecord:
     in_list: bool = False
     filled: bool = False
 
+    def merge_from(self, other: _BlockRecord) -> None:
+        """Merge a child block's attributes into this shared parent slot (child wins when set)."""
+        if other.style is not None:
+            self.style = other.style
+        if other.para is not None:
+            self.para = other.para
+        if other.list_style is not None:
+            self.list_style = other.list_style
+        if other.list_restart is not None:
+            self.list_restart = other.list_restart
+        if other.list_id is not None:
+            self.list_id = other.list_id
+        if other.list_level is not None:
+            self.list_level = other.list_level
+        if other.list_unnumbered:
+            self.list_unnumbered = True
+        if other.in_list:
+            self.in_list = True
+
 
 @final
 class _OpenBlock:
@@ -403,23 +422,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         ):
             parent.shared = True
             slot_idx = parent.slot_index
-            rec = self.records[slot_idx]
-            if incoming.style is not None:
-                rec.style = incoming.style
-            if incoming.para is not None:
-                rec.para = incoming.para
-            if incoming.list_style is not None:
-                rec.list_style = incoming.list_style
-            if incoming.list_restart is not None:
-                rec.list_restart = incoming.list_restart
-            if incoming.list_id is not None:
-                rec.list_id = incoming.list_id
-            if incoming.list_level is not None:
-                rec.list_level = incoming.list_level
-            if incoming.list_unnumbered:
-                rec.list_unnumbered = True
-            if incoming.in_list:
-                rec.in_list = True
+            self.records[slot_idx].merge_from(incoming)
             self._on_slot_shared(slot_idx, tag, incoming.style)
             return slot_idx
         slot_idx = len(self.records)

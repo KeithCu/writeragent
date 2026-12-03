@@ -19,6 +19,7 @@ from plugin.writer.xhtml_style_postprocess import (
     parse_fodt_autostyles,
     parse_fodt_para_line_through,
     parse_fodt_text_line_through,
+    parse_fodt_text_line_through_sets,
     parse_style_block,
     xhtml_has_text_autostyle,
     xhtml_to_semantic_html,
@@ -1974,30 +1975,40 @@ def test_fodt_para_autostyle_line_through_inlined():
   <style:style style:name="P3" style:family="paragraph" style:parent-style-name="StrikePara">
    <style:text-properties style:text-line-through-style="none"/>
   </style:style>
+  <style:style style:name="T2" style:family="text">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
  </office:automatic-styles>
 </office:document>"""
     plt = parse_fodt_para_line_through(fodt)
     assert plt == {"P1", "P2"}
+    text_lt, text_no_lt = parse_fodt_text_line_through_sets(fodt)
+    assert text_no_lt == {"T2"}
 
     xhtml = (
         "<html><head><style></style></head>"
         "<body>"
-        '<p class="paragraph-P1">whole</p>'
+        '<p class="paragraph-P1">whole <span class="text-T2">live</span> struck</p>'
         '<ol><li><p class="P2" style="margin-left:0cm;">list</p></li></ol>'
         '<table><tr><td><p class="paragraph-P1">cell</p></td></tr></table>'
-        '<p class="paragraph-P3">live</p>'
+        '<p class="paragraph-P3">live <span class="text-T2">plain</span></p>'
         "</body></html>"
     )
     out = xhtml_to_semantic_html(
         xhtml,
         autostyle_parents={"P1": "Standard", "P2": "StrikePara", "P3": "StrikePara"},
+        text_line_through=text_lt,
+        text_no_line_through=text_no_lt,
         para_line_through=plt,
         paragraph_styles=["Standard", "StrikePara"],
     )
-    assert '<p style="text-decoration:line-through" data-lo-style="Standard">whole</p>' in out, out
+    assert (
+        '<p style="text-decoration:line-through" data-lo-style="Standard">'
+        'whole <span style="text-decoration:none">live</span> struck</p>'
+    ) in out, out
     assert '<p style="text-decoration:line-through" data-lo-style="StrikePara">list</p>' in out, out
     assert '<p style="text-decoration:line-through">cell</p>' in out, out
-    assert '<p data-lo-style="StrikePara">live</p>' in out, out
+    assert '<p data-lo-style="StrikePara">live <span>plain</span></p>' in out, out
 
 
 def test_fodt_paragraph_background_vs_text_highlight():
