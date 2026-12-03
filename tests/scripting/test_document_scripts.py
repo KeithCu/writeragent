@@ -1517,6 +1517,7 @@ def test_build_scripts_list_includes_samples_section_and_matches_disk(service_na
 
 def test_save_sample_roundtrip_and_domain_helper_readonly(tmp_path: Path):
     import shutil
+    from typing import cast
     from plugin.scripting.document_scripts import save_sample_script
 
     samples_copy = tmp_path / "samples"
@@ -1524,7 +1525,6 @@ def test_save_sample_roundtrip_and_domain_helper_readonly(tmp_path: Path):
     for _display, filename in SAMPLE_FILES:
         shutil.copy2(Path(__file__).resolve().parents[2] / "plugin" / "scripting" / "samples" / filename, samples_copy / filename)
 
-    templates_dir = Path(__file__).resolve().parents[2] / "plugin" / "scripting" / "templates"
     doc = _mock_doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
     sent: list[dict[str, object]] = []
     with (
@@ -1542,20 +1542,22 @@ def test_save_sample_roundtrip_and_domain_helper_readonly(tmp_path: Path):
         )
         assert (samples_copy / "low_poly_sunset.py").read_text(encoding="utf-8") == "edited_sunset = 1"
         assert sent[-1]["status_ok_text"]
-        samples_sec = next(s for s in sent[-1]["sections"] if s["id"] == "samples")  # type: ignore[index]
-        assert samples_sec["scripts"]["[Samples] LowPolySunset"] == "edited_sunset = 1"  # type: ignore[index]
+        sections = cast("list[dict[str, Any]]", sent[-1]["sections"])
+        samples_sec = next(s for s in sections if s["id"] == "samples")
+        assert samples_sec["scripts"]["[Samples] LowPolySunset"] == "edited_sunset = 1"
         mock_cfg_save.assert_called_with({"last_python_script_name_calc": "[Samples] LowPolySunset"})
 
-        # Generated domain helpers stay read-only and write no overlay files.
-        assert handle_editor_script_message(
-            "save_script",
-            {"name": "[Math] solve_equation", "origin": "math", "code": "edited_math = 2"},
-            session_doc=doc,
-            session_doc_url=None,
-            send=sent.append,
-        )
+        # Generated domain helpers stay read-only and write no files.
+        with patch("plugin.framework.config.atomic_write_text") as mock_write:
+            assert handle_editor_script_message(
+                "save_script",
+                {"name": "[Math] solve_equation", "origin": "math", "code": "edited_math = 2"},
+                session_doc=doc,
+                session_doc_url=None,
+                send=sent.append,
+            )
+            mock_write.assert_not_called()
         assert sent[-1]["status_error_text"] == read_only_helper_message()
-        assert not templates_dir.exists()
 
         # Read-only install surfaces normal save error for samples.
         with patch("plugin.framework.config.atomic_write_text", side_effect=PermissionError("read-only")):

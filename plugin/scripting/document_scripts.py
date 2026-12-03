@@ -544,7 +544,11 @@ def read_only_helper_message() -> str:
 
 
 def save_sample_script(name: str, code: str) -> DocumentScriptError | None:
-    """Write *code* back to the shipped sample file for *name*."""
+    """Write *code* back to the shipped sample file for *name*.
+
+    Extension upgrades and reinstalls replace the shipped sample files, so users
+    who want a persistent personal copy should use Save As.
+    """
     path = sample_script_path(name)
     if path is None:
         return DocumentScriptError(
@@ -633,15 +637,13 @@ def delete_script_from_origin(doc: Any, name: str, origin: str) -> DocumentScrip
         return delete_document_script(doc, name)
     if origin == SCRIPT_ORIGIN_SAMPLES:
         return DocumentScriptError(builtin_delete_message(), DocumentScriptErrorCode.READONLY)
-    if not script_origin_is_writable(origin):
-        return DocumentScriptError(read_only_helper_message(), DocumentScriptErrorCode.READONLY)
     return delete_user_script(name)
 
 
 def is_picker_template_name(name: str) -> bool:
     """True for a read-only built-in picker label such as ``[Vision] …``."""
     return any(
-        domain.origin != SCRIPT_ORIGIN_SAMPLES and parse_picker_display_name(domain.display_prefix, name)
+        not script_origin_is_writable(domain.origin) and parse_picker_display_name(domain.display_prefix, name)
         for domain in PICKER_WIRING
     )
 
@@ -760,9 +762,6 @@ def _validate_script_target(
             return None
         storage_name = parse_document_script_display_name(name) or name
     elif origin == SCRIPT_ORIGIN_SAMPLES:
-        if not saving:
-            send_list(status_error_text=builtin_delete_message())
-            return None
         storage_name = parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, name) or name
     else:
         storage_name = name
