@@ -987,6 +987,34 @@ def _starts_before(body: Any, left: Any, right: Any) -> bool:
     return False
 
 
+_NO_HIT = object()
+
+
+def _merge_in_search_order(body: Any, first: Iterator[Any], second: Iterator[Any]) -> Iterator[Any]:
+    """Merge two hit streams, each already in LibreOffice search order, into one stream in that order.
+
+    LibreOffice searches the body and its tables first, then other texts
+    (SwXTextDocument::FindAny, sw/source/uibase/uno/unotxdoc.cxx); _starts_before applies that
+    order. On a tie, or for two hits in different texts outside the body, the hit from *first*
+    comes out ahead. The head of *first* is read before the head of *second*.
+    """
+    a = next(first, _NO_HIT)
+    b = next(second, _NO_HIT)
+    while a is not _NO_HIT and b is not _NO_HIT:
+        if _starts_before(body, b, a):
+            yield b
+            b = next(second, _NO_HIT)
+        else:
+            yield a
+            a = next(first, _NO_HIT)
+    if a is not _NO_HIT:
+        yield a
+        yield from first
+    if b is not _NO_HIT:
+        yield b
+        yield from second
+
+
 def _crossing_hits(doc: Any, sd: Any, deletions: TrackedDeletions, after: Any) -> deque[Any]:
     """Literal matches of *sd* that run across a pending deletion, body first."""
     pattern = re_mod.compile(
@@ -1204,18 +1232,28 @@ def _literal_sources(
     *,
     allow_nfd: bool = False,
 ) -> Iterator[Iterator[Any]]:
-    """Yield lazy match iterators in priority order: typed literal, paragraph chain, collapsed."""
-    yield _iter_lo_matches(doc, search_string, mode, deletions, after=after, allow_nfd=allow_nfd)
+    """Yield lazy match iterators in priority order: the typed literal and the paragraph chain merged in document order, then the newline-collapsed needle.
 
+    The typed literal matches a line break inside one paragraph and the chain matches across paragraph
+    breaks, so the two never return the same range. Both read as the same old_content, so one
+    occurrence count covers both.
+    """
+    typed = _iter_lo_matches(doc, search_string, mode, deletions, after=after, allow_nfd=allow_nfd)
     parts = search_string.split("\n")
-    if len(parts) > 1:
-        anchor_idx = _anchor_index(parts)
-        if anchor_idx != -1:
-            yield _iter_chain_matches(doc, parts, anchor_idx, mode, deletions, after=after, allow_nfd=allow_nfd)
+    anchor_idx = _anchor_index(parts)
+    if len(parts) == 1 or anchor_idx == -1:
+        yield typed
+        return
 
-        collapsed = re_mod.sub(r" +", " ", search_string.replace("\n", " "))
-        if collapsed.strip() and collapsed != search_string:
-            yield _iter_lo_matches(doc, collapsed, mode, deletions, after=after, allow_nfd=allow_nfd)
+    yield _merge_in_search_order(
+        doc.getText(),
+        typed,
+        _iter_chain_matches(doc, parts, anchor_idx, mode, deletions, after=after, allow_nfd=allow_nfd),
+    )
+
+    collapsed = re_mod.sub(r" +", " ", search_string.replace("\n", " "))
+    if collapsed.strip() and collapsed != search_string:
+        yield _iter_lo_matches(doc, collapsed, mode, deletions, after=after, allow_nfd=allow_nfd)
 
 
 def iter_literal_ranges(
@@ -1230,13 +1268,14 @@ def iter_literal_ranges(
 ) -> Iterator[Any]:
     """Iterate matches in document order for one MatchMode pass.
 
-    Sources run in order: typed needle, cross-paragraph chain (for multi-line
-    needles), then newline-collapsed needle (HTML wrap artifact). The chain goes
-    before the collapsed form because otherwise a heading-plus-paragraph needle
-    lands on a one-paragraph phrase earlier in the document. When all_candidates
-    is False, stops after the first source that yields a match. When True (e.g.
-    for anchor end searches), yields hits across all sources so downstream
-    filtering can find matches in the target text container or boundary.
+    Sources run in order: the typed needle merged in document order with the
+    cross-paragraph chain (for multi-line needles), then the newline-collapsed
+    needle (HTML wrap artifact). The collapsed form goes last because otherwise
+    a heading-plus-paragraph needle lands on a one-paragraph phrase earlier in
+    the document. When all_candidates is False, stops after the first source
+    that yields a match. When True (e.g. for anchor end searches), yields every
+    source's hits so downstream filtering can find matches in the target text
+    container or boundary.
 
     Not for whole-document replace: use apply_content(target='full_document') instead
     of passing the entire body as old_content.
