@@ -26,6 +26,32 @@ raw = str(para.getPropertyValue("ListLabelString") or "").rstrip(".")
 Do **not** invent a number from outline depth, sibling order, or literal titles
 such as `"DOCUMENT 7"`. LibreOffice already has the authoritative label.
 
+## Heading numbers in `get_content`
+
+Full, range, and selection reads replace the LibreOffice XHTML filter's
+recounted heading numbers (`filter/source/xslt/odf2xhtml/export/xhtml/body.xsl`,
+`calc-heading-number`) with each outline paragraph's live `ListLabelString`
+(both in the heading anchor's `<span>` text and in the `a_<num>_<title>` id).
+Full reads collect live `HeadingLabel` entries from body and table paragraphs
+via `html_export._heading_labels` when the exported XHTML contains heading
+anchors; range and selection reads collect them during
+`_copy_window_to_scratch` so scratch copies show live labels rather than empty
+spans or a default-template recount.
+
+`xhtml_style_postprocess.relabel_export_heading_numbers` matches exported
+`<hN><a id="a_..."><span>...</span></a>` anchors in document order against the
+next live outline paragraph (excluding list-rule paragraphs and empty-text
+headings that the filter drops) by checking that `min(OutlineLevel, 6) == N`
+and that the live paragraph text's alphanumeric fold appears in the anchor's
+title fold. Anchors with no body or table counterpart (such as headings inside
+text frames, footnotes, or shapes) show an empty span and an `a__<title>` id
+rather than a wrong filter recount.
+
+On HTML write-back, `html_import_styles.strip_export_heading_numbers` uses the
+shared `EXPORT_HEADING_ANCHOR_RE` and `export_heading_title_start` helpers to
+strip the relabelled anchor cleanly, leaving the heading's native outline
+numbering untouched.
+
 ## Locators
 
 | Locator | Meaning |

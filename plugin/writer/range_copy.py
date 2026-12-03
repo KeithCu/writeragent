@@ -1322,12 +1322,20 @@ def _copy_cell_xtext(
         return
     state = DeletionState()
     fresh = True
+    prev_outline = False
     for para in iter_elements(para_enum):
         is_table = supports_service(para, "com.sun.star.text.TextTable")
         if is_table and table_is_struck(src_doc, para, state):
             continue
         if not fresh:
             begin_next_paragraph(dest_cell, dest_cursor)
+            if prev_outline:
+                # A paragraph break copies the previous paragraph's direct OutlineLevel.
+                best_effort(
+                    lambda: dest_cursor.setPropertyValue("OutlineLevel", 0),
+                    "_copy_cell_xtext: clear OutlineLevel failed",
+                )
+                prev_outline = False
         fresh = is_table
         if fresh:
             # Recreate the nested table inside dest_cell (same walk as body copy_table).
@@ -1345,6 +1353,14 @@ def _copy_cell_xtext(
                 refresh_flag=refresh_flag,
             )
             continue
+        level = uno_read(lambda: para.getPropertyValue("OutlineLevel"), 0)
+        if level > 0 and not is_list_rule(uno_read(lambda: para.getPropertyValue("NumberingStyleName"), "")):
+            # Preserve cell outline level so scratch-copy XHTML emits <hN> matching full reads.
+            best_effort(
+                lambda: dest_cursor.setPropertyValue("OutlineLevel", level),
+                "_copy_cell_xtext: set OutlineLevel failed",
+            )
+            prev_outline = True
         opened = state.in_delete
         _copy_visible_portions(
             para,

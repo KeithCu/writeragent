@@ -28,9 +28,11 @@ def _para(style: str):
     element.supportsService.return_value = False
     element.getString.return_value = "Hello"
 
-    def _prop(name: str) -> str:
+    def _prop(name: str) -> object:
         if name == "ParaStyleName":
             return style
+        if name == "OutlineLevel":
+            return 0
         return ""
 
     element.getPropertyValue.side_effect = _prop
@@ -1595,6 +1597,37 @@ def test_export_semantic_walks_live_lists_for_automatic_lists_and_skips_without_
 
     no_list_walk.assert_not_called()
     assert post2.call_args.kwargs["list_paragraphs"] is None
+
+
+def test_export_semantic_relabels_headings_from_live_walk():
+    from plugin.writer import html_export as hx
+    from plugin.writer.xhtml_style_postprocess import HeadingLabel
+
+    live_doc = MagicMock()
+    raw_xhtml = '<html><body><h1><a id="a_2_Chapter_Two"><span>2</span></a>Chapter Two</h1></body></html>'
+    live_headings = [HeadingLabel(1, "7", "Chapter Two")]
+    with (
+        patch.object(hx, "_export_xhtml", return_value=raw_xhtml),
+        patch.object(hx, "_autostyle_maps", return_value=hx._AutostyleMaps()),
+        patch.object(hx, "_heading_labels", return_value=live_headings) as heading_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<h1>Chapter Two</h1>") as post,
+    ):
+        hx._export_semantic(MagicMock(), read_ruby=False, live_doc=live_doc)
+
+    heading_walk.assert_called_once_with(live_doc)
+    relabelled_xhtml = post.call_args.args[0]
+    assert "<span>7</span>" in relabelled_xhtml, relabelled_xhtml
+    assert 'id="a_7_Chapter_Two"' in relabelled_xhtml, relabelled_xhtml
+
+    with (
+        patch.object(hx, "_export_xhtml", return_value="<html><body><p>Plain</p></body></html>"),
+        patch.object(hx, "_autostyle_maps", return_value=hx._AutostyleMaps()),
+        patch.object(hx, "_heading_labels") as no_heading_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<p>Plain</p>"),
+    ):
+        hx._export_semantic(MagicMock(), read_ruby=False, live_doc=live_doc)
+
+    no_heading_walk.assert_not_called()
 
 
 def test_flat_odf_copy_failure_raises_and_restores_set_modified():

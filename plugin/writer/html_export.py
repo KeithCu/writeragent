@@ -867,10 +867,18 @@ def _copy_window_to_scratch(
     past_end: Callable[[Any], bool],
     window: _Window,
     walk_warnings: list[str] | None,
-) -> tuple[list[Any], list[tuple[str, str, bool]], list[xhtml_post.ListParagraphMeta]] | None:
+) -> (
+    tuple[
+        list[Any],
+        list[tuple[str, str, bool]],
+        list[xhtml_post.ListParagraphMeta],
+        list[xhtml_post.HeadingLabel],
+    ]
+    | None
+):
     """Copy elements matching *window* into *temp_doc*.
 
-    Returns (copied_ruby, math_records, list_paragraphs), or None when no element was copied.
+    Returns (copied_ruby, math_records, list_paragraphs, headings), or None when no element was copied.
     """
     temp_text = temp_doc.getText()
     temp_cursor = temp_text.createTextCursor()
@@ -878,6 +886,7 @@ def _copy_window_to_scratch(
     list_lookup = _ListStyleLookup(model)
     auto_scratch: dict[tuple[str, str], tuple[str, str]] = {}
     copied_list_meta: list[xhtml_post.ListParagraphMeta] = []
+    copied_headings: list[xhtml_post.HeadingLabel] = []
     enum = text.createEnumeration()
     added_any = False
     copied_ruby = []
@@ -934,6 +943,9 @@ def _copy_window_to_scratch(
                 copied_ruby.extend(
                     html_ruby.ruby_spans_in_window(para, 0, len(para.getString()), table_state)
                 )
+                found = _outline_label(para)
+                if found is not None:
+                    copied_headings.append(xhtml_post.HeadingLabel(*found, para.getString()))
             need_break = False
             added_any = True
         if done:
@@ -954,6 +966,9 @@ def _copy_window_to_scratch(
         if meta is not None:
             copied_list_meta.append(meta)
         prev_in_list = meta is not None
+        found = _outline_label(el)
+        if found is not None:
+            copied_headings.append(xhtml_post.HeadingLabel(*found, para_text))
 
         if not has_formula:
             temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
@@ -985,7 +1000,7 @@ def _copy_window_to_scratch(
         )
         added_any = True
 
-    return (copied_ruby, math_records, copied_list_meta) if added_any else None
+    return (copied_ruby, math_records, copied_list_meta, copied_headings) if added_any else None
 
 
 def named_list_styles(model: Any, *, num_fam: Any = None) -> frozenset[str]:
@@ -1146,6 +1161,29 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
     return result
 
 
+def _outline_label(para: Any) -> tuple[int, str] | None:
+    """Return ``(outline_level, ListLabelString)`` for an outline paragraph outside a list, else ``None``."""
+    level = para.getPropertyValue("OutlineLevel")
+    if level <= 0 or range_copy.is_list_rule(para.getPropertyValue("NumberingStyleName")):
+        return None
+    return level, str(para.getPropertyValue("ListLabelString") or "")
+
+
+def _heading_labels(model: Any) -> list[xhtml_post.HeadingLabel]:
+    """Return live ``HeadingLabel`` entries for body and table outline paragraphs in export order.
+
+    Walks ``model.getText()`` via ``iter_xtext_paragraphs`` so body and table paragraphs appear
+    in export order. Headings in text frames and footnotes are not walked, so their anchors show
+    no number.
+    """
+    result: list[xhtml_post.HeadingLabel] = []
+    for para, _state in iter_xtext_paragraphs(model.getText(), DeletionState()):
+        found = _outline_label(para)
+        if found is not None:
+            result.append(xhtml_post.HeadingLabel(*found, para.getString()))
+    return result
+
+
 def _doc_has_tab(doc: Any) -> bool | None:
     """True when any paragraph in *doc* (body, tables, frames, notes, or shapes) contains a tab.
 
@@ -1215,6 +1253,7 @@ def _export_semantic(
     live_doc: Any = None,
     name_doc: Any = None,
     list_paragraphs: list[xhtml_post.ListParagraphMeta] | None = None,
+    headings: list[xhtml_post.HeadingLabel] | None = None,
 ) -> tuple[str, bool | None]:
     """Export *doc* as XHTML and convert to semantic HTML using flat-ODF autostyles.
 
@@ -1227,12 +1266,19 @@ def _export_semantic(
     segment, ``text:continue-list`` on later ones, ``txtparae.cxx:1078-1087``
     and ``txtlists.cxx:225-231``), while default-list ids are regenerated, so
     the live walk stays the direct source for list identity, level, and
-    unnumbered state.
+    unnumbered state. *headings* supplies live ``HeadingLabel`` entries for
+    range/selection reads (replacing or clearing the XHTML filter's recounted
+    heading numbers); full reads collect them from *live_doc* when heading
+    anchors are present.
     *name_doc* supplies the document's real style, section, and bookmark names for
     the filter name map (including unused styles on scratch-copy reads). The
     function raises on export failure, and each caller owns its fallback.
     """
     xhtml = _export_xhtml(doc)
+    if headings is None and live_doc is not None and 'id="a_' in xhtml:
+        headings = _heading_labels(live_doc)
+    if headings is not None:
+        xhtml = xhtml_post.relabel_export_heading_numbers(xhtml, headings)
     has_lists = "<ol" in xhtml or "<ul" in xhtml
     source = name_doc if name_doc is not None else (live_doc if live_doc is not None else doc)
     paragraph_styles = _collection_names(lambda: source.getStyleFamilies().getByName("ParagraphStyles"))
@@ -1338,7 +1384,7 @@ def _range_to_content_via_temp_doc(
         copied = _copy_window_to_scratch(model, text, temp_doc, past_end, window, walk_warnings)
         if copied is None:
             return ""
-        copied_ruby, math_records, copied_list_meta = copied
+        copied_ruby, math_records, copied_list_meta, copied_headings = copied
 
         try:
             content, _unused_ruby = _export_semantic(
@@ -1346,6 +1392,7 @@ def _range_to_content_via_temp_doc(
                 read_ruby=False,
                 name_doc=model,
                 list_paragraphs=copied_list_meta or None,
+                headings=copied_headings,
             )
         except Exception as e:
             # A closed document must not start a second export.

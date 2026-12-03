@@ -2600,3 +2600,91 @@ def simplify_drawings(fodt: str) -> str:
     if not out:
         return fodt
     return _EMPTY_DRAW_LINK_RE.sub("", "".join(out) + fodt[pos:])
+
+
+class HeadingLabel(NamedTuple):
+    """One live outline paragraph outside a list: outline level, ListLabelString, paragraph text."""
+
+    level: int
+    label: str
+    text: str
+
+
+# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# template create-heading-anchor2) builds heading ids as "a_" + heading number + "_" +
+# title with spaces, punctuation, and non-ASCII characters folded to "_". Building the
+# pattern from the heading keeps ASCII letters/digits exact and lets other characters
+# match either "_" or themselves, avoiding cross-script collisions (e.g. Cyrillic).
+def heading_id_pattern(heading: str) -> str:
+    # crosshair: off
+    parts: list[str] = []
+    for ch in heading:
+        escaped = re.escape(ch)
+        # Emit a plain "_" when ch is "_" (or escapes to "_") so runs of underscores
+        # never become "(?:_|_)" and trigger exponential regex backtracking on misses.
+        if (ch.isascii() and ch.isalnum()) or escaped == "_":
+            parts.append(escaped)
+        else:
+            parts.append(f"(?:_|{escaped})")
+    return "".join(parts)
+
+
+# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:1242-1313,
+# templates create-heading-anchor and create-heading-anchor2) emits
+# <hN><a id="a_<num>_<title>"><span [class="heading_numbering"]>num</span></a>Title</hN>
+# (or <span/> when unnumbered) as the first child of each outline heading.
+EXPORT_HEADING_ANCHOR_RE = re.compile(
+    r'(?P<open><h(?P<level>[1-6])\b[^>]*>)\s*<a id="(?P<id>a_[^"]*)">\s*'
+    r'(?P<span><span\b[^>]*?)(?:/>|>(?P<label>[^<]*)</span>)(?P<close>\s*</a>)'
+)
+
+
+def export_heading_title_start(label: str, anchor_id: str) -> int | None:
+    """Return the index in *anchor_id* after ``a_<label>_``, or ``None`` if *label* does not match."""
+    # crosshair: off
+    m = re.match("a_" + heading_id_pattern(" ".join(label.split())) + "_", anchor_id)
+    return m.end() if m is not None else None
+
+
+def _fold(text: str) -> str:
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel]) -> str:
+    """Replace filter-counted heading anchor numbers with live ``ListLabelString`` values.
+
+    ``filter/source/xslt/odf2xhtml/export/xhtml/body.xsl`` computes heading numbers from
+    ``preceding-sibling::text:h`` (:1343-1460) inside ``create-heading-anchor`` /
+    ``create-heading-anchor2`` (:1242-1313) and drops headings without text nodes (:1187).
+    That recount disagrees with Writer's live ``ListLabelString`` on unnumbered headings,
+    restarts, sections, tables, legal numbering, and scratch-copy range/selection reads.
+    Each matching anchor takes the next live heading with the same ``<hN>`` level whose
+    alphanumeric fold appears in the anchor's title; anchors with no live match (such as
+    headings inside text frames or footnotes) show no number.
+    """
+    # crosshair: off
+    if 'id="a_' not in xhtml:
+        return xhtml
+    live = [(min(h.level, 6), h.label, folded) for h in headings if (folded := _fold(h.text))]
+    idx = 0
+
+    def _replace(m: re.Match[str]) -> str:
+        nonlocal idx
+        start = export_heading_title_start(_html.unescape(m["label"] or ""), m["id"])
+        if start is None:
+            return m.group(0)
+        title = m["id"][start:]
+        label = ""
+        if idx < len(live):
+            live_level, live_label, live_fold = live[idx]
+            if live_level == int(m["level"]) and live_fold in _fold(_html.unescape(title)):
+                label = live_label
+                idx += 1
+        # heading_id_pattern accepts "_" for every character that is not an ASCII letter or
+        # digit, so strip_export_heading_numbers always recognises the rebuilt id, and the id
+        # needs no attribute escaping.
+        idl = "".join(ch if (ch.isascii() and ch.isalnum()) else "_" for ch in " ".join(label.split()))
+        span_end = ">" + _html.escape(label, quote=False) + "</span>" if label else "/>"
+        return m["open"] + '<a id="a_' + idl + "_" + title + '">' + m["span"] + span_end + m["close"]
+
+    return EXPORT_HEADING_ANCHOR_RE.sub(_replace, xhtml)
