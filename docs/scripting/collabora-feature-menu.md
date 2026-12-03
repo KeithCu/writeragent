@@ -8,8 +8,6 @@
 
 ## Executive Summary
 
-**Why a new Python API is required:** LibreOffice's traditional PyUNO API only works inside LibreOffice's embedded Python interpreter—which cannot safely load modern NumPy/pandas C-extensions (due to Python ABI mismatches) and cannot run inside Collabora Online's `coolkit` jail. Moving Python execution **out-of-process** (into a user venv on desktop, or the Compute Service container in Online as described in [numpy-jailsafe.md](numpy-jailsafe.md)) solves both problems, but it means **in-process PyUNO objects can no longer be exposed to user scripts** because live C++ UNO proxies cannot cross a pipe or HTTP boundary. To script Calc, Writer, and Draw from an isolated scientific Python process, a new RPC-friendly API—**`writeragent_api.py` (`wa.*`)**—is required.
-
 And **`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that same out-of-process Python runtime powers a broad suite of productivity, scientific, document-automation, and search capabilities across **Calc, Writer, and Draw**. This document serves as a **high-level menu of choices** for Collabora PMs and developers—explaining what exists today, how `=PY()` and its data marshalling work, why `wa.*` exists, and which capabilities fit **Collabora Online** vs. **Collabora Office Classic**.
 
 ### At-a-Glance Feature Menu
