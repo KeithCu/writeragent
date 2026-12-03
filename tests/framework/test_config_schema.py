@@ -55,29 +55,6 @@ def _is_forbidden(mod: str) -> bool:
     return any(mod == root or mod.startswith(root + ".") for root in _FORBIDDEN_IMPORT_ROOTS)
 
 
-@pytest.fixture
-def restore_manifest():
-    from plugin.framework import config_schema as schema
-
-    orig = (
-        schema.MODULES,
-        schema.CONFIG_DEFAULTS,
-        schema.CONFIG_SCHEMAS,
-        schema.FLAT_TO_MODULE_KEY,
-        schema.SECRET_CONFIG_KEYS,
-        schema.SECRET_ENTRY_FIELDS,
-    )
-    yield schema
-    (
-        schema.MODULES,
-        schema.CONFIG_DEFAULTS,
-        schema.CONFIG_SCHEMAS,
-        schema.FLAT_TO_MODULE_KEY,
-        schema.SECRET_CONFIG_KEYS,
-        schema.SECRET_ENTRY_FIELDS,
-    ) = orig
-
-
 def test_config_schema_has_no_forbidden_imports() -> None:
     source = _SCHEMA_PATH.read_text(encoding="utf-8")
     imported = _imported_modules(ast.parse(source))

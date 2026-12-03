@@ -43,7 +43,7 @@ def test_editor_save_timeout_clears_the_token_and_reports():
     pe.send = _send  # type: ignore[method-assign]
     with patch("plugin.scripting.editor_host.python_exec_timeout", return_value=30):
         pe._dispatch_incoming({"type": "save", "code": "x = 1", "session_id": "s1"})
-    assert pe._save_token is None
+    assert pe._save_tokens == {}
     assert state.pending_load is None
     assert state.pending_on_save is None
     assert state.pending_on_closed is None
@@ -224,7 +224,7 @@ def test_editor_save_timeout_prevents_late_save():
     pe.send = MagicMock()
 
     pe._dispatch_incoming({"type": "save", "code": "x = 1", "session_id": "s1"})
-    assert pe._save_token is None
+    assert pe._save_tokens == {}
     assert len(queued_task) == 1
 
     # Simulate UI thread running the queued task after timeout expired:
@@ -646,7 +646,7 @@ def test_same_target_reuse_clears_pending_save_then_load():
 
 def _reset_persistent_editor() -> None:
     pe = launch_mod._PERSISTENT_EDITOR
-    pe._save_token = None
+    pe._save_tokens.clear()
     pe.sessions.clear()
     pe.focused_id = None
     pe._proc = None
@@ -1237,12 +1237,46 @@ def test_deferred_stale_deliver_does_not_clear_dirty():
     sent: list[dict] = []
     editor.send = lambda message, session=None: sent.append(dict(message))  # type: ignore[method-assign]
     editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "run"})
-    # A later save replaces the token. The late frame must be a no-op.
-    editor._save_token = object()
+    # A later save of the same action replaces the token. The late frame must be a no-op.
+    editor._save_tokens["run"] = object()
     state.dirty = True
     delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "late"})
     assert sent == []
     assert state.dirty is True
+
+
+def test_save_during_run_does_not_supersede_run_result_and_tags_action():
+    """Saving while a deferred run is in flight must not drop the run's result or overwrite its token."""
+    editor = PersistentEditor()
+    delivered: dict[str, Any] = {}
+
+    def on_save(_code: str, _plain: bool, _binding: str | None, action: str):
+        if action == "save":
+            return {"type": "saved", "ok": True, "status_ok_text": "Script saved."}
+
+        def _start(deliver):
+            delivered["deliver"] = deliver
+
+        return launch_mod.DeferredEditorResult(_start, stop=lambda: None)
+
+    state = launch_mod.EditorSessionState("sid", "run_script", {"script_name": "Demo"}, on_save=on_save)
+    state.dirty = True
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    editor.send = lambda message, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "run"})
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "save"})
+    assert len(sent) == 1
+    assert sent[0]["action"] == "save"
+    assert sent[0]["status_ok_text"] == "Script saved."
+
+    delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "Script executed successfully."})
+    assert len(sent) == 2
+    assert sent[1]["action"] == "run"
+    assert sent[1]["status_ok_text"] == "Script executed successfully."
 
 
 def test_deferred_start_failure_sends_error_and_keeps_pending_load():
@@ -2263,7 +2297,7 @@ def test_editor_save_marshal_error_reports_and_clears_pending():
 
         pe.send = _send  # type: ignore[method-assign]
         pe._dispatch_incoming({"type": "save", "code": "x = 1", "session_id": "s1"})
-        assert pe._save_token is None
+        assert pe._save_tokens == {}
         assert state.pending_load is None
         assert state.pending_on_save is None
         assert state.pending_on_closed is None
@@ -2744,7 +2778,7 @@ def test_stop_run_calls_the_deferred_stop_until_delivered():
 
     deliver_holder[0]({"type": "error", "message": "Script stopped.", "markers": []})
     assert state.stop_run is None
-    assert sent == [{"type": "error", "message": "Script stopped.", "markers": []}]
+    assert sent == [{"type": "error", "message": "Script stopped.", "markers": [], "action": "run"}]
 
     pe._dispatch_incoming({"type": "stop_run", "session_id": "sid"})
     stop_mock.assert_called_once()

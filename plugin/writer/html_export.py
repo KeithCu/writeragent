@@ -396,6 +396,8 @@ class _AutostyleMaps:
     sections: list[str] = field(default_factory=list)
     ambiguous_styles: dict[str, list[str]] = field(default_factory=dict)
     text_line_through: set[str] = field(default_factory=set)
+    text_no_line_through: set[str] = field(default_factory=set)
+    para_line_through: set[str] = field(default_factory=set)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
 
@@ -439,6 +441,7 @@ def _autostyle_maps(
     def read_maps() -> _AutostyleMaps:
         sidecar = _read_filter_text(doc, FLAT_ODF_FILTER, ext=FODT_EXTENSION) if fodt is None else fodt
         parents, overrides = xhtml_post.parse_fodt_autostyles(sidecar)
+        text_lt, text_no_lt = xhtml_post.parse_fodt_text_line_through_sets(sidecar)
         return _AutostyleMaps(
             parents=parents,
             overrides=overrides,
@@ -451,7 +454,9 @@ def _autostyle_maps(
                 if ambiguous_para_css
                 else {}
             ),
-            text_line_through=xhtml_post.parse_fodt_text_line_through(sidecar),
+            text_line_through=text_lt,
+            text_no_line_through=text_no_lt,
+            para_line_through=xhtml_post.parse_fodt_para_line_through(sidecar),
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
         )
@@ -1217,9 +1222,12 @@ def _export_semantic(
     runs when there are autostyles to name, when CSS style suffixes or section ids
     collide, or when the caller needs the ruby flag (the full read skips a portion
     walk with it). has_ruby is None when the sidecar did not run, and finish() then
-    walks portions itself. *live_doc* is the user's document; scratch copies
-    regenerate ``ListId`` on import (``xmloff/source/text/XMLTextListBlockContext.cxx``),
-    so list identity, level, and unnumbered state are walked on *live_doc*.
+    walks portions itself. *live_doc* is the user's document; non-default lists
+    keep their ``ListId`` through the scratch copy (``xml:id`` on the first
+    segment, ``text:continue-list`` on later ones, ``txtparae.cxx:1078-1087``
+    and ``txtlists.cxx:225-231``), while default-list ids are regenerated, so
+    the live walk stays the direct source for list identity, level, and
+    unnumbered state.
     *name_doc* supplies the document's real style, section, and bookmark names for
     the filter name map (including unused styles on scratch-copy reads). The
     function raises on export failure, and each caller owns its fallback.
@@ -1285,6 +1293,8 @@ def _export_semantic(
             fodt_sections=maps.sections or None,
             fodt_ambiguous_styles=maps.ambiguous_styles or None,
             text_line_through=maps.text_line_through or None,
+            text_no_line_through=maps.text_no_line_through or None,
+            para_line_through=maps.para_line_through or None,
             para_char_bg_kinds=char_bg_kinds or None,
         ),
         maps.has_ruby,

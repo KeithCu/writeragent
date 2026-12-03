@@ -13,6 +13,7 @@ failed to build. Mocked tests could not see this.
 from __future__ import annotations
 
 from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import dispose_uno_dialog
 from com.sun.star.awt import Selection
 
 
@@ -48,7 +49,7 @@ def test_xcc_returns_container_for_real_dialog(ctx):
         # A FixedText is not a container: None, not an exception.
         assert _xcc(controls[0]) is None
     finally:
-        dlg.dispose()
+        dispose_uno_dialog(dlg)
 
 
 @native_test
@@ -60,7 +61,7 @@ def test_translate_dialog_does_not_raise_on_real_dialog(ctx):
         translate_dialog(dlg)
         assert dlg.getControl("label1").getModel().Label
     finally:
-        dlg.dispose()
+        dispose_uno_dialog(dlg)
 
 
 @native_test
@@ -94,7 +95,7 @@ def test_set_combo_items_fills_combobox_and_listbox_without_duplicates(ctx):
         assert listbox.getItemCount() == 2
         assert tuple(listbox.getItems()) == ("Alpha", "Beta")
     finally:
-        dlg.dispose()
+        dispose_uno_dialog(dlg)
 
 
 @native_test
@@ -123,4 +124,4 @@ def test_set_combo_items_without_selected_keeps_typed_text_and_caret(ctx):
         assert (sel.Min, sel.Max) == (4, 4)
         assert tuple(combo.getItems()) == ("x", "y", "z")
     finally:
-        dlg.dispose()
+        dispose_uno_dialog(dlg)

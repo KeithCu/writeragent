@@ -38,6 +38,13 @@
     return window.waEditorUi || null;
   }
 
+  function forgetRunSnapshot() {
+    var api = uiApi();
+    if (api && api.forgetRunSnapshot) {
+      api.forgetRunSnapshot();
+    }
+  }
+
   function t(key, fallback) {
     var api = uiApi();
     if (api && api.t) {
@@ -666,6 +673,7 @@
       currentSelectedName = key;
       currentOrigin = origin;
       pendingSavedCode = code;
+      forgetRunSnapshot();
     }
     if (window.pywebview && window.pywebview.api && window.pywebview.api.save_script) {
       window.pywebview.api.save_script(name, code, origin);
@@ -683,6 +691,7 @@
       var code = window.editor.getValue();
       var origin = scriptIndex[activeScript] ? scriptIndex[activeScript].origin : currentOrigin;
       pendingSavedCode = code;
+      forgetRunSnapshot();
       var requested = window.waEditorUi && window.waEditorUi.lockForRequestedSave
         ? window.waEditorUi.lockForRequestedSave()
         : false;

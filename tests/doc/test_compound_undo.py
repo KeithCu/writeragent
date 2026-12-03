@@ -1010,3 +1010,16 @@ def test_controller_lock_preserves_pyuno_exception_and_unlocks() -> None:
     assert caught.value is err
     doc.lockControllers.assert_called_once_with()
     doc.unlockControllers.assert_called_once_with()
+
+
+def test_undo_unavailable_user_text_maps_only_undo_unavailable() -> None:
+    from plugin.doc.compound_undo import (
+        undo_unavailable_error,
+        undo_unavailable_user_message,
+        undo_unavailable_user_text,
+    )
+    from plugin.framework.errors import ToolExecutionError
+
+    assert undo_unavailable_user_text(undo_unavailable_error("insert")) == undo_unavailable_user_message()
+    assert undo_unavailable_user_text(ToolExecutionError("other", code="OTHER")) is None
+    assert undo_unavailable_user_text(RuntimeError("boom")) is None

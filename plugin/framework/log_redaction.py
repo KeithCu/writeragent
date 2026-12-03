@@ -87,16 +87,48 @@ _CLOSING_QUOTE_RES = {
     "'": re.compile(r"(?<!\\)(\\*)'"),
 }
 _AFTER_VALUE_RE = re.compile(r"""\s*(?:[,}\])"']|\\n|$)""")
+# Stop at delimiters, quotes, backslashes, and < > so JSON/repr closers survive and <redacted> stays idempotent.
+_BEARER_HEADER_RE = re.compile(
+    r"""\b(Authorization\s*[:=]\s*Bearer\s+)([^\s,;'"\\<>\]})]+)""",
+    re.IGNORECASE,
+)
+# Match only key= first so a non-secret key never hides a secret inside its value;
+# skip URL query keys (? and &) and comparisons ((?!=)).
+# re.MULTILINE makes an unterminated quote end at the end of its line, which also keeps
+# the overlapping \\. and [^\n] alternatives from backtracking across newlines.
+# The unquoted class stops at backslashes, quotes, delimiters, and < > so JSON/repr
+# escapes survive and <redacted> stays idempotent.
+_BARE_KEY_RE = re.compile(r"(?<![a-zA-Z0-9_.?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})=(?!=)")
+_BARE_VALUE_RE = re.compile(r"""(\\*)(["'])(?:\\.|[^\n])*?(\1\2|$)|([^\s,;'"\\<>\]})]+)""", re.MULTILINE)
+_NON_SECRET_LITERALS = frozenset({"true", "false", "none", "null"})
+
+
+def _redact_bare_secret_pairs(text: str) -> str:
+    """Mask bare key=value pairs whose key is a secret name."""
+    out: list[str] = []
+    pos = 0
+    for m in _BARE_KEY_RE.finditer(text):
+        if m.start() < pos or not is_secret_key(m[1]):
+            continue
+        v = _BARE_VALUE_RE.match(text, m.end())
+        if v is None or (v[4] is not None and v[4].lower() in _NON_SECRET_LITERALS):
+            continue
+        out.append(text[pos : m.end()] + (v[1] or "") + (v[2] or "") + LOG_REDACT_SECRET_PLACEHOLDER + (v[3] or ""))
+        pos = v.end()
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def redact_secret_pairs_in_text(text: str) -> str:
-    """Mask the values of secret-named keys in JSON or Python-repr text, at any escape depth.
+    """Mask secret-named key/value pairs and unquoted Bearer headers in log text.
 
     Log lines hold tool arguments as text (raw argument strings, sub-agent replay
     messages, error text), where redact_sensitive_payload_for_log cannot see the keys.
-    Separate from redact_sensitive_payload_for_log because approval cards round-trip
-    that function's output through restore_masked, so a partly masked string could be
-    sent to the remote server. An unterminated value is masked to the end of the text.
+    Handles JSON/Python-repr pairs at any escape depth, unquoted ``Authorization: Bearer <tok>``
+    headers, and bare ``key=value`` pairs (such as ``password=value``). Separate from
+    redact_sensitive_payload_for_log because approval cards round-trip that function's output
+    through restore_masked, so a partly masked string could be sent to the remote server.
+    An unterminated JSON or repr value is masked to the end of the text, and an unterminated quoted bare value to the end of its line.
     """
     if not _SECRET_KEY_WORD_RE.search(text):
         return text
@@ -124,7 +156,9 @@ def redact_secret_pairs_in_text(text: str) -> str:
         out.append(text[pos : m.end()] + LOG_REDACT_SECRET_PLACEHOLDER)
         pos = at = stop
     out.append(text[pos:])
-    return "".join(out)
+    result = "".join(out)
+    result = _BEARER_HEADER_RE.sub(rf"\1{LOG_REDACT_SECRET_PLACEHOLDER}", result)
+    return _redact_bare_secret_pairs(result)
 
 
 _URL_RE = re.compile(r"https?://\S+")
@@ -227,10 +261,15 @@ def without_userinfo(rest: str, tail: str) -> str:
 # or `\` inside a password are not spanned). Without the lookbehind, each character of a
 # long unbroken run starts a new scan (quadratic time). Path/query masking runs only on
 # http(s)/ws(s) URLs up to whitespace, `"`, `\`, `<`, or `>`, leaving file:// and
-# vnd.sun.star.* paths intact. Apostrophes and closing parens stay allowed; over-masking
-# a log line is acceptable, under-masking is not.
+# vnd.sun.star.* paths intact. Span `<redacted>` placeholders so URLs containing an
+# already-masked known secret still have their trailing path segments and queries masked.
+# Apostrophes and closing parens stay allowed; over-masking a log line is acceptable,
+# under-masking is not.
 _SCHEME_USERINFO_RE = re.compile(r"(?<![a-z0-9+.-])([a-z0-9+.-]+://)([^\s\\/?#]+)@", re.IGNORECASE)
-_SCHEME_URL_RE = re.compile(r"(?:https?|wss?)://[^\s\"\\<>]+", re.IGNORECASE)
+_SCHEME_URL_RE = re.compile(
+    rf"(?:https?|wss?)://(?:{re.escape(LOG_REDACT_SECRET_PLACEHOLDER)}|[^\s\"\\<>])+",
+    re.IGNORECASE,
+)
 _QUERY_CREDENTIAL_RE = re.compile(r"([?&])([a-zA-Z0-9_.-]+)=([^&\s\"\\<>#]+)")
 
 
@@ -310,9 +349,11 @@ def redact_known_secrets_in_text(text: str) -> str:
 
 def redact_log_text(text: str) -> str:
     """Mask secret key/value pairs, URL credentials/queries, and known secrets in *text*."""
+    # Known secrets first: pattern passes stop at delimiters and would mask only a prefix,
+    # hiding the rest from exact matching; _SCHEME_URL_RE spans <redacted> for trailing segments.
+    text = redact_known_secrets_in_text(text)
     text = redact_secret_pairs_in_text(text)
-    text = redact_url_credentials_in_text(text)
-    return redact_known_secrets_in_text(text)
+    return redact_url_credentials_in_text(text)
 
 
 class RedactingFormatter(logging.Formatter):

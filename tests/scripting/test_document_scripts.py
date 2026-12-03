@@ -1598,7 +1598,7 @@ def test_samples_section_excluded_for_none_and_librepy():
         "com.sun.star.drawing.DrawingDocument",
     ):
         doc = _mock_doc_for_service(service_name)
-        with patch("plugin.scripting.host_rpc.writeragent_api_module", return_value=None), patch(
+        with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None), patch(
             "plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""
         ), patch("plugin.framework.config.save"):
             assert supports_samples_manual(doc) is False
@@ -1787,6 +1787,7 @@ def test_low_poly_sunset_draws_all_layers_and_groups():
 
     created_shapes: list[dict[str, Any]] = []
     group_calls: list[dict[str, Any]] = []
+    summary_calls: list[dict[str, Any]] = []
 
     def _sunset_ok(tool: str, **kw: Any) -> dict[str, Any]:
         if tool == "shape_count":
@@ -1799,7 +1800,8 @@ def test_low_poly_sunset_draws_all_layers_and_groups():
             group_calls.append(dict(kw))
             return {"status": "ok", "index": 999, "name": kw.get("name", "")}
         if tool == "shape_get_summary":
-            return {"status": "ok", "shapes": []}
+            summary_calls.append(dict(kw))
+            return {"status": "ok", "shapes": [{"index": "0", "name": "LowPolySunset", "type": "group"}]}
         return {"status": "ok"}
 
     orig = writeragent_api.call_host_tool
@@ -1834,3 +1836,5 @@ def test_low_poly_sunset_draws_all_layers_and_groups():
     assert len(group_calls) == 1
     assert group_calls[0]["name"] == "LowPolySunset"
     assert group_calls[0]["indices"] == list(range(1, len(created_shapes) + 1))
+    assert summary_calls == [{"page": None, "match": None, "fields": None, "top_level_only": True}]
+    assert payload["top_count"] == 1

@@ -10,6 +10,7 @@ if _repo_root not in sys.path:
 os.environ.setdefault("WRITERAGENT_UNO_THREAD_GUARD", "0")
 # Disable OS keystore in pytest so existing tests keep plain-text JSON behavior.
 os.environ["WRITERAGENT_KEYSTORE"] = "0"
+import contextlib
 import types
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -73,6 +74,55 @@ def gc_policy_restored():
             gc_mod.enable()
         else:
             gc_mod.disable()
+
+
+@contextlib.contextmanager
+def restored_manifest():
+    """Save and restore ``plugin.framework.config_schema`` manifest globals around a block."""
+    from plugin.framework import config_schema as schema
+
+    orig = (
+        schema.MODULES,
+        schema.CONFIG_DEFAULTS,
+        schema.CONFIG_SCHEMAS,
+        schema.FLAT_TO_MODULE_KEY,
+        schema.SECRET_CONFIG_KEYS,
+        schema.SECRET_ENTRY_FIELDS,
+    )
+    try:
+        yield schema
+    finally:
+        (
+            schema.MODULES,
+            schema.CONFIG_DEFAULTS,
+            schema.CONFIG_SCHEMAS,
+            schema.FLAT_TO_MODULE_KEY,
+            schema.SECRET_CONFIG_KEYS,
+            schema.SECRET_ENTRY_FIELDS,
+        ) = orig
+
+
+@pytest.fixture
+def restore_manifest():
+    """Restore ``plugin.framework.config_schema`` manifest globals after a test."""
+    with restored_manifest() as schema:
+        yield schema
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _ensure_manifest_modules_for_pytest():
+    """Populate config_schema when plugin/_manifest.py has not been generated.
+
+    Bare ``pytest`` without ``make manifest`` leaves ``config_schema.MODULES``
+    empty, causing config lookups to raise ``ConfigError``; loading once per
+    session keeps every test file off that path.
+    """
+    from plugin.framework import config_schema
+
+    if not config_schema.MODULES:
+        from scripts.generate_manifest import load_sorted_modules
+
+        config_schema.set_manifest_modules(load_sorted_modules())
 
 
 @pytest.fixture(autouse=True)

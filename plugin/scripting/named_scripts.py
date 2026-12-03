@@ -24,7 +24,7 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from plugin.scripting import writeragent_namespace
+from plugin.scripting import host_tool_call, writeragent_namespace
 from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
 from plugin.scripting.host_tool_call import call_host_tool
 
@@ -429,12 +429,9 @@ def attach_named_script_libraries(executor: Any) -> None:
     sees ``wa.scripts`` / ``wa.doc``.
     """
     mods: list[Any] = [writeragent_namespace]
-    try:
-        from plugin.scripting import writeragent_api
-
-        mods.append(writeragent_api)
-    except ImportError:
-        log.debug("named_scripts: writeragent_api missing (LibrePy)", exc_info=True)
+    api = host_tool_call.writeragent_api_module()
+    if api is not None:
+        mods.append(api)
     alias = sys.modules.get("writeragent")
     if alias is not None and alias not in mods:
         mods.append(alias)

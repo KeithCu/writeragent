@@ -17,12 +17,7 @@ def test_slash_popup_listbox_filter_and_keys(ctx):
     from plugin.chatbot import slash_popup
     from plugin.chatbot.slash_commands import KEY_ESCAPE, KEY_RETURN, enable_mock_slash_commands
     from plugin.chatbot.slash_popup import SlashPopupController
-    from plugin.tests.testing_utils import skip_windows_awt_top_dialog
-
-    # GHA 34671277292: after calc UNO, dlg.setVisible(True) hung 30s
-    # (office alive). Overlay createWindow TOP is the same map.
-    # leftover_open was not required. Linux still runs this path.
-    skip_windows_awt_top_dialog("slash_popup createPeer/setVisible")
+    from plugin.tests.testing_utils import dispose_uno_dialog, set_uno_dialog_visible
 
     slash_popup.ENABLE_SLASH = True
     enable_mock_slash_commands()
@@ -50,7 +45,7 @@ def test_slash_popup_listbox_filter_and_keys(ctx):
     print("slash_popup_uno: createPeer start", file=sys.stderr, flush=True)
     dlg.createPeer(toolkit, None)
     print("slash_popup_uno: createPeer done setVisible start", file=sys.stderr, flush=True)
-    dlg.setVisible(True)
+    set_uno_dialog_visible(dlg, True)
     print("slash_popup_uno: setVisible done", file=sys.stderr, flush=True)
     popup = None
     try:
@@ -109,4 +104,4 @@ def test_slash_popup_listbox_filter_and_keys(ctx):
     finally:
         if popup is not None:
             popup.dispose()
-        dlg.dispose()
+        dispose_uno_dialog(dlg)

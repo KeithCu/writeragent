@@ -23,6 +23,7 @@ from plugin.framework.constants import WORKFLOW_TASK_PREFIXES, now_aware
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import append_warnings, make_tool_error, reraise_if_disposed, uno_read
 import uno
+from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.paragraph_search import paragraph_entries
 from plugin.doc.text_helpers import TrackedDeletions, iter_annotations
@@ -252,7 +253,7 @@ class AddComment(ToolBase):
 
         annotation = doc.createInstance("com.sun.star.text.textfield.Annotation")
         annotation.setPropertyValue("Author", author)
-        annotation.setPropertyValue("Content", content)
+        _set_annotation_paragraphs(annotation, content)
         _set_annotation_date(annotation)
         # Spanning-anchor insert: the cursor covers the match, absorb=True;
         # found.getText() keeps table cells and frames working. A comment that
@@ -480,7 +481,7 @@ class CommentEdit(ToolWriterCommentBase):
         undo_title = next_agent_edit_undo_title()
 
         def mutate() -> dict[str, Any] | None:
-            target.setPropertyValue("Content", content)
+            _update_annotation_content(doc, target, content)
             return None
 
         err = commit_or_rollback_mutation(
@@ -599,11 +600,25 @@ class CommentWorkflowSet(ToolWriterCommentBase):
         doc = ctx.doc
         existing = _workflow_field(doc)
         if existing is not None:
-            existing.setPropertyValue("Content", content)
+            undo_title = next_agent_edit_undo_title()
+
+            def mutate() -> dict[str, Any] | None:
+                _update_annotation_content(doc, existing, content)
+                return None
+
+            err = commit_or_rollback_mutation(
+                doc,
+                undo_title,
+                mutate,
+                what="this workflow update",
+                rollback_msg="Failed to update the workflow dashboard; the change was rolled back",
+            )
+            if err is not None:
+                return err
         else:
             annotation = doc.createInstance("com.sun.star.text.textfield.Annotation")
             annotation.setPropertyValue("Author", _WORKFLOW_AUTHOR)
-            annotation.setPropertyValue("Content", content)
+            _set_annotation_paragraphs(annotation, content)
             _ensure_annotation_name(annotation, _annotation_field_names(doc))
             _set_annotation_date(annotation)
             doc_text = doc.getText()
@@ -715,13 +730,59 @@ def _set_annotation_date(annotation: Any) -> None:
     annotation.setPropertyValue("Date", d)
 
 
+def _set_annotation_paragraphs(annotation: Any, content: str) -> None:
+    """Populate *annotation*'s ``TextRange`` as paragraphs so ``.docx`` export keeps line breaks.
+
+    ``SwXTextField::attach`` (``sw/source/core/unocore/unofield.cxx``) copies the
+    pre-insert ``TextRange`` outliner into both ``mpText`` and ``Content``, whereas
+    setting ``Content`` alone leaves ``mpText`` null and collapses line breaks on
+    ``.docx`` save (``DocxAttributeOutput::WritePostitFields``).
+    """
+    text_range = annotation.getPropertyValue("TextRange")
+    cursor = text_range.createTextCursor()
+    lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for idx, line in enumerate(lines):
+        if idx > 0:
+            text_range.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        if line:
+            text_range.insertString(cursor, line, False)
+
+
+def _update_annotation_content(doc: Any, target: Any, content: str) -> None:
+    """Update *target*'s text, swapping the field only when Track Changes is off.
+
+    While recording, ``removeTextContent`` marks the old field as a tracked
+    deletion and inserts a second annotation with the same ``Name``, so fall back
+    to ``Content`` (line breaks fold on ``.docx`` save for edits while recording).
+    """
+    if is_recording_changes(doc):
+        target.setPropertyValue("Content", content)
+        return
+    replacement = doc.createInstance("com.sun.star.text.textfield.Annotation")
+    # ParaId is omitted: getPropertyValue("ParaId") reads m_nPostItId rather than m_nParaId,
+    # whereas ParaIdParent is symmetric and keeps edited Word-origin replies linked.
+    for prop in ("Author", "Initials", "Name", "ParentName", "ParaIdParent", "Resolved", "DateTimeValue"):
+        val = target.getPropertyValue(prop)
+        if val is not None and val != "":
+            replacement.setPropertyValue(prop, val)
+    _set_annotation_paragraphs(replacement, content)
+    anchor = target.getAnchor()
+    host = anchor.getText()
+    cursor = host.createTextCursorByRange(anchor.getStart())
+    cursor.gotoRange(anchor.getEnd(), True)
+    # A point comment's anchor spans only its field character, which removeTextContent
+    # deletes (collapsing cursor); a range comment's anchor keeps its span (absorb=True).
+    host.removeTextContent(target)
+    host.insertTextContent(cursor, replacement, not cursor.isCollapsed())
+
+
 def _insert_annotation_reply(
     doc: Any, parent: Any, parent_name: str, content: str, author: str
 ) -> str:
     """Insert a threaded reply at the parent's anchor. Returns reply name or raises _ReplyNotRegistered."""
     reply = doc.createInstance("com.sun.star.text.textfield.Annotation")
     reply.setPropertyValue("ParentName", parent_name)
-    reply.setPropertyValue("Content", content)
+    _set_annotation_paragraphs(reply, content)
     reply.setPropertyValue("Author", author)
     # Point-insert replies (ParentName set) do not get an auto Name from Writer;
     # the pre-insert instance and the document enumeration both stay empty.

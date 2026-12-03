@@ -1,8 +1,9 @@
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import with_native_doc
 from plugin.writer.search import DEFAULT_SEARCH_RESULTS, SearchInDocument
-from tests.writer.doc_builders import build_chain_deletion_doc, list_redlines, reject_all_changes, strike_substring
+from tests.writer.doc_builders import body_texts, build_chain_deletion_doc, list_redlines, reject_all_changes, strike_substring
 from com.sun.star.awt import Point, Size
+from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 
 
 def _populate_search_doc(doc):
@@ -903,3 +904,144 @@ def test_search_labels_table_of_contents_rows_as_index_uno(ctx, doc):
     toc_name = doc.getDocumentIndexes().getByIndex(0).getName()
     labels = [m["location"] for m in _run_search(tctx, pattern="Definitions")["matches"]]
     assert labels == ["index '%s'" % toc_name, "body"], labels
+
+
+def _insert_paragraphs(doc, paragraphs):
+    """Write *paragraphs* into the body; a tuple element joins its lines with soft LINE_BREAKs."""
+    text = doc.getText()
+    cursor = text.createTextCursor()
+    for p_idx, para in enumerate(paragraphs):
+        if p_idx:
+            text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
+        lines = para if isinstance(para, tuple) else (para,)
+        for l_idx, line in enumerate(lines):
+            if l_idx:
+                text.insertControlCharacter(cursor, LINE_BREAK, False)
+            text.insertString(cursor, line, False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_occurrence_counts_soft_break_and_paragraph_matches_in_document_order_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, ["By: A", "Name: A", ("By: A", "Name: A"), "By: A", "Name: A"])
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    preview = tool.execute(
+        tctx,
+        target="search",
+        old_content="By: A\nName: A",
+        content="Signed",
+        dry_run=True,
+    )
+    assert preview.get("status") == "ok", preview
+    assert preview.get("replaceable_count") == 3, preview
+
+    first = tool.execute(
+        tctx,
+        target="search",
+        old_content="By: A\nName: A",
+        content="Signed",
+    )
+    assert first.get("status") == "ok", first
+    assert body_texts(doc.getText()) == ["Signed", "By: A\nName: A", "By: A", "Name: A"]
+
+    second = tool.execute(
+        tctx,
+        target="search",
+        old_content="By: A\nName: A",
+        content="Last",
+        occurrence=1,
+    )
+    assert second.get("status") == "ok", second
+    assert body_texts(doc.getText()) == ["Signed", "By: A\nName: A", "Last"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_end_anchor_takes_nearest_soft_break_or_paragraph_match_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, ["Start here.", "By: A", "Name: A", "Middle.", ("By: A", "Name: A")])
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        start_anchor="Start here.",
+        end_anchor="By: A\nName: A",
+        content="Done",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["Done", "Middle.", "By: A\nName: A"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_repeated_chain_anchor_counts_one_match_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, ["foo foo", "bar"])
+    preview = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="foo\nbar",
+        content="baz",
+        dry_run=True,
+    )
+    assert preview.get("status") == "ok", preview
+    assert preview.get("replaceable_count") == 1, preview
+
+
+@native_test
+@with_native_doc("writer")
+def test_overlapping_soft_break_and_chain_matches_keep_leftmost_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, [("A", "A"), "A"])
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    preview = tool.execute(
+        tctx,
+        target="search",
+        old_content="A\nA",
+        content="X",
+        dry_run=True,
+    )
+    assert preview.get("status") == "ok", preview
+    assert preview.get("replaceable_count") == 1, preview
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="A\nA",
+        content="X",
+        all_matches=True,
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("replaced_count") == 1, res
+    assert body_texts(doc.getText()) == ["X", "A"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_overlapping_chain_matches_keep_leftmost_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, ["A", "A", "A"])
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="A\nA",
+        content="X",
+        all_matches=True,
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("replaced_count") == 1, res
+    assert body_texts(doc.getText()) == ["X", "A"]
