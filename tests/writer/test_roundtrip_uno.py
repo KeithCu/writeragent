@@ -1114,7 +1114,6 @@ _FRAME_SPLIT = "FRAMES-07: a paragraph-anchored text frame adds an extra paragra
 _AT_CHAR_IMG_SPLIT = "FRAMES-02: paragraph with AT_CHARACTER image adds an extra empty paragraph on block/selection write"
 _RUBY_OKURIGANA = "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana"
 _CJK_EMPHASIS_LANG = "SCRIPTS-04: CJK emphasis mark and Asian run language are dropped on read/write"
-_TRAILING_BR = "WHITESPACE-06: trailing line break is dropped or split on write-back"
 _OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
 _COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
 _COMMENTS_DEL = "ADDRESSING-06: range/selection write deletes comments without a warning"
@@ -1150,21 +1149,16 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("word_legal_headings_docx", "full"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on full write",  # first of several; also HEADINGS-04, HEADINGS-05
     ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _CJK_EMPHASIS_LANG,
-    ("para_direct_props", "full"): "PARAGRAPH-02: direct paragraph properties outside the 8 writers are dropped",
     ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
-    ("text_spaces_and_tabs", "full"): "PARAGRAPH-02: direct ParaTabStops are dropped on full write",
-    ("text_escapes_and_breaks", "full"): _TRAILING_BR,
     ("empty_heading", "full"): "HEADINGS-01: empty heading is deleted on full write",
     # --- W2 search ---
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
     ("unnumbered_entry", "search"): "unnumbered list entry duplicates previous item on block search write",
-    ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
     ("word_bidi_docx", "search"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_content_controls_docx", "search"): _OLD_NOT_FOUND,
-    ("para_direct_props", "search"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on block write",
     ("footnote_mid_and_end", "search"): _OLD_NOT_FOUND,
     ("ten_footnotes", "search"): _OLD_NOT_FOUND,
     ("comments_point_and_range", "search"): _COMMENTS_FULL,
@@ -1175,23 +1169,18 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     # --- W3 edit3 ---
     ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
-    ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
     ("word_run_features_docx", "edit3"): "CHARACTER-05: multi-block write converts highlight and drops run properties",
     ("word_bidi_docx", "edit3"): "SCRIPTS-05: multi-block write drops RTL WritingMode on paragraphs 2+",
     ("word_cjk_ruby_docx", "edit3"): _CJK_EMPHASIS_LANG,
-    ("para_direct_props", "edit3"): "PARAGRAPH-02: multi-block write drops direct paragraph properties on paragraph 2",
     ("footnote_mid_and_end", "edit3"): _OLD_NOT_FOUND,
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
-    ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
     # --- W4 range ---
     ("superscript", "range"): _SUPER,
-    ("word_legal_headings_docx", "range"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "range"): "CHARACTER-02: range write drops run language and hidden text",
     ("word_bidi_docx", "range"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_content_controls_docx", "range"): _OLD_NOT_FOUND,
-    ("para_direct_props", "range"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on range write",
     ("footnote_mid_and_end", "range"): _OLD_NOT_FOUND,
     ("ten_footnotes", "range"): _OLD_NOT_FOUND,
     ("comments_point_and_range", "range"): _COMMENTS_DEL,
@@ -1209,9 +1198,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("word_run_features_docx", "paragraph"): "CHARACTER-01: selection write drops Word character styles and run properties",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_bidi_docx", "paragraph"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",  # also SCRIPTS-05 on LO 26.2
     ("word_cjk_ruby_docx", "paragraph"): _CJK_EMPHASIS_LANG,
-    ("para_direct_props", "paragraph"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on selection write",
     ("sections_plain_hidden_lead", "paragraph"): "selection read of a hidden section returns empty content",
-    ("text_escapes_and_breaks", "paragraph"): _TRAILING_BR,
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     # --- W6 selection (list) ---
     ("empty_list_item", "list"): "LISTS-11: an empty list item gains a space on list write",
@@ -1228,13 +1215,11 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("word_run_features_docx", "span"): "CHARACTER-01: selection write drops Word character styles and run properties",
     ("word_bidi_docx", "span"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
-    ("para_direct_props", "span"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on selection write",
     ("table_rich_heading", "span"): _TABLE_SELECTION,
     ("table_number_formula", "span"): _TABLE_SELECTION,
     ("table_merged_header", "span"): _TABLE_SELECTION,
     ("table_nested_and_multipar", "span"): _TABLE_SELECTION,
     ("custom_shape_text", "span"): "FRAMES-01: selection write drops CustomShape anchored to paragraph 2",
-    ("text_spaces_and_tabs", "span"): "PARAGRAPH-02: direct ParaTabStops are dropped on selection write",
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
     # --- Redlined DOCX corpus (paragraph & span) ---

@@ -27,7 +27,7 @@ from plugin.tests.testing_utils import (
     writer_services_tool_context,
 )
 from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
-from tests.writer.doc_builders import body_shape, list_redline_types
+from tests.writer.doc_builders import body_shape, body_texts, list_redline_types
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -2501,3 +2501,20 @@ def test_header_tabs_roundtrip_uno(ctx, doc):
     res = _set(doc, ctx, "header", got["content"])
     assert res["status"] == "ok", res
     assert style.getPropertyValue("HeaderText").getString() == "Acme LLP\tDraft\tPage 1"
+
+
+@native_test
+@with_native_doc("writer")
+def test_header_write_keeps_line_breaks_uno(ctx, doc):
+    res = _set(
+        doc,
+        ctx,
+        "header",
+        "<p>Acme Corp<br/></p><p><br/></p><p>Suite 5<br/> Floor 2</p>",
+    )
+    assert res["status"] == "ok", res
+    assert body_texts(_region_text(doc, "header")) == [
+        "Acme Corp\n",
+        "\n",
+        "Suite 5\n Floor 2",
+    ]
