@@ -57,6 +57,7 @@ from .tree import (
     normalize_negative_span,
     page_shape_names,
     resolve_shape_ref,
+    ROTATED_GEOMETRY_NOTE,
     shape_bbox,
     shape_geometry,
     shape_is_as_character,
@@ -255,7 +256,8 @@ class GetDrawSummary(_AnyDocumentShapeTool):
         'Child shapes in groups use a dotted index (e.g. "2.0.1") which edit and delete accept. '
         "Each row's bbox is the painted outline after rotation, in the same coordinates as x and y. "
         "LibreOffice's BoundRect rounds in its internal units (twips in Writer, 1/100 mm in Draw) with inclusive bounds, so bbox can slightly exceed the set size even with line_style='none', and Writer x/y/width/height round to twips (±1). "
-        "For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead. "
+        + ROTATED_GEOMETRY_NOTE
+        + " "
         "match keeps rows whose Name fits a pattern such as 'sky_*'; fields keeps only those keys (index always stays); top_level_only=true skips group children; lines and polygons omit text when empty. "
         "Writer pictures, frames and embedded objects are listed without x, y, width or height; "
         "image_get_info and frame_get_info give their size."

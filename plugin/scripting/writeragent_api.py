@@ -1993,7 +1993,7 @@ class _PageProxy:
         return _result(call_host_tool("page_get_info", page=page, origin=origin, fit_width=fit_width, fit_height=fit_height, align=align))
 
     def get_objects(self, *, page: int | None = None, locator: str | None = None, paragraph: int | None = None) -> _Item:
-        """Get images, tables, frames, and Draw shapes visible on a specific physical page. Provide page, locator, or paragraph. Shape geometry is in 1/100 mm; x/y are relative to the anchor (position_relative_to='anchor'); for anchor_type AS_CHARACTER, x is always 0 and y is the object top's offset from the text baseline (negative = above).
+        """Get images, tables, frames, and Draw shapes visible on a specific physical page. Provide page, locator, or paragraph. Shape geometry is in 1/100 mm; x/y are relative to the anchor (position_relative_to='anchor'); for anchor_type AS_CHARACTER, x is always 0 and y is the object top's offset from the text baseline (negative = above). For a rotated shape, x, y, width and height are its unrotated box and rotation_angle turns that box counter-clockwise about its centre; polygons, lines and groups report the box around their outline instead.
 
         Args:
             page (optional): 0-based page/slide index (the user's page 2 is page=1).
@@ -2041,13 +2041,13 @@ class _PageProxy:
         """
         return _result(call_host_tool("page_replace_header_footer_text", style=style, region=region, old_content=old_content, content=content, case_sensitive=case_sensitive, occurrence=occurrence, all_matches=all_matches))
 
-    def set_columns(self, column_count: int, *, style: str = 'Standard', spacing_mm: float = 0) -> _Item:
+    def set_columns(self, column_count: int, *, style: str = 'Standard', spacing_mm: float | None = None) -> _Item:
         """Set the number of columns and spacing for a page style.
 
         Args:
             column_count (required): Number of columns (1-99).
             style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
-            spacing_mm (optional): Spacing between columns in mm.
+            spacing_mm (optional): Spacing between columns in mm. Omit to keep the current column gap.
         """
         return _result(call_host_tool("page_set_columns", style=style, column_count=column_count, spacing_mm=spacing_mm))
 

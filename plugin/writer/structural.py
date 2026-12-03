@@ -40,7 +40,7 @@ from plugin.doc.text_helpers import (
     with_view_cursor_left_body_locked as _with_left_body_locked,
 )
 from plugin.doc.visual_helpers import safe_get_property
-from plugin.draw.tree import custom_shape_geometry, shape_geometry
+from plugin.draw.tree import ROTATED_GEOMETRY_NOTE, custom_shape_geometry, shape_geometry
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, append_warnings, best_effort, reraise_if_disposed
 from plugin.framework.tool import ToolBase, ToolBaseDummy
@@ -108,8 +108,8 @@ class GetPageObjects(ToolBase):
         "Get images, tables, frames, and Draw shapes visible on a specific physical page. Provide "
         "page, locator, or paragraph. Shape geometry is in 1/100 mm; x/y are relative to the "
         "anchor (position_relative_to='anchor'); for anchor_type AS_CHARACTER, x is always 0 and y is "
-        "the object top's offset from the text baseline (negative = above). Rotated shapes also "
-        "include rotation_angle (degrees) and report x/y for the unrotated box."
+        "the object top's offset from the text baseline (negative = above). "
+        + ROTATED_GEOMETRY_NOTE
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
