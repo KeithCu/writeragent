@@ -1176,13 +1176,17 @@ def _run_selection(
         _select_range(doc, start_range, end_range)
         if op in ("paragraph", "list"):
             first, last, _inset = selected
+            # View selection inside a hidden section reads empty, so skip the drift check.
             hidden = any(
                 before["body"][i]["section"] is not None
                 and before["sections"].get(before["body"][i]["section"], (True,))[0] is False
                 for i in range(first, last + 1)
+                if "table" not in before["body"][i]
             )
             if not hidden:
-                expected_sel = "\n".join(before["body"][i]["text"] for i in range(first, last + 1))
+                expected_sel = "\n".join(
+                    before["body"][i]["text"] for i in range(first, last + 1) if "table" not in before["body"][i]
+                )
                 actual_sel = normalize_linebreaks(doc.getCurrentController().getSelection().getByIndex(0).getString())
                 if actual_sel != expected_sel:
                     raise RuntimeError(
@@ -1261,15 +1265,16 @@ def _verify_recorded_accept_reject(
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_base:
         if before_redlines > 0:
             accept_all_changes(doc_base, ctx)
-        base_accept = text_state(snapshot(doc_base, include_direct=False, wide=True))
-    expected_accept = _apply_text_edits(base_accept, edits)
+        base = text_state(snapshot(doc_base, include_direct=False, wide=True))
+    expected_accept = _apply_text_edits(base, edits)
 
     if before_redlines > 0:
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_rej_base:
             reject_all_changes(doc_rej_base, ctx)
             expected_reject = text_state(snapshot(doc_rej_base, include_direct=False, wide=True))
     else:
-        expected_reject = base_accept
+        # No prior redlines: Accept and Reject baselines are the same reload.
+        expected_reject = base
 
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_acc:
         accept_all_changes(doc_acc, ctx)
