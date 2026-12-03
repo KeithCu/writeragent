@@ -1787,6 +1787,7 @@ def test_low_poly_sunset_draws_all_layers_and_groups():
 
     created_shapes: list[dict[str, Any]] = []
     group_calls: list[dict[str, Any]] = []
+    summary_calls: list[dict[str, Any]] = []
 
     def _sunset_ok(tool: str, **kw: Any) -> dict[str, Any]:
         if tool == "shape_count":
@@ -1799,7 +1800,8 @@ def test_low_poly_sunset_draws_all_layers_and_groups():
             group_calls.append(dict(kw))
             return {"status": "ok", "index": 999, "name": kw.get("name", "")}
         if tool == "shape_get_summary":
-            return {"status": "ok", "shapes": []}
+            summary_calls.append(dict(kw))
+            return {"status": "ok", "shapes": [{"index": "0", "name": "LowPolySunset", "type": "group"}]}
         return {"status": "ok"}
 
     orig = writeragent_api.call_host_tool
@@ -1834,3 +1836,5 @@ def test_low_poly_sunset_draws_all_layers_and_groups():
     assert len(group_calls) == 1
     assert group_calls[0]["name"] == "LowPolySunset"
     assert group_calls[0]["indices"] == list(range(1, len(created_shapes) + 1))
+    assert summary_calls == [{"page": None, "match": None, "fields": None, "top_level_only": True}]
+    assert payload["top_count"] == 1

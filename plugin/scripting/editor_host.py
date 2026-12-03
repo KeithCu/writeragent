@@ -440,7 +440,7 @@ class PersistentEditor:
         self._stderr_tail_max_chars = 65536
         self._ready_event = threading.Event()
         self._save_lock = threading.Lock()
-        self._save_token: object | None = None
+        self._save_tokens: dict[str, object] = {}
 
         self.sessions: dict[str, EditorSessionState] = {}
         self.focused_id: str | None = None
@@ -866,9 +866,9 @@ class PersistentEditor:
         if state is not None:
             state.dirty = bool(msg.get("dirty"))
 
-    def _save_superseded(self, token: object) -> bool:
-        """True when a newer save replaced *token* or its handler timed out. Call with _save_lock held."""
-        return self._save_token is not token
+    def _save_superseded(self, action: str, token: object) -> bool:
+        """True when a newer save of *action* replaced *token* or its handler timed out. Call with _save_lock held."""
+        return self._save_tokens.get(action) is not token
 
     def _on_save(self, msg: dict[str, Any]) -> None:
         state = self.resolve_incoming(msg)
@@ -888,23 +888,24 @@ class PersistentEditor:
         captured = state
         token = object()
         with self._save_lock:
-            self._save_token = token
+            self._save_tokens[action] = token
 
         def _send_save(payload: dict[str, Any]) -> None:
             with self._save_lock:
-                # A deferred Run delivers on a later UI turn. A newer save
-                # replaces this token, so a late result must not clear dirty.
-                if self._save_superseded(token):
+                # A deferred Run delivers on a later UI turn. A newer save of
+                # the same action replaces this token, so a late result must not clear dirty;
+                # after a Save during a Run, the shell keeps its own dirty state, so the Run reply cannot mark a changed buffer clean.
+                if self._save_superseded(action, token):
                     return
                 if payload.get("type") == "saved" or payload.get("ok"):
                     captured.dirty = False
             # self.send() runs outside _save_lock so a write timeout can terminate the child without
             # deadlocking the pipe reader, which also needs _save_lock in _on_save.
-            self.send(payload, session=captured)
+            self.send({**payload, "action": action}, session=captured)
 
         def _handle_save() -> None:
             with self._save_lock:
-                if self._save_superseded(token):
+                if self._save_superseded(action, token):
                     # executor.execute(..., timeout) raising TimeoutError does not
                     # cancel the queued _handle_save. Check the save token before
                     # on_save, or the save runs after the user was told it timed out.
@@ -961,9 +962,15 @@ class PersistentEditor:
         exc = self._run_on_main(_handle_save, "Editor save handler")
         if exc is not None:
             with self._save_lock:
-                self._save_token = None
+                if self._save_tokens.get(action) is token:
+                    self._save_tokens.pop(action, None)
                 captured._clear_pending()
-            self._report_marshal_failure(lambda payload: self.send(payload, session=captured), isinstance(exc, TimeoutError), (_("Saving the script timed out."), _("Saving the script failed.")), "save handler")
+            self._report_marshal_failure(
+                lambda payload: self.send({**payload, "action": action}, session=captured),
+                isinstance(exc, TimeoutError),
+                (_("Saving the script timed out."), _("Saving the script failed.")),
+                "save handler",
+            )
 
     def _on_stop_run(self, msg: dict[str, Any]) -> None:
         state = self.resolve_incoming(msg)
