@@ -3474,7 +3474,9 @@ def _restore_struck_paragraphs(
     struck paragraph. An in-session Reject undoes the copy from the redline's
     extra data, whereas a saved file stores the copied attributes; ``lcl_CopyStyle``
     also drops whole-paragraph ``Char*`` attributes via ``SetTextFormatColl``.
-    Callers run this with change recording disabled.
+    ``_set_para_style_preserving_direct_char`` keeps only what is on the node
+    now, so the ``Char*`` values captured before the delete are written back
+    here. Callers run this with change recording disabled.
     """
     for para, fmt in zip(_range_paragraphs(struck), fmts):
         _restore_paragraph_format(model, text_obj.createTextCursorByRange(para.getStart()), fmt)
@@ -3983,10 +3985,10 @@ def _import_block_range_replace(
             elif report.added_content and record_changes.is_recording_changes(model):
                 _rejoin_recorded_tail(model, text_obj, cursor, copy_format=plan.skip_last_style)
         # Rejoining the tail leaves the merged last paragraph with the imported block's format, so
-        # restore the tail's original style, direct properties, and ListId (like a paste). Skip
-        # when the tail stayed in the first imported paragraph (single-paragraph replace keeps the
-        # leading host paragraph). plan.end_fmt is None while recording, where _rejoin_recorded_tail
-        # copies the joined-away format only when plan.skip_last_style is true.
+        # restore the tail's original style, direct properties, and numbering (ListId, level, restart)
+        # like a paste. Skip when the tail stayed in the first imported paragraph (single-paragraph
+        # replace keeps the leading host paragraph). plan.end_fmt is None while recording, where
+        # _rejoin_recorded_tail copies the joined-away format only when plan.skip_last_style is true.
         if plan.end_fmt is not None and tail_pos is not None:
             first_para = text_obj.createTextCursorByRange(
                 _insert_start_from_anchor(text_obj, first_anchor, cursor).getStart()

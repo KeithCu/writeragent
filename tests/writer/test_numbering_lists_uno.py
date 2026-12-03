@@ -94,8 +94,8 @@ def _rule_prop(rules, level, name):
     return None
 
 
-def _iter_paras(doc):
-    """Non-empty body paragraphs with list props. Trailing empty Standard is skipped."""
+def _iter_body_para_elements(doc):
+    """Yield every body ``com.sun.star.text.Paragraph`` element."""
     enum = doc.getText().createEnumeration()
     while enum_has_more(enum):
         el = enum.nextElement()
@@ -106,6 +106,12 @@ def _iter_paras(doc):
                 continue
         except Exception:
             continue
+        yield el
+
+
+def _iter_paras(doc):
+    """Non-empty body paragraphs with list props. Trailing empty Standard is skipped."""
+    for el in _iter_body_para_elements(doc):
         text = str(el.getString() or "")
         if not text.strip():
             continue
@@ -1293,12 +1299,12 @@ def _reloaded_as_docx(ctx, doc):
             os.unlink(path)
 
 
-def _y_list_rows(doc):
-    """Return ``(text, NumberingLevel, ParaIsNumberingRestart, ListLabelString)`` for each Y item."""
+def _list_rows(doc, prefix: str = "Y "):
+    """Return ``(text, NumberingLevel, ParaIsNumberingRestart, ListLabelString)`` for matching items."""
     return [
         (p["text"], p["NumberingLevel"], p["ParaIsNumberingRestart"], p["ListLabelString"])
         for p in _iter_paras(doc)
-        if p["text"].startswith("Y ")
+        if p["text"].startswith(prefix)
     ]
 
 
@@ -1308,7 +1314,7 @@ def test_recorded_list_writeback_struck_items_keep_numbering_after_reload_uno(ct
     """Struck items of a recorded list write-back keep their numbering while pending and after .docx reload."""
     tool_ctx = native_writer_tool_context(doc, ctx)
     _seed_separate_lists_fixture(doc)
-    orig_rows = _y_list_rows(doc)
+    orig_rows = _list_rows(doc)
 
     read_res = GetDocumentContent().execute(tool_ctx, scope="full")
     assert read_res.get("status") == "ok", read_res
@@ -1326,12 +1332,12 @@ def test_recorded_list_writeback_struck_items_keep_numbering_after_reload_uno(ct
         )
         assert res.get("status") == "ok", res
 
-        pending_rows = _y_list_rows(doc)
+        pending_rows = _list_rows(doc)
         assert pending_rows[:4] == orig_rows[:4], pending_rows
 
         with _reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
-            assert _y_list_rows(reloaded) == orig_rows
+            assert _list_rows(reloaded) == orig_rows
             for snap in _iter_paras(reloaded):
                 if snap["text"].startswith("Y "):
                     assert snap["ParaStyleName"] == "List Paragraph", snap
@@ -1339,7 +1345,7 @@ def test_recorded_list_writeback_struck_items_keep_numbering_after_reload_uno(ct
 
         with _reloaded_as_docx(ctx, doc) as reloaded:
             accept_all_changes(reloaded, ctx)
-            assert _y_list_rows(reloaded) == [
+            assert _list_rows(reloaded) == [
                 ("Y one", 0, True, "1."),
                 ("Y two", 0, False, "2."),
                 ("Y three edited", 0, False, "3."),
@@ -1348,20 +1354,9 @@ def test_recorded_list_writeback_struck_items_keep_numbering_after_reload_uno(ct
             ]
 
         reject_all_changes(doc, ctx)
-        assert _y_list_rows(doc) == orig_rows
+        assert _list_rows(doc) == orig_rows
     finally:
         doc.setPropertyValue("RecordChanges", False)
-
-
-def _body_paras_by_text(doc):
-    """Map body paragraph text to its UNO paragraph object."""
-    by_text = {}
-    enum = doc.getText().createEnumeration()
-    while enum_has_more(enum):
-        el = enum.nextElement()
-        if el.supportsService("com.sun.star.text.Paragraph"):
-            by_text[str(el.getString() or "")] = el
-    return by_text
 
 
 @native_test
@@ -1370,11 +1365,11 @@ def test_recorded_item_replace_keeps_level_and_restart_of_struck_item_uno(ctx, d
     """Recorded whole-paragraph replacement keeps the struck item's level, restart, and start value."""
     tool_ctx = native_writer_tool_context(doc, ctx)
     _seed_separate_lists_fixture(doc)
-    by_para = _body_paras_by_text(doc)
+    by_para = {str(el.getString() or ""): el for el in _iter_body_para_elements(doc)}
     by_para["Y two"].setPropertyValue("NumberingLevel", 1)
     by_para["Y four"].setPropertyValue("ParaIsNumberingRestart", True)
     by_para["Y four"].setPropertyValue("NumberingStartValue", 7)
-    orig_rows = _y_list_rows(doc)
+    orig_rows = _list_rows(doc)
 
     doc.setPropertyValue("RecordChanges", True)
     try:
@@ -1393,14 +1388,14 @@ def test_recorded_item_replace_keeps_level_and_restart_of_struck_item_uno(ctx, d
         )
         assert res_four.get("status") == "ok", res_four
 
-        pending_by_text = {row[0]: row for row in _y_list_rows(doc)}
+        pending_by_text = {row[0]: row for row in _list_rows(doc)}
         assert pending_by_text["Y two"][1] == 1, pending_by_text["Y two"]
         assert pending_by_text["Y four"][2] is True, pending_by_text["Y four"]
         assert pending_by_text["Y four"][3] == "7.", pending_by_text["Y four"]
 
         with _reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
-            assert _y_list_rows(reloaded) == orig_rows
+            assert _list_rows(reloaded) == orig_rows
 
         accept_all_changes(doc, ctx)
         swapped = {"Y two": "Y two revised", "Y four": "Y four revised"}
@@ -1408,9 +1403,106 @@ def test_recorded_item_replace_keeps_level_and_restart_of_struck_item_uno(ctx, d
             (swapped.get(text, text), lvl, rst, lbl)
             for text, lvl, rst, lbl in orig_rows
         ]
-        assert _y_list_rows(doc) == expected_accepted
+        assert _list_rows(doc) == expected_accepted
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_first_items_replace_keeps_restart_uno(ctx, doc):
+    """Recorded replacement at the top of the body ('following' shape) restores restart on the first struck item."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    for idx, body in enumerate(("Top one", "Top two", "Top three", "Top four")):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+        if idx == 0:
+            cur.setPropertyValue("ParaIsNumberingRestart", True)
+        text.insertString(cur, body, False)
+    orig_rows = _list_rows(doc, "Top ")
+    assert orig_rows == [
+        ("Top one", 0, True, "1."),
+        ("Top two", 0, False, "2."),
+        ("Top three", 0, False, "3."),
+        ("Top four", 0, False, "4."),
+    ], orig_rows
+
+    read_res = GetDocumentContent().execute(tool_ctx, scope="full")
+    assert read_res.get("status") == "ok", read_res
+    xhtml = read_res.get("content") or ""
+    lis = re.findall(r"<li\b[^>]*>.*?</li>", xhtml, re.DOTALL)
+    top_slice = "".join(li for li in lis if any(k in li for k in ("Top one", "Top two", "Top three")))
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="search",
+            old_content=f"<ol>{top_slice}</ol>",
+            content=f"<ol>{top_slice.replace('Top two', 'Top two edited')}</ol>",
+        )
+        assert res.get("status") == "ok", res
+
+        pending = _list_rows(doc, "Top ")
+        struck = pending[3:6]
+        assert [row[0] for row in struck] == ["Top one", "Top two", "Top three"], pending
+        assert [row[2] for row in struck] == [True, False, False], pending
+
+        with _reloaded_as_docx(ctx, doc) as reloaded:
+            reject_all_changes(reloaded, ctx)
+            assert _list_rows(reloaded, "Top ") == orig_rows
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_untracked_partial_range_block_replace_keeps_tail_level_and_restart_uno(ctx, doc):
+    """Untracked partial-range block replace ending inside a list item keeps the tail's level and restart."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    for idx, (body, lvl, restart, start) in enumerate(
+        (
+            ("First alpha", 0, False, None),
+            ("Second tail", 1, True, 7),
+            ("Third after", 1, False, None),
+        )
+    ):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+        cur.setPropertyValue("NumberingLevel", lvl)
+        if restart:
+            cur.setPropertyValue("ParaIsNumberingRestart", True)
+            cur.setPropertyValue("NumberingStartValue", start)
+        text.insertString(cur, body, False)
+
+    by_para = {str(el.getString() or ""): el for el in _iter_body_para_elements(doc)}
+    sel = text.createTextCursorByRange(by_para["First alpha"].getStart())
+    sel.goRight(len("First "), False)
+    end_cur = text.createTextCursorByRange(by_para["Second tail"].getStart())
+    end_cur.goRight(len("Second"), False)
+    sel.gotoRange(end_cur.getStart(), True)
+    doc.getCurrentController().select(sel)
+
+    res = ApplyDocumentContent().execute(
+        tool_ctx,
+        target="selection",
+        content="<p>One</p><p>Two</p>",
+    )
+    assert res.get("status") == "ok", res
+
+    tail = _para(doc, "Two tail")
+    assert tail["NumberingLevel"] == 1, tail
+    assert tail["ParaIsNumberingRestart"] is True, tail
+    assert tail["ListLabelString"] == "7.", tail
+    assert _para(doc, "Third after")["ListLabelString"] == "8.", _para(doc, "Third after")
 
 
 def _build_word_redlined_list_docx(docx_path: str, *, include_cross_item: bool) -> None:
