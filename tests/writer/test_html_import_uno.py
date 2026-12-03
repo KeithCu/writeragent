@@ -5773,6 +5773,7 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         ]
 
         # W2 lifted block write-back of the bookmarked heading keeps _Ref100 extent and REF field text.
+        # "Defined terms" also matches the REF field's shown text in paragraph 3; target="search" hits the heading first.
         from plugin.writer.get_document_content import GetDocumentContent
 
         full_html = GetDocumentContent().execute(lctx, scope="full")["content"]
