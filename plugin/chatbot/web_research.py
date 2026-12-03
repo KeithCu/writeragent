@@ -529,6 +529,12 @@ def _run_web_agent(
             f"(e.g., local recommendations, basic facts, simple translations), try to be highly efficient and finish "
             f"in at most half of your step budget (i.e., {half_steps} steps or fewer). Do not use all steps if a quick search suffices."
         )
+    # Quick lookups only: deep-research workers pass research_goal and are meant to dig.
+    if not research_goal:
+        budget_text += (
+            "\n\nThe user is waiting. Web searches are cached but can be rate limited, so use as few "
+            "searches as you can to answer quickly for simple questions."
+        )
     instructions = (
         f"{base_intro}\n\n{budget_text}\n\n{WEB_RESEARCH_PLAIN_TEXT_FORMAT}\n"
         "Return the full research report as plain text in final_answer; the main agent receives it in the delegate tool result."

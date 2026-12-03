@@ -1,4 +1,4 @@
-"""Generate a low-poly sunset illustration in WriterAgent using NumPy arrays.
+"""Generate an adjustable-resolution sunset illustration in WriterAgent using NumPy arrays.
 
 Coordinates are in 1/100 mm from the top-left corner of the page (x increases
 rightward, y increases downward). Each layer stores its triangles in one 3D
@@ -9,6 +9,8 @@ so math on every triangle runs in a single array operation without a loop.
 import json
 import time
 
+# Numpy is auto-imported into Python scripts and =PY() cells.
+# It is here to satisfy the extension's type-checking.
 import numpy as np
 
 import writeragent as wa
@@ -16,6 +18,13 @@ import writeragent as wa
 # True: create all shapes in one fast upsert_many call.
 # False: create shapes one by one so the illustration draws live.
 BATCH_CREATE = False
+
+# Resolution controls triangle density on a linear scale (minimum 1):
+#   1  = ultra-low poly (~116 triangles)
+#   2  = low poly (default, 188 triangles)
+#   5  = medium detail (~713 triangles)
+#   10 = high poly (~1,954 triangles; set BATCH_CREATE = True for fast rendering)
+RESOLUTION = 2
 
 GROUP_NAME = "LowPolySunset"
 MIN_TRIANGLE_AREA = 2000
@@ -27,6 +36,25 @@ HORIZON_Y = 10500
 WATER_BOTTOM = 14500
 SUN_CENTER_X = 10500
 SUN_RADIUS = 2200
+
+
+class SceneDetail:
+    """Per-layer resolution settings derived from the linear RESOLUTION scale."""
+
+    def __init__(self, resolution: float) -> None:
+        if resolution < 1:
+            raise ValueError("RESOLUTION must be at least 1")
+        # t = 0.0 at RESOLUTION = 2 (low-poly) and t = 1.0 at RESOLUTION = 10 (high-poly).
+        t = (resolution - 2) / 8
+        self.sky_cols: int = max(2, round(8 + 20 * t))
+        self.sky_rows: int = max(2, round(5 + 13 * t))
+        self.water_cols: int = self.sky_cols
+        self.water_rows: int = max(1, round(3 + 7 * t))
+        self.sun_segments: int = max(4, round(10 + 30 * t))
+        self.mountain_subdivisions: int = max(1, round(1 + 7 * t))
+        # Scale jitter inversely with grid density so facets stay ~20-26% of cell height
+        # without folding triangles even when RESOLUTION > 10.
+        self.grid_jitter: float = 300.0 / (1.0 + 2.0 * t)
 
 
 def triangle_areas(tris: np.ndarray) -> np.ndarray:
@@ -139,9 +167,28 @@ class SunsetScene:
             return
         self.refs = [int(shape["index"]) for shape in batch["shapes"]]
 
-    def add_mountain_range(self, layer: str, ridge: list[tuple[float, float]], shades: list[str]) -> None:
+    def add_mountain_range(
+        self,
+        layer: str,
+        ridge: list[tuple[float, float]],
+        shades: list[str],
+        subdivisions: int = 1,
+        rng: np.random.Generator | None = None,
+    ) -> None:
         """Fill the area between a mountain ridge polyline and the horizon."""
-        top = np.array(ridge, dtype=float)
+        if subdivisions > 1:
+            # Densify the ridge linearly, add small vertical jitter to interior points,
+            # and clamp to the horizon so peaks stay above the water line.
+            ridge_points = np.array(ridge, dtype=float)
+            ridge_x = ridge_points[:, 0]
+            ridge_y = ridge_points[:, 1]
+            xs = np.linspace(ridge_x[0], ridge_x[-1], (len(ridge) - 1) * subdivisions + 1)
+            ys = np.interp(xs, ridge_x, ridge_y)
+            if rng is not None:
+                ys[1:-1] += rng.uniform(-120, 120, size=len(xs) - 2)
+            top = np.column_stack([xs, np.minimum(ys, HORIZON_Y)])
+        else:
+            top = np.array(ridge, dtype=float)
         # Copy the ridge points and flatten every y coordinate (column 1) down to the horizon.
         base = top.copy()
         base[:, 1] = HORIZON_Y
@@ -169,10 +216,19 @@ def clear_previous_group() -> None:
         wa.shape.delete_many(match=GROUP_NAME)
 
 
-def build_sky(scene: SunsetScene, grid_rng: np.random.Generator) -> None:
+def build_sky(scene: SunsetScene, grid_rng: np.random.Generator, detail: SceneDetail) -> None:
     """Draw the faceted sunset sky backdrop."""
     palette = wa.color.ramp(("#2B1055", "#5B1A78", "#B8336A", "#F26B38", "#FFC857"), 101)
-    tris = generate_jittered_grid(SCENE_LEFT, SCENE_RIGHT, SKY_TOP, HORIZON_Y, 8, 5, grid_rng)
+    tris = generate_jittered_grid(
+        SCENE_LEFT,
+        SCENE_RIGHT,
+        SKY_TOP,
+        HORIZON_Y,
+        detail.sky_cols,
+        detail.sky_rows,
+        grid_rng,
+        jitter=detail.grid_jitter,
+    )
 
     # Map each triangle's vertical position (0.0 at top to 1.0 at horizon) to a palette index.
     progress = (triangle_centroid_y(tris) - SKY_TOP) / (HORIZON_Y - SKY_TOP)
@@ -185,9 +241,8 @@ def build_sky(scene: SunsetScene, grid_rng: np.random.Generator) -> None:
     scene.add_layer("sky", tris, colors)
 
 
-def build_sun(scene: SunsetScene, cx: float, cy: float, radius: float) -> None:
+def build_sun(scene: SunsetScene, cx: float, cy: float, radius: float, segments: int) -> None:
     """Draw the faceted half-sun above the horizon."""
-    segments = 10
     angles = np.linspace(0, np.pi, segments + 1)
 
     # Subtract sin(angles) so the arc curves upward (page y grows downward).
@@ -211,7 +266,7 @@ def build_sun(scene: SunsetScene, cx: float, cy: float, radius: float) -> None:
     scene.add_layer("sun", tris, colors)
 
 
-def build_mountains(scene: SunsetScene) -> None:
+def build_mountains(scene: SunsetScene, rng: np.random.Generator, detail: SceneDetail) -> None:
     """Draw the distant and foreground mountain ranges."""
     back_ridge = [
         (2000, 9300), (3300, 8100), (4600, 9000), (5900, 7800), (7300, 8900),
@@ -223,16 +278,37 @@ def build_mountains(scene: SunsetScene) -> None:
         (7400, 10200), (8000, 10500), (13000, 10500), (13700, 10100), (14700, 9000),
         (15800, 9700), (17000, 9300), (18000, 9800), (19000, 9400),
     ]
-    scene.add_mountain_range("mtnB", back_ridge, ["#4A2C6D", "#5A3A7E"])
-    scene.add_mountain_range("mtnF", front_ridge, ["#2E1A47", "#24163A", "#1B2A4A"])
+    scene.add_mountain_range(
+        "mtnB",
+        back_ridge,
+        ["#4A2C6D", "#5A3A7E"],
+        subdivisions=detail.mountain_subdivisions,
+        rng=rng,
+    )
+    scene.add_mountain_range(
+        "mtnF",
+        front_ridge,
+        ["#2E1A47", "#24163A", "#1B2A4A"],
+        subdivisions=detail.mountain_subdivisions,
+        rng=rng,
+    )
 
 
-def build_water(scene: SunsetScene, grid_rng: np.random.Generator, sun_cx: float) -> None:
+def build_water(scene: SunsetScene, grid_rng: np.random.Generator, sun_cx: float, detail: SceneDetail) -> None:
     """Draw the water surface and sun reflection streaks."""
     water_a = ("#E2704A", "#3A2160")
     water_b = ("#F2A541", "#24163A")
 
-    tris = generate_jittered_grid(SCENE_LEFT, SCENE_RIGHT, HORIZON_Y, WATER_BOTTOM, 8, 3, grid_rng)
+    tris = generate_jittered_grid(
+        SCENE_LEFT,
+        SCENE_RIGHT,
+        HORIZON_Y,
+        WATER_BOTTOM,
+        detail.water_cols,
+        detail.water_rows,
+        grid_rng,
+        jitter=detail.grid_jitter,
+    )
     depth = (triangle_centroid_y(tris) - HORIZON_Y) / (WATER_BOTTOM - HORIZON_Y)
     colors = [
         wa.color.lerp(*(water_a if i % 2 == 0 else water_b), t)
@@ -267,8 +343,9 @@ def group_shapes(refs: list[int], group_name: str) -> tuple[dict[str, object] | 
         return None, str(exc)[:300]
 
 
-def main() -> dict[str, object]:
-    """Create the low-poly sunset scene and return a summary of created shapes and timings."""
+def main(resolution: float = RESOLUTION) -> dict[str, object]:
+    """Create the sunset scene at *resolution* and return a summary of shapes and timings."""
+    detail = SceneDetail(resolution)
     t_start = time.time()
     clear_previous_group()
 
@@ -278,10 +355,10 @@ def main() -> dict[str, object]:
     try:
         grid_rng = np.random.default_rng(7)
 
-        build_sky(scene, grid_rng)
-        build_sun(scene, SUN_CENTER_X, HORIZON_Y, SUN_RADIUS)
-        build_mountains(scene)
-        build_water(scene, grid_rng, SUN_CENTER_X)
+        build_sky(scene, grid_rng, detail)
+        build_sun(scene, SUN_CENTER_X, HORIZON_Y, SUN_RADIUS, detail.sun_segments)
+        build_mountains(scene, grid_rng, detail)
+        build_water(scene, grid_rng, SUN_CENTER_X, detail)
         scene.create_pieces()
         t_create = time.time() - t_create_start
 
@@ -302,6 +379,7 @@ def main() -> dict[str, object]:
     top_level = [{k: v for k, v in dict(shape).items() if k != "children"} for shape in summary["shapes"]]
 
     return {
+        "resolution": resolution,
         "batch": BATCH_CREATE,
         "pieces_created": len(scene.refs),
         "triangles_per_layer": scene.triangles_per_layer,
@@ -318,4 +396,6 @@ def main() -> dict[str, object]:
 
 # Guard lets tests load this file without drawing; Run Python Script executes it as __main__.
 if __name__ == "__main__":
-    print(json.dumps(main(), indent=2))
+    summary = main()
+    print(json.dumps(summary, indent=2))
+    result = str(summary["pieces_created"]) + " triangles"
