@@ -2,7 +2,7 @@
 # Copyright (c) 2026 KeithCu (modifications and relicensing)
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Read-only Run Python Script sample loader for WriterAgent."""
+"""Run Python Script sample loader for WriterAgent."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.framework.doc_type import DocumentType, get_document_type
 from plugin.scripting import host_rpc
-from plugin.scripting.domain_registry import PICKER_WIRING, picker_display_name
+from plugin.scripting.domain_registry import PICKER_WIRING, SCRIPT_ORIGIN_SAMPLES, picker_display_name
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -23,7 +23,7 @@ SAMPLE_FILES: tuple[tuple[str, str], ...] = (
     ("Penguin E-Bike", "penguin_ebike.py"),
 )
 
-_SAMPLES_DISPLAY_PREFIX = next(row.display_prefix for row in PICKER_WIRING if row.origin == "samples")
+SAMPLES_DISPLAY_PREFIX = next(row.display_prefix for row in PICKER_WIRING if row.origin == SCRIPT_ORIGIN_SAMPLES)
 
 # LowPolySunset spans full Draw-page width, so Writer defaults to the more compact Penguin E-Bike.
 _DEFAULT_SAMPLE_BY_DOC_TYPE: dict[DocumentType, str] = {
@@ -48,10 +48,18 @@ def default_sample_script_name(doc: Any | None, names: Sequence[str]) -> str:
     """Return the default or fallback script display name for *doc* (``doc=None`` falls back to ``names[0]``)."""
     bare_name = _DEFAULT_SAMPLE_BY_DOC_TYPE.get(get_document_type(doc))
     if bare_name:
-        default_name = picker_display_name(_SAMPLES_DISPLAY_PREFIX, bare_name)
+        default_name = picker_display_name(SAMPLES_DISPLAY_PREFIX, bare_name)
         if default_name in names:
             return default_name
     return names[0] if names else ""
+
+
+def sample_script_path(name: str) -> str | None:
+    """Return the disk path for sample script *name*, or None if unknown."""
+    for display_name, filename in SAMPLE_FILES:
+        if display_name == name:
+            return os.path.join(_SAMPLES_DIR, filename)
+    return None
 
 
 def get_sample_script_templates() -> dict[str, str]:
