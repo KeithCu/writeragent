@@ -796,7 +796,7 @@ def test_disable_blocked_by_content_skips_enable_and_lists_held_regions():
     assert "page_set_header_footer_text" in msg
 
 
-def testregion_mirrors_shared_is_true_only_for_bool_true():
+def test_region_mirrors_shared_is_true_only_for_bool_true():
     style = MagicMock()
     style.getPropertyValue.return_value = True
     assert region_mirrors_shared(style, "header_first") is True

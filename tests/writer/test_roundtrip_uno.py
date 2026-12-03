@@ -12,8 +12,8 @@ Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-b
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
 Known master gaps carry strict ``xfail`` entries in ``XFAILS`` keyed by ``(fixture, op)`` to
-the finding id: an expected failure prints ``XFAIL``, while an unexpected pass fails so fixed
-rows are removed promptly.
+the finding id (and in ``REJECT_XFAILS`` for ``record_*`` ``Reject All`` failures): an expected
+failure prints ``XFAIL``, while an unexpected pass fails so fixed rows are removed promptly.
 """
 
 from __future__ import annotations
@@ -1377,39 +1377,42 @@ XFAILS.update({
     ("word_sections_docx", "record_footer"): _RECORD_BLOCK_EXTRA_PARA,
 })
 
+_REJECT_XREF = "cross-references become 'Error: Reference source not found' after Reject All"
+_REJECT_WORD_SHAPES = "Word floating text boxes survive Reject All"
+
 # Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     # --- Record mode: full ---
-    ("word_contract_docx", "record_full"): "cross-references become 'Error: Reference source not found' after Reject All",
-    ("word_shapes_docx", "record_full"): "Word floating text boxes survive Reject All",
+    ("word_contract_docx", "record_full"): _REJECT_XREF,
+    ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_full"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("range_bookmark_xref", "record_full"): _REJECT_XREF,
     ("table_nested_and_multipar", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
     # --- Record mode: paragraph ---
-    ("word_contract_docx", "record_paragraph"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("word_contract_docx", "record_paragraph"): _REJECT_XREF,
     ("word_sections_docx", "record_paragraph"): "header page field changes after Reject All",
-    ("word_shapes_docx", "record_paragraph"): "Word floating text boxes survive Reject All",
+    ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_paragraph"): "recorded paragraph write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_paragraph"): "cross-references become 'Error: Reference source not found' after Reject All",
-    ("corpus_notes_docx", "record_paragraph"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("range_bookmark_xref", "record_paragraph"): _REJECT_XREF,
+    ("corpus_notes_docx", "record_paragraph"): _REJECT_XREF,
     # --- Record mode: search ---
     ("para_whole_highlight", "record_search"): "recorded search write doubles the paragraph text after Reject All",
     ("frame_in_list_item", "record_search"): "recorded search write duplicates the frame after Reject All",
     ("word_sections_docx", "record_search"): "header page field changes after Reject All",
     # --- Record mode: edit3 ---
     ("word_sections_docx", "record_edit3"): "header page field changes after Reject All",
-    ("word_shapes_docx", "record_edit3"): "recorded edit3 write leaves frames on Reject All",
-    ("range_bookmark_xref", "record_edit3"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
+    ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
     # --- Record mode: range ---
     ("para_whole_highlight", "record_range"): "recorded range write doubles the paragraph text after Reject All",
     ("word_sections_docx", "record_range"): "header page field changes after Reject All",
     # --- Record mode: span ---
-    ("word_contract_docx", "record_span"): _HEADING_BOOKMARK,
+    ("word_contract_docx", "record_span"): _REJECT_XREF,
     ("word_sections_docx", "record_span"): "header page field changes after Reject All",
-    ("word_shapes_docx", "record_span"): "recorded span write leaves frames on Reject All",
+    ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
     ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
     ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_span"): _HEADING_BOOKMARK,
+    ("range_bookmark_xref", "record_span"): _REJECT_XREF,
     ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
     ("corpus_notes_docx", "record_span"): "cross-reference text is truncated to 'Clause D' after Reject All",
     # --- Record mode: header ---
