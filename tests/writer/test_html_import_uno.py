@@ -7013,6 +7013,49 @@ def test_recorded_partial_block_replace_keeps_tail_on_last_block_uno(ctx: Any, d
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_partial_block_replace_ending_at_paragraph_end_keeps_last_block_style_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded partial block replace ending at a paragraph end keeps the last imported block's style."""
+    tctx = native_writer_tool_context(doc, ctx)
+    seed = [
+        ("Text body", "Keep before"),
+        ("Quotations", "Replace me now"),
+        ("Text body", "Keep after"),
+    ]
+
+    def _run_write() -> None:
+        seed_styled_body(doc, seed)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="me now", content="<p>A</p><h2>B</h2>"
+            )
+            assert res.get("status") == "ok", res
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert doc.getRedlines().getCount() > 0
+
+    _run_write()
+    accept_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == [
+        ("Text body", "Keep before"),
+        ("Quotations", "Replace A"),
+        ("Heading 2", "B"),
+        ("Text body", "Keep after"),
+    ], body_shape(doc.getText())
+
+    _run_write()
+    reject_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
+
+    _run_write()
+    doc.getUndoManager().undo()
+    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_block_selection_from_paragraph_start_rejects_to_original_style_uno(
     ctx: Any, doc: Any
 ) -> None:
