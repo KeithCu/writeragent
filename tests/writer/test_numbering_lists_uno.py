@@ -1266,3 +1266,190 @@ def test_recorded_whole_para_list_item_replace_keeps_list_id_uno(ctx, doc):
         assert after_rej["ListLabelString"] == "4.", after_rej
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
+    """Word-origin WWNum lists with wholly deleted and cross-item redlines keep list-id, level, and unnumbered tokens."""
+    import os
+    import tempfile
+    from pathlib import Path
+
+    from plugin.tests.testing_utils import TestingFactory
+    from tests.writer import corpus_fixture as cf
+    from tests.writer.doc_builders import accept_all_changes
+
+    numbering = (
+        '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>'
+        '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2."/>'
+        '<w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
+    )
+    del_mark = '<w:del w:id="1" w:author="Ana" w:date="2026-01-05T10:00:00Z"/>'
+    body = "".join((
+        cf._word_list_para("Intro", style="Normal"),
+        cf._word_list_para("Alpha one", 1, 0),
+        (
+            '<w:p><w:pPr><w:pStyle w:val="ListParagraph"/>'
+            '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+            f'<w:rPr>{del_mark}</w:rPr></w:pPr>'
+            '<w:del w:id="2" w:author="Ana" w:date="2026-01-05T10:00:00Z">'
+            '<w:r><w:delText>Alpha deleted</w:delText></w:r></w:del></w:p>'
+        ),
+        cf._word_list_para("Alpha sub", 1, 1),
+        cf._word_list_para("Alpha unnumbered", 1, 0),
+        (
+            '<w:p><w:pPr><w:pStyle w:val="ListParagraph"/>'
+            '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+            '<w:rPr><w:del w:id="3" w:author="Ana" w:date="2026-01-05T10:00:00Z"/></w:rPr></w:pPr>'
+            '<w:r><w:t>Alpha crossA</w:t></w:r>'
+            '<w:del w:id="4" w:author="Ana" w:date="2026-01-05T10:00:00Z">'
+            '<w:r><w:delText xml:space="preserve"> tailA</w:delText></w:r></w:del></w:p>'
+        ),
+        (
+            '<w:p><w:pPr><w:pStyle w:val="ListParagraph"/>'
+            '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+            '<w:del w:id="5" w:author="Ana" w:date="2026-01-05T10:00:00Z">'
+            '<w:r><w:delText xml:space="preserve">headB </w:delText></w:r></w:del>'
+            '<w:r><w:t>Alpha crossB</w:t></w:r></w:p>'
+        ),
+        cf._word_list_para("Middle", style="Normal"),
+        cf._word_list_para("Beta one", 2, 0),
+        (
+            '<w:p><w:pPr><w:pStyle w:val="ListParagraph"/>'
+            '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr>'
+            '<w:rPr><w:del w:id="6" w:author="Ana" w:date="2026-01-05T10:00:00Z"/></w:rPr></w:pPr>'
+            '<w:del w:id="7" w:author="Ana" w:date="2026-01-05T10:00:00Z">'
+            '<w:r><w:delText>Beta deleted</w:delText></w:r></w:del></w:p>'
+        ),
+        cf._word_list_para("Beta two", 2, 0),
+        cf._word_list_para("Outro", style="Normal"),
+    ))
+
+    fd, docx_path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    doc = None
+    try:
+        cf.write_docx(Path(docx_path), body, styles=cf._WORD_LIST_STYLES, numbering=numbering)
+        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        hidden = PropertyValue()
+        hidden.Name, hidden.Value = "Hidden", True
+        doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(docx_path), "_blank", 0, (hidden,))
+
+        text = doc.getText()
+        para_objs = []
+        enum = text.createEnumeration()
+        while enum_has_more(enum):
+            el = enum.nextElement()
+            if el.supportsService("com.sun.star.text.Paragraph"):
+                para_objs.append(el)
+        by_obj = {p.getString(): p for p in para_objs}
+        by_obj["Alpha unnumbered"].setPropertyValue("NumberingIsNumber", False)
+
+        shared_id = by_obj["Alpha one"].getPropertyValue("ListId")
+        assert shared_id and by_obj["Beta one"].getPropertyValue("ListId") == shared_id
+
+        tctx = native_writer_tool_context(doc, ctx)
+        get_tool = GetDocumentContent()
+        apply_tool = ApplyDocumentContent()
+
+        def _assert_tokens(html: str) -> None:
+            for deleted in ("Alpha deleted", "Beta deleted", "tailA", "headB"):
+                assert deleted not in html, html
+            paras = re.findall(r"<p\b[^>]*>.*?</p>", html, re.DOTALL)
+            by_needle = {
+                n: next(p for p in paras if n in p)
+                for n in ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossA", "Alpha crossB", "Beta one", "Beta two")
+            }
+            assert 'data-lo-list="WWNum1"' in by_needle["Alpha one"], by_needle["Alpha one"]
+            assert "data-lo-list-id" not in by_needle["Alpha one"], by_needle["Alpha one"]
+            assert 'data-lo-list="WWNum1"' in by_needle["Alpha sub"], by_needle["Alpha sub"]
+            assert 'data-lo-list-level="1"' in by_needle["Alpha sub"], by_needle["Alpha sub"]
+            assert 'data-lo-list="WWNum1"' in by_needle["Alpha unnumbered"], by_needle["Alpha unnumbered"]
+            assert 'data-lo-list-unnumbered="true"' in by_needle["Alpha unnumbered"], by_needle["Alpha unnumbered"]
+            assert 'data-lo-list="WWNum1"' in by_needle["Alpha crossA"], by_needle["Alpha crossA"]
+            assert 'data-lo-list="WWNum1"' in by_needle["Alpha crossB"], by_needle["Alpha crossB"]
+            for beta_key in ("Beta one", "Beta two"):
+                assert 'data-lo-list="WWNum2"' in by_needle[beta_key], by_needle[beta_key]
+                assert f'data-lo-list-id="{shared_id}"' in by_needle[beta_key], by_needle[beta_key]
+
+        # 1. Full read and range read spanning both wholly deleted items and the cross-item deletion.
+        full_res = get_tool.execute(tctx, scope="full")
+        assert full_res.get("status") == "ok", full_res
+        _assert_tokens(full_res.get("content") or "")
+
+        range_res = get_tool.execute(tctx, scope="range", start=len("Intro"), end=full_res["document_length"] - len("Outro"))
+        assert range_res.get("status") == "ok", range_res
+        _assert_tokens(range_res.get("content") or "")
+
+        # 2. Selection read + write-back across Alpha (wholly deleted item + cross-item deletion + level 1 + unnumbered).
+        sel_alpha = text.createTextCursorByRange(by_obj["Alpha one"].getStart())
+        sel_alpha.gotoRange(by_obj["headB Alpha crossB"].getEnd(), True)
+        doc.getCurrentController().select(sel_alpha)
+        sel_alpha_res = get_tool.execute(tctx, scope="selection")
+        assert sel_alpha_res.get("status") == "ok", sel_alpha_res
+        sel_alpha_html = sel_alpha_res.get("content") or ""
+        for deleted in ("Alpha deleted", "tailA", "headB"):
+            assert deleted not in sel_alpha_html, sel_alpha_html
+        assert 'data-lo-list-level="1"' in sel_alpha_html, sel_alpha_html
+        assert 'data-lo-list-unnumbered="true"' in sel_alpha_html, sel_alpha_html
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            w_alpha = apply_tool.execute(tctx, target="selection", content=sel_alpha_html)
+            assert w_alpha.get("status") == "ok", w_alpha
+            accept_all_changes(doc, ctx)
+
+            after_alpha = {p["text"]: p for p in _iter_paras(doc)}
+            assert after_alpha["Alpha one"]["NumberingStyleName"] == "WWNum1"
+            assert after_alpha["Alpha one"]["ListId"] == shared_id
+            assert after_alpha["Alpha one"]["ListLabelString"] == "1."
+            assert after_alpha["Alpha sub"]["NumberingStyleName"] == "WWNum1"
+            assert after_alpha["Alpha sub"]["ListId"] == shared_id
+            assert after_alpha["Alpha sub"]["NumberingLevel"] == 1
+            assert after_alpha["Alpha sub"]["ListLabelString"] == "a."
+            assert after_alpha["Alpha unnumbered"]["NumberingStyleName"] == "WWNum1"
+            assert after_alpha["Alpha unnumbered"]["ListId"] == shared_id
+            assert after_alpha["Alpha unnumbered"]["NumberingIsNumber"] is False
+            assert after_alpha["Alpha unnumbered"]["ListLabelString"] == ""
+            assert after_alpha["Alpha crossA"]["ListLabelString"] == "2."
+            assert after_alpha["Alpha crossB"]["ListLabelString"] == "3."
+
+            # 3. Selection read + write-back across Beta (wholly deleted item + explicit data-lo-list-id).
+            live_paras = {}
+            enum2 = text.createEnumeration()
+            while enum_has_more(enum2):
+                el = enum2.nextElement()
+                if el.supportsService("com.sun.star.text.Paragraph"):
+                    live_paras[el.getString()] = el
+            sel_beta = text.createTextCursorByRange(live_paras["Beta one"].getStart())
+            sel_beta.gotoRange(live_paras["Beta two"].getEnd(), True)
+            doc.getCurrentController().select(sel_beta)
+            sel_beta_res = get_tool.execute(tctx, scope="selection")
+            assert sel_beta_res.get("status") == "ok", sel_beta_res
+            sel_beta_html = sel_beta_res.get("content") or ""
+            assert "Beta deleted" not in sel_beta_html, sel_beta_html
+            assert f'data-lo-list-id="{shared_id}"' in sel_beta_html, sel_beta_html
+
+            w_beta = apply_tool.execute(tctx, target="selection", content=sel_beta_html)
+            assert w_beta.get("status") == "ok", w_beta
+            accept_all_changes(doc, ctx)
+
+            after_beta = {p["text"]: p for p in _iter_paras(doc)}
+            for idx, key in enumerate(("Beta one", "Beta two"), start=4):
+                snap = after_beta[key]
+                assert snap["NumberingStyleName"] == "WWNum2", snap
+                assert snap["ListId"] == shared_id, snap
+                assert snap["NumberingLevel"] == 0, snap
+                assert snap["NumberingIsNumber"] is True, snap
+                assert snap["ListLabelString"] == f"{idx}.", snap
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+    finally:
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
