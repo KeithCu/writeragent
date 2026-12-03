@@ -2600,3 +2600,178 @@ def simplify_drawings(fodt: str) -> str:
     if not out:
         return fodt
     return _EMPTY_DRAW_LINK_RE.sub("", "".join(out) + fodt[pos:])
+
+
+class HeadingLabel(NamedTuple):
+    """One live outline paragraph outside a list: outline level, ListLabelString, paragraph text."""
+
+    level: int
+    label: str
+    text: str
+
+
+# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# template create-heading-anchor2) builds heading ids as "a_" + heading number + "_" +
+# title with spaces, punctuation, and non-ASCII characters folded to "_". Building the
+# pattern from the heading keeps ASCII letters/digits exact and lets other characters
+# match either "_" or themselves, avoiding cross-script collisions (e.g. Cyrillic).
+def heading_id_pattern(heading: str) -> str:
+    # crosshair: off — per-character re.escape loop over unbounded input
+    parts: list[str] = []
+    for ch in heading:
+        escaped = re.escape(ch)
+        # Emit a plain "_" when ch is "_" (or escapes to "_") so runs of underscores
+        # never become "(?:_|_)" and trigger exponential regex backtracking on misses.
+        if (ch.isascii() and ch.isalnum()) or escaped == "_":
+            parts.append(escaped)
+        else:
+            parts.append(f"(?:_|{escaped})")
+    return "".join(parts)
+
+
+# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:1242-1313,
+# templates create-heading-anchor and create-heading-anchor2) emits
+# <hN><a id="a_<num>_<title>"><span [class="heading_numbering"]>num</span></a>Title</hN>
+# (or <span/> when unnumbered) as the first child of each outline heading.
+EXPORT_HEADING_ANCHOR_RE = re.compile(
+    r'(?P<open><h(?P<level>[1-6])\b[^>]*>)\s*<a id="(?P<id>a_[^"]*)">\s*'
+    r'(?P<span><span\b[^>]*?)(?:/>|>(?P<label>[^<]*)</span>)(?P<close>\s*</a>)'
+)
+
+
+def export_heading_title_start(label: str, anchor_id: str) -> int | None:
+    """Return the index in *anchor_id* after ``a_<label>_``, or ``None`` if *label* does not match."""
+    # crosshair: off — dynamic regex match over unbounded input
+    m = re.match("a_" + heading_id_pattern(" ".join(label.split())) + "_", anchor_id)
+    return m.end() if m is not None else None
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_HEADING_BOUNDARY_RE = re.compile(r"</?h[1-6]\b")
+
+
+def visible_html_text(fragment: str) -> str:
+    """Tag-stripped, entity-unescaped text of an HTML fragment."""
+    return _html.unescape(_HTML_TAG_RE.sub("", fragment))
+
+
+def _fold(text: str) -> str:
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def _heading_visible_fold(xhtml: str, pos: int) -> str:
+    end_m = _HEADING_BOUNDARY_RE.search(xhtml, pos)
+    frag = xhtml[pos : end_m.start()] if end_m is not None else xhtml[pos:]
+    return _fold(visible_html_text(frag))
+
+
+class _ExportHeadingAnchor(NamedTuple):
+    match: re.Match[str]
+    title_start: int
+    level: int
+    id_fold: str
+    text_fold: str
+
+
+def _anchor_matches(
+    live_level: int,
+    live_fold: str,
+    anchor: _ExportHeadingAnchor,
+    *,
+    exact: bool = False,
+) -> bool:
+    if live_level != anchor.level:
+        return False
+    if exact:
+        return live_fold == anchor.id_fold or live_fold == anchor.text_fold
+    return live_fold in anchor.id_fold or live_fold in anchor.text_fold
+
+
+def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel]) -> str:
+    """Replace filter-counted heading anchor numbers with live ``ListLabelString`` values.
+
+    ``filter/source/xslt/odf2xhtml/export/xhtml/body.xsl`` computes heading numbers from
+    ``preceding-sibling::text:h`` (:1343-1460) inside ``create-heading-anchor`` /
+    ``create-heading-anchor2`` (:1242-1313) and drops headings without text nodes (:1187).
+    That recount disagrees with Writer's live ``ListLabelString`` on unnumbered headings,
+    restarts, sections, tables, legal numbering, and scratch-copy range/selection reads.
+
+    Each matching anchor takes the next live heading with the same ``<hN>`` level whose
+    alphanumeric fold appears in either the anchor's id title or its visible heading text
+    (LibreOffice writes non-ASCII id characters as ``_``); anchors with no live match
+    (such as headings inside text frames or footnotes) show no number. A substring-only
+    match yields to a later exact match at the same level so an earlier frame heading
+    containing a body title does not steal its number. On a miss, any live entry that
+    matches no remaining anchor is skipped so a stray live heading does not stall the
+    rest of the document; if an unmatched live entry still matches a later anchor's
+    level and fold, the pointer pauses until that anchor is reached. To avoid stalls
+    or mis-pairing, the live walk excludes tracked-deleted text, struck tables, empty-fold
+    headings, and list-rule paragraphs.
+    """
+    # crosshair: off — regex scan and html.unescape over unbounded XHTML
+    if 'id="a_' not in xhtml:
+        return xhtml
+    matches = [
+        _ExportHeadingAnchor(
+            m,
+            start,
+            int(m["level"]),
+            _fold(_html.unescape(m["id"][start:])),
+            _heading_visible_fold(xhtml, m.end()),
+        )
+        for m in EXPORT_HEADING_ANCHOR_RE.finditer(xhtml)
+        if (start := export_heading_title_start(_html.unescape(m["label"] or ""), m["id"])) is not None
+    ]
+    if not matches:
+        return xhtml
+    live = [(min(h.level, 6), h.label, folded) for h in headings if (folded := _fold(h.text))]
+    out: list[str] = []
+    cursor = 0
+    idx = 0
+    for a_idx, anchor in enumerate(matches):
+        # Skip live entries that cannot match this or any remaining anchor so one stray live
+        # heading does not blank every later heading; pause when live[idx] still matches a
+        # later anchor (this anchor is an extra, e.g. a text frame or footnote heading).
+        while idx < len(live):
+            live_level, _live_label, live_fold = live[idx]
+            if _anchor_matches(live_level, live_fold, anchor):
+                break
+            if any(
+                _anchor_matches(live_level, live_fold, matches[j])
+                for j in range(a_idx + 1, len(matches))
+            ):
+                break
+            idx += 1
+        label = ""
+        if idx < len(live):
+            live_level, live_label, live_fold = live[idx]
+            if _anchor_matches(live_level, live_fold, anchor):
+                # A frame heading exported before the body heading whose title contains the
+                # body title must not take its number; defer only when unmatched later exact
+                # anchors exceed later live entries with the same level and fold.
+                consume = _anchor_matches(live_level, live_fold, anchor, exact=True)
+                if not consume:
+                    later_exact = sum(
+                        1 for j in range(a_idx + 1, len(matches))
+                        if _anchor_matches(live_level, live_fold, matches[j], exact=True)
+                    )
+                    later_live = sum(
+                        1 for k in range(idx + 1, len(live))
+                        if live[k][0] == live_level and live[k][2] == live_fold
+                    )
+                    consume = later_exact <= later_live
+                if consume:
+                    label = live_label
+                    idx += 1
+        m = anchor.match
+        title = m["id"][anchor.title_start :]
+        # heading_id_pattern accepts "_" for every character that is not an ASCII letter or
+        # digit, so strip_export_heading_numbers always recognises the rebuilt id, and the id
+        # needs no attribute escaping.
+        idl = "".join(ch if (ch.isascii() and ch.isalnum()) else "_" for ch in " ".join(label.split()))
+        span_end = ">" + _html.escape(label, quote=False) + "</span>" if label else "/>"
+        out.append(xhtml[cursor : m.start()])
+        out.append(m["open"] + '<a id="a_' + idl + "_" + title + '">' + m["span"] + span_end + m["close"])
+        cursor = m.end()
+    out.append(xhtml[cursor:])
+    return "".join(out)

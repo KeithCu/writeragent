@@ -1305,27 +1305,9 @@ def has_bare_fragment_links(content: str) -> bool:
     return False
 
 
-# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
-# template create-heading-anchor2) builds heading ids as "a_" + heading number + "_" +
-# title with spaces, punctuation, and non-ASCII characters folded to "_". Building the
-# pattern from the heading keeps ASCII letters/digits exact and lets other characters
-# match either "_" or themselves, avoiding cross-script collisions (e.g. Cyrillic).
-def _heading_id_pattern(heading: str) -> str:
-    parts: list[str] = []
-    for ch in heading:
-        escaped = re.escape(ch)
-        # Emit a plain "_" when ch is "_" (or escapes to "_") so runs of underscores
-        # never become "(?:_|_)" and trigger exponential regex backtracking on misses.
-        if (ch.isascii() and ch.isalnum()) or escaped == "_":
-            parts.append(escaped)
-        else:
-            parts.append(f"(?:_|{escaped})")
-    return "".join(parts)
-
-
 def _compile_heading_id_pattern(heading: str) -> re.Pattern[str]:
     return re.compile(
-        r"a_(?:[0-9]+(?:_[0-9]+)*_?)?_" + _heading_id_pattern(heading)
+        r"a_(?:[0-9]+(?:_[0-9]+)*_?)?_" + xhtml_post.heading_id_pattern(heading)
     )
 
 
@@ -1355,15 +1337,12 @@ _ODF_LI_END_RE = re.compile(
 )
 
 # LibreOffice's XHTML export emits two shapes of heading anchors:
-#   1. create-heading-anchor2 (body.xsl:1242-1270): <hN><a id="a_…"><span…>N.</span></a>Title</hN>
+#   1. create-heading-anchor2 (xhtml_post.EXPORT_HEADING_ANCHOR_RE): stripped so the
+#      outline style restores the chapter number on import without duplicating it.
 #   2. text:h in mode list-item-children (body.xsl:2636-2685):
 #      <hN ...>[list-label span]<a id="a_<label>_<title>">...title...</a><span class="odfLiEnd"/>…</hN>
-# Stripping (1) (the outline style restores the chapter number on import) and unwrapping (2)
-# keeps the heading text while preventing StarWriter from minting a_… bookmarks or duplicating
-# chapter numbers.
-_EXPORT_HEADING_ANCHOR_RE = re.compile(
-    r'(<h[1-6]\b[^>]*>)\s*<a id="(a_[^"]*)">\s*<span\b[^>]*?(?:/>|>([^<]*)</span>)\s*</a>'
-)
+#      Unwrapping this anchor keeps the heading text while preventing StarWriter from
+#      minting a_… bookmarks.
 _LIST_HEADING_ANCHOR_OPEN_RE = re.compile(
     r"(<h[1-6]\b([^>]*)>\s*(?:(?P<label_span>"
     + _EXPORT_LIST_LABEL_RE.pattern
@@ -1418,8 +1397,13 @@ def _unwrap_list_heading_anchors(html: str) -> str:
         label_span = m.group("label_span")
         heading_attrs = m.group(2)
         if label_span is not None:
-            label = " ".join(html_mod.unescape(_TAG_OR_COMMENT_RE.sub("", label_span)).split())
-            matched = bool(re.match("a_" + _heading_id_pattern(label) + "_", anchor_id))
+            matched = (
+                xhtml_post.export_heading_title_start(
+                    html_mod.unescape(_TAG_OR_COMMENT_RE.sub("", label_span)),
+                    anchor_id,
+                )
+                is not None
+            )
         else:
             matched = (
                 "data-lo-list=" in heading_attrs
@@ -1444,12 +1428,17 @@ def strip_export_heading_numbers(html: str) -> str:
         return html
 
     def _replace(m: re.Match[str]) -> str:
-        label = " ".join(html_mod.unescape(m.group(3) or "").split())
-        if re.match("a_" + _heading_id_pattern(label) + "_", m.group(2)):
-            return m.group(1)
+        if (
+            xhtml_post.export_heading_title_start(
+                html_mod.unescape(m.group("label") or ""),
+                m.group("id"),
+            )
+            is not None
+        ):
+            return m.group("open")
         return m.group(0)
 
-    stripped = _EXPORT_HEADING_ANCHOR_RE.sub(_replace, html)
+    stripped = xhtml_post.EXPORT_HEADING_ANCHOR_RE.sub(_replace, html)
     if 'id="a_' not in stripped:
         return stripped
     return _unwrap_list_heading_anchors(stripped)

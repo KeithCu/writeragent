@@ -28,9 +28,11 @@ def _para(style: str):
     element.supportsService.return_value = False
     element.getString.return_value = "Hello"
 
-    def _prop(name: str) -> str:
+    def _prop(name: str) -> object:
         if name == "ParaStyleName":
             return style
+        if name == "OutlineLevel":
+            return 0
         return ""
 
     element.getPropertyValue.side_effect = _prop
@@ -1595,6 +1597,79 @@ def test_export_semantic_walks_live_lists_for_automatic_lists_and_skips_without_
 
     no_list_walk.assert_not_called()
     assert post2.call_args.kwargs["list_paragraphs"] is None
+
+
+def test_export_semantic_relabels_headings_from_live_walk():
+    from plugin.writer import html_export as hx
+    from plugin.writer.xhtml_style_postprocess import HeadingLabel
+
+    live_doc = MagicMock()
+    raw_xhtml = '<html><body><h1><a id="a_2_Chapter_Two"><span>2</span></a>Chapter Two</h1></body></html>'
+    live_headings = [HeadingLabel(1, "7", "Chapter Two")]
+    with (
+        patch.object(hx, "_export_xhtml", return_value=raw_xhtml),
+        patch.object(hx, "_autostyle_maps", return_value=hx._AutostyleMaps()),
+        patch.object(hx, "_heading_labels", return_value=live_headings) as heading_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<h1>Chapter Two</h1>") as post,
+    ):
+        hx._export_semantic(MagicMock(), read_ruby=False, live_doc=live_doc)
+
+    heading_walk.assert_called_once_with(live_doc)
+    relabelled_xhtml = post.call_args.args[0]
+    assert "<span>7</span>" in relabelled_xhtml, relabelled_xhtml
+    assert 'id="a_7_Chapter_Two"' in relabelled_xhtml, relabelled_xhtml
+
+    with (
+        patch.object(hx, "_export_xhtml", return_value="<html><body><p>Plain</p></body></html>"),
+        patch.object(hx, "_autostyle_maps", return_value=hx._AutostyleMaps()),
+        patch.object(hx, "_heading_labels") as no_heading_walk,
+        patch.object(hx.xhtml_post, "xhtml_to_semantic_html", return_value="<p>Plain</p>"),
+    ):
+        hx._export_semantic(MagicMock(), read_ruby=False, live_doc=live_doc)
+
+    no_heading_walk.assert_not_called()
+
+
+def test_heading_labels_with_deletions_walks_portions_only_for_headings():
+    from plugin.doc.text_helpers import DeletionState
+    from plugin.writer import html_export as hx
+    from plugin.writer.xhtml_style_postprocess import HeadingLabel
+
+    def _make_para(level: int, label: str, num_style: str = "") -> MagicMock:
+        p = MagicMock()
+        p.supportsService.return_value = False
+        props = {"OutlineLevel": level, "NumberingStyleName": num_style, "ListLabelString": label}
+        p.getPropertyValue.side_effect = props.__getitem__
+        return p
+
+    plain_a = _make_para(0, "")
+    heading = _make_para(1, "1")
+    list_heading = _make_para(2, "1.", num_style="WWNum1")
+    struck_table = MagicMock()
+    struck_table.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    plain_b = _make_para(0, "")
+
+    body = MagicMock()
+    body.createEnumeration.return_value = FakeUnoEnum([plain_a, heading, list_heading, struck_table, plain_b])
+    model = MagicMock()
+    model.getText.return_value = body
+
+    deletions = MagicMock()
+    deletions.__bool__.return_value = True
+    heading_state = DeletionState(False)
+    table_state = DeletionState(True)
+    deletions.state_at.side_effect = lambda obj: table_state if obj is struck_table else heading_state
+
+    with (
+        patch.object(hx, "TrackedDeletions", return_value=deletions),
+        patch.object(hx, "get_string_without_tracked_deletions", return_value="Termination") as vis,
+        patch.object(hx.range_copy, "table_is_struck", return_value=True) as is_struck,
+    ):
+        labels = hx._heading_labels(model)
+
+    assert labels == [HeadingLabel(1, "1", "Termination")]
+    vis.assert_called_once_with(heading, heading_state)
+    is_struck.assert_called_once_with(model, struck_table, table_state)
 
 
 def test_flat_odf_copy_failure_raises_and_restores_set_modified():
