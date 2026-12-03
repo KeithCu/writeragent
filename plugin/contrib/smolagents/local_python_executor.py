@@ -2766,11 +2766,26 @@ def evaluate_python_code(
     """
     # WriterAgent (2026-05): hot cache for ast.parse + static sandbox policy on unchanged code.
     # Fresh executor state every call; does not cache execution results (see sandbox_cache.py).
-    from plugin.scripting.sandbox_cache import get_hot_entry
+    from plugin.scripting.sandbox_cache import get_hot_entry, rejection_lineno
 
     hot = get_hot_entry(code, authorized_imports)
     if hot.error is not None:
-        raise InterpreterError(hot.error)
+        err = InterpreterError(hot.error)
+        lineno = rejection_lineno(hot.error)
+        if lineno is not None:
+            first_line, _sep, source_line = hot.error.partition("\n")
+            node = ast.Pass(
+                lineno=lineno,
+                end_lineno=lineno,
+                col_offset=0,
+                end_col_offset=len(source_line.encode("utf-8")),
+            )
+            err.user_traceback = _format_user_frames(
+                InterpreterError(first_line),
+                [(("<module>", code, filename), node)],
+                code,
+            )
+        raise err
     if hot.module is None:
         raise InterpreterError("Code parsing failed.")
     expression = hot.module

@@ -123,7 +123,29 @@ class TestToolcallingPromptExamples:
         agent = ToolCallingAgent(tools=[], model=MagicMock(), final_answer_tool_name=final_tool_name)
         prompt = agent.initialize_system_prompt()
         assert "{{" not in prompt
+        assert "__FINAL_ANSWER_TOOL__" not in prompt
         assert f"use {final_tool_name}." in prompt
+        assert f'"name": "{final_tool_name}"' in prompt
+
+    def test_final_answer_marker_does_not_rewrite_longer_words(self):
+        from plugin.contrib.smolagents.toolcalling_agent_prompts import TOOLCALLING_PROMPT_TEMPLATES
+
+        custom_templates = {
+            **TOOLCALLING_PROMPT_TEMPLATES,
+            "system_prompt": TOOLCALLING_PROMPT_TEMPLATES["system_prompt"] + "\nKeep my_final_answer_helper intact.",
+        }
+        agent = ToolCallingAgent(
+            tools=[],
+            model=MagicMock(),
+            prompt_templates=custom_templates,
+            system_prompt_examples='Example: call __FINAL_ANSWER_TOOL__ (not my_final_answer_example).',
+            final_answer_tool_name="reply_to_user",
+        )
+        prompt = agent.initialize_system_prompt()
+        assert "my_final_answer_helper" in prompt
+        assert "my_final_answer_example" in prompt
+        assert "use reply_to_user." in prompt
+        assert "call reply_to_user" in prompt
 
     def test_examples_action_bodies_parse_and_use_allowed_tools(self):
         import json

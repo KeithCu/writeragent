@@ -132,7 +132,7 @@ The shared ReAct **system template** lives in [`toolcalling_agent_prompts.py`](.
 
 The delegate block reuses the web-research *shape* (two `web_search` steps) only to teach the ReAct JSON format; those tool names are not on the specialized tool list. Both blocks pass `{"query": "..."}`, matching `DuckDuckGoSearchTool.inputs`. The real task is the manager’s user message; domain behavior is in `instructions=` and `__TOOLS_LIST__`. The venv PPT-Master agent passes `get_examples_block("ppt-master")` as `system_prompt_examples` so it does not fall through to the web-research demo.
 
-`ToolCallingAgent.initialize_system_prompt` also rewrites `final_answer` → `final_answer_tool_name` inside the examples block when they differ (belt-and-suspenders).
+`ToolCallingAgent.initialize_system_prompt` substitutes the `__FINAL_ANSWER_TOOL__` marker in the template and default examples block with `final_answer_tool_name`.
 
 ---
 
