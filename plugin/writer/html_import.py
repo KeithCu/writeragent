@@ -120,7 +120,7 @@ def ensure_html_linebreaks(content: str) -> str:
 
 
 _ANNOTATION_SPAN_OPEN_RE = re.compile(
-    r"""<span\b[^>]*\btitle=(?:"annotation"|'annotation')[^>]*>""",
+    r"""<span\b[^>]*\stitle=(?:"annotation"|'annotation')[^>]*>""",
     re.IGNORECASE,
 )
 _SPAN_TAG_RE = re.compile(r"<(/?)span\b[^>]*>", re.IGNORECASE)
@@ -161,8 +161,8 @@ def html_to_plain_text(html_string: str) -> str:
 
     Paragraphs, headings, list items, and table elements are separated by newlines;
     line breaks (<br>) emit a newline. Intra-block whitespace collapses to a single space.
-    Drops export-only artifacts (list labels, ruby, ``[ANNOTATION: ...]`` spans) because
-    they are not part of the paragraph text that search and anchors match.
+    Drops export-only list labels and ruby because they are not part of the paragraph
+    text that search and anchors match.
     """
     if not html_string:
         return ""
@@ -170,9 +170,7 @@ def html_to_plain_text(html_string: str) -> str:
     if "<" not in html_string and "&" not in html_string:
         return html_string.strip()
 
-    stripped = html_ruby.strip_ruby(
-        html_import_styles.strip_export_list_labels(_strip_export_annotations(html_string))
-    )
+    stripped = html_ruby.strip_ruby(html_import_styles.strip_export_list_labels(html_string))
     return html_to_search_text(stripped).strip()
 
 
@@ -4671,7 +4669,12 @@ def content_needs_html_import(content: str | None) -> bool:
 
 
 def plain_text_if_markup(text: str) -> str:
-    """Return plain search text if text contains markup, else text unchanged."""
+    """Return plain search text if text contains markup, else text unchanged.
+
+    Exported ``[ANNOTATION: ...]`` spans are removed first, so text whose only markup was an
+    annotation keeps its newlines and edge spaces instead of going through HTML whitespace rules.
+    """
+    text = _strip_export_annotations(text)
     if content_has_markup(text):
         return html_to_plain_text(text)
     return text

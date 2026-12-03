@@ -17,6 +17,7 @@ from plugin.writer.search import (
     HORIZONTAL_SPACE_CLASS,
     normalize_search_string_for_find,
     old_content_covers_most,
+    plain_old_content_for_diff,
     prepare_old_content,
     SINGLE_QUOTE_CLASS,
 )
@@ -2492,6 +2493,12 @@ def test_prepare_old_content_strips_export_annotation_spans():
         ' pay the Price.</p>'
     )
     assert prepare_old_content(html) == "The Buyer shall pay the Price."
+
+
+def test_prepare_old_content_annotation_only_keeps_newlines_and_edges():
+    assert prepare_old_content('A\n<span title="annotation">note</span>B') == "A\nB"
+    assert plain_old_content_for_diff('A\n<span title="annotation">note</span>B') == "A\nB"
+    assert prepare_old_content('The Buyer shall <span title="annotation">x</span>') == "The Buyer shall "
 
 
 def test_edge_space_needle_matches_bounded_word_not_substring():

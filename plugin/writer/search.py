@@ -387,10 +387,7 @@ def prepare_old_content(raw: Any) -> str:
     text = str(raw)
     if not text.strip():
         return ""
-    if html_import.content_has_markup(text):
-        plain = html_import.plain_text_if_markup(text)
-    else:
-        plain = text
+    plain = html_import.plain_text_if_markup(text)
     plain = xhtml_post.decode_backslash_entities(plain)
     return normalize_search_string_for_find(plain)
 
