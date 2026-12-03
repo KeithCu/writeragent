@@ -519,7 +519,7 @@ def test_save_current_script_document_success():
     assert inst._current_scripts["[Doc] foo"] == "new"
 
 
-def test_save_current_script_builtin_updates_catalog():
+def test_save_current_script_builtin_does_not_enter_catalog():
     inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
     inst._select_ctrl = MagicMock()
     inst._doc = MagicMock()
@@ -529,14 +529,16 @@ def test_save_current_script_builtin_updates_catalog():
     with (
         patch.object(ui, "_picker_selected_name", return_value="[Vision] extract_text"),
         patch.object(ui, "resolve_script_picker_entry", return_value=("extract_text", "vision")),
-        patch.object(ui, "save_script_to_origin", return_value=None) as mock_save,
+        patch.object(ui, "save_script_to_origin") as mock_save,
     ):
         res = inst._save_current_script("new code")
 
-    assert res.channel is None
-    assert res.text == "Script 'extract_text' saved successfully."
-    mock_save.assert_called_once_with(inst._doc, "extract_text", "vision", "new code")
-    assert inst._current_scripts["[Vision] extract_text"] == "new code"
+    assert res.channel == "builtin"
+    assert res.text is not None
+    assert "Save As" in res.text
+    assert "Copy to My Scripts" not in res.text
+    mock_save.assert_not_called()
+    assert inst._current_scripts == {}
 
 
 def test_save_current_script_only_if_changed_ignores_trailing_newline():
@@ -730,6 +732,56 @@ def test_run_ok_save_shows_running_and_no_save_box():
     mock_start_run.assert_called_once()
     lbl.setText.assert_called_once_with("Running...")
     assert "Script 'Mine' saved successfully." not in [call.args[0] for call in lbl.setText.call_args_list]
+
+
+def test_run_builtin_keeps_warning_on_the_label():
+    warning_text = ui.read_only_helper_message()
+    save_result = ui._ScriptSaveResult(warning_text, "builtin")
+
+    # Case 1: success restores builtin warning
+    inst, controls, trigger = _setup_dialog_and_listeners()
+    lbl = controls["InstructionLbl"]
+    captured_on_complete = {}
+
+    def _capture_run(ctx, doc, code, *, on_complete, **kwargs):
+        captured_on_complete["callback"] = on_complete
+
+    def _fake_report_outcome(ctx, lbl_ctrl, outcome):
+        lbl_ctrl.setText(outcome.get("status_ok_text"))
+
+    with (
+        patch.object(inst, "_save_current_script", return_value=save_result),
+        patch.object(pr, "start_native_script_run", side_effect=_capture_run) as mock_start_run,
+        patch.object(ui, "msgbox") as mock_msgbox,
+        patch.object(ui, "_report_run_outcome", side_effect=_fake_report_outcome),
+    ):
+        trigger("BtnRun")
+        mock_msgbox.assert_not_called()
+        assert "Running..." not in [call.args[0] for call in lbl.setText.call_args_list]
+        mock_start_run.assert_called_once()
+        assert "callback" in captured_on_complete
+        captured_on_complete["callback"]({"ok": True, "status_ok_text": "Script executed successfully."})
+
+    assert lbl.setText.call_args.args[0] == warning_text
+
+    # Case 2: failure leaves error on label
+    inst2, controls2, trigger2 = _setup_dialog_and_listeners()
+    lbl2 = controls2["InstructionLbl"]
+    captured_on_complete2 = {}
+
+    def _capture_run2(ctx, doc, code, *, on_complete, **kwargs):
+        captured_on_complete2["callback"] = on_complete
+
+    with (
+        patch.object(inst2, "_save_current_script", return_value=save_result),
+        patch.object(pr, "start_native_script_run", side_effect=_capture_run2),
+        patch.object(ui, "msgbox") as mock_msgbox,
+        patch.object(ui, "_report_run_outcome"),
+    ):
+        trigger2("BtnRun")
+        captured_on_complete2["callback"]({"ok": False, "message": "boom"})
+
+    assert lbl2.setText.call_args.args[0] == "boom"
 
 
 def test_save_builtin_sample_clears_unsaved_edits_and_delete_is_blocked(tmp_path):

@@ -554,8 +554,8 @@ def test_run_python_monaco_on_save_errors_when_script_was_deleted():
     assert "not saved" in response["message"]
 
 
-def test_run_python_monaco_on_save_builtin_still_runs(tmp_path):
-    """Run on a built-in template saves the edited template and executes the buffer."""
+def test_run_python_monaco_on_save_builtin_still_runs():
+    """Built-in templates are not library scripts; Run still executes the buffer."""
     ctx = MagicMock()
     doc = MagicMock()
     captured: dict = {}
@@ -566,22 +566,20 @@ def test_run_python_monaco_on_save_builtin_still_runs(tmp_path):
 
     with patch.object(pr, "launch_monaco_editor", side_effect=fake_launch):
         with patch("plugin.scripting.document_scripts.save_user_script") as mock_save:
-            with patch("plugin.scripting.domain_registry._BUILTIN_TEMPLATES_DIR", str(tmp_path)):
-                with patch.object(pr, "start_native_script_run") as mock_execute:
-                    with patch.object(pr, "get_config", return_value="[Vision] extract_text"):
-                        with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
-                            with patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}):
-                                pr._run_python_monaco(
-                                    ctx,
-                                    doc,
-                                    initial_code="# wa_vision extract_text",
-                                    selected_script_name="[Vision] extract_text",
-                                    exe="/venv/bin/python",
-                                )
-                                response = captured["on_save"]("print(1)", False, None, "run")
+            with patch.object(pr, "start_native_script_run") as mock_execute:
+                with patch.object(pr, "get_config", return_value="[Vision] extract_text"):
+                    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
+                        with patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}):
+                            pr._run_python_monaco(
+                                ctx,
+                                doc,
+                                initial_code="# wa_vision extract_text",
+                                selected_script_name="[Vision] extract_text",
+                                exe="/venv/bin/python",
+                            )
+                            response = captured["on_save"]("print(1)", False, None, "run")
 
     mock_save.assert_not_called()
-    assert (tmp_path / "vision" / "extract_text.py").read_text(encoding="utf-8") == "print(1)"
     mock_execute.assert_not_called()
     payload, mock_run = _complete_monaco_run(response, {"ok": True, "status_ok_text": "done"})
     assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
@@ -890,15 +888,15 @@ def test_monaco_editor_available_respects_force_internal():
             finally:
                 _PROBE_CACHE.pop("/fake/python", None)
 
-def test_save_script_on_builtin_template(tmp_path):
+def test_save_script_on_builtin_template():
     ctx = MagicMock()
     doc = MagicMock()
 
     with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
         with patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}):
-            with patch("plugin.scripting.domain_registry._BUILTIN_TEMPLATES_DIR", str(tmp_path)):
+            with patch("plugin.scripting.document_scripts.is_picker_template_name", return_value=True):
                 with patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch:
-                    with patch.object(pr, "get_config", return_value="[Vision] extract_text"):
+                    with patch("plugin.framework.config.get_config", return_value="[Vision] extract_text"):
                         pr._run_python_monaco(
                             ctx=ctx,
                             doc=doc,
@@ -910,9 +908,36 @@ def test_save_script_on_builtin_template(tmp_path):
                         on_save = mock_launch.call_args.kwargs["on_save"]
                         res = on_save(code="print(1)", _save_as_plain=False, action="save")
 
+    assert res["type"] == "error"
+    assert res["message"]
+
+
+def test_save_sample_in_place_monaco(tmp_path):
+    ctx = MagicMock()
+    doc = MagicMock()
+    sample_file = tmp_path / "low_poly_sunset.py"
+    sample_file.write_text("orig = 1", encoding="utf-8")
+
+    with (
+        patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}),
+        patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}),
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(tmp_path)),
+        patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch,
+        patch.object(pr, "get_config", return_value="[Samples] LowPolySunset"),
+    ):
+        pr._run_python_monaco(
+            ctx=ctx,
+            doc=doc,
+            initial_code="orig = 1",
+            selected_script_name="[Samples] LowPolySunset",
+            exe="/venv/bin/python",
+        )
+        on_save = mock_launch.call_args.kwargs["on_save"]
+        res = on_save(code="edited = 2", _save_as_plain=False, action="save")
+
     assert res["type"] == "saved"
     assert res["ok"] is True
-    assert (tmp_path / "vision" / "extract_text.py").read_text(encoding="utf-8") == "print(1)"
+    assert sample_file.read_text(encoding="utf-8") == "edited = 2"
 
 
 def test_run_python_monaco_unchanged_sample_runs_on_readonly_install():

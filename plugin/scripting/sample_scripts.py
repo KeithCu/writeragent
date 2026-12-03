@@ -23,7 +23,7 @@ SAMPLE_FILES: tuple[tuple[str, str], ...] = (
     ("Penguin E-Bike", "penguin_ebike.py"),
 )
 
-_SAMPLES_DISPLAY_PREFIX = next(row.display_prefix for row in PICKER_WIRING if row.origin == SCRIPT_ORIGIN_SAMPLES)
+SAMPLES_DISPLAY_PREFIX = next(row.display_prefix for row in PICKER_WIRING if row.origin == SCRIPT_ORIGIN_SAMPLES)
 
 # LowPolySunset spans full Draw-page width, so Writer defaults to the more compact Penguin E-Bike.
 _DEFAULT_SAMPLE_BY_DOC_TYPE: dict[DocumentType, str] = {
@@ -48,7 +48,7 @@ def default_sample_script_name(doc: Any | None, names: Sequence[str]) -> str:
     """Return the default or fallback script display name for *doc* (``doc=None`` falls back to ``names[0]``)."""
     bare_name = _DEFAULT_SAMPLE_BY_DOC_TYPE.get(get_document_type(doc))
     if bare_name:
-        default_name = picker_display_name(_SAMPLES_DISPLAY_PREFIX, bare_name)
+        default_name = picker_display_name(SAMPLES_DISPLAY_PREFIX, bare_name)
         if default_name in names:
             return default_name
     return names[0] if names else ""

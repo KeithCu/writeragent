@@ -23,7 +23,6 @@ from __future__ import annotations
 from enum import Enum
 import json
 import logging
-import os
 from typing import Any, Callable
 
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
@@ -37,17 +36,21 @@ from plugin.scripting.domain_registry import (
     DOC_SCRIPT_DISPLAY_PREFIX,
     PICKER_WIRING,
     SCRIPT_ORIGIN_DOCUMENT,
+    SCRIPT_ORIGIN_SAMPLES,
     SCRIPT_ORIGIN_USER,
     PickerWiring,
-    builtin_script_path,
     domain_template_entries,
-    get_picker_wiring,
     is_reserved_script_name,
     parse_picker_display_name,
     picker_display_name,
 )
 from plugin.scripting.named_scripts import script_body_hash
-from plugin.scripting.sample_scripts import default_sample_script_name
+from plugin.scripting.sample_scripts import (
+    SAMPLES_DISPLAY_PREFIX,
+    default_sample_script_name,
+    get_sample_script_templates,
+    sample_script_path,
+)
 from plugin.scripting.session_manager import calc_init_session_id, only_open_calc_document
 
 log = logging.getLogger(__name__)
@@ -335,6 +338,15 @@ def is_calc_init_script_name(name: str) -> bool:
     return name in _CALC_INIT_SCRIPT_NAMES
 
 
+def script_origin_is_writable(origin: str) -> bool:
+    """True for writable script origins ("", My Scripts, this-document, samples).
+
+    An unspecified origin ("") stays writable so default scripts take the My Scripts branch.
+    Other builtin origins (vision, math, and other picker domain origins) are read-only.
+    """
+    return origin in ("", SCRIPT_ORIGIN_USER, SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_SAMPLES)
+
+
 def document_scripts_write_is_stale(session_doc: Any | None, session_doc_url: str | None) -> bool:
     """True when the document opened with the editor is no longer that same file.
 
@@ -355,25 +367,16 @@ def picker_document_scripts(scripts: dict[str, str]) -> dict[str, str]:
     return {name: code for name, code in scripts.items() if not is_calc_init_script_name(name)}
 
 
-def resolve_picker_domain_entry(display_name: str) -> tuple[PickerWiring, str] | None:
-    """Return ``(domain, storage_name)`` when *display_name* carries a picker prefix."""
-    for domain in PICKER_WIRING:
-        real = parse_picker_display_name(domain.display_prefix, display_name)
-        if real:
-            return domain, real
-    return None
-
-
 def resolve_script_picker_entry(display_name: str, origin_map: dict[str, str]) -> tuple[str, str]:
     """Return (real_name, origin) for a listbox/display label."""
     origin = origin_map.get(display_name, SCRIPT_ORIGIN_USER)
     if origin == SCRIPT_ORIGIN_DOCUMENT:
         real = parse_document_script_display_name(display_name)
         return (real or display_name, SCRIPT_ORIGIN_DOCUMENT)
-    domain = get_picker_wiring(origin)
-    if domain is not None:
-        real = parse_picker_display_name(domain.display_prefix, display_name)
-        return (real or display_name, domain.origin)
+    for domain in PICKER_WIRING:
+        if origin == domain.origin:
+            real = parse_picker_display_name(domain.display_prefix, display_name)
+            return (real or display_name, domain.origin)
     return (display_name, SCRIPT_ORIGIN_USER)
 
 
@@ -536,19 +539,22 @@ def get_user_scripts() -> dict[str, str]:
     return dict(scripts)
 
 
-def save_builtin_script(origin: str, name: str, code: str) -> DocumentScriptError | None:
-    """Write *code* back to the built-in script file for (*origin*, *name*)."""
-    path = builtin_script_path(origin, name)
+def read_only_helper_message() -> str:
+    return _("Built-in helpers are read-only. Use Save As to copy one into My Scripts.")
+
+
+def save_sample_script(name: str, code: str) -> DocumentScriptError | None:
+    """Write *code* back to the shipped sample file for *name*."""
+    path = sample_script_path(name)
     if path is None:
         return DocumentScriptError(
-            _("Script '{0}' does not exist in built-in scripts.").format(name),
+            _("Script '{0}' does not exist in Samples.").format(name),
             DocumentScriptErrorCode.NOT_FOUND,
         )
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
         config.atomic_write_text(path, code, prefix=".script-")
     except OSError as exc:
-        log.warning("save_builtin_script(%s, %s) failed: %s", origin, name, exc)
+        log.warning("save_sample_script(%s) failed: %s", name, exc)
         return DocumentScriptError(
             _("Could not save script '{0}': {1}").format(name, exc),
             DocumentScriptErrorCode.READONLY,
@@ -584,17 +590,17 @@ def save_script_to_origin(doc: Any, name: str, origin: str, code: str) -> Docume
     """Save *code* as storage *name* in the store *origin* names, and nowhere else.
 
     SCRIPT_ORIGIN_DOCUMENT writes the document property map (*name* is the raw
-    storage name, not the "[Doc] " label); a PICKER_WIRING origin writes back
-    to the built-in script file; any other origin ("" or SCRIPT_ORIGIN_USER)
-    writes My Scripts. A read-only document returns its READONLY error and
-    nothing is written to My Scripts, so the native dialog, the Monaco picker
-    and Monaco Run / Save all fail with the same sentence. A None *doc* returns
-    NO_DOCUMENT from set_document_scripts.
+    storage name, not the "[Doc] " label); SCRIPT_ORIGIN_SAMPLES writes back to
+    the shipped sample file; any other writable origin ("" or SCRIPT_ORIGIN_USER)
+    writes My Scripts. Callers check script_origin_is_writable first. A read-only
+    document returns its READONLY error and nothing is written to My Scripts, so
+    the native dialog, the Monaco picker and Monaco Run / Save all fail with the
+    same sentence. A None *doc* returns NO_DOCUMENT from set_document_scripts.
     """
     if origin == SCRIPT_ORIGIN_DOCUMENT:
         return save_document_script(doc, name, code)
-    if get_picker_wiring(origin) is not None:
-        return save_builtin_script(origin, name, code)
+    if origin == SCRIPT_ORIGIN_SAMPLES:
+        return save_sample_script(name, code)
     return save_user_script(name, code)
 
 
@@ -625,9 +631,19 @@ def delete_script_from_origin(doc: Any, name: str, origin: str) -> DocumentScrip
         if doc is None:
             return DocumentScriptError(_("No document is open."), DocumentScriptErrorCode.NO_DOCUMENT)
         return delete_document_script(doc, name)
-    if get_picker_wiring(origin) is not None:
+    if origin == SCRIPT_ORIGIN_SAMPLES:
         return DocumentScriptError(builtin_delete_message(), DocumentScriptErrorCode.READONLY)
+    if not script_origin_is_writable(origin):
+        return DocumentScriptError(read_only_helper_message(), DocumentScriptErrorCode.READONLY)
     return delete_user_script(name)
+
+
+def is_picker_template_name(name: str) -> bool:
+    """True for a read-only built-in picker label such as ``[Vision] …``."""
+    return any(
+        domain.origin != SCRIPT_ORIGIN_SAMPLES and parse_picker_display_name(domain.display_prefix, name)
+        for domain in PICKER_WIRING
+    )
 
 
 def save_selected_script(
@@ -635,16 +651,19 @@ def save_selected_script(
     display_name: str,
     code: str,
     *,
+    allow_builtin_skip: bool = False,
     only_if_changed: bool = False,
 ) -> str | None:
-    """Save *code* to user scripts, built-in scripts, or *doc* matching *display_name*.
+    """Save *code* to user scripts, sample scripts, or *doc* matching *display_name*.
 
-    When *only_if_changed* is True, skip the write if *code* matches the stored
-    text (ignoring trailing whitespace) so Run on an untouched script succeeds
-    even on a read-only install. Returns None on success and an error message
-    string on failure. A built-in template name never reads the document, so
-    running or saving one still works after the document is closed. A read-only
-    document returns its READONLY error; nothing is written to My Scripts.
+    Returns None on success or when *display_name* is a read-only built-in
+    template and *allow_builtin_skip* is True. When *only_if_changed* is True,
+    skip the write if *code* matches the stored text (ignoring trailing
+    whitespace) so Run on an untouched script succeeds even on a read-only
+    install. Returns an error message string on failure. A built-in template
+    or sample name never reads the document, so running or saving one still
+    works after the document is closed. A read-only document returns its
+    READONLY error; nothing is written to My Scripts.
     """
     if not display_name:
         return None
@@ -653,11 +672,14 @@ def save_selected_script(
         if only_if_changed and script_code_is_unchanged(user_scripts[display_name], code):
             return None
         return save_user_script(display_name, code)
-    if (entry := resolve_picker_domain_entry(display_name)) is not None:
-        domain, real_name = entry
-        if only_if_changed and script_code_is_unchanged(domain.templates().get(real_name), code):
+    if (sample_name := parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, display_name)):
+        if only_if_changed and script_code_is_unchanged(get_sample_script_templates().get(sample_name), code):
             return None
-        return save_builtin_script(domain.origin, real_name, code)
+        return save_sample_script(sample_name, code)
+    if is_picker_template_name(display_name):
+        if allow_builtin_skip:
+            return None
+        return read_only_helper_message()
     stored, load_err = _load_document_script_map(doc)
     if load_err is not None:
         return str(load_err)
@@ -725,6 +747,9 @@ def _validate_script_target(
     if not name:
         send_list(status_error_text=_("Script name cannot be empty."))
         return None
+    if not script_origin_is_writable(origin):
+        send_list(status_error_text=read_only_helper_message())
+        return None
     if origin == SCRIPT_ORIGIN_DOCUMENT:
         if session_doc is None:
             err = _("No document is open to save scripts.") if saving else _("No document is open.")
@@ -734,8 +759,11 @@ def _validate_script_target(
             send_list(status_error_text=_("Document changed — close and reopen Run Python Script to edit document scripts."))
             return None
         storage_name = parse_document_script_display_name(name) or name
-    elif (domain := get_picker_wiring(origin)) is not None:
-        storage_name = parse_picker_display_name(domain.display_prefix, name) or name
+    elif origin == SCRIPT_ORIGIN_SAMPLES:
+        if not saving:
+            send_list(status_error_text=builtin_delete_message())
+            return None
+        storage_name = parse_picker_display_name(SAMPLES_DISPLAY_PREFIX, name) or name
     else:
         storage_name = name
     return origin, storage_name
@@ -766,11 +794,10 @@ def _on_save_script(
         send_list(status_error_text=str(err))
         return True
 
-    domain = get_picker_wiring(origin)
     if origin == SCRIPT_ORIGIN_DOCUMENT:
         selected = document_script_display_name(storage_name)
-    elif domain is not None:
-        selected = picker_display_name(domain.display_prefix, storage_name)
+    elif origin == SCRIPT_ORIGIN_SAMPLES:
+        selected = picker_display_name(SAMPLES_DISPLAY_PREFIX, storage_name)
     else:
         selected = storage_name
     config.save({resolve_run_script_name_config_key(session_doc): selected})
