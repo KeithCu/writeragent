@@ -40,6 +40,12 @@ SSE_MAX_STREAMS = 8
 # force a multi-gigabyte allocation in the ThreadingMixIn worker.
 MCP_HTTP_MAX_BODY_BYTES = 4 * 1024 * 1024
 
+# Bounded discard cap and linger timeout when draining an oversized or chunked
+# refusal so a just-over-cap body drains cleanly without pinning the worker.
+MCP_HTTP_MAX_DRAIN_BYTES = 2 * MCP_HTTP_MAX_BODY_BYTES
+_DRAIN_CHUNK_BYTES = 64 * 1024
+_DRAIN_LINGER_TIMEOUT_SEC = 0.2
+
 # rfile.read blocks forever when BaseHTTPRequestHandler.timeout is None.
 # A client that sends Content-Length and then stalls held one request
 # thread until the process exited. 30s fails that read closed. SSE
@@ -56,7 +62,7 @@ import socket
 import threading
 import weakref
 from http.server import BaseHTTPRequestHandler
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from plugin.framework.url_utils import get_url_path
 from plugin.framework.errors import AgentParsingError, WriterAgentException, format_error_payload
 from plugin.framework.json_utils import safe_json_loads
@@ -106,18 +112,37 @@ def drain_request_body(handler: Any) -> None:
     On Windows (Winsock), closing a socket with unread incoming data in the
     receive buffer sends an immediate abortive TCP RST instead of a graceful
     FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
-    can read the refusal response (403 Host/Origin, 404 stale session, 400
-    unsupported protocol version). Draining the declared Content-Length (capped
-    at MCP_HTTP_MAX_BODY_BYTES) ensures a clean TCP shutdown.
+    can read the refusal response. Known lengths up to MCP_HTTP_MAX_BODY_BYTES
+    are read directly; chunked, oversized, or negative-length requests are
+    discarded in bounded chunks with a short linger timeout so the worker
+    cannot block or allocate without bound.
     """
+    if handler.rfile is None:
+        return
+    conn = getattr(handler, "connection", None)
+    if conn is not None:
+        with contextlib.suppress(OSError):
+            conn.settimeout(_DRAIN_LINGER_TIMEOUT_SEC)
+    raw_te = handler.headers.get("Transfer-Encoding", "")
+    is_chunked = isinstance(raw_te, str) and "chunked" in raw_te.lower()
     try:
-        raw_length = handler.headers.get("Content-Length", 0)
-        content_length = int(raw_length)
-        if 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
-            handler.rfile.read(content_length)
+        if not is_chunked:
+            raw_length = handler.headers.get("Content-Length", 0)
+            content_length = int(raw_length)
+            if content_length == 0:
+                return
+            if 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
+                handler.rfile.read(content_length)
+                return
+        remaining = MCP_HTTP_MAX_DRAIN_BYTES
+        while remaining > 0:
+            chunk = handler.rfile.read(min(_DRAIN_CHUNK_BYTES, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
     except (ValueError, OSError):
-        # Bad Content-Length is ValueError. A client socket read is OSError.
-        # Other exceptions are bugs.
+        # Bad Content-Length is ValueError. A client socket read or linger
+        # timeout is OSError. Other exceptions are bugs.
         pass
 
 
@@ -131,14 +156,12 @@ def write_http_json_and_close(
 ) -> None:
     """Send a JSON refusal and close the connection cleanly.
 
-    Drains unread request bytes first (when ``drain`` is True) so closing the
-    socket does not emit a TCP RST (WinError 10053 on Windows / Errno 104 on
-    Linux) before the client reads the refusal. Sets ``close_connection`` and
-    sends ``Connection: close`` so the socket still closes cleanly if HTTP/1.1
-    keep-alive is ever enabled on the handler.
+    Writes the response with ``Connection: close``, shuts down the write side
+    so the client receives EOF immediately, and drains unread request bytes
+    (when ``drain`` is True) so closing the socket does not emit a TCP RST
+    (WinError 10053 on Windows / Errno 104 on Linux) before the client reads
+    the refusal.
     """
-    if drain:
-        drain_request_body(handler)
     handler.close_connection = True
 
     def _headers(h: Any) -> None:
@@ -146,37 +169,42 @@ def write_http_json_and_close(
         h.send_header("Connection", "close")
 
     write_http_json(handler, status, data, extra_headers=_headers)
+    conn = getattr(handler, "connection", None)
+    if conn is not None:
+        with contextlib.suppress(OSError):
+            conn.shutdown(socket.SHUT_WR)
+    if drain:
+        drain_request_body(handler)
 
 
-def read_json_body(handler: Any, reply: Callable[..., Any] = write_http_json) -> Any:
-    """Parse a JSON object body, or return None after calling reply(handler, status, error_payload) when refused.
+def read_json_body(handler: Any, extra_headers: Any = None) -> Any:
+    """Parse a JSON object body, or return None after writing an error response.
 
-    On refusal, calls ``reply(handler, status, payload)`` and returns None. A Transfer-Encoding containing
-    chunked is HTTP 400 and is not read, including when Content-Length is
-    missing, zero, or set. Negative Content-Length stays 400. A length above
-    :data:`MCP_HTTP_MAX_BODY_BYTES` is 413 and is not read. A socket timeout
-    (``TimeoutError``, or pre-3.10 ``socket.timeout``) while reading a body
-    under the cap is 408. An empty body with no
-    chunked coding is still ``{}`` and does not touch ``rfile``.
+    Early refusals that leave the request body unread (chunked Transfer-Encoding,
+    invalid or negative Content-Length, oversized Content-Length, or body read
+    timeout) close the connection cleanly via :func:`write_http_json_and_close`.
+    An empty body with no chunked coding is ``{}`` and does not touch ``rfile``.
 
     Shared with compute_service.server._read_request_body: chunked transfer is
-    400 and unread, a bad Content-Length is 400, over the cap is 413. Length 0
-    is {} here; that reader rejects missing or <=0 as 400.
+    400, a bad Content-Length is 400, over the cap is 413. Length 0 is {} here;
+    that reader rejects missing or <=0 as 400.
     """
-    def _fail(status: int, message: str, **details: Any) -> None:
+    def _fail(status: int, message: str, *, close: bool = False, drain: bool = True, **details: Any) -> None:
         err = AgentParsingError(message, details=details)
-        reply(handler, status, format_error_payload(err))
+        payload = format_error_payload(err)
+        if close:
+            write_http_json_and_close(handler, status, payload, extra_headers=extra_headers, drain=drain)
+        else:
+            write_http_json(handler, status, payload, extra_headers=extra_headers)
         return None
 
     raw_te = handler.headers.get("Transfer-Encoding", "")
     if isinstance(raw_te, str) and "chunked" in raw_te.lower():
-        # A chunked body is refused with 400 and not read (there is no chunk parser).
-        # close_connection stops keep-alive from parsing the unread bytes as the next request.
-        handler.close_connection = True
         log.warning("Rejecting chunked Transfer-Encoding")
         return _fail(
             400,
             "Chunked transfer encoding is not supported",
+            close=True,
             transfer_encoding=handler.headers.get("Transfer-Encoding"),
         )
 
@@ -184,28 +212,29 @@ def read_json_body(handler: Any, reply: Callable[..., Any] = write_http_json) ->
     try:
         content_length = int(raw_length)
     except (TypeError, ValueError):
-        return _fail(400, "Invalid Content-Length in HTTP request", length=raw_length)
+        return _fail(400, "Invalid Content-Length in HTTP request", close=True, length=raw_length)
     if content_length < 0:
-        # BaseHTTPRequestHandler / rfile.read treats a negative size as "read
-        # until EOF". Content-Length: -1 would block the worker until the
-        # socket closed. Reject before any read.
+        # Never pass a negative length to rfile.read (which reads until EOF).
         log.warning("Invalid negative Content-Length: %s", content_length)
-        return _fail(400, "Invalid negative Content-Length in HTTP request", length=content_length)
+        return _fail(400, "Invalid negative Content-Length in HTTP request", close=True, length=content_length)
     if content_length == 0:
         return {}
     if content_length > MCP_HTTP_MAX_BODY_BYTES:
-        # A trusted Content-Length with no ceiling pins the worker on the
-        # allocation, and a stalled body with no socket timeout pins it
-        # forever. Refuse the length before the read. The handler/server
-        # timeout covers a stall whose declared length is still under the cap.
+        # Refuse oversized bodies without allocating the declared Content-Length.
         log.warning("Rejecting oversized Content-Length: %s", content_length)
-        return _fail(413, "HTTP body exceeds %s bytes" % MCP_HTTP_MAX_BODY_BYTES, length=content_length, max=MCP_HTTP_MAX_BODY_BYTES)
+        return _fail(
+            413,
+            "HTTP body exceeds %s bytes" % MCP_HTTP_MAX_BODY_BYTES,
+            close=True,
+            length=content_length,
+            max=MCP_HTTP_MAX_BODY_BYTES,
+        )
     try:
         raw_bytes = handler.rfile.read(content_length)
     # Before Python 3.10 socket.timeout is a distinct class (same rule as http_server.handle_error).
     except (TimeoutError, socket.timeout):
         log.warning("Timed out reading HTTP body (%s bytes declared)", content_length)
-        return _fail(408, "Timed out reading HTTP body", length=content_length)
+        return _fail(408, "Timed out reading HTTP body", close=True, drain=False, length=content_length)
     try:
         raw = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
