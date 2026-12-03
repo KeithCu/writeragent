@@ -275,6 +275,24 @@ def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
     )
     assert reply.get("status") == "ok", reply
 
+    # Simulate Word-origin ParaId/ParaIdParent linkage so headless .docx export
+    # can test that editing both parent and reply preserves the thread.
+    for field in iter_annotations(doc):
+        if field.getPropertyValue("Name") == added["name"]:
+            field.setPropertyValue("ParaId", "1A2B")
+        elif field.getPropertyValue("Name") == reply["name"]:
+            field.setPropertyValue("ParaIdParent", "1A2B")
+
+    # Edit both the parent that has a reply and the reply itself.
+    edited_parent = CommentEdit().execute(
+        tool_ctx, name=added["name"], content="Parent one\nParent two"
+    )
+    assert edited_parent.get("status") == "ok", edited_parent
+    edited_reply = CommentEdit().execute(
+        tool_ctx, name=reply["name"], content="Reply edited one\nReply edited two"
+    )
+    assert edited_reply.get("status") == "ok", edited_reply
+
     second = AddComment().execute(
         tool_ctx, content="Single line", search="Beta clause", author="Carol", occurrence=0
     )
@@ -292,13 +310,40 @@ def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
         )
         try:
             by_author = {
-                field.getPropertyValue("Author"): field.getPropertyValue("Content")
+                field.getPropertyValue("Author"): field
                 for field in iter_annotations(reloaded)
             }
-            assert by_author == {
-                "Alice": "Line one\nLine two",
-                "Bob": "Reply one\nReply two",
+            assert {k: v.getPropertyValue("Content") for k, v in by_author.items()} == {
+                "Alice": "Parent one\nParent two",
+                "Bob": "Reply edited one\nReply edited two",
                 "Carol": "Edited one\nEdited two",
-            }, by_author
+            }
+            assert by_author["Bob"].getPropertyValue("ParentName") == by_author["Alice"].getPropertyValue("Name")
         finally:
             reloaded.close(True)
+
+
+@native_test
+@with_native_doc("writer")
+def test_comment_edit_while_recording_keeps_single_comment_and_untracked_uno(ctx, doc):
+    """Editing a comment while RecordChanges is on updates it in place without a duplicate."""
+    set_body_text(doc, "Clause under review.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    added = AddComment().execute(
+        tool_ctx, content="Initial note", search="Clause", author="Alice", occurrence=0
+    )
+    assert added.get("status") == "ok", added
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        edited = CommentEdit().execute(tool_ctx, name=added["name"], content="Updated note")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    assert edited.get("status") == "ok", edited
+    assert edited.get("tracked") is False, edited
+
+    listed = CommentList().execute(tool_ctx, start_index=0, max_comments=100)
+    matches = [c for c in listed["comments"] if c.get("name") == added["name"]]
+    assert len(matches) == 1, matches
+    assert matches[0]["content"] == "Updated note"

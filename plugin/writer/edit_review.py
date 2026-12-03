@@ -1992,7 +1992,6 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
             if not final_text:
                 self.abort_and_restore()
                 return _stream_write_warning(self.last_write_error)
-            _reject_lone_surrogate(final_text)
 
             def _write_final() -> None:
                 if self.preserve_paragraph_breaks:
@@ -2077,7 +2076,6 @@ class WriterStreamedAppendSession(_WriterStreamedSessionBase):
         try:
             if not self.appended_text:
                 return _stream_write_warning(self.last_write_error)
-            _reject_lone_surrogate(self.appended_text)
 
             return self._finish(
                 label="streamed append",

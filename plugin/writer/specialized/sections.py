@@ -35,7 +35,7 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 
 from ..edit_review import flag_style_unreviewed
-from ..page import apply_column_layout, column_layout_error, column_spacing_mm
+from ..page import apply_column_layout, column_layout_error, column_spacing_mm, resolve_column_spacing
 from ..record_changes import record_changes, tracked_change_spans_past
 from ..specialized_base import ToolWriterSectionBase, index_error
 from ..target_resolver import resolve_target_cursor
@@ -496,7 +496,7 @@ class SectionSetColumns(ToolWriterSectionBase):
         column_count: int = kwargs["column_count"]
         spacing_mm = kwargs.get("spacing_mm")
 
-        err = column_layout_error(column_count, 0 if spacing_mm is None else spacing_mm)
+        err = column_layout_error(column_count, spacing_mm)
         if err is not None:
             return err
 
@@ -506,17 +506,14 @@ class SectionSetColumns(ToolWriterSectionBase):
             return section
 
         cols = section.getPropertyValue("TextColumns")
-        # apply_column_layout calls setColumnCount, which resets widths to equal
-        # (SvxXTextColumns::setColumnCount) and writes one gap into every gap.
-        if spacing_mm is None and column_count == cols.getColumnCount():
+        effective_spacing_mm = resolve_column_spacing(cols, column_count, spacing_mm)
+        if effective_spacing_mm is None:
             return {
                 "status": "ok",
                 "section_name": name,
                 "column_count": column_count,
                 "spacing_mm": column_spacing_mm(cols),
             }
-
-        effective_spacing_mm = column_spacing_mm(cols) if spacing_mm is None else spacing_mm
 
         def mutate() -> None:
             apply_column_layout(cols, column_count, mm_to_unit(effective_spacing_mm))

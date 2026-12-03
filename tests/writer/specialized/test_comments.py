@@ -1083,8 +1083,21 @@ def test_comment_edit_replaces_annotation_with_textrange_paragraphs():
     from plugin.writer.specialized.comments import CommentEdit
 
     host = MagicMock()
-    field = _make_comment_field("C1", author="A", host=host)
+    dt = SimpleNamespace(Year=2026, Month=3, Day=4, Hours=5, Minutes=6)
+    field = MagicMock()
+    field.supportsService.return_value = True
+    field.getAnchor.return_value.getText.return_value = host
+    field.getPropertyValue.side_effect = lambda prop: {
+        "Name": "C1",
+        "ParentName": "P0",
+        "ParaIdParent": "1A",
+        "Author": "A",
+        "Resolved": True,
+        "DateTimeValue": dt,
+    }.get(prop, "")
+
     doc = MagicMock()
+    doc.getPropertyValue.return_value = False
     _setup_mock_undo_manager(doc)
     doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([field])
     ctx = MagicMock(doc=doc)
@@ -1092,6 +1105,12 @@ def test_comment_edit_replaces_annotation_with_textrange_paragraphs():
     res = CommentEdit().execute(ctx, name="C1", content="Line 1\nLine 2")
     assert res["status"] == "ok"
     replacement = doc.createInstance.return_value
+    replacement.setPropertyValue.assert_any_call("Author", "A")
+    replacement.setPropertyValue.assert_any_call("Name", "C1")
+    replacement.setPropertyValue.assert_any_call("ParentName", "P0")
+    replacement.setPropertyValue.assert_any_call("ParaIdParent", "1A")
+    replacement.setPropertyValue.assert_any_call("Resolved", True)
+    replacement.setPropertyValue.assert_any_call("DateTimeValue", dt)
     text_range = replacement.getPropertyValue.return_value
     cursor = text_range.createTextCursor.return_value
     text_range.insertString.assert_any_call(cursor, "Line 1", False)
@@ -1099,6 +1118,22 @@ def test_comment_edit_replaces_annotation_with_textrange_paragraphs():
     text_range.insertString.assert_any_call(cursor, "Line 2", False)
     host.removeTextContent.assert_called_once_with(field)
     host.insertTextContent.assert_called_once()
+
+
+def test_comment_edit_sets_content_directly_while_recording():
+    from plugin.writer.specialized.comments import CommentEdit
+
+    field = _make_comment_field("C1", author="A")
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = True
+    _setup_mock_undo_manager(doc)
+    doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([field])
+    ctx = MagicMock(doc=doc)
+
+    res = CommentEdit().execute(ctx, name="C1", content="Line 1\nLine 2")
+    assert res["status"] == "ok"
+    field.setPropertyValue.assert_called_once_with("Content", "Line 1\nLine 2")
+    doc.createInstance.assert_not_called()
 
 
 def test_comment_edit_miss_and_empty_content():

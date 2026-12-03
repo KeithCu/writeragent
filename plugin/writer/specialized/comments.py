@@ -481,7 +481,7 @@ class CommentEdit(ToolWriterCommentBase):
         undo_title = next_agent_edit_undo_title()
 
         def mutate() -> dict[str, Any] | None:
-            _replace_annotation_content(doc, target, content)
+            _update_annotation_content(doc, target, content)
             return None
 
         err = commit_or_rollback_mutation(
@@ -600,7 +600,7 @@ class CommentWorkflowSet(ToolWriterCommentBase):
         doc = ctx.doc
         existing = _workflow_field(doc)
         if existing is not None:
-            _replace_annotation_content(doc, existing, content)
+            _update_annotation_content(doc, existing, content)
         else:
             annotation = doc.createInstance("com.sun.star.text.textfield.Annotation")
             annotation.setPropertyValue("Author", _WORKFLOW_AUTHOR)
@@ -725,20 +725,27 @@ def _set_annotation_paragraphs(annotation: Any, content: str) -> None:
     ``.docx`` save (``DocxAttributeOutput::WritePostitFields``).
     """
     text_range = annotation.getPropertyValue("TextRange")
-    text_range.setString("")
     cursor = text_range.createTextCursor()
     lines = content.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    for _idx, line in enumerate(lines):
-        if _idx > 0:
+    for idx, line in enumerate(lines):
+        if idx > 0:
             text_range.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
         if line:
             text_range.insertString(cursor, line, False)
 
 
-def _replace_annotation_content(doc: Any, target: Any, content: str) -> None:
-    """Replace *target* at its anchor so updated ``TextRange`` paragraphs persist on ``.docx`` save."""
+def _update_annotation_content(doc: Any, target: Any, content: str) -> None:
+    """Update *target*'s text, swapping the field only when Track Changes is off.
+
+    While recording, ``removeTextContent`` marks the old field as a tracked
+    deletion and inserts a second annotation with the same ``Name``, so fall back
+    to ``Content`` (line breaks fold on ``.docx`` save for edits while recording).
+    """
+    if is_recording_changes(doc):
+        target.setPropertyValue("Content", content)
+        return
     replacement = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    for prop in ("Author", "Initials", "Name", "ParentName", "Resolved", "DateTimeValue"):
+    for prop in ("Author", "Initials", "Name", "ParentName", "ParaId", "ParaIdParent", "Resolved", "DateTimeValue"):
         val = target.getPropertyValue(prop)
         if val is not None and val != "":
             replacement.setPropertyValue(prop, val)
@@ -747,9 +754,10 @@ def _replace_annotation_content(doc: Any, target: Any, content: str) -> None:
     host = anchor.getText()
     cursor = host.createTextCursorByRange(anchor.getStart())
     cursor.gotoRange(anchor.getEnd(), True)
-    absorb = not cursor.isCollapsed()
+    # A point comment's anchor spans only its field character, which removeTextContent
+    # deletes (collapsing cursor); a range comment's anchor keeps its span (absorb=True).
     host.removeTextContent(target)
-    host.insertTextContent(cursor, replacement, absorb)
+    host.insertTextContent(cursor, replacement, not cursor.isCollapsed())
 
 
 def _insert_annotation_reply(
