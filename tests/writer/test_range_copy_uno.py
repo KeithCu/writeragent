@@ -350,7 +350,14 @@ def test_range_and_selection_read_preserve_merged_and_irregular_tables_uno(ctx: 
         assert _html_table_grid(sel_read["content"]) == _html_table_grid(full["content"])
 
         wrote = ApplyDocumentContent().execute(tool_ctx, target="selection", content=sel_read["content"])
-        assert wrote.get("status") == "ok", wrote
+        assert wrote.get("status") == "error", wrote
+        assert wrote.get("code") == "OBJECT_IN_REPLACE_RANGE", wrote
+        assert list(doc.getTextTables().getByIndex(0).getCellNames()) == names_before
+
+        # Clear the body and import the selection HTML to verify the merged structure itself round-trips.
+        text.setString("")
+        imported = ApplyDocumentContent().execute(tool_ctx, target="end", content=sel_read["content"])
+        assert imported.get("status") == "ok", imported
         tbl_after = doc.getTextTables().getByIndex(0)
         assert list(tbl_after.getCellNames()) == names_before
 

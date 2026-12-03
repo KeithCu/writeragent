@@ -41,6 +41,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.framework.errors import (
     ToolExecutionError,
+    append_warnings,
     best_effort,
     is_disposal,
     make_tool_error,
@@ -50,6 +51,7 @@ from plugin.framework.errors import (
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import supports_service, uno_same
 from .edit_review import flag_style_unreviewed, flag_tracked, next_agent_edit_undo_title, record_write
+from .field_restore import restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .html_import import raise_if_pending_changes_untracked, replace_xtext_with_html
 from .html_import_styles import WriteReport, attach_write_report
@@ -340,7 +342,14 @@ def _empty_scan() -> dict[str, Any]:
     A function provides a fresh dictionary per call because callers may mutate
     the nested lists or fields.
     """
-    return {"fields": [], "images": [], "has_table": False, "has_struck": False, "paragraph_count": 0}
+    return {
+        "fields": [],
+        "unrestorable_fields": [],
+        "images": [],
+        "has_table": False,
+        "has_struck": False,
+        "paragraph_count": 0,
+    }
 
 
 def _scan_xtext(doc: Any, xtext: Any, state: DeletionState, out: dict[str, Any], notes: list[str]) -> int:
@@ -392,15 +401,16 @@ def _scan_xtext(doc: Any, xtext: Any, state: DeletionState, out: dict[str, Any],
             # Same argument sense as field_list: presentation is what the reader sees
             # ("1"), content is what the field IS ("Page number"). Swapping them would have
             # the two tools describe the same field in opposite terms.
-            out["fields"].append(
-                uno_read(
-                    lambda: {
-                        "presentation": field.getPresentation(False),
-                        "content": field.getPresentation(True),
-                    },
-                    {"presentation": "", "content": ""},
-                )
+            entry = uno_read(
+                lambda: {
+                    "presentation": field.getPresentation(False),
+                    "content": field.getPresentation(True),
+                },
+                {"presentation": "", "content": ""},
             )
+            out["fields"].append(entry)
+            if not restorable_field_title(field):
+                out["unrestorable_fields"].append(entry)
     record_walk_cap(para_enum, seen, _SCAN_PARA_LIMIT, "paragraphs", notes)
     return live
 
@@ -411,8 +421,10 @@ def _scan_region_content(doc: Any, text_obj: Any) -> dict[str, Any]:
     HTML ``content`` already carries structure; ``fields``, ``images``, and
     ``paragraph_count`` describe the region as Accept All would leave it (cell fields
     included; struck tables, struck fields, and struck logos left out). ``has_struck`` is
-    set when something was left out, for the disable guard. Returns
-    ``{"fields": [...], "images": [...], "has_table": bool, "has_struck": bool, "paragraph_count": int}``.
+    set when something was left out, for the disable guard. ``unrestorable_fields`` is
+    internal (omitted from ``page_get_header_footer_text``) and lists live fields outside
+    ``HEADER_FIELD_SPECS`` that ``page_set_header_footer_text`` cannot recreate. Returns
+    ``{"fields": [...], "unrestorable_fields": [...], "images": [...], "has_table": bool, "has_struck": bool, "paragraph_count": int}``.
     Raises on a read failure; lenient callers wrap the call in ``uno_read`` with ``_empty_scan()``.
     """
     out = _empty_scan()
@@ -1063,6 +1075,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             text_obj = style.getPropertyValue(text_prop)
             if not text_obj:
                 raise RuntimeError(f"Could not retrieve text object for {region} on style '{style_name}'.")
+            lost = uno_read(lambda: _scan_region_content(ctx.doc, text_obj), _empty_scan())[
+                "unrestorable_fields"
+            ]
 
             def write() -> WriteReport:
                 raise_if_pending_changes_untracked(
@@ -1093,6 +1108,22 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             if undo_cleared:
                 result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
             res = attach_write_report(result, report)
+            if lost and content.strip():
+                names = "; ".join(f"'{f['presentation']}' ({f['content'].strip()})" for f in lost)
+                append_warnings(
+                    res,
+                    [
+                        {
+                            "code": "FIELD_NOT_RESTORED",
+                            "message": (
+                                f"This write cannot recreate {len(lost)} field(s) the {region} held: "
+                                f"{names}. They are no longer fields; their text stays only where the "
+                                "content kept it. To change text and keep those fields, use "
+                                "page_replace_header_footer_text."
+                            ),
+                        }
+                    ],
+                )
             if recording:
                 flag_tracked(res)
             return res

@@ -797,7 +797,7 @@ def test_corrected_prompt_and_schema_claims() -> None:
     cell_lines = [line for line in APPLY_DOCUMENT_TARGET_RULES.splitlines() if "In a table cell" in line]
     assert len(cell_lines) == 1 and "refused" in cell_lines[0]
     style_lines = [line for line in SUB_AGENT_HTML_CONTENT_RULES.splitlines() if "data-lo-style" in line and "warning" in line]
-    assert len(style_lines) == 1 and "without a warning" in style_lines[0]
+    assert len(style_lines) == 1 and "without a warning" not in style_lines[0]
 
 
 def test_apply_content_schema_qualifies_anchor_and_search_newlines() -> None:

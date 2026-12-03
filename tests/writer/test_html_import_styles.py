@@ -938,11 +938,13 @@ def test_resolve_paragraph_style_token_fallback_and_disposal():
     names = ("Heading 1", "Standard")
     fam.getElementNames.return_value = names
     fam.hasByName.return_value = True
-    assert resolve_paragraph_style_token(fam, "heading 1", element_names=names) == "Heading 1"
+    assert resolve_paragraph_style_token(fam, "heading 1", element_names=names) == ("Heading 1", None)
 
     # (ii) Unknown fallback
     fam.hasByName.return_value = False
-    assert resolve_paragraph_style_token(fam, "heading 1", element_names=names) == "Standard"
+    resolved, miss = resolve_paragraph_style_token(fam, "heading 1", element_names=names)
+    assert resolved == "Standard"
+    assert miss is not None and miss.code == "STYLE_NOT_FOUND" and miss.attr == "data-lo-style"
 
     # (iii) DisposedException on hasByName
     fam.getElementNames.return_value = []

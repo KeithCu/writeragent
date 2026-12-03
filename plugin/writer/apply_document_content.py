@@ -484,10 +484,10 @@ def _partial_match_style_suggestion(
         # Without the style family we cannot verify the style exists or resolve tokens.
         return None
     element_names: list[str] = uno_read(lambda: list(fam.getElementNames()), [])
-    resolved_style = html_import_styles.resolve_paragraph_style_token(
+    resolved_style, miss = html_import_styles.resolve_paragraph_style_token(
         fam, style_token, element_names=element_names
     )
-    if resolved_style == "Standard" and style_token != "Standard":
+    if miss is not None:
         return None
 
     try:
@@ -1714,14 +1714,16 @@ class ApplyDocumentContent(ToolBase):
             )
             if refused is not None:
                 return refused
-            # Leave check_table_formatting=False here: selection write-back preserves merged
-            # tables (TABLES-05); an enclosed formatted table on selection stays unrefused (follow-up).
+            # With Track Changes off, a selection enclosing a table with formatting the HTML
+            # round trip drops (borders, heading row, cell styles, merges, formulas) is refused
+            # like full_document; a plain table passes.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
                     [check_rng],
                     content=content,
                     check_sections=False,
+                    check_table_formatting=True,
                     recurse_tables=True,
                 )
             ) is not None:

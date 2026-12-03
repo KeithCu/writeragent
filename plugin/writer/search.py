@@ -568,6 +568,67 @@ def shape_only_search_response(subject: str, shape_name: str, *, review: bool = 
     }
 
 
+_MISS_ANCHOR_SCAN_LIMIT = 200
+
+
+def _iter_miss_anchors(doc: Any) -> Iterator[tuple[str, Any]]:
+    """Yield ``(kind, uno_obj)`` for footnotes, endnotes, and non-comment text fields."""
+    for kind, getter in (("footnote", doc.getFootnotes), ("endnote", doc.getEndnotes)):
+        notes = getter()
+        for idx in range(notes.getCount()):
+            yield kind, notes.getByIndex(idx)
+    for fld in iter_elements(doc.getTextFields().createEnumeration()):
+        # LibreOffice search strips comment anchors (sw/source/core/crsr/findtxt.cxx lcl_CleanStr).
+        if not supports_service(fld, "com.sun.star.text.textfield.Annotation"):
+            yield "field", fld
+
+
+def _note_or_field_inside(doc: Any, needle: str, *, lenient: bool) -> str | None:
+    """Explain a search miss when a footnote, endnote, or field sits inside *needle*.
+
+    ``getString()`` expands a footnote's label and a field's value
+    (``sw/source/filter/ascii/ascatr.cxx SwASC_AttrIter::OutAttr``), whereas LibreOffice search
+    sees a placeholder character there (``sw/source/core/crsr/findtxt.cxx lcl_CleanStr``
+    replaces fields with ``\\x7f``, leaves footnote characters in place, and removes comment
+    anchors). Checking paragraph text around each anchor catches both needles that include the
+    rendered label/value and needles that omit it.
+    """
+    folded_needle, _needle_map = _fold_for_miss_compare(normalize_linebreaks(needle), lenient=lenient)
+    if not folded_needle:
+        return None
+    window = len(needle)
+    for kind, obj in islice(_iter_miss_anchors(doc), _MISS_ANCHOR_SCAN_LIMIT):
+        anchor = uno_read(lambda: obj.getAnchor(), None)
+        if anchor is None:
+            continue
+        text = anchor.getText()
+        shown = anchor.getString()
+        left_cur = text.createTextCursorByRange(anchor.getStart())
+        left_cur.gotoStartOfParagraph(True)
+        left = left_cur.getString()
+        if len(left) > window:
+            left = left[-window:]
+        right_cur = text.createTextCursorByRange(anchor.getEnd())
+        right_cur.gotoEndOfParagraph(True)
+        right = right_cur.getString()
+        if len(right) > window:
+            right = right[:window]
+        without_anchor = _fold_for_miss_compare(left + right, lenient=lenient)[0]
+        with_anchor = _fold_for_miss_compare(left + shown + right, lenient=lenient)[0] if shown else ""
+        if folded_needle not in without_anchor and folded_needle not in with_anchor:
+            continue
+        if (
+            folded_needle in _fold_for_miss_compare(left, lenient=lenient)[0]
+            or folded_needle in _fold_for_miss_compare(right, lenient=lenient)[0]
+        ):
+            continue
+        return (
+            f"A {kind} (shown as '{shown}') sits inside that text, and LibreOffice search "
+            f"cannot match across it; use old_content for the text on one side of the {kind}."
+        )
+    return None
+
+
 def build_search_not_found_response(
     doc: Any,
     needle: str,
@@ -615,6 +676,12 @@ def build_search_not_found_response(
             "oversized": True,
         }
 
+    note = (
+        None
+        if use_regex
+        else uno_read(lambda: _note_or_field_inside(doc, needle, lenient=lenient), None)
+    )
+
     has_tracked = document_has_tracked_deletions(doc)
     hint = _TRACKED_DELETION_HINT if has_tracked else ""
     if all_matches:
@@ -622,7 +689,9 @@ def build_search_not_found_response(
     else:
         base_msg = f"{subject} not found in document. Try a shorter, unique substring." + hint
 
-    if closest:
+    if note:
+        base_msg = f"{base_msg} {note}"
+    elif closest:
         base_msg = f"{base_msg} {closest['message']}"
     elif not use_regex and _visible_text_contains_needle(hay, needle, lenient=lenient):
         if document_has_indexes(doc):

@@ -5316,3 +5316,72 @@ def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
         "Two trail\n\n",
         "Omega after.",
     ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selection_write_over_formatted_table_is_refused_uno(ctx, doc):
+    """Selection write over a formatted table refuses with OBJECT_IN_REPLACE_RANGE; plain 1x3 passes."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    tctx = native_writer_tool_context(doc, ctx)
+    get_tool = GetDocumentContent()
+    apply_tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "Intro", False)
+        text.insertControlCharacter(cur, 0, False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(2, 2)
+        tbl.setName("Fees")
+        text.insertTextContent(cur, tbl, False)
+        for name in tbl.getCellNames():
+            tbl.getCellByName(name).setString("cell" + name)
+        tbl.getCellByName("A2").setPropertyValue("BackColor", 0xDDEEFF)
+        cur.gotoEnd(False)
+        text.insertString(cur, "Outro", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        doc.getCurrentController().select(sel)
+
+        read = get_tool.execute(tctx, scope="selection")
+        assert read.get("status") == "ok", read
+        wrote = apply_tool.execute(tctx, target="selection", content=read["content"])
+        assert wrote.get("status") == "error", wrote
+        assert wrote.get("code") == "OBJECT_IN_REPLACE_RANGE", wrote
+        assert "Fees" in wrote.get("message", ""), wrote
+
+        assert doc.getTextTables().getCount() == 1
+        kept_tbl = doc.getTextTables().getByIndex(0)
+        assert kept_tbl.getName() == "Fees"
+        assert kept_tbl.getCellByName("A2").getPropertyValue("BackColor") == 0xDDEEFF
+        assert body_texts(text) == ["Intro", "Outro"]
+
+        # Negative case: a plain 1x3 initialize table (no headline row or formatting) still passes.
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "Before", False)
+        text.insertControlCharacter(cur, 0, False)
+        plain_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        plain_tbl.initialize(1, 3)
+        text.insertTextContent(cur, plain_tbl, False)
+        for name in plain_tbl.getCellNames():
+            plain_tbl.getCellByName(name).setString("v" + name)
+        cur.gotoEnd(False)
+        text.insertString(cur, "After", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        doc.getCurrentController().select(sel)
+        plain_read = get_tool.execute(tctx, scope="selection")
+        assert plain_read.get("status") == "ok", plain_read
+        plain_wrote = apply_tool.execute(tctx, target="selection", content=plain_read["content"])
+        assert plain_wrote.get("status") == "ok", plain_wrote
+        assert doc.getTextTables().getCount() == 1

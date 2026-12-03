@@ -7747,3 +7747,40 @@ def test_line_break_shapes_survive_write_back_uno(ctx: Any, doc: Any) -> None:
     )
     assert res.get("status") == "ok", res
     assert body_texts(text) == ["Alpha\n x one two three."]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, doc: Any) -> None:
+    """Inline HTML with visible text that imports nothing fails with HTML_IMPORT_FAILED and rolls back."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    reset_body(doc, ctx, "The quick brown fox.")
+    res = tool.execute(tctx, target="search", old_content="quick", content="<title>quick</title>")
+    assert res.get("status") == "error", res
+    assert res.get("code") == "HTML_IMPORT_FAILED", res
+    assert body_texts(text) == ["The quick brown fox."]
+
+    res_after = tool.execute(
+        tctx,
+        target="search",
+        old_content="quick",
+        position="after",
+        content="<title>very</title>",
+    )
+    assert res_after.get("status") == "error", res_after
+    assert res_after.get("code") == "HTML_IMPORT_FAILED", res_after
+    assert body_texts(text) == ["The quick brown fox."]
+
+    # Negative case: inline content with no visible plain text (e.g. a point bookmark) still succeeds.
+    res_bm = tool.execute(
+        tctx,
+        target="search",
+        old_content="quick",
+        position="after",
+        content='<a id="bm1"></a>',
+    )
+    assert res_bm.get("status") == "ok", res_bm
+    assert doc.getBookmarks().hasByName("bm1")
