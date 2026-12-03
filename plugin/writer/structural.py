@@ -108,7 +108,8 @@ class GetPageObjects(ToolBase):
         "Get images, tables, frames, and Draw shapes visible on a specific physical page. Provide "
         "page, locator, or paragraph. Shape geometry is in 1/100 mm; x/y are relative to the "
         "anchor (position_relative_to='anchor'); for anchor_type AS_CHARACTER, x is always 0 and y is "
-        "the object top's offset from the text baseline (negative = above)."
+        "the object top's offset from the text baseline (negative = above). Rotated shapes also "
+        "include rotation_angle (degrees) and report x/y for the unrotated box."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -273,30 +274,22 @@ class GetPageObjects(ToolBase):
                     shape_info["custom_shape_type"] = preset
                 shape_info["geometry"] = None
                 try:
-                    geometry = shape_geometry(shape)
                     hori = safe_get_property(shape, "HoriOrientPosition")
                     vert = safe_get_property(shape, "VertOrientPosition")
-                    anchor_kind = safe_get_property(shape, "AnchorType")
+                    geometry = shape_geometry(shape)
+                    if geometry is None and hori is not None and vert is not None:
+                        # Writer frames/pictures (SwXFrame) throw on getPosition() so shape_geometry
+                        # returns None; fall back to their orient attributes relative to the anchor.
+                        size = shape.getSize()
+                        geometry = {"x": hori, "y": vert, "width": size.Width, "height": size.Height}
                     if geometry is not None:
                         if hori is not None and vert is not None:
                             geometry["position_relative_to"] = "anchor"
+                            anchor_kind = safe_get_property(shape, "AnchorType")
                             if anchor_kind is not None:
                                 geometry["anchor_type"] = anchor_kind.value
                         else:
                             geometry["position_relative_to"] = "page"
-                    elif hori is not None and vert is not None:
-                        # Writer frames/pictures (SwXFrame) throw on getPosition() so shape_geometry
-                        # returns None; fall back to their orient attributes relative to the anchor.
-                        size = shape.getSize()
-                        geometry = {
-                            "x": hori,
-                            "y": vert,
-                            "width": size.Width,
-                            "height": size.Height,
-                            "position_relative_to": "anchor",
-                        }
-                        if anchor_kind is not None:
-                            geometry["anchor_type"] = anchor_kind.value
                     shape_info["geometry"] = geometry
                 except Exception as exc:
                     reraise_if_disposed(exc)

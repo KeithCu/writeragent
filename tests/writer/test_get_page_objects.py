@@ -584,7 +584,7 @@ def test_scan_page_geometry_as_char_baseline_offset(monkeypatch):
     assert result["shapes"][0]["geometry"] == {"x": 0, "y": -2000, "width": 3000, "height": 2000, "position_relative_to": "anchor", "anchor_type": "AS_CHARACTER"}
 
 
-def test_scan_page_geometry_falls_back_to_get_position(monkeypatch):
+def test_scan_page_geometry_no_orient_props_is_page_relative(monkeypatch):
     """Without orient properties, x/y come from getPosition()."""
     from types import SimpleNamespace
 

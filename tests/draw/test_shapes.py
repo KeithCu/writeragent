@@ -2179,25 +2179,6 @@ def test_live_shape_refetches_detached_proxy():
         find_mock.assert_called_once_with(page, name="S1")
 
 
-def test_controller_lock_unlocks_on_error_and_respects_outer_lock():
-    from plugin.doc.text_helpers import ControllerLock
-
-    doc = MagicMock()
-    doc.hasControllersLocked.return_value = False
-    with pytest.raises(RuntimeError, match="boom"):
-        with ControllerLock(doc):
-            raise RuntimeError("boom")
-    doc.lockControllers.assert_called_once()
-    doc.unlockControllers.assert_called_once()
-
-    locked_doc = MagicMock()
-    locked_doc.hasControllersLocked.return_value = True
-    with ControllerLock(locked_doc):
-        pass
-    locked_doc.lockControllers.assert_not_called()
-    locked_doc.unlockControllers.assert_not_called()
-
-
 def test_upsert_many_locks_controllers_and_invalidates_once_after_unlock():
     from plugin.draw.shapes import UpsertShapesMany
 

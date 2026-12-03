@@ -48,7 +48,8 @@ uno: Any = _uno_mod
 
 
 from plugin.contrib.nbformat import read_ipynb
-from plugin.doc.text_helpers import ControllerLock, iter_elements_limited
+from plugin.doc.compound_undo import ControllerLock
+from plugin.doc.text_helpers import iter_elements_limited
 from plugin.doc.visual_helpers import mm_to_units
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
 from plugin.notebook.cell_registry import (
@@ -1480,6 +1481,9 @@ def import_ipynb_to_writer(doc: Any, path: str, ctx: Any | None = None) -> dict[
     # Re-import replaces the whole registry (merge UX is Phase 3).
     registry_state = NotebookDocState(source_path=path)
     budget = _RemoteImageBudget()
+    # Hidden-document import would need a second Writer, a content copy, and a form controller
+    # that often does not exist until the doc is shown; locking XModel controllers on the live
+    # doc gives the same effect (no scroll-to-end, no per-cell LayoutIdle).
     with ControllerLock(doc):
         _import_cells(
             doc,
