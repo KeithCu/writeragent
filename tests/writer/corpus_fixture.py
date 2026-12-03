@@ -53,7 +53,7 @@ class CorpusDoc:
     sections: tuple[str, ...] = ()
 
 
-class _Word:
+class Word:
     """Run, paragraph and table markup; numbers the tracked changes of one document."""
 
     def __init__(self) -> None:
@@ -200,7 +200,7 @@ _PAGE_FOOTER = para(run("Page ") + field("PAGE", run("1")), "Header")
 
 def write_contract(path: Path, *, struck_before_heading: bool = False) -> None:
     """Numbered justified clauses, two authors' changes, a merged redlined table, a TOC and a logo header."""
-    w = _Word()
+    w = Word()
     struck = para(w.delete(ASSOCIATE, "This whole clause is struck."), "Clause", w.deleted_mark(ASSOCIATE))
     kept = para(run("Delivery occurs at the ") + w.delete(ASSOCIATE, "old ") + run("warehouse."), "Clause")
     body = (
@@ -227,7 +227,7 @@ def write_contract(path: Path, *, struck_before_heading: bool = False) -> None:
 
 def _write_row_changes(path: Path) -> None:
     """Inserted and deleted table rows, a format change, and a deleted paragraph break."""
-    w = _Word()
+    w = Word()
     bold = f"<w:r><w:rPr><w:b/><w:rPrChange {w.change(OPPOSING)}><w:rPr/></w:rPrChange></w:rPr><w:t>Bolded by counsel.</w:t></w:r>"
     body = (
         table(
@@ -246,7 +246,7 @@ def _write_row_changes(path: Path) -> None:
 
 def _write_notes(path: Path) -> None:
     """A footnote, endnote, comment, bookmark cross-reference, content control and one insertion."""
-    w = _Word()
+    w = Word()
     body = (
         para('<w:bookmarkStart w:id="50" w:name="_Ref1"/>' + run("Definitions") + '<w:bookmarkEnd w:id="50"/>', "Heading1")
         + para(run("See note") + '<w:r><w:footnoteReference w:id="2"/></w:r>' + run(" and end") + '<w:r><w:endnoteReference w:id="2"/></w:r>' + run("."), "Clause")
@@ -299,7 +299,7 @@ def _write_sections(path: Path) -> None:
     path.write_text(_SECTIONS, encoding="utf-8")
 
 
-_WORD_LIST_STYLES = (
+WORD_LIST_STYLES = (
     '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault></w:docDefaults>'
     '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
     '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/>'
@@ -316,23 +316,32 @@ _WORD_LIST_NUMBERING = (
 )
 
 
-def _word_list_para(text: str, num: int | None = None, lvl: int = 0, style: str = "ListParagraph") -> str:
+def word_list_para(
+    text: str,
+    num: int | None = None,
+    lvl: int = 0,
+    style: str = "ListParagraph",
+    *,
+    props: str = "",
+    content: str | None = None,
+) -> str:
     numpr = f'<w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="{num}"/></w:numPr>' if num else ""
-    return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{numpr}</w:pPr>{run(text)}</w:p>'
+    inner = run(text) if content is None else content
+    return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{numpr}{props}</w:pPr>{inner}</w:p>'
 
 
 def write_word_lists(path: Path) -> None:
     """Write a .docx with List Paragraph style, nested decimal/letter list, and lower-roman list."""
     body = (
-        _word_list_para("Intro", style="Normal")
-        + _word_list_para("First", 1)
-        + _word_list_para("Sub a", 1, 1)
-        + _word_list_para("Second", 1)
-        + _word_list_para("Roman one", 2)
-        + _word_list_para("Roman two", 2)
-        + _word_list_para("Closing", style="Normal")
+        word_list_para("Intro", style="Normal")
+        + word_list_para("First", 1)
+        + word_list_para("Sub a", 1, 1)
+        + word_list_para("Second", 1)
+        + word_list_para("Roman one", 2)
+        + word_list_para("Roman two", 2)
+        + word_list_para("Closing", style="Normal")
     )
-    write_docx(path, body, styles=_WORD_LIST_STYLES, numbering=_WORD_LIST_NUMBERING)
+    write_docx(path, body, styles=WORD_LIST_STYLES, numbering=_WORD_LIST_NUMBERING)
 
 
 def _r_props(text: str, props: str = "") -> str:
@@ -413,20 +422,20 @@ def write_word_shared_abstract(path: Path) -> None:
         '<w:num w:numId="3"><w:abstractNumId w:val="0"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride></w:num>'
     )
     body = "".join((
-        _word_list_para("Intro paragraph", style="Normal"),
-        _word_list_para("Alpha one", 1),
-        _word_list_para("Alpha sub", 1, 1),
-        _word_list_para("Separator paragraph", style="Normal"),
-        _word_list_para("Beta one", 2),
-        _word_list_para("Beta two", 2),
-        _word_list_para("Beta three", 2),
-        _word_list_para("Middle paragraph", style="Normal"),
-        _word_list_para("Gamma five", 3),
-        _word_list_para("Gamma six", 3),
-        _word_list_para("Alpha continued", 1),
-        _word_list_para("Outro paragraph", style="Normal"),
+        word_list_para("Intro paragraph", style="Normal"),
+        word_list_para("Alpha one", 1),
+        word_list_para("Alpha sub", 1, 1),
+        word_list_para("Separator paragraph", style="Normal"),
+        word_list_para("Beta one", 2),
+        word_list_para("Beta two", 2),
+        word_list_para("Beta three", 2),
+        word_list_para("Middle paragraph", style="Normal"),
+        word_list_para("Gamma five", 3),
+        word_list_para("Gamma six", 3),
+        word_list_para("Alpha continued", 1),
+        word_list_para("Outro paragraph", style="Normal"),
     ))
-    write_docx(path, body, styles=_WORD_LIST_STYLES, numbering=numbering)
+    write_docx(path, body, styles=WORD_LIST_STYLES, numbering=numbering)
 
 
 def write_word_sections(path: Path) -> None:

@@ -24,7 +24,10 @@ Live lock (StarWriter HTML import on a default Writer doc):
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import tempfile
 
 import uno  # noqa: F401
 from com.sun.star.beans import PropertyValue
@@ -34,10 +37,11 @@ _PARA_ADJUST_BLOCK = 2
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.search import SearchInDocument
+from tests.writer.doc_builders import accept_all_changes
 from tests.writer.roundtrip import roundtrip
 
 # com.sun.star.style.NumberingType — same constants as rich_text_paste.
@@ -1266,3 +1270,270 @@ def test_recorded_whole_para_list_item_replace_keeps_list_id_uno(ctx, doc):
         assert after_rej["ListLabelString"] == "4.", after_rej
     finally:
         doc.setPropertyValue("RecordChanges", False)
+
+
+def _build_word_redlined_list_docx(docx_path: str, *, include_cross_item: bool) -> None:
+    """Build a Word-origin .docx with two WWNum lists sharing one abstractNum and tracked deletions."""
+    from pathlib import Path
+    from tests.writer import corpus_fixture as cf
+
+    # Put numId 1 (WWNum1) and numId 2 (WWNum2) on the same abstractNumId 0 so LibreOffice gives
+    # Alpha and Beta one shared ListId (AbstractListDef::MapListId,
+    # sw/source/writerfilter/dmapper/NumberingManager.cxx:405), making data-lo-list-id appear on Beta.
+    numbering = (
+        '<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>'
+        '<w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2."/>'
+        '<w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>'
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
+    )
+    w = cf.Word()
+    if include_cross_item:
+        cross_items = (
+            cf.word_list_para(
+                "",
+                1,
+                0,
+                props=w.deleted_mark("Ana"),
+                content=cf.run("Alpha crossA") + w.delete("Ana", " tailA"),
+            ),
+            cf.word_list_para(
+                "",
+                1,
+                0,
+                content=w.delete("Ana", "headB ") + cf.run("Alpha crossB"),
+            ),
+        )
+    else:
+        cross_items = (cf.word_list_para("Alpha two", 1, 0),)
+
+    body = "".join((
+        cf.word_list_para("Intro", style="Normal"),
+        cf.word_list_para("Alpha one", 1, 0),
+        cf.word_list_para("", 1, 0, props=w.deleted_mark("Ana"), content=w.delete("Ana", "Alpha deleted")),
+        cf.word_list_para("Alpha sub", 1, 1),
+        cf.word_list_para("Alpha unnumbered", 1, 0),
+        *cross_items,
+        cf.word_list_para("Middle", style="Normal"),
+        cf.word_list_para("Beta one", 2, 0),
+        cf.word_list_para("", 2, 0, props=w.deleted_mark("Ana"), content=w.delete("Ana", "Beta deleted")),
+        cf.word_list_para("Beta two", 2, 0),
+        cf.word_list_para("Outro", style="Normal"),
+    ))
+    cf.write_docx(Path(docx_path), body, styles=cf.WORD_LIST_STYLES, numbering=numbering)
+
+
+def _load_word_redlined_list_doc(ctx, docx_path: str):
+    """Load *docx_path* hidden and mark ``Alpha unnumbered`` unnumbered over UNO."""
+    desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    hidden = PropertyValue()
+    hidden.Name, hidden.Value = "Hidden", True
+    doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(docx_path), "_blank", 0, (hidden,))
+
+    by_obj: dict[str, object] = {}
+    enum = doc.getText().createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.Paragraph"):
+            by_obj[el.getString()] = el
+    # Alpha unnumbered is made unnumbered over UNO after load (not in the .docx XML).
+    by_obj["Alpha unnumbered"].setPropertyValue("NumberingIsNumber", False)
+    return doc, by_obj
+
+
+def _list_snapshot(doc) -> list[tuple[str, str, int | None, int, bool, str]]:
+    """Normalized list snapshot per paragraph, mapping ListId to order-of-appearance ordinal."""
+    id_map: dict[str, int] = {}
+    rows: list[tuple[str, str, int | None, int, bool, str]] = []
+    for snap in _iter_paras(doc):
+        lid = snap["ListId"]
+        norm_id = id_map.setdefault(lid, len(id_map)) if lid else None
+        rows.append((
+            snap["text"],
+            snap["NumberingStyleName"],
+            norm_id,
+            snap["NumberingLevel"],
+            snap["NumberingIsNumber"],
+            snap["ListLabelString"],
+        ))
+    return rows
+
+
+def _assert_word_list_tokens(html: str, shared_id: str, live_needles: tuple[str, ...]) -> None:
+    """Verify read HTML omits deleted text and emits expected data-lo-list* tokens."""
+    for deleted in ("Alpha deleted", "Beta deleted", "tailA", "headB"):
+        assert deleted not in html, html
+    paras = re.findall(r"<p\b[^>]*>.*?</p>", html, re.DOTALL)
+    by_needle = {n: next(p for p in paras if n in p) for n in live_needles}
+    assert 'data-lo-list="WWNum1"' in by_needle["Alpha one"], by_needle["Alpha one"]
+    # data-lo-list-id is omitted when a paragraph is in its style's default list.
+    assert "data-lo-list-id" not in by_needle["Alpha one"], by_needle["Alpha one"]
+    assert 'data-lo-list="WWNum1"' in by_needle["Alpha sub"], by_needle["Alpha sub"]
+    assert 'data-lo-list-level="1"' in by_needle["Alpha sub"], by_needle["Alpha sub"]
+    assert 'data-lo-list="WWNum1"' in by_needle["Alpha unnumbered"], by_needle["Alpha unnumbered"]
+    assert 'data-lo-list-unnumbered="true"' in by_needle["Alpha unnumbered"], by_needle["Alpha unnumbered"]
+    for extra in live_needles:
+        if extra.startswith("Alpha cross") or extra == "Alpha two":
+            assert 'data-lo-list="WWNum1"' in by_needle[extra], by_needle[extra]
+    for beta_key in ("Beta one", "Beta two"):
+        assert 'data-lo-list="WWNum2"' in by_needle[beta_key], by_needle[beta_key]
+        assert f'data-lo-list-id="{shared_id}"' in by_needle[beta_key], by_needle[beta_key]
+
+
+@contextlib.contextmanager
+def _word_redlined_list_docs(
+    ctx,
+    *,
+    include_cross_item: bool,
+    live_needles: tuple[str, ...],
+):
+    """Build a redlined .docx, compute its accepted baseline, verify full/range reads, and clean up."""
+    fd, docx_path = tempfile.mkstemp(suffix=".docx")
+    os.close(fd)
+    doc = None
+    base_doc = None
+    try:
+        _build_word_redlined_list_docx(docx_path, include_cross_item=include_cross_item)
+        base_doc, _unused = _load_word_redlined_list_doc(ctx, docx_path)
+        accept_all_changes(base_doc, ctx)
+        baseline = _list_snapshot(base_doc)
+
+        doc, by_obj = _load_word_redlined_list_doc(ctx, docx_path)
+        shared_id = by_obj["Alpha one"].getPropertyValue("ListId")
+        assert shared_id and by_obj["Beta one"].getPropertyValue("ListId") == shared_id
+
+        tctx = native_writer_tool_context(doc, ctx)
+        get_tool = GetDocumentContent()
+        full_res = get_tool.execute(tctx, scope="full")
+        assert full_res.get("status") == "ok", full_res
+        _assert_word_list_tokens(full_res.get("content") or "", shared_id, live_needles)
+
+        range_res = get_tool.execute(
+            tctx,
+            scope="range",
+            start=len("Intro"),
+            end=full_res["document_length"] - len("Outro"),
+        )
+        assert range_res.get("status") == "ok", range_res
+        _assert_word_list_tokens(range_res.get("content") or "", shared_id, live_needles)
+
+        yield (doc, by_obj, baseline, shared_id, tctx)
+    finally:
+        if base_doc is not None:
+            TestingFactory.close_doc(base_doc)
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
+@native_test
+def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
+    """Word-origin WWNum lists with wholly deleted items keep list-id, level, unnumbered tokens, and accepted baseline."""
+    live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha two", "Beta one", "Beta two")
+    with _word_redlined_list_docs(ctx, include_cross_item=False, live_needles=live_needles) as (
+        doc,
+        by_obj,
+        baseline,
+        shared_id,
+        tctx,
+    ):
+        get_tool = GetDocumentContent()
+        apply_tool = ApplyDocumentContent()
+
+        # Both Alpha and Beta selection reads + write-backs run while Ana's deletions are still pending,
+        # then accept_all_changes runs once and the result must match the untouched accepted baseline.
+        text = doc.getText()
+        sel_alpha = text.createTextCursorByRange(by_obj["Alpha one"].getStart())
+        sel_alpha.gotoRange(by_obj["Alpha two"].getEnd(), True)
+        doc.getCurrentController().select(sel_alpha)
+        sel_alpha_res = get_tool.execute(tctx, scope="selection")
+        assert sel_alpha_res.get("status") == "ok", sel_alpha_res
+        sel_alpha_html = sel_alpha_res.get("content") or ""
+        assert "Alpha deleted" not in sel_alpha_html, sel_alpha_html
+        assert 'data-lo-list-level="1"' in sel_alpha_html, sel_alpha_html
+        assert 'data-lo-list-unnumbered="true"' in sel_alpha_html, sel_alpha_html
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            w_alpha = apply_tool.execute(tctx, target="selection", content=sel_alpha_html)
+            assert w_alpha.get("status") == "ok", w_alpha
+
+            # Re-resolve Beta paragraphs before accepting changes so Beta selection spans pending Beta deleted.
+            live_paras: dict[str, object] = {}
+            enum2 = text.createEnumeration()
+            while enum_has_more(enum2):
+                el = enum2.nextElement()
+                if el.supportsService("com.sun.star.text.Paragraph"):
+                    live_paras[el.getString()] = el
+            sel_beta = text.createTextCursorByRange(live_paras["Beta one"].getStart())
+            sel_beta.gotoRange(live_paras["Beta two"].getEnd(), True)
+            doc.getCurrentController().select(sel_beta)
+            sel_beta_res = get_tool.execute(tctx, scope="selection")
+            assert sel_beta_res.get("status") == "ok", sel_beta_res
+            sel_beta_html = sel_beta_res.get("content") or ""
+            assert "Beta deleted" not in sel_beta_html, sel_beta_html
+            assert f'data-lo-list-id="{shared_id}"' in sel_beta_html, sel_beta_html
+
+            w_beta = apply_tool.execute(tctx, target="selection", content=sel_beta_html)
+            assert w_beta.get("status") == "ok", w_beta
+            accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        assert _list_snapshot(doc) == baseline
+        after = {p["text"]: p for p in _iter_paras(doc)}
+        for key in live_needles:
+            assert after[key]["ListId"] == shared_id, after[key]
+
+
+@native_test
+def test_word_redlined_cross_item_list_read_and_writeback_xfail_uno(ctx):
+    """Cross-item tracked deletion in a WWNum list: reads keep list-id alignment; write-back vs accepted baseline is xfailed."""
+    live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossA", "Alpha crossB", "Beta one", "Beta two")
+    with _word_redlined_list_docs(ctx, include_cross_item=True, live_needles=live_needles) as (
+        doc,
+        by_obj,
+        baseline,
+        _shared_id,
+        tctx,
+    ):
+        get_tool = GetDocumentContent()
+        apply_tool = ApplyDocumentContent()
+
+        text = doc.getText()
+        sel_alpha = text.createTextCursorByRange(by_obj["Alpha one"].getStart())
+        sel_alpha.gotoRange(by_obj["headB Alpha crossB"].getEnd(), True)
+        doc.getCurrentController().select(sel_alpha)
+        sel_alpha_res = get_tool.execute(tctx, scope="selection")
+        assert sel_alpha_res.get("status") == "ok", sel_alpha_res
+        sel_alpha_html = sel_alpha_res.get("content") or ""
+        for deleted in ("Alpha deleted", "tailA", "headB"):
+            assert deleted not in sel_alpha_html, sel_alpha_html
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            w_alpha = apply_tool.execute(tctx, target="selection", content=sel_alpha_html)
+            assert w_alpha.get("status") == "ok", w_alpha
+            accept_all_changes(doc, ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        # Strict xfail: accepting the untouched .docx merges Alpha crossA and Alpha crossB into one
+        # item, whereas write-back restores the deleted paragraph break. Because Alpha and Beta share
+        # one ListId, the extra restored item moves every later label up by one.
+        reason = "write-back of a read restores a tracked-deleted paragraph break between list items"
+        after = _list_snapshot(doc)
+        if after == baseline:
+            raise AssertionError(f"XPASS (strict xfail): {reason}")
+        expected: list[tuple[str, str, int | None, int, bool, str]] = []
+        for row in baseline:
+            if row[0] == "Alpha crossAAlpha crossB":
+                expected.append(("Alpha crossA", *row[1:]))
+                expected.append(("Alpha crossB", *row[1:]))
+            else:
+                expected.append(row)
+        assert [r[:-1] for r in after] == [r[:-1] for r in expected], after
+        assert [r[-1] for r in after if r[-1]] == ["1.", "a.", "2.", "3.", "4.", "5."], after

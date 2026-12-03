@@ -5771,6 +5771,28 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
             "The Buyer shall pay the Price within sixty days.",
             "End of agreement.",
         ]
+
+        # W2 lifted block write-back of the bookmarked heading keeps _Ref100 extent and REF field text.
+        # "Defined terms" also matches the REF field's shown text in paragraph 3; target="search" hits the heading first.
+        from plugin.writer.get_document_content import GetDocumentContent
+
+        full_html = GetDocumentContent().execute(lctx, scope="full")["content"]
+        head_block = re.search(r"<h1\b[^>]*>.*?</h1>", full_html, re.DOTALL)
+        assert head_block is not None, full_html
+        assert 'data-lo-bookmark-end="_Ref100"' in head_block.group(0), head_block.group(0)
+        r4 = tool.execute(
+            lctx,
+            target="search",
+            old_content="Defined terms",
+            content=[head_block.group(0).replace("Defined terms", "Defined Terms")],
+        )
+        assert r4.get("status") == "ok", r4
+        loaded.getTextFields().refresh()
+        assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined Terms"
+        assert not any("Copy 1" in n for n in loaded.getBookmarks().getElementNames()), list(
+            loaded.getBookmarks().getElementNames()
+        )
+        assert "Clause Defined Terms of this Agreement." in body_texts(loaded.getText())[2]
     finally:
         if loaded is not None:
             TestingFactory.close_doc(loaded)
