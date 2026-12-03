@@ -350,7 +350,7 @@ def test_generic_handler_body_cap_timeout_and_negative_length():
 
     oversized = _bare_generic_handler({"Content-Length": str(MCP_HTTP_MAX_BODY_BYTES + 1)}, b"{}")
     reads: list[int] = []
-    oversized.rfile.read = lambda n=-1: reads.append(n) or b""
+    oversized.rfile.read1 = lambda n=-1: reads.append(n) or b""
     assert read_json_body(oversized) is None
     assert reads == [_DRAIN_CHUNK_BYTES]
     assert oversized.close_connection is True
@@ -376,14 +376,14 @@ def test_generic_handler_body_cap_timeout_and_negative_length():
 
     negative = _bare_generic_handler({"Content-Length": "-1"}, b"{}")
     neg_reads: list[int] = []
-    orig_neg_read = negative.rfile.read
+    orig_neg_read = negative.rfile.read1
 
     def _bounded_read(n=-1):
         assert 0 < n <= _DRAIN_CHUNK_BYTES
         neg_reads.append(n)
         return orig_neg_read(n)
 
-    negative.rfile.read = _bounded_read
+    negative.rfile.read1 = _bounded_read
     assert read_json_body(negative) is None
     assert neg_reads
     assert orig_neg_read() == b""
@@ -411,14 +411,14 @@ def test_read_json_body_rejects_chunked_and_drains_bounded():
 
     chunked = _bare_generic_handler({"Transfer-Encoding": "chunked"}, b"5\r\nhello\r\n0\r\n\r\n")
     reads: list[int] = []
-    orig_read = chunked.rfile.read
+    orig_read = chunked.rfile.read1
 
     def _bounded_read(n=-1):
         assert 0 < n <= _DRAIN_CHUNK_BYTES
         reads.append(n)
         return orig_read(n)
 
-    chunked.rfile.read = _bounded_read
+    chunked.rfile.read1 = _bounded_read
     assert read_json_body(chunked) is None
     assert reads
     assert orig_read() == b""
@@ -472,7 +472,7 @@ def test_write_http_json_and_close_shuts_down_write_side_and_caps_drain():
         drained += n
         return b"x" * n
 
-    handler.rfile.read = _fake_read
+    handler.rfile.read1 = _fake_read
     write_http_json_and_close(handler, 413, {"error": "too big"})
     assert drained == MCP_HTTP_MAX_DRAIN_BYTES
     assert events[0] == f"shutdown:{socket.SHUT_WR}"
@@ -494,6 +494,48 @@ def test_write_http_json_and_close_shuts_down_write_side_and_caps_drain():
     write_http_json_and_close(known, 400, {"error": "bad version"})
     assert known.rfile.read() == b""
     assert known_events == [f"shutdown:{socket.SHUT_WR}"]
+
+
+def test_drain_request_body_discard_stops_at_total_deadline(monkeypatch):
+    import socket
+    import threading
+    from types import SimpleNamespace
+    import plugin.mcp_server.server as server_module
+
+    monkeypatch.setattr(server_module, "_DRAIN_DEADLINE_SEC", 0.5)
+    a, b = socket.socketpair()
+    stop = threading.Event()
+    eof_reached = threading.Event()
+
+    def _trickle():
+        try:
+            for _ in range(60):
+                if stop.wait(0.05):
+                    return
+                b.sendall(b"x")
+            eof_reached.set()
+        except OSError:
+            pass
+        finally:
+            b.close()
+
+    sender = threading.Thread(target=_trickle, daemon=True)
+    rfile = a.makefile("rb", -1)
+    handler = SimpleNamespace(
+        headers={"Transfer-Encoding": "chunked"},
+        connection=a,
+        rfile=rfile,
+    )
+    sender.start()
+    try:
+        drain_request_body(handler)
+        assert not eof_reached.is_set()
+    finally:
+        stop.set()
+        rfile.close()
+        a.close()
+        b.close()
+        sender.join(timeout=2.0)
 
 
 def test_cors_write_forbidden_writes_403_before_shutdown_and_drain():

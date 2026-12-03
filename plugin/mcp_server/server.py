@@ -40,11 +40,15 @@ SSE_MAX_STREAMS = 8
 # force a multi-gigabyte allocation in the ThreadingMixIn worker.
 MCP_HTTP_MAX_BODY_BYTES = 4 * 1024 * 1024
 
-# Bounded discard cap and linger timeout when draining an oversized or chunked
-# refusal so a just-over-cap body drains cleanly without pinning the worker.
+# Bounded discard cap, per-recv linger timeout, and total deadline when
+# draining an oversized or chunked refusal; the 1 s budget matches
+# compute_service's refusal drain so each recv waits at most the linger
+# timeout and the whole discard stops after MCP_HTTP_MAX_DRAIN_BYTES or
+# _DRAIN_DEADLINE_SEC.
 MCP_HTTP_MAX_DRAIN_BYTES = 2 * MCP_HTTP_MAX_BODY_BYTES
 _DRAIN_CHUNK_BYTES = 64 * 1024
 _DRAIN_LINGER_TIMEOUT_SEC = 0.2
+_DRAIN_DEADLINE_SEC = 1.0
 
 # rfile.read blocks forever when BaseHTTPRequestHandler.timeout is None.
 # A client that sends Content-Length and then stalls held one request
@@ -60,6 +64,7 @@ import json
 import logging
 import socket
 import threading
+import time
 import weakref
 from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any, ClassVar, cast
@@ -119,9 +124,10 @@ def drain_request_body(handler: Any) -> None:
     receive buffer sends an immediate abortive TCP RST instead of a graceful
     FIN, raising ConnectionAbortedError (WinError 10053) on the client before it
     can read the refusal response. Known lengths up to MCP_HTTP_MAX_BODY_BYTES
-    are read directly with the handler timeout; chunked, oversized, negative,
-    or unparseable-length requests are discarded in bounded chunks with a short
-    linger timeout so the worker cannot block or allocate without bound.
+    are read directly with the handler timeout. Other bodies (chunked,
+    oversized, negative, or unparseable lengths) are discarded with ``read1``
+    in 64 KiB chunks, up to MCP_HTTP_MAX_DRAIN_BYTES and a _DRAIN_DEADLINE_SEC
+    total deadline.
     """
     try:
         if not _is_chunked(handler.headers):
@@ -134,11 +140,15 @@ def drain_request_body(handler: Any) -> None:
             if content_length is not None and 0 < content_length <= MCP_HTTP_MAX_BODY_BYTES:
                 handler.rfile.read(content_length)
                 return
-        with contextlib.suppress(OSError):
-            handler.connection.settimeout(_DRAIN_LINGER_TIMEOUT_SEC)
         remaining = MCP_HTTP_MAX_DRAIN_BYTES
+        deadline = time.monotonic() + _DRAIN_DEADLINE_SEC
         while remaining > 0:
-            chunk = handler.rfile.read(min(_DRAIN_CHUNK_BYTES, remaining))
+            time_left = deadline - time.monotonic()
+            if time_left <= 0:
+                break
+            with contextlib.suppress(OSError):
+                handler.connection.settimeout(min(_DRAIN_LINGER_TIMEOUT_SEC, time_left))
+            chunk = handler.rfile.read1(min(_DRAIN_CHUNK_BYTES, remaining))
             if not chunk:
                 break
             remaining -= len(chunk)
