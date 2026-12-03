@@ -19,6 +19,7 @@ from plugin.doc.text_helpers import (
     iter_xtext_paragraphs,
 )
 from plugin.framework.errors import best_effort, uno_read
+from plugin.writer.xhtml_style_postprocess import visible_html_text
 
 log = logging.getLogger("writeragent.writer")
 
@@ -28,7 +29,6 @@ log = logging.getLogger("writeragent.writer")
 _RUBY_BLOCK_RE = re.compile(r"<ruby\b([^>]*)>(.*?)</ruby>", re.IGNORECASE | re.DOTALL)
 _RT_RE = re.compile(r"<rt\b[^>]*>(.*?)</rt>", re.IGNORECASE | re.DOTALL)
 _RP_RE = re.compile(r"<rp\b[^>]*>.*?</rp>", re.IGNORECASE | re.DOTALL)
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _ASCII_WS = " \t\r\n"
 _LEADING_WS_OR_TAGS_RE = re.compile(rf"(?:[{_ASCII_WS}]|<[^>]+>)*")
 _RUBY_POSITION_RE = re.compile(r"ruby-position\s*:\s*([a-z-]+)", re.IGNORECASE)
@@ -282,11 +282,6 @@ class ImportRubySpan(NamedTuple):
     char_style: str = ""
 
 
-def _visible_html_text(fragment: str) -> str:
-    """Tag-stripped, entity-unescaped text of an HTML fragment."""
-    return unescape(_HTML_TAG_RE.sub("", fragment))
-
-
 def _ruby_base_html(inner: str) -> str:
     return _RT_RE.sub("", _RP_RE.sub("", inner))
 
@@ -323,10 +318,10 @@ def ruby_placeholders(html: str, nonce: str) -> tuple[str, list[ImportRubySpan]]
         attrs = match.group(1)
         inner = match.group(2)
         rt_m = _RT_RE.search(inner)
-        reading = _visible_html_text(rt_m.group(1) if rt_m else "").strip()
+        reading = visible_html_text(rt_m.group(1) if rt_m else "").strip()
         base_html = _ruby_base_html(inner)
         # Strip ASCII whitespace only: StarWriter keeps U+00A0 from &nbsp; and U+3000 in body text.
-        base = _visible_html_text(base_html).strip(_ASCII_WS)
+        base = visible_html_text(base_html).strip(_ASCII_WS)
         positions = _RUBY_POSITION_RE.findall(attrs)
         position = _CSS_TO_RUBY_POSITION.get(positions[-1].lower(), 0) if positions else 0
         aligns = _RUBY_ALIGN_RE.findall(attrs)

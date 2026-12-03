@@ -2718,3 +2718,382 @@ def test_fallback_read_cleans_images_and_refuses_writeback_uno(ctx: Any, doc: An
         assert doc.getGraphicObjects().getCount() == 1
     finally:
         os.unlink(img_path)
+
+
+def _heading_anchor_labels(html: str) -> dict[str, str]:
+    """Return ``{heading_text: anchor_span_label}`` for every ``<hN><a id="a_...">`` in *html*."""
+    from html.parser import HTMLParser
+
+    class _Parser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.found: dict[str, str] = {}
+            self._stack: list[dict[str, Any]] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            t = tag.lower()
+            attr_map = dict(attrs)
+            if t in ("h1", "h2", "h3", "h4", "h5", "h6"):
+                self._stack.append({
+                    "tag": t,
+                    "has_anchor": False,
+                    "in_anchor": False,
+                    "in_span": False,
+                    "label": [],
+                    "text": [],
+                    "div_depth": 0,
+                })
+                return
+            if not self._stack:
+                return
+            top = self._stack[-1]
+            if t == "div":
+                top["div_depth"] += 1
+            elif t == "a" and top["div_depth"] == 0 and not top["has_anchor"] and (attr_map.get("id") or "").startswith("a_"):
+                top["has_anchor"] = True
+                top["in_anchor"] = True
+            elif t == "span" and top["in_anchor"]:
+                top["in_span"] = True
+
+        def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            t = tag.lower()
+            if t == "a":
+                self.handle_starttag(tag, attrs)
+                self.handle_endtag(tag)
+
+        def handle_endtag(self, tag: str) -> None:
+            t = tag.lower()
+            if not self._stack:
+                return
+            top = self._stack[-1]
+            if t == top["tag"] and top["div_depth"] == 0:
+                entry = self._stack.pop()
+                if entry["has_anchor"]:
+                    self.found["".join(entry["text"]).strip("\r\n")] = "".join(entry["label"])
+            elif t == "div" and top["div_depth"] > 0:
+                top["div_depth"] -= 1
+            elif t == "span" and top["in_span"]:
+                top["in_span"] = False
+            elif t == "a" and top["in_anchor"]:
+                top["in_anchor"] = False
+                top["in_span"] = False
+
+        def handle_data(self, data: str) -> None:
+            if not self._stack:
+                return
+            top = self._stack[-1]
+            if top["in_span"]:
+                top["label"].append(data)
+            elif not top["in_anchor"] and top["div_depth"] == 0:
+                top["text"].append(data)
+
+    parser = _Parser()
+    parser.feed(html)
+    parser.close()
+    return parser.found
+
+
+def _assert_read_labels_match_live(ctx: Any, doc: Any) -> dict[str, str]:
+    """Assert full, range, and selection reads show each live heading's ``ListLabelString``."""
+    from plugin.doc.text_helpers import (
+        DeletionState,
+        build_heading_tree,
+        iter_elements,
+        iter_xtext_paragraphs,
+    )
+    from plugin.framework.uno_context import supports_service
+    from plugin.writer.html_export import document_to_content
+    from plugin.writer.html_import_styles import strip_export_heading_numbers
+    from plugin.writer.range_copy import is_list_rule
+
+    live_labels: dict[str, str] = {}
+    for para, _state in iter_xtext_paragraphs(doc.getText(), DeletionState()):
+        level = para.getPropertyValue("OutlineLevel")
+        if level <= 0 or is_list_rule(para.getPropertyValue("NumberingStyleName")):
+            continue
+        title = str(para.getString() or "")
+        if not title.strip():
+            continue
+        live_labels[title] = str(para.getPropertyValue("ListLabelString") or "")
+
+    assert live_labels, "fixture produced no live outline headings"
+
+    # Cross-check body outline paragraphs against build_heading_tree's chapter_number.
+    tree_by_text: dict[str, Any] = {}
+
+    def _walk_tree(node: Any) -> None:
+        for child in node.get("children", ()):
+            if str(child.get("text") or "").strip():
+                tree_by_text[child["text"]] = child
+            _walk_tree(child)
+
+    _walk_tree(build_heading_tree(doc))
+    for el in iter_elements(doc.getText().createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            continue
+        if el.getPropertyValue("OutlineLevel") <= 0 or is_list_rule(el.getPropertyValue("NumberingStyleName")):
+            continue
+        title = str(el.getString() or "")
+        if not title.strip():
+            continue
+        expected_cn = live_labels[title].rstrip(".")
+        node = tree_by_text[title]
+        if expected_cn:
+            assert node.get("chapter_number") == expected_cn, (title, node, expected_cn)
+        else:
+            assert "chapter_number" not in node, (title, node)
+
+    body_text = doc.getText()
+    sel_cur = body_text.createTextCursor()
+    sel_cur.gotoStart(False)
+    sel_cur.gotoEnd(True)
+    reads = {
+        "full": document_to_content(doc, ctx, scope="full"),
+        "range": document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6),
+        "selection": document_to_content(doc, ctx, scope="selection", selection=sel_cur),
+    }
+
+    full_labels: dict[str, str] = {}
+    for scope_name, html in reads.items():
+        parsed = _heading_anchor_labels(html)
+        for title, expected in live_labels.items():
+            assert title in parsed, (scope_name, title, parsed, html)
+            assert parsed[title] == expected, (scope_name, title, parsed[title], expected, html)
+        assert 'id="a_' not in strip_export_heading_numbers(html), (scope_name, html)
+        if scope_name == "full":
+            full_labels = parsed
+    return full_labels
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_read_heading_numbers_match_live_labels_uno(ctx: Any, doc: Any) -> None:
+    """Full, range, and selection reads show live ListLabelString across unnumbered, restarted, table, section, and frame headings."""
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+
+    def _add_para(style: str, content: str, *, break_before: bool = True, **props: Any) -> Any:
+        if break_before:
+            text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", style)
+        cur.setPropertyValue("NumberingIsNumber", True)
+        cur.setPropertyValue("ParaIsNumberingRestart", False)
+        for k, v in props.items():
+            cur.setPropertyValue(k, v)
+        start = cur.getStart()
+        text.insertString(cur, content, False)
+        return start, cur.getEnd()
+
+    _add_para("Heading 1", "Chapter One", break_before=False)
+    _add_para("Heading 2", "Section Alpha", NumberingIsNumber=False)
+    _add_para("Heading 3", "Subsection One")
+
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    text.insertTextContent(cur, tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell_cur = cell.createTextCursor()
+    cell_cur.setPropertyValue("ParaStyleName", "Heading 2")
+    cell.insertString(cell_cur, "Cell heading", False)
+
+    cur.gotoEnd(False)
+    _add_para("Heading 2", "Section Beta", break_before=False)
+    sec_start, _ = _add_para(
+        "Heading 1",
+        "Chapter Two",
+        ParaIsNumberingRestart=True,
+        NumberingStartValue=7,
+    )
+    _, sec_end = _add_para("Heading 2", "Section Gamma")
+    _add_para("Standard", "Plain outline", OutlineLevel=2)
+    _add_para("Heading 1", "\t")
+    _add_para("Heading 1", "Tab\tinside")
+    _add_para("Heading 1", "Введение")
+
+    sec_cur = text.createTextCursorByRange(sec_start)
+    sec_cur.gotoRange(sec_end, True)
+    sec = doc.createInstance("com.sun.star.text.TextSection")
+    sec.setName("NumberedSection")
+    text.insertTextContent(sec_cur, sec, True)
+
+    frame = doc.createInstance("com.sun.star.text.TextFrame")
+    frame.setName("HeadingFrame")
+    frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    frame.setPropertyValue("Width", 3000)
+    frame.setPropertyValue("Height", 1200)
+    text.insertTextContent(text.getStart(), frame, False)
+    f_text = frame.getText()
+    f_cur = f_text.createTextCursor()
+    f_cur.setPropertyValue("ParaStyleName", "Heading 2")
+    f_text.insertString(f_cur, "Frame heading", False)
+
+    enable_chapter_numbering(doc, suffix="")
+
+    # Preconditions: live labels exercise unnumbered skip + restart that odf2xhtml miscounts.
+    live_by_text: dict[str, str] = {}
+    enum = text.createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.Paragraph"):
+            live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+    assert live_by_text["Subsection One"] == "1.1.1", live_by_text
+    assert live_by_text["Chapter Two"] == "7", live_by_text
+
+    full_labels = _assert_read_labels_match_live(ctx, doc)
+    assert full_labels.get("Frame heading") == "", full_labels
+    assert full_labels.get("Chapter One") == "1", full_labels
+
+
+@native_test
+def test_read_heading_numbers_word_legal_docx_uno(ctx: Any) -> None:
+    """Word legal numbering (isLgl) and unnumbered Heading 1 match live ListLabelString across read scopes."""
+    import tempfile
+    from pathlib import Path
+    from tests.writer.corpus_fixture import write_word_legal_headings
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_legal_headings.docx"
+        write_word_legal_headings(path)
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+            live_by_text: dict[str, str] = {}
+            enum = doc.getText().createEnumeration()
+            while enum_has_more(enum):
+                el = enum.nextElement()
+                if el.supportsService("com.sun.star.text.Paragraph"):
+                    live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+            assert live_by_text["Interpretation rules"] == "1.1", live_by_text
+            assert live_by_text["Unnumbered heading one"] == "", live_by_text
+            _assert_read_labels_match_live(ctx, doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_read_heading_numbers_start_with_uno(ctx: Any, doc: Any) -> None:
+    """Chapter Numbering StartWith=3 shows 3 / 3.1 across full, range, and selection reads."""
+    from tests.writer.chapter_numbering_fixtures import (
+        enable_chapter_numbering,
+        insert_chapter_heading_fixture,
+    )
+
+    insert_chapter_heading_fixture(doc)
+    enable_chapter_numbering(doc, start_with=3)
+
+    live_by_text: dict[str, str] = {}
+    enum = doc.getText().createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.Paragraph"):
+            live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
+    assert live_by_text["Section Alpha"] == "3.1", live_by_text
+    _assert_read_labels_match_live(ctx, doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_read_heading_numbers_with_tracked_deletions_uno(ctx: Any, doc: Any) -> None:
+    """Tracked deletions inside headings, wholly struck headings, and struck tables keep later heading labels intact."""
+    from plugin.framework.uno_context import execute_dispatch
+    from plugin.writer.html_export import document_to_content
+    from plugin.writer.html_import_styles import strip_export_heading_numbers
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+
+    def _add_para(style: str, content: str, *, break_before: bool = True) -> None:
+        if break_before:
+            text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", style)
+        text.insertString(cur, content, False)
+
+    def _add_table(name: str, style: str, cell_text: str) -> Any:
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(cur, tbl, False)
+        tbl.setName(name)
+        cell = tbl.getCellByName("A1")
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", style)
+        cell.insertString(cell_cur, cell_text, False)
+        cur.gotoEnd(False)
+        return tbl
+
+    _add_para("Heading 1", "Termination and Renewal", break_before=False)
+    _add_para("Heading 1", "Old Clause")
+    struck_tbl = _add_table("StruckHeadingTable", "Heading 2", "Struck Table Heading")
+    _add_para("Heading 1", "Fees", break_before=False)
+    live_tbl = _add_table("LiveHeadingTable", "Heading 2", "Cell Fee and Tax")
+    _add_para("Heading 2", "Payment Terms", break_before=False)
+
+    enable_chapter_numbering(doc, suffix="")
+
+    controller = doc.getCurrentController()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        # 1. Partial deletion in body heading: "Termination and Renewal" -> "Termination".
+        del_cur = text.createTextCursor()
+        del_cur.gotoStart(False)
+        del_cur.goRight(len("Termination"), False)
+        del_cur.goRight(len(" and Renewal"), True)
+        del_cur.setString("")
+
+        # 2. Wholly deleted body heading: "Old Clause" (including its paragraph break).
+        del_cur.gotoStart(False)
+        del_cur.gotoNextParagraph(False)
+        del_cur.gotoEndOfParagraph(True)
+        del_cur.goRight(1, True)
+        del_cur.setString("")
+
+        # 3. Tracked-deleted table holding a heading.
+        controller.select(struck_tbl.getCellByName("A1").getStart())
+        execute_dispatch(ctx, controller, ".uno:DeleteTable")
+
+        # 4. Partial deletion in live table cell heading: "Cell Fee and Tax" -> "Cell Fee".
+        live_cell = live_tbl.getCellByName("A1")
+        cell_del = live_cell.createTextCursor()
+        cell_del.gotoStart(False)
+        cell_del.goRight(len("Cell Fee"), False)
+        cell_del.goRight(len(" and Tax"), True)
+        cell_del.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # Record live ListLabelString values for the surviving headings (indexed by visible text).
+    from plugin.doc.text_helpers import DeletionState, get_string_without_tracked_deletions
+
+    expected: dict[str, str] = {}
+    state = DeletionState()
+    enum = text.createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.Paragraph"):
+            vis = get_string_without_tracked_deletions(el, state)
+            if vis in ("Termination", "Fees", "Payment Terms"):
+                expected[vis] = str(el.getPropertyValue("ListLabelString") or "")
+    live_cell_para = live_tbl.getCellByName("A1").createEnumeration().nextElement()
+    expected["Cell Fee"] = str(live_cell_para.getPropertyValue("ListLabelString") or "")
+
+    assert len(expected) == 4 and all(expected.values()), expected
+
+    sel_cur = text.createTextCursor()
+    sel_cur.gotoStart(False)
+    sel_cur.gotoEnd(True)
+    reads = {
+        "full": document_to_content(doc, ctx, scope="full"),
+        "range": document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6),
+        "selection": document_to_content(doc, ctx, scope="selection", selection=sel_cur),
+    }
+    for scope_name, html in reads.items():
+        parsed = _heading_anchor_labels(html)
+        for title, label in expected.items():
+            assert title in parsed, (scope_name, title, parsed, html)
+            assert parsed[title] == label, (scope_name, title, parsed[title], label, html)
+        assert "Old Clause" not in parsed, (scope_name, parsed)
+        assert "Struck Table Heading" not in parsed, (scope_name, parsed)
+        assert 'id="a_' not in strip_export_heading_numbers(html), (scope_name, html)

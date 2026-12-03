@@ -33,6 +33,7 @@ def test_copy_cell_xtext_copies_direct_char_formatting() -> None:
 
     para = MagicMock()
     para.supportsService.return_value = False
+    para.getPropertyValue.side_effect = lambda name: 0 if name == "OutlineLevel" else ""
     para.createEnumeration.return_value = FakeUnoEnum([portion])
 
     src_cell = MagicMock()
@@ -522,6 +523,7 @@ def test_copy_xtext_into_doc_does_not_select_and_clones_graphic():
     frame_portion.createContentEnumeration.return_value = FakeUnoEnum([shape])
     para = MagicMock()
     para.supportsService.return_value = False
+    para.getPropertyValue.side_effect = lambda name: 0 if name == "OutlineLevel" else ""
     para.createEnumeration.return_value = FakeUnoEnum([frame_portion])
     para.createContentEnumeration.return_value = FakeUnoEnum([])
     src_text = MagicMock()
@@ -663,6 +665,7 @@ def test_copy_cell_xtext_clones_frame_graphic_only_when_graphics_true():
 
     para = MagicMock()
     para.supportsService.return_value = False
+    para.getPropertyValue.side_effect = lambda name: 0 if name == "OutlineLevel" else ""
     para.createEnumeration.return_value = FakeUnoEnum([frame_portion])
 
     src_cell = MagicMock()
@@ -785,6 +788,7 @@ def test_copy_cell_xtext_marks_struck_only_when_requested():
     def _run(*, mark_struck: bool):
         para = MagicMock()
         para.supportsService.return_value = False
+        para.getPropertyValue.side_effect = lambda name: 0 if name == "OutlineLevel" else ""
         para.getString.return_value = "gone"
         redline_start = MagicMock()
         redline_start.getPropertyValue.side_effect = lambda k: (
@@ -1088,3 +1092,42 @@ def test_clone_window_objects_clones_footnotes_and_fields_in_reverse_order():
     cursors[0].setPropertyValue.assert_called_once_with("HyperLinkURL", "#9 Clause")
     mock_fn.assert_called_once()
     assert mock_fn.call_args.kwargs["absorb"] is True
+
+
+def test_copy_cell_xtext_preserves_and_resets_outline_level() -> None:
+    def _cell_para(level: int, num_style: str = "") -> MagicMock:
+        p = MagicMock()
+        p.supportsService.return_value = False
+        p.getPropertyValue.side_effect = lambda name: (
+            level if name == "OutlineLevel" else num_style if name == "NumberingStyleName" else ""
+        )
+        p.createEnumeration.return_value = FakeUnoEnum([])
+        return p
+
+    def _run(*, mark_struck: bool) -> list[tuple[object, ...]]:
+        src_cell = MagicMock()
+        src_cell.createEnumeration.return_value = FakeUnoEnum([
+            _cell_para(2, "Outline"),
+            _cell_para(0),
+            _cell_para(2, "WWNum1"),
+        ])
+        dest_cell = MagicMock()
+        dest_cursor = MagicMock()
+        dest_cell.createTextCursor.return_value = dest_cursor
+        with patch.object(rc, "clone_graphics", return_value=0):
+            rc._copy_cell_xtext(
+                MagicMock(),
+                src_cell,
+                MagicMock(),
+                dest_cell,
+                TrackedDeletions(MagicMock()),
+                mark_struck=mark_struck,
+            )
+        return [c.args for c in dest_cursor.setPropertyValue.call_args_list if c.args[0] == "OutlineLevel"]
+
+    # Scratch export sets OutlineLevel=2 on the outline heading, resets it to 0 on the next
+    # paragraph after the break, and leaves the list-rule heading (WWNum1) untouched because
+    # _copy_cell_xtext never applies paragraph styles (keeping it <p> so headings stay aligned).
+    assert _run(mark_struck=True) == [("OutlineLevel", 2), ("OutlineLevel", 0)]
+    # Live page-style clones (mark_struck=False) do not write direct OutlineLevel properties.
+    assert _run(mark_struck=False) == []

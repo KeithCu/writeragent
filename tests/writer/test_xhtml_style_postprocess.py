@@ -2136,3 +2136,185 @@ def test_fodt_text_frame_paragraph_does_not_consume_body_highlight():
     )
     assert 'data-lo-para="highlight:#ffff00">Body highlighted</p>' in out, out
     assert 'data-lo-para="char-background:#ffff00">Frame shaded</p>' in out, out
+
+
+def test_relabel_export_heading_numbers_takes_live_labels():
+    from plugin.writer.xhtml_style_postprocess import (
+        EXPORT_HEADING_ANCHOR_RE,
+        HeadingLabel,
+        relabel_export_heading_numbers,
+    )
+
+    xhtml = "".join((
+        '<h3><a id="a_1_0_1_Subsection_One"><span>1.0.1</span></a>Subsection One</h3>',
+        '<h2><a id="a__Section_Alpha"><span/></a>Section Alpha</h2>',
+        '<h1><a id="a_2_Chapter_Two"><span>2</span></a>Chapter Two</h1>',
+        '<h2><a id="a_I_1_Interpretation_rules"><span>I.1</span></a>Interpretation rules</h2>',
+        '<h2 data-lo-style="Standard"><a id="a_2_2_Plain_outline"><span>2.2</span></a>Plain outline</h2>',
+        '<h2><a id="a__Range_Heading"><span/></a>Range Heading</h2>',
+        '<h1><a id="a_4_Tabinside"><span class="heading_numbering">4</span></a>Tab\tinside</h1>',
+        '<h1><a id="a_2_Fees1note_body"><span class="heading_numbering">2</span></a>Fees</h1>',
+    ))
+    live = [
+        HeadingLabel(3, "1.1.1", "Subsection One"),
+        HeadingLabel(2, "", "Section Alpha"),
+        HeadingLabel(1, "7", "Chapter Two"),
+        HeadingLabel(2, "1.1", "Interpretation rules"),
+        HeadingLabel(2, "", "Plain outline"),
+        HeadingLabel(2, "3.1", "Range Heading"),
+        HeadingLabel(1, "9", "Tab\tinside"),
+        HeadingLabel(1, "Article II.", "Fees1"),
+    ]
+    out = relabel_export_heading_numbers(xhtml, live)
+    matches = list(EXPORT_HEADING_ANCHOR_RE.finditer(out))
+    assert len(matches) == len(live)
+
+    expected = [
+        ("1.1.1", "a_1_1_1_Subsection_One", "<span"),
+        ("", "a__Section_Alpha", "<span"),
+        ("7", "a_7_Chapter_Two", "<span"),
+        ("1.1", "a_1_1_Interpretation_rules", "<span"),
+        ("", "a__Plain_outline", "<span"),
+        ("3.1", "a_3_1_Range_Heading", "<span"),
+        ("9", "a_9_Tabinside", '<span class="heading_numbering"'),
+        ("Article II.", "a_Article_II__Fees1note_body", '<span class="heading_numbering"'),
+    ]
+    for m, (exp_label, exp_id, exp_span) in zip(matches, expected, strict=True):
+        assert (m["label"] or "") == exp_label
+        assert m["id"] == exp_id
+        assert m["span"] == exp_span
+
+
+def test_relabel_export_heading_numbers_matches_non_ascii_visible_text():
+    from plugin.writer.xhtml_style_postprocess import (
+        HeadingLabel,
+        relabel_export_heading_numbers,
+    )
+
+    xhtml = (
+        '<h1 class="P1"><a id="a_2_________"><span>2</span></a>Введение</h1>'
+        '<h1 class="P1"><a id="a_3_________________"><span>3</span></a>Ελληνικά — τέλος</h1>'
+    )
+    live = [
+        HeadingLabel(1, "7", "Введение"),
+        HeadingLabel(1, "8", "Ελληνικά — τέλος"),
+    ]
+    out = relabel_export_heading_numbers(xhtml, live)
+    assert out == (
+        '<h1 class="P1"><a id="a_7_________"><span>7</span></a>Введение</h1>'
+        '<h1 class="P1"><a id="a_8_________________"><span>8</span></a>Ελληνικά — τέλος</h1>'
+    )
+
+
+def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
+    from plugin.writer.xhtml_style_postprocess import (
+        HeadingLabel,
+        relabel_export_heading_numbers,
+    )
+
+    # Frame heading anchor with no live counterpart gets an empty span without shifting later headings;
+    # a live tab-only heading is excluded without shifting.
+    xhtml = (
+        '<h1><a id="a_1_Frame_headingChapter_One"><span>1</span></a>'
+        '<span class="frame"><div><h2><a id="a_0_1_Frame_heading"><span>0.1</span></a>Frame heading</h2></div></span>'
+        'Chapter One</h1>'
+        '<h1><a id="a_4_After_Tab"><span>4</span></a>After Tab</h1>'
+    )
+    live = [
+        HeadingLabel(1, "1", "Chapter One"),
+        HeadingLabel(1, "8", "\t"),
+        HeadingLabel(1, "9", "After Tab"),
+    ]
+    out = relabel_export_heading_numbers(xhtml, live)
+    assert '<a id="a_1_Frame_headingChapter_One"><span>1</span></a>' in out
+    assert '<a id="a__Frame_heading"><span/></a>' in out
+    assert '<a id="a_9_After_Tab"><span>9</span></a>' in out
+
+    # A stray live heading matching no remaining anchor is skipped so later headings stay labelled,
+    # and an unmatched live label is never placed on an unrelated anchor.
+    shifted_xhtml = (
+        '<h1><a id="a_1_Alpha"><span>1</span></a>Alpha</h1>'
+        '<h1><a id="a_2_Beta"><span>2</span></a>Beta</h1>'
+    )
+    resynced_out = relabel_export_heading_numbers(
+        shifted_xhtml,
+        [HeadingLabel(1, "99", "Ghost"), HeadingLabel(1, "1", "Alpha"), HeadingLabel(1, "2", "Beta")],
+    )
+    assert resynced_out == (
+        '<h1><a id="a_1_Alpha"><span>1</span></a>Alpha</h1>'
+        '<h1><a id="a_2_Beta"><span>2</span></a>Beta</h1>'
+    )
+    unmatched_out = relabel_export_heading_numbers(shifted_xhtml, [HeadingLabel(1, "99", "Ghost")])
+    assert unmatched_out == (
+        '<h1><a id="a__Alpha"><span/></a>Alpha</h1>'
+        '<h1><a id="a__Beta"><span/></a>Beta</h1>'
+    )
+
+    # Look-ahead pauses when live[idx] matches a later anchor: a frame heading whose text
+    # contains a later heading's word ("Heading" in "Frame heading") does not steal that label.
+    frame_collision_xhtml = (
+        '<h2><a id="a_0_1_Frame_heading"><span>0.1</span></a>Frame heading</h2>'
+        '<h2><a id="a_1_1_Section_Alpha"><span>1.1</span></a>Section Alpha</h2>'
+        '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
+    )
+    frame_collision_out = relabel_export_heading_numbers(
+        frame_collision_xhtml,
+        [HeadingLabel(2, "1.1", "Section Alpha"), HeadingLabel(2, "1.2", "Heading")],
+    )
+    assert frame_collision_out == (
+        '<h2><a id="a__Frame_heading"><span/></a>Frame heading</h2>'
+        '<h2><a id="a_1_1_Section_Alpha"><span>1.1</span></a>Section Alpha</h2>'
+        '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
+    )
+
+    # A list-heading look-alike whose span text does not match the anchor id prefix stays untouched.
+    lookalike = '<h1><a id="a_2__Services"><span class="T1">Services</span></a></h1>'
+    assert relabel_export_heading_numbers(lookalike, [HeadingLabel(1, "2.", "Services")]) == lookalike
+
+    # A substring-only match yields to a later exact match at the same level.
+    substring_yield_xhtml = (
+        '<h2><a id="a_1_Frame_heading"><span>1</span></a>Frame heading</h2>'
+        '<h2><a id="a_2_Heading"><span>2</span></a>Heading</h2>'
+    )
+    substring_yield_out = relabel_export_heading_numbers(
+        substring_yield_xhtml,
+        [HeadingLabel(2, "1.2", "Heading")],
+    )
+    assert substring_yield_out == (
+        '<h2><a id="a__Frame_heading"><span/></a>Frame heading</h2>'
+        '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
+    )
+
+    # A body heading whose id fold includes an anchored non-heading frame still consumes
+    # when a later duplicate-title heading is already backed by its own live entry.
+    duplicate_title_xhtml = (
+        '<h1><a id="a_1_NoteIntroduction"><span>1</span></a><span class="frame">Note</span>Introduction</h1>'
+        '<h1><a id="a_2_Introduction"><span>2</span></a>Introduction</h1>'
+    )
+    duplicate_title_out = relabel_export_heading_numbers(
+        duplicate_title_xhtml,
+        [HeadingLabel(1, "1", "Introduction"), HeadingLabel(1, "2", "Introduction")],
+    )
+    assert duplicate_title_out == (
+        '<h1><a id="a_1_NoteIntroduction"><span>1</span></a><span class="frame">Note</span>Introduction</h1>'
+        '<h1><a id="a_2_Introduction"><span>2</span></a>Introduction</h1>'
+    )
+
+
+def test_relabelled_read_strips_like_the_filter_read():
+    from plugin.writer.html_import_styles import strip_export_heading_numbers
+    from plugin.writer.xhtml_style_postprocess import (
+        HeadingLabel,
+        relabel_export_heading_numbers,
+    )
+
+    raw_numbered = '<h1><a id="a_1_Definitions"><span class="heading_numbering">1</span></a>Definitions</h1>'
+    raw_empty = '<h1><a id="a__Definitions"><span/></a>Definitions</h1>'
+    labels = ("Article III.", "1.1", 'Art. "3" <x> & y', "Article\xa0I.", "Статья 1.", "第1章", "")
+    for raw in (raw_numbered, raw_empty):
+        expected = strip_export_heading_numbers(raw)
+        for label in labels:
+            relabelled = relabel_export_heading_numbers(raw, [HeadingLabel(1, label, "Definitions")])
+            stripped = strip_export_heading_numbers(relabelled)
+            assert stripped == expected, (label, relabelled, stripped)
+            assert 'id="a_' not in stripped, (label, stripped)
