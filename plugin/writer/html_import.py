@@ -3780,8 +3780,9 @@ def _block_range_replace_flags(
     if whole_paragraphs:
         return _BlockReplacePlan(apply_styles, True, note)
     skip_first, skip_last = not at_start, not at_end
-    # Skip end_fmt while recording: _IsolateInlineImportCursor is a no-op then (no right_mark to
-    # rejoin the tail), and the struck range holds the original tail for Reject to restore.
+    # end_fmt is the tail's format before the clear, for the untracked rejoin only. A recorded
+    # write keeps its struck text, so _rejoin_recorded_tail copies the format of the paragraph it
+    # actually joins away, which is the one Reject All may keep.
     end_fmt = (
         _paragraph_format(rng.getText().createTextCursorByRange(rng.getEnd()))
         if skip_last and not record_changes.is_recording_changes(model)
@@ -3795,6 +3796,34 @@ def _block_range_replace_flags(
     return _BlockReplacePlan(
         apply_styles, False, note, skip_first, skip_last, end_fmt, auto_list_rules
     )
+
+
+def _rejoin_recorded_tail(model: Any, text_obj: Any, tail: Any, *, copy_format: bool) -> None:
+    """Join the host paragraph's tail onto the last imported block of a recorded partial block write.
+
+    ``SwHTMLParser::CallParser`` (sw/source/filter/html/swhtml.cxx) ends block HTML with a paragraph
+    break, so *tail* (the import cursor, which the import leaves right after the imported content)
+    starts a new paragraph and Accept All would keep the tail split off. That break lies inside the
+    agent's own pending insertion, and a deletion by the insertion's author inside it removes the text
+    instead of recording a Delete (``DocumentRedlineManager::PreAppendDeleteRedline``, Insert case,
+    sw/source/core/doc/DocumentRedlineManager.cxx). The join keeps the last imported paragraph and drops
+    the joined-away paragraph's attributes (``sw_GetJoinFlags``, sw/source/core/doc/docedt.cxx). When
+    *copy_format* is true (the replaced range ended inside a paragraph, so the joined-away paragraph
+    holds the host tail), that paragraph's format is copied onto the merged paragraph without recording;
+    Reject All keeps this paragraph when the insertion starts a paragraph, and the copy is then what
+    restores the original format. When the replaced range ended at the paragraph end (*copy_format* is
+    false), the last imported block keeps its own format, matching the untracked path.
+    """
+    after = text_obj.createTextCursorByRange(tail.getStart())
+    if not after.isStartOfParagraph():
+        return
+    fmt = _paragraph_format(after) if copy_format else None
+    if not _delete_preceding_break(after) or fmt is None:
+        return
+    with record_changes.record_changes(model, False):
+        _restore_paragraph_format(
+            after, fmt, set_style=lambda cur, style: _set_para_style_preserving_direct_char(model, cur, style)
+        )
 
 
 def _import_block_range_replace(
@@ -3825,21 +3854,23 @@ def _import_block_range_replace(
                 skip_last_style=plan.skip_last_style,
             )
             # SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx) ends block HTML with a
-            # paragraph break, pushing the host paragraph's surviving tail (marked by right_mark)
-            # onto a new paragraph. Deleting that break rejoins the tail onto the last imported
-            # block. Runs only when not recording: _IsolateInlineImportCursor is a no-op while
-            # recording (right_mark is None) so the struck range carries the original tail for Reject.
+            # paragraph break, pushing the host paragraph's surviving tail onto a new paragraph.
+            # Untracked, right_mark marks the tail and deleting that break rejoins it, restoring
+            # the tail's pre-clear format below. While recording, _IsolateInlineImportCursor does
+            # nothing, and _rejoin_recorded_tail joins at the import cursor and copies the
+            # joined-away paragraph's format only when the replaced range ended inside a paragraph.
             if iso.right_mark is not None and report.added_content:
                 if uno_read(lambda: iso.right_mark.isStartOfParagraph(), False):
-                    join = text_obj.createTextCursorByRange(iso.right_mark.getStart())
-                    if join.goLeft(1, True) and join.getString() in _PARAGRAPH_BREAKS:
-                        join.setString("")
+                    _delete_preceding_break(text_obj.createTextCursorByRange(iso.right_mark.getStart()))
                 if plan.end_fmt is not None:
                     tail_pos = text_obj.createTextCursorByRange(iso.right_mark.getEnd())
+            elif report.added_content and record_changes.is_recording_changes(model):
+                _rejoin_recorded_tail(model, text_obj, cursor, copy_format=plan.skip_last_style)
         # Rejoining the tail leaves the merged last paragraph with the imported block's format, so
         # restore the tail's original style, direct properties, and ListId (like a paste). Skip
         # when the tail stayed in the first imported paragraph (single-paragraph replace keeps the
-        # leading host paragraph). plan.end_fmt is None while recording for the Reject reason above.
+        # leading host paragraph). plan.end_fmt is None while recording, where _rejoin_recorded_tail
+        # copies the joined-away format only when plan.skip_last_style is true.
         if plan.end_fmt is not None and tail_pos is not None:
             first_para = text_obj.createTextCursorByRange(
                 _insert_start_from_anchor(text_obj, first_anchor, cursor).getStart()

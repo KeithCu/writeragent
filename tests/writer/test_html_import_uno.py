@@ -16,6 +16,8 @@ import uno  # noqa: F401
 from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.testing_runner import native_test
 from plugin.framework.uno_context import enum_has_more, execute_dispatch
+from plugin.writer.apply_document_content import ApplyDocumentContent
+from plugin.writer.html_import import insert_content_at_position
 from plugin.tests.testing_utils import (
     TestingFactory,
     linked_logo_for_test,
@@ -4417,7 +4419,7 @@ def test_recorded_partial_block_replace_authors_deletion_separately_uno(ctx: Any
         ]
 
         accept_all_changes(doc, ctx)
-        assert body_texts(doc.getText()) == ["Keep before", "ReA", "B", " me", "Keep after"]
+        assert body_texts(doc.getText()) == ["Keep before", "ReA", "B me", "Keep after"]
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -6988,3 +6990,177 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
     except ToolExecutionError as exc:
         assert exc.code == "OBJECT_IN_REPLACE_RANGE"
     assert doc.getBookmarks().hasByName("BM")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_block_replace_keeps_tail_on_last_block_uno(ctx: Any, doc: Any) -> None:
+    """A recorded partial block search replace joins the surviving tail onto the last new block."""
+    tctx = native_writer_tool_context(doc, ctx)
+    seed = [
+        ("Text body", "Keep before"),
+        ("Quotations", "Replace me now"),
+        ("Text body", "Keep after"),
+    ]
+
+    def _run_write() -> None:
+        seed_styled_body(doc, seed)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="place me", content="<p>A</p><p>B</p>"
+            )
+            assert res.get("status") == "ok", res
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert doc.getRedlines().getCount() > 0
+
+    _run_write()
+    accept_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == [
+        ("Text body", "Keep before"),
+        ("Quotations", "ReA"),
+        ("Quotations", "B now"),
+        ("Text body", "Keep after"),
+    ], body_shape(doc.getText())
+
+    _run_write()
+    reject_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
+
+    _run_write()
+    doc.getUndoManager().undo()
+    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_block_replace_ending_at_paragraph_end_keeps_last_block_style_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded partial block replace ending at a paragraph end keeps the last imported block's style."""
+    tctx = native_writer_tool_context(doc, ctx)
+    seed = [
+        ("Text body", "Keep before"),
+        ("Quotations", "Replace me now"),
+        ("Text body", "Keep after"),
+    ]
+
+    def _run_write() -> None:
+        seed_styled_body(doc, seed)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="me now", content="<p>A</p><h2>B</h2>"
+            )
+            assert res.get("status") == "ok", res
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert doc.getRedlines().getCount() > 0
+
+    _run_write()
+    accept_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == [
+        ("Text body", "Keep before"),
+        ("Quotations", "Replace A"),
+        ("Heading 2", "B"),
+        ("Text body", "Keep after"),
+    ], body_shape(doc.getText())
+
+    _run_write()
+    reject_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
+
+    _run_write()
+    doc.getUndoManager().undo()
+    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_block_selection_from_paragraph_start_rejects_to_original_style_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded block replace of a paragraph-start selection keeps the host style on Accept and Reject."""
+    seed = [
+        ("Text body", "Keep before"),
+        ("Quotations", "Replace me now"),
+        ("Text body", "Keep after"),
+    ]
+
+    def _run_write() -> None:
+        seed_styled_body(doc, seed)
+        text = doc.getText()
+        cur = text.createTextCursorByRange(body_paragraphs(text)[1].getStart())
+        cur.goRight(len("Replace me"), True)
+        doc.getCurrentController().select(cur)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            insert_content_at_position(doc, ctx, "<p>A</p><p>B</p>", "selection")
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert doc.getRedlines().getCount() > 0
+
+    _run_write()
+    accept_all_changes(doc, ctx)
+    assert body_texts(doc.getText()) == ["Keep before", "A", "B now", "Keep after"], body_texts(doc.getText())
+    b_para = body_paragraphs(doc.getText())[2]
+    assert b_para.getPropertyValue("ParaStyleName") == "Quotations", b_para.getPropertyValue("ParaStyleName")
+
+    _run_write()
+    reject_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == seed, body_shape(doc.getText())
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_block_replace_in_numbered_clause_keeps_numbering_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded partial block replace inside a numbered clause keeps continuous numbering on Accept and Reject."""
+    tctx = native_writer_tool_context(doc, ctx)
+    seed = [
+        ("Text body", "First clause"),
+        ("Text body", "Second clause text here"),
+        ("Text body", "Third clause"),
+    ]
+
+    def _labels() -> list[tuple[str, str]]:
+        return [
+            (str(p.getPropertyValue("ListLabelString") or ""), p.getString())
+            for p in body_paragraphs(doc.getText())
+        ]
+
+    def _run_write() -> None:
+        seed_styled_body(doc, seed)
+        text = doc.getText()
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("NumberingStyleName", "Numbering 123")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx, target="search", old_content="clause text", content="<p>A</p><p>B</p>"
+            )
+            assert res.get("status") == "ok", res
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert doc.getRedlines().getCount() > 0
+
+    _run_write()
+    accept_all_changes(doc, ctx)
+    assert _labels() == [
+        ("1.", "First clause"),
+        ("2.", "Second A"),
+        ("3.", "B here"),
+        ("4.", "Third clause"),
+    ], _labels()
+
+    _run_write()
+    reject_all_changes(doc, ctx)
+    assert _labels() == [
+        ("1.", "First clause"),
+        ("2.", "Second clause text here"),
+        ("3.", "Third clause"),
+    ], _labels()
