@@ -403,6 +403,7 @@ class ListParagraphMeta(NamedTuple):
     list_id: str | None = None  # Non-default ListId, or any ListId for an automatic list.
     level: int = 0  # 0-based UNO NumberingLevel (0..9).
     is_number: bool = True  # False for unnumbered entries / list headers (text:list-header).
+    restart: int | None = None  # Explicit restart start-value when FODT omits text:start-value.
 
 
 def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
@@ -1316,6 +1317,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
     _bookmarks: _BookmarkEndTracker
     _restore_tabs: bool
     _li_index: int
+    _li_has_restart: bool
     _list_para_index: int
     _list_ids_ok: bool
     _prev_char: str
@@ -1379,6 +1381,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._bookmarks = _BookmarkEndTracker(bookmark_ranges)
         self._restore_tabs = has_tabs is not False
         self._li_index = 0
+        self._li_has_restart = False
         self._list_para_index = 0
         self._list_ids_ok = True
         self._prev_char = ""
@@ -1577,6 +1580,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
         list_id = None
         list_level = 0
         list_unnumbered = False
+        list_restart: int | None = None
         if in_list:
             idx = self._list_para_index
             self._list_para_index += 1
@@ -1605,6 +1609,18 @@ class _SemanticTransformer(HtmlPassthroughParser):
                         list_id = meta.list_id
                         list_level = meta.level
                         list_unnumbered = not meta.is_number
+                        if meta.restart is not None and not self._li_has_restart:
+                            list_restart = meta.restart
+            self._li_has_restart = False
+        elif (
+            self._list_styles
+            and self._table_depth == 0
+            and suffix is not None
+            and not self._is_named_style(suffix)
+            and self._list_styles.get(suffix) == ""
+            and bool(self._list_styles.get(self._autostyle_parents.get(suffix, "")))
+        ):
+            list_unnumbered = True
         # Strip every paragraph-* and merged-border class (top-level or cell) so it never leaks.
         raw = _strip_class_names(raw)
         if in_list:
@@ -1621,6 +1637,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
             raw = inject_attr(raw, ' data-lo-list-id="%s"' % _html.escape(list_id, quote=True))
         if list_level > 0:
             raw = inject_attr(raw, ' data-lo-list-level="%d"' % list_level)
+        if list_restart is not None:
+            raw = inject_attr(raw, ' data-lo-list-restart="%d"' % list_restart)
         if list_unnumbered:
             raw = inject_attr(raw, ' data-lo-list-unnumbered="true"')
         return raw
@@ -1892,6 +1910,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if t == "li" and self._table_depth == 0:
                 start_val = self._list_restarts.get(self._li_index)
                 self._li_index += 1
+                self._li_has_restart = start_val is not None
                 if start_val is not None:
                     raw = inject_attr(raw, ' data-lo-list-restart="%d"' % start_val)
             self._block_stack.append(_OpenBlock(t, len(self._out), in_list=in_list_parent))
