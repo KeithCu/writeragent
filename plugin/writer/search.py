@@ -321,43 +321,6 @@ def search_results_cap_hint(returned: int, total_count: int) -> str:
     return "Showing %d of %d. Narrow the query. This tool has no offset." % (returned, total_count)
 
 
-_ANNOTATION_SPAN_OPEN_RE = re_mod.compile(
-    r"""<span\b[^>]*\btitle=(?:"annotation"|'annotation')[^>]*>""",
-    re_mod.IGNORECASE,
-)
-_SPAN_TAG_RE = re_mod.compile(r"<(/?)span\b[^>]*>", re_mod.IGNORECASE)
-
-
-def _strip_export_annotations(html: str) -> str:
-    """Remove XHTML-exported annotation spans (which nest inner ``<span>`` elements).
-
-    ``filter/source/xslt/odf2xhtml/export/common/body.xsl`` wraps each comment in
-    ``<span title="annotation">`` with nested ``<span>`` children for author, date, and note.
-    """
-    if "annotation" not in html.lower():
-        return html
-    out: list[str] = []
-    pos = 0
-    while True:
-        match = _ANNOTATION_SPAN_OPEN_RE.search(html, pos)
-        if match is None:
-            out.append(html[pos:])
-            return "".join(out)
-        out.append(html[pos : match.start()])
-        depth = 1
-        scan = match.end()
-        while depth > 0:
-            tag = _SPAN_TAG_RE.search(html, scan)
-            if tag is None:
-                return "".join(out)
-            if tag.group(1):
-                depth -= 1
-            elif not tag.group(0).endswith("/>"):
-                depth += 1
-            scan = tag.end()
-        pos = scan
-
-
 def _fold_cluster(cluster: str, *, case_sensitive: bool, folded: bool) -> str:
     """Canonicalize one non-space text cluster using the shared search-folding rules.
 
@@ -425,7 +388,7 @@ def prepare_old_content(raw: Any) -> str:
     if not text.strip():
         return ""
     if html_import.content_has_markup(text):
-        plain = html_import.plain_text_if_markup(_strip_export_annotations(text))
+        plain = html_import.plain_text_if_markup(text)
     else:
         plain = text
     plain = xhtml_post.decode_backslash_entities(plain)
@@ -440,7 +403,7 @@ def plain_old_content_for_diff(raw: Any) -> str:
     if not text.strip():
         return ""
     if html_import.content_has_markup(text):
-        return normalize_linebreaks(html_import.plain_text_if_markup(_strip_export_annotations(text)))
+        return normalize_linebreaks(html_import.plain_text_if_markup(text))
     return normalize_linebreaks(text).strip("\n")
 
 
