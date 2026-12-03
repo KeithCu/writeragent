@@ -984,3 +984,85 @@ def test_editor_shell_save_during_run_keeps_stop_button_until_run_reply(save_rep
         {"labelAfterSave": "Stop"},
         {"labelAfterRun": "Run", "statusAfterRun": "Status: Script executed successfully."},
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize(
+    "run_reply",
+    [
+        '{type: "saved", action: "run", session_id: "s1"}',
+        '{type: "error", action: "run", session_id: "s1", message: "boom"}',
+    ],
+    ids=["run-saved", "run-error"],
+)
+def test_editor_shell_run_reply_does_not_release_requested_save_lock(run_reply: str) -> None:
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "a", session_id: "s1"}});
+        el("btn-run").click();
+        type("ab");
+        await deliver({{type: "request_save", session_id: "s1"}});
+        await deliver({run_reply});
+        type("lost");
+        snap("after_run_reply");
+        await deliver({{type: "error", action: "save", session_id: "s1", message: "x"}});
+        """
+    )
+    assert out["snaps"]["after_run_reply"]["readOnly"] is True
+    assert out["snaps"]["after_run_reply"]["text"] == "ab"
+    assert out["readOnly"] is False
+    assert out["runLabel"] == "Run"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_unnamed_save_during_run_forgets_run_snapshot() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "x", session_id: "s1"});
+        type("A");
+        el("btn-run").click();
+        type("B");
+        el("btn-save").click();
+        await deliver({type: "saved", action: "save", session_id: "s1"});
+        type("A");
+        await deliver({type: "saved", action: "run", session_id: "s1"});
+        """
+    )
+    assert out["dirty"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_named_save_during_run_forgets_run_snapshot() -> None:
+    sections_a = [{"id": "user", "title": "My Scripts", "scripts": {"A": "a0"}}]
+    sections_b1 = [{"id": "user", "title": "My Scripts", "scripts": {"A": "B1"}}]
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "a0", selected_script_name: "A", session_id: "s1"}});
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_a)}, selected_script_name: "A"}});
+        type("A1");
+        el("btn-run").click();
+        type("B1");
+        el("btn-save").click();
+        await deliver({{type: "scripts_list", session_id: "s1", sections: {json.dumps(sections_b1)}, selected_script_name: "A"}});
+        type("A1");
+        await deliver({{type: "saved", action: "run", session_id: "s1"}});
+        """,
+        include_scripts_manager=True,
+    )
+    assert out["dirty"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_run_reply_before_failed_save_stays_dirty() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "x", session_id: "s1"});
+        type("A");
+        el("btn-run").click();
+        type("B");
+        el("btn-save").click();
+        await deliver({type: "saved", action: "run", session_id: "s1"});
+        await deliver({type: "error", action: "save", session_id: "s1", message: "save failed"});
+        """
+    )
+    assert out["dirty"] is True

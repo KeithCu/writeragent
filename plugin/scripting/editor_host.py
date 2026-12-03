@@ -894,7 +894,7 @@ class PersistentEditor:
             with self._save_lock:
                 # A deferred Run delivers on a later UI turn. A newer save of
                 # the same action replaces this token, so a late result must not clear dirty;
-                # a Save during a Run has its own token and the shell re-sends dirty if the buffer changed since the run.
+                # after a Save during a Run, the shell keeps its own dirty state, so the Run reply cannot mark a changed buffer clean.
                 if self._save_superseded(action, token):
                     return
                 if payload.get("type") == "saved" or payload.get("ok"):

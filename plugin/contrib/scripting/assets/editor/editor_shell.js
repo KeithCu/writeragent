@@ -339,7 +339,10 @@
                 if (!msg.action || msg.action === "run") {
                   setRunButtonRunning(false);
                 }
-                setSavePendingLoad(false);
+                // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
+                if (msg.action !== "run") {
+                  setSavePendingLoad(false);
+                }
                 var dataInput = getDataBindingInput();
                 var plainBox = getPlainTextCheckbox();
                 var codeKept = getEditorCode() === lastSaveCode;
@@ -373,7 +376,10 @@
                 if (!msg.action || msg.action === "run") {
                   setRunButtonRunning(false);
                 }
-                setSavePendingLoad(false);
+                // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
+                if (msg.action !== "run") {
+                  setSavePendingLoad(false);
+                }
                 setStatus(formatErrorMessage(msg), "error");
                 if (editor && Array.isArray(msg.markers)) {
                   editor.setMarkers(msg.markers);
@@ -412,7 +418,8 @@
         applyUiChrome();
       }
     },
-    lockForRequestedSave: lockForRequestedSave
+    lockForRequestedSave: lockForRequestedSave,
+    forgetRunSnapshot: forgetRunSnapshot
   };
 
   function rememberSent(code) {
@@ -421,6 +428,13 @@
     lastSaveCode = code;
     lastSaveDataBinding = input ? input.value : "";
     lastSavePlain = !!plainEl && plainEl.checked;
+  }
+
+  // A Save sent during a Run replaces what is stored, so the Run's reply must not mark the buffer clean by matching the Run's text.
+  function forgetRunSnapshot() {
+    if (runInFlight) {
+      lastSaveCode = null;
+    }
   }
 
   document.getElementById("btn-run").addEventListener("click", function () {
@@ -444,6 +458,7 @@
     var code = getEditorCode();
     if (window.pywebview && window.pywebview.api) {
       if (currentMode === "run_script" && window.pywebview.api.notify_save_script) {
+        forgetRunSnapshot();
         window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget);
         lockForRequestedSave();
         setStatus(t("saving", "Saving…"), "");
