@@ -158,7 +158,10 @@ def test_validate_sandbox_ast_allows_future_and_collections_abc() -> None:
     assert validate_sandbox_ast(ast.parse("from __future__ import annotations\nresult = 1\n"), imports) is None
     assert validate_sandbox_ast(ast.parse("import collections.abc\n"), imports) is None
     assert validate_sandbox_ast(ast.parse("from collections.abc import Mapping\n"), imports) is None
-    assert validate_sandbox_ast(ast.parse("import subprocess\n"), ["*"]) == ("Import of subprocess is not allowed.", None)
+    assert validate_sandbox_ast(ast.parse("import subprocess\n"), ["*"]) == (
+        "Import of subprocess is not allowed on line 1.",
+        1,
+    )
 
 
 def test_recursion_error_is_parse_error() -> None:
@@ -262,9 +265,18 @@ def test_blocked_entries_fit_cache_key() -> None:
 
 def test_validate_sandbox_ast_rejects_importfrom_forbidden_dunder() -> None:
     imports = list(BASE_BUILTIN_MODULES)
-    assert validate_sandbox_ast(ast.parse("from re import __loader__"), imports) == ("Forbidden access to dunder attribute: __loader__", None)
-    assert validate_sandbox_ast(ast.parse("from re import __spec__"), imports) == ("Forbidden access to dunder attribute: __spec__", None)
-    assert validate_sandbox_ast(ast.parse("from re import __dict__"), imports) == ("Forbidden access to dunder attribute: __dict__", None)
+    assert validate_sandbox_ast(ast.parse("from re import __loader__"), imports) == (
+        "Forbidden access to dunder attribute: __loader__ on line 1.",
+        1,
+    )
+    assert validate_sandbox_ast(ast.parse("from re import __spec__"), imports) == (
+        "Forbidden access to dunder attribute: __spec__ on line 1.",
+        1,
+    )
+    assert validate_sandbox_ast(ast.parse("from re import __dict__"), imports) == (
+        "Forbidden access to dunder attribute: __dict__ on line 1.",
+        1,
+    )
     assert validate_sandbox_ast(ast.parse("from re import __version__"), imports) is None
     assert validate_sandbox_ast(ast.parse("from collections.abc import Mapping"), imports) is None
 
@@ -388,22 +400,34 @@ def test_import_failure_messages_short_and_hide_blocklist():
     token = SANDBOX_BLOCKED_MODULES.set(frozenset({"os"}))
     try:
         err_import = validate_sandbox_ast(ast.parse("import os"), allowed)
-        assert err_import == ("Import of os is not allowed.", None)
+        assert err_import == ("Import of os is not allowed on line 1.", 1)
         assert "duckdb" not in err_import[0]
         assert "Authorized imports" not in err_import[0]
 
         err_from = validate_sandbox_ast(ast.parse("from os import path"), allowed)
-        assert err_from == ("Import from os is not allowed.", None)
+        assert err_from == ("Import from os is not allowed on line 1.", 1)
         assert "duckdb" not in err_from[0]
         assert "Authorized imports" not in err_from[0]
     finally:
         SANDBOX_BLOCKED_MODULES.reset(token)
 
     err_rel = validate_sandbox_ast(ast.parse("from . import helper"), allowed)
-    assert err_rel == ("Relative imports are not allowed.", None)
+    assert err_rel == ("Relative imports are not allowed on line 1.", 1)
 
     err_rel_dotted = validate_sandbox_ast(ast.parse("from .numpy import foo"), allowed)
-    assert err_rel_dotted == ("Relative imports are not allowed.", None)
+    assert err_rel_dotted == ("Relative imports are not allowed on line 1.", 1)
+
+
+def test_import_and_dunder_refusals_include_line_numbers_and_context() -> None:
+    imports = list(BASE_BUILTIN_MODULES)
+    cases = (
+        ("x = 1\nimport subprocess", "Import of subprocess is not allowed on line 2.\nimport subprocess"),
+        ("x = 1\nfrom subprocess import run", "Import from subprocess is not allowed on line 2.\nfrom subprocess import run"),
+        ("x = 1\nfrom . import helper", "Relative imports are not allowed on line 2.\nfrom . import helper"),
+        ("x = 1\nx.__code__", "Forbidden access to dunder attribute: __code__ on line 2.\nx.__code__"),
+    )
+    for code, expected in cases:
+        assert get_hot_entry(code, imports).error == expected
 
 
 def test_blocked_statement_context_uses_python_physical_lines() -> None:
