@@ -3128,11 +3128,7 @@ def _direct_para_values(para: Any, names: Sequence[str]) -> dict[str, Any]:
     Every name must exist on *para*: ``getPropertyStates`` rejects the whole batch otherwise.
     """
     names = tuple(names)
-    direct = (
-        tuple(n for n, st in zip(names, para.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
-        if names
-        else ()
-    )
+    direct = tuple(n for n, st in zip(names, para.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
     kept = dict(zip(direct, para.getPropertyValues(direct))) if direct else {}
     # Solid fill lives in XATTR_FILL* (see set_paragraph_background); store it once under ParaBackColor.
     if para.getPropertyValue("FillStyle").value == "SOLID":
@@ -4012,17 +4008,18 @@ def _import_block_range_replace(
                 _restore_paragraph_format(model, tail_para, plan.end_fmt)
         # The inner whole paragraphs of a partial replace are new paragraphs; the first and last
         # keep the host's head and the rejoined tail, which the code above already handles.
-        first_host = plan.hosts[0] if plan.hosts else None
-        _restore_host_para_props(
-            model,
-            text_obj,
-            first_anchor,
-            cursor,
-            (None, *plan.hosts[1:-1], None),
-            content,
-            stamped=first_host.props if first_host is not None else {},
-            host_reused=False,
-        )
+        if len(plan.hosts) > 2:
+            first_host = plan.hosts[0]
+            _restore_host_para_props(
+                model,
+                text_obj,
+                first_anchor,
+                cursor,
+                (None, *plan.hosts[1:-1], None),
+                content,
+                stamped=first_host.props if first_host is not None else {},
+                host_reused=False,
+            )
     if plan.note:
         report.style_skips.append(plan.note)
     return report
@@ -4303,6 +4300,10 @@ def replace_full_document(
             else None
         )
         trailing = _sections_at(cursor) if recording else []
+        # Snapshot before the untracked leading/trailing paragraphs below so the element count matches the old body.
+        whole_body = text.createTextCursor()
+        whole_body.gotoEnd(True)
+        hosts = _host_paragraphs(whole_body)
         # The deletion has to start and end outside any section: a section is removed only when it is
         # enclosed whole, and SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a
         # recorded deletion whose ends lie in different sections, so nothing or only part is struck.
@@ -4311,9 +4312,6 @@ def replace_full_document(
         # LibreOffice cannot track a paragraph next to a section boundary; Reject keeps these
         # paragraphs. Created inline: a held SwXParagraph breaks later enumeration
         # (SwXParagraph::attachToText).
-        whole_body = text.createTextCursor()
-        whole_body.gotoEnd(True)
-        hosts = _host_paragraphs(whole_body)
         with record_changes.record_changes(model, False):
             if leading and first is not None:
                 page_style = first.getPropertyValue("PageDescName")

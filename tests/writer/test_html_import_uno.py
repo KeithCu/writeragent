@@ -7408,6 +7408,27 @@ def test_multi_block_search_keeps_later_paragraph_props_uno(ctx: Any, doc: Any) 
     assert paras[2].getPropertyValue("BreakType").value == "PAGE_BEFORE"
     assert doc.getCurrentController().getPropertyValue("PageCount") == expected_pages
 
+    # 4. First block changes style (keep_layout=False): Alpha switches to Heading 2 without keeping
+    # its old direct prop, while Bravo still keeps its full snapshot.
+    expected_bravo = _seed_direct_props_body(doc)
+    body_paragraphs(text)[0].setPropertyValue("ParaWidows", 3)
+    read_blocks = _html_blocks(GetDocumentContent().execute(tctx, scope="full")["content"])
+    reheaded = "\n".join(
+        ['<h2 data-lo-style="Heading2">Alpha clause.</h2>', read_blocks[1].replace("details", "updated"), read_blocks[2]]
+    )
+    res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_three, content=reheaded)
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Alpha clause.",
+        "Bravo clause with updated.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
+    assert paras[0].getPropertyValue("ParaStyleName") == "Heading 2"
+    assert paras[0].getPropertyState("ParaWidows").value != "DIRECT_VALUE"
+    assert _direct_props_snapshot(paras[1]) == expected_bravo
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
@@ -7452,21 +7473,47 @@ def test_partial_selection_write_keeps_inner_paragraph_props_uno(ctx: Any, doc: 
 
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
+
+    def _select_partial() -> None:
+        paras = body_paragraphs(text)
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        sel.goRight(1, False)
+        end_cur = text.createTextCursorByRange(paras[3].getEnd())
+        end_cur.goLeft(1, False)
+        sel.gotoRange(end_cur.getStart(), True)
+        doc.getCurrentController().select(sel)
+
+    # 1. Track Changes off.
     expected_bravo = _seed_direct_props_body(doc)
-
-    paras = body_paragraphs(text)
-    sel = text.createTextCursorByRange(paras[0].getStart())
-    sel.goRight(1, False)
-    end_cur = text.createTextCursorByRange(paras[3].getEnd())
-    end_cur.goLeft(1, False)
-    sel.gotoRange(end_cur.getStart(), True)
-    doc.getCurrentController().select(sel)
-
+    _select_partial()
     read_res = GetDocumentContent().execute(tctx, scope="selection")
     assert read_res.get("status") == "ok", read_res
     res = ApplyDocumentContent().execute(tctx, target="selection", content=read_res["content"])
     assert res.get("status") == "ok", res
     assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
+
+    # 2. Track Changes on + Accept All / Reject All.
+    for resolve, expected_bravo_text in (
+        (accept_all_changes, "Bravo clause with updated."),
+        (reject_all_changes, "Bravo clause with details."),
+    ):
+        expected_bravo = _seed_direct_props_body(doc)
+        _select_partial()
+        read_res = GetDocumentContent().execute(tctx, scope="selection")
+        assert read_res.get("status") == "ok", read_res
+        updated = read_res["content"].replace("details", "updated")
+        with review_mode("record"):
+            res = ApplyDocumentContent().execute(tctx, target="selection", content=updated)
+            assert res.get("status") == "ok", res
+        resolve(doc, ctx)
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == [
+            "Alpha clause.",
+            expected_bravo_text,
+            "Charlie clause.",
+            "Delta clause.",
+        ]
+        assert _direct_props_snapshot(paras[1]) == expected_bravo
 
 
 @native_test
