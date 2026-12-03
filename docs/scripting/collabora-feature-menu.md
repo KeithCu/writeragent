@@ -21,10 +21,10 @@ And **`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that
 | **3. Geometric Recalc Order** | Calc | Opt-in row-major ordering for Shared Kernel `=PY()` cells; proposed dual-layer C++ DAG + inhibit gate for Online |
 | **4. Local OCR & Layout Extraction** | Writer, Calc, Draw, Impress | **Working prototype** in LibrePy (`plugin/vision/`): Docling/PaddleOCR extracts text & structured HTML tables from embedded images |
 | **5. Script Authoring, CodeMirror & Diagnostic Sidebar** | Calc, Writer, Draw | **Working prototypes** (not yet on Gerrit): CodeMirror 6 editor, Python Diagnostic Sidebar, document-embedded & init scripts |
-| **6. `writeragent_api.py` (`wa.*`)** | Calc, Writer, Draw | 36+ Pythonic object proxies (`wa.writer`, `wa.calc`, `wa.chart`, `wa.table`, …) generated from LLM tool schemas |
-| **7. Trusted Domain Helpers** | Calc, Writer | 40+ curated helpers for EDA, Viz, Forecasting, Optimization, Quant, SymPy, Pint Units, NLP, DuckDB SQL |
-| **8. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 250+ Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
-| **9. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
+| **6. Trusted Domain Helpers** | Calc, Writer | 40+ curated helpers for EDA, Viz, Forecasting, Optimization, Quant, SymPy, Pint Units, NLP, DuckDB SQL |
+| **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 250+ Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
+| **8. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
+| **9. `writeragent_api.py` (`wa.*`)** | Calc, Writer, Draw | 36+ Pythonic object proxies (`wa.writer`, `wa.calc`, `wa.chart`, `wa.table`, …) generated from LLM tool schemas |
 | **10. Hybrid FTS5 + Embeddings Search** | All (folder) | Local `corpus.db` combining SQLite FTS5 keyword search and `sqlite-vec` semantic search with RRF fusion |
 | **11. Excel Python Compatibility** | Calc | State of parity: what runs as-is vs. the long tail of `xl()`, pre-imports, object cards, and co-volatility |
 
@@ -172,29 +172,7 @@ LibrePy includes a dedicated **Calc Python Sidebar** (`LibrePy` deck) that gives
 
 ---
 
-## 6. Document Automation API (`writeragent_api.py` / `wa.*`)
-
-**Why a new API is required:** Because NumPy and the scientific stack run in a **separate Python process** (a local user venv on desktop, or the out-of-kit Compute Service container in Online), LibreOffice's existing in-process **PyUNO** APIs (`XTextDocument`, etc.) do not exist in the NumPy process so cannot be exposed to user scripts.
-
-**Where this API came from:** Rather than inventing a second document model from scratch, `plugin/scripting/writeragent_api.py` (`import writeragent as wa`) is **auto-generated from the tool schemas that WriterAgent exposes to LLMs** (`scripts/generate_tool_proxies.py`). Because LLM tools are already designed as coarse-grained, JSON/dict-friendly, document-intent operations (e.g. `wa.calc.write_range`, `wa.chart.upsert`, `wa.table.create`) rather than chatty UNO property calls, they map cleanly onto an out-of-process RPC pipe—and give Python developers a much friendlier, Pythonic API than raw UNO.
-
-*(Note: `wa.*` document mutation is intentionally disabled inside `=PY()` formula recalculation so formulas remain pure and deterministic. In Collabora Online, `wa.*` calls would route through `coolwsd`/kit document commands rather than desktop UNO.)*
-
-### Available `wa.*` Namespaces
-
-| Category | Namespaces | Example Capabilities |
-|---|---|---|
-| **Core Apps** | `wa.writer`, `wa.calc`, `wa.draw`, `wa.document` | Read/write ranges, evaluate formulas, insert HTML/content, search & replace, document metadata |
-| **Navigation & Layout** | `wa.nav`, `wa.page`, `wa.slide`, `wa.sheet` | Go to page, heading children, add/delete/rename sheets & slides, page setup |
-| **Writer Structure** | `wa.table`, `wa.section`, `wa.frame`, `wa.bookmark`, `wa.style`, `wa.field`, `wa.footnote`, `wa.index`, `wa.mail_merge` | Create/style tables, manage bookmarks, TOC/bibliography entries, mail merge runs |
-| **Calc Objects** | `wa.named_range`, `wa.pivot_table`, `wa.conditional_formatting`, `wa.cell_comment`, `wa.sql` | Create named ranges from titles, build pivot tables, conditional formatting rules, cell notes |
-| **Visuals & Math** | `wa.chart`, `wa.image`, `wa.shape`, `wa.math`, `wa.color` | Upsert native LO charts, insert/resize images & shapes, insert math formulas, colour math (`lerp`, `ramp`) |
-| **Review & Forms** | `wa.comment`, `wa.page_comment`, `wa.tracking`, `wa.form`, `wa.placeholder`, `wa.embedded` | List/resolve comments, track changes, form controls, embedded objects |
-| **Utilities** | `wa.design`, `wa.manual`, `wa.memory`, `wa.tool`, `wa.web` | Built-in manual/help, web/tool helpers |
-
----
-
-## 7. Trusted Scientific & Analysis Helpers
+## 6. Trusted Scientific & Analysis Helpers
 
 Rather than forcing users or AI assistants to write 50 lines of boilerplate every time, LibrePy bundles **reviewed, trusted helper modules** inside the scientific venv ([numpy-domains.md](numpy-domains.md)). They accept Calc ranges or Writer text, run against the full C-extension stack, and return compact tables or images.
 
@@ -216,7 +194,7 @@ In Collabora Online, these are straightforward to support because they run **ent
 
 ---
 
-## 8. Calc → `=PY()` Spreadsheet Conversion & `calc.*` Parity Library
+## 7. Calc → `=PY()` Spreadsheet Conversion & `calc.*` Parity Library
 
 For users who prefer Python over nested Calc formulas—or teams migrating complex workbooks—WriterAgent includes two complementary pieces:
 
@@ -228,13 +206,37 @@ For users who prefer Python over nested Calc formulas—or teams migrating compl
    - A library of **250+ Calc/Excel-compatible functions** (`calc.sumif`, `calc.countifs`, `calc.xlookup`, `calc.vlookup`, `calc.index`, `calc.pmt`, `calc.npv`, `calc.workday`, etc.) auto-imported as `calc` inside the Python venv.
    - Keeps converted `=PY()` formulas concise and readable, and gives Python-first spreadsheet authors familiar spreadsheet semantics without re-implementing Excel edge cases.
 
-## 9. Jupyter Notebook (`.ipynb`) Import & Execution in Writer
+---
+
+## 8. Jupyter Notebook (`.ipynb`) Import & Execution in Writer
 
 Jupyter notebooks are linear, flow-based documents—making **LibreOffice Writer** a much more natural host than a spreadsheet grid ([jupyter-notebook-import.md](../writer/jupyter-notebook-import.md)).
 
 - **Native `File → Open` filter (`plugin/notebook/`):** Opens `.ipynb` (nbformat v4) files directly as Writer documents—rendering Markdown headings, lists, blockquotes, links, and inline images into native Writer styles.
 - **Interactive code cells:** Code cells become editable Writer `TextField`s with an in-flow **▶** Run button right beside each cell, plus **Run All**, **Run From Here**, and **Stop** controls.
 - **Shared kernel:** All cells in the document share a per-document `notebook:…` Python session, writing stdout, tracebacks, and rich image outputs (`image/png`, `image/svg+xml`, etc.) directly below the executed cell.
+
+---
+
+## 9. Document Automation API (`writeragent_api.py` / `wa.*`)
+
+**Why a new API is required:** Because NumPy and the scientific stack run in a **separate Python process** (a local user venv on desktop, or the out-of-kit Compute Service container in Online), LibreOffice's existing in-process **PyUNO** APIs (`XTextDocument`, etc.) do not exist in the NumPy process so cannot be exposed to user scripts.
+
+**Where this API came from:** Rather than inventing a second document model from scratch, `plugin/scripting/writeragent_api.py` (`import writeragent as wa`) is **auto-generated from the tool schemas that WriterAgent exposes to LLMs** (`scripts/generate_tool_proxies.py`). Because LLM tools are already designed as coarse-grained, JSON/dict-friendly, document-intent operations (e.g. `wa.calc.write_range`, `wa.chart.upsert`, `wa.table.create`) rather than chatty UNO property calls, they map cleanly onto an out-of-process RPC pipe—and give Python developers a much friendlier, Pythonic API than raw UNO.
+
+*(Note: `wa.*` document mutation is intentionally disabled inside `=PY()` formula recalculation so formulas remain pure and deterministic. In Collabora Online, `wa.*` calls would route through `coolwsd`/kit document commands rather than desktop UNO.)*
+
+### Available `wa.*` Namespaces
+
+| Category | Namespaces | Example Capabilities |
+|---|---|---|
+| **Core Apps** | `wa.writer`, `wa.calc`, `wa.draw`, `wa.document` | Read/write ranges, evaluate formulas, insert HTML/content, search & replace, document metadata |
+| **Navigation & Layout** | `wa.nav`, `wa.page`, `wa.slide`, `wa.sheet` | Go to page, heading children, add/delete/rename sheets & slides, page setup |
+| **Writer Structure** | `wa.table`, `wa.section`, `wa.frame`, `wa.bookmark`, `wa.style`, `wa.field`, `wa.footnote`, `wa.index`, `wa.mail_merge` | Create/style tables, manage bookmarks, TOC/bibliography entries, mail merge runs |
+| **Calc Objects** | `wa.named_range`, `wa.pivot_table`, `wa.conditional_formatting`, `wa.cell_comment`, `wa.sql` | Create named ranges from titles, build pivot tables, conditional formatting rules, cell notes |
+| **Visuals & Math** | `wa.chart`, `wa.image`, `wa.shape`, `wa.math`, `wa.color` | Upsert native LO charts, insert/resize images & shapes, insert math formulas, colour math (`lerp`, `ramp`) |
+| **Review & Forms** | `wa.comment`, `wa.page_comment`, `wa.tracking`, `wa.form`, `wa.placeholder`, `wa.embedded` | List/resolve comments, track changes, form controls, embedded objects |
+| **Utilities** | `wa.design`, `wa.manual`, `wa.memory`, `wa.tool`, `wa.web` | Built-in manual/help, web/tool helpers |
 
 ---
 
