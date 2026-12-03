@@ -261,10 +261,15 @@ def without_userinfo(rest: str, tail: str) -> str:
 # or `\` inside a password are not spanned). Without the lookbehind, each character of a
 # long unbroken run starts a new scan (quadratic time). Path/query masking runs only on
 # http(s)/ws(s) URLs up to whitespace, `"`, `\`, `<`, or `>`, leaving file:// and
-# vnd.sun.star.* paths intact. Apostrophes and closing parens stay allowed; over-masking
-# a log line is acceptable, under-masking is not.
+# vnd.sun.star.* paths intact. Span `<redacted>` placeholders so URLs containing an
+# already-masked known secret still have their trailing path segments and queries masked.
+# Apostrophes and closing parens stay allowed; over-masking a log line is acceptable,
+# under-masking is not.
 _SCHEME_USERINFO_RE = re.compile(r"(?<![a-z0-9+.-])([a-z0-9+.-]+://)([^\s\\/?#]+)@", re.IGNORECASE)
-_SCHEME_URL_RE = re.compile(r"(?:https?|wss?)://[^\s\"\\<>]+", re.IGNORECASE)
+_SCHEME_URL_RE = re.compile(
+    rf"(?:https?|wss?)://(?:{re.escape(LOG_REDACT_SECRET_PLACEHOLDER)}|[^\s\"\\<>])+",
+    re.IGNORECASE,
+)
 _QUERY_CREDENTIAL_RE = re.compile(r"([?&])([a-zA-Z0-9_.-]+)=([^&\s\"\\<>#]+)")
 
 
@@ -344,6 +349,8 @@ def redact_known_secrets_in_text(text: str) -> str:
 
 def redact_log_text(text: str) -> str:
     """Mask secret key/value pairs, URL credentials/queries, and known secrets in *text*."""
+    # Known secrets first: pattern passes stop at delimiters and would mask only a prefix,
+    # hiding the rest from exact matching; _SCHEME_URL_RE spans <redacted> for trailing segments.
     text = redact_known_secrets_in_text(text)
     text = redact_secret_pairs_in_text(text)
     return redact_url_credentials_in_text(text)

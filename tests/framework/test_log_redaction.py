@@ -204,6 +204,19 @@ def test_redact_log_text_known_secret_with_delimiter() -> None:
     assert "cdefgh12345" not in redacted
 
 
+def test_redact_log_text_known_secret_in_url_path_and_query() -> None:
+    register_known_secret("KnownKey12345")
+    path_out = redact_log_text("GET https://api.x.com/bot/KnownKey12345/sessions/AbCdEf123456XyZ789qq")
+    assert "KnownKey12345" not in path_out
+    assert "AbCdEf123456XyZ789qq" not in path_out
+    assert path_out == "GET https://api.x.com/bot/<redacted>/sessions/<redacted>"
+
+    query_out = redact_log_text("https://api.x.com/v1/run?key=KnownKey12345&session=AbCdEf123456XyZ789")
+    assert "KnownKey12345" not in query_out
+    assert "AbCdEf123456XyZ789" not in query_out
+    assert query_out == "https://api.x.com/v1/run"
+
+
 def test_redact_urls_in_text() -> None:
     text = "Tunnel ready (running at http://bore.pub:9999/mcp.) and https://xyz.trycloudflare.com/mcp"
     redacted = redact_urls_in_text(text)
