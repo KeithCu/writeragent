@@ -10,6 +10,7 @@ import pytest
 from plugin.framework.log_redaction import (
     RedactingFormatter,
     is_secret_key,
+    redact_log_text,
     redact_secret_pairs_in_text,
     redact_urls_in_text,
     register_known_secret,
@@ -127,9 +128,48 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
         '{"max_tokens": 1024, "has_password": true, "password": null}',
         '{"password": {"type": "string", "description": "Section password"}}',
         "The user set the password to hunter2 in prose.",
+        "The bearer of bad news arrived.",
+        "Authorization is required for this endpoint.",
+        "Authorization: failed",
+        "passwordless=true max_tokens=1024 tokenizer=cl100k model=latest",
+        "if password == 'expected':",
     ]
     for text in cases:
         assert redact_secret_pairs_in_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("raw", "hidden", "expected"),
+    [
+        ("Authorization: Bearer sk-secret-1234", "sk-secret-1234", "Authorization: Bearer <redacted>"),
+        (
+            "HTTP 401 on GET /v1: authorization: bearer eyJ.eyJ.sig== (retrying)",
+            "eyJ.eyJ.sig==",
+            "HTTP 401 on GET /v1: authorization: bearer <redacted> (retrying)",
+        ),
+        (
+            '{"error": "Proxy-Authorization: Bearer tok-999\\nfailed"}',
+            "tok-999",
+            '{"error": "Proxy-Authorization: Bearer <redacted>\\nfailed"}',
+        ),
+        ("password=hunter2", "hunter2", "password=<redacted>"),
+        (
+            "Connecting user=alice db_password=s3cr3t, host=localhost; api_key=sk-99",
+            "s3cr3t",
+            "Connecting user=alice db_password=<redacted>, host=localhost; api_key=<redacted>",
+        ),
+        (
+            'auth failed (password="my pass")',
+            "my pass",
+            'auth failed (password="<redacted>")',
+        ),
+    ],
+)
+def test_redact_log_text_bearer_and_bare_kv(raw: str, hidden: str, expected: str) -> None:
+    redacted = redact_log_text(raw)
+    assert hidden not in redacted
+    assert redacted == expected
+    assert redact_log_text(redacted) == redacted
 
 
 def test_redact_urls_in_text() -> None:

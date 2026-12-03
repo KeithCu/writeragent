@@ -87,16 +87,32 @@ _CLOSING_QUOTE_RES = {
     "'": re.compile(r"(?<!\\)(\\*)'"),
 }
 _AFTER_VALUE_RE = re.compile(r"""\s*(?:[,}\])"']|\\n|$)""")
+_BEARER_HEADER_RE = re.compile(
+    r"""\b(Authorization\s*:\s*Bearer\s+)([^\s,;'"\\<>\]})]+)""",
+    re.IGNORECASE,
+)
+# Bare key=value pairs (skipping URL query params preceded by ? or & and comparisons like ==).
+_BARE_SECRET_KV_RE = re.compile(
+    r"""(?<![a-zA-Z0-9_.\-?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})(?<![=!<>])=(?!=)(?:(["'])([^"'\n]*)\2|([^\s,;'"\\<>\]})]+))"""
+)
+
+
+def _mask_bare_secret_kv(match: re.Match[str]) -> str:
+    key = match.group(1)
+    if not is_secret_key(key):
+        return match.group(0)
+    quote = match.group(2) or ""
+    return f"{key}={quote}{LOG_REDACT_SECRET_PLACEHOLDER}{quote}"
 
 
 def redact_secret_pairs_in_text(text: str) -> str:
-    """Mask the values of secret-named keys in JSON or Python-repr text, at any escape depth.
+    """Mask secret-named key/value pairs and unquoted Bearer headers in log text.
 
-    Log lines hold tool arguments as text (raw argument strings, sub-agent replay
-    messages, error text), where redact_sensitive_payload_for_log cannot see the keys.
-    Separate from redact_sensitive_payload_for_log because approval cards round-trip
-    that function's output through restore_masked, so a partly masked string could be
-    sent to the remote server. An unterminated value is masked to the end of the text.
+    Handles JSON/Python-repr pairs at any escape depth, unquoted ``Authorization: Bearer <tok>``
+    headers, and bare ``key=value`` pairs (such as ``password=value``). Separate from
+    redact_sensitive_payload_for_log because approval cards round-trip that function's output
+    through restore_masked, so a partly masked string could be sent to the remote server.
+    An unterminated quoted value is masked to the end of the text.
     """
     if not _SECRET_KEY_WORD_RE.search(text):
         return text
@@ -124,7 +140,9 @@ def redact_secret_pairs_in_text(text: str) -> str:
         out.append(text[pos : m.end()] + LOG_REDACT_SECRET_PLACEHOLDER)
         pos = at = stop
     out.append(text[pos:])
-    return "".join(out)
+    result = "".join(out)
+    result = _BEARER_HEADER_RE.sub(rf"\1{LOG_REDACT_SECRET_PLACEHOLDER}", result)
+    return _BARE_SECRET_KV_RE.sub(_mask_bare_secret_kv, result)
 
 
 _URL_RE = re.compile(r"https?://\S+")
