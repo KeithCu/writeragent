@@ -402,6 +402,13 @@ def undo_unavailable_user_message() -> str:
     )
 
 
+def undo_unavailable_user_text(exc: BaseException) -> str | None:
+    """Return dialog text when *exc* is UNDO_UNAVAILABLE, else None."""
+    if isinstance(exc, ToolExecutionError) and exc.code == "UNDO_UNAVAILABLE":
+        return undo_unavailable_user_message()
+    return None
+
+
 def undo_unavailable_error(what: str = "this content edit") -> ToolExecutionError:
     """The UNDO_UNAVAILABLE error when LibreOffice is not recording undo for the document."""
     return ToolExecutionError(undo_unavailable_message(what), code="UNDO_UNAVAILABLE")

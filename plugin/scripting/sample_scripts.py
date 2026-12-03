@@ -10,7 +10,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from plugin.framework.doc_type import DocumentType, get_document_type
-from plugin.scripting import host_rpc
+from plugin.scripting import host_tool_call
 from plugin.scripting.domain_registry import PICKER_WIRING, SCRIPT_ORIGIN_SAMPLES, picker_display_name
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ _SUPPORTED_DOC_TYPES = frozenset((DocumentType.WRITER, DocumentType.CALC, Docume
 
 def supports_samples_manual(doc: Any) -> bool:
     """True when Run Python Script should expose Samples for *doc*."""
-    if host_rpc.writeragent_api_module() is None:
+    if host_tool_call.writeragent_api_module() is None:
         return False
     # In Calc the samples draw from the active sheet's drawing origin on a left-to-right sheet (top-left of A1), the same as page origin in Draw.
     return get_document_type(doc) in _SUPPORTED_DOC_TYPES

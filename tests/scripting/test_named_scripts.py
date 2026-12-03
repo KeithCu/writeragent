@@ -488,6 +488,28 @@ def test_attach_binds_librepy_namespace_stub():
     assert ns.doc._executor is exe
 
 
+def test_attach_uses_writeragent_api_module_helper(monkeypatch):
+    import sys
+
+    from plugin.scripting import writeragent_api
+    from plugin.scripting import writeragent_namespace as ns
+    from plugin.scripting.named_scripts import ScriptLibrary, attach_named_script_libraries
+    from plugin.scripting.venv.venv_sandbox import _new_executor
+
+    monkeypatch.delitem(sys.modules, "writeragent", raising=False)
+    exe = _new_executor(build_sandbox_policy())
+    sentinel = object()
+    writeragent_api.scripts = sentinel  # type: ignore[attr-defined]
+    try:
+        with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None):
+            attach_named_script_libraries(exe)
+        assert isinstance(ns.scripts, ScriptLibrary)
+        assert writeragent_api.scripts is sentinel  # type: ignore[attr-defined]
+    finally:
+        if getattr(writeragent_api, "scripts", None) is sentinel:
+            delattr(writeragent_api, "scripts")
+
+
 def test_sandbox_import_writeragent_without_api_has_doc():
     """LibrePy: import writeragent is the namespace stub; libraries must still bind."""
     import importlib.util

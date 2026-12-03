@@ -974,3 +974,16 @@ def test_add_undo_action_reuses_action_class_across_calls() -> None:
     a1.undo()
     a2.redo()
     assert calls == ["u1", "r2"]
+
+
+def test_undo_unavailable_user_text_maps_only_undo_unavailable() -> None:
+    from plugin.doc.compound_undo import (
+        undo_unavailable_error,
+        undo_unavailable_user_message,
+        undo_unavailable_user_text,
+    )
+    from plugin.framework.errors import ToolExecutionError
+
+    assert undo_unavailable_user_text(undo_unavailable_error("insert")) == undo_unavailable_user_message()
+    assert undo_unavailable_user_text(ToolExecutionError("other", code="OTHER")) is None
+    assert undo_unavailable_user_text(RuntimeError("boom")) is None

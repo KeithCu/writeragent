@@ -34,7 +34,7 @@ def test_resolve_allowed_tools_librepy_domain_stays_unrestricted():
     """No writeragent_api: a domain string must not disable every tool RPC."""
     from plugin.scripting.host_rpc import domain_proxy_tool_names
 
-    with patch("plugin.scripting.host_rpc.writeragent_api_module", return_value=None):
+    with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None):
         assert domain_proxy_tool_names("writer") is None
         assert resolve_allowed_tools("writer") is None
         assert resolve_allowed_tools("shapes, footnotes, core") is None
@@ -102,7 +102,7 @@ def test_format_script_api_catalog_empty_without_proxy():
     )
 
     _format_script_api_catalog_cached.cache_clear()
-    with patch("plugin.scripting.host_rpc.writeragent_api_module", return_value=None):
+    with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None):
         assert format_script_api_catalog(["shapes_empty_1"]) == ""
         assert format_script_api_help() == "writeragent API proxies are not available in this build."
 
