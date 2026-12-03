@@ -106,26 +106,45 @@ def _write(root: Path, rel: str, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def test_select_pytest_files_adds_tests_that_name_the_module(tmp_path: Path) -> None:
-    _touch(tmp_path, "plugin/a/b/foo.py")
-    _touch(tmp_path, "plugin/pkg/__init__.py")
-    _write(tmp_path, "tests/x/test_import.py", "import plugin.a.b.foo\n")
-    _write(tmp_path, "tests/x/test_from_module.py", "from plugin.a.b.foo import thing\n")
-    _write(tmp_path, "tests/x/test_from_package.py", "from plugin.a.b import (\n    bar,\n    foo,\n)\n")
-    _write(tmp_path, "tests/x/test_patch.py", 'PATCH = "plugin.a.b.foo.helper"\n')
-    _write(tmp_path, "tests/x/test_pkg_users.py", "from plugin.pkg import name\n")
-    _write(tmp_path, "tests/x/test_prefix_only.py", "import plugin.a.b.foobar\nfrom plugin.a.b import foobar\n")
-    _write(tmp_path, "tests/x/test_other_module.py", "from plugin.a.b import bar\n# foo\n")
-    _write(tmp_path, "tests/x/test_import_uno.py", "import plugin.a.b.foo\n")
+def test_select_narrow_ignores_module_importers_and_package_wildcards(tmp_path: Path) -> None:
+    _write(tmp_path, "plugin/draw/__init__.py", "from plugin.draw import shapes\n")
+    _write(tmp_path, "plugin/draw/shapes.py", "def add():\n    return 1\n")
+    _write(tmp_path, "plugin/draw/placeholders.py", "from plugin.draw.shapes import add\n")
+    _write(tmp_path, "plugin/calc/__init__.py", "x = 1\n")
+    _write(tmp_path, "plugin/writer/__init__.py", "x = 1\n")
 
-    selected = tst.select_pytest_files(["plugin/a/b/foo.py", "plugin/pkg/__init__.py"], repo_root=tmp_path)
-    assert selected == [
-        "tests/x/test_from_module.py",
-        "tests/x/test_from_package.py",
-        "tests/x/test_import.py",
-        "tests/x/test_patch.py",
-        "tests/x/test_pkg_users.py",
+    _write(tmp_path, "tests/draw/test_shapes.py", "import plugin.draw.shapes\n")
+    _write(tmp_path, "tests/draw/test_shapes_uno.py", "import plugin.draw.shapes\n")
+    _write(tmp_path, "tests/draw/test_draw_shapes_extra.py", "from plugin.draw.shapes import add\n")
+    _write(tmp_path, "tests/draw/test_draw_tables.py", "import plugin.draw.tables\n")
+    _write(tmp_path, "tests/draw/test_draw_uno.py", "from plugin.draw.shapes import add\n")
+    _write(tmp_path, "tests/draw/test_draw_forms_uno.py", "from plugin.draw.shapes import add\n")
+    _write(tmp_path, "tests/draw/test_placeholders.py", "import plugin.draw.placeholders\n")
+    _write(tmp_path, "tests/draw/test_placeholders_uno.py", "import plugin.draw.placeholders\n")
+    _write(tmp_path, "tests/framework/test_tool.py", 'PATCH = "plugin.draw.shapes.add"\n')
+    _write(tmp_path, "tests/calc/test_calc_utils.py", "import plugin.calc.utils\n")
+    _write(tmp_path, "tests/calc/test_calc_uno.py", "import plugin.calc.cells\n")
+    _write(tmp_path, "tests/calc/test_calc_analysis_uno.py", "import plugin.calc.analysis\n")
+    _write(tmp_path, "tests/writer/test_writer_module_registration.py", "import plugin.writer\n")
+    _write(tmp_path, "tests/notebook/test_writer_importer_uno.py", "import plugin.writer.search\n")
+
+    assert tst.select_pytest_files(["plugin/draw/shapes.py"], repo_root=tmp_path) == [
+        "tests/draw/test_shapes.py",
     ]
+    assert tst.select_uno_files(["plugin/draw/shapes.py"], repo_root=tmp_path) == [
+        "tests/draw/test_shapes_uno.py",
+    ]
+    # Package __init__.py selects only exact test_<pkg>[_uno].py, not domain-wide test_<pkg>_*.py.
+    assert tst.select_pytest_files(["plugin/draw/__init__.py"], repo_root=tmp_path) == []
+    assert tst.select_uno_files(["plugin/draw/__init__.py"], repo_root=tmp_path) == [
+        "tests/draw/test_draw_uno.py",
+    ]
+    assert tst.select_pytest_files(["plugin/calc/__init__.py"], repo_root=tmp_path) == []
+    assert tst.select_uno_files(["plugin/calc/__init__.py"], repo_root=tmp_path) == [
+        "tests/calc/test_calc_uno.py",
+    ]
+    assert tst.select_pytest_files(["plugin/writer/__init__.py"], repo_root=tmp_path) == []
+    assert tst.select_uno_files(["plugin/writer/__init__.py"], repo_root=tmp_path) == []
 
 
 def test_select_pytest_files_maps_data_files_by_name(tmp_path: Path) -> None:
@@ -331,63 +350,25 @@ def test_main_uno_print_filter_empty_stdout_when_nothing_maps(
     assert "no matching UNO files" in captured.err
 
 
-def test_select_pytest_files_follows_one_hop_and_relative_imports_and_skips_deferred_or_harness(
+def test_select_does_not_expand_importers_and_keeps_direct_test_edits(
     tmp_path: Path,
 ) -> None:
     _write(tmp_path, "plugin/a/helper.py", "def fn():\n    return 1\n")
     _write(tmp_path, "plugin/a/consumer.py", "from .helper import fn\n")
-    _write(tmp_path, "plugin/b/second_hop.py", "from plugin.a import consumer\n")
-    _write(tmp_path, "plugin/b/lazy.py", "def run():\n    from plugin.a import helper\n")
-    _write(tmp_path, "plugin/b/cycle_a.py", "from plugin.b import cycle_b\n")
-    _write(tmp_path, "plugin/b/cycle_b.py", "from plugin.b import cycle_a\n")
-    _write(
-        tmp_path,
-        "plugin/b/type_only.py",
-        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from plugin.a import helper\n",
-    )
-    _write(
-        tmp_path,
-        "plugin/b/type_else.py",
-        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    pass\nelse:\n    from plugin.a import helper\n",
-    )
-    _write(
-        tmp_path,
-        "plugin/pkg/__init__.py",
-        "from plugin.pkg import sibling\n",
-    )
-    _write(tmp_path, "plugin/pkg/sibling.py", "x = 1\n")
-    _write(tmp_path, "plugin/pkg/other_sibling.py", "x = 2\n")
-    _write(tmp_path, "plugin/testing_runner.py", "import plugin.a.helper\n")
-
     _write(tmp_path, "tests/a/test_helper.py", "x = 1\n")
-    _write(tmp_path, "tests/a/test_consumer.py", "x = 1\n")
-    _write(tmp_path, "tests/a/test_names_consumer.py", "import plugin.a.consumer\n")
-    _write(tmp_path, "tests/b/test_second_hop.py", "x = 1\n")
-    _write(tmp_path, "tests/b/test_lazy.py", "x = 1\n")
-    _write(tmp_path, "tests/b/test_cycle_b.py", "x = 1\n")
-    _write(tmp_path, "tests/c/test_type_only.py", "x = 1\n")
-    _write(tmp_path, "tests/c/test_type_else.py", "x = 1\n")
-    _write(tmp_path, "tests/pkg/test_sibling.py", "x = 1\n")
-    _write(tmp_path, "tests/pkg/test_other_sibling.py", "import plugin.pkg.other_sibling\n")
-    _write(tmp_path, "tests/x/test_testing_runner.py", "x = 1\n")
-    _write(tmp_path, "tests/a/test_consumer_uno.py", "x = 1\n")
-    _write(tmp_path, "tests/x/test_unrelated_uno.py", "import plugin.testing_runner\n")
+    _write(tmp_path, "tests/a/test_helper_uno.py", "x = 1\n")
+    _write(tmp_path, "tests/a/test_consumer.py", "import plugin.a.helper\n")
+    _write(tmp_path, "tests/a/test_consumer_uno.py", "import plugin.a.helper\n")
+    _write(tmp_path, "tests/b/test_edited.py", "x = 1\n")
+    _write(tmp_path, "tests/b/test_edited_uno.py", "x = 1\n")
 
-    assert tst.select_pytest_files(["plugin/a/helper.py"], repo_root=tmp_path) == [
-        "tests/a/test_consumer.py",
+    assert tst.select_pytest_files(["plugin/a/helper.py", "tests/b/test_edited.py"], repo_root=tmp_path) == [
         "tests/a/test_helper.py",
-        "tests/c/test_type_else.py",
+        "tests/b/test_edited.py",
     ]
-    assert tst.select_uno_files(["plugin/a/helper.py"], repo_root=tmp_path) == [
-        "tests/a/test_consumer_uno.py",
-    ]
-    # Module-level import in __init__.py does not trigger package-wildcard selection.
-    assert tst.select_pytest_files(["plugin/pkg/sibling.py"], repo_root=tmp_path) == [
-        "tests/pkg/test_sibling.py",
-    ]
-    # Cycles terminate cleanly and select the importer's test.
-    assert tst.select_pytest_files(["plugin/b/cycle_a.py"], repo_root=tmp_path) == [
-        "tests/b/test_cycle_b.py",
+    assert tst.select_uno_files(["plugin/a/helper.py", "tests/b/test_edited_uno.py"], repo_root=tmp_path) == [
+        "tests/a/test_helper_uno.py",
+        "tests/b/test_edited_uno.py",
     ]
 
 

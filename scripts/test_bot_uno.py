@@ -8,9 +8,8 @@
 Used by ``make test-bot`` after incremental pytest. Collects files changed
 relative to the merge-base with ``origin/master`` (committed, staged, unstaged,
 and untracked) and selects matching ``tests/**/test_*_uno.py`` files via
-``select_uno_files`` (direct UNO test edits, stem-matched UNO tests, UNO tests
-naming changed modules, and transitive importers), excluding user-profile and
-demo-only suites. Invokes ``UNO_PROBE`` (default
+``select_uno_files`` (direct UNO test edits and stem-matched UNO tests),
+excluding user-profile and demo-only suites. Invokes ``UNO_PROBE`` (default
 ``~/Desktop/Python/wa-pipeline-scripts/uno-probe.sh``) in one process when 6 or
 fewer UNO files are selected, or packs them across ``UNO_SHARD_COUNT`` (3)
 parallel ``UNO_PROBE`` workers using the checked-in suite durations when more
@@ -43,10 +42,6 @@ from scripts.uno_parallel import (  # noqa: E402
 
 DEFAULT_PROBE = Path.home() / "Desktop/Python/wa-pipeline-scripts/uno-probe.sh"
 MAIN_CHECKOUT = Path.home() / "Desktop/Python/writeragent"
-# All-or-nothing cap so foundation modules (e.g. errors.py, uno_context.py) fall
-# back to their direct UNO tests rather than running 80+ files in one local probe;
-# CI runs the remaining importers.
-UNO_MAX_EXPANDED_FILES = 40
 # Minimum 600s matches uno-probe.sh's default; 25s/file prevents false 124
 # timeouts on multi-file runs without letting a hung soffice run for 40m.
 _PROBE_BASE_TIMEOUT = 600
@@ -67,18 +62,7 @@ def is_main_checkout(repo_root: Path, main: Path = MAIN_CHECKOUT) -> bool:
 
 def list_branch_uno_files(repo_root: Path) -> list[str]:
     """Return eligible UNO test files for this branch's changes."""
-    changed = get_branch_changed_files(repo_root)
-    expanded = select_uno_files(changed, repo_root, include_importers=True)
-    if len(expanded) <= UNO_MAX_EXPANDED_FILES:
-        return expanded
-    direct = select_uno_files(changed, repo_root, include_importers=False)
-    print(
-        f"test-bot: {len(expanded)} UNO files exceed cap ({UNO_MAX_EXPANDED_FILES}); "
-        f"running {len(direct)} direct UNO file(s) and leaving {len(expanded) - len(direct)} to CI",
-        file=sys.stderr,
-        flush=True,
-    )
-    return direct
+    return select_uno_files(get_branch_changed_files(repo_root), repo_root)
 
 
 def resolve_probe(env: dict[str, str] | None = None) -> Path:

@@ -11,16 +11,10 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
 - Changed ``test_*.py`` files under ``tests/`` (excluding ``*_uno.py`` in pytest
   mode; selecting only ``test_*_uno.py`` in ``--uno`` mode) run directly.
 - Changed non-test ``.py`` modules (e.g. ``plugin/a/b/foo.py``) map by filename
-  to ``tests/**/test_<stem>.py`` and ``tests/**/test_<stem>_*.py`` (or
-  ``test_<stem>_uno.py`` and ``test_<stem>_*_uno.py`` in ``--uno`` mode), and also
-  to every test file that names the module: ``import plugin.a.b.foo``,
-  ``from plugin.a.b.foo import x``, ``from plugin.a.b import foo``, or a dotted
-  string such as ``patch("plugin.a.b.foo.bar")``. A package ``__init__.py``
-  counts as the package (``plugin.a.b``).
-- Direct (1-hop) module-level runtime importers of changed modules (excluding
-  ``plugin.testing_runner`` and ``if TYPE_CHECKING:`` bodies) are also selected
-  by stem only, keeping single-file edits fast and avoiding package-name
-  wildcards.
+  stem to ``tests/**/test_<stem>.py`` and ``tests/**/test_<stem>_*.py`` (or
+  ``test_<stem>_uno.py`` and ``test_<stem>_*_uno.py`` in ``--uno`` mode).
+  A package ``__init__.py`` matches only the exact package test
+  (``test_<pkg>.py`` or ``test_<pkg>_uno.py``), not ``test_<pkg>_*`` submodules.
 - Changed non-Python files (fixtures, prompts, YAML) select the test files whose
   text contains the file's name, unless the name is one many files share
   (``module.yaml``, ``README.md``...).
@@ -32,8 +26,6 @@ Used by ``make test-bot``, ``make test-uno``, and ``make test`` to scope pytest 
 from __future__ import annotations
 
 import argparse
-import ast
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,10 +36,6 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from plugin.testing_runner import PROBE_DIR_PREFIX  # noqa: E402
-from scripts.plugin_import_graph import (  # noqa: E402
-    direct_importers,
-    dotted_module_name,
-)
 from scripts.typecheck_incremental import (  # noqa: E402
     EXIT_FALLBACK_FULL,
     _git_z_paths,
@@ -172,72 +160,22 @@ _GENERIC_DATA_NAMES = frozenset(
 )
 
 
-class _TestFileIndex:
-    """Lazily read test files and answer which ones name a module or file."""
-
-    def __init__(self, repo_root: Path, test_files: list[str]) -> None:
-        self._repo_root = repo_root
-        self._test_files = test_files
-        self._text: dict[str, str] = {}
-        self._imports: dict[str, frozenset[str]] = {}
-
-    def text(self, test_rel: str) -> str:
-        cached = self._text.get(test_rel)
-        if cached is None:
-            try:
-                cached = (self._repo_root / test_rel).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                cached = ""
-            self._text[test_rel] = cached
-        return cached
-
-    def imported_names(self, test_rel: str) -> frozenset[str]:
-        """Return dotted names ``test_rel`` imports, including ``pkg.name`` for ``from pkg import name``."""
-        cached = self._imports.get(test_rel)
-        if cached is not None:
-            return cached
-        names: set[str] = set()
+def _files_naming_data(
+    repo_root: Path, test_files: list[str], data_names: Iterable[str]
+) -> set[str]:
+    """Return test files whose text contains any filename in ``data_names``."""
+    names = list(data_names)
+    if not names:
+        return set()
+    hits: set[str] = set()
+    for test_rel in test_files:
         try:
-            tree = ast.parse(self.text(test_rel), filename=test_rel)
-        except (SyntaxError, ValueError):
-            tree = None
-        if tree is not None:
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    names.update(alias.name for alias in node.names)
-                elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                    names.add(node.module)
-                    names.update(f"{node.module}.{alias.name}" for alias in node.names)
-        result = frozenset(names)
-        self._imports[test_rel] = result
-        return result
-
-    def naming_modules(self, dotted_names: Iterable[str]) -> set[str]:
-        """Return test files that import or name any module in ``dotted_names``."""
-        candidates = [
-            (
-                dotted.rsplit(".", 1)[-1],
-                dotted,
-                re.compile(r"(?<![\w.])" + re.escape(dotted) + r"(?!\w)"),
-            )
-            for dotted in dotted_names
-        ]
-        if not candidates:
-            return set()
-
-        hits: set[str] = set()
-        for test_rel in self._test_files:
-            text = self.text(test_rel)
-            if any(
-                leaf in text and (pattern.search(text) or dotted in self.imported_names(test_rel))
-                for leaf, dotted, pattern in candidates
-            ):
-                hits.add(test_rel)
-        return hits
-
-    def naming_file(self, name: str) -> list[str]:
-        """Return test files whose text contains the file name ``name``."""
-        return [test_rel for test_rel in self._test_files if name in self.text(test_rel)]
+            text = (repo_root / test_rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if any(name in text for name in names):
+            hits.add(test_rel)
+    return hits
 
 
 def _git_stdout(repo_root: Path, args: list[str]) -> str | None:
@@ -287,15 +225,18 @@ def get_branch_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
 def _stem_matches(
     rels: Iterable[str],
     by_name: dict[str, list[str]],
-    matches_stem: Callable[[str, str], bool],
+    matches_stem: Callable[[str, str, bool], bool],
 ) -> set[str]:
     hits: set[str] = set()
     for rel in rels:
         stem = _module_stem(rel)
         if not stem:
             continue
+        # Package __init__.py matches only exact test_<pkg>[_uno].py so editing
+        # a package init does not pull in every test_<pkg>_*.py in the domain.
+        exact = Path(rel).stem == "__init__"
         for test_name, test_rels in by_name.items():
-            if matches_stem(test_name, stem):
+            if matches_stem(test_name, stem, exact):
                 hits.update(test_rels)
     return hits
 
@@ -305,18 +246,16 @@ def _select_test_files(
     repo_root: Path,
     all_test_files: list[str],
     is_eligible: Callable[[str], bool],
-    matches_stem: Callable[[str, str], bool],
-    *,
-    include_importers: bool = True,
+    matches_stem: Callable[[str, str, bool], bool],
 ) -> list[str]:
     """Map changed files to sorted, existing test files."""
     by_name: dict[str, list[str]] = {}
     for test_rel in all_test_files:
         by_name.setdefault(Path(test_rel).name, []).append(test_rel)
-    index = _TestFileIndex(repo_root, all_test_files)
 
     selected: set[str] = set()
     changed_non_test_py: list[str] = []
+    changed_data_names: list[str] = []
     for raw in changed:
         rel = _normalize_rel_path(raw)
         if not rel or not (repo_root / rel).is_file():
@@ -324,7 +263,7 @@ def _select_test_files(
         if not rel.endswith(".py"):
             name = Path(rel).name
             if name not in _GENERIC_DATA_NAMES:
-                selected.update(index.naming_file(name))
+                changed_data_names.append(name)
             continue
         if rel.startswith("tests/"):
             if is_eligible(rel):
@@ -332,64 +271,51 @@ def _select_test_files(
             continue
         changed_non_test_py.append(rel)
 
+    if changed_data_names:
+        selected.update(_files_naming_data(repo_root, all_test_files, changed_data_names))
     if changed_non_test_py:
         selected.update(_stem_matches(changed_non_test_py, by_name, matches_stem))
-        dotted_targets = {
-            dotted for rel in changed_non_test_py if (dotted := dotted_module_name(rel)) is not None
-        }
-        selected.update(index.naming_modules(dotted_targets))
-
-        if include_importers:
-            # Bound expansion to 1 hop of module-level importers matched by stem only:
-            # unlimited depth or deferred imports pull in most of plugin/, and package
-            # names in naming_modules act as wildcards across unrelated submodules.
-            importers = direct_importers(changed_non_test_py, repo_root)
-            selected.update(_stem_matches(importers, by_name, matches_stem))
 
     return sorted(selected)
 
 
-def _matches_pytest_stem(test_name: str, stem: str) -> bool:
-    return test_name == f"test_{stem}.py" or test_name.startswith(f"test_{stem}_")
+def _matches_pytest_stem(test_name: str, stem: str, exact: bool = False) -> bool:
+    if test_name == f"test_{stem}.py":
+        return True
+    return not exact and test_name.startswith(f"test_{stem}_")
 
 
-def _matches_uno_stem(test_name: str, stem: str) -> bool:
-    return test_name == f"test_{stem}_uno.py" or (
-        test_name.startswith(f"test_{stem}_") and test_name.endswith("_uno.py")
-    )
+def _matches_uno_stem(test_name: str, stem: str, exact: bool = False) -> bool:
+    if test_name == f"test_{stem}_uno.py":
+        return True
+    return not exact and test_name.startswith(f"test_{stem}_") and test_name.endswith("_uno.py")
 
 
 def select_pytest_files(
     changed: Iterable[str],
     repo_root: Path = REPO_ROOT,
-    *,
-    include_importers: bool = True,
 ) -> list[str]:
-    """Map changed ``.py`` files to sorted, existing non-UNO pytest files."""
+    """Map changed files to sorted, existing non-UNO pytest files."""
     return _select_test_files(
         changed,
         repo_root,
         _collect_pytest_files(repo_root),
         _is_eligible_pytest_file,
         _matches_pytest_stem,
-        include_importers=include_importers,
     )
 
 
 def select_uno_files(
     changed: Iterable[str],
     repo_root: Path = REPO_ROOT,
-    *,
-    include_importers: bool = True,
 ) -> list[str]:
-    """Map changed ``.py`` files to sorted, existing standard UNO test files."""
+    """Map changed files to sorted, existing standard UNO test files."""
     return _select_test_files(
         changed,
         repo_root,
         _collect_uno_files(repo_root),
         _is_eligible_uno_file,
         _matches_uno_stem,
-        include_importers=include_importers,
     )
 
 
