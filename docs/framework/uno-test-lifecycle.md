@@ -384,7 +384,6 @@ POSIX still `close_doc`. Breadcrumbs:
 `create_native_doc: windows factory leftover_open=N url=…`,
 `windows leftover skip: leftover simpress leftovers=`,
 `windows hidden skip: create_native_doc Hidden _blank after system bitmap`,
-`windows awt skip: slash_popup createPeer/setVisible`,
 `slash_popup_uno: createPeer start/done setVisible start/done`,
 `create_native_doc: load start/done` (leftover Windows factory),
 `document_research_uno: store budget via active start/done`,
@@ -532,11 +531,15 @@ printed `TEST call` then hung 30s. Main thread was
 on that tip). Office stayed alive (`kill-libreoffice.ps1` then killed
 the same soffice PIDs). Worker threads were `worker_pool._loop` /
 `_drain_soffice_stderr`. Leftover_open was **not** required —
-`skip_windows_leftover_hidden_load` would not have fired. Overlay
-`createWindow` TOP + later `setVisible` is the same Windows-headless
-VCL map. The test now shows and disposes the dialog through
-`set_uno_dialog_visible` / `dispose_uno_dialog`, and Windows runs it.
-Not a product change.
+`skip_windows_leftover_hidden_load` would not have fired. The hang is
+the `UnoControlDialog` `GetMutex()` deadlock described under "Windows
+URP `UnoControlDialog.setVisible` / `dispose` deadlock" above. The test
+shows and disposes the dialog through `set_uno_dialog_visible` /
+`dispose_uno_dialog`. The slash overlay's host and listbox are plain
+`toolkit.createWindow` peers; `setVisible` on them reaches
+`VCLXWindow::setVisible` (`toolkit/source/awt/vclxwindow.cxx`), which
+holds only `SolarMutex` and never takes `GetMutex()`, so Windows runs
+the whole test. Not a product change.
 
 GHA 34657826349 / 34657808315 (master `0bf7d223`, tip of #734):
 #734's Hidden-open skip is not that hang. `document_research_uno`
@@ -714,9 +717,8 @@ deferred),
 `create_native_doc: load done`, `native_doc: leftover writer reuse` and
 no second leftover swriter factory after the first text_helpers Writer,
 `document_research_uno` three tests
-`TEST end … OK`, slash `TEST end … OK` or `TEST end … SKIP` with
-`windows awt skip: slash_popup createPeer/setVisible` (no 30s Timeout
-on `dlg.setVisible(True)`), both text_helpers tests
+`TEST end … OK`, slash `TEST end … OK` (no 30s Timeout at
+`slash_popup_uno: createPeer done setVisible start`), both text_helpers tests
 `TEST end … OK` (`native_doc: leftover writer reuse` on the
 second; no second Hidden `_blank` / no 30s Timeout in
 `create_native_doc` on `…_multi_para_joins_with_newline`),
