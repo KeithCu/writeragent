@@ -119,11 +119,50 @@ def ensure_html_linebreaks(content: str) -> str:
     return _wrap_html_fragment("\n".join(out))
 
 
+_ANNOTATION_SPAN_OPEN_RE = re.compile(
+    r"""<span\b[^>]*\stitle=(?:"annotation"|'annotation')[^>]*>""",
+    re.IGNORECASE,
+)
+_SPAN_TAG_RE = re.compile(r"<(/?)span\b[^>]*>", re.IGNORECASE)
+
+
+def _strip_export_annotations(html: str) -> str:
+    """Remove XHTML-exported annotation spans (which nest inner ``<span>`` elements).
+
+    ``filter/source/xslt/odf2xhtml/export/common/body.xsl`` wraps each comment in
+    ``<span title="annotation">`` with nested ``<span>`` children for author, date, and note.
+    """
+    if "annotation" not in html.lower():
+        return html
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _ANNOTATION_SPAN_OPEN_RE.search(html, pos)
+        if match is None:
+            out.append(html[pos:])
+            return "".join(out)
+        out.append(html[pos : match.start()])
+        depth = 1
+        scan = match.end()
+        while depth > 0:
+            tag = _SPAN_TAG_RE.search(html, scan)
+            if tag is None:
+                return "".join(out)
+            if tag.group(1):
+                depth -= 1
+            elif not tag.group(0).endswith("/>"):
+                depth += 1
+            scan = tag.end()
+        pos = scan
+
+
 def html_to_plain_text(html_string: str) -> str:
     """Convert HTML to plain search text matching LibreOffice paragraph structure.
 
     Paragraphs, headings, list items, and table elements are separated by newlines;
     line breaks (<br>) emit a newline. Intra-block whitespace collapses to a single space.
+    Drops export-only list labels and ruby because they are not part of the paragraph
+    text that search and anchors match.
     """
     if not html_string:
         return ""
@@ -3377,19 +3416,11 @@ def _set_para_style_preserving_direct_char(model: Any, cursor: Any, style_name: 
     apply_paragraph_style_preserving_direct_char(model, para_cur, style_name)
 
 
-def _restore_paragraph_format(
-    cursor: Any,
-    fmt: dict[str, Any],
-    *,
-    set_style: Callable[[Any, str], None] | None = None,
-) -> None:
+def _restore_paragraph_format(model: Any, cursor: Any, fmt: dict[str, Any]) -> None:
     """Restore style, direct paragraph properties, and numbering captured by ``_paragraph_format``."""
     # SetTextFormatColl (unoobj.cxx:259) resets whole-node direct char attributes; skip when unchanged.
     if cursor.getPropertyValue("ParaStyleName") != fmt["ParaStyleName"]:
-        if set_style is not None:
-            set_style(cursor, fmt["ParaStyleName"])
-        else:
-            cursor.setPropertyValue("ParaStyleName", fmt["ParaStyleName"])
+        _set_para_style_preserving_direct_char(model, cursor, fmt["ParaStyleName"])
     _drop_absorb_paragraph_props(cursor, reset_style=False)
     para = next(iter_elements(cursor.createEnumeration()), None)
     for name, value in fmt.items():
@@ -3549,9 +3580,10 @@ def _replace_whole_paragraphs(
             # Untracked: AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled the struck
             # paragraph from the predecessor, and CallParser reads GetParaAttr from the import target.
             with record_changes.record_changes(model, False):
-                _restore_paragraph_format(cursor, fmt)
-                # Unlike kept_char (language + uniform font for the import target), lcl_RstAttr
-                # clears every node-level Char* attribute on the struck paragraph.
+                _restore_paragraph_format(model, cursor, fmt)
+                # The preserving setter keeps only what is on the node now. AppendRedline's
+                # lcl_CopyStyle already cleared node-level Char*, so the values captured before
+                # the delete are written back here.
                 char_items = [(n, v) for n, v in fmt.items() if n.startswith("Char")]
                 if char_items:
                     struck = text_obj.createTextCursorByRange(cursor.getStart())
@@ -3856,9 +3888,7 @@ def _rejoin_recorded_tail(model: Any, text_obj: Any, tail: Any, *, copy_format: 
     if not _delete_preceding_break(after) or fmt is None:
         return
     with record_changes.record_changes(model, False):
-        _restore_paragraph_format(
-            after, fmt, set_style=lambda cur, style: _set_para_style_preserving_direct_char(model, cur, style)
-        )
+        _restore_paragraph_format(model, after, fmt)
 
 
 def _import_block_range_replace(
@@ -3914,11 +3944,7 @@ def _import_block_range_replace(
             tail_para = text_obj.createTextCursorByRange(tail_pos.getStart())
             tail_para.gotoStartOfParagraph(False)
             if text_obj.compareRegionStarts(first_para, tail_para) != 0:
-                _restore_paragraph_format(
-                    tail_para,
-                    plan.end_fmt,
-                    set_style=lambda cur, style: _set_para_style_preserving_direct_char(model, cur, style),
-                )
+                _restore_paragraph_format(model, tail_para, plan.end_fmt)
     if plan.note:
         report.style_skips.append(plan.note)
     return report
@@ -4686,7 +4712,12 @@ def content_needs_html_import(content: str | None) -> bool:
 
 
 def plain_text_if_markup(text: str) -> str:
-    """Return plain search text if text contains markup, else text unchanged."""
+    """Return plain search text if text contains markup, else text unchanged.
+
+    Exported ``[ANNOTATION: ...]`` spans are removed first, so text whose only markup was an
+    annotation keeps its newlines and edge spaces instead of going through HTML whitespace rules.
+    """
+    text = _strip_export_annotations(text)
     if content_has_markup(text):
         return html_to_plain_text(text)
     return text

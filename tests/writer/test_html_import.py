@@ -3011,6 +3011,33 @@ def test_html_to_plain_text_strips_export_list_labels():
     assert ApplyDocumentContent._replacement_plain(exported) == "First clause\nSecond clause"
 
 
+def test_plain_text_if_markup_strips_export_annotation_spans():
+    from plugin.writer.html_import import plain_text_if_markup
+
+    exported = (
+        '<p data-lo-style="Standard">The Buyer shall'
+        '<span title="annotation" class="annotation_style_by_filter">'
+        '<br/>[ANNOTATION:<br/><span title="dc:creator">BY \'Ana\'</span>'
+        '<br/><span>NOTE: \'Check amount.\'</span>]</span>'
+        ' pay the Price.</p>'
+    )
+    assert plain_text_if_markup(exported) == "The Buyer shall pay the Price."
+
+
+def test_plain_text_if_markup_annotation_only_keeps_newlines_and_edges():
+    from plugin.writer.html_import import plain_text_if_markup
+
+    assert plain_text_if_markup('A\n<span title="annotation">note</span>B') == "A\nB"
+    assert plain_text_if_markup('The Buyer shall <span title="annotation">x</span>') == "The Buyer shall "
+
+
+def test_plain_text_if_markup_ignores_data_title_annotation():
+    from plugin.writer.html_import import plain_text_if_markup
+
+    assert plain_text_if_markup('<p>A<span data-title="annotation">B</span>C</p>') == "ABC"
+    assert plain_text_if_markup('<p>A<span class="c" title="annotation">B</span>C</p>') == "AC"
+
+
 def test_insert_inline_at_cursor_plain_text_normalizes_echoed_nbsp():
     from plugin.writer.html_import import insert_inline_at_cursor
 
