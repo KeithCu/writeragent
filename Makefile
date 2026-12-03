@@ -114,10 +114,9 @@ ifeq ($(UNAME_S),Linux)
 endif
 NICE ?=
 
-# Directory of *this* Makefile, not $(CURDIR). `make release` runs
-# `make -f $(PROJECT_ROOT)/Makefile test-uno` from a stripped tree in /tmp
-# (no Makefile there). Using CURDIR made PROJECT_ROOT=/tmp/... and
-# recursive `$(MAKE) lo-kill` failed with "No rule to make target".
+# Directory of *this* Makefile, not $(CURDIR), so invoking `make -f <repo>/Makefile`
+# from another directory resolves repo paths and recursive $(MAKE) calls
+# correctly (`make release` now runs pytest and UNO tests via scripts/release_verify.py).
 PROJECT_ROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 # Prefer project .venv so "make test" uses venv even when shell isn't activated
 ifneq ($(wildcard $(PROJECT_ROOT)/.venv/bin/python),)
