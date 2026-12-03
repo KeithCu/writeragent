@@ -1993,8 +1993,8 @@ def test_web_research_agent_retries_on_leaked_gemini_tool_call_text():
     from plugin.contrib.smolagents.tools import Tool
     from plugin.contrib.smolagents.utils import AgentParsingError
 
-    leaked = "\u5ca8call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}"
-    assert leaked == "岨call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}"
+    # Leading U+5CA8 ("岨") stray token emitted before Gemini's raw function-call text.
+    leaked = "岨call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}"
 
     class _SearchTool(Tool):
         name = "web_search"
@@ -2080,32 +2080,3 @@ def test_web_research_agent_accepts_plain_text_final_answer():
         verbosity_level=LogLevel.OFF,
     )
     assert agent.run("Liberty Pizza Berlin") == "Liberty Pizza Berlin is located on Potsdamer Strasse. Call: 030-123456."
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        (
-            "岨call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}",
-            True,
-        ),
-        ("call:default_api:visit_webpage{url:https://example.com}", True),
-        ("default_api.web_search(query='pizza')", True),
-        ("call:web_search{query:pizza}", True),
-        ("call:unknown_tool{query:pizza}", False),
-        ("recall:default_api:web_search{query:pizza}", False),
-        ("Liberty Pizza Berlin serves deep dish on Potsdamer Strasse. Call: 030-5551234.", False),
-    ],
-)
-def test_looks_like_leaked_tool_call(text: str, expected: bool):
-    from plugin.chatbot.web_research import _looks_like_leaked_tool_call
-
-    known = {"web_search", "visit_webpage", "read_page", "find_in_page", "final_answer"}
-    assert _looks_like_leaked_tool_call(text, known) is expected
-
-
-def test_web_research_system_prompt_has_no_unrendered_placeholders():
-    agent = WebResearchToolCallingAgent(tools=[], model=MagicMock())
-    prompt = agent.initialize_system_prompt()
-    assert "{{" not in prompt
-    assert "use final_answer." in prompt

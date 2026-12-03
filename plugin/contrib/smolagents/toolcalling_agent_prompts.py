@@ -66,6 +66,8 @@ Action:
 # Default few-shot when ToolCallingAgent gets system_prompt_examples=None (CLI harnesses).
 DEFAULT_EXAMPLES_BLOCK = WEB_RESEARCH_EXAMPLES_BLOCK
 
+# Not Jinja: only __X__ markers are substituted, and ToolCallingAgent.initialize_system_prompt
+# swaps the literal token "final_answer" for the configured finish tool name.
 SYSTEM_PROMPT_TEMPLATE = """You are an expert assistant who can solve any task using tool calls. You will be given a task to solve as best you can.
 To do so, you have been given access to some tools.
 

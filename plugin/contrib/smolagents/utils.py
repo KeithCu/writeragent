@@ -203,10 +203,30 @@ def _dict_looks_like_tool_call(data: dict, known_tool_names: set[str] | None = N
     return False
 
 
+# Gemini-family models sometimes leak raw function-call text instead of a structured tool call
+# (for example, a stray special-token character like U+5CA8 "岨" followed by "call:default_api:web_search{...}").
+# Anchor at the start of the stripped text with a narrow leading-token prefix so prose quoting
+# "default_api.x(" mid-answer is not rejected, while a leading non-ASCII token character
+# (which \w would treat as a word character) still matches.
+_LEAKED_CALL_LEAD = r"\A(?:<\|[A-Za-z0-9_]+\|>\s*|[^A-Za-z0-9_\s]{0,4})"
+_LEAKED_GEMINI_TOOL_CALL_RE = re.compile(
+    _LEAKED_CALL_LEAD
+    + r"(?:(?:call:)?default_api:[A-Za-z_][A-Za-z0-9_]*\s*\{|(?:print\(\s*)?default_api\.[A-Za-z_][A-Za-z0-9_]*\s*\()"
+)
+_LEAKED_CALL_PREFIX_RE = re.compile(
+    _LEAKED_CALL_LEAD + r"call:(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)\s*\{"
+)
+
+
 def content_looks_like_tool_call(text: str, known_tool_names: set[str] | None = None) -> bool:
     """True when *text* appears to be a tool invocation, not a natural-language final answer."""
     stripped = text.strip()
     if stripped.startswith("Calling tools:") or stripped.startswith("Action:"):
+        return True
+    if _LEAKED_GEMINI_TOOL_CALL_RE.match(stripped):
+        return True
+    call_match = _LEAKED_CALL_PREFIX_RE.match(stripped)
+    if call_match and (known_tool_names is None or call_match.group(1) in known_tool_names):
         return True
     working = _strip_tool_call_action_prefix(stripped)
     try:

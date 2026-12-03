@@ -111,3 +111,85 @@ def test_action_step_to_messages_uses_action_json_not_calling_tools_repr():
     assert "Calling tools:" not in text
     assert '"name": "web_search"' in text
     assert "Population Shanghai" in text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            # Leading U+5CA8 ("岨") stray token before Gemini's leaked call:default_api syntax.
+            "岨call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}",
+            True,
+        ),
+        ("call:default_api:visit_webpage{url:https://example.com}", True),
+        ("default_api.web_search(query='pizza')", True),
+        ("print(default_api.web_search(query='pizza'))", True),
+        ("call:web_search{query:pizza}", True),
+        ("<|call|>call:default_api:web_search{query:pizza}", True),
+        ("call:unknown_tool{query:pizza}", False),
+        ("recall:default_api:web_search{query:pizza}", False),
+        ("To call a function with the Gemini API, use default_api.get_weather(location='Paris').", False),
+        ("- default_api.get_weather(location='Paris')", False),
+        ("Liberty Pizza Berlin serves deep dish on Potsdamer Strasse. Call: 030-5551234.", False),
+    ],
+)
+def test_content_looks_like_tool_call_leaked_gemini_syntax(text: str, expected: bool):
+    known = {"web_search", "visit_webpage", "read_page", "find_in_page", "final_answer"}
+    assert content_looks_like_tool_call(text, known_tool_names=known) is expected
+
+
+def test_tool_calling_agent_retries_on_leaked_gemini_tool_call_text():
+    from plugin.contrib.smolagents.agents import ToolCallingAgent
+    from plugin.contrib.smolagents.models import (
+        ChatMessage,
+        ChatMessageToolCall,
+        ChatMessageToolCallFunction,
+        Model,
+    )
+    from plugin.contrib.smolagents.monitoring import LogLevel
+    from plugin.contrib.smolagents.utils import AgentParsingError
+
+    # Leading U+5CA8 ("岨") stray token emitted before Gemini's raw function-call text.
+    leaked = "岨call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}"
+
+    class _StubModel(Model):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def generate(self, messages, **kwargs):
+            del messages, kwargs
+            self.calls += 1
+            if self.calls == 1:
+                return ChatMessage(role=MessageRole.ASSISTANT, content=leaked)
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(
+                            name="workflow_finished",
+                            arguments={"answer": "Recovered answer."},
+                        ),
+                        id="c1",
+                        type="function",
+                    )
+                ],
+            )
+
+    model = _StubModel()
+    agent = ToolCallingAgent(
+        tools=[],
+        model=model,
+        max_steps=3,
+        final_answer_tool_name="workflow_finished",
+        verbosity_level=LogLevel.OFF,
+    )
+
+    assert agent.run("Find pizza") == "Recovered answer."
+    assert model.calls == 2
+    action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
+    assert isinstance(action_steps[0].error, AgentParsingError)
+    assert "structured tool call" in str(action_steps[0].error)
+    assert "workflow_finished" in str(action_steps[0].error)
+    assert action_steps[0].is_final_answer is False

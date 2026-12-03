@@ -1026,7 +1026,8 @@ class ToolCallingAgent(MultiStepAgent):
                             known_tools = set(self.tools.keys())
                             if content_looks_like_tool_call(raw_content, known_tool_names=known_tools):
                                 raise AgentParsingError(
-                                    f"Error while parsing tool call from model output: {e}",
+                                    f"Error while parsing tool call from model output: {e}\n"
+                                    f"Emit a structured tool call, or call {self.final_answer_tool_name} with plain prose.",
                                     self.logger,
                                 )
                             self.logger.log(
