@@ -600,7 +600,21 @@ class CommentWorkflowSet(ToolWriterCommentBase):
         doc = ctx.doc
         existing = _workflow_field(doc)
         if existing is not None:
-            _update_annotation_content(doc, existing, content)
+            undo_title = next_agent_edit_undo_title()
+
+            def mutate() -> dict[str, Any] | None:
+                _update_annotation_content(doc, existing, content)
+                return None
+
+            err = commit_or_rollback_mutation(
+                doc,
+                undo_title,
+                mutate,
+                what="this workflow update",
+                rollback_msg="Failed to update the workflow dashboard; the change was rolled back",
+            )
+            if err is not None:
+                return err
         else:
             annotation = doc.createInstance("com.sun.star.text.textfield.Annotation")
             annotation.setPropertyValue("Author", _WORKFLOW_AUTHOR)
