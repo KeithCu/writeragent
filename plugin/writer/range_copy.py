@@ -1353,6 +1353,7 @@ def _copy_cell_xtext(
                 refresh_flag=refresh_flag,
             )
             continue
+        # Scratch export only (see docstring): page-style clones write into live documents.
         if mark_struck:
             level = uno_read(lambda: para.getPropertyValue("OutlineLevel"), 0)
             if level > 0 and not is_list_rule(uno_read(lambda: para.getPropertyValue("NumberingStyleName"), "")):

@@ -1630,6 +1630,48 @@ def test_export_semantic_relabels_headings_from_live_walk():
     no_heading_walk.assert_not_called()
 
 
+def test_heading_labels_with_deletions_walks_portions_only_for_headings():
+    from plugin.doc.text_helpers import DeletionState
+    from plugin.writer import html_export as hx
+    from plugin.writer.xhtml_style_postprocess import HeadingLabel
+
+    def _make_para(level: int, label: str, num_style: str = "") -> MagicMock:
+        p = MagicMock()
+        p.supportsService.return_value = False
+        props = {"OutlineLevel": level, "NumberingStyleName": num_style, "ListLabelString": label}
+        p.getPropertyValue.side_effect = props.__getitem__
+        return p
+
+    plain_a = _make_para(0, "")
+    heading = _make_para(1, "1")
+    list_heading = _make_para(2, "1.", num_style="WWNum1")
+    struck_table = MagicMock()
+    struck_table.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    plain_b = _make_para(0, "")
+
+    body = MagicMock()
+    body.createEnumeration.return_value = FakeUnoEnum([plain_a, heading, list_heading, struck_table, plain_b])
+    model = MagicMock()
+    model.getText.return_value = body
+
+    deletions = MagicMock()
+    deletions.__bool__.return_value = True
+    heading_state = DeletionState(False)
+    table_state = DeletionState(True)
+    deletions.state_at.side_effect = lambda obj: table_state if obj is struck_table else heading_state
+
+    with (
+        patch.object(hx, "TrackedDeletions", return_value=deletions),
+        patch.object(hx, "get_string_without_tracked_deletions", return_value="Termination") as vis,
+        patch.object(hx.range_copy, "table_is_struck", return_value=True) as is_struck,
+    ):
+        labels = hx._heading_labels(model)
+
+    assert labels == [HeadingLabel(1, "1", "Termination")]
+    vis.assert_called_once_with(heading, heading_state)
+    is_struck.assert_called_once_with(model, struck_table, table_state)
+
+
 def test_flat_odf_copy_failure_raises_and_restores_set_modified():
     from plugin.writer import html_export as hx
 

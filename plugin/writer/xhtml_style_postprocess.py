@@ -2664,9 +2664,9 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     headings inside text frames or footnotes) show no number. On a miss, any live entry
     that matches no remaining anchor is skipped so a stray live heading does not stall
     the rest of the document; if an unmatched live entry still matches a later anchor's
-    level and title fold, the pointer pauses until that anchor (or stalls if the title
-    never appears). To avoid stalls or mis-pairing, the live walk excludes tracked-deleted
-    text, struck tables, empty-fold headings, and list-rule paragraphs.
+    level and title fold, the pointer pauses until that anchor is reached. To avoid stalls
+    or mis-pairing, the live walk excludes tracked-deleted text, struck tables, empty-fold
+    headings, and list-rule paragraphs.
     """
     # crosshair: off — regex scan and html.unescape over unbounded XHTML
     if 'id="a_' not in xhtml:

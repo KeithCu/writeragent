@@ -1182,25 +1182,24 @@ def _walk_table_headings(
     for cell_name in uno_read(lambda: table.getCellNames(), ()) or ():
         cell = uno_read(lambda: table.getCellByName(cell_name), None)
         if cell is not None:
-            _walk_live_headings(model, cell, DeletionState(), deletions, out)
+            _walk_live_headings(model, cell, deletions, out)
 
 
 def _walk_live_headings(
     model: Any,
     text_obj: Any,
-    state: DeletionState,
     deletions: TrackedDeletions,
     out: list[xhtml_post.HeadingLabel],
 ) -> None:
     """Append live ``HeadingLabel`` entries from *text_obj* in export order.
 
     When *deletions* is empty, walks paragraphs without reading portions. With pending
-    deletions, reads visible text via ``get_string_without_tracked_deletions`` on every
-    paragraph so *state* tracks spanning deletions across tables, skips tables where
-    ``range_copy.table_is_struck`` is true, and excludes deleted characters from heading text.
+    deletions, checks ``_outline_label`` first so portions are walked only for outline
+    paragraphs, seeding each heading and each struck-table check from
+    ``deletions.state_at(...)`` instead of walking every non-heading paragraph's portions.
     """
     if not deletions:
-        for para, _state in iter_xtext_paragraphs(text_obj, state):
+        for para, _state in iter_xtext_paragraphs(text_obj, DeletionState()):
             found = _outline_label(para)
             if found is not None:
                 out.append(xhtml_post.HeadingLabel(*found, para.getString()))
@@ -1210,13 +1209,13 @@ def _walk_live_headings(
         return
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
-            if range_copy.table_is_struck(model, el, state):
+            if range_copy.table_is_struck(model, el, deletions.state_at(el)):
                 continue
             _walk_table_headings(model, el, deletions, out)
             continue
-        visible = get_string_without_tracked_deletions(el, state)
         found = _outline_label(el)
         if found is not None:
+            visible = get_string_without_tracked_deletions(el, deletions.state_at(el))
             out.append(xhtml_post.HeadingLabel(*found, visible))
 
 
@@ -1227,10 +1226,8 @@ def _heading_labels(model: Any) -> list[xhtml_post.HeadingLabel]:
     with tracked-deleted text removed. Headings in text frames and footnotes are not walked,
     so their anchors show no number.
     """
-    deletions = TrackedDeletions(model)
-    body = model.getText()
     result: list[xhtml_post.HeadingLabel] = []
-    _walk_live_headings(model, body, deletions.state_at(body), deletions, result)
+    _walk_live_headings(model, model.getText(), TrackedDeletions(model), result)
     return result
 
 
