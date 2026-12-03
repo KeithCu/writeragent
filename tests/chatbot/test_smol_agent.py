@@ -118,6 +118,13 @@ class TestToolcallingPromptExamples:
         assert '"name": "workflow_finished"' in prompt
         assert get_examples_block("calc:charts") == DELEGATE_GENERIC_EXAMPLES_BLOCK
 
+    @pytest.mark.parametrize("final_tool_name", ["final_answer", "finish", "workflow_finished", "reply_to_user"])
+    def test_rendered_system_prompt_has_no_unrendered_placeholders(self, final_tool_name: str):
+        agent = ToolCallingAgent(tools=[], model=MagicMock(), final_answer_tool_name=final_tool_name)
+        prompt = agent.initialize_system_prompt()
+        assert "{{" not in prompt
+        assert f"use {final_tool_name}." in prompt
+
     def test_examples_action_bodies_parse_and_use_allowed_tools(self):
         import json
         from typing import Any

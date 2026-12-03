@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -38,7 +39,8 @@ from plugin.framework.tool import ToolBase
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from plugin.contrib.smolagents.memory import ToolCall
+    from plugin.contrib.smolagents.agents import ToolOutput
+    from plugin.contrib.smolagents.memory import ActionStep, ToolCall
     from plugin.contrib.smolagents.models import ChatMessage
     from plugin.framework.tool import ToolContext
 from plugin.framework.client.auth import resolve_auth_for_config
@@ -48,6 +50,7 @@ from plugin.framework.url_utils import get_url_domain
 from plugin.contrib.cdp import browser_cdp_tool
 from plugin.contrib.smolagents.agents import ToolCallingAgent
 from plugin.contrib.smolagents.tools import Tool
+from plugin.contrib.smolagents.utils import AgentParsingError
 from plugin.chatbot import web_research_firefox
 from plugin.chatbot.tool_loop_state import as_dict
 from plugin.chatbot.web_pages import (
@@ -104,8 +107,52 @@ class WebAgentRunParams:
     pages: PageStore = field(default_factory=PageStore)
 
 
+# Gemini-family models sometimes leak raw function-call text instead of a structured tool call
+# (for example, a stray special-token character followed by "call:default_api:web_search{...}").
+# Use an ASCII identifier boundary so a leading non-ASCII token character does not block the match.
+_LEAKED_GEMINI_TOOL_CALL_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_])call:|(?<![A-Za-z0-9_:]))default_api(?::[A-Za-z_][A-Za-z0-9_]*\s*\{|\.[A-Za-z_][A-Za-z0-9_]*\s*\()"
+)
+_LEAKED_CALL_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z0-9_])call:(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)\s*\{"
+)
+
+
+def _final_answer_text(arguments: Any) -> str:
+    """Return the string answer payload from a final-answer tool call, or an empty string."""
+    if isinstance(arguments, str):
+        return arguments
+    if isinstance(arguments, dict) and isinstance(arguments.get("answer"), str):
+        return arguments["answer"]
+    return ""
+
+
+def _looks_like_leaked_tool_call(text: str, known_tool_names: set[str]) -> bool:
+    """True when *text* contains Gemini-style leaked function-call syntax instead of an answer."""
+    if not text:
+        return False
+    if _LEAKED_GEMINI_TOOL_CALL_RE.search(text):
+        return True
+    return any(match.group(1) in known_tool_names for match in _LEAKED_CALL_PREFIX_RE.finditer(text))
+
+
 class WebResearchToolCallingAgent(ToolCallingAgent):
     """Subclass of ToolCallingAgent that injects the step budget into the prompt on each step."""
+
+    def process_tool_calls(
+        self, chat_message: ChatMessage, memory_step: ActionStep
+    ) -> Generator[ToolCall | ToolOutput]:
+        # Smolagents wraps unparsed plain-text replies in a synthetic final_answer call;
+        # reject leaked function-call text here so the step records an AgentParsingError and retries.
+        known_tools = set(self.tools)
+        for chat_tool_call in chat_message.tool_calls or ():
+            if chat_tool_call.function.name == self.final_answer_tool_name:
+                if _looks_like_leaked_tool_call(_final_answer_text(chat_tool_call.function.arguments), known_tools):
+                    raise AgentParsingError(
+                        "Model output contained leaked tool-call syntax instead of a valid tool call or final answer.",
+                        self.logger,
+                    )
+        yield from super().process_tool_calls(chat_message, memory_step)
 
     def execute_tool_call(self, tool_name: str, arguments: dict[str, str] | str) -> Any:
         # When PARALLEL_WEB_FETCH is False, visit_webpage advertises `url` only,

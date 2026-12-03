@@ -91,7 +91,7 @@ __CUSTOM_INSTRUCTIONS__
 Here are the rules you should always follow to solve your task:
 1. ALWAYS provide a tool call, else you will fail.
 2. Always use the right arguments for the tools. Never use variable names as the action arguments, use the value instead.
-3. Call a tool only when needed: do not call extra lookup or research tools if you already have enough context. If you can answer from the task alone, use {{final_answer_tool_name}}.
+3. Call a tool only when needed: do not call extra lookup or research tools if you already have enough context. If you can answer from the task alone, use final_answer.
 4. Never re-do a tool call that you previously did with the exact same parameters.
 
 Now Begin!"""

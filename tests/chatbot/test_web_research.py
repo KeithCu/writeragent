@@ -1978,3 +1978,134 @@ def test_web_research_agent_keeps_partial_observations_and_step_budget():
     assert agent.run("q") == "ok"
     assert "results for alpha" in seen[1]
     assert "1 step(s) used" in seen[1]
+
+
+def test_web_research_agent_retries_on_leaked_gemini_tool_call_text():
+    from plugin.contrib.smolagents.memory import ActionStep
+    from plugin.contrib.smolagents.models import (
+        ChatMessage,
+        ChatMessageToolCall,
+        ChatMessageToolCallFunction,
+        MessageRole,
+        Model,
+    )
+    from plugin.contrib.smolagents.monitoring import LogLevel
+    from plugin.contrib.smolagents.tools import Tool
+    from plugin.contrib.smolagents.utils import AgentParsingError
+
+    leaked = "\u5ca8call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}"
+    assert leaked == "岨call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}"
+
+    class _SearchTool(Tool):
+        name = "web_search"
+        description = "Search the web."
+        inputs = {"query": {"type": "string", "description": "query"}}
+        output_type = "string"
+
+        def forward(self, query: str) -> str:
+            return f"Liberty Pizza Berlin on Potsdamer Strasse ({query})"
+
+    class _StubModel(Model):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def generate(self, messages, **kwargs):
+            del messages, kwargs
+            self.calls += 1
+            if self.calls == 1:
+                return ChatMessage(role=MessageRole.ASSISTANT, content=leaked)
+            if self.calls == 2:
+                return ChatMessage(
+                    role=MessageRole.ASSISTANT,
+                    content="",
+                    tool_calls=[
+                        ChatMessageToolCall(
+                            function=ChatMessageToolCallFunction(
+                                name="web_search",
+                                arguments={"query": "Liberty Pizza Berlin Potsdamer Strasse deep dish"},
+                            ),
+                            id="c1",
+                            type="function",
+                        )
+                    ],
+                )
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(
+                            name="final_answer",
+                            arguments={"answer": "Liberty Pizza Berlin serves deep dish pizza on Potsdamer Strasse."},
+                        ),
+                        id="c2",
+                        type="function",
+                    )
+                ],
+            )
+
+    model = _StubModel()
+    agent = WebResearchToolCallingAgent(
+        tools=[_SearchTool()],
+        model=model,
+        max_steps=4,
+        verbosity_level=LogLevel.OFF,
+    )
+
+    result = agent.run("Does Liberty Pizza Berlin serve deep dish?")
+    assert result == "Liberty Pizza Berlin serves deep dish pizza on Potsdamer Strasse."
+    assert model.calls == 3
+    action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
+    assert isinstance(action_steps[0].error, AgentParsingError)
+    assert action_steps[0].is_final_answer is False
+
+
+def test_web_research_agent_accepts_plain_text_final_answer():
+    from plugin.contrib.smolagents.models import ChatMessage, MessageRole, Model
+    from plugin.contrib.smolagents.monitoring import LogLevel
+
+    class _PlainTextModel(Model):
+        def generate(self, messages, **kwargs):
+            del messages, kwargs
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="Liberty Pizza Berlin is located on Potsdamer Strasse. Call: 030-123456.",
+            )
+
+    agent = WebResearchToolCallingAgent(
+        tools=[],
+        model=_PlainTextModel(),
+        max_steps=3,
+        verbosity_level=LogLevel.OFF,
+    )
+    assert agent.run("Liberty Pizza Berlin") == "Liberty Pizza Berlin is located on Potsdamer Strasse. Call: 030-123456."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "岨call:default_api:web_search{queries:null,query:Liberty Pizza Berlin Potsdamer Strasse deep dish,recency:null}",
+            True,
+        ),
+        ("call:default_api:visit_webpage{url:https://example.com}", True),
+        ("default_api.web_search(query='pizza')", True),
+        ("call:web_search{query:pizza}", True),
+        ("call:unknown_tool{query:pizza}", False),
+        ("recall:default_api:web_search{query:pizza}", False),
+        ("Liberty Pizza Berlin serves deep dish on Potsdamer Strasse. Call: 030-5551234.", False),
+    ],
+)
+def test_looks_like_leaked_tool_call(text: str, expected: bool):
+    from plugin.chatbot.web_research import _looks_like_leaked_tool_call
+
+    known = {"web_search", "visit_webpage", "read_page", "find_in_page", "final_answer"}
+    assert _looks_like_leaked_tool_call(text, known) is expected
+
+
+def test_web_research_system_prompt_has_no_unrendered_placeholders():
+    agent = WebResearchToolCallingAgent(tools=[], model=MagicMock())
+    prompt = agent.initialize_system_prompt()
+    assert "{{" not in prompt
+    assert "use final_answer." in prompt
