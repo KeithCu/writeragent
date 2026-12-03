@@ -219,12 +219,11 @@ _LEAKED_CALL_PREFIX_RE = re.compile(
 
 
 def _leaked_call_tool_name(stripped: str) -> str | None:
-    """Tool name of a leaked raw function call at the start of *stripped*, else None."""
+    """Tool name of a leaked default_api function call at the start of *stripped*, else None."""
     match = _LEAKED_GEMINI_TOOL_CALL_RE.match(stripped)
     if match:
         return match.group(1) or match.group(2)
-    match = _LEAKED_CALL_PREFIX_RE.match(stripped)
-    return match.group(1) if match else None
+    return None
 
 
 def content_looks_like_tool_call(text: str, known_tool_names: set[str] | None = None) -> bool:
