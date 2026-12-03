@@ -7694,3 +7694,56 @@ def test_same_style_block_write_keeps_outline_level_and_asian_flags_uno(ctx: Any
     assert after.getPropertyValue("OutlineLevel") == 3
     assert after.getPropertyValue("SnapToGrid") is False
     assert after.getPropertyValue("ParaIsHangingPunctuation") is False
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_line_break_shapes_survive_write_back_uno(ctx: Any, doc: Any) -> None:
+    """Trailing line breaks, <br>-only paragraphs, and a space after <br> survive full and inline writes."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    rows = (
+        "Alpha before.",
+        "Sig line\n",
+        "\n",
+        "one \n two KEY",
+        "Two trail\n\n",
+        "Omega after.",
+    )
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    for recording in (False, True):
+        reset_body(doc, ctx, *rows)
+        got = GetDocumentContent().execute(tctx, scope="full")
+        assert got.get("status") == "ok", got
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            res = ApplyDocumentContent().execute(tctx, target="full_document", content=got["content"])
+            assert res.get("status") == "ok", res
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        if recording:
+            accept_all_changes(doc, ctx)
+            assert body_texts(text)[: len(rows)] == list(rows)
+        else:
+            assert body_texts(text) == list(rows)
+
+    reset_body(doc, ctx, *rows)
+    got = GetDocumentContent().execute(tctx, scope="full")
+    assert got.get("status") == "ok", got
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(tctx, target="full_document", content=got["content"])
+        assert res.get("status") == "ok", res
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    assert body_texts(text) == list(rows)
+
+    reset_body(doc, ctx, "Alpha one two three.")
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="Alpha", content="<b>Alpha</b><br/> x"
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == ["Alpha\n x one two three."]

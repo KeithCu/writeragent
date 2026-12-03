@@ -1468,7 +1468,7 @@ _EMPTY_PARA_FILLER_RE = re.compile(
 
 
 def empty_paragraph_token(nonce: str) -> str:
-    """Return the per-import placeholder token for an empty paragraph."""
+    """Return the per-import placeholder token that html_import deletes after import (empty-paragraph fillers and held line breaks)."""
     return f"[[WA-EMPTY:{nonce}]]"
 
 
@@ -1552,6 +1552,25 @@ def mark_inline_tabs(html: str, nonce: str) -> tuple[str, bool]:
     marker.feed(html)
     marker.close()
     return marker.result(), marker.marked
+
+
+# SwHTMLParser loses two shapes of manual line break on import. AppendTextNode
+# (sw/source/filter/html/swhtml.cxx) calls StripTrailingLF (sw/source/filter/html/htmltab.cxx),
+# which erases up to two line breaks that end a paragraph, heading, list item or table cell, so
+# "text<br/></p>" and "<p><br/></p>" lose them; the TEXTTOKEN case of SwHTMLParser::NextToken
+# drops the first space of text that follows a line break. The empty-paragraph token placed after
+# a <br> that is followed by a tag, a space or the end of the fragment keeps both, and html_import
+# deletes the token after import. A <br> followed by other text, an entity or a newline (HTML
+# source layout) is left alone. This is a regex rather than an HtmlPassthroughParser pass because
+# that parser re-emits a bare "&T" as "&T;", which StarWriter then imports literally.
+_HELD_BREAK_RE = re.compile(r"<br(?=[\s/>])[^>]*>(?=<| |\Z)", re.IGNORECASE)
+
+
+def hold_line_breaks(html: str, nonce: str) -> tuple[str, bool]:
+    """Put the empty-paragraph token after each ``<br>`` that StarWriter import would drop or that would drop the space after it; return ``(html, any_held)``."""
+    token = empty_paragraph_token(nonce)
+    held, count = _HELD_BREAK_RE.subn(lambda m: m.group(0) + token, html)
+    return held, count > 0
 
 
 # HTMLParser::ScanText (svtools/source/svhtml/parhtml.cxx:463,751) passes sal_uInt32 code

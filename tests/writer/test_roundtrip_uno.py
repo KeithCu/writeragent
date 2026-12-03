@@ -1095,7 +1095,6 @@ _FRAME_SPLIT = "FRAMES-07: a paragraph-anchored text frame adds an extra paragra
 _AT_CHAR_IMG_SPLIT = "FRAMES-02: paragraph with AT_CHARACTER image adds an extra empty paragraph on block/selection write"
 _RUBY_OKURIGANA = "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana"
 _CJK_EMPHASIS_LANG = "SCRIPTS-04: CJK emphasis mark and Asian run language are dropped on read/write"
-_TRAILING_BR = "WHITESPACE-06: trailing line break is dropped or split on write-back"
 _OUTLINE_LEVEL = "HEADINGS-04: direct OutlineLevel on a non-heading paragraph is dropped"
 _COMMENTS_FULL = "NOTES-02: comments become [ANNOTATION: ...] body text on block/full write"
 _COMMENTS_DEL = "ADDRESSING-06: range/selection write deletes comments without a warning"
@@ -1130,7 +1129,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("word_run_features_docx", "full"): "CHARACTER-01: Word character styles are dropped on full write",  # first of several; also CHARACTER-02, CHARACTER-03, CHARACTER-04, CHARACTER-05
     ("word_cjk_ruby_docx", "full"): _CJK_EMPHASIS_LANG,
     ("image_at_page", "full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on full write",
-    ("text_escapes_and_breaks", "full"): _TRAILING_BR,
     ("empty_heading", "full"): "HEADINGS-01: empty heading is deleted on full write",
     # --- W2 search ---
     ("superscript", "search"): _SUPER,
@@ -1190,7 +1188,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("fields_date_page_user", "paragraph"): _FIELDS_DEL,
     ("frame_as_and_at_char", "paragraph"): "FRAMES-08: selection write drops inline and to-character frames",
     ("sections_plain_hidden_lead", "paragraph"): "selection read of a hidden section returns empty content",
-    ("text_escapes_and_breaks", "paragraph"): _TRAILING_BR,
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     ("toc_in_middle", "paragraph"): _HEADING_BOOKMARK,
     # --- W6 selection (list) ---

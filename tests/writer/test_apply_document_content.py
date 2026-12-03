@@ -461,7 +461,15 @@ def test_grow_to_paragraph_over_edge_space(body, word, expected):
     from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
 
     text = _StrText(body)
-    assert _grow_to_paragraph_over_edge_space(text.match(word)).getString() == expected
+    assert _grow_to_paragraph_over_edge_space(text.match(word), spaces=True).getString() == expected
+
+
+def test_grow_to_paragraph_over_edge_space_anchor_keeps_edge_spaces():
+    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
+
+    text = _StrText("KEY trail ")
+    found = text.match("KEY trail")
+    assert _grow_to_paragraph_over_edge_space(found, spaces=False) is found
 
 
 def test_grow_to_paragraph_over_edge_space_skips_non_text_portions():
@@ -469,7 +477,7 @@ def test_grow_to_paragraph_over_edge_space_skips_non_text_portions():
 
     text = _StrText("KEY trail ", portions=["Annotation"])
     found = text.match("KEY trail")
-    assert _grow_to_paragraph_over_edge_space(found) is found
+    assert _grow_to_paragraph_over_edge_space(found, spaces=True) is found
 
 
 def test_grow_to_paragraph_over_edge_space_raises_when_enumeration_fails():
@@ -485,7 +493,7 @@ def test_grow_to_paragraph_over_edge_space_raises_when_enumeration_fails():
 
     text = _FailingText("KEY trail ")
     with pytest.raises(RuntimeError, match="enumeration failed"):
-        _grow_to_paragraph_over_edge_space(text.match("KEY trail"))
+        _grow_to_paragraph_over_edge_space(text.match("KEY trail"), spaces=True)
 
 
 def test_all_matches_replaces_every_range():
