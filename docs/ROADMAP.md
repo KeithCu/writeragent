@@ -5,7 +5,7 @@
 
 Backlog of *still-open* work. Day-to-day orientation: [`AGENTS.md`](../AGENTS.md).
 Entry points and topic hubs: [`repo-map.md`](repo-map.md). Product map: [`features.md`](features.md).
-Deferred follow-on after 1.0: [`POST-1.0.md`](../POST-1.0.md).
+Deferred follow-on after 1.0: [`post-1.0/README.md`](post-1.0/README.md).
 Do not duplicate those catalogs here.
 
 ## Immediate focus
