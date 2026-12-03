@@ -93,6 +93,12 @@ project does not turn it on for these tests.
   - Table lists stay out of the token model; if the export has extra list items not
     seen by the body walk (such as lists in text frames or footnotes), the live-walk
     attributes are omitted for the whole read.
+- With Track Changes on, a whole-paragraph write-back restores every struck item's
+  own style, list, level, and restart so a saved `.docx` rejects to the original
+  numbering, and the import target keeps the replaced item's level and restart as an
+  untracked write does; an untracked block replace that ends inside a list item also
+  keeps that item's level and restart. Saved `.odt` is still limited by gap F1
+  ([TRACK-CHANGES-CORRECTNESS.md](../post-1.0/TRACK-CHANGES-CORRECTNESS.md)).
 - Block inserts next to or after a list (`target='end'`, `target='beginning'`,
   `position='after'`, `position='before'`, and collapsed-selection block inserts)
   clear direct inherited numbering (`clear_direct_numbering`) on inserted paragraphs
