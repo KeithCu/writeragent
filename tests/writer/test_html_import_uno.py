@@ -7518,6 +7518,68 @@ def test_partial_selection_write_keeps_inner_paragraph_props_uno(ctx: Any, doc: 
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_partial_selection_write_keeps_fully_covered_edge_props_uno(ctx: Any, doc: Any) -> None:
+    """Partial selection writes keep direct props on fully covered edge paragraphs and stamp from target."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _select(start_para: int, start_offset: int, end_para: int, end_back: int) -> None:
+        paras = body_paragraphs(text)
+        sel = text.createTextCursorByRange(paras[start_para].getStart())
+        if start_offset:
+            sel.goRight(start_offset, False)
+        end_cur = text.createTextCursorByRange(paras[end_para].getEnd())
+        if end_back:
+            end_cur.goLeft(end_back, False)
+        sel.gotoRange(end_cur.getStart(), True)
+        doc.getCurrentController().select(sel)
+
+    # (a) Last edge fully covered, two hosts: untracked and recorded + Accept All.
+    expected_bravo = _seed_direct_props_body(doc)
+    _select(0, 1, 1, 0)
+    read_res = GetDocumentContent().execute(tctx, scope="selection")
+    assert read_res.get("status") == "ok", read_res
+    updated = read_res["content"].replace("details", "updated")
+    res = ApplyDocumentContent().execute(tctx, target="selection", content=updated)
+    assert res.get("status") == "ok", res
+    assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
+
+    expected_bravo = _seed_direct_props_body(doc)
+    _select(0, 1, 1, 0)
+    read_res = GetDocumentContent().execute(tctx, scope="selection")
+    assert read_res.get("status") == "ok", read_res
+    updated = read_res["content"].replace("details", "updated")
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(tctx, target="selection", content=updated)
+        assert res.get("status") == "ok", res
+    accept_all_changes(doc, ctx)
+    assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
+
+    # (b) First edge fully covered, untracked, end paragraph with a conflicting value.
+    expected_bravo = _seed_direct_props_body(doc)
+    body_paragraphs(text)[2].setPropertyValue("ParaWidows", 3)
+    _select(1, 0, 2, 1)
+    read_res = GetDocumentContent().execute(tctx, scope="selection")
+    assert read_res.get("status") == "ok", read_res
+    res = ApplyDocumentContent().execute(tctx, target="selection", content=read_res["content"])
+    assert res.get("status") == "ok", res
+    assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
+
+    # (c) Inner paragraph, untracked, start at a paragraph start, end paragraph with conflicting value.
+    expected_bravo = _seed_direct_props_body(doc)
+    body_paragraphs(text)[3].setPropertyValue("ParaWidows", 3)
+    _select(0, 0, 3, 1)
+    read_res = GetDocumentContent().execute(tctx, scope="selection")
+    assert read_res.get("status") == "ok", read_res
+    res = ApplyDocumentContent().execute(tctx, target="selection", content=read_res["content"])
+    assert res.get("status") == "ok", res
+    assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_same_style_block_write_keeps_outline_level_and_asian_flags_uno(ctx: Any, doc: Any) -> None:
     """Same-style block write keeps OutlineLevel, SnapToGrid, and ParaIsHangingPunctuation."""
     from plugin.writer.get_document_content import GetDocumentContent

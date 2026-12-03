@@ -3198,15 +3198,18 @@ def _restore_host_para_props(
         return
     block_paras = html_import_styles.extract_block_lo_styles(content).paras
     with record_changes.record_changes(model, False):
-        for idx, (para, host) in enumerate(pairs):
+        para_idx = -1
+        for para, host in pairs:
+            if not supports_service(para, "com.sun.star.text.Paragraph"):
+                continue
+            para_idx += 1
             if (
                 host is None
                 or not host.props
-                or not supports_service(para, "com.sun.star.text.Paragraph")
                 or para.getPropertyValue("ParaStyleName") != host.style
             ):
                 continue
-            css = block_paras[idx] if idx < len(block_paras) else None
+            css = block_paras[para_idx] if para_idx < len(block_paras) else None
             explicit_uno = (
                 {u for u, _unused in html_import_styles.parse_data_lo_para(css)[0].values()}
                 if css
@@ -3966,6 +3969,7 @@ def _import_block_range_replace(
     else:
         text_obj = cursor.getText()
         first_anchor = _insert_start_anchor(text_obj, cursor)
+        target = _host_paragraphs(cursor)[0]
         tail_pos: Any = None
         with _IsolateInlineImportCursor(model, text_obj, cursor) as iso:
             report = _insert_mixed_or_plain_html(
@@ -4006,18 +4010,24 @@ def _import_block_range_replace(
             tail_para.gotoStartOfParagraph(False)
             if text_obj.compareRegionStarts(first_para, tail_para) != 0:
                 _restore_paragraph_format(model, tail_para, plan.end_fmt)
-        # The inner whole paragraphs of a partial replace are new paragraphs; the first and last
-        # keep the host's head and the rejoined tail, which the code above already handles.
-        if len(plan.hosts) > 2:
-            first_host = plan.hosts[0]
+        # A partial edge keeps the host's head or the rejoined tail, which the code above
+        # handles. Every paragraph the range covers fully gets its old direct properties back;
+        # stamped is read from the paragraph the import lands in, which holds the end
+        # paragraph's attributes when an untracked write starts at a paragraph start
+        # (sw_GetJoinFlags, sw/source/core/doc/docedt.cxx).
+        if len(plan.hosts) > 1:
             _restore_host_para_props(
                 model,
                 text_obj,
                 first_anchor,
                 cursor,
-                (None, *plan.hosts[1:-1], None),
+                (
+                    None if plan.skip_first_style else plan.hosts[0],
+                    *plan.hosts[1:-1],
+                    None if plan.skip_last_style else plan.hosts[-1],
+                ),
                 content,
-                stamped=first_host.props if first_host is not None else {},
+                stamped=target.props if target is not None else {},
                 host_reused=False,
             )
     if plan.note:

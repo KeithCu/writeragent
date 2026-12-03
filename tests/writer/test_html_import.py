@@ -3950,3 +3950,30 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
     _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={}, host_reused=False)
     assert r0.written == {}
     assert r1.written == {}
+
+    # 4. Table elements do not advance the block_paras index.
+    class _FakeTable(_FakePara):
+        def supportsService(self, svc: str) -> bool:
+            return False
+
+    para_a = _FakePara("Text body", {"ParaTopMargin": 100})
+    table = _FakeTable("Text body")
+    para_b = _FakePara("Text body", {"ParaTopMargin": 100})
+    table_hosts = (
+        html_import._HostPara("Text body", {"ParaTopMargin": 100}),
+        None,
+        html_import._HostPara("Text body", {"ParaTopMargin": 600}),
+    )
+    table_html = (
+        '<p data-lo-style="Textbody" data-lo-para="margin-top:1mm">A</p>'
+        "<table><tr><td>x</td></tr></table>"
+        '<p data-lo-style="Textbody" data-lo-para="margin-top:1mm">B</p>'
+    )
+    _run_restore(
+        [para_a, table, para_b],
+        table_hosts,
+        table_html,
+        stamped={"ParaTopMargin": 100},
+        host_reused=True,
+    )
+    assert para_b.written == {}
