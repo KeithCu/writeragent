@@ -1086,12 +1086,10 @@ _OP_XFAIL: dict[RoundTripOp, str] = {
     "span": "a selection that ends inside a paragraph splits that paragraph",
 }
 
-_LIST_SELECTION = "a selection of several list items is written back with only the first item numbered"
 _IMAGE_SPACING = "a paragraph holding an image is written back with a 0.5 cm bottom margin"
 _ADJACENT_IDS = "adjacent lists with separate list ids are written back as one list"
 _PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply"
 _SUPER = "CHARACTER-03: superscript is dropped on read/write"
-_NUMBERING_OFF = "LISTS-08: an unnumbered entry in a numbered style is written back numbered"
 _FRAME_SPLIT = "FRAMES-07: a paragraph-anchored text frame adds an extra paragraph and loses inner style"
 _AT_CHAR_IMG_SPLIT = "FRAMES-02: paragraph with AT_CHARACTER image adds an extra empty paragraph on block/selection write"
 _RUBY_OKURIGANA = "SCRIPTS-02: range/selection ruby placement deletes repeated okurigana"
@@ -1105,7 +1103,6 @@ _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be ma
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
-_LIST_HEADINGS = "HEADINGS-17: list-numbered headings lose numbering or mint an a_<num>__<title> bookmark"
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
@@ -1120,7 +1117,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("superscript", "full"): _SUPER,
     ("adjacent_list_ids", "full"): _ADJACENT_IDS,
     ("empty_list_item", "full"): "LISTS-11: an empty list item gains a space on full write",
-    ("numbered_style_numbering_off", "full"): _NUMBERING_OFF,
     ("image_as_char", "full"): _IMAGE_SPACING,
     ("image_at_char", "full"): _IMAGE_SPACING,
     ("frame_at_paragraph", "full"): _FRAME_SPLIT,
@@ -1136,7 +1132,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
     ("unnumbered_entry", "search"): "unnumbered list entry duplicates previous item on block search write",
-    ("numbered_style_numbering_off", "search"): _NUMBERING_OFF,
     ("image_in_list_item", "search"): "FRAMES-02: image in list item adds an extra blank paragraph on block write",
     ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
@@ -1152,7 +1147,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("frame_as_and_at_char", "search"): _OLD_NOT_FOUND,
     ("math_formulas", "search"): _OLD_NOT_FOUND,
     # --- W3 edit3 ---
-    ("numbered_style_numbering_off", "edit3"): _NUMBERING_OFF,
     ("word_lists_docx", "edit3"): "LISTS-01: multi-block write across nested Word list drops level or splits paragraph",
     ("word_contract_docx", "edit3"): _OLD_NOT_FOUND,
     ("word_legal_headings_docx", "edit3"): _OUTLINE_LEVEL,
@@ -1167,7 +1161,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("text_escapes_and_breaks", "edit3"): _TRAILING_BR,
     # --- W4 range ---
     ("superscript", "range"): _SUPER,
-    ("numbered_style_numbering_off", "range"): _NUMBERING_OFF,
     ("image_in_list_item", "range"): "FRAMES-02: range write of image in list item inserts an extra paragraph",
     ("word_legal_headings_docx", "range"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
@@ -1188,7 +1181,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W6 selection (paragraph) ---
     ("whole_paragraph_format", "paragraph"): _PARA_WIDE_CHAR,
     ("superscript", "paragraph"): _SUPER,
-    ("numbered_style_numbering_off", "paragraph"): _NUMBERING_OFF,
     ("word_contract_docx", "paragraph"): _HEADING_BOOKMARK,  # first of several; also ADDRESSING-06, NOTES-04, NOTES-08
     ("word_legal_headings_docx", "paragraph"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "paragraph"): _WORD_SHAPES_BLOCK,
@@ -1209,27 +1201,8 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("ruby_japanese", "paragraph"): _RUBY_OKURIGANA,
     ("toc_in_middle", "paragraph"): _HEADING_BOOKMARK,
     # --- W6 selection (list) ---
-    ("simple_list", "list"): _LIST_SELECTION,
-    ("nested_list", "list"): _LIST_SELECTION,
-    ("restart_same_list", "list"): _LIST_SELECTION,
-    ("adjacent_list_ids", "list"): _LIST_SELECTION,
-    ("new_list_next_to_existing", "list"): _LIST_SELECTION,
-    ("unnumbered_entry", "list"): _LIST_SELECTION,
-    ("interrupted_list", "list"): _LIST_SELECTION,
-    ("start_value", "list"): _LIST_SELECTION,
-    ("empty_list_item", "list"): _LIST_SELECTION,
-    ("list_paragraph_style", "list"): _LIST_SELECTION,
-    ("numbered_style_numbering_off", "list"): _NUMBERING_OFF,
-    ("image_in_list_item", "list"): _LIST_SELECTION,
-    ("frame_in_list_item", "list"): _LIST_SELECTION,
-    ("word_lists_docx", "list"): _LIST_SELECTION,
-    ("word_shared_abstract_docx", "list"): _LIST_SELECTION,
-    ("hier3_named_list", "list"): _LIST_SELECTION,
-    ("auto_list_alpha", "list"): _LIST_SELECTION,
-    ("apply_content_ol", "list"): _LIST_SELECTION,
-    ("list_in_cell_frame_footnote", "list"): _LIST_SELECTION,
-    ("doc_ending_in_list", "list"): _LIST_SELECTION,
-    ("list_numbered_headings", "list"): _LIST_HEADINGS,
+    ("empty_list_item", "list"): "LISTS-11: an empty list item gains a space on list write",
+    ("frame_in_list_item", "list"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
 }
 
 

@@ -40,6 +40,7 @@ log = logging.getLogger("writeragent.scripting")
 
 SCRIPT_ORIGIN_USER = "user"
 SCRIPT_ORIGIN_DOCUMENT = "document"
+SCRIPT_ORIGIN_SAMPLES = "samples"
 
 DOC_SCRIPT_DISPLAY_PREFIX = "[Doc] "
 
@@ -482,7 +483,7 @@ PICKER_WIRING: tuple[PickerWiring, ...] = (
         supports_ref="plugin.framework.doc_type:is_calc",
     ),
     PickerWiring(
-        origin="samples",
+        origin=SCRIPT_ORIGIN_SAMPLES,
         display_prefix="[Samples] ",
         title=N_("Samples"),
         supports_ref="plugin.scripting.sample_scripts:supports_samples_manual",

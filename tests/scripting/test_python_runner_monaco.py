@@ -912,6 +912,63 @@ def test_save_script_on_builtin_template():
     assert res["message"]
 
 
+def test_save_sample_in_place_monaco(tmp_path):
+    ctx = MagicMock()
+    doc = MagicMock()
+    sample_file = tmp_path / "low_poly_sunset.py"
+    sample_file.write_text("orig = 1", encoding="utf-8")
+
+    with (
+        patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}),
+        patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}),
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(tmp_path)),
+        patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch,
+        patch.object(pr, "get_config", return_value="[Samples] LowPolySunset"),
+    ):
+        pr._run_python_monaco(
+            ctx=ctx,
+            doc=doc,
+            initial_code="orig = 1",
+            selected_script_name="[Samples] LowPolySunset",
+            exe="/venv/bin/python",
+        )
+        on_save = mock_launch.call_args.kwargs["on_save"]
+        res = on_save(code="edited = 2", _save_as_plain=False, action="save")
+
+    assert res["type"] == "saved"
+    assert res["ok"] is True
+    assert sample_file.read_text(encoding="utf-8") == "edited = 2"
+
+
+def test_run_python_monaco_unchanged_sample_runs_on_readonly_install():
+    from plugin.scripting.sample_scripts import get_sample_script_templates
+
+    ctx = MagicMock()
+    doc = MagicMock()
+    sunset_code = get_sample_script_templates()["LowPolySunset"]
+
+    with (
+        patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}),
+        patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}),
+        patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch,
+        patch.object(pr, "get_config", return_value="[Samples] LowPolySunset"),
+        patch("plugin.framework.config.atomic_write_text", side_effect=PermissionError("read-only")),
+    ):
+        pr._run_python_monaco(
+            ctx=ctx,
+            doc=doc,
+            initial_code=sunset_code,
+            selected_script_name="[Samples] LowPolySunset",
+            exe="/venv/bin/python",
+        )
+        on_save = mock_launch.call_args.kwargs["on_save"]
+        response = on_save(code=sunset_code.rstrip(), _save_as_plain=False, action="run")
+
+    payload, mock_run = _complete_monaco_run(response, {"ok": True, "status_ok_text": "done"})
+    assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
+    mock_run.assert_called_once()
+
+
 def test_run_python_monaco_on_save_reports_save_user_script_failure():
     ctx = MagicMock()
     doc = MagicMock()
@@ -919,19 +976,18 @@ def test_run_python_monaco_on_save_reports_save_user_script_failure():
     with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={"My Script": "old"}):
         with patch("plugin.scripting.document_scripts.get_document_scripts", return_value={}):
             with patch("plugin.scripting.document_scripts.save_user_script", return_value="Permission denied"):
-                with patch("plugin.scripting.document_scripts.is_picker_template_name", return_value=False):
-                    with patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch:
-                        with patch.object(pr, "get_config", return_value="My Script"):
-                            pr._run_python_monaco(
-                                ctx=ctx,
-                                doc=doc,
-                                initial_code="print(1)",
-                                selected_script_name="My Script",
-                                exe="/venv/bin/python",
-                            )
+                with patch("plugin.scripting.python_runner.launch_monaco_editor") as mock_launch:
+                    with patch.object(pr, "get_config", return_value="My Script"):
+                        pr._run_python_monaco(
+                            ctx=ctx,
+                            doc=doc,
+                            initial_code="print(1)",
+                            selected_script_name="My Script",
+                            exe="/venv/bin/python",
+                        )
 
-                            on_save = mock_launch.call_args.kwargs["on_save"]
-                            res = on_save(code="print(2)", _save_as_plain=False, action="save")
+                        on_save = mock_launch.call_args.kwargs["on_save"]
+                        res = on_save(code="print(2)", _save_as_plain=False, action="save")
 
     assert res["type"] == "error"
     assert "Permission denied" in res["message"]

@@ -541,6 +541,23 @@ def test_save_current_script_builtin_does_not_enter_catalog():
     assert inst._current_scripts == {}
 
 
+def test_save_current_script_only_if_changed_ignores_trailing_newline():
+    inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
+    inst._select_ctrl = MagicMock()
+    inst._doc = MagicMock()
+    inst._current_scripts = {"[Samples] LowPolySunset": "line1\n"}
+    inst._script_origin_map = {"[Samples] LowPolySunset": "samples"}
+
+    with (
+        patch.object(ui, "_picker_selected_name", return_value="[Samples] LowPolySunset"),
+        patch.object(ui, "save_script_to_origin") as mock_save,
+    ):
+        res = inst._save_current_script("line1", only_if_changed=True)
+
+    assert res == ui._ScriptSaveResult(None, None)
+    mock_save.assert_not_called()
+
+
 def test_save_current_script_failure_leaves_catalog_unchanged():
     inst = ui.NativePythonScriptDialog.__new__(ui.NativePythonScriptDialog)
     inst._select_ctrl = MagicMock()
@@ -765,6 +782,38 @@ def test_run_builtin_keeps_warning_on_the_label():
         captured_on_complete2["callback"]({"ok": False, "message": "boom"})
 
     assert lbl2.setText.call_args.args[0] == "boom"
+
+
+def test_save_builtin_sample_clears_unsaved_edits_and_delete_is_blocked(tmp_path):
+    inst, controls, trigger = _setup_dialog_and_listeners()
+    inst._current_scripts = {
+        "[Samples] LowPolySunset": "orig = 1",
+        "[Samples] Penguin E-Bike": "ebike = 1",
+    }
+    inst._script_origin_map = {
+        "[Samples] LowPolySunset": "samples",
+        "[Samples] Penguin E-Bike": "samples",
+    }
+    inst._active_script_name = "[Samples] LowPolySunset"
+    controls["ScriptSelect"].getSelectedItemPos.return_value = 0
+    controls["ScriptSelect"].getItems.return_value = ["[Samples] LowPolySunset", "[Samples] Penguin E-Bike"]
+    controls["CodeEdit"].getModel.return_value.Text = "edited = 2"
+    controls["CodeEdit"].getText.return_value = "edited = 2"
+    sample_file = tmp_path / "low_poly_sunset.py"
+    sample_file.write_text("orig = 1", encoding="utf-8")
+
+    with (
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(tmp_path)),
+        patch.object(ui, "confirm_unsaved_script_edit") as mock_confirm,
+    ):
+        trigger("BtnSave")
+        assert sample_file.read_text(encoding="utf-8") == "edited = 2"
+        assert inst._has_unsaved_edits() is False
+        assert inst._confirm_unsaved_before_replace() is True
+        mock_confirm.assert_not_called()
+
+        trigger("BtnDelete")
+        assert "cannot be deleted" in controls["InstructionLbl"].setText.call_args.args[0].lower()
 
 
 def test_run_modal_save_boxes_then_runs():

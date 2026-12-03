@@ -57,8 +57,8 @@ from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
 from . import field_restore, html_import_styles, html_ruby, hyperlink_fixup, image_placeholders, record_changes
-from .html_export import is_list_rule, strip_html_boilerplate
-from .range_copy import attach_bookmark, iter_paragraph_bookmarks
+from .html_export import strip_html_boilerplate
+from .range_copy import attach_bookmark, is_list_rule, iter_paragraph_bookmarks
 from .math.html_math_segment import (
     MathSegment,
     html_fragment_contains_mixed_math,
@@ -4385,6 +4385,7 @@ def replace_xtext_with_html(
                 list_ids=block_list_ids,
                 list_levels=block_list_levels,
                 list_unnumbered=block_list_unnumbered,
+                in_list=extracted.in_list,
                 auto_list_rules=auto_list_rules,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.

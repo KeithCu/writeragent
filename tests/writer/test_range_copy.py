@@ -1046,7 +1046,7 @@ def test_finish_scratch_fields_refreshes_once_and_replaces_mismatched_presentati
 def test_release_scratch_style_holds_clears_sync_caches():
     temp_doc = MagicMock()
     doc_id = id(temp_doc)
-    rc._synced_scratch_styles[doc_id] = {"Text body"}
+    rc._synced_scratch_styles[doc_id] = {("ParagraphStyles", "Text body")}
     rc._synced_scratch_doc_props.add(doc_id)
 
     rc.release_scratch_style_holds(temp_doc)

@@ -63,10 +63,12 @@ project does not turn it on for these tests.
 - In a full read (`scope='full'`) whose XHTML contains `<ol` or `<ul`, a live
   body-paragraph walk collects `ListParagraphMeta` (`NumberingStyleName`,
   `ListId`, `NumberingLevel`, `NumberingIsNumber`) (the flat-ODF sidecar and
-  scratch copies regenerate `ListId` on import). Range and selection reads export
-  a scratch copy and carry no `data-lo-list-id`, `data-lo-list-level`, or
-  `data-lo-list-unnumbered`, so take a list fragment from a full read when those
-  tokens matter for write-back:
+  scratch copies regenerate `ListId` on import). Range and selection reads copy
+  named numbering styles (cloning missing ones and syncing the source definition
+  of built-in ones), copy each paragraph style's list style, and copy list state
+  and direct numbering suppression onto the scratch document, and pass the
+  window's live `ListParagraphMeta` to the XHTML post-processor, so `data-lo-list*`
+  tokens survive range and selection reads as well as full reads:
   - Named-style items outside their style's `DefaultListId` carry `data-lo-list-id`;
     omitting `data-lo-list-id` joins that style's default list, and an unknown
     `data-lo-list-id` starts a new list with that id.
@@ -81,7 +83,10 @@ project does not turn it on for these tests.
     instead of flattening sub-items to level 0.
   - Unnumbered list entries (`NumberingIsNumber=False`, including leading
     `text:list-header` entries) carry `data-lo-list-unnumbered="true"` and restore
-    `NumberingIsNumber=False` on write-back.
+    `NumberingIsNumber=False` on write-back. An unnumbered non-list paragraph in a
+    numbered paragraph style (direct `NumberingStyleName=""`) also emits
+    `data-lo-list-unnumbered="true"` on the non-list paragraph and restores
+    `NumberingStyleName=""` on write-back.
   - Table lists stay out of the token model; if the export has extra list items not
     seen by the body walk (such as lists in text frames or footnotes), the live-walk
     attributes are omitted for the whole read.

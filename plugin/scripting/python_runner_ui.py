@@ -39,6 +39,7 @@ from plugin.chatbot.dialogs import (
 )
 from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
+    builtin_delete_message,
     delete_script_from_origin,
     document_script_display_name,
     get_document_scripts,
@@ -49,10 +50,11 @@ from plugin.scripting.document_scripts import (
     save_document_script,
     save_script_to_origin,
     save_user_script,
+    script_code_is_unchanged,
     script_origin_is_writable,
     script_saved_message,
 )
-from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_USER
+from plugin.scripting.domain_registry import SCRIPT_ORIGIN_DOCUMENT, SCRIPT_ORIGIN_SAMPLES, SCRIPT_ORIGIN_USER
 from plugin.scripting.editor_errors import exception_traceback
 from plugin.scripting.sample_scripts import default_sample_script_name
 from plugin.scripting.script_dialogs import show_new_script_dialog
@@ -275,7 +277,7 @@ class NativePythonScriptDialog:
         if not display_name:
             return _ScriptSaveResult(None, None)
         real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
-        if only_if_changed and script_origin_is_writable(origin) and self._current_scripts.get(display_name) == t:
+        if only_if_changed and script_origin_is_writable(origin) and script_code_is_unchanged(self._current_scripts.get(display_name), t):
             return _ScriptSaveResult(None, None)
         if not script_origin_is_writable(origin):
             # Monaco and the native dialog share this sentence. Save As, with Attach
@@ -295,8 +297,10 @@ class NativePythonScriptDialog:
     def _has_unsaved_edits(self) -> bool:
         if self._dlg is None:
             return False
-        saved_code = self._current_scripts.get(self._active_script_name, "").rstrip()
-        return _editor_code(self._dlg) != saved_code
+        return not script_code_is_unchanged(
+            self._current_scripts.get(self._active_script_name),
+            _editor_code(self._dlg),
+        )
 
     def _confirm_unsaved_before_replace(self) -> bool:
         """Prompt Save / Don't save / Cancel when the editor has unsaved changes.
@@ -511,6 +515,10 @@ class NativePythonScriptDialog:
                 real_name, origin = resolve_script_picker_entry(display_name, self._script_origin_map)
                 if not script_origin_is_writable(origin):
                     set_control_text(lbl, read_only_helper_message())
+                    return
+                if origin == SCRIPT_ORIGIN_SAMPLES:
+                    # Reject built-in samples before the delete confirmation prompt.
+                    set_control_text(lbl, builtin_delete_message())
                     return
                 if not self._confirm_unsaved_before_replace():
                     return

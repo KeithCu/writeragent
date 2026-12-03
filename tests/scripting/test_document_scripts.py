@@ -1463,7 +1463,6 @@ def test_shared_save_selected_script_user_and_doc_and_builtin():
 def test_save_selected_script_builtin_skips_closed_document():
     """Built-in template names must not read document properties (FU-SCRIPT-GUARDS 215)."""
     from plugin.framework.errors import DocumentDisposedError
-    from plugin.scripting.document_scripts import read_only_helper_message
 
     doc = object()
     with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}), patch(
@@ -1514,9 +1513,80 @@ def test_build_scripts_list_includes_samples_section_and_matches_disk(service_na
         assert display_name in items
         assert merged[display_name] == body
         assert origin_map[display_name] == "samples"
-    with patch("plugin.scripting.document_scripts.get_user_scripts", return_value={}):
-        first_display = next(iter(expected_bodies))
-        assert save_selected_script(doc, first_display, "x", allow_builtin_skip=False) == read_only_helper_message()
+
+
+def test_save_sample_roundtrip_and_domain_helper_readonly(tmp_path: Path):
+    import shutil
+    from typing import cast
+    from plugin.scripting.document_scripts import save_sample_script
+
+    samples_copy = tmp_path / "samples"
+    samples_copy.mkdir()
+    for _display, filename in SAMPLE_FILES:
+        shutil.copy2(Path(__file__).resolve().parents[2] / "plugin" / "scripting" / "samples" / filename, samples_copy / filename)
+
+    doc = _mock_doc_for_service("com.sun.star.sheet.SpreadsheetDocument")
+    sent: list[dict[str, object]] = []
+    with (
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(samples_copy)),
+        patch("plugin.scripting.document_scripts.get_document_property", return_value=""),
+        patch("plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""),
+        patch("plugin.framework.config.save") as mock_cfg_save,
+    ):
+        assert handle_editor_script_message(
+            "save_script",
+            {"name": "[Samples] LowPolySunset", "origin": "samples", "code": "edited_sunset = 1"},
+            session_doc=doc,
+            session_doc_url=None,
+            send=sent.append,
+        )
+        assert (samples_copy / "low_poly_sunset.py").read_text(encoding="utf-8") == "edited_sunset = 1"
+        assert sent[-1]["status_ok_text"]
+        sections = cast("list[dict[str, Any]]", sent[-1]["sections"])
+        samples_sec = next(s for s in sections if s["id"] == "samples")
+        assert samples_sec["scripts"]["[Samples] LowPolySunset"] == "edited_sunset = 1"
+        mock_cfg_save.assert_called_with({"last_python_script_name_calc": "[Samples] LowPolySunset"})
+
+        # Generated domain helpers stay read-only and write no files.
+        with patch("plugin.framework.config.atomic_write_text") as mock_write:
+            assert handle_editor_script_message(
+                "save_script",
+                {"name": "[Math] solve_equation", "origin": "math", "code": "edited_math = 2"},
+                session_doc=doc,
+                session_doc_url=None,
+                send=sent.append,
+            )
+            mock_write.assert_not_called()
+        assert sent[-1]["status_error_text"] == read_only_helper_message()
+
+        # Read-only install surfaces normal save error for samples.
+        with patch("plugin.framework.config.atomic_write_text", side_effect=PermissionError("read-only")):
+            err = save_sample_script("LowPolySunset", "nope")
+            assert isinstance(err, DocumentScriptError)
+            assert err.code == DocumentScriptErrorCode.READONLY
+
+        # Deleting a built-in sample stays disallowed.
+        del_err = delete_script_from_origin(doc, "LowPolySunset", "samples")
+        assert isinstance(del_err, DocumentScriptError)
+        assert del_err.code == DocumentScriptErrorCode.READONLY
+
+
+def test_save_sample_script_preserves_original_on_replace_failure(tmp_path: Path):
+    from plugin.scripting.document_scripts import save_sample_script
+
+    target = tmp_path / "low_poly_sunset.py"
+    target.write_text("ORIGINAL", encoding="utf-8")
+
+    with (
+        patch("plugin.scripting.sample_scripts._SAMPLES_DIR", str(tmp_path)),
+        patch("plugin.framework.config.os.replace", side_effect=OSError("disk full")),
+    ):
+        err = save_sample_script("LowPolySunset", "new text")
+
+    assert isinstance(err, DocumentScriptError)
+    assert err.code == DocumentScriptErrorCode.READONLY
+    assert target.read_text(encoding="utf-8") == "ORIGINAL"
+    assert [p.name for p in tmp_path.iterdir()] == ["low_poly_sunset.py"]
 
 
 def test_samples_section_excluded_for_none_and_librepy():
