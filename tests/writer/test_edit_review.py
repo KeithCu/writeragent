@@ -2023,3 +2023,58 @@ def test_record_preserve_replace_surgical_only_touches_changed_word_on_lenient_m
         )
     assert outcome == html_import_styles.FORMATTING_KEPT
     assert edits == [("Acme\u2019s", "Beta\u2019s")]
+
+
+@pytest.mark.parametrize("preserve_paragraph_breaks", [False, True])
+def test_streamed_rewrite_rejects_lone_surrogate_chunk(preserve_paragraph_breaks: bool) -> None:
+    from plugin.framework.errors import WriterAgentException
+    from plugin.writer.edit_review import WriterStreamedRewriteSession
+
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    doc.getUndoManager.return_value = MagicMock()
+    text_range = MagicMock()
+    preview = MagicMock()
+    text_range.getText.return_value.createTextCursorByRange.return_value = preview
+
+    session = WriterStreamedRewriteSession(
+        doc,
+        text_range,
+        "Old",
+        track_reviewable=False,
+        preserve_paragraph_breaks=preserve_paragraph_breaks,
+    )
+    session.append_chunk("Valid ")
+    preview.setString.reset_mock()
+
+    with pytest.raises(WriterAgentException) as exc_info:
+        session.append_chunk("bad \ud800 chunk")
+
+    assert exc_info.value.code == "VALIDATION_ERROR"
+    assert "U+D800" in exc_info.value.message
+    assert session.generated_text == "Valid "
+    preview.setString.assert_not_called()
+
+
+def test_streamed_append_rejects_lone_surrogate_chunk() -> None:
+    from plugin.framework.errors import WriterAgentException
+    from plugin.writer.edit_review import WriterStreamedAppendSession
+
+    doc = MagicMock()
+    doc.getPropertyValue.return_value = False
+    doc.getUndoManager.return_value = MagicMock()
+    text_range = MagicMock()
+    preview = MagicMock()
+    text_range.getText.return_value.createTextCursorByRange.return_value = preview
+
+    session = WriterStreamedAppendSession(doc, text_range, "Old", track_reviewable=False)
+    session.append_chunk("Valid ")
+    preview.setString.reset_mock()
+
+    with pytest.raises(WriterAgentException) as exc_info:
+        session.append_chunk("bad \udfff chunk")
+
+    assert exc_info.value.code == "VALIDATION_ERROR"
+    assert "U+DFFF" in exc_info.value.message
+    assert session.appended_text == "Valid "
+    preview.setString.assert_not_called()

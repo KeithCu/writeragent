@@ -694,22 +694,34 @@ def _resolve_text_columns(doc: Any, style_name: str) -> tuple[Any, Any] | dict[s
 MAX_TEXT_COLUMNS = 99
 
 
-def column_layout_error(column_count: int, spacing_mm: float) -> dict[str, Any] | None:
+def column_layout_error(column_count: int, spacing_mm: float | None) -> dict[str, Any] | None:
     """INVALID_PARAM tool error when column_count is outside 1..MAX_TEXT_COLUMNS or
-    spacing_mm is not a finite number >= 0; None when both are usable."""
+    spacing_mm is not None and not a finite number >= 0; None when both are usable."""
     if not (1 <= column_count <= MAX_TEXT_COLUMNS):
         return make_tool_error(
             f"column_count must be between 1 and {MAX_TEXT_COLUMNS}.",
             code="INVALID_PARAM",
             parameter="column_count",
         )
-    if not (math.isfinite(spacing_mm) and spacing_mm >= 0):
+    if spacing_mm is not None and not (math.isfinite(spacing_mm) and spacing_mm >= 0):
         return make_tool_error(
             "spacing_mm must be a finite number >= 0.",
             code="INVALID_PARAM",
             parameter="spacing_mm",
         )
     return None
+
+
+def resolve_column_spacing(cols: Any, column_count: int, spacing_mm: float | None) -> float | None:
+    """Return the column gap in mm to apply, or None when *cols* is already at *column_count* and *spacing_mm* was omitted.
+
+    ``apply_column_layout`` calls ``setColumnCount``, which resets widths to equal
+    (``SvxXTextColumns::setColumnCount`` in ``svx/source/unodraw/unoshap2.cxx``)
+    and writes one gap into every gap.
+    """
+    if spacing_mm is None and column_count == cols.getColumnCount():
+        return None
+    return column_spacing_mm(cols) if spacing_mm is None else spacing_mm
 
 
 def column_spacing_mm(cols: Any) -> float:
@@ -1499,7 +1511,10 @@ class PageSetColumns(ToolWriterPageBase):
         "properties": {
             "style": _STYLE_PROPERTY,
             "column_count": {"type": "integer", "description": "Number of columns (1-99)."},
-            "spacing_mm": {"type": "number", "default": 0, "description": "Spacing between columns in mm."},
+            "spacing_mm": {
+                "type": "number",
+                "description": "Spacing between columns in mm. Omit to keep the current column gap.",
+            },
         },
         "required": ["column_count"],
     }
@@ -1508,27 +1523,34 @@ class PageSetColumns(ToolWriterPageBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         style_name = kwargs["style"]
         column_count: int = kwargs["column_count"]
-        spacing_raw = kwargs["spacing_mm"]
+        spacing_mm = kwargs.get("spacing_mm")
 
-        err = column_layout_error(column_count, spacing_raw)
+        err = column_layout_error(column_count, spacing_mm)
         if err is not None:
             return err
-
-        spacing_hmm = _mm_to_hmm(spacing_raw)
 
         target = _resolve_text_columns(ctx.doc, style_name)
         if isinstance(target, dict):
             return target
         style, text_columns = target
 
-        apply_column_layout(text_columns, column_count, spacing_hmm)
+        effective_spacing_mm = resolve_column_spacing(text_columns, column_count, spacing_mm)
+        if effective_spacing_mm is None:
+            return {
+                "status": "ok",
+                "style_name": style_name,
+                "column_count": column_count,
+                "spacing_mm": column_spacing_mm(text_columns),
+            }
+
+        apply_column_layout(text_columns, column_count, _mm_to_hmm(effective_spacing_mm))
         style.setPropertyValue("TextColumns", text_columns)
 
         result: dict[str, Any] = {
             "status": "ok",
             "style_name": style_name,
             "column_count": column_count,
-            "spacing_mm": spacing_raw,
+            "spacing_mm": effective_spacing_mm,
         }
         flag_style_unreviewed(result, ctx.doc)
         return result
