@@ -32,6 +32,7 @@ from com.sun.star.text.TextContentAnchorType import AT_PAGE
 
 from plugin.calc.base import ToolCalcShapeBase
 from plugin.doc.compound_undo import UndoLock, UndoStepOrRollback, WriterCompoundUndo
+from plugin.doc.text_helpers import ControllerLock
 from plugin.doc.visual_helpers import SHAPE_TOOL_UNO_SERVICES, TRACKED_IMAGE_DELETE_MESSAGE, WRITER_GRAPHIC_SERVICE, apply_character_properties, color_param, delete_graphic
 from plugin.framework.color import parse_color_to_uno_int
 from plugin.framework.doc_type import DRAW_DOCUMENT_SERVICE, IMPRESS_DOCUMENT_SERVICE, TEXT_DOCUMENT_SERVICE, is_writer
@@ -1176,7 +1177,8 @@ class UpsertShape(_AnyDocumentShapeTool):
         return True, None
 
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
-        return _execute_upsert_shape(ctx, **kwargs)
+        with WriterCompoundUndo(ctx.doc, _("WriterAgent: Shape")):
+            return _execute_upsert_shape(ctx, **kwargs)
 
 
 def _execute_upsert_shape(
@@ -2031,48 +2033,6 @@ def _live_shape(page: Any, shape: Any, name: str) -> Any:
     return shape
 
 
-class _ControllerLock:
-    """Defer layout and repaint across a batch via ``XModel.lockControllers``.
-
-    Leaves an already-locked model alone because Draw/Impress stores the lock as
-    a single boolean (``SdXImpressDocument::lockControllers``,
-    ``sd/source/ui/unoidl/unomodel.cxx:2177-2198``) rather than a counter, so an
-    unconditional unlock would clear an outer caller's lock. Class rather than
-    ``@contextmanager`` because pyuno wraps exceptions re-raised from a
-    generator context manager in ``RuntimeException``.
-    """
-
-    _doc: Any
-    _locked: bool
-
-    def __init__(self, doc: Any) -> None:
-        self._doc = doc
-        self._locked = False
-
-    def __enter__(self) -> _ControllerLock:
-        if self._doc.hasControllersLocked() is True:
-            return self
-        self._doc.lockControllers()
-        self._locked = True
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: Any,
-    ) -> None:
-        if not self._locked:
-            return
-        self._locked = False
-        try:
-            self._doc.unlockControllers()
-        except Exception as unlock_exc:
-            if exc_type is None and is_disposal(unlock_exc):
-                raise
-            log.warning("unlockControllers failed", exc_info=True)
-
-
 class UpsertShapesMany(_AnyDocumentShapeTool):
     name: str | None = "shape_upsert_many"
     description: str = (
@@ -2123,7 +2083,7 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
         # One page walk for the batch; a per-item walk makes the batch quadratic.
         taken_names = set(page_shape_names(page))
 
-        with _ControllerLock(ctx.doc), WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
+        with ControllerLock(ctx.doc), WriterCompoundUndo(ctx.doc, _("WriterAgent: Shapes")):
             for idx_item, item in enumerate(kwargs["shapes"]):
                 try:
                     res = _execute_upsert_shape(ctx, **item, page=actual_idx, taken_names=taken_names, invalidate=False)

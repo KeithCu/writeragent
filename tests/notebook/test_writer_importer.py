@@ -788,10 +788,10 @@ def test_batch_document_updates_unlocks_after_error():
     def boom() -> None:
         raise RuntimeError("insert failed")
 
-    from plugin.notebook.writer_importer import _batch_document_updates
+    from plugin.doc.text_helpers import ControllerLock
 
     with pytest.raises(RuntimeError, match="insert failed"):
-        with _batch_document_updates(doc):
+        with ControllerLock(doc):
             boom()
     doc.lockControllers.assert_called_once()
     doc.unlockControllers.assert_called_once()
@@ -1986,14 +1986,14 @@ def test_insert_image_in_flow_propagates_disposed_document(monkeypatch: pytest.M
 
 
 def test_batch_document_updates_preserves_pyuno_exception_and_unlocks() -> None:
-    from plugin.notebook.writer_importer import _batch_document_updates
+    from plugin.doc.text_helpers import ControllerLock
     from tests.uno_fakes import PyUnoSimulatedException
 
     doc = MagicMock()
     err = PyUnoSimulatedException("control insert boom")
 
     with pytest.raises(PyUnoSimulatedException) as caught:
-        with _batch_document_updates(doc):
+        with ControllerLock(doc):
             raise err
 
     assert caught.value is err

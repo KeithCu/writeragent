@@ -547,3 +547,34 @@ def test_clone_heading_block_is_one_undo_step_uno(ctx, doc):
     doc.getUndoManager().undo()
 
     assert paragraphs() == before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_page_get_objects_rotated_shape_matches_shape_get_summary_uno(ctx, doc):
+    from plugin.draw.shapes import GetDrawSummary, UpsertShape
+
+    tctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    created = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="rot_page_obj",
+        x=2000,
+        y=3000,
+        width=4000,
+        height=2000,
+        rotation_angle=30,
+    )
+    assert created["status"] == "ok", created
+
+    summary = GetDrawSummary().execute(tctx, match="rot_page_obj")
+    assert summary["status"] == "ok" and len(summary["shapes"]) == 1, summary
+    s_row = summary["shapes"][0]
+
+    objs = GetPageObjects().execute(tctx, page=0)
+    assert objs["status"] == "ok" and len(objs["shapes"]) == 1, objs
+    p_geom = objs["shapes"][0]["geometry"]
+    assert p_geom is not None
+    for key in ("x", "y", "width", "height", "rotation_angle"):
+        assert p_geom[key] == s_row[key], (key, p_geom, s_row)

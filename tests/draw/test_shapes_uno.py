@@ -3069,3 +3069,27 @@ def test_single_upsert_create_index_names_and_zero_rotation_writer_uno(ctx, doc)
     assert tail["shape_count_after"] == base + 5
     live_tail = settled_shape(page, tail["index"])
     assert live_tail.Name == tail["name"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_single_upsert_create_one_undo_writer_uno(ctx, doc):
+    tctx = ToolContext(doc=doc, ctx=ctx, doc_type="writer", services=None, caller="test")
+    base = ShapeCount().execute(tctx)["count"]
+    created = UpsertShape().execute(
+        tctx,
+        action="create",
+        shape_type="rectangle",
+        name="single_undo_box",
+        x=1000,
+        y=1000,
+        width=2000,
+        height=1500,
+        text="Hello",
+        fill_color="#336699",
+    )
+    assert created["status"] == "ok", created
+    assert ShapeCount().execute(tctx)["count"] == base + 1
+    titles_before = undo_titles(doc)
+    doc.getUndoManager().undo()
+    assert ShapeCount().execute(tctx)["count"] == base, f"before={titles_before} after={undo_titles(doc)}"

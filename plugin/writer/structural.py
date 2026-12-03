@@ -40,7 +40,7 @@ from plugin.doc.text_helpers import (
     with_view_cursor_left_body_locked as _with_left_body_locked,
 )
 from plugin.doc.visual_helpers import safe_get_property
-from plugin.draw.tree import custom_shape_geometry
+from plugin.draw.tree import custom_shape_geometry, shape_geometry
 from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, append_warnings, best_effort, reraise_if_disposed
 from plugin.framework.tool import ToolBase, ToolBaseDummy
@@ -273,18 +273,30 @@ class GetPageObjects(ToolBase):
                     shape_info["custom_shape_type"] = preset
                 shape_info["geometry"] = None
                 try:
-                    size = shape.getSize()
-                    geometry: dict[str, Any] = {"width": size.Width, "height": size.Height}
+                    geometry = shape_geometry(shape)
                     hori = safe_get_property(shape, "HoriOrientPosition")
                     vert = safe_get_property(shape, "VertOrientPosition")
-                    if hori is not None and vert is not None:
-                        geometry.update({"x": hori, "y": vert, "position_relative_to": "anchor"})
-                        anchor_kind = safe_get_property(shape, "AnchorType")
+                    anchor_kind = safe_get_property(shape, "AnchorType")
+                    if geometry is not None:
+                        if hori is not None and vert is not None:
+                            geometry["position_relative_to"] = "anchor"
+                            if anchor_kind is not None:
+                                geometry["anchor_type"] = anchor_kind.value
+                        else:
+                            geometry["position_relative_to"] = "page"
+                    elif hori is not None and vert is not None:
+                        # Writer frames/pictures (SwXFrame) throw on getPosition() so shape_geometry
+                        # returns None; fall back to their orient attributes relative to the anchor.
+                        size = shape.getSize()
+                        geometry = {
+                            "x": hori,
+                            "y": vert,
+                            "width": size.Width,
+                            "height": size.Height,
+                            "position_relative_to": "anchor",
+                        }
                         if anchor_kind is not None:
                             geometry["anchor_type"] = anchor_kind.value
-                    else:
-                        pos = shape.getPosition()
-                        geometry.update({"x": pos.X, "y": pos.Y, "position_relative_to": "page"})
                     shape_info["geometry"] = geometry
                 except Exception as exc:
                     reraise_if_disposed(exc)
