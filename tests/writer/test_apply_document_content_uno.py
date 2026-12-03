@@ -5231,3 +5231,88 @@ def test_value_cell_keeps_paragraph_anchored_graphic_on_plain_replace_uno(ctx, d
     graphic = doc.getGraphicObjects().getByIndex(0)
     assert uno_same(graphic.getAnchor().getText(), cell)
     assert graphic.getPropertyValue("AnchorType") == AT_PARAGRAPH
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_block_search_write_keeps_edge_line_breaks_uno(ctx, doc):
+    """Block search and anchor writes expand over edge line breaks without doubling or leaking them."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    rows = (
+        "Alpha before.",
+        "Sig line\n",
+        "\nLead text",
+        "Two trail\n\n",
+        "Omega after.",
+    )
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _read_blocks() -> list[str]:
+        got = GetDocumentContent().execute(tctx, scope="full")
+        assert got.get("status") == "ok", got
+        return [line for line in got["content"].splitlines() if line.strip()]
+
+    # Single-block search writes for trailing, leading, and double-trailing breaks.
+    for recording, resolve in (
+        (False, None),
+        (True, accept_all_changes),
+        (True, reject_all_changes),
+    ):
+        reset_body(doc, ctx, *rows)
+        blocks = _read_blocks()
+        assert len(blocks) == len(rows), blocks
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            for idx in (1, 2, 3):
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content=blocks[idx], content=blocks[idx]
+                )
+                assert res.get("status") == "ok", (recording, idx, res)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        if resolve is not None:
+            resolve(doc, ctx)
+        assert body_texts(text) == list(rows), (recording, resolve, body_texts(text))
+
+    # Anchor write over a paragraph ending with a manual line break.
+    for recording, resolve in (
+        (False, None),
+        (True, accept_all_changes),
+        (True, reject_all_changes),
+    ):
+        reset_body(doc, ctx, *rows)
+        blocks = _read_blocks()
+        doc.setPropertyValue("RecordChanges", recording)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                start_anchor="Alpha before.",
+                end_anchor="Sig line",
+                content="\n".join(blocks[:2]),
+            )
+            assert res.get("status") == "ok", (recording, res)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        if resolve is not None:
+            resolve(doc, ctx)
+        assert body_texts(text) == list(rows), (recording, resolve, body_texts(text))
+
+    # Writing a block without the paragraph's trailing <br> removes that trailing line break.
+    reset_body(doc, ctx, *rows)
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="search",
+        old_content="Sig line",
+        content='<p data-lo-style="Standard">NEW</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(text) == [
+        "Alpha before.",
+        "NEW",
+        "\nLead text",
+        "Two trail\n\n",
+        "Omega after.",
+    ]

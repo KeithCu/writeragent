@@ -2183,3 +2183,34 @@ def test_mark_astral_control_chars_preserves_low_control_planes_only():
     plain, plain_changed = mark_astral_control_chars("<p>A\U0001f600B</p>", "n1")
     assert plain_changed is False
     assert plain == "<p>A\U0001f600B</p>"
+
+
+def test_hold_line_breaks_marks_breaks_starwriter_drops():
+    from plugin.writer.html_import_styles import empty_paragraph_token, hold_line_breaks
+
+    tok = empty_paragraph_token("n1")
+    held_cases = [
+        ("<p>Sig<br/></p>", f"<p>Sig<br/>{tok}</p>"),
+        ("<p><br/></p>", f"<p><br/>{tok}</p>"),
+        ("<p>one <br/> two</p>", f"<p>one <br/>{tok} two</p>"),
+        ("<p>a<BR><br /></p>", f"<p>a<BR>{tok}<br />{tok}</p>"),
+        ("<td>cell<br/></td>", f"<td>cell<br/>{tok}</td>"),
+        ("x<br>", f"x<br>{tok}"),
+        ("<p>AT&T<br/></p>", f"<p>AT&T<br/>{tok}</p>"),
+    ]
+    for raw, expected in held_cases:
+        out, changed = hold_line_breaks(raw, "n1")
+        assert changed is True, raw
+        assert out == expected, raw
+
+    unchanged_cases = [
+        "<p>a<br/>b</p>",
+        "<p>a<br>\nb</p>",
+        "<p>a<br/>\n</p>",
+        "<p>a<br/>&#160;b</p>",
+        "<p>no breaks</p>",
+    ]
+    for raw in unchanged_cases:
+        out, changed = hold_line_breaks(raw, "n1")
+        assert changed is False, raw
+        assert out == raw, raw

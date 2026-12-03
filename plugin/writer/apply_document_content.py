@@ -162,9 +162,11 @@ def _paragraph_boundary_cursor(text_obj: Any, found: Any, position: str) -> tupl
     return cursor, moved
 
 
-def _is_plain_horizontal_space_range(rng: Any) -> bool:
-    """True when *rng* holds only plain horizontal whitespace (no non-text objects or redlines)."""
-    if not search_mod.is_horizontal_space(rng.getString()):
+def _is_plain_edge_range(rng: Any, *, spaces: bool) -> bool:
+    """True when *rng* holds only manual line breaks, plus horizontal whitespace when *spaces*, and no non-text objects or redlines."""
+    edge = rng.getString()
+    rest = edge.replace("\n", "")
+    if not edge or (rest and not (spaces and search_mod.is_horizontal_space(rest))):
         return False
     for para in iter_elements(rng.createEnumeration()):
         for portion in iter_elements(para.createEnumeration()):
@@ -174,11 +176,14 @@ def _is_plain_horizontal_space_range(rng: Any) -> bool:
     return True
 
 
-def _grow_to_paragraph_over_edge_space(found: Any) -> Any:
-    """Expand *found* to paragraph edges when only plain horizontal whitespace lies outside it.
+def _grow_to_paragraph_over_edge_space(found: Any, *, spaces: bool) -> Any:
+    """Expand *found* to the paragraph edges when only manual line breaks, plus horizontal whitespace when *spaces*, lie outside it.
 
-    Block HTML written over a range that stops short of a paragraph's leading or trailing
-    whitespace would count as a partial match and split the paragraph.
+    Block HTML written over a range that stops short of the paragraph edge counts as a partial
+    match and splits the paragraph, and search needles never reach a paragraph's edge line breaks
+    (``normalize_search_string_for_find`` strips them), so a block that writes its own ``<br>``
+    would double them. Anchor spans pass ``spaces=False``: their ends are the caller's anchors,
+    and only the edge line breaks every needle drops are added.
     """
     text = found.getText()
     start = text.createTextCursorByRange(found.getStart())
@@ -190,13 +195,13 @@ def _grow_to_paragraph_over_edge_space(found: Any) -> Any:
     if not start.isStartOfParagraph():
         left = text.createTextCursorByRange(start_pos)
         left.gotoStartOfParagraph(True)
-        if not _is_plain_horizontal_space_range(left):
+        if not _is_plain_edge_range(left, spaces=spaces):
             return found
         start_pos = left.getStart()
     if not end.isEndOfParagraph():
         right = text.createTextCursorByRange(end_pos)
         right.gotoEndOfParagraph(True)
-        if not _is_plain_horizontal_space_range(right):
+        if not _is_plain_edge_range(right, spaces=spaces):
             return found
         end_pos = right.getEnd()
     grown = text.createTextCursorByRange(start_pos)
@@ -554,10 +559,9 @@ class EditParams:
 
     @property
     def grows_block_over_edge_space(self) -> bool:
-        """True when block HTML replaces a search match that could split a paragraph on edge whitespace."""
+        """True when block HTML replaces a search match or anchor span that could split a paragraph at its edges."""
         return (
             not self.use_preserve
-            and self.anchor is None
             and html_import.content_has_block_markup(self.content)
         )
 
@@ -1813,7 +1817,7 @@ class ApplyDocumentContent(ToolBase):
                     if doomed_names and _table_and_name(found)[1] in doomed_names:
                         continue
                     if grow_block:
-                        found = _grow_to_paragraph_over_edge_space(found)
+                        found = _grow_to_paragraph_over_edge_space(found, spaces=params.anchor is None)
                     # batch=True: this loop already holds the undo context, so the
                     # outline URL write stays in the same Ctrl+Z as the text.
                     reports = self._replace_found(
@@ -2182,7 +2186,7 @@ class ApplyDocumentContent(ToolBase):
     ) -> dict[str, Any]:
         doc = ctx.doc
         if params.grows_block_over_edge_space:
-            found = _grow_to_paragraph_over_edge_space(found)
+            found = _grow_to_paragraph_over_edge_space(found, spaces=params.anchor is None)
         # Anchor BEFORE the mutation: the found range's content is replaced (HTML path even
         # deletes-then-imports). edited_context uses this collapsed start.
         # replace_preserving_format pushes a cursor saved here forward, so the

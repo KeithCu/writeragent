@@ -419,7 +419,7 @@ def _place_ruby(
 
 
 def _clear_empty_paragraph_marks(text_obj: Any, nonce: str, *, model: Any = None) -> None:
-    """Clear ``[[WA-EMPTY:<nonce>]]`` tokens inserted to preserve empty paragraphs."""
+    """Clear ``[[WA-EMPTY:<nonce>]]`` tokens that held empty paragraphs and line breaks during import."""
     token = html_import_styles.empty_paragraph_token(nonce)
     for cursor, _m in field_restore.find_tokens(text_obj, token, re.compile(re.escape(token)), model=model):
         cursor.setString("")
@@ -2390,8 +2390,9 @@ def _insert_mixed_or_plain_html(
     skipped_paras = extracted.skipped_para
     masked = extracted.edge_indices(skip_first=skip_first_style, skip_last=skip_last_style)
     eff = extracted.masked(masked)
-    # Expand literal \n and \t before StarWriter import, then hold inline tabs across import.
+    # Expand literal \n and \t before StarWriter import, then hold inline tabs and line breaks across import.
     clean = html_import_styles.expand_escapes(clean)
+    clean, held_breaks = html_import_styles.hold_line_breaks(clean, nonce)
     clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
     # Replace <ruby> with a placeholder + base so StarWriter does not concatenate reading; paint RubyText after.
     clean, ruby_spans = html_ruby.ruby_placeholders(clean, nonce)
@@ -2487,7 +2488,7 @@ def _insert_mixed_or_plain_html(
         nonce,
         end=imported_end if imported_end is not None else cursor,
         after_anchor=start_anchor,
-        marked_empty=marked_empty,
+        marked_empty=marked_empty or held_breaks,
         marked_tabs=marked_tabs,
         marked_astral=marked_astral,
         bookmark_ranges=prepared_bm.ranges,
@@ -2849,12 +2850,14 @@ def _prep_inline_html(
     str,
     bool,
     bool,
+    bool,
     html_import_styles.PreparedBookmarks,
 ]:
     nonce = uuid.uuid4().hex[:8]
     inline_html = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
     inline_html, formulas = math_placeholders(inline_html, nonce)
     inline_html = html_import_styles.expand_escapes(inline_html)
+    inline_html, held_breaks = html_import_styles.hold_line_breaks(inline_html, nonce)
     inline_html, marked_tabs = html_import_styles.mark_inline_tabs(inline_html, nonce)
     inline_html, ruby_spans = html_ruby.ruby_placeholders(inline_html, nonce)
     inline_html, marked_astral = html_import_styles.mark_astral_control_chars(inline_html, nonce)
@@ -2864,7 +2867,7 @@ def _prep_inline_html(
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
         struck_bookmarks=struck_bookmarks,
     )
-    return prepared_bm.html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, prepared_bm
+    return prepared_bm.html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, held_breaks, prepared_bm
 
 
 def _edge_inline_ws(run: str) -> str:
@@ -2937,7 +2940,7 @@ def insert_inline_at_cursor(
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
             return []
-        inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, prepared_bm = _prep_inline_html(
+        inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, held_breaks, prepared_bm = _prep_inline_html(
             swapped, model
         )
         if duplicate_bookmarks_out is not None and prepared_bm.dropped_duplicates:
@@ -2953,6 +2956,7 @@ def insert_inline_at_cursor(
             nonce,
             end=cursor,
             after_anchor=start_anchor,
+            marked_empty=held_breaks,
             marked_tabs=marked_tabs,
             marked_astral=marked_astral,
             bookmark_ranges=prepared_bm.ranges,
@@ -4530,7 +4534,7 @@ def replace_single_range_with_content(
             )
             with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
-            inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, prepared_bm = _prep_inline_html(
+            inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, held_breaks, prepared_bm = _prep_inline_html(
                 prepared,
                 model,
                 replaced_bookmarks=replaced_bm_names,
@@ -4566,6 +4570,7 @@ def replace_single_range_with_content(
                 nonce,
                 end=cursor,
                 after_anchor=start_anchor,
+                marked_empty=held_breaks,
                 marked_tabs=marked_tabs,
                 marked_astral=marked_astral,
                 bookmark_ranges=prepared_bm.ranges,
@@ -4747,7 +4752,8 @@ def replace_xtext_with_html(
     auto_list_rules = html_import_styles.collect_auto_list_rules(
         model, text_obj, html, extracted=extracted
     )
-    clean, marked_tabs = html_import_styles.mark_inline_tabs(extracted.html, nonce)
+    clean, held_breaks = html_import_styles.hold_line_breaks(extracted.html, nonce)
+    clean, marked_tabs = html_import_styles.mark_inline_tabs(clean, nonce)
     clean, marked_astral = html_import_styles.mark_astral_control_chars(clean, nonce)
     prepared_bm = html_import_styles.prepare_bookmarks_for_import(
         clean,
@@ -4823,7 +4829,7 @@ def replace_xtext_with_html(
             ruby_spans,
             nonce,
             end=leftover,
-            marked_empty=marked_empty,
+            marked_empty=marked_empty or held_breaks,
             marked_tabs=marked_tabs,
             marked_astral=marked_astral,
             bookmark_ranges=prepared_bm.ranges,
