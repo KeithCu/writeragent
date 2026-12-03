@@ -17,14 +17,16 @@
 | **1. `=PY()` Formula Engine** | Calc | In-cell Python with NumPy/pandas, auto-spill, plot insert, error look-aside, shared/isolated kernels |
 | **2. Excel `xl()` OOXML Interop** | Calc | Bidirectional `.xlsx` `_xlws.PY` / `xl()` conversion on open and save |
 | **3. Geometric Recalc Order** | Calc | Opt-in row-major ordering for Shared Kernel `=PY()` cells; proposed dual-layer C++ DAG + inhibit gate for Online |
-| **4. Local OCR & Layout Extraction** | Writer, Calc, Draw, Impress | **Working prototype** in LibrePy (`plugin/vision/`): Docling/PaddleOCR extracts text & structured HTML tables from embedded images |
-| **5. Script Authoring, CodeMirror & Diagnostic Sidebar** | Calc, Writer, Draw | **Working prototypes** (not yet on Gerrit): CodeMirror 6 editor, Python Diagnostic Sidebar, document-embedded & init scripts |
+| **4. Local OCR & Layout Extraction** | Writer, Calc, Draw, Impress | Docling/PaddleOCR extracts text & structured HTML tables from embedded images (`plugin/vision/`) |
+| **5. Script Authoring, CodeMirror & Diagnostic Sidebar** | Calc, Writer, Draw | CodeMirror 6 editor, Python Diagnostic Sidebar, document-embedded & init scripts |
 | **6. Trusted Domain Helpers** | Calc, Writer | 40+ curated helpers for EDA, Viz, Forecasting, Optimization, Quant, SymPy, Pint Units, NLP, DuckDB SQL |
 | **7. Calc → `=PY()` Conversion & `calc.*`** | Calc | Convert existing spreadsheet formulas to `=PY()`, backed by 250+ Calc-parity helpers (`calc.sumif`, `calc.xlookup`, …) |
 | **8. Jupyter `.ipynb` Import & Run** | Writer | `File → Open` `.ipynb` into Writer with editable code fields, in-flow ▶ buttons, and shared kernel |
 | **9. `writeragent_api.py` (`wa.*`)** | Calc, Writer, Draw | 36+ Pythonic object proxies (`wa.writer`, `wa.calc`, `wa.chart`, `wa.table`, …) generated from LLM tool schemas |
 | **10. Hybrid FTS5 + Embeddings Search** | All (folder) | Local `corpus.db` combining SQLite FTS5 keyword search and `sqlite-vec` semantic search with RRF fusion |
 | **11. Excel Python Compatibility** | Calc | State of parity: what runs as-is vs. the long tail of `xl()`, pre-imports, object cards, and co-volatility |
+
+The CodeMirror editor, the Python diagnostic sidebar, and OCR are already working in Collabora Online (patches in progress).
 
 ---
 
@@ -100,11 +102,11 @@ WriterAgent's **OOXML rewriter** (`plugin/calc/excel_py_convert/`) bridges this 
 
 ## 3. Geometric Recalc Order (Experimental)
 
-> **Design record:** [Geometric Recalc Order](../calc/geometric-recalc-order.md) (desktop prototype landed; Collabora/core architecture proposed).
+> **Design record:** [Geometric Recalc Order](../calc/geometric-recalc-order.md) (desktop implementation landed; Collabora/core architecture proposed).
 
 In **Shared Kernel** mode, `=PY()` cells share one Python namespace per workbook—but Calc's dependency DAG only guarantees execution order when a downstream cell explicitly references an upstream cell. Without that edge, a vertical pipeline (`A1: df = load()`, `A2: df = clean(df)`) can evaluate out of order.
 
-- **Desktop LibrePy prototype:** An opt-in flag (`scripting.python_geometric_recalc_order`, default off) discovers `=PY()` cells per sheet in **row-major order** and auto-attaches only the **previous** cell as a trailing formula precedent (`; A1`), with deferred undo-isolated repair on insert/delete/move and eval-time stripping via a workbook `UDProp` / in-memory index. It preserves partial recalc (no Excel-style co-volatility).
+- **Desktop LibrePy:** An opt-in flag (`scripting.python_geometric_recalc_order`, default off) discovers `=PY()` cells per sheet in **row-major order** and auto-attaches only the **previous** cell as a trailing formula precedent (`; A1`), with deferred undo-isolated repair on insert/delete/move and eval-time stripping via a workbook `UDProp` / in-memory index. It preserves partial recalc (no Excel-style co-volatility).
 - **How Collabora might implement it in Core / Online:** Rewriting formula text does not translate directly to LibreOffice Core / Collabora Online because:
   1. `getPy` is **asynchronous** (`XVolatileResult` returning `#BUSY!`), so a DAG edge alone orders `Interpret()` calls without serializing HTTP requests.
   2. Appending unique `;A1`, `;A2` arguments shatters `CompileXML` shared formula groups (`mxGroup`).
@@ -118,11 +120,11 @@ In **Shared Kernel** mode, `=PY()` cells share one Python namespace per workbook
 
 ## 4. Local OCR & Document Layout Extraction (`plugin/vision/`)
 
-> **Status:** **Working prototype** in LibrePy (`plugin/vision/`). See [Image Recognition Design](../images/recognition.md) for full details.
+> See [Image Recognition Design](../images/recognition.md) for full details.
 
-LibrePy already has working local OCR and document-structure extraction that turns embedded scans, screenshots, and table photos into editable Writer content or Calc cells—without putting heavy ML/OCR runtimes inside LibreOffice or the `coolkit` jail.
+Local OCR and document-structure extraction turns embedded scans, screenshots, and table photos into editable Writer content or Calc cells—without putting heavy ML/OCR runtimes inside LibreOffice or the `coolkit` jail.
 
-### How It Works (LibrePy Basis)
+### How It Works
 
 ```text
 Selected Image in Document (Writer / Calc / Draw / Impress)
@@ -139,7 +141,7 @@ Document Egress (Host)
         (Draw / Impress currently return extracted text)
 ```
 
-- **Zero kit-jail exposure:** LibreOffice only handles graphics I/O (exporting image bytes and inserting the resulting HTML/text). All OCR models (**Docling** with RapidOCR/ONNX Runtime, **PaddleOCR**, and optional **Ultralytics** detection) run inside the isolated Python worker—making it directly portable to Collabora Online's Compute Service container.
+- **Zero kit-jail exposure:** LibreOffice only handles graphics I/O (exporting image bytes and inserting the resulting HTML/text). All OCR models (**Docling** with RapidOCR/ONNX Runtime, **PaddleOCR**, and optional **Ultralytics** detection) run inside the isolated Python worker.
 - **Two main helpers:** `extract_text` (raw text/Markdown) and `extract_structure` (full layout, headings, and multi-column tables preserved as styled HTML).
 
 ---
@@ -154,18 +156,15 @@ Not every Python workflow belongs inside a single cell formula. LibrePy provides
 - **Named Script Libraries (`wa.scripts.<Name>` / `wa.doc.<Name>`):** Functions defined in saved scripts can be imported directly inside `=PY()` formulas or other scripts, giving teams reusable, versioned workbook logic.
 - **Calc Workbook Initialization Script:** A per-workbook script stored in document properties that runs once when a shared kernel initializes—ideal for defining custom functions, constants, and imports used across `=PY()` cells.
 
-### Code Editing with CodeMirror 6 *(Working Prototype — Not Yet on Gerrit)*
+### Code Editing with CodeMirror 6
 
 LibrePy defaults to a prebuilt, vendored **CodeMirror 6** frontend (`plugin/contrib/scripting/assets/editor/cm6/`, with Monaco as an optional alternative) inside a shared editor shell (`editor_shell.js`), replacing the heavier Monaco/Rocher dependency ([codemirror-editor-plan.md](codemirror-editor-plan.md)).
 
-- **Prototype status:** Working in LibrePy today (via `pywebview` on desktop), still under active refinement and **not yet submitted to Gerrit** for Collabora Online.
 - **Why it fits Online:** Collabora Online's browser UI can host CodeMirror 6 directly inside a sidebar or panel (keystrokes stay in the browser, theme follows Online's `darkmodechanged`, and Run writes `=PY("…")` to the active cell)—no `pywebview` or kit-side editor needed.
 
-### Python Diagnostic Sidebar *(Working Prototype — Not Yet on Gerrit)*
+### Python Diagnostic Sidebar
 
-LibrePy includes a dedicated **Calc Python Sidebar** (`LibrePy` deck) that gives authors a live overview of all `=PY()` cells in the workbook, a filterable **diagnostic/error list**, and quick actions for **Edit, Run, Init Script, Refresh, and Settings** ([collabora-python-authoring-diagnostics-2026-11-07.md](../calc/collabora-python-authoring-diagnostics-2026-11-07.md)).
-
-- **Prototype status:** Working in LibrePy on desktop, still under active refinement and **not yet submitted to Gerrit** for Online.
+LibrePy includes a dedicated **Calc Python Sidebar** (`LibrePy` deck) that gives authors a live overview of all `=PY()` cells in the workbook, a filterable **diagnostic/error list**, and quick actions for **Edit, Run, Init Script, Refresh, and Settings** 
 - **Why Online needs it:** In Collabora Online, failing `=PY()` cells must stay true Calc errors (`#VALUE!`) so `ISERROR`/`IFERROR` keep working—which means Python exception messages and tracebacks cannot be written into the cell itself. A browser-side diagnostic sidebar paired with the engine's error look-aside buffer lets authors inspect the full Python error, traceback, and `stdout` for any selected cell without polluting the sheet.
 
 ---
@@ -272,17 +271,3 @@ A common question is: *"How much massaging does an existing Excel `=PY()` script
    - Excel re-runs **all** `=PY()` cells in row-major order whenever any `=PY()` cell dirties, and alternates Excel↔Python passes. LibrePy uses Calc's DAG (plus opt-in **Geometric Recalc Order**). Excel workbooks that mutate shared globals across cells *without* `xl()` references between them require Shared Kernel + Geometric Recalc Order (or explicit `data` refs).
 5. **Cloud vs. local/container environment:**
    - Excel runs a fixed Anaconda cloud image; LibrePy runs in a user venv or Collabora's Compute Service container, so package versions (e.g., pandas 1.x vs. 2.x APIs) and optional packages (`yfinance`, `scikit-learn`, `statsmodels`) depend on the target environment.
-
----
-
-## Recommended Adoption Roadmap for Collabora
-
-Building on the Phase 0–1 `=PY()` foundation in [numpy-jailsafe.md](numpy-jailsafe.md), Collabora can adopt these capabilities incrementally:
-
-| Phase | Features to Consider | Why Now / Value |
-|---|---|---|
-| **Phase 1: Calc `=PY()` Parity** *(in progress)* | Error look-aside (`#VALUE!` detail), auto-spill, plot/image egress, shared workbook kernel (`session_id`) | Makes `=PY()` genuinely usable for real spreadsheets in Online |
-| **Phase 2: Excel & Script UX** | Browser CodeMirror/Monaco cell editor, **Workbook Init Script**, **Excel `.xlsx` `xl()` OOXML rewriter** | Unlocks existing Excel Python workbooks and multi-cell Python authoring |
-| **Phase 3: Scientific Helper Stack** | Bake **Analysis, Viz, Forecasting, Units, SymPy, Optimize, DuckDB** into the compute container; expose `calc.*` parity helpers | Huge user value ("2-click charts, forecasting & EDA") with zero kit changes |
-| **Phase 4: Writer Notebooks & Scripts** | **Jupyter `.ipynb` import + ▶ execution** in Writer; **Document-attached scripts** | Differentiates Collabora Writer as an interactive reproducible-research tool |
-| **Phase 5: Document Automation & Search** | **Online `wa.*` bridge** (LOKit/coolwsd mutation), **Calc → `=PY()` converter**, **Hybrid FTS5 + Embeddings search** | Enables full macro-grade Python automation and cross-document discovery |
