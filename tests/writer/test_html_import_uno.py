@@ -7269,6 +7269,38 @@ def test_recorded_previous_shape_replace_preserves_inline_char_override_uno(
         assert len(restored) == 4, prev_style
         assert _portions(restored[2]) == expected, (prev_style, _portions(restored[2]))
 
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Intro para"),
+            ("Standard", "Alpha first line"),
+            ("Standard", ""),
+            ("Standard", "Beta line"),
+            ("Standard", "Outro para"),
+        ],
+    )
+    paras = body_paragraphs(text)
+    assert len(paras) == 5
+    paras[2].setPropertyValue("CharHeight", 8.0)
+    sel = text.createTextCursorByRange(paras[1].getStart())
+    sel.gotoRange(paras[3].getEnd(), True)
+    doc.getCurrentController().select(sel)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="selection",
+            content="<p>Alpha edited</p><p>Beta edited</p>",
+        )
+        assert res.get("status") == "ok", res
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    struck_empty = [p for p in body_paragraphs(text) if not p.getString()]
+    assert len(struck_empty) == 1
+    assert struck_empty[0].getPropertyValue("CharHeight") == 8.0
+
 
 @native_test
 @with_native_doc("writer", reuse=False)
