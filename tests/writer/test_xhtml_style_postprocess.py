@@ -2200,8 +2200,10 @@ def test_relabel_export_heading_numbers_matches_non_ascii_visible_text():
         HeadingLabel(1, "8", "Ελληνικά — τέλος"),
     ]
     out = relabel_export_heading_numbers(xhtml, live)
-    assert '<a id="a_7_________"><span>7</span></a>' in out, out
-    assert '<a id="a_8_________________"><span>8</span></a>' in out, out
+    assert out == (
+        '<h1 class="P1"><a id="a_7_________"><span>7</span></a>Введение</h1>'
+        '<h1 class="P1"><a id="a_8_________________"><span>8</span></a>Ελληνικά — τέλος</h1>'
+    )
 
 
 def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
@@ -2281,6 +2283,21 @@ def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
     assert substring_yield_out == (
         '<h2><a id="a__Frame_heading"><span/></a>Frame heading</h2>'
         '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
+    )
+
+    # A body heading whose id fold includes an anchored non-heading frame still consumes
+    # when a later duplicate-title heading is already backed by its own live entry.
+    duplicate_title_xhtml = (
+        '<h1><a id="a_1_NoteIntroduction"><span>1</span></a><span class="frame">Note</span>Introduction</h1>'
+        '<h1><a id="a_2_Introduction"><span>2</span></a>Introduction</h1>'
+    )
+    duplicate_title_out = relabel_export_heading_numbers(
+        duplicate_title_xhtml,
+        [HeadingLabel(1, "1", "Introduction"), HeadingLabel(1, "2", "Introduction")],
+    )
+    assert duplicate_title_out == (
+        '<h1><a id="a_1_NoteIntroduction"><span>1</span></a><span class="frame">Note</span>Introduction</h1>'
+        '<h1><a id="a_2_Introduction"><span>2</span></a>Introduction</h1>'
     )
 
 

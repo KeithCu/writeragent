@@ -2665,14 +2665,26 @@ def _heading_visible_fold(xhtml: str, pos: int) -> str:
     return _fold(visible_html_text(frag))
 
 
+class _ExportHeadingAnchor(NamedTuple):
+    match: re.Match[str]
+    title_start: int
+    level: int
+    id_fold: str
+    text_fold: str
+
+
 def _anchor_matches(
     live_level: int,
     live_fold: str,
-    anchor_level: int,
-    id_fold: str,
-    text_fold: str,
+    anchor: _ExportHeadingAnchor,
+    *,
+    exact: bool = False,
 ) -> bool:
-    return live_level == anchor_level and (live_fold in id_fold or live_fold in text_fold)
+    if live_level != anchor.level:
+        return False
+    if exact:
+        return live_fold == anchor.id_fold or live_fold == anchor.text_fold
+    return live_fold in anchor.id_fold or live_fold in anchor.text_fold
 
 
 def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel]) -> str:
@@ -2700,7 +2712,7 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     if 'id="a_' not in xhtml:
         return xhtml
     matches = [
-        (
+        _ExportHeadingAnchor(
             m,
             start,
             int(m["level"]),
@@ -2716,16 +2728,16 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     out: list[str] = []
     cursor = 0
     idx = 0
-    for a_idx, (m, start, anchor_level, id_fold, text_fold) in enumerate(matches):
+    for a_idx, anchor in enumerate(matches):
         # Skip live entries that cannot match this or any remaining anchor so one stray live
         # heading does not blank every later heading; pause when live[idx] still matches a
         # later anchor (this anchor is an extra, e.g. a text frame or footnote heading).
         while idx < len(live):
             live_level, _live_label, live_fold = live[idx]
-            if _anchor_matches(live_level, live_fold, anchor_level, id_fold, text_fold):
+            if _anchor_matches(live_level, live_fold, anchor):
                 break
             if any(
-                _anchor_matches(live_level, live_fold, matches[j][2], matches[j][3], matches[j][4])
+                _anchor_matches(live_level, live_fold, matches[j])
                 for j in range(a_idx + 1, len(matches))
             ):
                 break
@@ -2733,15 +2745,26 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
         label = ""
         if idx < len(live):
             live_level, live_label, live_fold = live[idx]
-            if _anchor_matches(live_level, live_fold, anchor_level, id_fold, text_fold):
-                is_exact = live_fold == id_fold or live_fold == text_fold
-                if is_exact or not any(
-                    live_level == matches[j][2] and (live_fold == matches[j][3] or live_fold == matches[j][4])
-                    for j in range(a_idx + 1, len(matches))
-                ):
+            if _anchor_matches(live_level, live_fold, anchor):
+                # A frame heading exported before the body heading whose title contains the
+                # body title must not take its number; defer only when unmatched later exact
+                # anchors exceed later live entries with the same level and fold.
+                consume = _anchor_matches(live_level, live_fold, anchor, exact=True)
+                if not consume:
+                    later_exact = sum(
+                        1 for j in range(a_idx + 1, len(matches))
+                        if _anchor_matches(live_level, live_fold, matches[j], exact=True)
+                    )
+                    later_live = sum(
+                        1 for k in range(idx + 1, len(live))
+                        if live[k][0] == live_level and live[k][2] == live_fold
+                    )
+                    consume = later_exact <= later_live
+                if consume:
                     label = live_label
                     idx += 1
-        title = m["id"][start:]
+        m = anchor.match
+        title = m["id"][anchor.title_start :]
         # heading_id_pattern accepts "_" for every character that is not an ASCII letter or
         # digit, so strip_export_heading_numbers always recognises the rebuilt id, and the id
         # needs no attribute escaping.
