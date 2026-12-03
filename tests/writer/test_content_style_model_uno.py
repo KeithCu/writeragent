@@ -184,6 +184,11 @@ def test_write_unknown_token_falls_back_to_standard_uno(ctx, doc):
         content='<p data-lo-style="NoSuchStyleXYZ">x</p>')
     assert res.get("status") == "ok", res
     assert "Standard" in _para_style_names(doc), _para_style_names(doc)
+    warnings = res.get("warnings") or []
+    assert any(
+        w.get("code") == "STYLE_NOT_FOUND" and "NoSuchStyleXYZ" in w.get("message", "")
+        for w in warnings
+    ), warnings
 
 
 @native_test
@@ -254,6 +259,13 @@ def test_write_ambiguous_token_falls_back_to_standard_uno(ctx, doc):
         text = doc.getText()
         applied = text.createTextCursorByRange(text.getStart()).getPropertyValue("ParaStyleName")
         assert applied == "Standard", "ambiguous token resolved to %r instead of Standard" % applied
+        warnings = res_ambig.get("warnings") or []
+        assert any(
+            w.get("code") == "AMBIGUOUS_NAME"
+            and "'A B'" in w.get("message", "")
+            and "'A  B'" in w.get("message", "")
+            for w in warnings
+        ), warnings
     finally:
         for name in created:
             if fam.hasByName(name):
@@ -1249,3 +1261,35 @@ def test_name_map_sections_and_bookmark_xrefs_roundtrip_uno(ctx, doc):
         list(doc.getTextSections().getElementNames()),
         exported,
     )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_write_unknown_data_lo_list_is_warned_uno(ctx, doc):
+    """Unknown data-lo-list emits STYLE_NOT_FOUND while a real numbering style applies with no warning."""
+    tctx = native_writer_tool_context(doc, ctx)
+    doc.getText().setString("Intro.")
+
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="end",
+        content='<ol><li><p data-lo-list="NoSuchList">z</p></li></ol>',
+    )
+    assert res.get("status") == "ok", res
+    warnings = res.get("warnings") or []
+    assert any(
+        w.get("code") == "STYLE_NOT_FOUND" and "data-lo-list='NoSuchList'" in w.get("message", "")
+        for w in warnings
+    ), warnings
+    para_z = _para_by_text(doc, "z")
+    assert para_z.getPropertyValue("NumberingStyleName") != "NoSuchList"
+
+    ctrl = ApplyDocumentContent().execute(
+        tctx,
+        target="end",
+        content='<ol><li><p data-lo-list="Numbering 123">ok-item</p></li></ol>',
+    )
+    assert ctrl.get("status") == "ok", ctrl
+    assert not (ctrl.get("warnings") or []), ctrl
+    para_ok = _para_by_text(doc, "ok-item")
+    assert para_ok.getPropertyValue("NumberingStyleName") == "Numbering 123"

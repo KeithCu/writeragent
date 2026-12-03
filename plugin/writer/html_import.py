@@ -2449,6 +2449,7 @@ def _insert_mixed_or_plain_html(
         _clear_stamped_style_attrs(model, text_obj, stamp_start, imported_end, stamp_source, stamped)
 
     failures: list[str] = []
+    style_misses: list[html_import_styles.StyleTokenMiss] = []
     if styled or exit_list:
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
         start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
@@ -2467,6 +2468,7 @@ def _insert_mixed_or_plain_html(
             in_list=eff.in_list,
             auto_list_rules=auto_list_rules if styled else None,
             exit_list=exit_list,
+            misses_out=style_misses,
         )
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
@@ -2501,6 +2503,7 @@ def _insert_mixed_or_plain_html(
         unapplied_para=failures,
         style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.styles[i]))),
         list_style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.list_styles[i]))),
+        style_misses=style_misses,
         math=math_entries,
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
         unplaced_bookmarks=unplaced_bms,
@@ -2893,7 +2896,22 @@ def _insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str
     # <body> as header metadata; prefixing <body> exits header mode without adding a paragraph.
     if not core.lower().startswith("<body"):
         core = f"<body>{core}"
-    insert_html_fragment_at_cursor(cursor, core, wrap=False, advance=True)
+    # The HTML import leaves cursor before and tail after what it inserted. If both are at the
+    # same position while core has visible text, the parser dropped the fragment (e.g. <title>,
+    # handled by sw/source/filter/html/swhtml.cxx SwHTMLParser::NextToken case HtmlTokenId::TITLE_ON,
+    # which collects text into m_sTitle via m_bInTitle and discards it when not IsNewDoc()).
+    # Raising lets the caller's undo group roll back any text a replace already deleted.
+    tail = _parked_cursor(cursor)
+    insert_html_fragment_at_cursor(cursor, core, wrap=False)
+    inserted_nothing = text.compareRegionStarts(cursor.getStart(), tail.getStart()) == 0
+    cursor.gotoRange(tail.getStart(), False)
+    if inserted_nothing and html_to_plain_text(core):
+        raise ToolExecutionError(
+            "LibreOffice's HTML import inserted nothing for this content, so it was not written. "
+            "It may use a tag the import drops with its text, such as <title>; write the text "
+            'plainly or with inline tags such as <b>, <i>, <u> or <span style="...">.',
+            code="HTML_IMPORT_FAILED",
+        )
     if trail:
         anchor = _insert_start_anchor(text, cursor)
         text.insertString(cursor, trail, False)
@@ -4555,10 +4573,10 @@ def replace_single_range_with_content(
             anchor = text_obj.createTextCursorByRange(cursor.getStart())
             # Insert the inline fragment RAW (do not route through ensure_html_linebreaks:
             # it does not recognise <span> as HTML and would wrap it in <p>, creating an
-            # extra body paragraph). The import uses advance=True, so anchor (parked at
-            # the insert point) can end up after it too; [anchor, cursor] still lies in
-            # the host paragraph, and apply_paragraph_style_preserving_direct_char expands
-            # to whole paragraphs.
+            # extra body paragraph). _insert_raw_inline_html leaves cursor after the import,
+            # so anchor (parked at the insert point) can end up after it too; [anchor, cursor]
+            # still lies in the host paragraph, and apply_paragraph_style_preserving_direct_char
+            # expands to whole paragraphs.
             start_anchor = _insert_start_anchor(text_obj, cursor)
             with _IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
                 _insert_raw_inline_html(model, text_obj, cursor, inline_html)
@@ -4821,6 +4839,7 @@ def replace_xtext_with_html(
                 list_unnumbered=block_list_unnumbered,
                 in_list=extracted.in_list,
                 auto_list_rules=auto_list_rules,
+                misses_out=report.style_misses,
             ))
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         report.unplaced_bookmarks.extend(_finish_html_import(

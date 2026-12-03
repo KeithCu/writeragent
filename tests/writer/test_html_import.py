@@ -317,13 +317,14 @@ def test_insert_inline_at_cursor_keeps_edge_whitespace_of_markup():
     cursor.getText.return_value.getString.return_value = ""
     cursor.getText.return_value.createTextCursor.return_value.getString.return_value = ""
     text = cursor.getText.return_value
+    text.compareRegionStarts.return_value = 1
     with patch.object(html_import, "insert_html_fragment_at_cursor") as frag:
         html_import.insert_inline_at_cursor(MagicMock(), MagicMock(), cursor, "<b>muito</b> ")
     text.insertString.assert_called_once_with(cursor, " ", False)
     frag.assert_called_once()
     assert frag.call_args.args[1] == "<body><b>muito</b>"
     assert frag.call_args.kwargs["wrap"] is False
-    assert frag.call_args.kwargs["advance"] is True
+    cursor.gotoRange.assert_called_once_with(text.createTextCursorByRange.return_value.getStart.return_value, False)
 
 
 @pytest.mark.parametrize("fragment", ["<b>x</b>\n", "\r\n<b>x</b>"])
@@ -759,7 +760,7 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     names = ("Heading 1", "Heading 1", "Text Body")
     fam.getElementNames.return_value = names
     fam.hasByName.return_value = True
-    assert resolve_paragraph_style_token(fam, "Heading1", element_names=names) == "Heading 1"
+    assert resolve_paragraph_style_token(fam, "Heading1", element_names=names)[0] == "Heading 1"
 
 
 
@@ -3360,12 +3361,13 @@ def test_insert_raw_inline_html_prefixes_body():
 
     model = MagicMock()
     text = MagicMock()
+    text.compareRegionStarts.return_value = 1
     cursor = MagicMock()
 
     with patch("plugin.writer.html_import.insert_html_fragment_at_cursor") as mock_insert:
         _insert_raw_inline_html(model, text, cursor, "<mark>quick</mark>")
 
-    mock_insert.assert_called_once_with(cursor, "<body><mark>quick</mark>", wrap=False, advance=True)
+    mock_insert.assert_called_once_with(cursor, "<body><mark>quick</mark>", wrap=False)
 
 
 def _fake_enum(items):

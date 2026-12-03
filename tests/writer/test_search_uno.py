@@ -1,5 +1,8 @@
+import uno
+
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search import DEFAULT_SEARCH_RESULTS, SearchInDocument
 from tests.writer.doc_builders import body_texts, build_chain_deletion_doc, list_redlines, reject_all_changes, strike_substring
 from com.sun.star.awt import Point, Size
@@ -1045,3 +1048,40 @@ def test_overlapping_chain_matches_keep_leftmost_uno(ctx, doc):
     assert res.get("status") == "ok", res
     assert res.get("replaced_count") == 1, res
     assert body_texts(doc.getText()) == ["X", "A"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_miss_names_footnote_or_field_inside_match_uno(ctx, doc):
+    """OLD_CONTENT_NOT_FOUND names a footnote or field sitting inside the unmatched needle."""
+    text = doc.getText()
+    text.setString("Alpha beta")
+    cur = text.createTextCursor()
+    cur.gotoEnd(False)
+    ftn = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(cur, ftn, False)
+    ftn.setString("Note body.")
+    text.insertString(cur, " gamma delta. Page ", False)
+    pn = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    pn.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    text.insertTextContent(cur, pn, False)
+    text.insertString(cur, " of the deal.", False)
+    doc.getTextFields().refresh()
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    for needle in ("beta gamma", "beta1 gamma"):
+        res = tool.execute(tctx, target="search", old_content=needle, content="replaced")
+        assert res.get("code") == "OLD_CONTENT_NOT_FOUND", (needle, res)
+        msg = res.get("message", "")
+        assert "footnote" in msg and "'1'" in msg, (needle, msg)
+
+    res_field = tool.execute(tctx, target="search", old_content="Page of the", content="replaced")
+    assert res_field.get("code") == "OLD_CONTENT_NOT_FOUND", res_field
+    assert "field" in res_field.get("message", ""), res_field
+
+    res_absent = tool.execute(tctx, target="search", old_content="zzz qqq", content="replaced")
+    assert res_absent.get("code") == "OLD_CONTENT_NOT_FOUND", res_absent
+    absent_msg = res_absent.get("message", "")
+    assert "footnote" not in absent_msg and "field" not in absent_msg, absent_msg

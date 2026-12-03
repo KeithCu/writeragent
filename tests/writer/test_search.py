@@ -2732,3 +2732,163 @@ def test_project_lenient_replacement_edge_space_context(doc_text, old_text, new_
     from plugin.writer.search import project_lenient_replacement
 
     assert project_lenient_replacement(doc_text, old_text, new_text) == expected
+
+
+def test_search_not_found_note_uses_caller_subject_and_caps_kinds_separately():
+    from plugin.writer.search import _MISS_ANCHOR_SCAN_LIMIT, build_search_not_found_response
+
+    class _Cur:
+        def __init__(self, left: str, right: str, side: str) -> None:
+            self._left, self._right, self._side = left, right, side
+            self._text = ""
+
+        def gotoStartOfParagraph(self, _expand: bool) -> bool:
+            self._text = self._left
+            return True
+
+        def gotoEndOfParagraph(self, _expand: bool) -> bool:
+            self._text = self._right
+            return True
+
+        def getString(self) -> str:
+            return self._text
+
+    class _Text:
+        def __init__(self, left: str, right: str) -> None:
+            self._left, self._right = left, right
+
+        def createTextCursorByRange(self, marker: str) -> _Cur:
+            return _Cur(self._left, self._right, marker)
+
+    class _Anchor:
+        def __init__(self, left: str, shown: str, right: str) -> None:
+            self._text = _Text(left, right)
+            self._shown = shown
+
+        def getText(self) -> _Text:
+            return self._text
+
+        def getStart(self) -> str:
+            return "start"
+
+        def getEnd(self) -> str:
+            return "end"
+
+        def getString(self) -> str:
+            return self._shown
+
+    class _Obj:
+        def __init__(self, anchor: _Anchor) -> None:
+            self._anchor = anchor
+
+        def getAnchor(self) -> _Anchor:
+            return self._anchor
+
+        def supportsService(self, _name: str) -> bool:
+            return False
+
+    class _Indexed:
+        def __init__(self, items: list[_Obj]) -> None:
+            self._items = items
+
+        def getCount(self) -> int:
+            return len(self._items)
+
+        def getByIndex(self, idx: int) -> _Obj:
+            return self._items[idx]
+
+    class _Enum:
+        def __init__(self, items: list[_Obj]) -> None:
+            self._it = iter(items)
+            self._peek: list[_Obj] = []
+
+        def hasMoreElements(self) -> bool:
+            if self._peek:
+                return True
+            try:
+                self._peek.append(next(self._it))
+                return True
+            except StopIteration:
+                return False
+
+        def nextElement(self) -> _Obj:
+            return self._peek.pop()
+
+    class _Fields:
+        def __init__(self, items: list[_Obj]) -> None:
+            self._items = items
+
+        def createEnumeration(self) -> _Enum:
+            return _Enum(self._items)
+
+    class _Doc:
+        def __init__(self, footnotes: list[_Obj], fields: list[_Obj]) -> None:
+            self._footnotes = _Indexed(footnotes)
+            self._endnotes = _Indexed([])
+            self._fields = _Fields(fields)
+
+        def getFootnotes(self) -> _Indexed:
+            return self._footnotes
+
+        def getEndnotes(self) -> _Indexed:
+            return self._endnotes
+
+        def getTextFields(self) -> _Fields:
+            return self._fields
+
+    # More than _MISS_ANCHOR_SCAN_LIMIT unrelated footnotes must not prevent checking fields.
+    unrelated = [_Obj(_Anchor("unrelated ", str(i), " clause")) for i in range(_MISS_ANCHOR_SCAN_LIMIT + 5)]
+    field_obj = _Obj(_Anchor("Page ", "A", " of the deal."))
+    doc = _Doc(unrelated, [field_obj])
+
+    with (
+        patch("plugin.writer.search.drawing_shape_containing", return_value=None),
+        patch("plugin.writer.search.get_search_miss_haystack", return_value="Page A of the deal."),
+        patch("plugin.writer.search.document_has_tracked_deletions", return_value=False),
+    ):
+        resp = build_search_not_found_response(doc, "Page of the", subject="search_text")
+
+    assert resp["code"] == "OLD_CONTENT_NOT_FOUND"
+    assert "field (shown as 'A')" in resp["message"]
+    assert "use search_text for the text on one side of the field." in resp["message"]
+    assert "old_content" not in resp["message"]
+
+
+def test_iter_miss_anchors_counts_comments_toward_field_cap():
+    from plugin.writer.search import _MISS_ANCHOR_SCAN_LIMIT, _iter_miss_anchors
+
+    class _Field:
+        def __init__(self, is_comment: bool) -> None:
+            self._is_comment = is_comment
+
+        def supportsService(self, name: str) -> bool:
+            return self._is_comment and name == "com.sun.star.text.textfield.Annotation"
+
+    class _Enum:
+        def __init__(self, items: list[_Field]) -> None:
+            self._it = iter(items)
+            self._peek: list[_Field] = []
+            self.next_calls = 0
+
+        def hasMoreElements(self) -> bool:
+            if self._peek:
+                return True
+            try:
+                self._peek.append(next(self._it))
+                return True
+            except StopIteration:
+                return False
+
+        def nextElement(self) -> _Field:
+            self.next_calls += 1
+            return self._peek.pop()
+
+    items = [_Field(True) for _idx in range(_MISS_ANCHOR_SCAN_LIMIT + 50)] + [_Field(False)]
+    enum = _Enum(items)
+    doc = MagicMock()
+    doc.getFootnotes.return_value.getCount.return_value = 0
+    doc.getEndnotes.return_value.getCount.return_value = 0
+    doc.getTextFields.return_value.createEnumeration.return_value = enum
+
+    assert list(_iter_miss_anchors(doc)) == []
+    assert enum.next_calls <= _MISS_ANCHOR_SCAN_LIMIT

@@ -992,12 +992,26 @@ def first_block_keeps_layout(content: str, style: str, list_tag: str | None) -> 
     return token in (style, xhtml_post.compact_lo_style_name(style))
 
 
+class StyleTokenMiss(NamedTuple):
+    """One unresolved ``data-lo-style`` or ``data-lo-list`` token recorded during block style apply."""
+
+    attr: Literal["data-lo-style", "data-lo-list"]
+    token: str
+    code: Literal["STYLE_NOT_FOUND", "AMBIGUOUS_NAME"]
+    # Close names (STYLE_NOT_FOUND) or the styles an ambiguous compact token matches.
+    names: tuple[str, ...]
+
+
 def resolve_paragraph_style_token(
     fam: Any,
     token: str,
     element_names: list[str] | tuple[str, ...],
-) -> str:
+) -> tuple[str, StyleTokenMiss | None]:
     """Resolve an agent-facing ``data-lo-style`` token to a real UNO ParaStyleName.
+
+    Returns ``(resolved_name, miss)``. ``miss`` is None when the token matched (or when
+    *fam* is None), or a ``StyleTokenMiss`` describing an ambiguous or unknown token that
+    fell back to ``Standard``.
 
     Resolution order:
     1. Exact match in *element_names*: wins before compact matching so a colliding pair
@@ -1005,11 +1019,11 @@ def resolve_paragraph_style_token(
        emits exact names whenever a compact form is not unique.
     2. Unique space-free compact match (``Heading1`` -> ``Heading 1``). Multiple compact
        matches with no exact match (e.g. ``AB`` for ``A B`` and ``A  B``) are ambiguous
-       and fail safe to ``Standard``.
-    3. Case-insensitive exact match, else ``Standard``.
+       and fail safe to ``Standard`` with an ``AMBIGUOUS_NAME`` miss.
+    3. Case-insensitive exact match, else ``Standard`` with a ``STYLE_NOT_FOUND`` miss.
     """
     if token in element_names:
-        return token
+        return token, None
     # dict.fromkeys keeps first-seen order and drops duplicates.
     candidates: list[str] = list(
         dict.fromkeys(
@@ -1018,11 +1032,9 @@ def resolve_paragraph_style_token(
         )
     )
     if len(candidates) == 1:
-        return candidates[0]
+        return candidates[0], None
     if len(candidates) > 1:
-        log.debug("data-lo-style: token %r is ambiguous across %r; falling back to Standard",
-                  token, candidates)
-        return "Standard"
+        return "Standard", StyleTokenMiss("data-lo-style", token, "AMBIGUOUS_NAME", tuple(candidates))
     lower = token.lower()
     resolved = token
     for name in element_names:
@@ -1030,8 +1042,10 @@ def resolve_paragraph_style_token(
             resolved = name
             break
     if fam is None or uno_read(lambda: fam.hasByName(resolved), False):
-        return resolved
-    return "Standard"
+        return resolved, None
+    return "Standard", StyleTokenMiss(
+        "data-lo-style", token, "STYLE_NOT_FOUND", tuple(similar_names(token, list(element_names)))
+    )
 
 
 def unapplied_para_names_for_content(content: str) -> list[str]:
@@ -1076,7 +1090,9 @@ class WriteReport:
     not whole paragraphs. ``style_tokens`` and ``list_style_tokens`` are the distinct
     non-empty ``data-lo-style`` and ``data-lo-list`` tokens in the content, each in
     first-seen order; a skip with neither still explains the ``data-lo-para`` skip but
-    emits no ``STYLE_IGNORED_PARTIAL_MATCH``. ``math`` is one entry per formula conversion attempt.
+    emits no ``STYLE_IGNORED_PARTIAL_MATCH``. ``style_misses`` holds unknown or ambiguous
+    ``data-lo-style`` and unknown ``data-lo-list`` tokens that were not applied.
+    ``math`` is one entry per formula conversion attempt.
     ``snapped_to_paragraph`` is True when a collapsed-caret insert moved to after the caret's
     paragraph because the content was block-level. ``added_content`` is internal (not
     reported): False when the import added nothing (e.g. ``<p></p>``), so
@@ -1096,6 +1112,7 @@ class WriteReport:
     style_skips: list[StyleSkipCode] = field(default_factory=list)
     style_tokens: list[str] = field(default_factory=list)
     list_style_tokens: list[str] = field(default_factory=list)
+    style_misses: list[StyleTokenMiss] = field(default_factory=list)
     math: list[dict[str, Any]] = field(default_factory=list)
     snapped_to_paragraph: bool = False
     added_content: bool = True
@@ -1120,6 +1137,7 @@ class WriteReport:
         self.style_skips.extend(other.style_skips)
         self.style_tokens = list(dict.fromkeys(self.style_tokens + other.style_tokens))
         self.list_style_tokens = list(dict.fromkeys(self.list_style_tokens + other.list_style_tokens))
+        self.style_misses.extend(other.style_misses)
         self.math.extend(other.math)
         self.duplicate_bookmarks = list(dict.fromkeys(self.duplicate_bookmarks + other.duplicate_bookmarks))
         self.unplaced_bookmarks = list(dict.fromkeys(self.unplaced_bookmarks + other.unplaced_bookmarks))
@@ -1139,7 +1157,8 @@ def attach_write_report(
     Every write tool that takes formatted HTML reports through here, so the model sees one
     message shape. Order: STYLE_IGNORED_* (emitted when ``style_skips`` has ``style_tokens``
     or ``list_style_tokens``, and also appended to message), PARA_* (deduped names,
-    reason from the first style skip), then math_objects + MATH_IMPORT_FAILED.
+    reason from the first style skip), STYLE_NOT_FOUND / AMBIGUOUS_NAME (deduped style or
+    list token misses), then math_objects + MATH_IMPORT_FAILED.
     suggest_style_fix(token, total_matches) is called only for a partial-match skip with
     exactly one data-lo-style token.
 
@@ -1219,6 +1238,26 @@ def attach_write_report(
                 "code": para_code,
                 "message": f"data-lo-para property '{name}' was not applied{para_suffix}",
             })
+
+    for miss in dict.fromkeys(report.style_misses):
+        if miss.code == "AMBIGUOUS_NAME":
+            quoted = ", ".join(f"'{n}'" for n in miss.names)
+            msg = (
+                f"{miss.attr}='{miss.token}' matches several paragraph styles ({quoted}), "
+                "so it was not applied and the paragraph has 'Standard'. Use the exact style name."
+            )
+        else:
+            if miss.attr == "data-lo-style":
+                msg = (
+                    f"No paragraph style is named data-lo-style='{miss.token}', "
+                    "so it was not applied and the paragraph has 'Standard'."
+                )
+            else:
+                msg = f"No numbering style is named data-lo-list='{miss.token}', so it was not applied."
+            if miss.names:
+                close = ", ".join(f"'{n}'" for n in miss.names)
+                msg = f"{msg} Close names: {close}."
+        diags.append({"code": miss.code, "message": msg})
 
     if report.math:
         # Math objects are published only on successful edits (status == "ok"); a failed
@@ -2203,13 +2242,15 @@ def apply_block_lo_styles(
     in_list: list[bool] | None = None,
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
+    misses_out: list[StyleTokenMiss] | None = None,
 ) -> list[str]:
     """Apply each block's data-lo-style, data-lo-list*, and data-lo-para to the inserted paragraphs.
 
     Forward cursor walk from the insertion point avoids scanning the whole document.
-    Compact tokens (``Heading1``) are resolved to UNO names; unknown styles fall back to
-    'Standard' (per the style-model plan). Named list styles (``data-lo-list``) are restored
-    after the paragraph style when present in ``NumberingStyles``; when ``data-lo-list-id``
+    Compact tokens (``Heading1``) are resolved to UNO names; unknown or ambiguous styles
+    fall back to 'Standard' and are appended to *misses_out* when provided. Named list
+    styles (``data-lo-list``) are restored after the paragraph style when present in
+    ``NumberingStyles`` (missing ones are appended to *misses_out*); when ``data-lo-list-id``
     is present, ``ListId`` and ``NumberingStyleName`` are set together so the item stays in
     that list (or starts a new list with that id when unknown). Automatic-style list items
     carry ``data-lo-list-id`` without ``data-lo-list`` and resolve back to their existing
@@ -2248,6 +2289,7 @@ def apply_block_lo_styles(
         else None
     )
     auto_rules: dict[str, str] = dict(auto_list_rules) if auto_list_rules else {}
+    num_names: list[str] | None = None
     failed: list[str] = []
 
     try:
@@ -2288,7 +2330,9 @@ def apply_block_lo_styles(
             reached_count = idx + 1
 
         if style:
-            resolved = resolve_paragraph_style_token(fam, style, element_names=element_names)
+            resolved, miss = resolve_paragraph_style_token(fam, style, element_names=element_names)
+            if miss is not None and misses_out is not None:
+                misses_out.append(miss)
             # The import already set the style; re-applying only re-reads every portion.
             current = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
             if current != resolved:
@@ -2305,6 +2349,17 @@ def apply_block_lo_styles(
         has_named = bool(
             list_style and num_fam is not None and uno_read(lambda: num_fam.hasByName(list_style), False)
         )
+        if list_style and num_fam is not None and not has_named and misses_out is not None:
+            if num_names is None:
+                num_names = uno_read(lambda: list(num_fam.getElementNames()), [])
+            misses_out.append(
+                StyleTokenMiss(
+                    "data-lo-list",
+                    list_style,
+                    "STYLE_NOT_FOUND",
+                    tuple(similar_names(list_style, num_names)),
+                )
+            )
         if has_named or list_id or list_level is not None or list_restart is not None or is_unnumbered:
             try:
                 in_applied_list = False

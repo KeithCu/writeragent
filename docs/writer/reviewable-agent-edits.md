@@ -279,7 +279,8 @@ boundaries outside the changed words do not move:
   and places new content outside a leading non-index section
   (while recording, a paragraph is added untracked before a leading section and after a
   trailing one so Accept removes those sections whole; Reject leaves those empty paragraphs). `selection`
-  refuses a range starting in a table and ending outside it (`SELECTION_SPANS_TABLE`), a floating object,
+  refuses a range starting in a table and ending outside it (`SELECTION_SPANS_TABLE`), an enclosed
+  formatted table while Track Changes is off (`OBJECT_IN_REPLACE_RANGE`, matching `full_document`), a floating object,
   several objects, a cell block, or a view with no caret such as Print Preview (`SELECTION_NOT_TEXT`);
   one selected as-character object inserts right after it (or after its paragraph for block content).
 
