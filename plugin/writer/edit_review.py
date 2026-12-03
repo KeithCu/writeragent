@@ -79,12 +79,14 @@ from plugin.framework import config
 from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import (
     DocumentDisposedError,
+    WriterAgentException,
     document_is_disposed,
     reraise_if_disposed,
     uno_read,
 )
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.i18n import N_, _
+from plugin.framework.tool_schema import lone_surrogate_error
 from plugin.framework.uno_context import get_ctx
 from plugin.writer import html_import_styles
 from plugin.writer import review_authors
@@ -1769,6 +1771,13 @@ def refuse_streamed_selection(doc: Any, text_range: Any) -> None:
         raise TableInSelection()
 
 
+def _reject_lone_surrogate(text: str) -> None:
+    """Reject unpaired UTF-16 surrogates before any UNO text write can reach PyUNO."""
+    err = lone_surrogate_error(text, subject="Streamed edit output")
+    if err is not None:
+        raise WriterAgentException(err, code="VALIDATION_ERROR")
+
+
 def _stream_write_warning(exc: Exception | None) -> str | None:
     if exc is None:
         return None
@@ -1969,6 +1978,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
         """Append streamed text to the visible preview and shadow buffer."""
         if not chunk:
             return
+        _reject_lone_surrogate(chunk)
         self.generated_text += chunk
         if self.preserve_paragraph_breaks:
             return
@@ -1982,6 +1992,7 @@ class WriterStreamedRewriteSession(_WriterStreamedSessionBase):
             if not final_text:
                 self.abort_and_restore()
                 return _stream_write_warning(self.last_write_error)
+            _reject_lone_surrogate(final_text)
 
             def _write_final() -> None:
                 if self.preserve_paragraph_breaks:
@@ -2057,6 +2068,7 @@ class WriterStreamedAppendSession(_WriterStreamedSessionBase):
         """Append streamed text at the cursor after the selection."""
         if not chunk:
             return
+        _reject_lone_surrogate(chunk)
         self.appended_text += chunk
         _write_stream_chunk(self, self.appended_text, "streamed append")
 
@@ -2065,6 +2077,7 @@ class WriterStreamedAppendSession(_WriterStreamedSessionBase):
         try:
             if not self.appended_text:
                 return _stream_write_warning(self.last_write_error)
+            _reject_lone_surrogate(self.appended_text)
 
             return self._finish(
                 label="streamed append",

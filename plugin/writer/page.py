@@ -1499,7 +1499,10 @@ class PageSetColumns(ToolWriterPageBase):
         "properties": {
             "style": _STYLE_PROPERTY,
             "column_count": {"type": "integer", "description": "Number of columns (1-99)."},
-            "spacing_mm": {"type": "number", "default": 0, "description": "Spacing between columns in mm."},
+            "spacing_mm": {
+                "type": "number",
+                "description": "Spacing between columns in mm. Omit to keep the current column gap.",
+            },
         },
         "required": ["column_count"],
     }
@@ -1508,27 +1511,38 @@ class PageSetColumns(ToolWriterPageBase):
     def execute(self, ctx: ToolContext, **kwargs: Any) -> dict[str, Any]:
         style_name = kwargs["style"]
         column_count: int = kwargs["column_count"]
-        spacing_raw = kwargs["spacing_mm"]
+        spacing_mm = kwargs.get("spacing_mm")
 
-        err = column_layout_error(column_count, spacing_raw)
+        err = column_layout_error(column_count, 0 if spacing_mm is None else spacing_mm)
         if err is not None:
             return err
-
-        spacing_hmm = _mm_to_hmm(spacing_raw)
 
         target = _resolve_text_columns(ctx.doc, style_name)
         if isinstance(target, dict):
             return target
         style, text_columns = target
 
-        apply_column_layout(text_columns, column_count, spacing_hmm)
+        # apply_column_layout calls setColumnCount, which resets widths to equal
+        # (SvxXTextColumns::setColumnCount in svx/source/unodraw/unoshap2.cxx)
+        # and writes one gap into every gap.
+        if spacing_mm is None and column_count == text_columns.getColumnCount():
+            return {
+                "status": "ok",
+                "style_name": style_name,
+                "column_count": column_count,
+                "spacing_mm": column_spacing_mm(text_columns),
+            }
+
+        effective_spacing_mm = column_spacing_mm(text_columns) if spacing_mm is None else spacing_mm
+
+        apply_column_layout(text_columns, column_count, _mm_to_hmm(effective_spacing_mm))
         style.setPropertyValue("TextColumns", text_columns)
 
         result: dict[str, Any] = {
             "status": "ok",
             "style_name": style_name,
             "column_count": column_count,
-            "spacing_mm": spacing_raw,
+            "spacing_mm": effective_spacing_mm,
         }
         flag_style_unreviewed(result, ctx.doc)
         return result

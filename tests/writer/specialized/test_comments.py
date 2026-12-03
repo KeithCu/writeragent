@@ -149,9 +149,11 @@ def test_add_comment_reply_via_parent_name_skips_search():
 
     reply = MagicMock()
     reply.supportsService.return_value = True
+    reply_text = MagicMock()
     reply.getPropertyValue.side_effect = lambda p: {
         "Name": "C",
         "ParentName": "B",
+        "TextRange": reply_text,
     }.get(p, "")
 
     doc = MagicMock()
@@ -391,7 +393,8 @@ def test_comment_resolve_reply_insert_uses_anchor_host():
     field = _make_comment_field("target", host=host)
     reply_field = MagicMock(name="reply_field")
     reply_field.supportsService.return_value = True
-    reply_field.getPropertyValue.return_value = "ReplyName"
+    reply_text = MagicMock()
+    reply_field.getPropertyValue.side_effect = lambda p: reply_text if p == "TextRange" else "ReplyName"
     doc.createInstance.return_value = reply_field
 
     doc.getTextFields.return_value.createEnumeration.side_effect = (
@@ -421,9 +424,13 @@ def test_comment_resolve_assigns_non_empty_name():
     reply_field.supportsService.return_value = True
     assigned = {}
 
+    reply_text = MagicMock()
+
     def get_prop(p):
         if p == "Name":
             return assigned.get("Name", "")
+        if p == "TextRange":
+            return reply_text
         return ""
 
     def set_prop(p, v):
@@ -995,7 +1002,9 @@ def test_add_comment_reads_document_assigned_name():
         return FakeUnoEnum([] if calls["n"] == 1 else [listed])
 
     doc.getTextFields.return_value.createEnumeration.side_effect = _enum
-    doc.createInstance.return_value.getPropertyValue.return_value = ""
+    annotation = doc.createInstance.return_value
+    annotation_text = MagicMock()
+    annotation.getPropertyValue.side_effect = lambda p: annotation_text if p == "TextRange" else ""
     with patch("plugin.writer.specialized.comments._set_annotation_date"):
         res = AddComment().execute(SimpleNamespace(doc=doc), content="note", search="hit", author="WriterAgent", occurrence=0)
     assert res["status"] == "ok", res
@@ -1011,7 +1020,8 @@ def test_add_comment_reply_reads_assigned_name():
     parent.getAnchor.return_value.getText.return_value = MagicMock()
     reply = MagicMock()
     reply.supportsService.return_value = True
-    reply.getPropertyValue.side_effect = lambda p: {"Name": "R"}.get(p, "")
+    reply_text = MagicMock()
+    reply.getPropertyValue.side_effect = lambda p: {"Name": "R", "TextRange": reply_text}.get(p, "")
     doc = MagicMock()
     doc.createInstance.return_value = reply
     calls = {"n": 0}
@@ -1068,18 +1078,27 @@ def test_comment_list_paging_and_author_filter_order():
         assert clamped_neg["count"] == 1
 
 
-def test_comment_edit_sets_content_only():
+def test_comment_edit_replaces_annotation_with_textrange_paragraphs():
+    from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
     from plugin.writer.specialized.comments import CommentEdit
 
-    field = _make_comment_field("C1", author="A")
+    host = MagicMock()
+    field = _make_comment_field("C1", author="A", host=host)
     doc = MagicMock()
     _setup_mock_undo_manager(doc)
     doc.getTextFields.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([field])
     ctx = MagicMock(doc=doc)
 
-    res = CommentEdit().execute(ctx, name="C1", content="Updated")
+    res = CommentEdit().execute(ctx, name="C1", content="Line 1\nLine 2")
     assert res["status"] == "ok"
-    field.setPropertyValue.assert_called_with("Content", "Updated")
+    replacement = doc.createInstance.return_value
+    text_range = replacement.getPropertyValue.return_value
+    cursor = text_range.createTextCursor.return_value
+    text_range.insertString.assert_any_call(cursor, "Line 1", False)
+    text_range.insertControlCharacter.assert_called_once_with(cursor, PARAGRAPH_BREAK, False)
+    text_range.insertString.assert_any_call(cursor, "Line 2", False)
+    host.removeTextContent.assert_called_once_with(field)
+    host.insertTextContent.assert_called_once()
 
 
 def test_comment_edit_miss_and_empty_content():

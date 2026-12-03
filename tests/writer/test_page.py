@@ -2414,3 +2414,61 @@ def test_set_header_footer_auto_height_writes_only_what_differs(current, expecte
 
     assert [c.args for c in style.setPropertyValue.call_args_list] == expected_writes
     assert wrote is bool(expected_writes)
+
+
+def test_page_set_columns_preserves_spacing_when_omitted() -> None:
+    from plugin.writer.page import PageSetColumns
+
+    assert "default" not in PageSetColumns.parameters["properties"]["spacing_mm"]
+
+    doc = MagicMock()
+    style = MagicMock()
+    text_columns = MagicMock()
+    text_columns.getColumnCount.return_value = 2
+    col1 = MagicMock(RightMargin=400, LeftMargin=0)
+    col2 = MagicMock(RightMargin=0, LeftMargin=400)
+    col3 = MagicMock(RightMargin=0, LeftMargin=0)
+    text_columns.getColumns.side_effect = [
+        (col1, col2),
+        (col1, col2, col3),
+    ]
+    style.getPropertyValue.return_value = text_columns
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    ctx = SimpleNamespace(doc=doc)
+
+    res = PageSetColumns().execute(ctx, style="Standard", column_count=3)
+
+    assert res["status"] == "ok"
+    assert res["spacing_mm"] == 8.0
+    text_columns.setColumnCount.assert_called_once_with(3)
+    assert col1.RightMargin == 400
+    assert col2.LeftMargin == 400
+    assert col2.RightMargin == 400
+    assert col3.LeftMargin == 400
+    style.setPropertyValue.assert_called_once_with("TextColumns", text_columns)
+
+
+def test_page_set_columns_noop_when_spacing_omitted_and_count_matches() -> None:
+    from plugin.writer.page import PageSetColumns
+
+    doc = MagicMock()
+    style = MagicMock()
+    text_columns = MagicMock()
+    text_columns.getColumnCount.return_value = 2
+    col1 = MagicMock(RightMargin=350, LeftMargin=0)
+    col2 = MagicMock(RightMargin=0, LeftMargin=350)
+    text_columns.getColumns.return_value = (col1, col2)
+    style.getPropertyValue.return_value = text_columns
+    doc.getStyleFamilies().getByName().getByName.return_value = style
+    ctx = SimpleNamespace(doc=doc)
+
+    res = PageSetColumns().execute(ctx, style="Standard", column_count=2)
+
+    assert res == {
+        "status": "ok",
+        "style_name": "Standard",
+        "column_count": 2,
+        "spacing_mm": 7.0,
+    }
+    text_columns.setColumnCount.assert_not_called()
+    style.setPropertyValue.assert_not_called()

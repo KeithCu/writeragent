@@ -251,3 +251,54 @@ def test_comment_list_assigns_unique_names_and_empty_name_refuses_uno(ctx, doc):
     by_name = {c["name"]: c["content"] for c in after["comments"]}
     assert by_name[names[0]] == "First point"
     assert by_name[names[1]] == "Edited second"
+
+
+@native_test
+@with_native_doc("writer")
+def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
+    """Two-line comments written via TextRange paragraphs keep two paragraphs across .docx save."""
+    import os
+    import tempfile
+    import uno
+    from plugin.framework.uno_context import create_property_value
+
+    set_body_text(doc, "Alpha clause and Beta clause.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    added = AddComment().execute(
+        tool_ctx, content="Line one\nLine two", search="Alpha clause", author="Alice", occurrence=0
+    )
+    assert added.get("status") == "ok", added
+
+    reply = AddComment().execute(
+        tool_ctx, content="Reply one\nReply two", parent_name=added["name"], author="Bob"
+    )
+    assert reply.get("status") == "ok", reply
+
+    second = AddComment().execute(
+        tool_ctx, content="Single line", search="Beta clause", author="Carol", occurrence=0
+    )
+    assert second.get("status") == "ok", second
+    edited = CommentEdit().execute(tool_ctx, name=second["name"], content="Edited one\nEdited two")
+    assert edited.get("status") == "ok", edited
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = os.path.join(tmpdir, "comments.docx")
+        url = uno.systemPathToFileUrl(path)
+        doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        reloaded = desktop.loadComponentFromURL(
+            url, "_blank", 0, (create_property_value("Hidden", True),)
+        )
+        try:
+            by_author = {
+                field.getPropertyValue("Author"): field.getPropertyValue("Content")
+                for field in iter_annotations(reloaded)
+            }
+            assert by_author == {
+                "Alice": "Line one\nLine two",
+                "Bob": "Reply one\nReply two",
+                "Carol": "Edited one\nEdited two",
+            }, by_author
+        finally:
+            reloaded.close(True)
