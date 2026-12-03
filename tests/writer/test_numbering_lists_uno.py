@@ -24,7 +24,10 @@ Live lock (StarWriter HTML import on a default Writer doc):
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import tempfile
 
 import uno  # noqa: F401
 from com.sun.star.beans import PropertyValue
@@ -34,10 +37,11 @@ _PARA_ADJUST_BLOCK = 2
 
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
+from plugin.tests.testing_utils import TestingFactory, native_writer_tool_context, with_native_doc
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.search import SearchInDocument
+from tests.writer.doc_builders import accept_all_changes
 from tests.writer.roundtrip import roundtrip
 
 # com.sun.star.style.NumberingType — same constants as rich_text_paste.
@@ -1286,7 +1290,6 @@ def _build_word_redlined_list_docx(docx_path: str, *, include_cross_item: bool) 
         '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>'
     )
     w = cf.Word()
-    cross_items = ()
     if include_cross_item:
         cross_items = (
             cf.word_list_para(
@@ -1379,21 +1382,20 @@ def _assert_word_list_tokens(html: str, shared_id: str, live_needles: tuple[str,
         assert f'data-lo-list-id="{shared_id}"' in by_needle[beta_key], by_needle[beta_key]
 
 
-@native_test
-def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
-    """Word-origin WWNum lists with wholly deleted items keep list-id, level, unnumbered tokens, and accepted baseline."""
-    import os
-    import tempfile
-
-    from plugin.tests.testing_utils import TestingFactory
-    from tests.writer.doc_builders import accept_all_changes
-
+@contextlib.contextmanager
+def _word_redlined_list_docs(
+    ctx,
+    *,
+    include_cross_item: bool,
+    live_needles: tuple[str, ...],
+):
+    """Build a redlined .docx, compute its accepted baseline, verify full/range reads, and clean up."""
     fd, docx_path = tempfile.mkstemp(suffix=".docx")
     os.close(fd)
     doc = None
     base_doc = None
     try:
-        _build_word_redlined_list_docx(docx_path, include_cross_item=False)
+        _build_word_redlined_list_docx(docx_path, include_cross_item=include_cross_item)
         base_doc, _unused = _load_word_redlined_list_doc(ctx, docx_path)
         accept_all_changes(base_doc, ctx)
         baseline = _list_snapshot(base_doc)
@@ -1404,19 +1406,44 @@ def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
 
         tctx = native_writer_tool_context(doc, ctx)
         get_tool = GetDocumentContent()
-        apply_tool = ApplyDocumentContent()
-        live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha two", "Beta one", "Beta two")
-
-        # 1. Full read and range read across both wholly deleted items.
         full_res = get_tool.execute(tctx, scope="full")
         assert full_res.get("status") == "ok", full_res
         _assert_word_list_tokens(full_res.get("content") or "", shared_id, live_needles)
 
-        range_res = get_tool.execute(tctx, scope="range", start=len("Intro"), end=full_res["document_length"] - len("Outro"))
+        range_res = get_tool.execute(
+            tctx,
+            scope="range",
+            start=len("Intro"),
+            end=full_res["document_length"] - len("Outro"),
+        )
         assert range_res.get("status") == "ok", range_res
         _assert_word_list_tokens(range_res.get("content") or "", shared_id, live_needles)
 
-        # 2. Both Alpha and Beta selection reads + write-backs run while Ana's deletions are still pending,
+        yield (doc, by_obj, baseline, shared_id, tctx)
+    finally:
+        if base_doc is not None:
+            TestingFactory.close_doc(base_doc)
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        if os.path.exists(docx_path):
+            os.unlink(docx_path)
+
+
+@native_test
+def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
+    """Word-origin WWNum lists with wholly deleted items keep list-id, level, unnumbered tokens, and accepted baseline."""
+    live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha two", "Beta one", "Beta two")
+    with _word_redlined_list_docs(ctx, include_cross_item=False, live_needles=live_needles) as (
+        doc,
+        by_obj,
+        baseline,
+        shared_id,
+        tctx,
+    ):
+        get_tool = GetDocumentContent()
+        apply_tool = ApplyDocumentContent()
+
+        # Both Alpha and Beta selection reads + write-backs run while Ana's deletions are still pending,
         # then accept_all_changes runs once and the result must match the untouched accepted baseline.
         text = doc.getText()
         sel_alpha = text.createTextCursorByRange(by_obj["Alpha one"].getStart())
@@ -1460,50 +1487,21 @@ def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
         after = {p["text"]: p for p in _iter_paras(doc)}
         for key in live_needles:
             assert after[key]["ListId"] == shared_id, after[key]
-    finally:
-        if base_doc is not None:
-            TestingFactory.close_doc(base_doc)
-        if doc is not None:
-            TestingFactory.close_doc(doc)
-        if os.path.exists(docx_path):
-            os.unlink(docx_path)
 
 
 @native_test
 def test_word_redlined_cross_item_list_read_and_writeback_xfail_uno(ctx):
     """Cross-item tracked deletion in a WWNum list: reads keep list-id alignment; write-back vs accepted baseline is xfailed."""
-    import os
-    import tempfile
-
-    from plugin.tests.testing_utils import TestingFactory
-    from tests.writer.doc_builders import accept_all_changes
-
-    fd, docx_path = tempfile.mkstemp(suffix=".docx")
-    os.close(fd)
-    doc = None
-    base_doc = None
-    try:
-        _build_word_redlined_list_docx(docx_path, include_cross_item=True)
-        base_doc, _unused = _load_word_redlined_list_doc(ctx, docx_path)
-        accept_all_changes(base_doc, ctx)
-        baseline = _list_snapshot(base_doc)
-
-        doc, by_obj = _load_word_redlined_list_doc(ctx, docx_path)
-        shared_id = by_obj["Alpha one"].getPropertyValue("ListId")
-        assert shared_id and by_obj["Beta one"].getPropertyValue("ListId") == shared_id
-
-        tctx = native_writer_tool_context(doc, ctx)
+    live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossA", "Alpha crossB", "Beta one", "Beta two")
+    with _word_redlined_list_docs(ctx, include_cross_item=True, live_needles=live_needles) as (
+        doc,
+        by_obj,
+        baseline,
+        _shared_id,
+        tctx,
+    ):
         get_tool = GetDocumentContent()
         apply_tool = ApplyDocumentContent()
-        live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossA", "Alpha crossB", "Beta one", "Beta two")
-
-        full_res = get_tool.execute(tctx, scope="full")
-        assert full_res.get("status") == "ok", full_res
-        _assert_word_list_tokens(full_res.get("content") or "", shared_id, live_needles)
-
-        range_res = get_tool.execute(tctx, scope="range", start=len("Intro"), end=full_res["document_length"] - len("Outro"))
-        assert range_res.get("status") == "ok", range_res
-        _assert_word_list_tokens(range_res.get("content") or "", shared_id, live_needles)
 
         text = doc.getText()
         sel_alpha = text.createTextCursorByRange(by_obj["Alpha one"].getStart())
@@ -1523,19 +1521,19 @@ def test_word_redlined_cross_item_list_read_and_writeback_xfail_uno(ctx):
         finally:
             doc.setPropertyValue("RecordChanges", False)
 
-        # Strict xfail: accepting the untouched .docx merges Alpha crossA + Alpha crossB into one item,
-        # whereas writing back the unchanged read restores the deleted paragraph break.
+        # Strict xfail: accepting the untouched .docx merges Alpha crossA and Alpha crossB into one
+        # item, whereas write-back restores the deleted paragraph break. Because Alpha and Beta share
+        # one ListId, the extra restored item moves every later label up by one.
         reason = "write-back of a read restores a tracked-deleted paragraph break between list items"
-        try:
-            assert _list_snapshot(doc) == baseline
-        except AssertionError:
-            pass
-        else:
+        after = _list_snapshot(doc)
+        if after == baseline:
             raise AssertionError(f"XPASS (strict xfail): {reason}")
-    finally:
-        if base_doc is not None:
-            TestingFactory.close_doc(base_doc)
-        if doc is not None:
-            TestingFactory.close_doc(doc)
-        if os.path.exists(docx_path):
-            os.unlink(docx_path)
+        expected: list[tuple[str, str, int | None, int, bool, str]] = []
+        for row in baseline:
+            if row[0] == "Alpha crossAAlpha crossB":
+                expected.append(("Alpha crossA", *row[1:]))
+                expected.append(("Alpha crossB", *row[1:]))
+            else:
+                expected.append(row)
+        assert [r[:-1] for r in after] == [r[:-1] for r in expected], after
+        assert [r[-1] for r in after if r[-1]] == ["1.", "a.", "2.", "3.", "4.", "5."], after
