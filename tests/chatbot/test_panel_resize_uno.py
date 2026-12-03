@@ -153,8 +153,19 @@ def test_voice_checkbox_centered_and_below_status_native(ctx: Any) -> None:
     chk_voice.setGraphics(dev.createGraphics())
     chk_voice.draw(0, 0)
     dib = dev.createBitmap(0, 0, voice_ps.Width, voice_ps.Height).getDIB().value
-    cb_span, icon_span = _painted_vertical_spans(dib, split_x=chk_voice.getMinimumSize().Width + 2)
+    min_size = chk_voice.getMinimumSize()
+    split_x = min_size.Width + 2
+    cb_span, icon_span = _painted_vertical_spans(dib, split_x=split_x)
     cb_mid = (cb_span[0] + cb_span[1]) / 2
     icon_mid = (icon_span[0] + icon_span[1]) / 2
-    assert icon_span[0] > 0, f"play icon must not be pinned to top edge: {icon_span}"
-    assert abs(cb_mid - icon_mid) <= 1.0, f"checkbox mid {cb_mid} ({cb_span}) != icon mid {icon_mid} ({icon_span})"
+    graphic_px = chk_model.Graphic.SizePixel
+    diag = (
+        f"voice_ps=({voice_ps.X}, {voice_ps.Y}, {voice_ps.Width}, {voice_ps.Height}) "
+        f"min_size={min_size.Width}x{min_size.Height} "
+        f"graphic_px={graphic_px.Width}x{graphic_px.Height} "
+        f"cb_span={cb_span} split_x={split_x}"
+    )
+    assert icon_span[0] > 0, f"play icon must not be pinned to top edge: {icon_span} ({diag})"
+    assert abs(cb_mid - icon_mid) <= 1.0, (
+        f"checkbox mid {cb_mid} ({cb_span}) != icon mid {icon_mid} ({icon_span}) ({diag})"
+    )
