@@ -1179,7 +1179,8 @@ def _walk_table_headings(
     out: list[xhtml_post.HeadingLabel],
 ) -> None:
     """Append live ``HeadingLabel`` entries from *table*'s cells, skipping nested struck tables."""
-    for cell_name in uno_read(lambda: table.getCellNames(), ()) or ():
+    cell_names: tuple[str, ...] = uno_read(lambda: table.getCellNames(), ()) or ()
+    for cell_name in cell_names:
         cell = uno_read(lambda: table.getCellByName(cell_name), None)
         if cell is not None:
             _walk_live_headings(model, cell, deletions, out)
