@@ -2313,5 +2313,13 @@ def test_import_refusal_includes_lineno_traceback_and_hint() -> None:
     res = sandbox_run("x = 1\nimport socket\nresult = x")
     assert res["status"] == "error"
     assert "Import of socket is not allowed on line 2" in res["message"]
+    assert "\nimport socket" not in res["message"]
     assert "Allow network access" in res["message"]
     assert 'line 2, in <module>\n    import socket\nInterpreterError: Import of socket is not allowed on line 2.' in res["user_traceback"]
+
+
+def test_multiline_runtime_error_keeps_full_message() -> None:
+    res = sandbox_run("x = (\n    1 / 0\n)")
+    assert res["status"] == "error"
+    assert "x = (\n    1 / 0\n)" in res["message"]
+    assert "ZeroDivisionError: division by zero" in res["message"]

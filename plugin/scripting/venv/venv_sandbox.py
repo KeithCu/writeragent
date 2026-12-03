@@ -1237,6 +1237,8 @@ def _run_on_executor(
         user_tb = e.user_traceback
         if user_tb and not raw_message.startswith("Code execution failed"):
             # Keep static-rejection messages to the single header line since user_tb already carries the source line.
+            # Runtime messages ("Code execution failed...") are left alone because they quote ast.get_source_segment,
+            # which can span several lines and would be truncated mid-quote by cutting at "\n".
             raw_message = raw_message.partition("\n")[0]
         hinted_message, hint = _with_fix_hint(raw_message)
         if user_tb and hint:

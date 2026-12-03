@@ -2770,6 +2770,10 @@ def evaluate_python_code(
 
     hot = get_hot_entry(code, authorized_imports)
     if hot.error is not None:
+        # WriterAgent local patch (2026-12): static rejections fail before evaluation and have no
+        # recorded frames, so build a synthetic Pass node spanning the rejected line (get_source_segment
+        # offsets are UTF-8 byte counts). Format the traceback with the header line only so the source
+        # line is not repeated after err, while keeping err's full two-line message for callers.
         err = InterpreterError(hot.error)
         lineno = rejection_lineno(hot.error)
         if lineno is not None:
