@@ -193,3 +193,77 @@ def test_tool_calling_agent_retries_on_leaked_gemini_tool_call_text():
     assert "structured tool call" in str(action_steps[0].error)
     assert "workflow_finished" in str(action_steps[0].error)
     assert action_steps[0].is_final_answer is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'default_api.python_run_script(code=\'print({"answer":"done"})\')',
+        'call:default_api:web_search{"answer": "done"}',
+    ],
+)
+def test_try_parse_implicit_final_answer_ignores_leaked_non_finish_call(text: str):
+    assert try_parse_implicit_final_answer_tool_call(text, "final_answer") is None
+
+
+def test_try_parse_implicit_final_answer_allows_leaked_finish_call():
+    tc = try_parse_implicit_final_answer_tool_call(
+        'call:default_api:final_answer{"answer": "Paris"}',
+        "final_answer",
+    )
+    assert tc is not None
+    assert tc.function.name == "final_answer"
+    assert tc.function.arguments == {"answer": "Paris"}
+
+
+def test_tool_calling_agent_retries_on_leaked_non_finish_call_with_answer_json():
+    from plugin.contrib.smolagents.agents import ToolCallingAgent
+    from plugin.contrib.smolagents.models import (
+        ChatMessage,
+        ChatMessageToolCall,
+        ChatMessageToolCallFunction,
+        Model,
+    )
+    from plugin.contrib.smolagents.monitoring import LogLevel
+    from plugin.contrib.smolagents.utils import AgentParsingError
+
+    leaked = 'default_api.python_run_script(code=\'print({"answer":"done"})\')'
+
+    class _StubModel(Model):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = 0
+
+        def generate(self, messages, **kwargs):
+            del messages, kwargs
+            self.calls += 1
+            if self.calls == 1:
+                return ChatMessage(role=MessageRole.ASSISTANT, content=leaked)
+            return ChatMessage(
+                role=MessageRole.ASSISTANT,
+                content="",
+                tool_calls=[
+                    ChatMessageToolCall(
+                        function=ChatMessageToolCallFunction(
+                            name="workflow_finished",
+                            arguments={"answer": "Recovered answer."},
+                        ),
+                        id="c1",
+                        type="function",
+                    )
+                ],
+            )
+
+    model = _StubModel()
+    agent = ToolCallingAgent(
+        tools=[],
+        model=model,
+        max_steps=3,
+        final_answer_tool_name="workflow_finished",
+        verbosity_level=LogLevel.OFF,
+    )
+
+    assert agent.run("Run script") == "Recovered answer."
+    assert model.calls == 2
+    action_steps = [step for step in agent.memory.steps if isinstance(step, ActionStep)]
+    assert isinstance(action_steps[0].error, AgentParsingError)
