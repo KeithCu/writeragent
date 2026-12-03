@@ -1091,7 +1091,8 @@ class WriteReport:
     non-empty ``data-lo-style`` and ``data-lo-list`` tokens in the content, each in
     first-seen order; a skip with neither still explains the ``data-lo-para`` skip but
     emits no ``STYLE_IGNORED_PARTIAL_MATCH``. ``style_misses`` holds unknown or ambiguous
-    ``data-lo-style`` and unknown ``data-lo-list`` tokens that were not applied. ``math`` is one entry per formula conversion attempt.
+    ``data-lo-style`` and unknown ``data-lo-list`` tokens that were not applied.
+    ``math`` is one entry per formula conversion attempt.
     ``snapped_to_paragraph`` is True when a collapsed-caret insert moved to after the caret's
     paragraph because the content was block-level. ``added_content`` is internal (not
     reported): False when the import added nothing (e.g. ``<p></p>``), so

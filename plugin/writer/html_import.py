@@ -2907,10 +2907,9 @@ def _insert_raw_inline_html(model: Any, text: Any, cursor: Any, inline_html: str
     cursor.gotoRange(tail.getStart(), False)
     if inserted_nothing and html_to_plain_text(core):
         raise ToolExecutionError(
-            "LibreOffice's HTML import inserted nothing for this content, so the edit was undone "
-            "and nothing was changed. It may use a tag the import drops with its text, such as "
-            "<title>; write the text plainly or with inline tags such as <b>, <i>, <u> or "
-            '<span style="...">.',
+            "LibreOffice's HTML import inserted nothing for this content, so it was not written. "
+            "It may use a tag the import drops with its text, such as <title>; write the text "
+            'plainly or with inline tags such as <b>, <i>, <u> or <span style="...">.',
             code="HTML_IMPORT_FAILED",
         )
     if trail:
@@ -4574,10 +4573,10 @@ def replace_single_range_with_content(
             anchor = text_obj.createTextCursorByRange(cursor.getStart())
             # Insert the inline fragment RAW (do not route through ensure_html_linebreaks:
             # it does not recognise <span> as HTML and would wrap it in <p>, creating an
-            # extra body paragraph). The import uses advance=True, so anchor (parked at
-            # the insert point) can end up after it too; [anchor, cursor] still lies in
-            # the host paragraph, and apply_paragraph_style_preserving_direct_char expands
-            # to whole paragraphs.
+            # extra body paragraph). _insert_raw_inline_html leaves cursor after the import,
+            # so anchor (parked at the insert point) can end up after it too; [anchor, cursor]
+            # still lies in the host paragraph, and apply_paragraph_style_preserving_direct_char
+            # expands to whole paragraphs.
             start_anchor = _insert_start_anchor(text_obj, cursor)
             with _IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
                 _insert_raw_inline_html(model, text_obj, cursor, inline_html)

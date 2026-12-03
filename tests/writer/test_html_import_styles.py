@@ -553,9 +553,16 @@ def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_stan
         walk_cur = MagicMock()
         walk_cur.gotoNextParagraph.return_value = False
         text.createTextCursorByRange.return_value = walk_cur
+        misses: list[html_import_styles.StyleTokenMiss] = []
         with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
-            html_import_styles.apply_block_lo_styles(model, text, MagicMock(), [token])
+            html_import_styles.apply_block_lo_styles(model, text, MagicMock(), [token], misses_out=misses)
         assert apply.call_args.args[2] == want, (token, apply.call_args.args[2])
+        if token == "AB":
+            assert misses == [
+                html_import_styles.StyleTokenMiss("data-lo-style", "AB", "AMBIGUOUS_NAME", ("A B", "A  B"))
+            ]
+        else:
+            assert misses == [], (token, misses)
 
 
 def test_apply_block_lo_styles_unknown_token_resolves_to_standard():
@@ -571,11 +578,15 @@ def test_apply_block_lo_styles_unknown_token_resolves_to_standard():
     walk_cur.gotoNextParagraph.return_value = False
     text.createTextCursorByRange.return_value = walk_cur
 
+    misses: list[html_import_styles.StyleTokenMiss] = []
     with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
         html_import_styles.apply_block_lo_styles(
-            model, text, MagicMock(), ["Nope"],
+            model, text, MagicMock(), ["Nope"], misses_out=misses,
         )
     assert apply.call_args.args[2] == "Standard"
+    assert misses == [
+        html_import_styles.StyleTokenMiss("data-lo-style", "Nope", "STYLE_NOT_FOUND", ())
+    ]
 
 
 def test_apply_block_lo_styles_skips_when_style_already_matches():
@@ -2216,3 +2227,36 @@ def test_hold_line_breaks_marks_breaks_starwriter_drops():
         out, changed = hold_line_breaks(raw, "n1")
         assert changed is False, raw
         assert out == raw, raw
+
+
+def test_attach_write_report_style_misses_dedupes_and_formats_messages():
+    from plugin.writer.html_import_styles import StyleTokenMiss, WriteReport, attach_write_report
+
+    ambig = StyleTokenMiss("data-lo-style", "AB", "AMBIGUOUS_NAME", ("A B", "A  B"))
+    missing_style = StyleTokenMiss("data-lo-style", "Headng1", "STYLE_NOT_FOUND", ("Heading 1", "Heading 2"))
+    missing_list = StyleTokenMiss("data-lo-list", "NoList", "STYLE_NOT_FOUND", ())
+    report = WriteReport(style_misses=[ambig, missing_style, ambig, missing_list, missing_style])
+
+    res = attach_write_report({"status": "ok"}, report)
+    warnings = res["warnings"]
+    assert len(warnings) == 3, warnings
+
+    assert warnings[0] == {
+        "code": "AMBIGUOUS_NAME",
+        "message": (
+            "data-lo-style='AB' matches several paragraph styles ('A B', 'A  B'), "
+            "so it was not applied and the paragraph has 'Standard'. Use the exact style name."
+        ),
+    }
+    assert warnings[1] == {
+        "code": "STYLE_NOT_FOUND",
+        "message": (
+            "No paragraph style is named data-lo-style='Headng1', "
+            "so it was not applied and the paragraph has 'Standard'. "
+            "Close names: 'Heading 1', 'Heading 2'."
+        ),
+    }
+    assert warnings[2] == {
+        "code": "STYLE_NOT_FOUND",
+        "message": "No numbering style is named data-lo-list='NoList', so it was not applied.",
+    }

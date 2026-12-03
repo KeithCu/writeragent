@@ -1109,7 +1109,12 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                 result["warning"] = _(PAGE_STYLE_UNDO_CLEARED_WARNING)
             res = attach_write_report(result, report)
             if lost and content.strip():
-                names = "; ".join(f"'{f['presentation']}' ({f['content'].strip()})" for f in lost)
+                names = "; ".join(
+                    f"'{f['presentation']}' ({f['content'].strip()})"
+                    if (f["presentation"] or f["content"].strip())
+                    else "an unreadable field"
+                    for f in lost
+                )
                 append_warnings(
                     res,
                     [

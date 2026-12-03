@@ -572,18 +572,24 @@ _MISS_ANCHOR_SCAN_LIMIT = 200
 
 
 def _iter_miss_anchors(doc: Any) -> Iterator[tuple[str, Any]]:
-    """Yield ``(kind, uno_obj)`` for footnotes, endnotes, and non-comment text fields."""
+    """Yield ``(kind, uno_obj)`` for footnotes, endnotes, and non-comment text fields, capped per kind."""
     for kind, getter in (("footnote", doc.getFootnotes), ("endnote", doc.getEndnotes)):
         notes = getter()
-        for idx in range(notes.getCount()):
+        for idx in range(min(notes.getCount(), _MISS_ANCHOR_SCAN_LIMIT)):
             yield kind, notes.getByIndex(idx)
-    for fld in iter_elements(doc.getTextFields().createEnumeration()):
+    fields = (
+        fld
+        for fld in iter_elements(doc.getTextFields().createEnumeration())
         # LibreOffice search strips comment anchors (sw/source/core/crsr/findtxt.cxx lcl_CleanStr).
-        if not supports_service(fld, "com.sun.star.text.textfield.Annotation"):
-            yield "field", fld
+        if not supports_service(fld, "com.sun.star.text.textfield.Annotation")
+    )
+    for fld in islice(fields, _MISS_ANCHOR_SCAN_LIMIT):
+        yield "field", fld
 
 
-def _note_or_field_inside(doc: Any, needle: str, *, lenient: bool) -> str | None:
+def _note_or_field_inside(
+    doc: Any, needle: str, *, lenient: bool, subject: str = "old_content"
+) -> str | None:
     """Explain a search miss when a footnote, endnote, or field sits inside *needle*.
 
     ``getString()`` expands a footnote's label and a field's value
@@ -597,7 +603,7 @@ def _note_or_field_inside(doc: Any, needle: str, *, lenient: bool) -> str | None
     if not folded_needle:
         return None
     window = len(needle)
-    for kind, obj in islice(_iter_miss_anchors(doc), _MISS_ANCHOR_SCAN_LIMIT):
+    for kind, obj in _iter_miss_anchors(doc):
         anchor = uno_read(lambda: obj.getAnchor(), None)
         if anchor is None:
             continue
@@ -624,7 +630,7 @@ def _note_or_field_inside(doc: Any, needle: str, *, lenient: bool) -> str | None
             continue
         return (
             f"A {kind} (shown as '{shown}') sits inside that text, and LibreOffice search "
-            f"cannot match across it; use old_content for the text on one side of the {kind}."
+            f"cannot match across it; use {subject} for the text on one side of the {kind}."
         )
     return None
 
@@ -679,7 +685,10 @@ def build_search_not_found_response(
     note = (
         None
         if use_regex
-        else uno_read(lambda: _note_or_field_inside(doc, needle, lenient=lenient), None)
+        else uno_read(
+            lambda: _note_or_field_inside(doc, needle, lenient=lenient, subject=subject),
+            None,
+        )
     )
 
     has_tracked = document_has_tracked_deletions(doc)
