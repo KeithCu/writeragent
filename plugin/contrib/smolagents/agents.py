@@ -87,7 +87,6 @@ from .utils import (
     AgentParsingError,
     AgentToolCallError,
     AgentToolExecutionError,
-    coerce_raw_content_for_final_answer_fallback,
     content_looks_like_tool_call,
     is_valid_name,
     try_parse_implicit_final_answer_tool_call,
@@ -1017,35 +1016,27 @@ class ToolCallingAgent(MultiStepAgent):
                 except Exception as e:
                     # Model returned content with no JSON blob (e.g. direct answer as text). Treat content as final_answer.
                     if raw_content:
-                        implicit_final = try_parse_implicit_final_answer_tool_call(
-                            raw_content, self.final_answer_tool_name
+                        known_tools = set(self.tools.keys())
+                        if content_looks_like_tool_call(raw_content, known_tool_names=known_tools):
+                            raise AgentParsingError(
+                                f"Error while parsing tool call from model output: {e}\n"
+                                f"Emit a structured tool call, or call {self.final_answer_tool_name} with plain prose.",
+                                self.logger,
+                            )
+                        self.logger.log(
+                            f"Parsing failed (no JSON blob); treating model output as final answer (length={len(raw_content)}). Error: {e}",
+                            level=LogLevel.INFO,
                         )
-                        if implicit_final is not None:
-                            chat_message.tool_calls = [implicit_final]
-                        else:
-                            known_tools = set(self.tools.keys())
-                            if content_looks_like_tool_call(raw_content, known_tool_names=known_tools):
-                                raise AgentParsingError(
-                                    f"Error while parsing tool call from model output: {e}",
-                                    self.logger,
-                                )
-                            self.logger.log(
-                                f"Parsing failed (no JSON blob); treating model output as final answer (length={len(raw_content)}). Error: {e}",
-                                level=LogLevel.INFO,
+                        chat_message.tool_calls = [
+                            ChatMessageToolCall(
+                                id=str(uuid.uuid4()),
+                                type="function",
+                                function=ChatMessageToolCallFunction(
+                                    name=self.final_answer_tool_name,
+                                    arguments={"answer": raw_content},
+                                ),
                             )
-                            answer_value = coerce_raw_content_for_final_answer_fallback(
-                                raw_content, self.final_answer_tool_name
-                            )
-                            chat_message.tool_calls = [
-                                ChatMessageToolCall(
-                                    id=str(uuid.uuid4()),
-                                    type="function",
-                                    function=ChatMessageToolCallFunction(
-                                        name=self.final_answer_tool_name,
-                                        arguments={"answer": answer_value},
-                                    ),
-                                )
-                            ]
+                        ]
                     else:
                         raise AgentParsingError(f"Error while parsing tool call from model output: {e}", self.logger)
         else:

@@ -203,10 +203,38 @@ def _dict_looks_like_tool_call(data: dict, known_tool_names: set[str] | None = N
     return False
 
 
+# Gemini-family models sometimes leak raw function-call text instead of a structured tool call
+# (for example, a stray special-token character like U+5CA8 "岨" followed by "call:default_api:web_search{...}").
+# Anchor at the start of the stripped text with a narrow leading-token prefix so prose quoting
+# "default_api.x(" mid-answer is not rejected, while a leading non-ASCII token character
+# (which \w would treat as a word character) still matches.
+_LEAKED_CALL_LEAD = r"\A(?:<\|[A-Za-z0-9_]+\|>\s*|[^A-Za-z0-9_\s]{0,4})"
+_LEAKED_GEMINI_TOOL_CALL_RE = re.compile(
+    _LEAKED_CALL_LEAD
+    + r"(?:(?:call:)?default_api:([A-Za-z_][A-Za-z0-9_]*)\s*\{|(?:print\(\s*)?default_api\.([A-Za-z_][A-Za-z0-9_]*)\s*\()"
+)
+_LEAKED_CALL_PREFIX_RE = re.compile(
+    _LEAKED_CALL_LEAD + r"call:(?:[A-Za-z_][A-Za-z0-9_]*:)?([A-Za-z_][A-Za-z0-9_]*)\s*\{"
+)
+
+
+def _leaked_call_tool_name(stripped: str) -> str | None:
+    """Tool name of a leaked default_api function call at the start of *stripped*, else None."""
+    match = _LEAKED_GEMINI_TOOL_CALL_RE.match(stripped)
+    if match:
+        return match.group(1) or match.group(2)
+    return None
+
+
 def content_looks_like_tool_call(text: str, known_tool_names: set[str] | None = None) -> bool:
     """True when *text* appears to be a tool invocation, not a natural-language final answer."""
     stripped = text.strip()
     if stripped.startswith("Calling tools:") or stripped.startswith("Action:"):
+        return True
+    if _LEAKED_GEMINI_TOOL_CALL_RE.match(stripped):
+        return True
+    call_match = _LEAKED_CALL_PREFIX_RE.match(stripped)
+    if call_match and (known_tool_names is None or call_match.group(1) in known_tool_names):
         return True
     working = _strip_tool_call_action_prefix(stripped)
     try:
@@ -244,6 +272,11 @@ def extract_implicit_final_answer_from_blob(blob: dict) -> str | None:
 
 def try_parse_implicit_final_answer_tool_call(text: str, final_answer_tool_name: str):
     """Build a final_answer tool call when the model emitted answer-only JSON in content."""
+    # Answer-shaped JSON inside the arguments of a leaked call to another tool is not an answer;
+    # returning None lets the parse-failure guard in agents.py ask for a retry.
+    leaked_name = _leaked_call_tool_name(text.strip())
+    if leaked_name is not None and leaked_name != final_answer_tool_name:
+        return None
     try:
         blob, _ = parse_json_blob(text)
     except (ValueError, json.JSONDecodeError):
@@ -261,16 +294,6 @@ def try_parse_implicit_final_answer_tool_call(text: str, final_answer_tool_name:
             arguments={"answer": answer},
         ),
     )
-
-
-def coerce_raw_content_for_final_answer_fallback(raw_content: str, final_answer_tool_name: str) -> str:
-    """Avoid double-wrapping when *raw_content* is already answer-only JSON."""
-    implicit = try_parse_implicit_final_answer_tool_call(raw_content, final_answer_tool_name)
-    if implicit is not None:
-        args = implicit.function.arguments
-        if isinstance(args, dict) and "answer" in args:
-            return str(args["answer"])
-    return raw_content
 
 
 def normalize_tool_call_dictionary(
