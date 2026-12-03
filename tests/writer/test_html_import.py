@@ -2652,7 +2652,9 @@ def test_replace_whole_paragraphs_works_without_styles_module(recording):
         patch.object(record_changes, "redline_spans", return_value=[]),
         patch.object(html_import, "_import_and_drop_leftover", return_value=MagicMock()) as imp,
     ):
-        html_import._replace_whole_paragraphs(model, MagicMock(), rng, "<p>new</p>", apply_styles=True)
+        html_import._replace_whole_paragraphs(
+            model, MagicMock(), rng, "<p>new</p>", apply_styles=True, hosts=(None,)
+        )
 
     imp.assert_called_once()
 
@@ -3845,3 +3847,106 @@ def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_ma
         raise ToolExecutionError("fail")
 
     right_mark.setString.assert_called_once_with("")
+
+
+def test_restore_host_para_props_maps_paragraphs_one_to_one():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from plugin.writer import html_import, record_changes
+
+    class _FakePara:
+        def __init__(self, style: str, direct: dict[str, Any] | None = None):
+            self.style = style
+            self.direct: dict[str, Any] = dict(direct or {})
+            self.written: dict[str, Any] = {}
+
+        def supportsService(self, svc: str) -> bool:
+            return svc == "com.sun.star.text.Paragraph"
+
+        def getPropertyStates(self, names):
+            return tuple(
+                SimpleNamespace(value="DIRECT_VALUE" if n in self.direct else "DEFAULT_VALUE")
+                for n in names
+            )
+
+        def getPropertyValues(self, names):
+            return tuple(self.direct[n] for n in names)
+
+        def getPropertyValue(self, name: str):
+            if name == "ParaStyleName":
+                return self.style
+            if name == "FillStyle":
+                return SimpleNamespace(value="NONE")
+            return self.direct.get(name)
+
+        def setPropertyValue(self, name: str, value: Any) -> None:
+            self.direct[name] = value
+            self.written[name] = value
+
+    def _run_restore(paras, hosts, content, *, stamped, host_reused):
+        text_obj = MagicMock()
+        span = MagicMock()
+        span.createEnumeration.side_effect = lambda: _fake_enum(paras)
+        text_obj.createTextCursorByRange.return_value = span
+        with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
+            html_import._restore_host_para_props(
+                MagicMock(),
+                text_obj,
+                None,
+                MagicMock(),
+                hosts,
+                content,
+                stamped=stamped,
+                host_reused=host_reused,
+            )
+
+    hosts = (
+        html_import._HostPara("Text body", {"ParaWidows": 3, "ParaLeftMargin": 400}),
+        html_import._HostPara(
+            "Text body",
+            {
+                "ParaKeepTogether": True,
+                "ParaLeftMargin": 1500,
+                "ParaRightMargin": 800,
+                "ParaBottomMargin": 600,
+            },
+        ),
+        html_import._HostPara("Text body", {"ParaWidows": 4}),
+    )
+
+    # 1. Equal counts: one-to-one mapping, explicit data-lo-para wins, non-stamped direct
+    # value from content is kept, stamped value is overwritten, style-changed slot is skipped.
+    p0 = _FakePara("Text body")
+    p1 = _FakePara("Text body", {"ParaLeftMargin": 2000, "ParaRightMargin": 300, "ParaBottomMargin": 100})
+    p2 = _FakePara("Heading 1")
+    html = (
+        '<p data-lo-style="Textbody">One</p>'
+        '<p data-lo-style="Textbody" data-lo-para="margin-left:2cm">Two</p>'
+        '<h1 data-lo-style="Heading1">Three</h1>'
+    )
+    _run_restore(
+        [p0, p1, p2],
+        hosts,
+        html,
+        stamped={"ParaBottomMargin": 100, "ParaRightMargin": 999},
+        host_reused=True,
+    )
+    assert p0.written == {"ParaWidows": 3, "ParaLeftMargin": 400}
+    assert p1.written == {"ParaKeepTogether": True, "ParaBottomMargin": 600}
+    assert p1.direct["ParaLeftMargin"] == 2000  # explicit data-lo-para won
+    assert p1.direct["ParaRightMargin"] == 300  # content direct value (!= stamped) kept
+    assert p2.written == {}  # style changed from Text body to Heading 1
+
+    # 2. Count mismatch with host_reused=True restores only slot 0.
+    q0 = _FakePara("Text body")
+    q1 = _FakePara("Text body")
+    _run_restore([q0, q1], hosts, "<p>A</p><p>B</p>", stamped={}, host_reused=True)
+    assert q0.written == {"ParaWidows": 3, "ParaLeftMargin": 400}
+    assert q1.written == {}
+
+    # 3. Count mismatch with host_reused=False restores nothing.
+    r0 = _FakePara("Text body")
+    r1 = _FakePara("Text body")
+    _run_restore([r0, r1], hosts, "<p>A</p><p>B</p>", stamped={}, host_reused=False)
+    assert r0.written == {}
+    assert r1.written == {}

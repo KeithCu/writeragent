@@ -43,7 +43,7 @@ from com.sun.star.awt.FontWeight import BOLD
 from com.sun.star.lang import Locale
 from com.sun.star.style.BreakType import PAGE_BEFORE
 from com.sun.star.style.ParagraphAdjust import BLOCK as PARA_ADJUST_BLOCK
-from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT
+from com.sun.star.style.TabAlign import LEFT as TAB_ALIGN_LEFT, RIGHT as TAB_ALIGN_RIGHT
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AT_PARAGRAPH
 
@@ -7289,3 +7289,209 @@ def test_recorded_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -
                 assert doc.getBookmarks().hasByName(bm_name), (old_content, content, resolve.__name__, bm_name)
                 got_bm = doc.getBookmarks().getByName(bm_name).getAnchor().getString()
                 assert got_bm == exp_bm, (old_content, content, resolve.__name__, got_bm)
+
+
+def _seed_direct_props_body(doc: Any, *, charlie_page_break: bool = False) -> tuple[Any, ...]:
+    """Seed four Text body paragraphs with rich direct paragraph properties on paragraph 1."""
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Alpha clause."),
+            ("Text body", "Bravo clause with details."),
+            ("Text body", "Charlie clause."),
+            ("Text body", "Delta clause."),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+    bravo = paras[1]
+    ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+    ts.Position = 5000
+    ts.Alignment = TAB_ALIGN_RIGHT
+    ts.FillChar = "."
+    ts.DecimalChar = "."
+    uno.invoke(bravo, "setPropertyValue", ("ParaTabStops", uno.Any("[]com.sun.star.style.TabStop", (ts,))))
+    bravo.setPropertyValue("ParaKeepTogether", True)
+    bravo.setPropertyValue("ParaWidows", 4)
+    bravo.setPropertyValue("OutlineLevel", 2)
+    bravo.setPropertyValue("SnapToGrid", False)
+    ls = uno.createUnoStruct("com.sun.star.style.LineSpacing")
+    ls.Mode = 1
+    ls.Height = 600
+    bravo.setPropertyValue("ParaLineSpacing", ls)
+    if charlie_page_break:
+        paras[2].setPropertyValue("BreakType", PAGE_BEFORE)
+    return _direct_props_snapshot(bravo)
+
+
+def _direct_props_snapshot(para: Any) -> tuple[Any, ...]:
+    stops = tuple(
+        (ts.Position, ts.Alignment.value, ts.FillChar)
+        for ts in (para.getPropertyValue("ParaTabStops") or ())
+    )
+    ls = para.getPropertyValue("ParaLineSpacing")
+    return (
+        stops,
+        para.getPropertyValue("ParaKeepTogether"),
+        para.getPropertyValue("ParaWidows"),
+        para.getPropertyValue("OutlineLevel"),
+        para.getPropertyValue("SnapToGrid"),
+        (ls.Mode, ls.Height),
+    )
+
+
+def _html_blocks(html: str) -> list[str]:
+    return [line for line in html.splitlines() if line.strip()]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_multi_block_search_keeps_later_paragraph_props_uno(ctx: Any, doc: Any) -> None:
+    """Multi-block search write keeps direct paragraph properties on later paragraphs across track-changes modes."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    old_three = "Alpha clause.\nBravo clause with details.\nCharlie clause."
+
+    # 1. Track Changes off.
+    expected_bravo = _seed_direct_props_body(doc)
+    read_blocks = _html_blocks(GetDocumentContent().execute(tctx, scope="full")["content"])
+    updated_three = "\n".join(read_blocks[:3]).replace("details", "updated")
+    res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_three, content=updated_three)
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Alpha clause.",
+        "Bravo clause with updated.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
+    assert _direct_props_snapshot(paras[1]) == expected_bravo
+
+    # 2. Track Changes on + Accept All (with direct PAGE_BEFORE on Charlie).
+    expected_bravo = _seed_direct_props_body(doc, charlie_page_break=True)
+    expected_pages = doc.getCurrentController().getPropertyValue("PageCount")
+    read_blocks = _html_blocks(GetDocumentContent().execute(tctx, scope="full")["content"])
+    updated_three = "\n".join(read_blocks[:3]).replace("details", "updated")
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_three, content=updated_three)
+        assert res.get("status") == "ok", res
+    accept_all_changes(doc, ctx)
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Alpha clause.",
+        "Bravo clause with updated.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
+    assert _direct_props_snapshot(paras[1]) == expected_bravo
+    assert paras[2].getPropertyValue("BreakType").value == "PAGE_BEFORE"
+    assert doc.getCurrentController().getPropertyValue("PageCount") == expected_pages
+
+    # 3. Track Changes on + Reject All restores original text, properties, and page break.
+    expected_bravo = _seed_direct_props_body(doc, charlie_page_break=True)
+    expected_pages = doc.getCurrentController().getPropertyValue("PageCount")
+    read_blocks = _html_blocks(GetDocumentContent().execute(tctx, scope="full")["content"])
+    updated_three = "\n".join(read_blocks[:3]).replace("details", "updated")
+    with review_mode("record"):
+        res = ApplyDocumentContent().execute(tctx, target="search", old_content=old_three, content=updated_three)
+        assert res.get("status") == "ok", res
+    reject_all_changes(doc, ctx)
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Alpha clause.",
+        "Bravo clause with details.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
+    assert _direct_props_snapshot(paras[1]) == expected_bravo
+    assert paras[2].getPropertyValue("BreakType").value == "PAGE_BEFORE"
+    assert doc.getCurrentController().getPropertyValue("PageCount") == expected_pages
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_full_document_keeps_paragraph_props_only_when_blocks_map_one_to_one_uno(ctx: Any, doc: Any) -> None:
+    """full_document restores direct paragraph properties on equal counts and skips on count mismatch."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    # 1. Equal block count: Bravo keeps all direct properties.
+    expected_bravo = _seed_direct_props_body(doc)
+    read_html = GetDocumentContent().execute(tctx, scope="full")["content"]
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=read_html)
+    assert res.get("status") == "ok", res
+    assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
+
+    # 2. Extra paragraph inserted: neither Inserted nor Bravo takes direct widows or tab stops.
+    _seed_direct_props_body(doc)
+    blocks = _html_blocks(GetDocumentContent().execute(tctx, scope="full")["content"])
+    expanded = "\n".join([blocks[0], '<p data-lo-style="Textbody">Inserted.</p>', *blocks[1:]])
+    res = ApplyDocumentContent().execute(tctx, target="full_document", content=expanded)
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Alpha clause.",
+        "Inserted.",
+        "Bravo clause with details.",
+        "Charlie clause.",
+        "Delta clause.",
+    ]
+    for para in (paras[1], paras[2]):
+        assert para.getPropertyState("ParaWidows").value != "DIRECT_VALUE"
+        assert para.getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_partial_selection_write_keeps_inner_paragraph_props_uno(ctx: Any, doc: Any) -> None:
+    """A partial multi-paragraph selection write keeps direct paragraph properties on inner paragraphs."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    expected_bravo = _seed_direct_props_body(doc)
+
+    paras = body_paragraphs(text)
+    sel = text.createTextCursorByRange(paras[0].getStart())
+    sel.goRight(1, False)
+    end_cur = text.createTextCursorByRange(paras[3].getEnd())
+    end_cur.goLeft(1, False)
+    sel.gotoRange(end_cur.getStart(), True)
+    doc.getCurrentController().select(sel)
+
+    read_res = GetDocumentContent().execute(tctx, scope="selection")
+    assert read_res.get("status") == "ok", read_res
+    res = ApplyDocumentContent().execute(tctx, target="selection", content=read_res["content"])
+    assert res.get("status") == "ok", res
+    assert _direct_props_snapshot(body_paragraphs(text)[1]) == expected_bravo
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_same_style_block_write_keeps_outline_level_and_asian_flags_uno(ctx: Any, doc: Any) -> None:
+    """Same-style block write keeps OutlineLevel, SnapToGrid, and ParaIsHangingPunctuation."""
+    from plugin.writer.get_document_content import GetDocumentContent
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    seed_styled_body(doc, [("Text body", "Clause heading text.")])
+    para = body_paragraphs(text)[0]
+    para.setPropertyValue("OutlineLevel", 3)
+    para.setPropertyValue("SnapToGrid", False)
+    para.setPropertyValue("ParaIsHangingPunctuation", False)
+
+    read_html = GetDocumentContent().execute(tctx, scope="full")["content"]
+    assert '<h3 data-lo-style="Textbody">' in read_html, read_html
+
+    res = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="Clause heading text.", content=read_html
+    )
+    assert res.get("status") == "ok", res
+    after = body_paragraphs(text)[0]
+    assert after.getPropertyValue("ParaStyleName") == "Text body"
+    assert after.getPropertyValue("OutlineLevel") == 3
+    assert after.getPropertyValue("SnapToGrid") is False
+    assert after.getPropertyValue("ParaIsHangingPunctuation") is False
