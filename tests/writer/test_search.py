@@ -1308,14 +1308,14 @@ def test_iter_literal_ranges_all_candidates_yields_all():
     doc.findFirst.side_effect = lambda sd: _hit_for_search_string(sd.SearchString, frame_hit, anchor, body_hit)
     doc.findNext.return_value = None
 
-    with patch("plugin.writer.search.get_string_without_tracked_deletions", side_effect=["Hello", "World"]), \
+    with patch("plugin.writer.search.get_string_without_tracked_deletions", side_effect=["Hello", "World"] * 2), \
          patch("plugin.writer.search.uno_same", return_value=True):
         mode = MatchMode(False, False)
-        # 1. all_candidates=False: stops on the first source (yielding the frame hit)
+        # 1. all_candidates=False: merges typed literal and chain hits, stopping before the collapsed source
         hits_default = list(iter_literal_ranges(doc, "Hello\nWorld", mode, deletions, all_candidates=False))
-        assert hits_default == [frame_hit]
+        assert hits_default == [frame_hit, chain_hit]
 
-        # 2. all_candidates=True: yields typed literal, then chain matches, then collapsed
+        # 2. all_candidates=True: yields merged typed-and-chain hits, then collapsed
         hits_all = list(iter_literal_ranges(doc, "Hello\nWorld", mode, deletions, all_candidates=True))
         assert hits_all == [frame_hit, chain_hit, body_hit]
 
@@ -1439,6 +1439,11 @@ class _SampleFakeDoc:
 
     def getText(self):
         return self
+
+    def compareRegionStarts(self, left, right):
+        lp = left.pos
+        rp = right.pos
+        return 1 if lp < rp else (-1 if lp > rp else 0)
 
     def createTextCursor(self):
         return _SampleFakeCursor(self, 0)
@@ -2404,6 +2409,41 @@ def test_in_body_and_starts_before_order_body_before_header_when_compare_does_no
     assert _in_body(body, header_rng) is False
     assert _starts_before(body, body_rng, header_rng) is True
     assert _starts_before(body, header_rng, body_rng) is False
+
+
+def test_merge_in_search_order_interleaves_and_breaks_ties_for_first():
+    from plugin.writer.search import _merge_in_search_order
+
+    body_start = object()
+    body_end = object()
+    chain_first = MagicMock()
+    typed_mid = MagicMock()
+    chain_late = MagicMock()
+    typed_header = MagicMock()
+    chain_frame = MagicMock()
+
+    body_pos = {body_start: 0, chain_first: 1, typed_mid: 2, chain_late: 3, body_end: 4}
+    body = MagicMock()
+    body.getStart.return_value = body_start
+    body.getEnd.return_value = body_end
+
+    def _body_cmp(a, b):
+        if a not in body_pos or b not in body_pos:
+            raise RuntimeError("cross-text compare")
+        return 1 if body_pos[a] < body_pos[b] else (-1 if body_pos[a] > body_pos[b] else 0)
+
+    body.compareRegionStarts.side_effect = _body_cmp
+    typed_header.getText.return_value.compareRegionStarts.side_effect = RuntimeError("cross-text compare")
+    chain_frame.getText.return_value.compareRegionStarts.side_effect = RuntimeError("cross-text compare")
+
+    merged = list(
+        _merge_in_search_order(
+            body,
+            iter([typed_mid, typed_header]),
+            iter([chain_first, chain_late, chain_frame]),
+        )
+    )
+    assert merged == [chain_first, typed_mid, chain_late, typed_header, chain_frame]
 
 
 def test_prepare_old_content_strips_export_list_labels():
