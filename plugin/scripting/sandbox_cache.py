@@ -84,21 +84,26 @@ def validate_sandbox_ast(
                 # plugin module is not listed, before AliasImporter can load a host-only module.
                 if not import_authorized(alias.name, authorized_imports, blocked_imports=effective_blocked):
                     # Keep the message short. Never leak the blocklist or extras.
-                    return f"Import of {alias.name} is not allowed.", None
+                    lineno = node.lineno
+                    return f"Import of {alias.name} is not allowed on line {lineno}.", lineno
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 # Relative imports (from . import x) are not supported in the sandbox.
-                return "Relative imports are not allowed.", None
+                lineno = node.lineno
+                return f"Relative imports are not allowed on line {lineno}.", lineno
             module_name = node.module or ""
             if not import_authorized(module_name, authorized_imports, blocked_imports=effective_blocked):
                 # Keep the message short. Never leak the blocklist or extras.
-                return f"Import from {module_name} is not allowed.", None
+                lineno = node.lineno
+                return f"Import from {module_name} is not allowed on line {lineno}.", lineno
             for alias in node.names:
                 if alias.name != "*" and is_forbidden_dunder_attribute(alias.name):
-                    return f"Forbidden access to dunder attribute: {alias.name}", None
+                    lineno = node.lineno
+                    return f"Forbidden access to dunder attribute: {alias.name} on line {lineno}.", lineno
         elif isinstance(node, ast.Attribute):
             if is_forbidden_dunder_attribute(node.attr):
-                return f"Forbidden access to dunder attribute: {node.attr}", None
+                lineno = node.lineno
+                return f"Forbidden access to dunder attribute: {node.attr} on line {lineno}.", lineno
     return None
 
 
