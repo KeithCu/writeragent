@@ -1133,7 +1133,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
     ("unnumbered_entry", "search"): "unnumbered list entry duplicates previous item on block search write",
-    ("image_in_list_item", "search"): "FRAMES-02: image in list item adds an extra blank paragraph on block write",
     ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
@@ -1161,7 +1160,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
     # --- W4 range ---
     ("superscript", "range"): _SUPER,
-    ("image_in_list_item", "range"): "FRAMES-02: range write of image in list item inserts an extra paragraph",
     ("word_legal_headings_docx", "range"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "range"): "CHARACTER-02: range write drops run language and hidden text",
