@@ -40,11 +40,10 @@ SSE_MAX_STREAMS = 8
 # force a multi-gigabyte allocation in the ThreadingMixIn worker.
 MCP_HTTP_MAX_BODY_BYTES = 4 * 1024 * 1024
 
-# Bounded discard cap, per-recv linger timeout, and total deadline when
-# draining an oversized or chunked refusal; the 1 s budget matches
-# compute_service's refusal drain so each recv waits at most the linger
-# timeout and the whole discard stops after MCP_HTTP_MAX_DRAIN_BYTES or
-# _DRAIN_DEADLINE_SEC.
+# Refusal drains discard at most MCP_HTTP_MAX_DRAIN_BYTES. Each recv waits at
+# most _DRAIN_LINGER_TIMEOUT_SEC, and the whole discard stops after
+# _DRAIN_DEADLINE_SEC, so a trickling client cannot pin an mcp-worker thread.
+# The 1 s budget matches compute_service's _drain_body_before_error.
 MCP_HTTP_MAX_DRAIN_BYTES = 2 * MCP_HTTP_MAX_BODY_BYTES
 _DRAIN_CHUNK_BYTES = 64 * 1024
 _DRAIN_LINGER_TIMEOUT_SEC = 0.2
@@ -127,7 +126,7 @@ def drain_request_body(handler: Any) -> None:
     are read directly with the handler timeout. Other bodies (chunked,
     oversized, negative, or unparseable lengths) are discarded with ``read1``
     in 64 KiB chunks, up to MCP_HTTP_MAX_DRAIN_BYTES and a _DRAIN_DEADLINE_SEC
-    total deadline.
+    total deadline, so a slow or endless sender cannot hold the worker thread.
     """
     try:
         if not _is_chunked(handler.headers):

@@ -529,12 +529,12 @@ def test_drain_request_body_discard_stops_at_total_deadline(monkeypatch):
     sender.start()
     try:
         drain_request_body(handler)
+        # Stands in for "returned before the sender's ~3 s EOF" without a wall-clock assert.
         assert not eof_reached.is_set()
     finally:
         stop.set()
         rfile.close()
         a.close()
-        b.close()
         sender.join(timeout=2.0)
 
 
