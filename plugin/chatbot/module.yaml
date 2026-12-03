@@ -16,10 +16,13 @@ config:
     max: 200
     widget: number
     label: Max Tool Rounds
+    helper: "Step limit for main chat, sub-agents, and deep research."
     inline: true
 
   max_web_research_steps:
     type: int
+    # Tighter than max_tool_rounds (15) to bound quick-search latency and cost
+    # even when max_tool_rounds is raised for multi-step document editing.
     default: 10
     min: 1
     max: 200

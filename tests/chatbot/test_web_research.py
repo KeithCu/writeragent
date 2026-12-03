@@ -2009,6 +2009,7 @@ def test_web_research_step_cap_config_key(deep: bool, expected_steps: int) -> No
             "chat_max_tokens": 2048,
             "chatbot.web_research_browser": "off",
         }
+        # Unrelated keys intentionally default to 0 to disable cache and optional toggles.
         return values.get(key, 0)
 
     with (
