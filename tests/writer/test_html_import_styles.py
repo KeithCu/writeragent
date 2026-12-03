@@ -1220,7 +1220,7 @@ def test_block_summarizer_marks_filled_on_text_and_hr():
     parser = _BlockSummarizer()
     parser.feed("<h1>Title</h1><hr><p>Body</p><script>ignored</script><p></p>")
     parser.close()
-    assert parser.filled == [True, True, True, False]
+    assert [r.filled for r in parser.records] == [True, True, True, False]
     assert len(parser.slots) == 4
 
 

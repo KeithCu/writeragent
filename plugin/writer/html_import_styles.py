@@ -233,6 +233,21 @@ def parse_data_lo_para(css: str) -> tuple[dict[str, tuple[str, Any]], list[str]]
     return mapped, dropped
 
 
+@dataclass
+class _BlockRecord:
+    """Extracted style and list metadata for one top-level block slot."""
+
+    style: str | None = None
+    para: str | None = None
+    list_style: str | None = None
+    list_restart: int | None = None
+    list_id: str | None = None
+    list_level: int | None = None
+    list_unnumbered: bool = False
+    in_list: bool = False
+    filled: bool = False
+
+
 @final
 class _OpenBlock:
     """An open block element on the parser stack."""
@@ -265,15 +280,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self.styles: list[str | None] = []
-        self.paras: list[str | None] = []
-        self.list_styles: list[str | None] = []
-        self.list_restarts: list[int | None] = []
-        self.list_ids: list[str | None] = []
-        self.list_levels: list[int | None] = []
-        self.list_unnumbered: list[bool] = []
-        self.in_list: list[bool] = []
-        self.filled: list[bool] = []
+        self.records: list[_BlockRecord] = []
         self.skipped_para: list[str] = []
         self._list_depth: int = 0
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
@@ -364,13 +371,8 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def _slot(
         self,
         tag: str,
-        style: str | None,
-        para: str | None,
-        list_style: str | None = None,
-        list_restart: int | None = None,
-        list_id: str | None = None,
-        list_level: int | None = None,
-        list_unnumbered: bool = False,
+        attrs: list[tuple[str, str | None]],
+        *,
         in_list: bool = False,
     ) -> int:
         # <blockquote><p> and <li><p> take two slots but make ONE Writer
@@ -380,46 +382,49 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         # current paragraph already has content (NewNumberBulletListItem,
         # NewTextFormatColl), so a nested block shares only an empty
         # parent's slot, and its own style/para/list wins when it has one.
+        incoming = _BlockRecord(
+            style=self._style_of(attrs),
+            para=self._para_of(attrs),
+            list_style=self._list_of(attrs),
+            list_restart=self._list_restart_of(attrs),
+            list_id=self._list_id_of(attrs),
+            list_level=self._list_level_of(attrs),
+            list_unnumbered=self._list_unnumbered_of(attrs),
+            in_list=in_list,
+        )
         parent = self._open[-1] if self._open else None
         if (
             parent is not None
             and parent.shared is False
             and tag != "hr"
             and parent.slot_index is not None
-            and parent.slot_index == len(self.styles) - 1
-            and not self.filled[parent.slot_index]
+            and parent.slot_index == len(self.records) - 1
+            and not self.records[parent.slot_index].filled
         ):
             parent.shared = True
             slot_idx = parent.slot_index
-            if style is not None:
-                self.styles[slot_idx] = style
-            if para is not None:
-                self.paras[slot_idx] = para
-            if list_style is not None:
-                self.list_styles[slot_idx] = list_style
-            if list_restart is not None:
-                self.list_restarts[slot_idx] = list_restart
-            if list_id is not None:
-                self.list_ids[slot_idx] = list_id
-            if list_level is not None:
-                self.list_levels[slot_idx] = list_level
-            if list_unnumbered:
-                self.list_unnumbered[slot_idx] = True
-            if in_list:
-                self.in_list[slot_idx] = True
-            self._on_slot_shared(slot_idx, tag, style)
+            rec = self.records[slot_idx]
+            if incoming.style is not None:
+                rec.style = incoming.style
+            if incoming.para is not None:
+                rec.para = incoming.para
+            if incoming.list_style is not None:
+                rec.list_style = incoming.list_style
+            if incoming.list_restart is not None:
+                rec.list_restart = incoming.list_restart
+            if incoming.list_id is not None:
+                rec.list_id = incoming.list_id
+            if incoming.list_level is not None:
+                rec.list_level = incoming.list_level
+            if incoming.list_unnumbered:
+                rec.list_unnumbered = True
+            if incoming.in_list:
+                rec.in_list = True
+            self._on_slot_shared(slot_idx, tag, incoming.style)
             return slot_idx
-        slot_idx = len(self.styles)
-        self.styles.append(style)
-        self.paras.append(para)
-        self.list_styles.append(list_style)
-        self.list_restarts.append(list_restart)
-        self.list_ids.append(list_id)
-        self.list_levels.append(list_level)
-        self.list_unnumbered.append(list_unnumbered)
-        self.in_list.append(in_list)
-        self.filled.append(False)
-        self._on_slot_created(slot_idx, tag, style)
+        slot_idx = len(self.records)
+        self.records.append(incoming)
+        self._on_slot_created(slot_idx, tag, incoming.style)
         return slot_idx
 
     def _innermost_slot(self) -> int | None:
@@ -428,7 +433,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
     def _mark_filled(self) -> None:
         slot = self._innermost_slot()
         if slot is not None and not self._in_nested_container():
-            self.filled[slot] = True
+            self.records[slot].filled = True
 
     def handle_data(self, data: str) -> None:
         super().handle_data(data)
@@ -450,18 +455,9 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def _emit_hr(self, attrs: list[tuple[str, str | None]], raw: str) -> None:
         self._close_para_level()
-        slot_idx = self._slot(
-            "hr",
-            self._style_of(attrs),
-            self._para_of(attrs),
-            self._list_of(attrs),
-            self._list_restart_of(attrs),
-            self._list_id_of(attrs),
-            self._list_level_of(attrs),
-            self._list_unnumbered_of(attrs),
-        )
+        slot_idx = self._slot("hr", attrs)
         # StarWriter always creates a Horizontal Line paragraph for <hr>.
-        self.filled[slot_idx] = True
+        self.records[slot_idx].filled = True
         self._on_block_popped(_OpenBlock("hr", False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
 
@@ -510,17 +506,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._out.append(_strip_data_lo_attrs(raw))
             return
         self._close_para_level()
-        slot_idx = self._slot(
-            t,
-            self._style_of(attrs),
-            self._para_of(attrs),
-            self._list_of(attrs),
-            self._list_restart_of(attrs),
-            self._list_id_of(attrs),
-            self._list_level_of(attrs),
-            self._list_unnumbered_of(attrs),
-            in_list=(t == "li" or self._list_depth > 0),
-        )
+        slot_idx = self._slot(t, attrs, in_list=(t == "li" or self._list_depth > 0))
         self._open.append(_OpenBlock(t, False, slot_idx))
         self._out.append(_strip_data_lo_attrs(raw))
 
@@ -545,17 +531,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
             self._emit_hr(attrs, raw)
         elif self._table_depth == 0 and self._is_block(t, attrs):
             self._close_para_level()
-            slot_idx = self._slot(
-                t,
-                self._style_of(attrs),
-                self._para_of(attrs),
-                self._list_of(attrs),
-                self._list_restart_of(attrs),
-                self._list_id_of(attrs),
-                self._list_level_of(attrs),
-                self._list_unnumbered_of(attrs),
-                in_list=(t == "li" or self._list_depth > 0),
-            )
+            slot_idx = self._slot(t, attrs, in_list=(t == "li" or self._list_depth > 0))
             self._on_block_popped(_OpenBlock(t, False, slot_idx))
             self._out.append(_strip_data_lo_attrs(raw))
         else:
@@ -973,21 +949,20 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
     ex.close()
     # StarWriter import makes no paragraph for an empty block, so its slot would push every later
     # style one paragraph down. Trailing empty slots have nothing after them to push.
-    last = max((i for i, f in enumerate(ex.filled) if f), default=-1)
-    keep_list = [i for i, f in enumerate(ex.filled) if f or i > last]
-    keep_set = set(keep_list)
-    dropped = [p for i, p in enumerate(ex.paras) if p and i not in keep_set]
+    last = max((i for i, r in enumerate(ex.records) if r.filled), default=-1)
+    kept = [r for i, r in enumerate(ex.records) if r.filled or i > last]
+    dropped = [r.para for i, r in enumerate(ex.records) if r.para and not r.filled and i <= last]
     return ExtractedBlockStyles(
         ex.result(),
-        [ex.styles[i] for i in keep_list],
-        [ex.paras[i] for i in keep_list],
+        [r.style for r in kept],
+        [r.para for r in kept],
         ex.skipped_para + dropped,
-        [ex.list_styles[i] for i in keep_list],
-        [ex.list_restarts[i] for i in keep_list],
-        [ex.list_ids[i] for i in keep_list],
-        [ex.list_levels[i] for i in keep_list],
-        [ex.list_unnumbered[i] for i in keep_list],
-        [ex.in_list[i] for i in keep_list],
+        [r.list_style for r in kept],
+        [r.list_restart for r in kept],
+        [r.list_id for r in kept],
+        [r.list_level for r in kept],
+        [r.list_unnumbered for r in kept],
+        [r.in_list for r in kept],
     )
 
 

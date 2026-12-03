@@ -64,7 +64,7 @@ _TABLE_TRAILING_EMPTY_P_RE = re.compile(r"(</table>)\s*" + _EMPTY_P_BODY + r"\s*
 _BODY_AUTOSTYLE_RE = re.compile(
     r'(?:^|[\s"\'])(?:paragraph-P\d+|P\d+_border(?:Start|Sides|End))(?=[\s"\'])'
 )
-_BODY_TEXT_AUTOSTYLE_RE = re.compile(r'(?:^|[\s"\'])text-T\d+(?=[\s"\'])')
+_BODY_TEXT_AUTOSTYLE_RE = re.compile(r'\bclass=(["\'])(?:[^"\']*\s)?text-[^\s"\']+')
 # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:738-755 emits bare <style>_borderStart/Sides/End
 # (no paragraph- prefix) for adjacent paragraphs with merged top/bottom borders.
 _BORDER_SUFFIXES = ("_borderStart", "_borderSides", "_borderEnd")
@@ -381,9 +381,6 @@ _FODT_LIST_WALK_RE = re.compile(
     r"<(/?)(table:table|text:list-item|text:list-header|text:list)(?=[\s/>])([^>]*?)(/?)>",
     re.IGNORECASE,
 )
-# filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2806 (create-list-style) translates
-# these characters to '_' when writing a list-item paragraph's class attribute.
-_LIST_CLASS_TRANS = str.maketrans(".,;: %()[]/+\\", "_____________")
 # filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2809-2818 (create-list-style) writes
 # the list level's indent as style="margin-(left|right):<n>cm;" on every list paragraph.
 # StarWriter HTML import turns a non-zero value into direct ParaLeftMargin on write-back;
@@ -435,33 +432,86 @@ def _fodt_override_css(style_block: str, text_align: dict[str, str]) -> str:
     return "; ".join(parts)
 
 
+def _has_line_through(
+    name: str,
+    own_lt: dict[str, bool],
+    parents: dict[str, str],
+) -> bool:
+    seen: set[str] = set()
+    cur: str | None = name
+    while cur and cur not in seen:
+        seen.add(cur)
+        own = own_lt.get(cur)
+        if own is not None:
+            return own
+        cur = parents.get(cur)
+    return False
+
+
+def _parse_fodt_line_through(
+    fodt: str,
+    *,
+    family: str,
+    include_named: bool,
+) -> set[str]:
+    """Return style names in *family* whose FODT sets line-through (direct or inherited)."""
+    # crosshair: off
+    text = fodt if type(fodt) is str else ""
+    if "style:text-line-through-style" not in text:
+        return set()
+    style_re = _FODT_TEXT_STYLE_RE if family == "text" else _FODT_PARA_STYLE_RE
+    own_lt: dict[str, bool] = {}
+    parents: dict[str, str] = {}
+    candidates: list[str] = []
+    sections: list[tuple[bool, str]] = [
+        (False, block) for block in _FODT_NAMED_STYLES_RE.findall(text)
+    ] + [
+        (True, block) for block in _FODT_AUTO_STYLES_RE.findall(text)
+    ]
+    for is_auto, block in sections:
+        for m in style_re.finditer(block):
+            head = m.group(1) + m.group(2)
+            name_m = re.search(r'style:name="([^"]*)"', head)
+            if not name_m:
+                continue
+            style_name = _html.unescape(name_m.group(1))
+            parent_m = re.search(r'style:parent-style-name="([^"]*)"', head)
+            if parent_m:
+                parents[style_name] = _html.unescape(parent_m.group(1))
+            body = m.group(3) or ""
+            for text_props in _FODT_TEXT_PROPS_RE.findall(body):
+                lt_m = _FODT_LINE_THROUGH_RE.search(text_props)
+                if lt_m:
+                    val = _html.unescape(lt_m.group(1)).strip().lower()
+                    if val:
+                        own_lt[style_name] = val != "none"
+                    break
+            if is_auto or include_named:
+                candidates.append(style_name)
+    names: set[str] = set()
+    for style_name in candidates:
+        if _has_line_through(style_name, own_lt, parents):
+            names.add(style_name)
+            if include_named:
+                names.add(style_name.translate(_STYLE_CLASS_TRANS))
+    return names
+
+
 def parse_fodt_text_line_through(fodt: str) -> set[str]:
-    """Return automatic text style names (e.g. ``{"T1"}``) whose FODT sets line-through.
+    """Return text style names (automatic ``T*`` and named character styles) whose FODT sets line-through.
 
     ``odf2xhtml`` (``filter/source/xslt/odf2xhtml/export/common/styles/style_mapping_css.xsl:265``)
     matches ``@svg:strikethrough-position`` instead of ``@style:text-line-through-style``, so it
     emits an empty rule for ODF strikethrough text styles.
     """
     # crosshair: off
-    text = fodt if type(fodt) is str else ""
-    if "style:text-line-through-style" not in text:
-        return set()
-    names: set[str] = set()
-    for block in _FODT_AUTO_STYLES_RE.findall(text):
-        for m in _FODT_TEXT_STYLE_RE.finditer(block):
-            head = m.group(1) + m.group(2)
-            name_m = re.search(r'style:name="([^"]*)"', head)
-            if not name_m:
-                continue
-            body = m.group(3) or ""
-            for text_props in _FODT_TEXT_PROPS_RE.findall(body):
-                lt_m = _FODT_LINE_THROUGH_RE.search(text_props)
-                if lt_m:
-                    val = _html.unescape(lt_m.group(1)).strip().lower()
-                    if val and val != "none":
-                        names.add(_html.unescape(name_m.group(1)))
-                        break
-    return names
+    return _parse_fodt_line_through(fodt, family="text", include_named=True)
+
+
+def parse_fodt_para_line_through(fodt: str) -> set[str]:
+    """Return automatic paragraph style names (e.g. ``{"P1"}``) whose FODT sets line-through."""
+    # crosshair: off
+    return _parse_fodt_line_through(fodt, family="paragraph", include_named=False)
 
 
 def _merge_line_through_css(css: str) -> str:
@@ -1308,6 +1358,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
 
     _raw: dict[str, str]
     _text_line_through: frozenset[str]
+    _para_line_through: frozenset[str]
     _autostyle_parents: dict[str, str]
     _autostyle_overrides: dict[str, str]
     _list_styles: dict[str, str]
@@ -1364,12 +1415,14 @@ class _SemanticTransformer(HtmlPassthroughParser):
         fodt_sections: list[str] | None = None,
         fodt_ambiguous_styles: dict[str, list[str]] | None = None,
         text_line_through: Iterable[str] | None = None,
+        para_line_through: Iterable[str] | None = None,
         para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
     ) -> None:
         # crosshair: off
         super().__init__()
         self._raw = raw_map
         self._text_line_through = frozenset(text_line_through or ())
+        self._para_line_through = frozenset(para_line_through or ())
         self._para_char_bg_kinds = list(para_char_bg_kinds) if para_char_bg_kinds else []
         self._para_char_bg_index = 0
         self._autostyle_parents = autostyle_parents or {}
@@ -1529,20 +1582,8 @@ class _SemanticTransformer(HtmlPassthroughParser):
         token = None
         ambig_odf_name = None
         para_css = ""
-        suffix = None
-        if self._table_depth == 0:
-            for c in cls_list:
-                if c.startswith("paragraph-"):
-                    suffix = c[len("paragraph-"):]
-                    break
-                stripped = _strip_border_suffix(c)
-                if stripped is not None:
-                    suffix = stripped
-                    break
-            if suffix is None and in_list and cls_list:
-                # odf2xhtml body.xsl:2806 (create-list-style) writes a list paragraph's
-                # style name as a bare class instead of paragraph-*.
-                suffix = cls_list[0]
+        raw_suffix = _block_style_suffix(cls_list, in_list=in_list)
+        suffix = raw_suffix if self._table_depth == 0 else None
         if suffix is not None:
             token, ambig_odf_name = self._paragraph_token(suffix)
             # Only automatic styles carry direct overrides; a named style (including one
@@ -1621,10 +1662,16 @@ class _SemanticTransformer(HtmlPassthroughParser):
             and bool(self._list_styles.get(self._autostyle_parents.get(suffix, "")))
         ):
             list_unnumbered = True
-        # Strip every paragraph-* and merged-border class (top-level or cell) so it never leaks.
-        raw = _strip_class_names(raw)
+        # Strip every paragraph-*, merged-border, and bare list class so it never leaks.
+        raw = _strip_class_names(raw, strip_all=in_list)
         if in_list:
             raw = _LIST_INDENT_STYLE_RE.sub("", raw)
+        if (
+            raw_suffix is not None
+            and not self._is_named_style(raw_suffix)
+            and raw_suffix in self._para_line_through
+        ):
+            raw = _inject_line_through_style(raw)
         if token:
             raw = inject_attr(raw, ' data-lo-style="%s"' % _html.escape(token, quote=True))
         if para_css:
@@ -2042,9 +2089,34 @@ class _SemanticTransformer(HtmlPassthroughParser):
         self._out.append("</%s>" % tag)
 
 
-def _strip_class_names(start_tag: str) -> str:
-    """Remove paragraph-* and merged-border export classes; drop the attr if it empties."""
+def _block_style_suffix(cls_list: list[str], *, in_list: bool) -> str | None:
+    for c in cls_list:
+        if c.startswith("paragraph-"):
+            return c[len("paragraph-"):]
+        stripped = _strip_border_suffix(c)
+        if stripped is not None:
+            return stripped
+    if in_list and cls_list:
+        # odf2xhtml body.xsl:2806 (create-list-style) writes a list paragraph's
+        # style name as a bare class instead of paragraph-*.
+        return cls_list[0]
+    return None
+
+
+def _inject_line_through_style(start_tag: str) -> str:
+    m = re.search(r'\s+style=(["\'])(.*?)\1', start_tag, re.IGNORECASE)
+    if m is not None:
+        merged = _merge_line_through_css(_html.unescape(m.group(2)))
+        return _replace_attr_value(start_tag, "style", _html.escape(merged, quote=True))
+    return inject_attr(start_tag, ' style="text-decoration:line-through"')
+
+
+def _strip_class_names(start_tag: str, *, strip_all: bool = False) -> str:
+    """Remove paragraph-*, merged-border, and (when *strip_all*) bare list classes."""
     # crosshair: off
+    if strip_all:
+        return re.sub(r'\s+class=(["\'])(.*?)\1', "", start_tag)
+
     def _sub(m: re.Match[str]) -> str:
         kept = [
             c for c in m.group(2).split()
@@ -2151,6 +2223,7 @@ def xhtml_to_semantic_html(
     fodt_sections: list[str] | None = None,
     fodt_ambiguous_styles: dict[str, list[str]] | None = None,
     text_line_through: Iterable[str] | None = None,
+    para_line_through: Iterable[str] | None = None,
     para_char_bg_kinds: Sequence[tuple[bool, str]] | None = None,
 ) -> str:
     """Convert raw LO ``XHTML Writer File`` output to the agent-facing semantic HTML.
@@ -2211,6 +2284,7 @@ def xhtml_to_semantic_html(
             fodt_sections=sections,
             fodt_ambiguous_styles=ambig_styles,
             text_line_through=text_line_through,
+            para_line_through=para_line_through,
             para_char_bg_kinds=para_char_bg_kinds,
         )
         tr.feed(body)

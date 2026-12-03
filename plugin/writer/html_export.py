@@ -396,6 +396,7 @@ class _AutostyleMaps:
     sections: list[str] = field(default_factory=list)
     ambiguous_styles: dict[str, list[str]] = field(default_factory=dict)
     text_line_through: set[str] = field(default_factory=set)
+    para_line_through: set[str] = field(default_factory=set)
     has_ruby: bool | None = None
     has_tabs: bool | None = None
 
@@ -452,6 +453,7 @@ def _autostyle_maps(
                 else {}
             ),
             text_line_through=xhtml_post.parse_fodt_text_line_through(sidecar),
+            para_line_through=xhtml_post.parse_fodt_para_line_through(sidecar),
             has_ruby="<text:ruby" in sidecar,
             has_tabs="<text:tab" in sidecar,
         )
@@ -1218,8 +1220,10 @@ def _export_semantic(
     collide, or when the caller needs the ruby flag (the full read skips a portion
     walk with it). has_ruby is None when the sidecar did not run, and finish() then
     walks portions itself. *live_doc* is the user's document; scratch copies
-    regenerate ``ListId`` on import (``xmloff/source/text/XMLTextListBlockContext.cxx``),
-    so list identity, level, and unnumbered state are walked on *live_doc*.
+    keep the first segment's ``ListId`` for non-default lists
+    (``xmloff/source/text/txtparae.cxx:1078-1087``) but generate fresh ids for
+    continued segments (``txtparae.cxx:1094``), so list identity, level, and
+    unnumbered state are walked directly on *live_doc*.
     *name_doc* supplies the document's real style, section, and bookmark names for
     the filter name map (including unused styles on scratch-copy reads). The
     function raises on export failure, and each caller owns its fallback.
@@ -1285,6 +1289,7 @@ def _export_semantic(
             fodt_sections=maps.sections or None,
             fodt_ambiguous_styles=maps.ambiguous_styles or None,
             text_line_through=maps.text_line_through or None,
+            para_line_through=maps.para_line_through or None,
             para_char_bg_kinds=char_bg_kinds or None,
         ),
         maps.has_ruby,

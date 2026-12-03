@@ -17,6 +17,7 @@ from plugin.writer.xhtml_style_postprocess import (
     encode_odf_style_name,
     encode_xhtml_id,
     parse_fodt_autostyles,
+    parse_fodt_para_line_through,
     parse_fodt_text_line_through,
     parse_style_block,
     xhtml_has_text_autostyle,
@@ -994,9 +995,9 @@ def test_parse_fodt_list_restarts_tracks_continue_vs_restart():
     out = xhtml_to_semantic_html(
         xhtml, autostyle_list_styles={"P1": "WWNum1"}, list_restarts=restarts, paragraph_styles=["Standard"]
     )
-    assert '<ol><li><p class="P1" data-lo-list="WWNum1">c</p></li></ol>' in out
-    assert '<ol><li data-lo-list-restart="1"><p class="P1" data-lo-list="WWNum1">restart</p></li></ol>' in out
-    assert '<ol><li data-lo-list-restart="1"><p class="P1" data-lo-list="WWNum1">separate</p></li></ol>' in out
+    assert '<ol><li><p data-lo-list="WWNum1">c</p></li></ol>' in out
+    assert '<ol><li data-lo-list-restart="1"><p data-lo-list="WWNum1">restart</p></li></ol>' in out
+    assert '<ol><li data-lo-list-restart="1"><p data-lo-list="WWNum1">separate</p></li></ol>' in out
 
 
 def test_parse_fodt_list_styles_and_emit_data_lo_list():
@@ -1028,9 +1029,9 @@ def test_parse_fodt_list_styles_and_emit_data_lo_list():
         "</body></html>"
     )
     out = xhtml_to_semantic_html(xhtml, autostyle_list_styles=list_map, paragraph_styles=["Standard"])
-    assert '<p class="P1" data-lo-list="WWNum1">Alpha</p>' in out
-    assert '<p class="P2" data-lo-list="List 1">Bullet</p>' in out
-    assert '<p class="P3">Auto</p>' in out
+    assert '<p data-lo-list="WWNum1">Alpha</p>' in out
+    assert '<p data-lo-list="List 1">Bullet</p>' in out
+    assert '<p>Auto</p>' in out
     assert '<p class="P1">Not in list</p>' in out
     assert '<p class="P1">In table</p>' in out
 
@@ -1082,14 +1083,14 @@ def test_list_paragraph_ids_emit_data_lo_list_id():
         list_paragraphs=list_paragraphs,
         paragraph_styles=["Standard"],
     )
-    assert '<ol><li><p class="P1" data-lo-list="WWNum1">A1</p></li></ol>' in out
+    assert '<ol><li><p data-lo-list="WWNum1">A1</p></li></ol>' in out
     assert (
         '<ol><li data-lo-list-restart="1">'
-        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B1</p>'
-        '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-unnumbered="true">B1b</p></li>'
+        '<p data-lo-list="WWNum1" data-lo-list-id="listB">B1</p>'
+        '<p data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-unnumbered="true">B1b</p></li>'
     ) in out
-    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB">B2</p>' in out
-    assert '<p class="P1" data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-level="1">B2.1</p>' in out
+    assert '<p data-lo-list="WWNum1" data-lo-list-id="listB">B2</p>' in out
+    assert '<p data-lo-list="WWNum1" data-lo-list-id="listB" data-lo-list-level="1">B2.1</p>' in out
     assert '<p class="P1">Table item</p>' in out
 
 
@@ -1187,9 +1188,9 @@ def test_automatic_list_emits_id_level_unnumbered_and_strips_list_indent():
     )
     assert " style=" not in out
     assert "data-lo-list=" not in out
-    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-unnumbered="true">Lead-in</p>' in out
-    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9">Top</p>' in out
-    assert '<p class="P1" data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-level="1">Sub</p>' in out
+    assert '<p data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-unnumbered="true">Lead-in</p>' in out
+    assert '<p data-lo-style="Textbody" data-lo-list-id="listAuto9">Top</p>' in out
+    assert '<p data-lo-style="Textbody" data-lo-list-id="listAuto9" data-lo-list-level="1">Sub</p>' in out
 
 
 def test_list_item_paragraph_gets_style_and_para_tokens():
@@ -1210,8 +1211,8 @@ def test_list_item_paragraph_gets_style_and_para_tokens():
         autostyle_overrides={"P2": "text-align:justify"},
         paragraph_styles=["List Paragraph", "Clause Num"],
     )
-    assert '<p class="P2" data-lo-style="ListParagraph" data-lo-para="text-align:justify">Autostyle item</p>' in out
-    assert '<p class="Clause_20_Num" data-lo-style="ClauseNum">Named item</p>' in out
+    assert '<p data-lo-style="ListParagraph" data-lo-para="text-align:justify">Autostyle item</p>' in out
+    assert '<p data-lo-style="ClauseNum">Named item</p>' in out
     assert '<p class="P2">Table item</p>' in out
 
 
@@ -1237,7 +1238,7 @@ def test_css_class_suffix_dot_and_unicode_escapes():
     assert '<h1 data-lo-style="Heading1">Title</h1>' in out
     assert '<p data-lo-style="Heading1.1.1">Numeric dots</p>' in out
     assert '<p data-lo-style="Clause.Num">Dotted</p>' in out
-    assert '<p class="Clause_Num" data-lo-style="Clause.Num">List dotted</p>' in out
+    assert '<p data-lo-style="Clause.Num">List dotted</p>' in out
     assert '<p data-lo-style="Note\u2019s">Curly</p>' in out
     assert '<p data-lo-style="A_B">Underscore</p>' in out
 
@@ -1333,8 +1334,8 @@ def test_list_paragraph_meta_restart_fallback_avoids_duplicates():
         ],
         paragraph_styles=["Standard"],
     )
-    assert '<p class="P1" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-restart="1">First</p>' in out
-    assert '<li data-lo-list-restart="5"><p class="P1" data-lo-style="Standard" data-lo-list="Numbering 123">Second</p></li>' in out
+    assert '<p data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-restart="1">First</p>' in out
+    assert '<li data-lo-list-restart="5"><p data-lo-style="Standard" data-lo-list="Numbering 123">Second</p></li>' in out
 
 
 def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
@@ -1362,9 +1363,9 @@ def test_list_div_direct_child_of_li_counted_not_frame_wrapper():
         ],
         paragraph_styles=["Standard", "Framecontents"],
     )
-    assert '<div class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">' in out
+    assert '<div data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">' in out
     assert '<p data-lo-style="Framecontents">Box</p>' in out
-    assert '<p class="P2" data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">Second item</p>' in out
+    assert '<p data-lo-style="Standard" data-lo-list="Numbering 123" data-lo-list-id="listA">Second item</p>' in out
 
 
 def test_xhtml_to_semantic_html_astral_style_name_emits_valid_utf8_token():
@@ -1916,6 +1917,87 @@ def test_fodt_text_line_through_inlined_across_css_variants():
     assert '<span style="text-decoration:line-through">a</span>' in out, out
     assert '<span style="text-decoration:underline line-through; color:#ff0000">b</span>' in out, out
     assert '<span style="text-decoration:line-through">c</span>' in out, out
+
+
+def test_fodt_named_character_style_line_through_inlined():
+    fodt = """<office:document>
+ <office:styles>
+  <style:style style:name="Strike_20_Char" style:family="text">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+  <style:style style:name="Strike.Dot" style:family="text">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+  <style:style style:name="Child_20_Strike" style:family="text" style:parent-style-name="Strike_20_Char"/>
+  <style:style style:name="Unstruck_20_Child" style:family="text" style:parent-style-name="Strike_20_Char">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
+ </office:styles>
+ <office:automatic-styles>
+  <style:style style:name="T1" style:family="text" style:parent-style-name="Strike_20_Char"/>
+ </office:automatic-styles>
+</office:document>"""
+    lt = parse_fodt_text_line_through(fodt)
+    assert {"Strike_20_Char", "Strike_Dot", "Child_20_Strike", "T1"} <= lt
+    assert "Unstruck_20_Child" not in lt
+
+    xhtml = (
+        "<html><head><style></style></head>"
+        '<body><p><span class="text-Strike_20_Char">a</span>'
+        '<span class="text-Strike_Dot">b</span>'
+        '<span class="text-Child_20_Strike">c</span>'
+        '<span class="text-Unstruck_20_Child">d</span>'
+        '<span class="text-T1">e</span></p></body></html>'
+    )
+    assert xhtml_has_text_autostyle(xhtml) is True
+    assert xhtml_has_text_autostyle('<p style="text-align:center">plain</p>') is False
+    out = xhtml_to_semantic_html(xhtml, text_line_through=lt)
+    assert '<span style="text-decoration:line-through">a</span>' in out, out
+    assert '<span style="text-decoration:line-through">b</span>' in out, out
+    assert '<span style="text-decoration:line-through">c</span>' in out, out
+    assert "<span>d</span>" in out, out
+    assert '<span style="text-decoration:line-through">e</span>' in out, out
+
+
+def test_fodt_para_autostyle_line_through_inlined():
+    fodt = """<office:document>
+ <office:styles>
+  <style:style style:name="StrikePara" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+ </office:styles>
+ <office:automatic-styles>
+  <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+  <style:style style:name="P2" style:family="paragraph" style:parent-style-name="StrikePara"/>
+  <style:style style:name="P3" style:family="paragraph" style:parent-style-name="StrikePara">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
+ </office:automatic-styles>
+</office:document>"""
+    plt = parse_fodt_para_line_through(fodt)
+    assert plt == {"P1", "P2"}
+
+    xhtml = (
+        "<html><head><style></style></head>"
+        "<body>"
+        '<p class="paragraph-P1">whole</p>'
+        '<ol><li><p class="P2" style="margin-left:0cm;">list</p></li></ol>'
+        '<table><tr><td><p class="paragraph-P1">cell</p></td></tr></table>'
+        '<p class="paragraph-P3">live</p>'
+        "</body></html>"
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        autostyle_parents={"P1": "Standard", "P2": "StrikePara", "P3": "StrikePara"},
+        para_line_through=plt,
+        paragraph_styles=["Standard", "StrikePara"],
+    )
+    assert '<p style="text-decoration:line-through" data-lo-style="Standard">whole</p>' in out, out
+    assert '<p style="text-decoration:line-through" data-lo-style="StrikePara">list</p>' in out, out
+    assert '<p style="text-decoration:line-through">cell</p>' in out, out
+    assert '<p data-lo-style="StrikePara">live</p>' in out, out
 
 
 def test_fodt_paragraph_background_vs_text_highlight():
