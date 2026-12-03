@@ -534,9 +534,8 @@ the same soffice PIDs). Worker threads were `worker_pool._loop` /
 `_drain_soffice_stderr`. Leftover_open was **not** required —
 `skip_windows_leftover_hidden_load` would not have fired. Overlay
 `createWindow` TOP + later `setVisible` is the same Windows-headless
-VCL map. Windows now `skip_windows_awt_top_dialog`s before
-`createPeer` / `setVisible` (`windows awt skip: slash_popup
-createPeer/setVisible`). Linux UNO still maps the overlay when enabled.
+VCL map. The test now shows and disposes the dialog through
+`set_uno_dialog_visible` / `dispose_uno_dialog`, and Windows runs it.
 Not a product change.
 
 GHA 34657826349 / 34657808315 (master `0bf7d223`, tip of #734):

@@ -111,7 +111,12 @@ def restore_manifest():
 
 @pytest.fixture(scope="session", autouse=True)
 def _ensure_manifest_modules_for_pytest():
-    """Populate config_schema from module.yaml when plugin/_manifest.py has not been generated."""
+    """Populate config_schema when plugin/_manifest.py has not been generated.
+
+    Bare ``pytest`` without ``make manifest`` leaves ``config_schema.MODULES``
+    empty, causing config lookups to raise ``ConfigError``; loading once per
+    session keeps every test file off that path.
+    """
     from plugin.framework import config_schema
 
     if not config_schema.MODULES:

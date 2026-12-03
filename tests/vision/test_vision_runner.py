@@ -6,13 +6,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-import yaml
 
 from plugin.doc.visual_helpers import AmbiguousGraphicNameError
 from plugin.framework.errors import DocumentDisposedError, ToolExecutionError
@@ -1185,20 +1183,6 @@ def test_run_and_insert_cancelled_after_failure_lists_completed_image_names():
     assert result["image_names"] == ["Img2"]
 
 
-_VISION_MODULE_YAML = Path(__file__).resolve().parents[2] / "plugin" / "vision" / "module.yaml"
-
-
-@pytest.fixture
-def vision_manifest_defaults(restore_manifest):
-    """Populate config_schema from plugin/vision/module.yaml when _manifest.py is absent."""
-    if "vision.worker_timeout_sec" in restore_manifest.CONFIG_DEFAULTS:
-        return
-
-    vision_manifest = yaml.safe_load(_VISION_MODULE_YAML.read_text(encoding="utf-8"))
-    restore_manifest.set_manifest_modules([*restore_manifest.MODULES, vision_manifest])
-
-
-@pytest.mark.usefixtures("vision_manifest_defaults")
 def test_run_and_insert_worker_timeout_stops_or_raises_via_real_rpc():
     ctx = MagicMock()
     doc = MagicMock()
@@ -1247,7 +1231,6 @@ def test_run_and_insert_worker_timeout_stops_or_raises_via_real_rpc():
     assert result["failed_image"] == "Img2"
 
 
-@pytest.mark.usefixtures("vision_manifest_defaults")
 def test_run_and_insert_worker_cancelled_returns_stopped_without_failed_image():
     from plugin.framework.send_cancellation import SendCancellation
 
