@@ -316,7 +316,7 @@ def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
             second_url = uno.systemPathToFileUrl(second_path)
             loaded.storeToURL(second_url, (create_property_value("FilterName", "MS Word 2007 XML"),))
         finally:
-            loaded.close(True)
+            TestingFactory.close_doc(loaded)
 
         reloaded = desktop.loadComponentFromURL(
             second_url, "_blank", 0, (create_property_value("Hidden", True),)
@@ -334,7 +334,7 @@ def test_comment_multiline_survives_docx_roundtrip_uno(ctx, doc):
             # Headless AddComment replies do not get SwPostItMgr::UpdatePostItsParentInfo,
             # so a real docx round-trip only keeps ParentName if the initial docx linked them.
         finally:
-            reloaded.close(True)
+            TestingFactory.close_doc(reloaded)
 
 
 @native_test
