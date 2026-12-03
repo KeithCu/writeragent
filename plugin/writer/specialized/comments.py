@@ -745,7 +745,9 @@ def _update_annotation_content(doc: Any, target: Any, content: str) -> None:
         target.setPropertyValue("Content", content)
         return
     replacement = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    for prop in ("Author", "Initials", "Name", "ParentName", "ParaId", "ParaIdParent", "Resolved", "DateTimeValue"):
+    # ParaId is omitted: getPropertyValue("ParaId") reads m_nPostItId rather than m_nParaId,
+    # whereas ParaIdParent is symmetric and keeps edited Word-origin replies linked.
+    for prop in ("Author", "Initials", "Name", "ParentName", "ParaIdParent", "Resolved", "DateTimeValue"):
         val = target.getPropertyValue(prop)
         if val is not None and val != "":
             replacement.setPropertyValue(prop, val)
