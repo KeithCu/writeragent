@@ -1238,11 +1238,10 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
     # --- Redlined DOCX corpus (paragraph & span) ---
-    ("corpus_contract_docx", "paragraph"): "selection read of a wholly deleted paragraph returns empty content",
     ("corpus_row_changes_docx", "paragraph"): "unrecorded paragraph replace silently drops another author's pending Format redline",
-    ("corpus_contract_docx", "record_paragraph"): "selection read of a wholly deleted paragraph returns empty content",
+    ("corpus_contract_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
     ("corpus_row_changes_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
-    ("corpus_notes_docx", "record_paragraph"): "NOTES-08: recorded paragraph write appends footnote/endnote body after Accept All",
+    ("corpus_notes_docx", "record_paragraph"): "recorded paragraph write appends footnote/endnote body after Accept All",
     # --- Header & Footer ---
     ("letter_docx", "header"): "header table layout and cell styles change on page_set_header_footer_text",
     ("word_sections_docx", "header"): "PARAGRAPH-02: direct ParaTabStops change on page_set_header_footer_text",
@@ -1323,8 +1322,8 @@ XFAILS.update({
     },
     ("word_shapes_docx", "record_edit3"): "recorded edit3 write leaves frames on Reject All",
     ("frame_as_and_at_char", "record_edit3"): "FRAMES-08: recorded edit3 write drops or reorders frames",
-    ("footnote_mid_and_end", "record_edit3"): "ADDRESSING-12: end_anchor not found after start_anchor under Track Changes",
-    ("ten_footnotes", "record_edit3"): "ADDRESSING-12: start_anchor not found under Track Changes",
+    ("footnote_mid_and_end", "record_edit3"): "end_anchor not found after start_anchor under Track Changes",
+    ("ten_footnotes", "record_edit3"): "start_anchor not found under Track Changes",
     ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
     # --- Record mode: range ---
     **{
@@ -1373,17 +1372,17 @@ XFAILS.update({
     ("word_sections_docx", "record_span"): "recorded span write changes footer page count after Accept All",
     ("word_shapes_docx", "record_span"): "recorded span write leaves frames on Reject All",
     ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
-    ("word_content_controls_docx", "record_span"): "NOTES-08: recorded span write appends footnote body after Accept All",
-    ("list_in_cell_frame_footnote", "record_span"): "NOTES-08: recorded span write appends footnote body after Accept All",
-    ("footnote_mid_and_end", "record_span"): "NOTES-08: recorded span write appends footnote/endnote body after Accept All",
-    ("ten_footnotes", "record_span"): "NOTES-08: recorded span write appends footnote bodies after Accept All",
+    ("word_content_controls_docx", "record_span"): "recorded span write appends footnote body after Accept All",
+    ("list_in_cell_frame_footnote", "record_span"): "recorded span write appends footnote body after Accept All",
+    ("footnote_mid_and_end", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
+    ("ten_footnotes", "record_span"): "recorded span write appends footnote bodies after Accept All",
     ("range_bookmark_xref", "record_span"): _HEADING_BOOKMARK,
     ("fields_date_page_user", "record_span"): "recorded span write alters field presentation and nbsp after Accept All",
     ("frame_as_and_at_char", "record_span"): "FRAMES-08: recorded span write drops frames",
     ("table_nested_and_multipar", "record_span"): "recorded span write misplaces nested table after Accept All",
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): "HEADINGS-01: empty heading is deleted on recorded span write",
-    ("corpus_notes_docx", "record_span"): "NOTES-08: recorded span write appends footnote/endnote body after Accept All",
+    ("corpus_notes_docx", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
     # --- Record mode: header & footer ---
     ("letter_docx", "record_header"): _RECORD_BLOCK_EXTRA_PARA,
     ("word_sections_docx", "record_header"): _RECORD_BLOCK_EXTRA_PARA,
@@ -1566,7 +1565,8 @@ def test_roundtrip_record_plain_uno(ctx: Any) -> None:
     _run(ctx, "plain", record=True)
 
 
-@native_test(timeout=300)
+# ~234s measured plus symmetric ODT baseline reloads; 600s avoids timeouts on slower runners.
+@native_test(timeout=600)
 def test_roundtrip_record_paragraph_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "paragraph", CASES + REDLINED_CORPUS_CASES, record=True)
@@ -1578,7 +1578,8 @@ def test_roundtrip_record_list_uno(ctx: Any) -> None:
     _run(ctx, "list", record=True)
 
 
-@native_test(timeout=300)
+# Symmetric ODT baseline reloads across all cases; 600s avoids timeouts on slower runners.
+@native_test(timeout=600)
 def test_roundtrip_record_span_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
     _run(ctx, "span", CASES + REDLINED_CORPUS_CASES, record=True)

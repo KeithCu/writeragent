@@ -66,9 +66,9 @@ Normalisations:
 - `edit3` (W3): `get_content()`, lift three consecutive blocks around the host paragraph with one word changed in the middle block, then `apply_content(target="search", start_anchor=..., end_anchor=...)`; asserts only that paragraph's text differs.
 - `range` (W4): `get_content(scope="range")` on the host paragraph, then `apply_content(target="search")` over that paragraph unchanged.
 - `plain` (W5): plain-text `apply_content(target="search")` replacing one word (and one paragraph with an ASCII-folded needle when applicable); asserts only that text differs.
-- `paragraph`, `list`, `span` (W6): selection `get_content(scope="selection")` -> `apply_content(target="selection")` over every non-empty body paragraph, list groups, and cross-paragraph spans (`paragraph` and `span` also run over the redlined DOCX corpus: `CONTRACT`, `ROW_CHANGES`, `NOTES`).
+- `paragraph`, `list`, `span` (W6): selection `get_content(scope="selection")` -> `apply_content(target="selection")` over every non-empty body paragraph, list groups, and cross-paragraph spans (`paragraph` and `span` also run over the redlined DOCX corpus: `CONTRACT`, `ROW_CHANGES`, `NOTES`, and accept documented guard codes including the three redline refusals).
 - `header`, `footer`: `page_get_header_footer_text` -> `page_set_header_footer_text` over each non-mirrored active header or footer on reachable page styles.
-- `record_*`: Track-Changes-on (`RecordChanges=True`) variant of each operation above, checking document and header/footer text after `Accept All` and `Reject All` against the expected text.
+- `record_*`: Track-Changes-on (`RecordChanges=True`) variant of each operation above, checking document, header/footer, note, and frame text after `Accept All` and `Reject All` against the expected text.
 
 ### Strict xfail table
 

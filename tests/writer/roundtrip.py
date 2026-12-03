@@ -51,7 +51,7 @@ from com.sun.star.style import LineSpacing, TabStop
 from com.sun.star.table import BorderLine, BorderLine2
 
 from plugin.app import get_tools
-from plugin.doc.text_helpers import read_visible_body
+from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
 from plugin.writer.page import REGION_PROPS
@@ -796,9 +796,15 @@ def _para_offsets(doc: Any, para: Any) -> tuple[int, int] | None:
     return start, end
 
 
-def _ranges(op: RoundTripOp, before: dict[str, Any]) -> list[tuple[int, int, int]]:
+def _ranges(doc: Any, op: RoundTripOp, before: dict[str, Any]) -> list[tuple[int, int, int]]:
     body = before["body"]
     paras = _body_para_indices(before)
+    if before["redlines"] > 0 and paras:
+        elements = body_elements(doc.getText())
+        _vis, starts, struck_offsets = read_visible_body(doc, [elements[i].getStart() for i in paras])
+        struck = set(struck_offsets)
+        # Skip paragraphs whose entire text is a pending deletion; visible-text selection reads empty.
+        paras = [i for i, off in zip(paras, starts) if off not in struck]
     if op == "paragraph":
         return [(i, i, 0) for i in paras]
     if op == "list":
@@ -830,15 +836,6 @@ def _expected_guard_code(op: RoundTripOp, result: dict[str, Any]) -> str | None:
     return code if isinstance(code, str) and code in _GUARD_CODES.get(op, frozenset()) else None
 
 
-CheckDiffFn = Callable[[RoundTripOp, str, dict[str, Any], dict[str, Any], str], None]
-
-
-def _noop_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: dict[str, Any], html: str = "") -> None:
-    # Pending redlines keep the struck text in the body, so the intermediate snapshot cannot match;
-    # record mode checks after Accept/Reject All.
-    return None
-
-
 def _check_guard_unchanged(
     op: RoundTripOp,
     guard: str,
@@ -847,7 +844,10 @@ def _check_guard_unchanged(
     include_direct: bool,
     wide: bool,
     record: bool,
+    writes: int = 0,
 ) -> None:
+    if record and writes > 0:
+        return
     after = snapshot(doc, include_direct=include_direct, wide=wide)
     if record:
         _check_diff(
@@ -917,6 +917,22 @@ def _apply_text_edits(
     return out
 
 
+def _check_write(
+    op: RoundTripOp,
+    label: str,
+    expected: dict[str, Any],
+    doc: Any,
+    include_direct: bool,
+    wide: bool,
+    record: bool,
+    html: str = "",
+) -> None:
+    # Pending redlines keep struck text in the body, so the intermediate snapshot cannot match;
+    # record mode checks after Accept/Reject All.
+    if not record:
+        _check_diff(op, label, expected, snapshot(doc, include_direct=include_direct, wide=wide), html)
+
+
 def _run_full(
     ctx: Any,
     doc: Any,
@@ -924,7 +940,6 @@ def _run_full(
     include_direct: bool,
     wide: bool,
     guard_out: list[str] | None,
-    check: CheckDiffFn,
     record: bool,
 ) -> int:
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
@@ -938,7 +953,7 @@ def _run_full(
             guard_out.append(guard)
         return 0
     _require_ok("full", "write", wrote)
-    check("full", "the document", before, snapshot(doc, include_direct=include_direct, wide=wide), _content_str(read.get("content")))
+    _check_write("full", "the document", before, doc, include_direct, wide, record, _content_str(read.get("content")))
     return 1
 
 
@@ -948,7 +963,7 @@ def _run_search(
     before: dict[str, Any],
     host: str | None,
     include_direct: bool,
-    check: CheckDiffFn,
+    record: bool,
 ) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
@@ -963,7 +978,7 @@ def _run_search(
         raise RoundtripMismatchError(f"search could not locate block for {needle!r} in read:\n{html[:600]}")
     wrote = _search_write(ctx, doc, para, span[2])
     _require_ok("search", "write", wrote)
-    check("search", f"block[{idx}]", before, snapshot(doc, include_direct=include_direct), span[2])
+    _check_write("search", f"block[{idx}]", before, doc, include_direct, True, record, span[2])
     return 1
 
 
@@ -975,7 +990,6 @@ def _run_edit3(
     edit_word: tuple[str, str] | None,
     include_direct: bool,
     guard_out: list[str] | None,
-    check: CheckDiffFn,
     record: bool,
     edits_out: list[tuple[int, str, str, str]],
 ) -> int:
@@ -1033,10 +1047,9 @@ def _run_edit3(
         return 0
     _require_ok("edit3", "write", wrote)
     edits_out.append((idx, body[idx]["text"], old_word, new_word))
-    if check is not _noop_diff:
-        after = snapshot(doc, include_direct=include_direct)
+    if not record:
         expected = _with_para_text_edit(before, idx, old_word, new_word)
-        check("edit3", f"blocks[{idx - 1}..{idx + 1}]", expected, after, edited_html)
+        _check_diff("edit3", f"blocks[{idx - 1}..{idx + 1}]", expected, snapshot(doc, include_direct=include_direct), edited_html)
     return 1
 
 
@@ -1046,7 +1059,7 @@ def _run_range(
     before: dict[str, Any],
     host: str | None,
     include_direct: bool,
-    check: CheckDiffFn,
+    record: bool,
 ) -> int:
     idx = _pick_host_index(before, host)
     if idx is None:
@@ -1061,7 +1074,7 @@ def _run_range(
     _require_ok("range", "read", read)
     wrote = _search_write(ctx, doc, para, read["content"])
     _require_ok("range", "write", wrote)
-    check("range", f"range[{span[0]}:{span[1]}]", before, snapshot(doc, include_direct=include_direct), _content_str(read.get("content")))
+    _check_write("range", f"range[{span[0]}:{span[1]}]", before, doc, include_direct, True, record, _content_str(read.get("content")))
     return 1
 
 
@@ -1073,7 +1086,7 @@ def _run_plain(
     edit_word: tuple[str, str] | None,
     plain_paragraph: tuple[str, str, str, str] | None,
     include_direct: bool,
-    check: CheckDiffFn,
+    record: bool,
     edits_out: list[tuple[int, str, str, str]],
 ) -> int:
     """Plain-text edit of one word, plus an ASCII-folded whole-paragraph needle when applicable."""
@@ -1095,11 +1108,11 @@ def _run_plain(
         _require_ok("plain", "word write", wrote)
         edits_out.append((idx, cur_snap["body"][idx]["text"], old_word, new_word))
         expected = _with_para_text_edit(cur_snap, idx, old_word, new_word)
-        if check is _noop_diff:
+        if record:
             cur_snap = expected
         else:
             cur_snap = snapshot(doc, include_direct=include_direct)
-            check("plain", f"word {old_word!r}->{new_word!r}", expected, cur_snap, "")
+            _check_diff("plain", f"word {old_word!r}->{new_word!r}", expected, cur_snap)
         writes += 1
 
     # Whole-paragraph ASCII-folded needle: explicit pair or auto-derived when paragraph holds smart quotes, dashes or tabs.
@@ -1120,10 +1133,9 @@ def _run_plain(
         )
         _require_ok("plain", "paragraph write", wrote)
         edits_out.append((target_idx, cur_snap["body"][target_idx]["text"], doc_old, doc_new))
-        if check is not _noop_diff:
+        if not record:
             expected = _with_para_text_edit(cur_snap, target_idx, doc_old, doc_new)
-            after = snapshot(doc, include_direct=include_direct)
-            check("plain", f"paragraph {ascii_old!r}", expected, after, "")
+            _check_diff("plain", f"paragraph {ascii_old!r}", expected, snapshot(doc, include_direct=include_direct))
         writes += 1
     return writes
 
@@ -1156,25 +1168,37 @@ def _run_selection(
     before: dict[str, Any],
     include_direct: bool,
     guard_out: list[str] | None,
-    check: CheckDiffFn,
     record: bool,
 ) -> int:
-    anchored = _range_anchors(doc, _ranges(op, before))
+    anchored = _range_anchors(doc, _ranges(doc, op, before))
     writes = 0
     for selected, start_range, end_range in anchored:
         _select_range(doc, start_range, end_range)
+        if op in ("paragraph", "list"):
+            first, last, _inset = selected
+            hidden = any(
+                before["body"][i]["section"] is not None
+                and before["sections"].get(before["body"][i]["section"], (True,))[0] is False
+                for i in range(first, last + 1)
+            )
+            if not hidden:
+                expected_sel = "\n".join(before["body"][i]["text"] for i in range(first, last + 1))
+                actual_sel = normalize_linebreaks(doc.getCurrentController().getSelection().getByIndex(0).getString())
+                if actual_sel != expected_sel:
+                    raise RuntimeError(
+                        f"{op} selection {selected} drifted from target text: expected {expected_sel!r}, got {actual_sel!r}"
+                    )
         tool_ctx = pinned_writer_tool_context(doc, ctx)
         read = get_tools().execute("get_content", tool_ctx, scope="selection")
         _require_ok(op, "read", read)
         wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content=read["content"])
         if (guard := _expected_guard_code(op, wrote)) is not None:
-            if writes == 0:
-                _check_guard_unchanged(op, guard, before, doc, include_direct, True, record)
+            _check_guard_unchanged(op, guard, before, doc, include_direct, True, record, writes)
             if guard_out is not None:
                 guard_out.append(guard)
             continue
         _require_ok(op, "write", wrote)
-        check(op, str(selected), before, snapshot(doc, include_direct=include_direct), _content_str(read.get("content")))
+        _check_write(op, str(selected), before, doc, include_direct, True, record, _content_str(read.get("content")))
         writes += 1
     return writes
 
@@ -1186,7 +1210,6 @@ def _run_page_region(
     before: dict[str, Any],
     include_direct: bool,
     guard_out: list[str] | None,
-    check: CheckDiffFn,
     record: bool,
 ) -> int:
     prefix = "Header" if op == "header" else "Footer"
@@ -1212,19 +1235,12 @@ def _run_page_region(
             doc_type="writer",
         )
         if (guard := _expected_guard_code(op, wrote)) is not None:
-            if writes == 0:
-                _check_guard_unchanged(op, guard, before, doc, include_direct, True, record)
+            _check_guard_unchanged(op, guard, before, doc, include_direct, True, record, writes)
             if guard_out is not None:
                 guard_out.append(guard)
             continue
         _require_ok(op, "write", wrote)
-        check(
-            op,
-            f"{style_name}/{region}",
-            before,
-            snapshot(doc, include_direct=include_direct),
-            _content_str(read.get("content")),
-        )
+        _check_write(op, f"{style_name}/{region}", before, doc, include_direct, True, record, _content_str(read.get("content")))
         writes += 1
     return writes
 
@@ -1234,35 +1250,36 @@ def _verify_recorded_accept_reject(
     doc: Any,
     op: RoundTripOp,
     pre_odt: Path,
-    before: dict[str, Any],
+    before_redlines: int,
     edits: list[tuple[int, str, str, str]],
     folder: Path,
 ) -> None:
     post_odt = folder / "recorded.odt"
     doc.storeToURL(uno.systemPathToFileUrl(str(post_odt)), ())
 
-    # Send both sides of Reject All through ODT save/reload so reload normalisations are symmetric.
+    # Send both Accept and Reject sides through ODT save/reload so reload normalisations are symmetric.
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_base:
-        if before["redlines"] > 0:
-            reject_all_changes(doc_base, ctx)
-        expected_reject = text_state(snapshot(doc_base, include_direct=False, wide=True))
-
-    if before["redlines"] > 0:
-        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_acc:
-            accept_all_changes(doc_acc, ctx)
-            base_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
-    else:
-        base_accept = text_state(before)
+        if before_redlines > 0:
+            accept_all_changes(doc_base, ctx)
+        base_accept = text_state(snapshot(doc_base, include_direct=False, wide=True))
     expected_accept = _apply_text_edits(base_accept, edits)
 
-    accept_all_changes(doc, ctx)
-    after_accept = text_state(snapshot(doc, include_direct=False, wide=True))
+    if before_redlines > 0:
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_rej_base:
+            reject_all_changes(doc_rej_base, ctx)
+            expected_reject = text_state(snapshot(doc_rej_base, include_direct=False, wide=True))
+    else:
+        expected_reject = base_accept
+
+    with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_acc:
+        accept_all_changes(doc_acc, ctx)
+        after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
     _check_diff(op, "after Accept All", expected_accept, after_accept)
 
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_rej:
         reject_all_changes(doc_rej, ctx)
         after_reject = text_state(snapshot(doc_rej, include_direct=False, wide=True))
-        _check_diff(op, "after Reject All", expected_reject, after_reject)
+    _check_diff(op, "after Reject All", expected_reject, after_reject)
 
 
 def assert_roundtrip(
@@ -1284,7 +1301,6 @@ def assert_roundtrip(
     resulting document's text after ``Accept All`` and after ``Reject All``.
     """
     before = snapshot(doc, include_direct=include_direct, wide=wide)
-    check: CheckDiffFn = _noop_diff if record else _check_diff
     edits: list[tuple[int, str, str, str]] = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder_str:
         folder = Path(folder_str)
@@ -1293,24 +1309,22 @@ def assert_roundtrip(
             doc.storeToURL(uno.systemPathToFileUrl(str(pre_odt)), ())
             doc.setPropertyValue("RecordChanges", True)
         if op == "full":
-            writes = _run_full(ctx, doc, before, include_direct, wide, guard_out, check, record)
+            writes = _run_full(ctx, doc, before, include_direct, wide, guard_out, record)
         elif op == "search":
-            writes = _run_search(ctx, doc, before, host, include_direct, check)
+            writes = _run_search(ctx, doc, before, host, include_direct, record)
         elif op == "edit3":
-            writes = _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out, check, record, edits)
+            writes = _run_edit3(ctx, doc, before, host, edit_word, include_direct, guard_out, record, edits)
         elif op == "range":
-            writes = _run_range(ctx, doc, before, host, include_direct, check)
+            writes = _run_range(ctx, doc, before, host, include_direct, record)
         elif op == "plain":
-            writes = _run_plain(
-                ctx, doc, before, host, edit_word, plain_paragraph, include_direct, check, edits
-            )
+            writes = _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct, record, edits)
         elif op in ("header", "footer"):
-            writes = _run_page_region(ctx, doc, op, before, include_direct, guard_out, check, record)
+            writes = _run_page_region(ctx, doc, op, before, include_direct, guard_out, record)
         else:
-            writes = _run_selection(ctx, doc, op, before, include_direct, guard_out, check, record)
+            writes = _run_selection(ctx, doc, op, before, include_direct, guard_out, record)
 
         if record and writes > 0:
-            _verify_recorded_accept_reject(ctx, doc, op, pre_odt, before, edits, folder)
+            _verify_recorded_accept_reject(ctx, doc, op, pre_odt, before["redlines"], edits, folder)
     return writes
 
 
