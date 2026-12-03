@@ -855,9 +855,10 @@ class WebResearchTool(ToolBase):
 
         from plugin.chatbot.smol_agent import create_smol_model
 
-        max_steps = get_config("chatbot.max_tool_rounds")
-
-        from plugin.framework.config import get_config
+        # Quick research uses its own tighter step cap to bound latency and cost.
+        # Deep research runs many sub-agents and stays on the heavier main-loop
+        # budget (1.5x chatbot.max_tool_rounds fallback), so the two keys stay separate.
+        max_steps = get_config("chatbot.max_tool_rounds" if deep else "chatbot.max_web_research_steps")
 
         browser_type = get_config("chatbot.web_research_browser")
         browser_enabled = browser_type == BIDI_BROWSER_TYPE or browser_type in CDP_BROWSER_TYPES

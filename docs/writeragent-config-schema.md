@@ -95,7 +95,8 @@ Top-level keys from the config dataclass (Settings dialog, chat, images).
 
 | Key | Type | Default | Range | Description |
 | --- | --- | --- | --- | --- |
-| `max_tool_rounds` | `int` | `15` | `1`–`200` | Max Tool Rounds |
+| `max_tool_rounds` | `int` | `15` | `1`–`200` | Step limit for main chat, sub-agents, and deep research. |
+| `max_web_research_steps` | `int` | `10` | `1`–`200` | Step limit for quick web research. Deep research uses Max Tool Rounds. |
 | `extend_selection_max_tokens` | `int` | `1000` | `10`–`4096` | Internal. Extend max tokens |
 | `edit_selection_max_new_tokens` | `int` | `1000` | `0`–`4096` | Internal. Extra tokens beyond original text length. 0 = same length as original. |
 | `web_research_cache_enabled` | `boolean` | `false` |  | Cache completed web research reports by normalized query (uses web cache database). |
