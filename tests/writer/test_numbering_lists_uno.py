@@ -28,6 +28,7 @@ import contextlib
 import os
 import re
 import tempfile
+from typing import Any
 
 import uno  # noqa: F401
 from com.sun.star.beans import PropertyValue
@@ -1278,25 +1279,43 @@ def test_recorded_whole_para_list_item_replace_keeps_list_id_uno(ctx, doc):
         doc.setPropertyValue("RecordChanges", False)
 
 
-@contextlib.contextmanager
-def _reloaded_as_docx(ctx, doc):
+class _reloaded_as_docx:
     """Store *doc* as ``.docx``, reload it hidden, and close and unlink on exit."""
-    fd, path = tempfile.mkstemp(suffix=".docx")
-    os.close(fd)
-    reloaded = None
-    try:
-        url = uno.systemPathToFileUrl(path)
-        doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
-        desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-        reloaded = desktop.loadComponentFromURL(
-            url, "_blank", 0, (create_property_value("Hidden", True),)
-        )
-        yield reloaded
-    finally:
-        if reloaded is not None:
-            TestingFactory.close_doc(reloaded)
-        if os.path.exists(path):
-            os.unlink(path)
+
+    def __init__(self, ctx: Any, doc: Any) -> None:
+        self._ctx = ctx
+        self._doc = doc
+        self._path: str | None = None
+        self._reloaded: Any = None
+
+    def __enter__(self) -> Any:
+        fd, path = tempfile.mkstemp(suffix=".docx")
+        os.close(fd)
+        self._path = path
+        try:
+            url = uno.systemPathToFileUrl(path)
+            self._doc.storeToURL(url, (create_property_value("FilterName", "MS Word 2007 XML"),))
+            desktop = self._ctx.getServiceManager().createInstanceWithContext(
+                "com.sun.star.frame.Desktop", self._ctx
+            )
+            self._reloaded = desktop.loadComponentFromURL(
+                url, "_blank", 0, (create_property_value("Hidden", True),)
+            )
+        except Exception:
+            if os.path.exists(path):
+                os.unlink(path)
+            self._path = None
+            raise
+        return self._reloaded
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._reloaded is not None:
+            TestingFactory.close_doc(self._reloaded)
+            self._reloaded = None
+        if self._path is not None and os.path.exists(self._path):
+            os.unlink(self._path)
+            self._path = None
+        return None
 
 
 def _list_rows(doc, prefix: str = "Y "):

@@ -3466,36 +3466,49 @@ def _range_paragraphs(rng: Any) -> list[Any]:
 def _restore_struck_paragraphs(
     model: Any, text_obj: Any, struck: Any, fmts: Sequence[dict[str, Any]]
 ) -> None:
-    """Restore each struck paragraph's style, direct properties, numbering, and whole-node ``Char*``.
+    """Restore each struck paragraph's style, direct properties, numbering, and lost ``Char*``.
 
     When a recorded deletion starts inside the preceding paragraph,
     ``DocumentRedlineManager::AppendRedline`` invokes ``lcl_CopyStyle``
     (tdf#119571, ``sw/source/core/doc/DocumentRedlineManager.cxx``) on every
-    struck paragraph. An in-session Reject undoes the copy from the redline's
-    extra data, whereas a saved file stores the copied attributes; ``lcl_CopyStyle``
-    also drops whole-paragraph ``Char*`` attributes via ``SetTextFormatColl``.
-    ``_set_para_style_preserving_direct_char`` keeps only what is on the node
-    now, so the ``Char*`` values captured before the delete are written back
-    here. Callers run this with change recording disabled.
+    struck paragraph. ``lcl_CopyStyle`` drops whole-node ``Char*`` attributes via
+    ``SetTextFormatColl`` only when the struck paragraph's style differs from the
+    predecessor's. Captured ``Char*`` values are written back only where the node
+    lost them, and only onto portions without their own value for that property,
+    so inline overrides such as a single coloured word survive. Callers run this
+    with change recording disabled.
     """
     for para, fmt in zip(_range_paragraphs(struck), fmts):
         _restore_paragraph_format(model, text_obj.createTextCursorByRange(para.getStart()), fmt)
-        char_items = [(n, v) for n, v in fmt.items() if n.startswith("Char")]
-        if not char_items:
+        para_val = {
+            n: cur
+            for n, v in fmt.items()
+            if n.startswith("Char") and (cur := para.getPropertyValue(n)) != v
+        }
+        if not para_val:
             continue
-        para_cur = text_obj.createTextCursorByRange(para)
-        names = tuple(n for n, _val in char_items)
-        values = tuple(v for _name, v in char_items)
-        try:
-            para_cur.setPropertyValues(names, values)
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            for name, value in char_items:
-                try:
-                    para_cur.setPropertyValue(name, value)
-                except Exception as item_exc:
-                    reraise_if_disposed(item_exc)
-                    log.debug("restore char prop %s failed", name, exc_info=True)
+        char_items = [(n, fmt[n]) for n in para_val]
+        for portion in iter_elements(para.createEnumeration()):
+            if not portion.getString():
+                continue
+            portion_items = [
+                (n, v) for n, v in char_items if portion.getPropertyValue(n) == para_val[n]
+            ]
+            if not portion_items:
+                continue
+            portion_cur = text_obj.createTextCursorByRange(portion)
+            names = tuple(n for n, _val in portion_items)
+            values = tuple(v for _name, v in portion_items)
+            try:
+                portion_cur.setPropertyValues(names, values)
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                for name, value in portion_items:
+                    try:
+                        portion_cur.setPropertyValue(name, value)
+                    except Exception as item_exc:
+                        reraise_if_disposed(item_exc)
+                        log.debug("restore char prop %s failed", name, exc_info=True)
 
 
 def _deletion_shape(model: Any, text_obj: Any, rng: Any, *, ends_with_table: bool = False) -> tuple[str, Any]:

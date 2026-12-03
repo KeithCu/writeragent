@@ -7214,6 +7214,64 @@ def test_recorded_previous_shape_replace_preserves_struck_style_and_italic_run_u
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_previous_shape_replace_preserves_inline_char_override_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded previous-shape replace keeps inline CharColor overrides on struck paragraphs."""
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    expected = [("Beta blue ", 0x0000FF), ("red", 0xFF0000), (" word", 0x0000FF)]
+
+    def _portions(para: Any) -> list[tuple[str, Any]]:
+        return [
+            (p.getString(), p.getPropertyValue("CharColor"))
+            for p in iter_elements(para.createEnumeration())
+            if p.getString()
+        ]
+
+    for prev_style in ("Standard", "Text body"):
+        seed_styled_body(
+            doc,
+            [
+                (prev_style, "Intro para"),
+                ("Standard", "Alpha first line"),
+                ("Standard", "Beta blue red word"),
+                ("Standard", "Outro para"),
+            ],
+        )
+        paras = body_paragraphs(text)
+        assert len(paras) == 4
+        beta = paras[2]
+        beta.setPropertyValue("CharColor", 0x0000FF)
+        cur = text.createTextCursorByRange(beta.getStart())
+        cur.goRight(len("Beta blue "), False)
+        cur.goRight(len("red"), True)
+        cur.setPropertyValue("CharColor", 0xFF0000)
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res = ApplyDocumentContent().execute(
+                tctx,
+                target="search",
+                old_content="<p>Alpha first line</p><p>Beta blue red word</p>",
+                content="<p>Alpha edited</p><p>Beta edited</p>",
+            )
+            assert res.get("status") == "ok", res
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+        struck_beta = [p for p in body_paragraphs(text) if p.getString() == "Beta blue red word"]
+        assert len(struck_beta) == 1, prev_style
+        assert _portions(struck_beta[0]) == expected, (prev_style, _portions(struck_beta[0]))
+
+        reject_all_changes(doc, ctx)
+        restored = body_paragraphs(text)
+        assert len(restored) == 4, prev_style
+        assert _portions(restored[2]) == expected, (prev_style, _portions(restored[2]))
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
     """A recorded plain or inline replace flush with a range bookmark keeps GetReference targets alive."""
     text = doc.getText()
