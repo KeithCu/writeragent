@@ -1356,17 +1356,28 @@ def _set_plain_cell_paragraphs(
     cell: Any,
     paras: list[Any],
     new_text: str,
+    deletions: TrackedDeletions,
     *,
     para0_start: Any = None,
 ) -> None:
-    """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs."""
+    """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs.
+
+    A line whose visible text already matches is left alone, so a line holding another author's
+    pending deletion is not rewritten.
+    """
     lines = new_text.split("\n")
     common = min(len(paras), len(lines))
-    for i in range(common):
+
+    def _line(i: int) -> Any:
         cur = cell.createTextCursorByRange(para0_start if i == 0 and para0_start is not None else paras[i].getStart())
         cur.gotoRange(paras[i].getEnd(), True)
-        if cur.getString() != lines[i]:
-            replace_preserving_format(doc, cur, lines[i], in_undo_context=True, split_author=False)
+        return cur
+
+    # Read every line before the first write: *deletions* holds the redlines from before this edit.
+    shown = [deletions.text_of(_line(i)) for i in range(common)]
+    for i in range(common):
+        if shown[i] != lines[i]:
+            replace_preserving_format(doc, _line(i), lines[i], in_undo_context=True, split_author=False)
     if len(lines) > len(paras):
         cur = cell.createTextCursor()
         cur.gotoEnd(False)
@@ -1526,6 +1537,7 @@ class TableSetCell(ToolWriterTableBase):
                         cell,
                         paras,
                         normalized_new,
+                        deletions,
                         para0_start=span.getStart(),
                     )
                 else:
