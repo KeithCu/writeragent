@@ -40,7 +40,7 @@ import math
 import os
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -54,7 +54,7 @@ from plugin.app import get_tools
 from plugin.doc.text_helpers import normalize_linebreaks, read_visible_body
 from plugin.framework.uno_context import enum_has_more
 from plugin.tests.testing_utils import TestingFactory, pinned_writer_tool_context
-from plugin.writer.page import REGION_PROPS
+from plugin.writer.page import REGION_PROPS, region_mirrors_shared
 from tests.writer.doc_builders import accept_all_changes, body_elements, body_paragraphs, reject_all_changes
 
 RoundTripOp = Literal[
@@ -76,6 +76,14 @@ RecordOp = Literal[
 
 class RoundtripMismatchError(AssertionError):
     """Raised when a read-then-write cycle changes the document snapshot or fails unexpectedly."""
+
+
+class RecordedOutcomeError(RoundtripMismatchError):
+    """Accept All and/or Reject All text differed; ``failed`` maps "accept"/"reject" to each message."""
+
+    def __init__(self, failed: dict[str, str]) -> None:
+        super().__init__("\n".join(failed.values()))
+        self.failed = failed
 
 
 _CHAR = (
@@ -829,6 +837,23 @@ def _check_diff(op: RoundTripOp, label: str, expected: dict[str, Any], actual: d
         raise RoundtripMismatchError(f"{op} write-back of {label} changed it:\n" + "\n".join(changed[:30]) + tail)
 
 
+_OUTCOME_LABELS = {"accept": "after Accept All", "reject": "after Reject All"}
+
+
+def _check_recorded_outcomes(
+    op: RoundTripOp,
+    outcomes: Sequence[tuple[str, dict[str, Any], dict[str, Any]]],
+) -> None:
+    failed: dict[str, str] = {}
+    for outcome, expected, actual in outcomes:
+        try:
+            _check_diff(op, _OUTCOME_LABELS[outcome], expected, actual)
+        except RoundtripMismatchError as exc:
+            failed[outcome] = str(exc)
+    if failed:
+        raise RecordedOutcomeError(failed)
+
+
 def _expected_guard_code(op: RoundTripOp, result: dict[str, Any]) -> str | None:
     if result.get("status") == "ok":
         return None
@@ -863,15 +888,6 @@ def _check_guard_unchanged(
 _REGION_PROP_TO_NAME: dict[str, str] = {text_prop: name for name, (_on, text_prop) in REGION_PROPS.items()}
 
 
-def _region_mirror_flag(region: str) -> str | None:
-    # Mirrors plugin.writer.page._region_mirrors_shared: *_first follows FirstIsShared; *_left follows Header/FooterIsShared.
-    if region.endswith("_first"):
-        return "FirstIsShared"
-    if region.endswith("_left"):
-        return "HeaderIsShared" if region.startswith("header") else "FooterIsShared"
-    return None
-
-
 def _elements_text(elements: list[dict[str, Any]]) -> list[Any]:
     out: list[Any] = []
     for item in elements:
@@ -899,21 +915,10 @@ def _apply_text_edits(
     out = copy.deepcopy(state)
     body = out["body"]
     for idx, orig_para, old, new in edits:
-        if idx < len(body) and isinstance(body[idx], str) and old in body[idx]:
-            body[idx] = body[idx].replace(old, new, 1)
-            continue
-        # Baseline indices shift when pre-existing redlines are accepted; match the full original paragraph first.
-        matched = False
-        for pos, item in enumerate(body):
-            if item == orig_para and old in item:
-                body[pos] = item.replace(old, new, 1)
-                matched = True
-                break
-        if not matched:
-            for pos, item in enumerate(body):
-                if isinstance(item, str) and old in item:
-                    body[pos] = item.replace(old, new, 1)
-                    break
+        if idx >= len(body) or body[idx] != orig_para:
+            found = body[idx] if idx < len(body) else None
+            raise RuntimeError(f"record baseline body[{idx}] is {found!r}, expected {orig_para!r}")
+        body[idx] = orig_para.replace(old, new, 1)
     return out
 
 
@@ -1224,8 +1229,7 @@ def _run_page_region(
         if not prop.startswith(prefix):
             continue
         region = _REGION_PROP_TO_NAME[prop]
-        shared_prop = _region_mirror_flag(region)
-        if shared_prop is not None and _get(styles.getByName(style_name), shared_prop) is True:
+        if region_mirrors_shared(styles.getByName(style_name), region):
             continue
         read = TestingFactory.execute_tool(
             doc, ctx, "page_get_header_footer_text", {"style": style_name, "region": region}, doc_type="writer"
@@ -1279,12 +1283,15 @@ def _verify_recorded_accept_reject(
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_acc:
         accept_all_changes(doc_acc, ctx)
         after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
-    _check_diff(op, "after Accept All", expected_accept, after_accept)
 
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_rej:
         reject_all_changes(doc_rej, ctx)
         after_reject = text_state(snapshot(doc_rej, include_direct=False, wide=True))
-    _check_diff(op, "after Reject All", expected_reject, after_reject)
+
+    _check_recorded_outcomes(
+        op,
+        [("accept", expected_accept, after_accept), ("reject", expected_reject, after_reject)],
+    )
 
 
 def assert_roundtrip(
@@ -1303,7 +1310,8 @@ def assert_roundtrip(
     """Assert that read-then-write of *doc* under *op* preserves its structural snapshot.
 
     When *record* is ``True``, enables ``RecordChanges`` before running *op* and verifies the
-    resulting document's text after ``Accept All`` and after ``Reject All``.
+    resulting document's text after ``Accept All`` and after ``Reject All``, always checking and
+    reporting both outcomes together.
     """
     before = snapshot(doc, include_direct=include_direct, wide=wide)
     edits: list[tuple[int, str, str, str]] = []

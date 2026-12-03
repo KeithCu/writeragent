@@ -17,7 +17,7 @@ from plugin.writer.page import (
     _disable_blocked_by_content,
     _region_graphics_report,
     _region_holds_content,
-    _region_mirrors_shared,
+    region_mirrors_shared,
     _region_shapes,
     _scan_region_content,
     copy_page_style,
@@ -796,16 +796,16 @@ def test_disable_blocked_by_content_skips_enable_and_lists_held_regions():
     assert "page_set_header_footer_text" in msg
 
 
-def test_region_mirrors_shared_is_true_only_for_bool_true():
+def testregion_mirrors_shared_is_true_only_for_bool_true():
     style = MagicMock()
     style.getPropertyValue.return_value = True
-    assert _region_mirrors_shared(style, "header_first") is True
-    assert _region_mirrors_shared(style, "footer_left") is True
-    assert _region_mirrors_shared(style, "header") is False
+    assert region_mirrors_shared(style, "header_first") is True
+    assert region_mirrors_shared(style, "footer_left") is True
+    assert region_mirrors_shared(style, "header") is False
     style.getPropertyValue.return_value = False
-    assert _region_mirrors_shared(style, "header_first") is False
+    assert region_mirrors_shared(style, "header_first") is False
     style.getPropertyValue.return_value = MagicMock()
-    assert _region_mirrors_shared(style, "header_first") is False
+    assert region_mirrors_shared(style, "header_first") is False
 
 
 def test_disable_ignores_stale_first_page_mirror_when_shared():

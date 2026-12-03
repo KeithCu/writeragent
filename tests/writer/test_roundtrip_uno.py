@@ -58,9 +58,12 @@ from tests.writer.corpus_fixture import (
 )
 from tests.writer.doc_builders import body_elements, body_paragraphs, insert_named_table, seed_styled_body
 from tests.writer.roundtrip import (
+    RecordedOutcomeError,
     RecordOp,
     RoundTripOp,
     RoundtripMismatchError,
+    _apply_text_edits,
+    _check_recorded_outcomes,
     assert_roundtrip,
     roundtrip,
     snapshot,
@@ -1235,8 +1238,8 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
 
 # full is refused by a product guard on these cases (writes == 0), so an XFAIL row would trip XFAIL-ON-NA.
 _RECORD_FULL_NA = frozenset({"sections_plain_hidden_lead", "toc_in_middle"})
-# Empty/object-only paragraphs where record_paragraph writes 0 or skips cleanly under Track Changes.
-_RECORD_PARA_PASS = frozenset({"empty_list_item", "math_formulas", "empty_heading"})
+# Cases where record_paragraph writes nothing, skips cleanly, or passes under Track Changes.
+_RECORD_PARA_PASS = frozenset({"empty_list_item", "math_formulas", "empty_heading", "text_escapes_and_breaks"})
 for _case in CASES:
     if _case.name not in _RECORD_FULL_NA:
         XFAILS[(_case.name, "record_full")] = _RECORD_FULL_TRAILING_PARA
@@ -1245,10 +1248,14 @@ for _case in CASES:
         XFAILS[(_case.name, "record_paragraph")] = _RECORD_BLOCK_EXTRA_PARA
 
 XFAILS.update({
+    # --- Record mode: full (overrides) ---
+    ("empty_heading", "record_full"): "HEADINGS-01: empty heading is deleted on full write",
+    # --- Record mode: paragraph (overrides) ---
+    ("sections_plain_hidden_lead", "record_paragraph"): "selection read of a hidden section returns empty content",
     # --- Record mode: search ---
     **{
         (name, "record_search"): _RECORD_BLOCK_EXTRA_PARA
-        for name in ("char_formats", "strikethrough", "superscript", "para_whole_highlight")
+        for name in ("char_formats", "strikethrough", "superscript")
     },
     ("unnumbered_entry", "record_search"): "unnumbered list entry duplicates or adds extra paragraph on recorded search write",
     ("frame_in_list_item", "record_search"): "FRAMES-08: recorded search write recreates frame with new name",
@@ -1285,9 +1292,6 @@ XFAILS.update({
             "frame_in_list_item",
             "word_lists_docx",
             "letter_docx",
-            "word_contract_docx",
-            "word_sections_docx",
-            "word_content_controls_docx",
             "para_direct_props",
             "style_heading1_literal",
             "style_p1_named",
@@ -1305,7 +1309,9 @@ XFAILS.update({
             "toc_in_middle",
         )
     },
-    ("word_shapes_docx", "record_edit3"): "recorded edit3 write leaves frames on Reject All",
+    ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
+    ("word_content_controls_docx", "record_edit3"): "recorded edit3 write is refused with MARKUP_IN_CONTROL inside a content control",
+    ("word_sections_docx", "record_edit3"): "recorded edit3 write changes section/footer text after Accept All",
     ("frame_as_and_at_char", "record_edit3"): "FRAMES-08: recorded edit3 write drops or reorders frames",
     ("footnote_mid_and_end", "record_edit3"): "end_anchor not found after start_anchor under Track Changes",
     ("ten_footnotes", "record_edit3"): "start_anchor not found under Track Changes",
@@ -1313,7 +1319,7 @@ XFAILS.update({
     # --- Record mode: range ---
     **{
         (name, "record_range"): _RECORD_BLOCK_EXTRA_PARA
-        for name in ("char_formats", "strikethrough", "superscript", "para_whole_highlight")
+        for name in ("char_formats", "strikethrough", "superscript")
     },
     ("frame_in_list_item", "record_range"): "FRAMES-08: recorded range write drops frame",
     ("frame_at_paragraph", "record_range"): "FRAMES-08: recorded range write drops frame",
@@ -1353,15 +1359,11 @@ XFAILS.update({
     ("new_list_next_to_existing", "record_span"): "selection read of a partial list item turns the leading space into nbsp",
     ("empty_list_item", "record_span"): "LISTS-11: an empty list item gains a space on recorded span write",
     ("frame_in_list_item", "record_span"): "FRAMES-08: recorded span write drops frame",
-    ("word_contract_docx", "record_span"): _HEADING_BOOKMARK,
     ("word_sections_docx", "record_span"): "recorded span write changes footer page count after Accept All",
-    ("word_shapes_docx", "record_span"): "recorded span write leaves frames on Reject All",
-    ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
     ("word_content_controls_docx", "record_span"): "recorded span write appends footnote body after Accept All",
     ("list_in_cell_frame_footnote", "record_span"): "recorded span write appends footnote body after Accept All",
     ("footnote_mid_and_end", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
     ("ten_footnotes", "record_span"): "recorded span write appends footnote bodies after Accept All",
-    ("range_bookmark_xref", "record_span"): _HEADING_BOOKMARK,
     ("fields_date_page_user", "record_span"): "recorded span write alters field presentation and nbsp after Accept All",
     ("frame_as_and_at_char", "record_span"): "FRAMES-08: recorded span write drops frames",
     ("table_nested_and_multipar", "record_span"): "recorded span write misplaces nested table after Accept All",
@@ -1369,12 +1371,50 @@ XFAILS.update({
     ("empty_heading", "record_span"): "HEADINGS-01: empty heading is deleted on recorded span write",
     ("corpus_notes_docx", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
     # --- Record mode: header & footer ---
-    ("letter_docx", "record_header"): _RECORD_BLOCK_EXTRA_PARA,
     ("word_sections_docx", "record_header"): _RECORD_BLOCK_EXTRA_PARA,
     ("header_tabs_fields", "record_header"): _RECORD_BLOCK_EXTRA_PARA,
     ("letter_docx", "record_footer"): _RECORD_BLOCK_EXTRA_PARA,
     ("word_sections_docx", "record_footer"): _RECORD_BLOCK_EXTRA_PARA,
 })
+
+# Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
+REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
+    # --- Record mode: full ---
+    ("word_contract_docx", "record_full"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("word_shapes_docx", "record_full"): "Word floating text boxes survive Reject All",
+    ("word_content_controls_docx", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
+    ("range_bookmark_xref", "record_full"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("table_nested_and_multipar", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
+    # --- Record mode: paragraph ---
+    ("word_contract_docx", "record_paragraph"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("word_sections_docx", "record_paragraph"): "header page field changes after Reject All",
+    ("word_shapes_docx", "record_paragraph"): "Word floating text boxes survive Reject All",
+    ("word_content_controls_docx", "record_paragraph"): "recorded paragraph write adds an extra body paragraph after Reject All",
+    ("range_bookmark_xref", "record_paragraph"): "cross-references become 'Error: Reference source not found' after Reject All",
+    ("corpus_notes_docx", "record_paragraph"): "cross-references become 'Error: Reference source not found' after Reject All",
+    # --- Record mode: search ---
+    ("para_whole_highlight", "record_search"): "recorded search write doubles the paragraph text after Reject All",
+    ("frame_in_list_item", "record_search"): "recorded search write duplicates the frame after Reject All",
+    ("word_sections_docx", "record_search"): "header page field changes after Reject All",
+    # --- Record mode: edit3 ---
+    ("word_sections_docx", "record_edit3"): "header page field changes after Reject All",
+    ("word_shapes_docx", "record_edit3"): "recorded edit3 write leaves frames on Reject All",
+    ("range_bookmark_xref", "record_edit3"): "cross-references become 'Error: Reference source not found' after Reject All",
+    # --- Record mode: range ---
+    ("para_whole_highlight", "record_range"): "recorded range write doubles the paragraph text after Reject All",
+    ("word_sections_docx", "record_range"): "header page field changes after Reject All",
+    # --- Record mode: span ---
+    ("word_contract_docx", "record_span"): _HEADING_BOOKMARK,
+    ("word_sections_docx", "record_span"): "header page field changes after Reject All",
+    ("word_shapes_docx", "record_span"): "recorded span write leaves frames on Reject All",
+    ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
+    ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
+    ("range_bookmark_xref", "record_span"): _HEADING_BOOKMARK,
+    ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
+    ("corpus_notes_docx", "record_span"): "cross-reference text is truncated to 'Clause D' after Reject All",
+    # --- Record mode: header ---
+    ("letter_docx", "record_header"): "recorded header write leaves an extra empty paragraph after Reject All",
+}
 
 
 @contextlib.contextmanager
@@ -1415,6 +1455,7 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
     problems: list[str] = []
     for case in cases:
         expected = XFAILS.get((case.name, op_key))
+        expected_reject = REJECT_XFAILS.get((case.name, _RECORD_OP_MAP[op])) if record else None
         guards: list[str] = []
         try:
             with _case_doc(ctx, case) as doc:
@@ -1428,6 +1469,19 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
                     guard_out=guards,
                     record=record,
                 )
+        except RecordedOutcomeError as exc:
+            for outcome, mark in (("accept", expected), ("reject", expected_reject)):
+                msg = exc.failed.get(outcome)
+                if msg and mark:
+                    summary = " | ".join(msg.splitlines()[:2])
+                    print(f"[{op_key}] {case.name} {outcome}: XFAIL ({mark}) — {summary}")
+                elif msg:
+                    problems.append(f"{case.name} ({outcome}): {msg}")
+                    print(f"[{op_key}] {case.name} {outcome}: FAIL")
+                elif mark:
+                    problems.append(f"{case.name} ({outcome}): XPASS (remove the mark: {mark})")
+                    print(f"[{op_key}] {case.name} {outcome}: XPASS")
+            continue
         except RoundtripMismatchError as exc:
             if expected:
                 summary = " | ".join(str(exc).splitlines()[:2])
@@ -1442,13 +1496,17 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bo
             continue
         if writes == 0:
             tag = f"n/a ({guards[0]})" if guards else "n/a"
-            if (case.name, op_key) in XFAILS:
-                problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {expected})")
+            if expected or expected_reject:
+                marks = ", ".join(m for m in (expected, expected_reject) if m)
+                problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {marks})")
                 print(f"[{op_key}] {case.name}: XFAIL-ON-NA")
             else:
                 print(f"[{op_key}] {case.name}: {tag}")
-        elif expected:
-            problems.append(f"{case.name}: XPASS (remove the mark: {expected})")
+        elif expected or expected_reject:
+            for outcome, mark in (("accept", expected), ("reject", expected_reject)):
+                if mark:
+                    label = f" ({outcome})" if record else ""
+                    problems.append(f"{case.name}{label}: XPASS (remove the mark: {mark})")
             print(f"[{op_key}] {case.name}: XPASS")
         else:
             print(f"[{op_key}] {case.name}: PASS")
@@ -1637,3 +1695,60 @@ def test_roundtrip_reports_setup_errors_per_case_uno(ctx: Any) -> None:
         raise AssertionError("_run did not report the setup errors")
     assert "setup_boom_a: RuntimeError" in message, message
     assert "setup_boom_b: RuntimeError" in message, message
+
+
+def _text_state(body: list[str]) -> dict[str, Any]:
+    return {"body": body, "page_regions": {}, "notes": [], "frames": []}
+
+
+@native_test
+def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
+    """_check_recorded_outcomes collects both outcomes and _apply_text_edits fails on baseline mismatch."""
+    del ctx
+    expected = _text_state(["A"])
+    try:
+        _check_recorded_outcomes(
+            "full",
+            [("accept", expected, _text_state(["B"])), ("reject", expected, _text_state(["C"]))],
+        )
+    except RecordedOutcomeError as exc:
+        assert set(exc.failed) == {"accept", "reject"}
+        assert "after Accept All" in exc.failed["accept"]
+        assert "after Reject All" in exc.failed["reject"]
+    else:
+        raise AssertionError("expected RecordedOutcomeError when both outcomes differ")
+
+    try:
+        _check_recorded_outcomes(
+            "span",
+            [("accept", expected, _text_state(["A"])), ("reject", expected, _text_state(["C"]))],
+        )
+    except RecordedOutcomeError as exc:
+        assert list(exc.failed) == ["reject"]
+        assert "after Reject All" in exc.failed["reject"]
+    else:
+        raise AssertionError("expected RecordedOutcomeError when reject differs")
+
+    _check_recorded_outcomes(
+        "full",
+        [("accept", expected, _text_state(["A"])), ("reject", expected, _text_state(["A"]))],
+    )
+
+    mismatched_state = _text_state(["Before", "alpha neighbor", "HOST alpha"])
+    try:
+        _apply_text_edits(mismatched_state, [(1, "HOST alpha", "alpha", "beta")])
+    except RuntimeError as exc:
+        assert "body[1]" in str(exc)
+    else:
+        raise AssertionError("expected RuntimeError on baseline mismatch")
+
+    clean_state = _text_state(["Before", "HOST alpha", "After"])
+    updated = _apply_text_edits(clean_state, [(1, "HOST alpha", "alpha", "beta")])
+    assert updated["body"] == ["Before", "HOST beta", "After"]
+    assert clean_state["body"] == ["Before", "HOST alpha", "After"]
+
+    sequential = _apply_text_edits(
+        clean_state,
+        [(1, "HOST alpha", "alpha", "beta"), (1, "HOST beta", "HOST beta", "DONE beta")],
+    )
+    assert sequential["body"] == ["Before", "DONE beta", "After"]
