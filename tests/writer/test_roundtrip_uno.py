@@ -5,7 +5,9 @@
 """Read-then-write identity suite for Writer ``get_content`` -> ``apply_content``.
 
 One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, ``plain``,
-``paragraph``, ``list``, ``span``) runs every fixture case and reports all failures together.
+``paragraph``, ``list``, ``span``, ``header``, ``footer``) and per Track-Changes-on
+``record_*`` variant runs every fixture case (plus the redlined DOCX corpus for
+``paragraph`` and ``span``) and reports all failures together.
 Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
 ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
 setup-error test and the narrow extra guards below.
@@ -39,7 +41,10 @@ from plugin.framework.uno_context import create_property_value
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, logo_32_path, with_native_doc
 from tests.writer.corpus_fixture import (
+    CONTRACT,
     LETTER,
+    NOTES,
+    ROW_CHANGES,
     write_word_bidi,
     write_word_cjk_ruby,
     write_word_content_controls,
@@ -51,8 +56,22 @@ from tests.writer.corpus_fixture import (
     write_word_shapes,
     write_word_shared_abstract,
 )
-from tests.writer.doc_builders import body_elements, body_paragraphs, insert_named_table, seed_styled_body
-from tests.writer.roundtrip import RoundTripOp, RoundtripMismatchError, assert_roundtrip, roundtrip, snapshot
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_elements,
+    body_paragraphs,
+    insert_named_table,
+    reject_all_changes,
+    seed_styled_body,
+)
+from tests.writer.roundtrip import (
+    RoundTripOp,
+    RoundtripMismatchError,
+    assert_roundtrip,
+    roundtrip,
+    snapshot,
+    text_state,
+)
 
 # Keep newly inserted PageStyle instances referenced so URP release does not race SwXStyle::~SwXStyle.
 _KEEP_STYLES: list[Any] = []
@@ -1084,6 +1103,13 @@ CASES: tuple[Case, ...] = (
     Case("toc_in_middle", build=_build_toc_in_middle, host="After TOC"),
 )
 
+# Real redlined DOCX corpus documents, exercised under paragraph and span round trips.
+REDLINED_CORPUS_CASES: tuple[Case, ...] = (
+    Case("corpus_contract_docx", write=CONTRACT.write),
+    Case("corpus_row_changes_docx", write=ROW_CHANGES.write),
+    Case("corpus_notes_docx", write=NOTES.write),
+)
+
 # --- Strict xfail table keyed (fixture, op) -> single finding id -----------
 # Old master xfails without a dedicated finding id keep their plain-words reason with no id.
 
@@ -1117,7 +1143,7 @@ _TABLE_SELECTION = "TABLES-05: selection write-back recreates enclosed table as 
 #   list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, comments_point_and_range,
 #   range_bookmark_xref, fields_date_page_user, frame_as_and_at_char, page_breaks_seven,
 #   sections_plain_hidden_lead, toc_in_middle.
-XFAILS: dict[tuple[str, RoundTripOp], str] = {
+XFAILS: dict[tuple[str, str], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
     ("superscript", "full"): _SUPER,
@@ -1227,7 +1253,157 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("text_spaces_and_tabs", "span"): "PARAGRAPH-02: direct ParaTabStops are dropped on selection write",
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
+    # --- Redlined DOCX corpus (paragraph & span) ---
+    ("corpus_contract_docx", "paragraph"): "DOCUMENT_INDEX: selection paragraph write hits TOC entries in redlined contract",
+    ("corpus_row_changes_docx", "paragraph"): "selection paragraph write drops Format redline on bolded counsel text",
+    ("corpus_notes_docx", "paragraph"): "NOTES-08: selection paragraph write fails with OBJECT_IN_REPLACE_RANGE on footnote/endnote paragraphs",
+    ("corpus_row_changes_docx", "span"): "MATCH_CROSSES_FORMAT_CHANGE/MATCH_CROSSES_DELETION: selection span write fails over redlined document",
+    ("corpus_notes_docx", "span"): "MATCH_IN_PENDING_INSERTION: selection span write fails over pending insertion",
+    # --- Header & Footer ---
+    ("letter_docx", "header"): "TABLES-05: header table layout and cell styles change on page_set_header_footer_text",
+    ("word_sections_docx", "header"): "PARAGRAPH-02: direct ParaTabStops change on page_set_header_footer_text",
+    ("header_tabs_fields", "header"): "PARAGRAPH-02: direct ParaTabStops change on page_set_header_footer_text",
 }
+
+_RECORD_TRAILING_PARA = "Track Changes write-back leaves a trailing empty paragraph after Accept All"
+_RECORD_FULL_NA = frozenset({"sections_plain_hidden_lead", "toc_in_middle"})
+for _case in CASES:
+    if _case.name not in _RECORD_FULL_NA:
+        XFAILS[(_case.name, "record_full")] = _RECORD_TRAILING_PARA
+for _case in CASES + REDLINED_CORPUS_CASES:
+    if _case.name == "corpus_contract_docx":
+        XFAILS[(_case.name, "record_paragraph")] = "DOCUMENT_INDEX: selection paragraph write hits TOC entries in redlined contract"
+    elif _case.name == "corpus_row_changes_docx":
+        XFAILS[(_case.name, "record_paragraph")] = "MATCH_CROSSES_FORMAT_CHANGE: selection paragraph write fails over Format redline"
+    elif _case.name == "corpus_notes_docx":
+        XFAILS[(_case.name, "record_paragraph")] = "NOTES-08: selection paragraph write appends footnote/endnote body after Accept All"
+    else:
+        XFAILS[(_case.name, "record_paragraph")] = _RECORD_TRAILING_PARA
+
+XFAILS.update({
+    # --- Record mode: search ---
+    **{
+        (name, "record_search"): _RECORD_TRAILING_PARA
+        for name in ("char_formats", "strikethrough", "superscript", "para_whole_highlight")
+    },
+    ("unnumbered_entry", "record_search"): "unnumbered list entry duplicates or adds trailing paragraph on recorded search write",
+    ("word_sections_docx", "record_search"): "recorded search write changes section/footer text after Accept All",
+    ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
+    **{
+        (name, "record_search"): _OLD_NOT_FOUND
+        for name in (
+            "word_content_controls_docx",
+            "footnote_mid_and_end",
+            "ten_footnotes",
+            "range_bookmark_xref",
+            "fields_date_page_user",
+            "frame_as_and_at_char",
+            "math_formulas",
+        )
+    },
+    # --- Record mode: edit3 ---
+    **{
+        (name, "record_edit3"): _RECORD_TRAILING_PARA
+        for name in (
+            "body_text",
+            "style_dot",
+            "style_spaces",
+            "style_apostrophe",
+            "style_non_ascii",
+            "style_literal_escape",
+            "unnumbered_entry",
+            "interrupted_list",
+            "numbered_style_pn",
+            "numbered_style_numbering_off",
+            "image_in_list_item",
+            "frame_in_list_item",
+            "word_lists_docx",
+            "letter_docx",
+            "word_contract_docx",
+            "word_sections_docx",
+            "word_content_controls_docx",
+            "para_direct_props",
+            "style_heading1_literal",
+            "style_p1_named",
+            "style_hex_dotted",
+            "para_whole_highlight",
+            "range_bookmark_xref",
+            "fields_date_page_user",
+            "image_picture1_offset0",
+            "image_at_page",
+            "custom_shape_text",
+            "sections_plain_hidden_lead",
+            "header_tabs_fields",
+            "text_unicode_astral",
+            "ruby_japanese",
+            "toc_in_middle",
+        )
+    },
+    ("footnote_mid_and_end", "record_edit3"): "ANCHOR_END_NOT_FOUND: end_anchor not found after start_anchor under Track Changes",
+    ("ten_footnotes", "record_edit3"): "ANCHOR_START_NOT_FOUND: start_anchor not found under Track Changes",
+    ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
+    # --- Record mode: range ---
+    **{
+        (name, "record_range"): _RECORD_TRAILING_PARA
+        for name in ("char_formats", "strikethrough", "superscript", "para_whole_highlight")
+    },
+    ("word_sections_docx", "record_range"): "recorded range write changes section/footer text after Accept All",
+    **{
+        (name, "record_range"): _OLD_NOT_FOUND
+        for name in (
+            "word_content_controls_docx",
+            "footnote_mid_and_end",
+            "ten_footnotes",
+            "range_bookmark_xref",
+            "fields_date_page_user",
+            "frame_as_and_at_char",
+            "math_formulas",
+        )
+    },
+    ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
+    # --- Record mode: list ---
+    ("adjacent_list_ids", "record_list"): "INVALID_PARAM: recorded list selection write returns empty content",
+    ("new_list_next_to_existing", "record_list"): "INVALID_PARAM: recorded list selection write returns empty content",
+    **{
+        (name, "record_list"): _RECORD_TRAILING_PARA
+        for name in (
+            "nested_list",
+            "restart_same_list",
+            "unnumbered_entry",
+            "interrupted_list",
+            "start_value",
+            "empty_list_item",
+            "numbered_style_pn",
+            "numbered_style_numbering_off",
+            "image_in_list_item",
+            "frame_in_list_item",
+            "word_lists_docx",
+        )
+    },
+    # --- Record mode: span ---
+    ("new_list_next_to_existing", "record_span"): "selection read of a partial list item turns the leading space into nbsp",
+    ("empty_list_item", "record_span"): "LISTS-11: an empty list item gains a space on recorded span write",
+    ("word_contract_docx", "record_span"): _HEADING_BOOKMARK,
+    ("word_sections_docx", "record_span"): "recorded span write changes footer page count after Accept All",
+    ("word_bidi_docx", "record_span"): "SCRIPTS-06: recorded span write splits RTL table/paragraph on Reject All",
+    ("word_content_controls_docx", "record_span"): "NOTES-08: recorded span write appends footnote body after Accept All",
+    ("list_in_cell_frame_footnote", "record_span"): "NOTES-08: recorded span write appends footnote body after Accept All",
+    ("footnote_mid_and_end", "record_span"): "NOTES-08: recorded span write appends footnote/endnote body after Accept All",
+    ("ten_footnotes", "record_span"): "NOTES-08: recorded span write appends footnote bodies after Accept All",
+    ("range_bookmark_xref", "record_span"): _HEADING_BOOKMARK,
+    ("fields_date_page_user", "record_span"): "NOTES-08: recorded span write alters field presentation and nbsp after Accept All",
+    ("table_nested_and_multipar", "record_span"): "TABLES-05: recorded span write misplaces nested table after Accept All",
+    ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
+    ("empty_heading", "record_span"): "HEADINGS-01: empty heading is deleted on recorded span write",
+    ("corpus_row_changes_docx", "record_span"): "MATCH_CROSSES_FORMAT_CHANGE: recorded span write refuses over pending format change",
+    ("corpus_notes_docx", "record_span"): "NOTES-08: recorded span write appends footnote/endnote body after Accept All",
+    # --- Record mode: header & footer ---
+    ("letter_docx", "record_header"): _RECORD_TRAILING_PARA,
+    ("word_sections_docx", "record_header"): _RECORD_TRAILING_PARA,
+    ("header_tabs_fields", "record_header"): _RECORD_TRAILING_PARA,
+    ("letter_docx", "record_footer"): _RECORD_TRAILING_PARA,
+    ("word_sections_docx", "record_footer"): _RECORD_TRAILING_PARA,
+})
 
 
 @contextlib.contextmanager
@@ -1249,13 +1425,35 @@ def _case_doc(ctx: Any, case: Case) -> Iterator[Any]:
         yield doc
 
 
-def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
+_RECORD_BASELINES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+
+
+def _record_baselines(ctx: Any, case: Case) -> tuple[dict[str, Any], dict[str, Any]]:
+    cached = _RECORD_BASELINES.get(case.name)
+    if cached is not None:
+        return cached
+    with _case_doc(ctx, case) as doc_acc:
+        accept_all_changes(doc_acc, ctx)
+        acc = text_state(snapshot(doc_acc, include_direct=False, wide=True))
+    with _case_doc(ctx, case) as doc_rej:
+        reject_all_changes(doc_rej, ctx)
+        rej = text_state(snapshot(doc_rej, include_direct=False, wide=True))
+    _RECORD_BASELINES[case.name] = (acc, rej)
+    return acc, rej
+
+
+def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES, *, record: bool = False) -> None:
+    op_key = f"record_{op}" if record else op
     problems: list[str] = []
     for case in cases:
-        expected = XFAILS.get((case.name, op))
+        expected = XFAILS.get((case.name, op_key))
         guards: list[str] = []
         try:
             with _case_doc(ctx, case) as doc:
+                base_accept: dict[str, Any] | None = None
+                base_reject: dict[str, Any] | None = None
+                if record and doc.getRedlines().getCount() > 0:
+                    base_accept, base_reject = _record_baselines(ctx, case)
                 writes = assert_roundtrip(
                     ctx,
                     doc,
@@ -1264,32 +1462,35 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
                     edit_word=case.edit_word,
                     plain_paragraph=case.plain_paragraph,
                     guard_out=guards,
+                    record=record,
+                    baseline_accept=base_accept,
+                    baseline_reject=base_reject,
                 )
         except RoundtripMismatchError as exc:
             if expected:
                 summary = " | ".join(str(exc).splitlines()[:2])
-                print(f"[{op}] {case.name}: XFAIL ({expected}) — {summary}")
+                print(f"[{op_key}] {case.name}: XFAIL ({expected}) — {summary}")
             else:
                 problems.append(f"{case.name}: {exc}")
-                print(f"[{op}] {case.name}: FAIL")
+                print(f"[{op_key}] {case.name}: FAIL")
             continue
         except Exception as exc:
             problems.append(f"{case.name}: {type(exc).__name__}: {exc}")
-            print(f"[{op}] {case.name}: ERROR ({type(exc).__name__})")
+            print(f"[{op_key}] {case.name}: ERROR ({type(exc).__name__})")
             continue
         if writes == 0:
             tag = f"n/a ({guards[0]})" if guards else "n/a"
-            if (case.name, op) in XFAILS:
+            if (case.name, op_key) in XFAILS:
                 problems.append(f"{case.name}: XFAIL mark on {tag} op (remove the mark: {expected})")
-                print(f"[{op}] {case.name}: XFAIL-ON-NA")
+                print(f"[{op_key}] {case.name}: XFAIL-ON-NA")
             else:
-                print(f"[{op}] {case.name}: {tag}")
+                print(f"[{op_key}] {case.name}: {tag}")
         elif expected:
             problems.append(f"{case.name}: XPASS (remove the mark: {expected})")
-            print(f"[{op}] {case.name}: XPASS")
+            print(f"[{op_key}] {case.name}: XPASS")
         else:
-            print(f"[{op}] {case.name}: PASS")
-    assert not problems, f"{op} roundtrip failures:\n" + "\n\n".join(problems)
+            print(f"[{op_key}] {case.name}: PASS")
+    assert not problems, f"{op_key} roundtrip failures:\n" + "\n\n".join(problems)
 
 
 def _skip_unless_roundtrip_full() -> None:
@@ -1330,7 +1531,7 @@ def test_roundtrip_plain_uno(ctx: Any) -> None:
 @native_test(timeout=300)
 def test_roundtrip_paragraph_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
-    _run(ctx, "paragraph")
+    _run(ctx, "paragraph", CASES + REDLINED_CORPUS_CASES)
 
 
 @native_test(timeout=300)
@@ -1342,7 +1543,79 @@ def test_roundtrip_list_uno(ctx: Any) -> None:
 @native_test(timeout=300)
 def test_roundtrip_span_uno(ctx: Any) -> None:
     _skip_unless_roundtrip_full()
-    _run(ctx, "span")
+    _run(ctx, "span", CASES + REDLINED_CORPUS_CASES)
+
+
+@native_test(timeout=300)
+def test_roundtrip_header_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "header")
+
+
+@native_test(timeout=300)
+def test_roundtrip_footer_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "footer")
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_full_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "full", record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_search_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "search", record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_edit3_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "edit3", record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_range_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "range", record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_plain_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "plain", record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_paragraph_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "paragraph", CASES + REDLINED_CORPUS_CASES, record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_list_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "list", record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_span_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "span", CASES + REDLINED_CORPUS_CASES, record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_header_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "header", record=True)
+
+
+@native_test(timeout=300)
+def test_roundtrip_record_footer_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
+    _run(ctx, "footer", record=True)
 
 
 @native_test
