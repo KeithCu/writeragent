@@ -443,7 +443,9 @@ def _outer_advertised_send_peer() -> bool:
     return False
 
 
-@native_test
+# The body's bounded waits (90 s send, 60 s Calc envelope, 90 s peer
+# roundtrip, 20 s idle) add up to about 260 s; the watchdog must not cut them short.
+@native_test(timeout=270)
 def test_p1_total_row_peer_roundtrip(ctx):
     """Writer → document_research → send → finish; Calc writes Total and replies."""
     _skip_without_dual()

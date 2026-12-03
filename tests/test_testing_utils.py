@@ -1586,3 +1586,24 @@ def test_dispose_uno_dialog_handles_unmapped_dialog():
 
     child.dispose.assert_called_once_with()
     dlg.dispose.assert_called_once_with()
+
+
+def test_agent_changes_surfaces_redline_errors(monkeypatch):
+    """agent_changes must let preview extraction failures surface instead of swallowing them."""
+    from tests.testing_utils import agent_changes
+
+    rl = MagicMock()
+    rl.getPropertyValue.side_effect = lambda name: {
+        "RedlineAuthor": "WriterAgent",
+        "RedlineComment": "wa:tok-1",
+    }[name]
+
+    def fake_scan(_model, on_item):
+        on_item(rl)
+
+    monkeypatch.setattr("plugin.writer.review_scan.scan_redlines", fake_scan)
+    monkeypatch.setattr("plugin.writer.review_scan.agent_review_token", lambda *_a: "tok-1")
+    monkeypatch.setattr("plugin.doc.text_helpers.redline_bounds", MagicMock(side_effect=RuntimeError("boom")))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        agent_changes(MagicMock())
