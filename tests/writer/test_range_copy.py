@@ -1104,18 +1104,30 @@ def test_copy_cell_xtext_preserves_and_resets_outline_level() -> None:
         p.createEnumeration.return_value = FakeUnoEnum([])
         return p
 
-    src_cell = MagicMock()
-    src_cell.createEnumeration.return_value = FakeUnoEnum([
-        _cell_para(2, "Outline"),
-        _cell_para(0),
-        _cell_para(2, "WWNum1"),
-    ])
-    dest_cell = MagicMock()
-    dest_cursor = MagicMock()
-    dest_cell.createTextCursor.return_value = dest_cursor
+    def _run(*, mark_struck: bool) -> list[tuple[object, ...]]:
+        src_cell = MagicMock()
+        src_cell.createEnumeration.return_value = FakeUnoEnum([
+            _cell_para(2, "Outline"),
+            _cell_para(0),
+            _cell_para(2, "WWNum1"),
+        ])
+        dest_cell = MagicMock()
+        dest_cursor = MagicMock()
+        dest_cell.createTextCursor.return_value = dest_cursor
+        with patch.object(rc, "clone_graphics", return_value=0):
+            rc._copy_cell_xtext(
+                MagicMock(),
+                src_cell,
+                MagicMock(),
+                dest_cell,
+                TrackedDeletions(MagicMock()),
+                mark_struck=mark_struck,
+            )
+        return [c.args for c in dest_cursor.setPropertyValue.call_args_list if c.args[0] == "OutlineLevel"]
 
-    with patch.object(rc, "clone_graphics", return_value=0):
-        rc._copy_cell_xtext(MagicMock(), src_cell, MagicMock(), dest_cell, TrackedDeletions(MagicMock()))
-
-    outline_calls = [c.args for c in dest_cursor.setPropertyValue.call_args_list if c.args[0] == "OutlineLevel"]
-    assert outline_calls == [("OutlineLevel", 2), ("OutlineLevel", 0)]
+    # Scratch export sets OutlineLevel=2 on the outline heading, resets it to 0 on the next
+    # paragraph after the break, and leaves the list-rule heading (WWNum1) untouched because
+    # _copy_cell_xtext never applies paragraph styles (keeping it <p> so headings stay aligned).
+    assert _run(mark_struck=True) == [("OutlineLevel", 2), ("OutlineLevel", 0)]
+    # Live page-style clones (mark_struck=False) do not write direct OutlineLevel properties.
+    assert _run(mark_struck=False) == []

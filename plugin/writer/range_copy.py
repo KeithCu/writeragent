@@ -1353,14 +1353,15 @@ def _copy_cell_xtext(
                 refresh_flag=refresh_flag,
             )
             continue
-        level = uno_read(lambda: para.getPropertyValue("OutlineLevel"), 0)
-        if level > 0 and not is_list_rule(uno_read(lambda: para.getPropertyValue("NumberingStyleName"), "")):
-            # Preserve cell outline level so scratch-copy XHTML emits <hN> matching full reads.
-            best_effort(
-                lambda: dest_cursor.setPropertyValue("OutlineLevel", level),
-                "_copy_cell_xtext: set OutlineLevel failed",
-            )
-            prev_outline = True
+        if mark_struck:
+            level = uno_read(lambda: para.getPropertyValue("OutlineLevel"), 0)
+            if level > 0 and not is_list_rule(uno_read(lambda: para.getPropertyValue("NumberingStyleName"), "")):
+                # Preserve cell outline level so scratch-copy XHTML emits <hN> matching full reads.
+                best_effort(
+                    lambda: dest_cursor.setPropertyValue("OutlineLevel", level),
+                    "_copy_cell_xtext: set OutlineLevel failed",
+                )
+                prev_outline = True
         opened = state.in_delete
         _copy_visible_portions(
             para,

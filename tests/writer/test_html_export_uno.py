@@ -2989,3 +2989,110 @@ def test_read_heading_numbers_start_with_uno(ctx: Any, doc: Any) -> None:
             live_by_text[str(el.getString() or "")] = str(el.getPropertyValue("ListLabelString") or "")
     assert live_by_text["Section Alpha"] == "3.1", live_by_text
     _assert_read_labels_match_live(ctx, doc)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_read_heading_numbers_with_tracked_deletions_uno(ctx: Any, doc: Any) -> None:
+    """Tracked deletions inside headings, wholly struck headings, and struck tables keep later heading labels intact."""
+    from plugin.framework.uno_context import execute_dispatch
+    from plugin.writer.html_export import document_to_content
+    from plugin.writer.html_import_styles import strip_export_heading_numbers
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+
+    def _add_para(style: str, content: str, *, break_before: bool = True) -> None:
+        if break_before:
+            text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cur.setPropertyValue("ParaStyleName", style)
+        text.insertString(cur, content, False)
+
+    def _add_table(name: str, style: str, cell_text: str) -> Any:
+        text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(cur, tbl, False)
+        tbl.setName(name)
+        cell = tbl.getCellByName("A1")
+        cell_cur = cell.createTextCursor()
+        cell_cur.setPropertyValue("ParaStyleName", style)
+        cell.insertString(cell_cur, cell_text, False)
+        cur.gotoEnd(False)
+        return tbl
+
+    _add_para("Heading 1", "Termination and Renewal", break_before=False)
+    _add_para("Heading 1", "Old Clause")
+    struck_tbl = _add_table("StruckHeadingTable", "Heading 2", "Struck Table Heading")
+    _add_para("Heading 1", "Fees", break_before=False)
+    live_tbl = _add_table("LiveHeadingTable", "Heading 2", "Cell Fee and Tax")
+    _add_para("Heading 2", "Payment Terms", break_before=False)
+
+    enable_chapter_numbering(doc, suffix="")
+
+    controller = doc.getCurrentController()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        # 1. Partial deletion in body heading: "Termination and Renewal" -> "Termination".
+        del_cur = text.createTextCursor()
+        del_cur.gotoStart(False)
+        del_cur.goRight(len("Termination"), False)
+        del_cur.goRight(len(" and Renewal"), True)
+        del_cur.setString("")
+
+        # 2. Wholly deleted body heading: "Old Clause" (including its paragraph break).
+        del_cur.gotoStart(False)
+        del_cur.gotoNextParagraph(False)
+        del_cur.gotoEndOfParagraph(True)
+        del_cur.goRight(1, True)
+        del_cur.setString("")
+
+        # 3. Tracked-deleted table holding a heading.
+        controller.select(struck_tbl.getCellByName("A1").getStart())
+        execute_dispatch(ctx, controller, ".uno:DeleteTable")
+
+        # 4. Partial deletion in live table cell heading: "Cell Fee and Tax" -> "Cell Fee".
+        live_cell = live_tbl.getCellByName("A1")
+        cell_del = live_cell.createTextCursor()
+        cell_del.gotoStart(False)
+        cell_del.goRight(len("Cell Fee"), False)
+        cell_del.goRight(len(" and Tax"), True)
+        cell_del.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    # Record live ListLabelString values for the surviving headings (indexed by visible text).
+    from plugin.doc.text_helpers import DeletionState, get_string_without_tracked_deletions
+
+    expected: dict[str, str] = {}
+    state = DeletionState()
+    enum = text.createEnumeration()
+    while enum_has_more(enum):
+        el = enum.nextElement()
+        if el.supportsService("com.sun.star.text.Paragraph"):
+            vis = get_string_without_tracked_deletions(el, state)
+            if vis in ("Termination", "Fees", "Payment Terms"):
+                expected[vis] = str(el.getPropertyValue("ListLabelString") or "")
+    live_cell_para = live_tbl.getCellByName("A1").createEnumeration().nextElement()
+    expected["Cell Fee"] = str(live_cell_para.getPropertyValue("ListLabelString") or "")
+
+    assert len(expected) == 4 and all(expected.values()), expected
+
+    sel_cur = text.createTextCursor()
+    sel_cur.gotoStart(False)
+    sel_cur.gotoEnd(True)
+    reads = {
+        "full": document_to_content(doc, ctx, scope="full"),
+        "range": document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6),
+        "selection": document_to_content(doc, ctx, scope="selection", selection=sel_cur),
+    }
+    for scope_name, html in reads.items():
+        parsed = _heading_anchor_labels(html)
+        for title, label in expected.items():
+            assert title in parsed, (scope_name, title, parsed, html)
+            assert parsed[title] == label, (scope_name, title, parsed[title], label, html)
+        assert "Old Clause" not in parsed, (scope_name, parsed)
+        assert "Struck Table Heading" not in parsed, (scope_name, parsed)
+        assert 'id="a_' not in strip_export_heading_numbers(html), (scope_name, html)

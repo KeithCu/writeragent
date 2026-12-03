@@ -2209,18 +2209,41 @@ def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
     assert '<a id="a__Frame_heading"><span/></a>' in out
     assert '<a id="a_9_After_Tab"><span>9</span></a>' in out
 
-    # An unpredicted extra live heading blanks later anchors instead of mislabeling them.
+    # A stray live heading matching no remaining anchor is skipped so later headings stay labelled,
+    # and an unmatched live label is never placed on an unrelated anchor.
     shifted_xhtml = (
         '<h1><a id="a_1_Alpha"><span>1</span></a>Alpha</h1>'
         '<h1><a id="a_2_Beta"><span>2</span></a>Beta</h1>'
     )
-    shifted_out = relabel_export_heading_numbers(
+    resynced_out = relabel_export_heading_numbers(
         shifted_xhtml,
         [HeadingLabel(1, "99", "Ghost"), HeadingLabel(1, "1", "Alpha"), HeadingLabel(1, "2", "Beta")],
     )
-    assert shifted_out == (
+    assert resynced_out == (
+        '<h1><a id="a_1_Alpha"><span>1</span></a>Alpha</h1>'
+        '<h1><a id="a_2_Beta"><span>2</span></a>Beta</h1>'
+    )
+    unmatched_out = relabel_export_heading_numbers(shifted_xhtml, [HeadingLabel(1, "99", "Ghost")])
+    assert unmatched_out == (
         '<h1><a id="a__Alpha"><span/></a>Alpha</h1>'
         '<h1><a id="a__Beta"><span/></a>Beta</h1>'
+    )
+
+    # Look-ahead pauses when live[idx] matches a later anchor: a frame heading whose text
+    # contains a later heading's word ("Heading" in "Frame heading") does not steal that label.
+    frame_collision_xhtml = (
+        '<h2><a id="a_0_1_Frame_heading"><span>0.1</span></a>Frame heading</h2>'
+        '<h2><a id="a_1_1_Section_Alpha"><span>1.1</span></a>Section Alpha</h2>'
+        '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
+    )
+    frame_collision_out = relabel_export_heading_numbers(
+        frame_collision_xhtml,
+        [HeadingLabel(2, "1.1", "Section Alpha"), HeadingLabel(2, "1.2", "Heading")],
+    )
+    assert frame_collision_out == (
+        '<h2><a id="a__Frame_heading"><span/></a>Frame heading</h2>'
+        '<h2><a id="a_1_1_Section_Alpha"><span>1.1</span></a>Section Alpha</h2>'
+        '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
     )
 
     # A list-heading look-alike whose span text does not match the anchor id prefix stays untouched.

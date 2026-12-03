@@ -2616,7 +2616,7 @@ class HeadingLabel(NamedTuple):
 # pattern from the heading keeps ASCII letters/digits exact and lets other characters
 # match either "_" or themselves, avoiding cross-script collisions (e.g. Cyrillic).
 def heading_id_pattern(heading: str) -> str:
-    # crosshair: off
+    # crosshair: off — per-character re.escape loop over unbounded input
     parts: list[str] = []
     for ch in heading:
         escaped = re.escape(ch)
@@ -2641,7 +2641,7 @@ EXPORT_HEADING_ANCHOR_RE = re.compile(
 
 def export_heading_title_start(label: str, anchor_id: str) -> int | None:
     """Return the index in *anchor_id* after ``a_<label>_``, or ``None`` if *label* does not match."""
-    # crosshair: off
+    # crosshair: off — dynamic regex match over unbounded input
     m = re.match("a_" + heading_id_pattern(" ".join(label.split())) + "_", anchor_id)
     return m.end() if m is not None else None
 
@@ -2658,33 +2658,58 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     ``create-heading-anchor2`` (:1242-1313) and drops headings without text nodes (:1187).
     That recount disagrees with Writer's live ``ListLabelString`` on unnumbered headings,
     restarts, sections, tables, legal numbering, and scratch-copy range/selection reads.
+
     Each matching anchor takes the next live heading with the same ``<hN>`` level whose
     alphanumeric fold appears in the anchor's title; anchors with no live match (such as
-    headings inside text frames or footnotes) show no number.
+    headings inside text frames or footnotes) show no number. On a miss, any live entry
+    that matches no remaining anchor is skipped so a stray live heading does not stall
+    the rest of the document; if an unmatched live entry still matches a later anchor's
+    level and title fold, the pointer pauses until that anchor (or stalls if the title
+    never appears). To avoid stalls or mis-pairing, the live walk excludes tracked-deleted
+    text, struck tables, empty-fold headings, and list-rule paragraphs.
     """
-    # crosshair: off
+    # crosshair: off — regex scan and html.unescape over unbounded XHTML
     if 'id="a_' not in xhtml:
         return xhtml
+    matches = [
+        (m, start, int(m["level"]), _fold(_html.unescape(m["id"][start:])))
+        for m in EXPORT_HEADING_ANCHOR_RE.finditer(xhtml)
+        if (start := export_heading_title_start(_html.unescape(m["label"] or ""), m["id"])) is not None
+    ]
+    if not matches:
+        return xhtml
     live = [(min(h.level, 6), h.label, folded) for h in headings if (folded := _fold(h.text))]
+    out: list[str] = []
+    cursor = 0
     idx = 0
-
-    def _replace(m: re.Match[str]) -> str:
-        nonlocal idx
-        start = export_heading_title_start(_html.unescape(m["label"] or ""), m["id"])
-        if start is None:
-            return m.group(0)
-        title = m["id"][start:]
+    for a_idx, (m, start, anchor_level, anchor_fold) in enumerate(matches):
+        # Skip live entries that cannot match this or any remaining anchor so one stray live
+        # heading does not blank every later heading; pause when live[idx] still matches a
+        # later anchor (this anchor is an extra, e.g. a text frame or footnote heading).
+        while idx < len(live):
+            live_level, _live_label, live_fold = live[idx]
+            if live_level == anchor_level and live_fold in anchor_fold:
+                break
+            if any(
+                live_level == later_level and live_fold in later_fold
+                for _lm, _ls, later_level, later_fold in matches[a_idx + 1 :]
+            ):
+                break
+            idx += 1
         label = ""
         if idx < len(live):
             live_level, live_label, live_fold = live[idx]
-            if live_level == int(m["level"]) and live_fold in _fold(_html.unescape(title)):
+            if live_level == anchor_level and live_fold in anchor_fold:
                 label = live_label
                 idx += 1
+        title = m["id"][start:]
         # heading_id_pattern accepts "_" for every character that is not an ASCII letter or
         # digit, so strip_export_heading_numbers always recognises the rebuilt id, and the id
         # needs no attribute escaping.
         idl = "".join(ch if (ch.isascii() and ch.isalnum()) else "_" for ch in " ".join(label.split()))
         span_end = ">" + _html.escape(label, quote=False) + "</span>" if label else "/>"
-        return m["open"] + '<a id="a_' + idl + "_" + title + '">' + m["span"] + span_end + m["close"]
-
-    return EXPORT_HEADING_ANCHOR_RE.sub(_replace, xhtml)
+        out.append(xhtml[cursor : m.start()])
+        out.append(m["open"] + '<a id="a_' + idl + "_" + title + '">' + m["span"] + span_end + m["close"])
+        cursor = m.end()
+    out.append(xhtml[cursor:])
+    return "".join(out)

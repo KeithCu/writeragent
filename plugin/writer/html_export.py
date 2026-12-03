@@ -943,9 +943,12 @@ def _copy_window_to_scratch(
                 copied_ruby.extend(
                     html_ruby.ruby_spans_in_window(para, 0, len(para.getString()), table_state)
                 )
-                found = _outline_label(para)
-                if found is not None:
-                    copied_headings.append(xhtml_post.HeadingLabel(*found, para.getString()))
+                if not deletions:
+                    found = _outline_label(para)
+                    if found is not None:
+                        copied_headings.append(xhtml_post.HeadingLabel(*found, para.getString()))
+            if deletions:
+                _walk_table_headings(model, table, deletions, copied_headings)
             need_break = False
             added_any = True
         if done:
@@ -1169,18 +1172,65 @@ def _outline_label(para: Any) -> tuple[int, str] | None:
     return level, str(para.getPropertyValue("ListLabelString") or "")
 
 
+def _walk_table_headings(
+    model: Any,
+    table: Any,
+    deletions: TrackedDeletions,
+    out: list[xhtml_post.HeadingLabel],
+) -> None:
+    """Append live ``HeadingLabel`` entries from *table*'s cells, skipping nested struck tables."""
+    for cell_name in uno_read(lambda: table.getCellNames(), ()) or ():
+        cell = uno_read(lambda: table.getCellByName(cell_name), None)
+        if cell is not None:
+            _walk_live_headings(model, cell, DeletionState(), deletions, out)
+
+
+def _walk_live_headings(
+    model: Any,
+    text_obj: Any,
+    state: DeletionState,
+    deletions: TrackedDeletions,
+    out: list[xhtml_post.HeadingLabel],
+) -> None:
+    """Append live ``HeadingLabel`` entries from *text_obj* in export order.
+
+    When *deletions* is empty, walks paragraphs without reading portions. With pending
+    deletions, reads visible text via ``get_string_without_tracked_deletions`` on every
+    paragraph so *state* tracks spanning deletions across tables, skips tables where
+    ``range_copy.table_is_struck`` is true, and excludes deleted characters from heading text.
+    """
+    if not deletions:
+        for para, _state in iter_xtext_paragraphs(text_obj, state):
+            found = _outline_label(para)
+            if found is not None:
+                out.append(xhtml_post.HeadingLabel(*found, para.getString()))
+        return
+    enum = uno_read(lambda: text_obj.createEnumeration(), None, object_type="TextRange")
+    if enum is None:
+        return
+    for el in iter_elements(enum):
+        if supports_service(el, "com.sun.star.text.TextTable"):
+            if range_copy.table_is_struck(model, el, state):
+                continue
+            _walk_table_headings(model, el, deletions, out)
+            continue
+        visible = get_string_without_tracked_deletions(el, state)
+        found = _outline_label(el)
+        if found is not None:
+            out.append(xhtml_post.HeadingLabel(*found, visible))
+
+
 def _heading_labels(model: Any) -> list[xhtml_post.HeadingLabel]:
     """Return live ``HeadingLabel`` entries for body and table outline paragraphs in export order.
 
-    Walks ``model.getText()`` via ``iter_xtext_paragraphs`` so body and table paragraphs appear
-    in export order. Headings in text frames and footnotes are not walked, so their anchors show
-    no number.
+    Walks ``model.getText()`` so body and non-struck table paragraphs appear in export order
+    with tracked-deleted text removed. Headings in text frames and footnotes are not walked,
+    so their anchors show no number.
     """
+    deletions = TrackedDeletions(model)
+    body = model.getText()
     result: list[xhtml_post.HeadingLabel] = []
-    for para, _state in iter_xtext_paragraphs(model.getText(), DeletionState()):
-        found = _outline_label(para)
-        if found is not None:
-            result.append(xhtml_post.HeadingLabel(*found, para.getString()))
+    _walk_live_headings(model, body, deletions.state_at(body), deletions, result)
     return result
 
 
