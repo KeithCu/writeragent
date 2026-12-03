@@ -92,25 +92,31 @@ _BEARER_HEADER_RE = re.compile(
     r"""\b(Authorization\s*[:=]\s*Bearer\s+)([^\s,;'"\\<>\]})]+)""",
     re.IGNORECASE,
 )
-# Bare key=value pairs: skip URL query params (? or &), comparisons ((?!=)), and non-secret literals.
-# The value class stops at delimiters, quotes, backslashes, and < > for idempotence on <redacted>.
-_BARE_SECRET_KV_RE = re.compile(
-    r"""(?<![a-zA-Z0-9_.?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})=(?!=)(?:(\\*)(["'])(?:\\.|[^\n])*?(\2\3|$)|([^\s,;'"\\<>\]})]+))"""
-)
+# Match only key= first so a non-secret key never hides a secret inside its value;
+# skip URL query keys (? and &) and comparisons ((?!=)).
+# re.MULTILINE makes an unterminated quote end at the end of its line, which also keeps
+# the overlapping \\. and [^\n] alternatives from backtracking across newlines.
+# The unquoted class stops at backslashes, quotes, delimiters, and < > so JSON/repr
+# escapes survive and <redacted> stays idempotent.
+_BARE_KEY_RE = re.compile(r"(?<![a-zA-Z0-9_.?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})=(?!=)")
+_BARE_VALUE_RE = re.compile(r"""(\\*)(["'])(?:\\.|[^\n])*?(\1\2|$)|([^\s,;'"\\<>\]})]+)""", re.MULTILINE)
 _NON_SECRET_LITERALS = frozenset({"true", "false", "none", "null"})
 
 
-def _mask_bare_secret_kv(match: re.Match[str]) -> str:
-    key = match.group(1)
-    if not is_secret_key(key):
-        return match.group(0)
-    unquoted = match.group(5)
-    if unquoted is not None and unquoted.lower() in _NON_SECRET_LITERALS:
-        return match.group(0)
-    escape = match.group(2) or ""
-    quote = match.group(3) or ""
-    closing = match.group(4) or ""
-    return f"{key}={escape}{quote}{LOG_REDACT_SECRET_PLACEHOLDER}{closing}"
+def _redact_bare_secret_pairs(text: str) -> str:
+    """Mask bare key=value pairs whose key is a secret name."""
+    out: list[str] = []
+    pos = 0
+    for m in _BARE_KEY_RE.finditer(text):
+        if m.start() < pos or not is_secret_key(m[1]):
+            continue
+        v = _BARE_VALUE_RE.match(text, m.end())
+        if v is None or (v[4] is not None and v[4].lower() in _NON_SECRET_LITERALS):
+            continue
+        out.append(text[pos : m.end()] + (v[1] or "") + (v[2] or "") + LOG_REDACT_SECRET_PLACEHOLDER + (v[3] or ""))
+        pos = v.end()
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def redact_secret_pairs_in_text(text: str) -> str:
@@ -122,7 +128,7 @@ def redact_secret_pairs_in_text(text: str) -> str:
     headers, and bare ``key=value`` pairs (such as ``password=value``). Separate from
     redact_sensitive_payload_for_log because approval cards round-trip that function's output
     through restore_masked, so a partly masked string could be sent to the remote server.
-    An unterminated quoted value is masked to the end of the text (or line for bare pairs).
+    An unterminated JSON or repr value is masked to the end of the text, and an unterminated quoted bare value to the end of its line.
     """
     if not _SECRET_KEY_WORD_RE.search(text):
         return text
@@ -152,7 +158,7 @@ def redact_secret_pairs_in_text(text: str) -> str:
     out.append(text[pos:])
     result = "".join(out)
     result = _BEARER_HEADER_RE.sub(rf"\1{LOG_REDACT_SECRET_PLACEHOLDER}", result)
-    return _BARE_SECRET_KV_RE.sub(_mask_bare_secret_kv, result)
+    return _redact_bare_secret_pairs(result)
 
 
 _URL_RE = re.compile(r"https?://\S+")
@@ -338,9 +344,9 @@ def redact_known_secrets_in_text(text: str) -> str:
 
 def redact_log_text(text: str) -> str:
     """Mask secret key/value pairs, URL credentials/queries, and known secrets in *text*."""
+    text = redact_known_secrets_in_text(text)
     text = redact_secret_pairs_in_text(text)
-    text = redact_url_credentials_in_text(text)
-    return redact_known_secrets_in_text(text)
+    return redact_url_credentials_in_text(text)
 
 
 class RedactingFormatter(logging.Formatter):

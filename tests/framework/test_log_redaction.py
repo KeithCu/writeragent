@@ -134,6 +134,7 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
         "passwordless=true max_tokens=1024 tokenizer=cl100k model=latest",
         "has_password=true password=null token=none",
         "if password == 'expected':",
+        'command="status"',
     ]
     for text in cases:
         assert redact_secret_pairs_in_text(text) == text
@@ -176,6 +177,9 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
             r'{"cmd": "mysql password=\"<redacted>\" --host=db"}',
         ),
         ('password="abc', "abc", 'password="<redacted>'),
+        ('password="abc\nnext line', "abc", 'password="<redacted>\nnext line'),
+        ('command="mysql --password=hunter2"', "hunter2", 'command="mysql --password=<redacted>"'),
+        ("set=password=hunter2", "hunter2", "set=password=<redacted>"),
         ("see ?password=abc and password=def", "abc", "see ?password=<redacted> and password=<redacted>"),
         ("see https://h/x?q=1&password=abc and password=def", "abc", "see https://h/x and password=<redacted>"),
     ],
@@ -185,6 +189,19 @@ def test_redact_log_text_bearer_and_bare_kv(raw: str, hidden: str, expected: str
     assert hidden not in redacted
     assert redacted == expected
     assert redact_log_text(redacted) == redacted
+
+
+@pytest.mark.timeout(5)
+def test_redact_log_text_unterminated_quote_no_backtrack_hang() -> None:
+    text = 'tool args: password="' + "para\\n" * 60 + "\nTraceback (most recent call last):"
+    assert redact_log_text(text) == 'tool args: password="<redacted>\nTraceback (most recent call last):'
+
+
+def test_redact_log_text_known_secret_with_delimiter() -> None:
+    register_known_secret("ab,cdefgh12345")
+    redacted = redact_log_text("api_key=ab,cdefgh12345")
+    assert redacted == "api_key=<redacted>"
+    assert "cdefgh12345" not in redacted
 
 
 def test_redact_urls_in_text() -> None:
