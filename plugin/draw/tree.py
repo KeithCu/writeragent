@@ -193,6 +193,14 @@ def shape_is_as_character(shape: Any) -> bool:
     return uno_read(anchored, False)
 
 
+# Tool-description sentence for what shape_geometry returns on a rotated shape.
+ROTATED_GEOMETRY_NOTE = (
+    "For a rotated shape, x, y, width and height are its unrotated box and rotation_angle "
+    "turns that box counter-clockwise about its centre; polygons, lines and groups report "
+    "the box around their outline instead."
+)
+
+
 def shape_geometry(shape: Any) -> dict[str, Any] | None:
     """Unrotated box ``{x, y, width, height}`` plus ``rotation_angle`` (degrees) when turned.
 
