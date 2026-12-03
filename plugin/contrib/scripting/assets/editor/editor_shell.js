@@ -335,6 +335,7 @@
                   // stamp later messages with the ended id.
                   continue;
                 }
+                // Only the run's own reply (or an untagged frame) ends the run; a Save reply during a run keeps Stop.
                 if (!msg.action || msg.action === "run") {
                   setRunButtonRunning(false);
                 }
@@ -368,6 +369,7 @@
                   editor.setMarkers(msg.markers);
                 }
               } else if (msg.type === "error") {
+                // Only the run's own reply (or an untagged frame) ends the run; a Save reply during a run keeps Stop.
                 if (!msg.action || msg.action === "run") {
                   setRunButtonRunning(false);
                 }
