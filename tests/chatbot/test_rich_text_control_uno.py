@@ -9,6 +9,7 @@
 
 
 from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import dispose_uno_dialog, set_uno_dialog_visible
 
 SKIP_NATIVE_RUN_ALL = False
 
@@ -28,7 +29,9 @@ def _create_test_dialog_with_rich_control(ctx):
     placeholder.ReadOnly = True
     dlg_model.insertByName("response", placeholder)
 
-    dlg.setVisible(True)
+    toolkit = smgr.createInstanceWithContext("com.sun.star.awt.Toolkit", ctx)
+    dlg.createPeer(toolkit, None)
+    set_uno_dialog_visible(dlg, True)
     placeholder_ctrl = dlg.getControl("response")
     assert placeholder_ctrl is not None, "placeholder control missing"
 
@@ -86,11 +89,7 @@ def test_rich_text_control_append_formatted_row(ctx):
         assert italic_posture != 0, "Italic span should have non-zero CharPosture, got %s" % italic_posture
         assert user_color == theme.user_color, "User question should match theme user color, got %s" % user_color
     finally:
-        try:
-            dlg.setVisible(False)
-            dlg.dispose()
-        except Exception:
-            pass
+        dispose_uno_dialog(dlg)
 
 
 @native_test
@@ -113,11 +112,7 @@ def test_rich_text_control_cell_link_duplicate_labels_and_sheet_refs(ctx):
         assert addresses == ["A1", "C3", "Sheet1.A1"]
     finally:
         cell_link_registry.clear(control)
-        try:
-            dlg.setVisible(False)
-            dlg.dispose()
-        except Exception:
-            pass
+        dispose_uno_dialog(dlg)
 
 
 @native_test
@@ -146,11 +141,7 @@ def test_rich_text_control_role_color_during_paint(ctx):
         assistant_body_color = _format_at(model, "Assistant: hello", "CharColor")
         assert assistant_body_color == theme.user_color, "Assistant: hello should match theme user color, got %s" % assistant_body_color
     finally:
-        try:
-            dlg.setVisible(False)
-            dlg.dispose()
-        except Exception:
-            pass
+        dispose_uno_dialog(dlg)
 
 
 @native_test
@@ -175,8 +166,4 @@ def test_rich_text_control_cell_link_emoji_offset(ctx):
         assert end <= full_len
     finally:
         cell_link_registry.clear(control)
-        try:
-            dlg.setVisible(False)
-            dlg.dispose()
-        except Exception:
-            pass
+        dispose_uno_dialog(dlg)

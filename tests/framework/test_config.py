@@ -28,27 +28,11 @@ from plugin.framework.client.model_fetcher import get_image_model, get_text_mode
 
 @contextlib.contextmanager
 def _patch_manifest(mock_modules):
-    from plugin.framework import config_schema
-    orig = (
-        config_schema.MODULES,
-        config_schema.CONFIG_DEFAULTS,
-        config_schema.CONFIG_SCHEMAS,
-        config_schema.FLAT_TO_MODULE_KEY,
-        config_schema.SECRET_CONFIG_KEYS,
-        config_schema.SECRET_ENTRY_FIELDS,
-    )
-    config_schema.set_manifest_modules(mock_modules)
-    try:
+    from tests.conftest import restored_manifest
+
+    with restored_manifest() as schema:
+        schema.set_manifest_modules(mock_modules)
         yield
-    finally:
-        (
-            config_schema.MODULES,
-            config_schema.CONFIG_DEFAULTS,
-            config_schema.CONFIG_SCHEMAS,
-            config_schema.FLAT_TO_MODULE_KEY,
-            config_schema.SECRET_CONFIG_KEYS,
-            config_schema.SECRET_ENTRY_FIELDS,
-        ) = orig
 from plugin.framework.event_bus import get_event_bus
 from plugin.framework.constants import get_plugin_dir
 import sys

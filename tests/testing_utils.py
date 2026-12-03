@@ -386,21 +386,6 @@ def skip_windows_hidden_open_after_bitmap(reason: str) -> None:
     )
 
 
-def windows_awt_top_dialog_unsafe() -> bool:
-    """True when mapping a TOP AWT dialog would hang Windows headless VCL."""
-    return sys.platform == "win32"
-
-
-def skip_windows_awt_top_dialog(reason: str) -> None:
-    """Skip TOP dialog ``createPeer`` / ``setVisible`` on Windows headless to avoid VCL hang."""
-    if not windows_awt_top_dialog_unsafe():
-        return
-    _raise_windows_skip(
-        "windows awt skip: %s" % reason,
-        "Windows headless AWT TOP dialog skip (%s)" % reason,
-    )
-
-
 def set_uno_dialog_visible(dlg: Any, visible: bool) -> None:
     """Show or hide a ``UnoControlDialog`` via its peer without holding ``UnoControlContainer::GetMutex()``.
 
@@ -1932,21 +1917,18 @@ def agent_changes(model: Any) -> list[dict[str, Any]]:
         if token is None:
             return True
         entry = grouped.setdefault(token, {"token": token, "old": "", "new": ""})
-        try:
-            t, start, end = redline_bounds(rl)
-            if t is None or start is None:
-                return True
-            span = t.createTextCursorByRange(start)
-            span.gotoRange(end, True)
-            text = span.getString()
-            kind_raw = rl.getPropertyValue("RedlineType")
-            kind = str(kind_raw) if kind_raw is not None else None
-            if kind == "Delete":
-                entry["old"] += text
-            elif kind == "Insert":
-                entry["new"] += text
-        except Exception:
-            pass
+        t, start, end = redline_bounds(rl)
+        if t is None or start is None:
+            return True
+        span = t.createTextCursorByRange(start)
+        span.gotoRange(end, True)
+        text = span.getString()
+        kind_raw = rl.getPropertyValue("RedlineType")
+        kind = str(kind_raw) if kind_raw is not None else None
+        if kind == "Delete":
+            entry["old"] += text
+        elif kind == "Insert":
+            entry["new"] += text
         return True
 
     _review_scan.scan_redlines(model, on_item)
