@@ -33,7 +33,7 @@ def test_find_py_files_includes_stub(tmp_path: Path) -> None:
     stub.write_text("", encoding="utf-8")
 
     found = _find_py_files(plugin_dir, tmp_path)
-    assert sorted(found) == [
+    assert found == [
         "plugin/a_calc/c.py",
         "plugin/xdl_strings.py",
         "plugin/z_writer/b.py",
