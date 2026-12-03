@@ -192,6 +192,15 @@ no document state that needs releasing when an edit raises or completes.
   `WriterAgent` (not `WriterAgent (deletions)`). When the user records changes with review off,
   the link redlines are still authored `WriterAgent` so they do not merge with the user's own
   redlines across a paragraph mark.
+* A recorded plain-text or inline replace whose matched text starts or ends where a range
+  bookmark starts or ends (a Word `_Ref…` heading or clause target, for example) re-creates
+  that bookmark over the struck old text plus the new text
+  (`html_import._extend_bookmarks_over_insert`), because LibreOffice never grows a bookmark
+  over text inserted at its edge. Accept All leaves it on the new text and Reject All on the
+  old text, so cross-references keep working. Block replaces (`<p>`, `<h1>`, lists,
+  `full_document`) do not yet: the struck and new paragraphs are separate, and a bookmark over
+  both would start in the previous paragraph after Accept All. LibreOffice's own
+  `__RefHeading__`/`__RefNumPara__` marks are left alone.
 
 **Agent identity:** `tracking_manage` refuses any redline authored by `WriterAgent` or
 `WriterAgent (deletions)` in every review mode, tagged or not. This covers DOCX/DOC/RTF reloads

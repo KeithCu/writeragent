@@ -1854,10 +1854,12 @@ def prepare_bookmarks_for_import(
 ) -> PreparedBookmarks:
     """Tokenize range bookmarks and drop colliding or struck-text bookmark ids.
 
-    Names in *struck_bookmarks* (Track Changes on, still sitting on the struck old
-    text of the replaced block) are stripped silently so LibreOffice does not mint
-    ``… Copy 1`` without warning that they exist elsewhere; the new text carries no
-    bookmark and Accept All drops the old one with the deleted text.
+    Names in *struck_bookmarks* (Track Changes on, still sitting on the struck old text of the
+    replaced block) are stripped silently so LibreOffice does not mint ``… Copy 1`` without
+    warning that they exist elsewhere. An inline replace then extends such a bookmark over the
+    new text when it starts or ends with the replaced range
+    (``html_import._extend_bookmarks_over_insert``); after a block replace the new text carries
+    no bookmark and Accept All drops the old one with the deleted text.
     """
     if not html:
         return PreparedBookmarks(html, [], [])

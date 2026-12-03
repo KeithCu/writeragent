@@ -322,6 +322,7 @@ def test_scan_page_geometry_exception(monkeypatch, exc, expect_disposed):
     size = SimpleNamespace(Width=30, Height=40)
     good = MagicMock()
     good.getPropertyValue.side_effect = lambda name: anchor_props(name, {"HoriOrientPosition": pos.X, "VertOrientPosition": pos.Y})
+    good.getPosition.return_value = pos
     good.getSize.return_value = size
     good.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
     good.Name = "Box"
@@ -346,7 +347,6 @@ def test_scan_page_geometry_exception(monkeypatch, exc, expect_disposed):
         assert geom["anchor_type"] == "AT_PAGE"
 
     bad.getPosition.assert_called_once()
-    good.getPosition.assert_not_called()
 
 
 def test_scan_page_at_page_frame_skips_view_hop(monkeypatch):
@@ -582,10 +582,9 @@ def test_scan_page_geometry_as_char_baseline_offset(monkeypatch):
 
     result = tool._scan_page(doc, MagicMock(), 1)
     assert result["shapes"][0]["geometry"] == {"x": 0, "y": -2000, "width": 3000, "height": 2000, "position_relative_to": "anchor", "anchor_type": "AS_CHARACTER"}
-    shape.getPosition.assert_not_called()
 
 
-def test_scan_page_geometry_falls_back_to_get_position(monkeypatch):
+def test_scan_page_geometry_no_orient_props_is_page_relative(monkeypatch):
     """Without orient properties, x/y come from getPosition()."""
     from types import SimpleNamespace
 

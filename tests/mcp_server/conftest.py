@@ -139,6 +139,16 @@ def mcp_server():
         mcp_config_patcher.stop()
 
 
+class StubConnection:
+    """Minimal socket stub for handler tests that exercise close_after_refusal."""
+
+    def shutdown(self, _how: int) -> None:
+        pass
+
+    def settimeout(self, _timeout: float | None) -> None:
+        pass
+
+
 class MockHandler:
     """Mock GenericRequestHandler for testing."""
 
@@ -146,6 +156,7 @@ class MockHandler:
         self.headers = headers
         self.rfile = BytesIO(body)
         self.wfile = BytesIO()
+        self.connection = StubConnection()
         self.client_address = ("127.0.0.1", 12345)
         self.sent_responses = []
         self.sent_headers = []

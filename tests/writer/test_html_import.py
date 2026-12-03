@@ -1388,6 +1388,29 @@ class _FakeCursor:
     def setString(self, v):  # the tracked delete empties the range
         self.value = v
 
+    def getStart(self):
+        return self
+
+    def getEnd(self):
+        return self
+
+    def gotoStartOfParagraph(self, _expand):
+        return True
+
+    def gotoEndOfParagraph(self, _expand):
+        return True
+
+    def gotoRange(self, _other, _expand):
+        pass
+
+    def createEnumeration(self):
+        return _EmptyEnum()
+
+
+class _EmptyEnum:
+    def hasMoreElements(self):
+        return False
+
 
 class _FakeText:
     """Records insertString calls; the first (the new text) FAILS, so a restore must follow."""
@@ -1416,6 +1439,12 @@ class _FakeRange:
 
     def getString(self):
         return self._text.cursor.getString()
+
+    def getStart(self):
+        return self._text.cursor
+
+    def getEnd(self):
+        return self._text.cursor
 
 
 def test_replace_preserving_format_restores_original_on_insert_failure():

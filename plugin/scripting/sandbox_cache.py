@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from plugin.contrib.smolagents.local_python_executor import (
+    PHYSICAL_LINE_END_RE,
     _HANDLERS,
     is_forbidden_dunder_attribute,
 )
@@ -146,7 +147,6 @@ def _cache_key(
 
 
 _LINE_NUMBER_RE = re.compile(r" on line (\d+)\.")
-_PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
 
 
 def rejection_lineno(message: str) -> int | None:
@@ -202,7 +202,7 @@ def _build_entry(
         msg, lineno = rejection
         if lineno is not None:
             # str.splitlines also breaks on form feed and Unicode separators, which CPython's tokenizer does not count as line ends.
-            lines = _PHYSICAL_LINE_END_RE.split(code)
+            lines = PHYSICAL_LINE_END_RE.split(code)
             if 1 <= lineno <= len(lines):
                 msg = _format_line_context(msg, lines[lineno - 1])
         return HotEntry(module=module, error=msg)

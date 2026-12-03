@@ -48,6 +48,7 @@ uno: Any = _uno_mod
 
 
 from plugin.contrib.nbformat import read_ipynb
+from plugin.doc.compound_undo import ControllerLock
 from plugin.doc.text_helpers import iter_elements_limited
 from plugin.doc.visual_helpers import mm_to_units
 from plugin.framework.errors import best_effort, reraise_if_disposed, uno_read
@@ -133,44 +134,6 @@ _OL_START_RE = re.compile(r"""(?is)<ol\b[^>]*\bstart\s*=\s*["']?(\d+)""")
 # ---------------------------------------------------------------------------
 # Document Lifecycle & Paragraph Styles
 # ---------------------------------------------------------------------------
-
-
-class _batch_document_updates:  # Named like a function: callers write ``with _batch_document_updates(doc):``.
-    """Suppress view/layout while inserting many in-flow controls.
-
-    Hidden-document import would need a second Writer, a content copy, and a
-    form controller that often does not exist until the doc is shown. Locking
-    ``XModel`` controllers on the live document is the same idea with one
-    object: no scroll-to-end, no per-cell LayoutIdle. Nested lock is counted
-    in LibreOffice; always pair unlock in ``__exit__``.
-
-    Implemented as a class rather than ``@contextmanager`` so a UNO exception
-    from the block reaches the caller unchanged (see
-    ``plugin.doc.compound_undo.UndoStepOrRollback``).
-    """
-
-    _doc: Any
-    _locked: bool
-
-    def __init__(self, doc: Any) -> None:
-        self._doc = doc
-        self._locked = False
-
-    def __enter__(self) -> None:
-        try:
-            self._doc.lockControllers()
-            self._locked = True
-            log.info("notebook import lockControllers")
-        except Exception:
-            log.debug("notebook import lockControllers failed", exc_info=True)
-
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: Any) -> None:
-        if self._locked:
-            try:
-                self._doc.unlockControllers()
-                log.info("notebook import unlockControllers")
-            except Exception:
-                log.debug("notebook import unlockControllers failed", exc_info=True)
 
 
 def _scroll_view_to_start(doc: Any) -> None:
@@ -1518,7 +1481,10 @@ def import_ipynb_to_writer(doc: Any, path: str, ctx: Any | None = None) -> dict[
     # Re-import replaces the whole registry (merge UX is Phase 3).
     registry_state = NotebookDocState(source_path=path)
     budget = _RemoteImageBudget()
-    with _batch_document_updates(doc):
+    # Hidden-document import would need a second Writer, a content copy, and a form controller
+    # that often does not exist until the doc is shown; locking XModel controllers on the live
+    # doc gives the same effect (no scroll-to-end, no per-cell LayoutIdle).
+    with ControllerLock(doc):
         _import_cells(
             doc,
             nb,

@@ -684,6 +684,68 @@ def _restore_omitted_replaced_bookmarks(
         )
 
 
+def _flush_range_bookmarks(model: Any, rng: Any) -> list[str]:
+    """Names of range bookmarks that contain *rng* and start or end exactly where it does.
+
+    Text inserted at a bookmark's start or end stays outside it (``SwTextNode::Update``,
+    ``sw/source/core/txtnode/ndtxt.cxx``, i#29942), so a recorded replace of such a range leaves the
+    new text outside the bookmark; text inserted strictly inside a bookmark is already inside it.
+    LibreOffice's cross-reference heading and numbered-item bookmarks are skipped: a deletion inside
+    one paragraph never removes them (``isDeleteMark``, ``sw/source/core/doc/docbm.cxx``).
+    """
+    text = rng.getText()
+    span = text.createTextCursorByRange(rng.getStart())
+    span.gotoStartOfParagraph(False)
+    span.gotoRange(rng.getEnd(), True)
+    span.gotoEndOfParagraph(True)
+    bookmarks = None
+    seen: set[str] = set()
+    names: list[str] = []
+    for para in iter_elements(span.createEnumeration()):
+        # skip_deleted=False: the marks of a bookmark over struck text sit inside the deletion.
+        marks, _length = iter_paragraph_bookmarks(para, skip_deleted=False)
+        for mark in marks:
+            if mark.kind == "point" or mark.name in seen or mark.name.startswith(_CROSSREF_BOOKMARK_PREFIXES):
+                continue
+            seen.add(mark.name)
+            if bookmarks is None:
+                bookmarks = model.getBookmarks()
+            anchor = bookmarks.getByName(mark.name).getAnchor()
+            starts = text.compareRegionStarts(anchor, rng)
+            ends = text.compareRegionEnds(anchor, rng)
+            if starts >= 0 and ends <= 0 and (starts == 0 or ends == 0):
+                names.append(mark.name)
+    return names
+
+
+def _extend_bookmarks_over_insert(model: Any, text: Any, names: Sequence[str], added: Any | None) -> None:
+    """Re-create each bookmark in *names* over its struck old text plus the inserted *added* text.
+
+    After a recorded replace the bookmark still covers the struck old text, and *added* lies
+    against one of its ends. ``MarkManager::deleteMarks`` (``sw/source/core/doc/docbm.cxx``) moves a
+    bookmark end that lies inside a deleted range out of it, so a bookmark over both texts ends up
+    on the new text after Accept All and on the old text after Reject All, and cross-references to
+    it keep working. A bookmark removed with the agent's own pending insertion (deleting inside it
+    removes the text outright) no longer exists and is skipped.
+    """
+    if not names or added is None:
+        return
+    bookmarks = model.getBookmarks()
+    for name in names:
+        if not bookmarks.hasByName(name):
+            continue
+        mark = bookmarks.getByName(name)
+        anchor = mark.getAnchor()
+        start = anchor if text.compareRegionStarts(anchor, added) >= 0 else added
+        end = anchor if text.compareRegionEnds(anchor, added) <= 0 else added
+        if start is anchor and end is anchor:
+            continue
+        start_pos = text.createTextCursorByRange(start.getStart())
+        end_pos = text.createTextCursorByRange(end.getEnd())
+        mark.dispose()
+        attach_bookmark(model, text, start_pos, end_pos, name)
+
+
 _SPACE_RUN_RE = re.compile(r"[ \xa0]+")
 
 
@@ -4304,6 +4366,7 @@ def replace_single_range_with_content(
             from .styles import apply_paragraph_style_preserving_direct_char
             recording = record_changes.is_recording_changes(model)
             saved_bms = _bookmarks_in_range(text_range)
+            flush_bms = _flush_range_bookmarks(model, text_range) if recording else []
             range_bm_names = frozenset(b.name for b in saved_bms)
             replaced_bm_names = frozenset() if recording else range_bm_names
             struck_bm_names = range_bm_names if recording else frozenset()
@@ -4370,6 +4433,13 @@ def replace_single_range_with_content(
                 best_effort(restore_style, "replace_single_range_with_content: could not restore ParaStyleName")
             # Run after restore_style so a style write cannot reset a centred display-math paragraph.
             math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
+            if flush_bms:
+                # The inline import lands after the struck text, outside a bookmark that ends there.
+                added = text_obj.createTextCursorByRange(
+                    _insert_start_from_anchor(text_obj, start_anchor, cursor).getStart()
+                )
+                added.gotoRange(cursor.getEnd(), True)
+                _extend_bookmarks_over_insert(model, text_obj, flush_bms, added)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return html_import_styles.WriteReport(
@@ -5427,7 +5497,7 @@ def whole_replace_keeps_formatting(target_range: Any) -> bool:
 
 def _replace_runs_beside_objects(
     model: Any, text: Any, runs: list[Any], new_text: str, author_deletion: bool
-) -> None:
+) -> Any | None:
     """Recorded replace of the text *runs* around as-character objects, keeping the objects.
 
     Striking the whole range would also strike each object's anchor character, so Accept All
@@ -5435,7 +5505,8 @@ def _replace_runs_beside_objects(
     the struck text in place, so the insert point taken first still lies after the longest
     run, whose formatting the new text takes. The author is decided once for the span from the
     first run to the last, strictly when new text goes in after the deletion (as in the two-step
-    path of ``_replace_recorded``).
+    path of ``_replace_recorded``). Returns a cursor selecting the new text, or None when
+    *new_text* is empty.
     """
     cursors = [text.createTextCursorByRange(run) for run in runs]
     longest = max(cursors, key=lambda cur: len(cur.getString()))
@@ -5446,18 +5517,21 @@ def _replace_runs_beside_objects(
         for cur in cursors:
             cur.setString("")
     if new_text:
-        text.insertString(point, new_text, False)
+        text.insertString(point, new_text, True)
+        return point
+    return None
 
 
 def _replace_recorded(
     model: Any, text: Any, target_range: Any, old_text: str, new_text: str, author_deletion: bool
-) -> None:
+) -> Any | None:
+    """Return a cursor selecting the inserted text, or None when nothing was inserted."""
     if not old_text:
         # Nothing to strike (an empty cell, or one holding only a picture): a whole-range
         # replace would strike the picture's anchor, so insert at the start as the untracked path
         # does. A range with no text keeps its paragraph breaks too.
         text.insertString(text.createTextCursorByRange(target_range.getStart()), new_text, False)
-        return
+        return None
     # Track Changes: run-by-run redlines scramble the edit, so insert the new text once after
     # the longest run (leaving the deletion in two parts when that run is not last).
     cursor = text.createTextCursorByRange(target_range)
@@ -5495,11 +5569,10 @@ def _replace_recorded(
         except Exception:
             best_effort(lambda: added.setString(""), "replace_preserving_format: could not take back the insertion")
             raise
-        return
+        return added
     beside = [] if runs else _text_runs(target_range, beside_objects=True)
     if beside:
-        _replace_runs_beside_objects(model, text, beside, new_text, author_deletion)
-        return
+        return _replace_runs_beside_objects(model, text, beside, new_text, author_deletion)
     if not author_deletion:
         # Single atomic path. Taken when split-author coloring is OFF, OR when the caller has NOT
         # opened an undo context around this edit -- in which case a delete-then-insert could NOT be
@@ -5509,7 +5582,7 @@ def _replace_recorded(
         # irrelevant -- only an actually-open rollback context makes the two-step safe.
         # Trade-off on this path: the deletion and insertion share one author (one color).
         cursor.setString(new_text)
-        return
+        return cursor if new_text else None
     # split_author AND in_undo_context: the caller GUARANTEES this runs inside an open undo context
     # that will roll back a failed delete+insert, so use the two-step that preserves split-author
     # deletion coloring. The restore on insert-failure is a best-effort extra net (the caller's
@@ -5519,7 +5592,9 @@ def _replace_recorded(
         cursor.setString("")
     if new_text:
         try:
-            text.insertString(cursor, new_text, False)
+            added = text.createTextCursorByRange(cursor.getStart())
+            text.insertString(added, new_text, True)
+            return added
         except Exception:
             try:
                 text.insertString(cursor, original, False)
@@ -5529,6 +5604,7 @@ def _replace_recorded(
                     exc_info=True,
                 )
             raise
+    return None
 
 
 def _replace_untracked(text: Any, target_range: Any, old_text: str, new_text: str) -> None:
@@ -5620,7 +5696,9 @@ def replace_preserving_format(
     # One replace is several UNO actions; group them so one Ctrl+Z reverts it.
     with WriterCompoundUndo(model, _("WriterAgent: Replace text")):
         if record_changes.is_recording_changes(model):
-            _replace_recorded(model, text, target_range, old_text, new_text, split_author and in_undo_context)
+            flush_bms = _flush_range_bookmarks(model, target_range)
+            added = _replace_recorded(model, text, target_range, old_text, new_text, split_author and in_undo_context)
+            _extend_bookmarks_over_insert(model, text, flush_bms, added)
         else:
             _replace_untracked(text, target_range, old_text, new_text)
     return True

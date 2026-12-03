@@ -33,6 +33,7 @@ from tests.writer.doc_builders import (
     list_redlines,
     reject_all_changes,
     reset_body,
+    review_mode,
     seed_styled_body,
 )
 from tests.writer.roundtrip import assert_roundtrip, roundtrip
@@ -7209,3 +7210,82 @@ def test_recorded_previous_shape_replace_preserves_struck_style_and_italic_run_u
         if p.getString()
     ]
     assert ("body", ITALIC) in portions, portions
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
+    """A recorded plain or inline replace flush with a range bookmark keeps GetReference targets alive."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _seed() -> None:
+        reset_body(doc, ctx, "Intro clause.", "Definitions", "The Supplier shall deliver.", "See: ")
+        bookmarks = doc.getBookmarks()
+        for name in list(bookmarks.getElementNames()):
+            bookmarks.getByName(name).dispose()
+        paras = body_paragraphs(text)
+        paras[1].setPropertyValue("ParaStyleName", "Heading 1")
+        for para, bm_name in ((paras[1], "_Ref100"), (paras[2], "_Ref200")):
+            cur = text.createTextCursorByRange(para.getStart())
+            cur.gotoRange(para.getEnd(), True)
+            mark = doc.createInstance("com.sun.star.text.Bookmark")
+            mark.setName(bm_name)
+            text.insertTextContent(cur, mark, True)
+        end = text.createTextCursorByRange(paras[3].getEnd())
+        for bm_name in ("_Ref100", "_Ref200"):
+            field = doc.createInstance("com.sun.star.text.TextField.GetReference")
+            field.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
+            field.setPropertyValue("ReferenceFieldPart", 2)  # TEXT
+            field.setPropertyValue("SourceName", bm_name)
+            text.insertTextContent(end, field, False)
+            text.insertString(end, "|", False)
+        doc.getTextFields().refresh()
+
+    cases: list[tuple[str, Any, str, list[str], str, list[str], str]] = [
+        (
+            "Definitions",
+            "Defined terms",
+            "_Ref100",
+            ["Intro clause.", "Defined terms", "The Supplier shall deliver.", "See: Defined terms|The Supplier shall deliver.|"],
+            "Defined terms",
+            ["Intro clause.", "Definitions", "The Supplier shall deliver.", "See: Definitions|The Supplier shall deliver.|"],
+            "Definitions",
+        ),
+        (
+            "Definitions",
+            ["<b>Defined</b> terms"],
+            "_Ref100",
+            ["Intro clause.", "Defined terms", "The Supplier shall deliver.", "See: Defined terms|The Supplier shall deliver.|"],
+            "Defined terms",
+            ["Intro clause.", "Definitions", "The Supplier shall deliver.", "See: Definitions|The Supplier shall deliver.|"],
+            "Definitions",
+        ),
+        (
+            "deliver.",
+            "ship.",
+            "_Ref200",
+            ["Intro clause.", "Definitions", "The Supplier shall ship.", "See: Definitions|The Supplier shall ship.|"],
+            "The Supplier shall ship.",
+            ["Intro clause.", "Definitions", "The Supplier shall deliver.", "See: Definitions|The Supplier shall deliver.|"],
+            "The Supplier shall deliver.",
+        ),
+    ]
+
+    with review_mode("record"):
+        for old_content, content, bm_name, accepted_body, accepted_bm, rejected_body, rejected_bm in cases:
+            for resolve, exp_body, exp_bm in (
+                (accept_all_changes, accepted_body, accepted_bm),
+                (reject_all_changes, rejected_body, rejected_bm),
+            ):
+                _seed()
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content=old_content, content=content
+                )
+                assert res.get("status") == "ok", res
+                resolve(doc, ctx)
+                doc.getTextFields().refresh()
+                assert body_texts(text) == exp_body, (old_content, content, resolve.__name__, body_texts(text))
+                assert doc.getBookmarks().hasByName(bm_name), (old_content, content, resolve.__name__, bm_name)
+                got_bm = doc.getBookmarks().getByName(bm_name).getAnchor().getString()
+                assert got_bm == exp_bm, (old_content, content, resolve.__name__, got_bm)
