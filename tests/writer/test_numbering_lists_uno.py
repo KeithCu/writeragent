@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shutil
 import tempfile
 from typing import Any
 
@@ -1583,6 +1584,9 @@ def _load_word_redlined_list_doc(ctx, docx_path: str):
     hidden = PropertyValue()
     hidden.Name, hidden.Value = "Hidden", True
     doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(docx_path), "_blank", 0, (hidden,))
+    if doc.isReadonly():
+        TestingFactory.close_doc(doc)
+        raise AssertionError(f"Loaded read-only (blocks .uno:AcceptAllTrackedChanges): {docx_path}")
 
     by_obj: dict[str, object] = {}
     enum = doc.getText().createEnumeration()
@@ -1642,43 +1646,51 @@ def _word_redlined_list_docs(
     live_needles: tuple[str, ...],
 ):
     """Build a redlined .docx, compute its accepted baseline, verify full/range reads, and clean up."""
-    fd, docx_path = tempfile.mkstemp(suffix=".docx")
-    os.close(fd)
-    doc = None
-    base_doc = None
-    try:
-        _build_word_redlined_list_docx(docx_path, include_cross_item=include_cross_item)
-        base_doc, _unused = _load_word_redlined_list_doc(ctx, docx_path)
-        accept_all_changes(base_doc, ctx)
-        baseline = _list_snapshot(base_doc)
+    # Give base_doc and doc separate copies inside one TemporaryDirectory so Windows'
+    # system file lock on the first open (SfxMedium::LockOrigFileOnDemand,
+    # sfx2/source/doc/docfile.cxx) cannot force the second load read-only, which
+    # silently disables .uno:AcceptAllTrackedChanges (ReadOnlyDoc = FALSE in
+    # sw/sdi/swriter.sdi). Close both docs inside the directory block before cleanup.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        base_path = os.path.join(tmp_dir, "base.docx")
+        doc_path = os.path.join(tmp_dir, "work.docx")
+        _build_word_redlined_list_docx(base_path, include_cross_item=include_cross_item)
+        shutil.copyfile(base_path, doc_path)
 
-        doc, by_obj = _load_word_redlined_list_doc(ctx, docx_path)
-        shared_id = by_obj["Alpha one"].getPropertyValue("ListId")
-        assert shared_id and by_obj["Beta one"].getPropertyValue("ListId") == shared_id
+        base_doc = None
+        try:
+            base_doc, _unused = _load_word_redlined_list_doc(ctx, base_path)
+            accept_all_changes(base_doc, ctx)
+            baseline = _list_snapshot(base_doc)
+        finally:
+            if base_doc is not None:
+                TestingFactory.close_doc(base_doc)
 
-        tctx = native_writer_tool_context(doc, ctx)
-        get_tool = GetDocumentContent()
-        full_res = get_tool.execute(tctx, scope="full")
-        assert full_res.get("status") == "ok", full_res
-        _assert_word_list_tokens(full_res.get("content") or "", shared_id, live_needles)
+        doc = None
+        try:
+            doc, by_obj = _load_word_redlined_list_doc(ctx, doc_path)
+            shared_id = by_obj["Alpha one"].getPropertyValue("ListId")
+            assert shared_id and by_obj["Beta one"].getPropertyValue("ListId") == shared_id
 
-        range_res = get_tool.execute(
-            tctx,
-            scope="range",
-            start=len("Intro"),
-            end=full_res["document_length"] - len("Outro"),
-        )
-        assert range_res.get("status") == "ok", range_res
-        _assert_word_list_tokens(range_res.get("content") or "", shared_id, live_needles)
+            tctx = native_writer_tool_context(doc, ctx)
+            get_tool = GetDocumentContent()
+            full_res = get_tool.execute(tctx, scope="full")
+            assert full_res.get("status") == "ok", full_res
+            _assert_word_list_tokens(full_res.get("content") or "", shared_id, live_needles)
 
-        yield (doc, by_obj, baseline, shared_id, tctx)
-    finally:
-        if base_doc is not None:
-            TestingFactory.close_doc(base_doc)
-        if doc is not None:
-            TestingFactory.close_doc(doc)
-        if os.path.exists(docx_path):
-            os.unlink(docx_path)
+            range_res = get_tool.execute(
+                tctx,
+                scope="range",
+                start=len("Intro"),
+                end=full_res["document_length"] - len("Outro"),
+            )
+            assert range_res.get("status") == "ok", range_res
+            _assert_word_list_tokens(range_res.get("content") or "", shared_id, live_needles)
+
+            yield (doc, by_obj, baseline, shared_id, tctx)
+        finally:
+            if doc is not None:
+                TestingFactory.close_doc(doc)
 
 
 @native_test
@@ -1735,7 +1747,8 @@ def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
         finally:
             doc.setPropertyValue("RecordChanges", False)
 
-        assert _list_snapshot(doc) == baseline
+        after_snap = _list_snapshot(doc)
+        assert after_snap == baseline, (after_snap, baseline)
         after = {p["text"]: p for p in _iter_paras(doc)}
         for key in live_needles:
             assert after[key]["ListId"] == shared_id, after[key]
