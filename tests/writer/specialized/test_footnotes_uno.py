@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 
 import uno
+from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
 from plugin.framework.config import get_config, save
@@ -27,6 +28,7 @@ from tests.writer.doc_builders import (
     accept_all_changes,
     list_redline_types,
     list_redlines,
+    recording_as,
     reject_all_changes,
     review_mode,
 )
@@ -727,3 +729,52 @@ def test_footnote_edit_refuses_word_note_with_field_link_or_two_paragraphs_uno(c
                 assert html_import_styles.FLATTENED_WARNING in recorded["message"], recorded
                 accept_all_changes(doc, ctx)
                 assert note0.getString() == "Completely different note."
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_refuses_other_authors_format_change_uno(ctx, doc):
+    """While recording, footnote_edit refuses a note carrying another author's pending Format redline."""
+    doc.getText().setString("probe text ")
+    note = _insert_note(doc, "footnote", "Smith v Jones 1999 ruling")
+
+    cur = note.createTextCursor()
+    cur.goRight(14, False)
+    cur.goRight(4, True)
+    assert cur.getString() == "1999"
+    with recording_as(doc, ctx, author="Bob"):
+        cur.setPropertyValue("CharPosture", ITALIC)
+
+    redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+    assert redlines_before == [("Format", "Bob")], redlines_before
+
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("record"):
+        res = FootnotesEdit().execute(
+            tctx, note="footnote", index=0, text="Smith v Jones 2001 ruling", label="*"
+        )
+        assert res["status"] == "error", res
+        assert res["code"] == "MATCH_CROSSES_FORMAT_CHANGE", res
+        assert note.getString() == "Smith v Jones 1999 ruling"
+        assert note.getLabel() == ""
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            res_user = FootnotesEdit().execute(
+                tctx, note="footnote", index=0, text="Smith v Jones 2001 ruling"
+            )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        assert res_user["status"] == "error", res_user
+        assert res_user["code"] == "MATCH_CROSSES_FORMAT_CHANGE", res_user
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+    reject_all_changes(doc, ctx)
+    assert note.getString() == "Smith v Jones 1999 ruling"
+    after_cur = note.createTextCursor()
+    after_cur.goRight(14, False)
+    after_cur.goRight(4, True)
+    assert after_cur.getString() == "1999"
+    assert after_cur.getPropertyValue("CharPosture") == SLANT_NONE

@@ -28,6 +28,7 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 from plugin.writer.edit_review import (
     EditReviewSession,
+    edit_is_recorded,
     flag_tracked,
     flag_tracked_delete,
     flag_untracked,
@@ -41,6 +42,7 @@ from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.search import (
     LADDER_CASE_SENSITIVE_DESCRIPTION,
     explicit_case_sensitive,
+    format_change_check,
     occurrence_range_or_error,
 )
 from plugin.writer.target_resolver import require_selection_range
@@ -230,6 +232,12 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 new_text = wanted
 
         session = EditReviewSession(doc, ctx.ctx, enabled=review_recording_enabled())
+        if new_text is not None:
+            _kept, format_refusal, _own = format_change_check(
+                doc, [note], edit_is_recorded(doc, review=session.enabled)
+            )
+            if format_refusal is not None:
+                return format_refusal
 
         def _edit() -> tuple[html_import_styles.FormattingOutcome, bool]:
             outcome: html_import_styles.FormattingOutcome = html_import_styles.FORMATTING_UNCHANGED
