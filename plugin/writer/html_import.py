@@ -1824,28 +1824,11 @@ def guard_value_or_formula_cell(
         raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
 
 
-_PLAIN_TEXT_CHAR_PROPS = (
-    "CharWeight",
-    "CharPosture",
-    "CharUnderline",
-    "CharColor",
-    "CharBackColor",
-    "CharHeight",
-    "CharFontName",
-    "CharStrikeout",
-    "CharEscapement",
-    "CharCaseMap",
-    "CharShadowed",
-    "CharContoured",
-)
-
-
 def plain_text_blockers(
     doc: Any,
     text_obj: Any,
     *,
     check_paragraphs: bool = True,
-    check_formatting: bool = True,
     include_paragraph_anchored: bool = True,
 ) -> list[str]:
     """Return human-readable labels for content in *text_obj* that is more than plain text.
@@ -1873,11 +1856,6 @@ def plain_text_blockers(
         para_count += 1
         if uno_read(lambda: bool(elem.getPropertyValue("NumberingIsNumber")), False):
             blockers.append("list numbering")
-        if check_formatting:
-            for prop in _PLAIN_TEXT_CHAR_PROPS:
-                if uno_read(lambda: elem.getPropertyState(prop).value == "DIRECT_VALUE", False):
-                    blockers.append("character formatting")
-                    break
         p_enum = uno_read(lambda: elem.createEnumeration(), None)
         if p_enum is None:
             continue
@@ -1890,11 +1868,6 @@ def plain_text_blockers(
                     blockers.append("a hyperlink")
                 if uno_read(lambda: bool(portion.getPropertyValue("CharStyleName")), False):
                     blockers.append("a character style")
-                if check_formatting:
-                    for prop in _PLAIN_TEXT_CHAR_PROPS:
-                        if uno_read(lambda: portion.getPropertyState(prop).value == "DIRECT_VALUE", False):
-                            blockers.append("character formatting")
-                            break
     if check_paragraphs and para_count > 1:
         blockers.insert(0, "multiple paragraphs")
     return list(dict.fromkeys(blockers))

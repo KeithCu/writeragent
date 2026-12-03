@@ -113,7 +113,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 
 ## Specialized tools: rich footnote and table-cell edits
 
-- `footnote_edit` and `table_set_cell` refuse a note or cell that holds more than plain text, so a formatted footnote or a merged/rich cell is never flattened. Do proper rich editing instead of refusing: keep paragraphs, character formatting, fields, and merged cells, likely through the same write path `apply_content` uses. Fable writer edge-case review 2026-11-30, R15 (`TABLES-06`, `SPECIALIZED-04` / `NOTES-11`) and decision D10; see `~/Desktop/Python/wa-reviews/writer-edge-cases-2026-11-30/TRIAGE-chief.md`.
+- `footnote_edit` now preserves direct character formatting via `record_preserve_replace`, while still refusing notes with fields, links, character styles, or several paragraphs (and untracked whole-note rewrites that would remap mixed formatting); `table_set_cell` is unchanged and still refuses multi-paragraph or `\n`-splitting rich cells. Do proper rich editing for the remaining refused cases instead of refusing: keep paragraphs, fields, links, and merged cells, likely through the same write path `apply_content` uses. Fable writer edge-case review 2026-11-30, R15 (`TABLES-06`, `SPECIALIZED-04` / `NOTES-11`) and decision D10; see `~/Desktop/Python/wa-reviews/writer-edge-cases-2026-11-30/TRIAGE-chief.md`.
 
 ## Not confirmed by reading
 

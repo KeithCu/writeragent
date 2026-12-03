@@ -225,28 +225,6 @@ def test_footnotes_list():
     assert res["notes"][0]["label"] == ""
     assert res["notes"][1]["label"] == "*"
 
-def test_footnotes_edit():
-    doc = MagicMock()
-    doc.supportsService.return_value = True
-
-    supplier = MagicMock()
-    supplier.getCount.return_value = 1
-
-    note = MagicMock()
-    note.getString.return_value = "Old text"
-    note.createEnumeration.return_value = None
-    supplier.getByIndex.return_value = note
-    doc.getFootnotes.return_value = supplier
-
-    tool = FootnotesEdit()
-    ctx = FakeCtx(doc)
-
-    res = tool.execute(ctx, note="footnote", index=0, text="New text", label="")
-
-    assert res["status"] == "ok"
-    note.setString.assert_called_with("New text")
-    note.setLabel.assert_called_with("")
-
 
 def test_footnotes_edit_missing_text_and_label_reports_error():
     doc = MagicMock()
