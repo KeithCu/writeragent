@@ -2320,3 +2320,11 @@ def test_static_rejection_traceback_reads_source_line_from_message() -> None:
         "    global x\n"
         "InterpreterError: Global is not supported on line 2."
     ) in tb
+
+
+def test_import_refusal_includes_lineno_traceback_and_hint() -> None:
+    res = sandbox_run("x = 1\nimport socket\nresult = x")
+    assert res["status"] == "error"
+    assert "Import of socket is not allowed on line 2" in res["message"]
+    assert "Allow network access" in res["message"]
+    assert 'line 2, in <module>\n    import socket\nInterpreterError: Import of socket is not allowed on line 2.' in res["user_traceback"]
