@@ -38,6 +38,7 @@ from plugin.framework.queue_executor import main
 from plugin.framework.send_cancellation import SendCancellation, is_cancelled
 from plugin.framework.thread_guard import in_sync_host_dispatch
 from plugin.framework.uno_context import get_active_document, get_ctx
+from plugin.scripting import host_tool_call
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -64,19 +65,6 @@ _NAMED_SCRIPT_TOOLS = frozenset({"get_named_python_script", "list_named_python_s
 WRITERAGENT_HELP_TOOL = "writeragent_help"
 
 
-def writeragent_api_module() -> ModuleType | None:
-    """The generated ``writeragent_api`` proxy module, or ``None`` when this build omits it.
-
-    LibrePy ships ``host_rpc`` without the proxy. Callers treat ``None`` as
-    no domain scoping and no script API catalog.
-    """
-    try:
-        import plugin.scripting.writeragent_api as api
-    except ImportError:
-        return None
-    return api
-
-
 # Domains that pull tools from another specialized domain via required_core_tools.
 _DOMAIN_EXTRA_TOOLS: dict[str, frozenset[str]] = {
     "structural": frozenset({"section_list"}),
@@ -97,7 +85,7 @@ def domain_proxy_tool_names(python_tool_domain: str) -> frozenset[str] | None:
     ``None`` means ``writeragent_api`` is not in this build (LibrePy). An empty
     set means the name is not a ``DOMAIN_TOOLS`` key.
     """
-    api = writeragent_api_module()
+    api = host_tool_call.writeragent_api_module()
     return None if api is None else _domain_names(api.DOMAIN_TOOLS, python_tool_domain)
 
 
@@ -141,7 +129,7 @@ def resolve_allowed_tools(python_tool_domain: str | None) -> frozenset[str] | No
     if not parts:
         return frozenset()
 
-    api = writeragent_api_module()
+    api = host_tool_call.writeragent_api_module()
     if api is None:
         return None
 
@@ -228,7 +216,7 @@ def _color_proxy_methods(api: Any) -> list[tuple[str, Any]]:
 
 @functools.lru_cache(maxsize=16)
 def _format_script_api_catalog_cached(domains_tuple: tuple[str, ...]) -> str:
-    api = writeragent_api_module()
+    api = host_tool_call.writeragent_api_module()
     if api is None:
         # LibrePy: no proxy, so no catalog.
         return ""
@@ -307,7 +295,7 @@ def format_script_api_help(
     listing when those namespaces are available) so scripts see the live page
     size, margins, and printable area instead of guessing (for example A4 on US Letter).
     """
-    api = writeragent_api_module()
+    api = host_tool_call.writeragent_api_module()
     methods = _proxy_methods_by_tool(api) if api is not None else {}
     array_methods = _array_methods(api) if api is not None else {}
     if not methods:

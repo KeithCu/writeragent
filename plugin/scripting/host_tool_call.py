@@ -10,11 +10,27 @@
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 ROLE_HOST = "host"
 ROLE_WORKER = "worker"
 ROLE_COMPUTE = "compute"
+
+
+def writeragent_api_module() -> ModuleType | None:
+    """The generated ``writeragent_api`` proxy module, or ``None`` when this build omits it.
+
+    LibrePy and the compute bundle omit the proxy. Callers treat ``None`` as
+    no domain scoping and no script API catalog.
+    """
+    try:
+        import plugin.scripting.writeragent_api as api
+    except ImportError:
+        return None
+    return api
 
 _process_role: str | None = None
 

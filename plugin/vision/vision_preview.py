@@ -10,7 +10,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Callable
 
 from plugin.chatbot.module_config_dialog import PreviewImage
-from plugin.doc.compound_undo import undo_unavailable_user_message
+from plugin.doc.compound_undo import undo_unavailable_user_text
 from plugin.doc.visual_helpers import no_image_selected_error
 from plugin.framework.doc_type import is_draw
 from plugin.framework.errors import ToolExecutionError, best_effort
@@ -161,9 +161,10 @@ def run_vision_insert(
             try:
                 outcomes.append(main.call(_insert_one))
             except ToolExecutionError as exc:
-                if exc.code == "UNDO_UNAVAILABLE":
+                msg = undo_unavailable_user_text(exc)
+                if msg is not None:
                     # The dialog shows str(exc); the agent-facing UNDO text carries model instructions.
-                    raise ToolExecutionError(undo_unavailable_user_message(), code="UNDO_UNAVAILABLE") from exc
+                    raise ToolExecutionError(msg, code="UNDO_UNAVAILABLE") from exc
                 raise
 
     note = source_image_note(outcomes)

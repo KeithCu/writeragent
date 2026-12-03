@@ -1598,7 +1598,7 @@ def test_samples_section_excluded_for_none_and_librepy():
         "com.sun.star.drawing.DrawingDocument",
     ):
         doc = _mock_doc_for_service(service_name)
-        with patch("plugin.scripting.host_rpc.writeragent_api_module", return_value=None), patch(
+        with patch("plugin.scripting.host_tool_call.writeragent_api_module", return_value=None), patch(
             "plugin.framework.config.get_config", side_effect=lambda k: {} if k == "saved_python_scripts" else ""
         ), patch("plugin.framework.config.save"):
             assert supports_samples_manual(doc) is False

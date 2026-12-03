@@ -12,7 +12,7 @@ import uno
 
 from plugin.framework.uno_listeners import BaseActionListener
 from plugin.framework.uno_context import get_active_document
-from plugin.doc.compound_undo import undo_unavailable_user_message
+from plugin.doc.compound_undo import undo_unavailable_user_text
 from plugin.framework.config import get_config, save
 from plugin.framework.errors import ToolExecutionError, best_effort, resolve_exception_message
 from plugin.chatbot.dialogs import (
@@ -183,8 +183,9 @@ def _apply_latex_to_writer(
                 doc, ctx, lambda: insert_writer_math_formula(doc, view_cursor, starmath, display_block=display_block)
             )
         except ToolExecutionError as exc:
-            if exc.code == "UNDO_UNAVAILABLE":
-                return False, undo_unavailable_user_message()
+            msg = undo_unavailable_user_text(exc)
+            if msg is not None:
+                return False, msg
             raise
         save({"last_latex_input": latex, "last_latex_display_block": display_block})
         msg = _("Formula inserted.")
