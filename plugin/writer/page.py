@@ -1075,9 +1075,14 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
             text_obj = style.getPropertyValue(text_prop)
             if not text_obj:
                 raise RuntimeError(f"Could not retrieve text object for {region} on style '{style_name}'.")
-            lost = uno_read(lambda: _scan_region_content(ctx.doc, text_obj), _empty_scan())[
-                "unrestorable_fields"
-            ]
+            # Only the field walk is needed here; it fills *scan* in place, so fields found before
+            # a read failure still produce the warning below.
+            scan = _empty_scan()
+            uno_read(
+                lambda: _scan_xtext(ctx.doc, text_obj, TrackedDeletions(ctx.doc).state_at(text_obj), scan, []),
+                0,
+            )
+            lost = scan["unrestorable_fields"]
 
             def write() -> WriteReport:
                 raise_if_pending_changes_untracked(

@@ -2852,3 +2852,43 @@ def test_search_not_found_note_uses_caller_subject_and_caps_kinds_separately():
     assert "field (shown as 'A')" in resp["message"]
     assert "use search_text for the text on one side of the field." in resp["message"]
     assert "old_content" not in resp["message"]
+
+
+def test_iter_miss_anchors_counts_comments_toward_field_cap():
+    from plugin.writer.search import _MISS_ANCHOR_SCAN_LIMIT, _iter_miss_anchors
+
+    class _Field:
+        def __init__(self, is_comment: bool) -> None:
+            self._is_comment = is_comment
+
+        def supportsService(self, name: str) -> bool:
+            return self._is_comment and name == "com.sun.star.text.textfield.Annotation"
+
+    class _Enum:
+        def __init__(self, items: list[_Field]) -> None:
+            self._it = iter(items)
+            self._peek: list[_Field] = []
+            self.next_calls = 0
+
+        def hasMoreElements(self) -> bool:
+            if self._peek:
+                return True
+            try:
+                self._peek.append(next(self._it))
+                return True
+            except StopIteration:
+                return False
+
+        def nextElement(self) -> _Field:
+            self.next_calls += 1
+            return self._peek.pop()
+
+    items = [_Field(True) for _idx in range(_MISS_ANCHOR_SCAN_LIMIT + 50)] + [_Field(False)]
+    enum = _Enum(items)
+    doc = MagicMock()
+    doc.getFootnotes.return_value.getCount.return_value = 0
+    doc.getEndnotes.return_value.getCount.return_value = 0
+    doc.getTextFields.return_value.createEnumeration.return_value = enum
+
+    assert list(_iter_miss_anchors(doc)) == []
+    assert enum.next_calls <= _MISS_ANCHOR_SCAN_LIMIT

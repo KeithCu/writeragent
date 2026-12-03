@@ -572,19 +572,19 @@ _MISS_ANCHOR_SCAN_LIMIT = 200
 
 
 def _iter_miss_anchors(doc: Any) -> Iterator[tuple[str, Any]]:
-    """Yield ``(kind, uno_obj)`` for footnotes, endnotes, and non-comment text fields, capped per kind."""
+    """Yield ``(kind, uno_obj)`` for footnotes, endnotes, and non-comment text fields.
+
+    Each kind is capped at ``_MISS_ANCHOR_SCAN_LIMIT``; the field cap counts every
+    enumerated field, comments included.
+    """
     for kind, getter in (("footnote", doc.getFootnotes), ("endnote", doc.getEndnotes)):
         notes = getter()
         for idx in range(min(notes.getCount(), _MISS_ANCHOR_SCAN_LIMIT)):
             yield kind, notes.getByIndex(idx)
-    fields = (
-        fld
-        for fld in iter_elements(doc.getTextFields().createEnumeration())
+    for fld in islice(iter_elements(doc.getTextFields().createEnumeration()), _MISS_ANCHOR_SCAN_LIMIT):
         # LibreOffice search strips comment anchors (sw/source/core/crsr/findtxt.cxx lcl_CleanStr).
-        if not supports_service(fld, "com.sun.star.text.textfield.Annotation")
-    )
-    for fld in islice(fields, _MISS_ANCHOR_SCAN_LIMIT):
-        yield "field", fld
+        if not supports_service(fld, "com.sun.star.text.textfield.Annotation"):
+            yield "field", fld
 
 
 def _note_or_field_inside(

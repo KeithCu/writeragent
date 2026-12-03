@@ -809,7 +809,10 @@ class ApplyDocumentContent(ToolBase):
         )
         if outcome.mutate_error is not None:
             mutate_err = outcome.mutate_error
-            if isinstance(mutate_err, ToolExecutionError) and mutate_err.code == "TABLE_INSERT_FAILED":
+            if isinstance(mutate_err, ToolExecutionError) and mutate_err.code in (
+                "TABLE_INSERT_FAILED",
+                "HTML_IMPORT_FAILED",
+            ):
                 raise mutate_err
             log.error("apply_content: outline hyperlink update failed", exc_info=mutate_err)
             if outcome.deferred:

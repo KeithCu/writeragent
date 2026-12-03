@@ -13,6 +13,8 @@ does not require refuse-on-set. The remaining tests pin
 
 from __future__ import annotations
 
+import unittest.mock
+
 import uno
 
 from plugin.doc.text_helpers import iter_elements, iter_portions
@@ -1656,3 +1658,35 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
         if kind == "TextField"
     ]
     assert len(live_fields) == 1, live_fields
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_keeps_field_not_restored_when_shape_walk_fails_uno(ctx, doc):
+    """page_set_header_footer_text keeps FIELD_NOT_RESTORED even if the draw-page shape walk would fail."""
+    doc.getDocumentProperties().Description = "Matter 1234"
+    style, _ = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Ref ")
+    cur = footer.createTextCursor()
+    cur.gotoEnd(False)
+    footer.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.docinfo.Description"), False)
+    footer.insertString(cur, " p ", False)
+    pn = doc.createInstance("com.sun.star.text.textfield.PageNumber")
+    pn.setPropertyValue("SubType", uno.Enum("com.sun.star.text.PageNumberType", "CURRENT"))
+    footer.insertTextContent(cur, pn, False)
+    doc.getTextFields().refresh()
+
+    tctx = writer_services_tool_context(doc, ctx)
+    read_res = PageGetHeaderFooterText().execute(
+        tctx, style="Standard", region="footer", include_images=False
+    )
+    assert read_res.get("status") == "ok", read_res
+
+    with unittest.mock.patch("plugin.writer.page._region_shapes", side_effect=RuntimeError("shape read failed")):
+        set_res = _set_text(doc, ctx, "footer", read_res["content"])
+    assert set_res.get("status") == "ok", set_res
+    warnings = [w for w in (set_res.get("warnings") or []) if w.get("code") == "FIELD_NOT_RESTORED"]
+    assert len(warnings) == 1, set_res
+    assert "Matter 1234" in warnings[0].get("message", ""), warnings[0]
