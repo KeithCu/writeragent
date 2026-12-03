@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-And **`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that same out-of-process Python runtime powers a broad suite of productivity, scientific, document-automation, and search capabilities across **Calc, Writer, and Draw**. This document serves as a **high-level menu of choices** for Collabora PMs and developers—explaining what exists today, how `=PY()` and its data marshalling work, why `wa.*` exists, and which capabilities fit **Collabora Online** vs. **Collabora Office Classic**.
+**`=PY()` is only the tip of the iceberg.** In LibrePy and WriterAgent, that same out-of-process Python runtime powers a broad suite of productivity, scientific, document-automation, and search capabilities across **Calc, Writer, and Draw**. This document serves as a **high-level menu of choices** for Collabora PMs and developers—explaining what exists today, how `=PY()` and its data marshalling work, why `wa.*` exists, and which capabilities fit **Collabora Online** vs. **Collabora Office Classic**.
 
 ### At-a-Glance Feature Menu
 
