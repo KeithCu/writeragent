@@ -423,6 +423,10 @@ class EditorApi:
     def notify_run(self, code: str, session_id: str = "", mode: str = "", target: Any = None) -> None:
         self.notify_save(code, action="run", session_id=session_id, mode=mode, target=target)
 
+    def notify_stop_run(self, session_id: str = "", mode: str = "", target: Any = None) -> None:
+        session.remember_session({"session_id": session_id, "mode": mode, "target": target or {}})
+        _write_parent({"type": "stop_run"})
+
     def notify_save_script(self, code: str, session_id: str = "", mode: str = "", target: Any = None) -> None:
         self.notify_save(code, action="save", session_id=session_id, mode=mode, target=target)
 

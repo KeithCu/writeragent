@@ -1818,6 +1818,27 @@ def test_doc_has_tab_finds_shape_tab_and_skips_textless_shapes():
     assert _doc_has_tab(doc) is False
 
 
+def test_list_style_lookup_reported_named_and_auto():
+    from plugin.writer.html_export import _ListStyleLookup
+
+    rules = MagicMock()
+    rules.getPropertyValue.return_value = "defaultClauses"
+    num_fam = MagicMock()
+    num_fam.getElementNames.return_value = ("Clauses",)
+    num_fam.getByName.return_value.getPropertyValue.return_value = rules
+    families = MagicMock()
+    families.getByName.return_value = num_fam
+    model = MagicMock()
+    model.getStyleFamilies.return_value = families
+
+    lookup = _ListStyleLookup(model)
+    assert lookup.reported("Clauses", "defaultClauses") == ("Clauses", None)
+    assert lookup.reported("Clauses", "customList") == ("Clauses", "customList")
+    assert lookup.reported("Clauses", "") == ("Clauses", None)
+    assert lookup.reported("5012235", "auto1") == ("", "auto1")
+    families.getByName.assert_called_once_with("NumberingStyles")
+
+
 def test_para_char_bg_kinds_distinguishes_direct_highlight_from_shading_and_skips_inherited():
     from plugin.writer import html_export as hx
 

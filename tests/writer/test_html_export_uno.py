@@ -1771,20 +1771,18 @@ def test_numbered_list_with_struck_middle_item_uno(ctx: Any, doc: Any) -> None:
         range_html = re.sub(
             r"\n+", "\n", document_to_content(doc, ctx, scope="range", range_start=0, range_end=doc_len + 1)
         ).strip()
-        assert "Middle" not in full_html and "Middle" not in range_html
-        assert full_html.count("<ol>") == 1 and full_html.count("<li>") == 2, full_html
-        items = [
-            (
-                re.sub(r"<[^>]+>", "", lbl).strip(),
-                re.sub(r"<[^>]+>", "", body).replace("\xa0", "").strip(),
-            )
-            for lbl, body in re.findall(r"<li><p[^>]*>(<span[^>]*>[^<]*</span>)(.*?)</p></li>", full_html, re.DOTALL)
-        ]
-        assert items == [("1.", "First"), ("3.", "Third")], full_html
-        assert range_html == (
-            '<p data-lo-style="Standard">First</p>\n'
-            '<p data-lo-style="Standard">Third</p>'
-        ), range_html
+        for label, html in (("full", full_html), ("range", range_html)):
+            assert "Middle" not in html, (label, html)
+            assert html.count("<ol>") == 1 and html.count("<li>") == 2, (label, html)
+            assert 'data-lo-list="Numbering 123"' in html, (label, html)
+            items = [
+                (
+                    re.sub(r"<[^>]+>", "", lbl).strip(),
+                    re.sub(r"<[^>]+>", "", body).replace("\xa0", "").strip(),
+                )
+                for lbl, body in re.findall(r"<li><p[^>]*>(<span[^>]*>[^<]*</span>)(.*?)</p></li>", html, re.DOTALL)
+            ]
+            assert items == [("1.", "First"), ("3.", "Third")], (label, html)
     finally:
         doc.setPropertyValue("RecordChanges", False)
 

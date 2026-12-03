@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Iterator, Literal, NamedTuple
+from typing import Any, Iterator, Literal, NamedTuple, cast
 
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.framework.errors import DocumentDisposedError, best_effort, reraise_if_disposed, uno_read
-from plugin.framework.uno_context import lo_version_below, supports_service
+from plugin.framework.uno_context import lo_version_below, supports_service, uno_any
 from plugin.doc.text_helpers import (
     FAILED,
     DeletionState,
@@ -198,7 +198,7 @@ def source_style(model: Any, style_name: str, cache: dict[str, Any]) -> Any:
 # scratch clones there would evict live-document styles.
 _scratch_style_holds: dict[int, list[Any]] = {}
 # Scratch-document caches keyed by id(temp_doc), released together with style holds.
-_synced_scratch_styles: dict[int, set[str]] = {}
+_synced_scratch_styles: dict[int, set[tuple[str, str]]] = {}
 _synced_scratch_doc_props: set[int] = set()
 
 
@@ -212,6 +212,73 @@ def release_scratch_style_holds(temp_doc: Any) -> None:
     _scratch_style_holds.pop(doc_id, None)
     _synced_scratch_styles.pop(doc_id, None)
     _synced_scratch_doc_props.discard(doc_id)
+
+
+def is_list_rule(name: Any) -> bool:
+    """True when *name* is a Writer list numbering rule (non-empty and not ``"Outline"``).
+
+    Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``)
+    and ``sw/source/core/doc/number.cxx:83`` (``SwNumRule::GetOutlineRuleName``).
+    """
+    return isinstance(name, str) and bool(name) and name != "Outline"
+
+
+def copy_numbering_rules(src_rules: Any, dest_rules: Any) -> None:
+    """Copy level definitions from *src_rules* into *dest_rules* via ``replaceByIndex``.
+
+    Assigning a ``NumberingRules`` wrapper directly across documents copies the source's
+    internal ``SwNumRule`` including raw ``SwCharFormat*`` pointers (``unostyle.cxx:1733``);
+    copying each level's ``PropertyValue`` sequence lets the destination resolve or allocate
+    its own formats safely.
+    """
+    try:
+        count = min(int(src_rules.getCount()), int(dest_rules.getCount()))
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        return
+    for lvl in range(count):
+        def _copy_level(index: int = lvl) -> None:
+            props = tuple(src_rules.getByIndex(index))
+            uno.invoke(
+                dest_rules,
+                "replaceByIndex",
+                cast("Any", (index, uno_any("[]com.sun.star.beans.PropertyValue", props))),
+            )
+
+        best_effort(_copy_level, f"copy_numbering_rules: level {lvl} failed")
+
+
+def sync_numbering_style(src_doc: Any, dest_doc: Any, name: str) -> None:
+    """Create or update the scratch copy of numbering style *name* from *src_doc*, once per scratch document."""
+    synced = _synced_scratch_styles.setdefault(id(dest_doc), set())
+    key = ("NumberingStyles", name)
+    if key in synced:
+        return
+    synced.add(key)
+    try:
+        src_num_fam = src_doc.getStyleFamilies().getByName("NumberingStyles")
+        if not src_num_fam.hasByName(name):
+            return
+        dest_num_fam = dest_doc.getStyleFamilies().getByName("NumberingStyles")
+        if not dest_num_fam.hasByName(name):
+            clone = dest_doc.createInstance("com.sun.star.style.NumberingStyle")
+            dest_num_fam.insertByName(name, clone)
+            _hold_scratch_style(dest_doc, clone)
+        dest_style = dest_num_fam.getByName(name)
+        src_rules = src_num_fam.getByName(name).getPropertyValue("NumberingRules")
+        dest_rules = dest_style.getPropertyValue("NumberingRules")
+        copy_numbering_rules(src_rules, dest_rules)
+        dest_style.setPropertyValue("NumberingRules", dest_rules)
+    except Exception as exc:
+        reraise_if_disposed(exc)
+        log.debug("range export: failed to sync numbering style %r", name, exc_info=True)
+
+
+def _sync_style_list(src_doc: Any, dest_doc: Any, source: Any) -> None:
+    """Create or update the scratch copy of the list style that paragraph style *source* uses."""
+    para_num = uno_read(lambda: source.getPropertyValue("NumberingStyleName"), "")
+    if is_list_rule(para_num):
+        sync_numbering_style(src_doc, dest_doc, para_num)
 
 
 def _clone_missing_paragraph_style(
@@ -286,6 +353,8 @@ def _clone_missing_paragraph_style(
             reraise_if_disposed(exc)
             return False
 
+    _sync_style_list(src_doc, dest_doc, source)
+
     try:
         copy_direct_style_properties(source, clone)
     except Exception as exc:
@@ -320,7 +389,8 @@ def _clone_missing_paragraph_style(
     return True
 
 
-_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES
+_PAINTED_PARA_PROPERTIES: tuple[str, ...] = _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES
+_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = _PAINTED_PARA_PROPERTIES + ("NumberingStyleName",)
 
 
 def _sync_existing_paragraph_style(
@@ -335,15 +405,17 @@ def _sync_existing_paragraph_style(
     A blank scratch document carries factory values for built-in names like
     ``Standard`` and ``Text body``. Setting one half of a composite item (such as
     ``ParaTopMargin`` in ``RES_UL_SPACE``, ``sw/source/core/unocore/unomapproperties.hxx``)
-    materialises the other half from the scratch style; syncing the style and its
-    ancestors once per scratch document keeps inherited values aligned with *src_doc*.
+    materialises the other half from the scratch style; syncing the style, its
+    ancestors, and its list style (``NumberingStyleName``) once per scratch document
+    keeps inherited values and numbering aligned with *src_doc*.
     """
     if src_doc is None or src_doc is dest_doc or not name or name in _chain or len(_chain) >= 16:
         return
     synced = _synced_scratch_styles.setdefault(id(dest_doc), set())
-    if name in synced:
+    key = ("ParagraphStyles", name)
+    if key in synced:
         return
-    synced.add(name)
+    synced.add(key)
     try:
         src_family = src_doc.getStyleFamilies().getByName("ParagraphStyles")
         if not src_family.hasByName(name) or not dest_family.hasByName(name):
@@ -363,6 +435,8 @@ def _sync_existing_paragraph_style(
         reraise_if_disposed(exc)
     if parent:
         _sync_existing_paragraph_style(src_doc, dest_doc, dest_family, parent, _chain + (name,))
+
+    _sync_style_list(src_doc, dest_doc, source)
 
     for prop in _SYNCED_STYLE_PROPERTIES:
         try:
@@ -462,7 +536,7 @@ def paint_direct_formatting(
 
     def paint_paragraph() -> bool:
         para_cursor.gotoEndOfParagraph(True)
-        _copy_properties(para, para_cursor, _SYNCED_STYLE_PROPERTIES, style)
+        _copy_properties(para, para_cursor, _PAINTED_PARA_PROPERTIES, style)
         return True
 
     # Must run before any run hint exists, otherwise SwTextNode::SetAttr sees CharFormat hints
