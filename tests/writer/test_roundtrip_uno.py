@@ -1125,7 +1125,6 @@ _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be ma
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
-_TABLE_SELECTION = "TABLES-05: selection write-back recreates enclosed table as Table1 without table formatting"
 _RECORD_FULL_TRAILING_PARA = "[867] full_document write with Track Changes on leaves a trailing empty paragraph after Accept All"
 _RECORD_BLOCK_EXTRA_PARA = "[533] whole-paragraph replace with Track Changes on leaves an extra empty paragraph after Accept All"
 
@@ -1136,10 +1135,11 @@ _RECORD_BLOCK_EXTRA_PARA = "[533] whole-paragraph replace with Track Changes on 
 #   word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes,
 #   comments_point_and_range, range_bookmark_xref, fields_date_page_user, page_breaks_seven.
 # edit3: word_sections_docx, page_breaks_seven.
-# span: word_contract_docx, word_sections_docx, word_shapes_docx, word_content_controls_docx,
-#   list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, comments_point_and_range,
-#   range_bookmark_xref, fields_date_page_user, frame_as_and_at_char, page_breaks_seven,
-#   sections_plain_hidden_lead, toc_in_middle.
+# span: table, table_rich_heading, table_number_formula, table_merged_header,
+#   table_nested_and_multipar, word_contract_docx, word_sections_docx, word_shapes_docx,
+#   word_bidi_docx, word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end,
+#   ten_footnotes, comments_point_and_range, range_bookmark_xref, fields_date_page_user,
+#   frame_as_and_at_char, page_breaks_seven, sections_plain_hidden_lead, toc_in_middle.
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1213,15 +1213,9 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("empty_list_item", "span"): "LISTS-11: an empty list item gains a space on span write",
     ("frame_in_list_item", "span"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
     ("image_at_char", "span"): "FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph",
-    ("table", "span"): _TABLE_SELECTION,
     ("word_legal_headings_docx", "span"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write",
     ("word_run_features_docx", "span"): "CHARACTER-01: selection write drops Word character styles and run properties",
-    ("word_bidi_docx", "span"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
-    ("table_rich_heading", "span"): _TABLE_SELECTION,
-    ("table_number_formula", "span"): _TABLE_SELECTION,
-    ("table_merged_header", "span"): _TABLE_SELECTION,
-    ("table_nested_and_multipar", "span"): _TABLE_SELECTION,
     ("custom_shape_text", "span"): "FRAMES-01: selection write drops CustomShape anchored to paragraph 2",
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
