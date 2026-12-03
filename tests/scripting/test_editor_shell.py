@@ -957,3 +957,30 @@ def test_editor_shell_run_button_is_stop_until_reply_and_stop_sends_stop_run(rep
         "stop_run",
     ]
     assert out["runLabel"] == "Run"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize(
+    "save_reply",
+    [
+        '{type: "saved", action: "save", session_id: "s1", status_ok_text: "Script saved."}',
+        '{type: "error", action: "save", session_id: "s1", message: "No script is selected."}',
+    ],
+    ids=["save-ok", "save-error"],
+)
+def test_editor_shell_save_during_run_keeps_stop_button_until_run_reply(save_reply: str) -> None:
+    out = _run_shell_scenario(
+        f"""
+        await deliver({{type: "load", mode: "run_script", code: "x = 1", session_id: "s1"}});
+        el("btn-run").click();
+        el("btn-save").click();
+        await deliver({save_reply});
+        sent.push({{labelAfterSave: el("btn-run").textContent}});
+        await deliver({{type: "saved", action: "run", session_id: "s1", status_ok_text: "Script executed successfully."}});
+        sent.push({{labelAfterRun: el("btn-run").textContent, statusAfterRun: el("status").value}});
+        """
+    )
+    assert out["sent"][-2:] == [
+        {"labelAfterSave": "Stop"},
+        {"labelAfterRun": "Run", "statusAfterRun": "Status: Script executed successfully."},
+    ]

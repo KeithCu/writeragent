@@ -375,8 +375,8 @@ def main(resolution: float = RESOLUTION) -> dict[str, object]:
             except Exception as cleanup_exc:
                 print(f"Cleanup failed: {cleanup_exc}")
 
-    summary = wa.shape.get_summary()
-    top_level = [{k: v for k, v in dict(shape).items() if k != "children"} for shape in summary["shapes"]]
+    summary = wa.shape.get_summary(top_level_only=True)
+    top_level = [dict(shape) for shape in summary["shapes"]]
 
     return {
         "resolution": resolution,

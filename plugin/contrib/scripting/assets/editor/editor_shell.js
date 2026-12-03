@@ -335,7 +335,9 @@
                   // stamp later messages with the ended id.
                   continue;
                 }
-                setRunButtonRunning(false);
+                if (!msg.action || msg.action === "run") {
+                  setRunButtonRunning(false);
+                }
                 setSavePendingLoad(false);
                 var dataInput = getDataBindingInput();
                 var plainBox = getPlainTextCheckbox();
@@ -366,7 +368,9 @@
                   editor.setMarkers(msg.markers);
                 }
               } else if (msg.type === "error") {
-                setRunButtonRunning(false);
+                if (!msg.action || msg.action === "run") {
+                  setRunButtonRunning(false);
+                }
                 setSavePendingLoad(false);
                 setStatus(formatErrorMessage(msg), "error");
                 if (editor && Array.isArray(msg.markers)) {
