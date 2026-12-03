@@ -1078,7 +1078,7 @@ _ERROR_FIX_HINTS: tuple[tuple[str, str], ...] = (
     ),
 )
 
-_BLOCKED_IMPORT_RE = re.compile(r"^Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed\.")
+_BLOCKED_IMPORT_RE = re.compile(r"^Import (?:of|from) ([A-Za-z_][\w.]*) is not allowed(?: on line \d+)?\.")
 
 
 def _matches_module(name: str, modules: tuple[str, ...] | frozenset[str] | set[str]) -> bool:
