@@ -18,7 +18,6 @@ from plugin.writer.xhtml_style_postprocess import (
     encode_xhtml_id,
     parse_fodt_autostyles,
     parse_fodt_para_line_through,
-    parse_fodt_text_line_through,
     parse_fodt_text_line_through_sets,
     parse_style_block,
     xhtml_has_text_autostyle,
@@ -1899,7 +1898,7 @@ def test_fodt_text_line_through_inlined_across_css_variants():
   </style:style>
  </office:automatic-styles>
 </office:document>"""
-    lt = parse_fodt_text_line_through(fodt)
+    lt = parse_fodt_text_line_through_sets(fodt)[0]
     assert lt == {"T1", "T2"}
 
     xhtml = (
@@ -1938,7 +1937,7 @@ def test_fodt_named_character_style_line_through_inlined():
   <style:style style:name="T1" style:family="text" style:parent-style-name="Strike_20_Char"/>
  </office:automatic-styles>
 </office:document>"""
-    lt = parse_fodt_text_line_through(fodt)
+    lt = parse_fodt_text_line_through_sets(fodt)[0]
     assert {"Strike_20_Char", "Strike_Dot", "Child_20_Strike", "T1"} <= lt
     assert "Unstruck_20_Child" not in lt
 
@@ -1958,6 +1957,50 @@ def test_fodt_named_character_style_line_through_inlined():
     assert '<span style="text-decoration:line-through">c</span>' in out, out
     assert "<span>d</span>" in out, out
     assert '<span style="text-decoration:line-through">e</span>' in out, out
+
+
+def test_fodt_inherited_no_line_through_on_character_style():
+    fodt = """<office:document>
+ <office:styles>
+  <style:style style:name="Clear" style:family="text">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
+  <style:style style:name="Child" style:family="text" style:parent-style-name="Clear"/>
+ </office:styles>
+ <office:automatic-styles>
+  <style:style style:name="P1" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+ </office:automatic-styles>
+</office:document>"""
+    text_lt, text_no_lt = parse_fodt_text_line_through_sets(fodt)
+    assert "Child" in text_no_lt
+    para_lt = parse_fodt_para_line_through(fodt)
+
+    xhtml = (
+        "<html><head><style></style></head>"
+        '<body><p class="paragraph-P1">a <span class="text-Child">kid</span></p></body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        text_line_through=text_lt,
+        text_no_line_through=text_no_lt,
+        para_line_through=para_lt,
+    )
+    assert '<span style="text-decoration:none">kid</span>' in out, out
+
+
+def test_fodt_no_line_through_preserves_other_decoration():
+    xhtml = (
+        "<html><head><style>.text-T1 { text-decoration:underline; }</style></head>"
+        '<body><p class="paragraph-P1">a <span class="text-T1">ul</span></p></body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        text_no_line_through={"T1"},
+        para_line_through={"P1"},
+    )
+    assert '<span style="text-decoration:none; text-decoration:underline">ul</span>' in out, out
 
 
 def test_fodt_para_autostyle_line_through_inlined():
@@ -1981,7 +2024,7 @@ def test_fodt_para_autostyle_line_through_inlined():
  </office:automatic-styles>
 </office:document>"""
     plt = parse_fodt_para_line_through(fodt)
-    assert plt == {"P1", "P2"}
+    assert plt == {"P1", "P2", "StrikePara"}
     text_lt, text_no_lt = parse_fodt_text_line_through_sets(fodt)
     assert text_no_lt == {"T2"}
 
@@ -2009,6 +2052,35 @@ def test_fodt_para_autostyle_line_through_inlined():
     assert '<p style="text-decoration:line-through" data-lo-style="StrikePara">list</p>' in out, out
     assert '<p style="text-decoration:line-through">cell</p>' in out, out
     assert '<p data-lo-style="StrikePara">live <span>plain</span></p>' in out, out
+
+
+def test_fodt_named_para_line_through_resets_child_span():
+    fodt = """<office:document>
+ <office:styles>
+  <style:style style:name="StrikePara" style:family="paragraph" style:parent-style-name="Standard">
+   <style:text-properties style:text-line-through-style="solid"/>
+  </style:style>
+ </office:styles>
+ <office:automatic-styles>
+  <style:style style:name="T2" style:family="text">
+   <style:text-properties style:text-line-through-style="none"/>
+  </style:style>
+ </office:automatic-styles>
+</office:document>"""
+    plt = parse_fodt_para_line_through(fodt)
+    text_lt, text_no_lt = parse_fodt_text_line_through_sets(fodt)
+    xhtml = (
+        "<html><head><style></style></head>"
+        '<body><p class="paragraph-StrikePara">b <span class="text-T2">kid</span></p></body></html>'
+    )
+    out = xhtml_to_semantic_html(
+        xhtml,
+        text_line_through=text_lt,
+        text_no_line_through=text_no_lt,
+        para_line_through=plt,
+        paragraph_styles=["Standard", "StrikePara"],
+    )
+    assert '<p data-lo-style="StrikePara">b <span style="text-decoration:none">kid</span></p>' in out, out
 
 
 def test_fodt_paragraph_background_vs_text_highlight():

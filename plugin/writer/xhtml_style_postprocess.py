@@ -441,7 +441,7 @@ def _has_line_through(
     name: str,
     own_lt: dict[str, bool],
     parents: dict[str, str],
-) -> bool:
+) -> bool | None:
     seen: set[str] = set()
     cur: str | None = name
     while cur and cur not in seen:
@@ -450,7 +450,7 @@ def _has_line_through(
         if own is not None:
             return own
         cur = parents.get(cur)
-    return False
+    return None
 
 
 def _parse_fodt_line_through_sets(
@@ -496,11 +496,14 @@ def _parse_fodt_line_through_sets(
     struck: set[str] = set()
     unstruck: set[str] = set()
     for style_name in candidates:
-        if _has_line_through(style_name, own_lt, parents):
+        # Three states: struck (True), explicitly unstruck via own or inherited value (False),
+        # or unspecified (None), which keeps inheriting the paragraph's strike.
+        resolved = _has_line_through(style_name, own_lt, parents)
+        if resolved:
             struck.add(style_name)
             if include_named:
                 struck.add(style_name.translate(_STYLE_CLASS_TRANS))
-        elif own_lt.get(style_name) is False:
+        elif resolved is False:
             unstruck.add(style_name)
             if include_named:
                 unstruck.add(style_name.translate(_STYLE_CLASS_TRANS))
@@ -518,24 +521,18 @@ def parse_fodt_text_line_through_sets(fodt: str) -> tuple[set[str], set[str]]:
     return _parse_fodt_line_through_sets(fodt, family="text", include_named=True)
 
 
-def parse_fodt_text_line_through(fodt: str) -> set[str]:
-    """Return text style names (automatic ``T*`` and named character styles) whose FODT sets line-through."""
-    # crosshair: off
-    return parse_fodt_text_line_through_sets(fodt)[0]
-
-
 def parse_fodt_para_line_through(fodt: str) -> set[str]:
-    """Return automatic paragraph style names (e.g. ``{"P1"}``) whose FODT sets line-through.
+    """Return automatic and named paragraph style names (e.g. ``{"P1", "StrikePara"}``) whose FODT sets line-through.
 
     Same ``odf2xhtml`` omission as ``parse_fodt_text_line_through_sets``
     (``style_mapping_css.xsl:265``): paragraph-level strikethrough is dropped from CSS.
     """
     # crosshair: off
-    return _parse_fodt_line_through_sets(fodt, family="paragraph", include_named=False)[0]
+    return _parse_fodt_line_through_sets(fodt, family="paragraph", include_named=True)[0]
 
 
 def _merge_no_line_through_css(css: str) -> str:
-    """Emit ``text-decoration:none`` when no other decoration is present, cancelling a struck parent block."""
+    """Emit ``text-decoration:none`` to cancel a struck parent block, keeping any other decoration after it."""
     # crosshair: off
     m = _TEXT_DECORATION_DECL_RE.search(css)
     if m is None:
@@ -543,7 +540,7 @@ def _merge_no_line_through_css(css: str) -> str:
     val = m.group(3).strip()
     if val.lower().startswith("none"):
         return f"{css[:m.start(3)]}none{css[m.end(3):]}"
-    return css
+    return f"text-decoration:none; {css}"
 
 
 def _merge_line_through_css(css: str) -> str:
@@ -1702,15 +1699,12 @@ class _SemanticTransformer(HtmlPassthroughParser):
         raw = _strip_class_names(raw, strip_all=in_list)
         if in_list:
             raw = _LIST_INDENT_STYLE_RE.sub("", raw)
-        if (
-            raw_suffix is not None
-            and not self._is_named_style(raw_suffix)
-            and raw_suffix in self._para_line_through
-        ):
-            # Emit as inline style rather than data-lo-para so StarWriter import re-applies it on write-back, matching spans.
-            raw = _inject_line_through_style(raw)
-            if self._block_stack:
-                self._block_stack[-1].struck = True
+        if raw_suffix is not None and raw_suffix in self._para_line_through:
+            self._block_stack[-1].struck = True
+            if not self._is_named_style(raw_suffix):
+                # Emit as inline style rather than data-lo-para for automatic styles so StarWriter
+                # import re-applies it on write-back; named styles already carry it via data-lo-style.
+                raw = _inject_line_through_style(raw)
         if token:
             raw = inject_attr(raw, ' data-lo-style="%s"' % _html.escape(token, quote=True))
         if para_css:
