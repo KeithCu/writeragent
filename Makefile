@@ -240,7 +240,7 @@ help:
 	@echo "  make check-ext              Verify extension is registered"
 	@echo "  make set-config             List all config keys"
 	@echo "  make test                   Run incremental typecheck + incremental pytest + incremental UNO tests"
-	@echo "  make test-bot               Incremental pytest on changed files, then the branch's added/modified UNO tests via isolated uno-probe.sh (skipped if the probe is absent)"
+	@echo "  make test-bot               Incremental pytest on changed files, then the branch's added/modified UNO tests via isolated uno-probe.sh (skipped if the probe is absent; sets WRITERAGENT_ROUNDTRIP_FULL=1)"
 	@echo "  make test-full              Run typecheck (typecheck-full in CI), full pytest + LO tests + excel-py-roundtrip"
 	@echo "  make pytest                 Unit pytest only (xdist -n auto; PYTEST_WORKERS=0 for serial)"
 	@echo "  WRITERAGENT_CI_DEBUG=1      Opt-in hang diagnostics (nodeid trail, faulthandler, --max-worker-restart=0)"
@@ -735,7 +735,7 @@ test-bot: proxy-stubs
 	rc=$$?; if [ $$rc -eq 10 ]; then $(MAKE) pytest; rc=$$?; fi; \
 	if [ $$rc -ne 0 ]; then exit $$rc; fi
 	@echo "=== test-bot (branch UNO tests, isolated) ==="
-	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
+	@UNO_PROBE="$(UNO_PROBE)" PYTHONUNBUFFERED=1 WRITERAGENT_ROUNDTRIP_FULL=1 $(NICE) "$(PYTHON)" $(SCRIPTS)/test_bot_uno.py
 
 # Dev-only OpenAI-compatible stub (not MCP: 18766, not 8765/18765). See docs/chat/rich-text-control-sidebar.md
 mock-llm:
@@ -759,8 +759,7 @@ test-uno-full: proxy-stubs _check-lo-python
 	# needs the checkout interpreter (matplotlib); VIRTUAL_ENV is stripped below.
 	$(NICE) "$(PYTHON)" "$(SCRIPTS)/lo_paths.py" run-lo-python --python "$(LO_PYTHON)" -- -u -m plugin.testing_runner $(FILTER); EXIT_CODE=$$?; $(MAKE) -C "$(PROJECT_ROOT)" lo-kill; exit $$EXIT_CODE
 
-# Default UNO runs use one smoke fixture per Writer round-trip operation.
-# This target runs every Case in tests/writer/test_roundtrip_uno.py.
+# Default CI skips the identity matrix; this target runs every Case.
 test-roundtrip:
 	WRITERAGENT_ROUNDTRIP_FULL=1 $(MAKE) test-uno-full FILTER=tests/writer/test_roundtrip_uno.py
 

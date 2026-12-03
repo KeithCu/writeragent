@@ -11,7 +11,8 @@ Two entry points:
   edited paragraph's text for ``"edit3"`` and ``"plain"``). Returns the number of write-backs run
   (0 when *op* does not apply or hits a documented product guard that leaves the document intact).
 - ``@roundtrip`` decorates a ``@with_native_doc("writer")`` test to run ``assert_roundtrip`` on the
-  document's final state.
+  document's final state when ``WRITERAGENT_ROUNDTRIP_FULL=1``; otherwise the wrapped test still
+  runs and the extra pass is skipped.
 
 Normalisations (and nothing else):
 - ``ListId`` is mapped to its order-of-first-appearance ordinal because write-backs generate new ids.
@@ -34,6 +35,7 @@ import copy
 import functools
 import html as html_mod
 import math
+import os
 import re
 from collections.abc import Callable
 from typing import Any, Literal
@@ -1051,6 +1053,8 @@ def assert_roundtrip(
 def roundtrip(test: Callable[..., None]) -> Callable[[Any, Any], None]:
     """Decorator under ``@with_native_doc("writer")`` that asserts ``full`` round-trip after the test.
 
+    The extra pass runs only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
+    ``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). The wrapped test still runs.
     Projects to ``wide=False`` so existing feature tests outside ``test_roundtrip_uno.py`` keep
     their original body-level contract while full structural gaps remain tracked in ``XFAILS``.
     """
@@ -1058,6 +1062,7 @@ def roundtrip(test: Callable[..., None]) -> Callable[[Any, Any], None]:
     @functools.wraps(test)
     def wrapper(ctx: Any, doc: Any) -> None:
         test(ctx=ctx, doc=doc)
-        assert_roundtrip(ctx, doc, wide=False)
+        if os.environ.get("WRITERAGENT_ROUNDTRIP_FULL") == "1":
+            assert_roundtrip(ctx, doc, wide=False)
 
     return wrapper
