@@ -132,6 +132,7 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
         "Authorization is required for this endpoint.",
         "Authorization: failed",
         "passwordless=true max_tokens=1024 tokenizer=cl100k model=latest",
+        "has_password=true password=null token=none",
         "if password == 'expected':",
     ]
     for text in cases:
@@ -152,7 +153,13 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
             "tok-999",
             '{"error": "Proxy-Authorization: Bearer <redacted>\\nfailed"}',
         ),
+        ("Authorization=Bearer sk-abcdef123", "sk-abcdef123", "Authorization=<redacted> <redacted>"),
         ("password=hunter2", "hunter2", "password=<redacted>"),
+        (
+            "npx server --password=hunter2 --api-key=sk-abcdef123 -token=tok1",
+            "hunter2",
+            "npx server --password=<redacted> --api-key=<redacted> -token=<redacted>",
+        ),
         (
             "Connecting user=alice db_password=s3cr3t, host=localhost; api_key=sk-99",
             "s3cr3t",
@@ -163,6 +170,14 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
             "my pass",
             'auth failed (password="<redacted>")',
         ),
+        (
+            r'{"cmd": "mysql password=\"s3cr3t\" --host=db"}',
+            "s3cr3t",
+            r'{"cmd": "mysql password=\"<redacted>\" --host=db"}',
+        ),
+        ('password="abc', "abc", 'password="<redacted>'),
+        ("see ?password=abc and password=def", "abc", "see ?password=<redacted> and password=<redacted>"),
+        ("see https://h/x?q=1&password=abc and password=def", "abc", "see https://h/x and password=<redacted>"),
     ],
 )
 def test_redact_log_text_bearer_and_bare_kv(raw: str, hidden: str, expected: str) -> None:

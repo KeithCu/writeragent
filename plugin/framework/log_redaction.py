@@ -87,32 +87,42 @@ _CLOSING_QUOTE_RES = {
     "'": re.compile(r"(?<!\\)(\\*)'"),
 }
 _AFTER_VALUE_RE = re.compile(r"""\s*(?:[,}\])"']|\\n|$)""")
+# Stop at delimiters, quotes, backslashes, and < > so JSON/repr closers survive and <redacted> stays idempotent.
 _BEARER_HEADER_RE = re.compile(
-    r"""\b(Authorization\s*:\s*Bearer\s+)([^\s,;'"\\<>\]})]+)""",
+    r"""\b(Authorization\s*[:=]\s*Bearer\s+)([^\s,;'"\\<>\]})]+)""",
     re.IGNORECASE,
 )
-# Bare key=value pairs (skipping URL query params preceded by ? or & and comparisons like ==).
+# Bare key=value pairs: skip URL query params (? or &), comparisons ((?!=)), and non-secret literals.
+# The value class stops at delimiters, quotes, backslashes, and < > for idempotence on <redacted>.
 _BARE_SECRET_KV_RE = re.compile(
-    r"""(?<![a-zA-Z0-9_.\-?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})(?<![=!<>])=(?!=)(?:(["'])([^"'\n]*)\2|([^\s,;'"\\<>\]})]+))"""
+    r"""(?<![a-zA-Z0-9_.?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})=(?!=)(?:(\\*)(["'])(?:\\.|[^\n])*?(\2\3|$)|([^\s,;'"\\<>\]})]+))"""
 )
+_NON_SECRET_LITERALS = frozenset({"true", "false", "none", "null"})
 
 
 def _mask_bare_secret_kv(match: re.Match[str]) -> str:
     key = match.group(1)
     if not is_secret_key(key):
         return match.group(0)
-    quote = match.group(2) or ""
-    return f"{key}={quote}{LOG_REDACT_SECRET_PLACEHOLDER}{quote}"
+    unquoted = match.group(5)
+    if unquoted is not None and unquoted.lower() in _NON_SECRET_LITERALS:
+        return match.group(0)
+    escape = match.group(2) or ""
+    quote = match.group(3) or ""
+    closing = match.group(4) or ""
+    return f"{key}={escape}{quote}{LOG_REDACT_SECRET_PLACEHOLDER}{closing}"
 
 
 def redact_secret_pairs_in_text(text: str) -> str:
     """Mask secret-named key/value pairs and unquoted Bearer headers in log text.
 
+    Log lines hold tool arguments as text (raw argument strings, sub-agent replay
+    messages, error text), where redact_sensitive_payload_for_log cannot see the keys.
     Handles JSON/Python-repr pairs at any escape depth, unquoted ``Authorization: Bearer <tok>``
     headers, and bare ``key=value`` pairs (such as ``password=value``). Separate from
     redact_sensitive_payload_for_log because approval cards round-trip that function's output
     through restore_masked, so a partly masked string could be sent to the remote server.
-    An unterminated quoted value is masked to the end of the text.
+    An unterminated quoted value is masked to the end of the text (or line for bare pairs).
     """
     if not _SECRET_KEY_WORD_RE.search(text):
         return text
