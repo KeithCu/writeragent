@@ -161,6 +161,8 @@ def html_to_plain_text(html_string: str) -> str:
 
     Paragraphs, headings, list items, and table elements are separated by newlines;
     line breaks (<br>) emit a newline. Intra-block whitespace collapses to a single space.
+    Drops export-only artifacts (list labels, ruby, ``[ANNOTATION: ...]`` spans) because
+    they are not part of the paragraph text that search and anchors match.
     """
     if not html_string:
         return ""
@@ -3546,8 +3548,9 @@ def _replace_whole_paragraphs(
             # paragraph from the predecessor, and CallParser reads GetParaAttr from the import target.
             with record_changes.record_changes(model, False):
                 _restore_paragraph_format(model, cursor, fmt)
-                # Unlike kept_char (language + uniform font for the import target), lcl_RstAttr
-                # clears every node-level Char* attribute on the struck paragraph.
+                # The preserving setter keeps only what is on the node now. AppendRedline's
+                # lcl_CopyStyle already cleared node-level Char*, so the values captured before
+                # the delete are written back here.
                 char_items = [(n, v) for n, v in fmt.items() if n.startswith("Char")]
                 if char_items:
                     struck = text_obj.createTextCursorByRange(cursor.getStart())

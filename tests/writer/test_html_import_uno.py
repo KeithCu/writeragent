@@ -7164,3 +7164,48 @@ def test_recorded_partial_block_replace_in_numbered_clause_keeps_numbering_uno(
         ("2.", "Second clause text here"),
         ("3.", "Third clause"),
     ], _labels()
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_previous_shape_replace_preserves_struck_style_and_italic_run_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """A recorded previous-shape replace restores the struck paragraph's style and direct italic run."""
+    tctx = native_writer_tool_context(doc, ctx)
+    seed_styled_body(
+        doc,
+        [
+            ("Heading 1", "First heading"),
+            ("Text body", "Struck body text"),
+        ],
+    )
+    paras = body_paragraphs(doc.getText())
+    assert len(paras) == 2
+    cur = doc.getText().createTextCursorByRange(paras[1].getStart())
+    cur.goRight(len("Struck "), False)
+    cur.goRight(len("body"), True)
+    cur.setPropertyValue("CharPosture", ITALIC)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="Struck body text",
+            content="<p>Replacement text</p>",
+        )
+        assert res.get("status") == "ok", res
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    assert doc.getRedlines().getCount() > 0
+    paras_after = body_paragraphs(doc.getText())
+    struck_para = paras_after[1]
+    assert struck_para.getPropertyValue("ParaStyleName") == "Text body"
+    portions = [
+        (p.getString(), p.getPropertyValue("CharPosture"))
+        for p in iter_elements(struck_para.createEnumeration())
+        if p.getString()
+    ]
+    assert ("body", ITALIC) in portions, portions
