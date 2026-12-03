@@ -1082,10 +1082,6 @@ CASES: tuple[Case, ...] = (
 # --- Strict xfail table keyed (fixture, op) -> single finding id -----------
 # Old master xfails without a dedicated finding id keep their plain-words reason with no id.
 
-_OP_XFAIL: dict[RoundTripOp, str] = {
-    "span": "a selection that ends inside a paragraph splits that paragraph",
-}
-
 _IMAGE_SPACING = "a paragraph holding an image is written back with a 0.5 cm bottom margin"
 _ADJACENT_IDS = "adjacent lists with separate list ids are written back as one list"
 _PARA_WIDE_CHAR = "formatting over a whole paragraph reads back only in data-lo-para, which writes do not apply"
@@ -1103,6 +1099,7 @@ _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be ma
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
+_TABLE_SELECTION = "TABLES-05: selection write-back recreates enclosed table as Table1 without table formatting"
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
@@ -1111,6 +1108,10 @@ _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty pa
 #   word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes,
 #   comments_point_and_range, range_bookmark_xref, fields_date_page_user, page_breaks_seven.
 # edit3: word_sections_docx, page_breaks_seven.
+# span: word_contract_docx, word_sections_docx, word_shapes_docx, word_content_controls_docx,
+#   list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes, comments_point_and_range,
+#   range_bookmark_xref, fields_date_page_user, frame_as_and_at_char, page_breaks_seven,
+#   sections_plain_hidden_lead, toc_in_middle.
 XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1132,7 +1133,6 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("superscript", "search"): _SUPER,
     ("adjacent_list_ids", "search"): _ADJACENT_IDS,
     ("unnumbered_entry", "search"): "unnumbered list entry duplicates previous item on block search write",
-    ("image_in_list_item", "search"): "FRAMES-02: image in list item adds an extra blank paragraph on block write",
     ("word_legal_headings_docx", "search"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "search"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "search"): "CHARACTER-02: run language and hidden text are dropped on block write",
@@ -1158,10 +1158,8 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     ("ten_footnotes", "edit3"): _OLD_NOT_FOUND,
     ("custom_shape_text", "edit3"): "FRAMES-01: multi-block write drops CustomShape anchored to paragraph 2",
     ("text_spaces_and_tabs", "edit3"): "multi-block search strips leading spaces from start anchor and adds an empty paragraph",
-    ("text_escapes_and_breaks", "edit3"): _TRAILING_BR,
     # --- W4 range ---
     ("superscript", "range"): _SUPER,
-    ("image_in_list_item", "range"): "FRAMES-02: range write of image in list item inserts an extra paragraph",
     ("word_legal_headings_docx", "range"): _OUTLINE_LEVEL,
     ("word_shapes_docx", "range"): _WORD_SHAPES_BLOCK,
     ("word_run_features_docx", "range"): "CHARACTER-02: range write drops run language and hidden text",
@@ -1203,6 +1201,27 @@ XFAILS: dict[tuple[str, RoundTripOp], str] = {
     # --- W6 selection (list) ---
     ("empty_list_item", "list"): "LISTS-11: an empty list item gains a space on list write",
     ("frame_in_list_item", "list"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
+    # --- W6 selection (span) ---
+    ("whole_paragraph_format", "span"): _PARA_WIDE_CHAR,
+    ("adjacent_list_ids", "span"): _ADJACENT_IDS,
+    ("new_list_next_to_existing", "span"): "selection read of a partial list item turns the leading space into nbsp",
+    ("empty_list_item", "span"): "LISTS-11: an empty list item gains a space on span write",
+    ("frame_in_list_item", "span"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
+    ("image_at_char", "span"): "FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph",
+    ("table", "span"): _TABLE_SELECTION,
+    ("word_legal_headings_docx", "span"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write",
+    ("word_run_features_docx", "span"): "CHARACTER-01: selection write drops Word character styles and run properties",
+    ("word_bidi_docx", "span"): "SCRIPTS-06: Complex/Asian run font, size and weight slots are lost",
+    ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
+    ("para_direct_props", "span"): "PARAGRAPH-11: direct OutlineLevel and paragraph properties drop on selection write",
+    ("table_rich_heading", "span"): _TABLE_SELECTION,
+    ("table_number_formula", "span"): _TABLE_SELECTION,
+    ("table_merged_header", "span"): _TABLE_SELECTION,
+    ("table_nested_and_multipar", "span"): _TABLE_SELECTION,
+    ("custom_shape_text", "span"): "FRAMES-01: selection write drops CustomShape anchored to paragraph 2",
+    ("text_spaces_and_tabs", "span"): "PARAGRAPH-02: direct ParaTabStops are dropped on selection write",
+    ("ruby_japanese", "span"): _RUBY_OKURIGANA,
+    ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
 }
 
 
@@ -1228,7 +1247,7 @@ def _case_doc(ctx: Any, case: Case) -> Iterator[Any]:
 def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
     problems: list[str] = []
     for case in cases:
-        expected = XFAILS.get((case.name, op)) or _OP_XFAIL.get(op)
+        expected = XFAILS.get((case.name, op))
         guards: list[str] = []
         try:
             with _case_doc(ctx, case) as doc:

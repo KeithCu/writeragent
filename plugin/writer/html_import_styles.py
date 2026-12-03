@@ -904,16 +904,53 @@ class ExtractedBlockStyles(NamedTuple):
     list_unnumbered: list[bool]
     in_list: list[bool]
 
-    def has_block_attrs(self) -> bool:
-        """True when any top-level block carries a paragraph or list data-lo-* attribute."""
+    def block_has_attrs(self, idx: int) -> bool:
+        """True when top-level block *idx* carries any paragraph or list ``data-lo-*`` attribute."""
         return bool(
-            any(self.styles)
-            or any(self.paras)
-            or any(self.list_styles)
-            or any(self.list_restarts)
-            or any(self.list_ids)
-            or any(lvl is not None for lvl in self.list_levels)
-            or any(self.list_unnumbered)
+            self.styles[idx]
+            or self.paras[idx]
+            or self.list_styles[idx]
+            or self.list_restarts[idx] is not None
+            or self.list_ids[idx]
+            or self.list_levels[idx] is not None
+            or self.list_unnumbered[idx]
+        )
+
+    def has_block_attrs(self) -> bool:
+        """True when any top-level block carries a paragraph or list ``data-lo-*`` attribute."""
+        return any(self.block_has_attrs(i) for i in range(len(self.styles)))
+
+    def edge_indices(self, *, skip_first: bool = False, skip_last: bool = False) -> frozenset[int]:
+        """Return the first/last block indices to mask when partial edges are skipped."""
+        n = len(self.styles)
+        if not n:
+            return frozenset()
+        indices: set[int] = set()
+        if skip_first:
+            indices.add(0)
+        if skip_last:
+            indices.add(n - 1)
+        return frozenset(indices)
+
+    def masked(self, indices: Iterable[int]) -> ExtractedBlockStyles:
+        """Return a copy with paragraph and list attributes cleared at *indices*.
+
+        Masked slots are partial edge blocks sharing a pre-existing host paragraph,
+        so ``in_list`` is set to True to stop ``exit_list`` from stripping numbering
+        from that host paragraph.
+        """
+        mask = frozenset(indices)
+        if not mask or not self.styles:
+            return self
+        return self._replace(
+            styles=[None if i in mask else v for i, v in enumerate(self.styles)],
+            paras=[None if i in mask else v for i, v in enumerate(self.paras)],
+            list_styles=[None if i in mask else v for i, v in enumerate(self.list_styles)],
+            list_restarts=[None if i in mask else v for i, v in enumerate(self.list_restarts)],
+            list_ids=[None if i in mask else v for i, v in enumerate(self.list_ids)],
+            list_levels=[None if i in mask else v for i, v in enumerate(self.list_levels)],
+            list_unnumbered=[False if i in mask else v for i, v in enumerate(self.list_unnumbered)],
+            in_list=[True if i in mask else v for i, v in enumerate(self.in_list)],
         )
 
 

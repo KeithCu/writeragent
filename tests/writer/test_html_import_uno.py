@@ -4237,12 +4237,150 @@ def test_partial_range_block_replace_keeps_surrounding_text_uno(ctx: Any, doc: A
 
     _seed_three_paras(doc)
     replace_single_range_with_content(doc, _find_first(doc, "place"), "<p>A</p><p>B</p>", ctx)
-    assert body_texts(doc.getText()) == ["Keep before", "ReA", "B", " me", "Keep after"]
+    assert body_texts(doc.getText()) == ["Keep before", "ReA", "B me", "Keep after"]
 
     _seed_three_paras(doc)
     doc.getCurrentController().select(_find_first(doc, "place"))
     insert_content_at_position(doc, ctx, "<p>A</p><p>B</p>", "selection")
-    assert body_texts(doc.getText()) == ["Keep before", "ReA", "B", " me", "Keep after"]
+    assert body_texts(doc.getText()) == ["Keep before", "ReA", "B me", "Keep after"]
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_search_partial_multiblock_joins_tail_and_styles_inner_blocks_uno(ctx: Any, doc: Any) -> None:
+    """target=search on a partial multi-paragraph match rejoins the tail and styles inner blocks."""
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    def _seed() -> None:
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        text.insertString(cur, "Lead one", False)
+        text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("ParaStyleName", "Quotations")
+        text.insertString(cur, "Tail two", False)
+
+    doc.setPropertyValue("RecordChanges", False)
+    _seed()
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="one\nTail",
+        content='<p>ONE</p><p data-lo-style="Heading 2">INNER</p><p>TAIL</p>',
+    )
+    assert res.get("status") == "ok", res
+    assert "warnings" not in res, res
+    assert body_shape(doc.getText()) == [
+        ("Text body", "Lead ONE"),
+        ("Heading 2", "INNER"),
+        ("Quotations", "TAIL two"),
+    ]
+
+    _seed()
+    res_masked = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="one\nTail",
+        content='<p data-lo-style="Heading 1">ONE</p><p data-lo-style="Heading 2">INNER</p><p>TAIL</p>',
+    )
+    assert res_masked.get("status") == "ok", res_masked
+    assert res_masked["warnings"][0]["code"] == "STYLE_IGNORED_PARTIAL_MATCH", res_masked
+    assert body_shape(doc.getText()) == [
+        ("Text body", "Lead ONE"),
+        ("Heading 2", "INNER"),
+        ("Quotations", "TAIL two"),
+    ]
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_block_selection_trims_one_char_boundary_breaks_uno(ctx: Any, doc: Any) -> None:
+    """Block selection from end of a 1-char para to start of the next trims boundary breaks."""
+    from plugin.writer.html_import import insert_content_at_position
+
+    def _select_inner_across_one_char_edges() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "A", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Middle", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "B", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.goRight(1, False)
+        end = _find_first(doc, "B")
+        sel.gotoRange(end.getStart(), True)
+        doc.getCurrentController().select(sel)
+
+    _select_inner_across_one_char_edges()
+    insert_content_at_position(doc, ctx, "<p>Replaced</p>", "selection")
+    assert body_texts(doc.getText()) == ["A", "Replaced", "B"]
+
+    try:
+        _select_inner_across_one_char_edges()
+        doc.setPropertyValue("RecordChanges", True)
+        insert_content_at_position(doc, ctx, "<p>Replaced</p>", "selection")
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["A", "Replaced", "B"]
+
+        _select_inner_across_one_char_edges()
+        doc.setPropertyValue("RecordChanges", True)
+        insert_content_at_position(doc, ctx, "<p>Replaced</p>", "selection")
+        reject_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["A", "Middle", "B"]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
+def test_block_selection_across_empty_paragraph_preserves_neighbours_uno(ctx: Any, doc: Any) -> None:
+    """Block selection from end of First across an empty paragraph to start of Third replaces only the empty paragraph."""
+    from plugin.writer.html_import import insert_content_at_position
+
+    def _select_across_empty_para() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        text.insertString(cur, "First", False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertControlCharacter(cur, 0, False)
+        text.insertString(cur, "Third", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEndOfParagraph(False)
+        end = _find_first(doc, "Third")
+        sel.gotoRange(end.getStart(), True)
+        doc.getCurrentController().select(sel)
+
+    _select_across_empty_para()
+    insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
+    assert body_texts(doc.getText()) == ["First", "X", "Third"]
+
+    try:
+        _select_across_empty_para()
+        doc.setPropertyValue("RecordChanges", True)
+        insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
+        accept_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["First", "X", "Third"]
+
+        _select_across_empty_para()
+        doc.setPropertyValue("RecordChanges", True)
+        insert_content_at_position(doc, ctx, "<p>X</p>", "selection")
+        reject_all_changes(doc, ctx)
+        assert body_texts(doc.getText()) == ["First", "", "Third"]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
 
 
 @native_test
@@ -5879,8 +6017,12 @@ def test_inline_and_partial_selection_html_replace_does_not_spread_bold_uno(ctx:
         assert res2.get("status") == "ok", res2
         assert "\u200b" not in doc.getText().getString()
         paras2 = body_paragraphs(doc.getText())
-        assert _runs(paras2[0]) == [("The ", 100.0), ("qui", 150.0)], [_runs(p) for p in paras2]
-        assert _runs(paras2[1])[0] == ("ck", 150.0), [_runs(p) for p in paras2]
+        assert len(paras2) == 1, [_runs(p) for p in paras2]
+        assert _runs(paras2[0]) == [
+            ("The ", 100.0),
+            ("quick", 150.0),
+            (" brown fox jumps over the lazy dog.", 100.0),
+        ], [_runs(p) for p in paras2]
 
         # 3. Partial selection crossing end of bold run ("ick bro").
         _seed_bold_quick()
@@ -5897,8 +6039,12 @@ def test_inline_and_partial_selection_html_replace_does_not_spread_bold_uno(ctx:
         assert res3.get("status") == "ok", res3
         assert "\u200b" not in doc.getText().getString()
         paras3 = body_paragraphs(doc.getText())
-        assert _runs(paras3[0]) == [("The ", 100.0), ("quick", 150.0), (" bro", 100.0)], [_runs(p) for p in paras3]
-        assert _runs(paras3[1]) == [("wn fox jumps over the lazy dog.", 100.0)], [_runs(p) for p in paras3]
+        assert len(paras3) == 1, [_runs(p) for p in paras3]
+        assert _runs(paras3[0]) == [
+            ("The ", 100.0),
+            ("quick", 150.0),
+            (" brown fox jumps over the lazy dog.", 100.0),
+        ], [_runs(p) for p in paras3]
 
         # 4. Whole-paragraph direct font/size host (Word-origin shape): inline HTML replace keeps
         # host font/size without spreading bold onto plain text.

@@ -172,17 +172,19 @@ _CELL_PROPS = ("BackColor", "VertOrient", "NumberFormat")
 _CELL_BORDERS = ("TopBorder", "BottomBorder", "LeftBorder", "RightBorder")
 _FIELD_KEY_PROPS = ("IsFixed", "IsDate", "SourceName", "ReferenceFieldPart", "NumberingType", "Offset", "Name")
 _RUBY_PROPS = ("RubyText", "RubyIsAbove", "RubyAdjust", "RubyCharStyleName", "RubyPosition")
+_REPLACE_GUARDS = frozenset({
+    "DOCUMENT_INDEX",
+    "HIDDEN_SECTION",
+    "LINKED_SECTION",
+    "OBJECT_IN_REPLACE_RANGE",
+    "PROTECTED_SECTION",
+    "SECTION_BOUNDARY",
+})
 # Documented product guards that intentionally refuse an op without modifying the document.
 _GUARD_CODES: dict[RoundTripOp, frozenset[str]] = {
-    "full": frozenset({
-        "DOCUMENT_INDEX",
-        "HIDDEN_SECTION",
-        "LINKED_SECTION",
-        "OBJECT_IN_REPLACE_RANGE",
-        "PROTECTED_SECTION",
-        "SECTION_BOUNDARY",
-    }),
+    "full": _REPLACE_GUARDS,
     "edit3": frozenset({"OBJECT_IN_ANCHOR_RANGE"}),
+    "span": _REPLACE_GUARDS,
 }
 _TABLE = "com.sun.star.text.TextTable"
 _PDIV = "<!--Next 'div' was a 'text:p'.-->"
@@ -998,17 +1000,25 @@ def _run_selection(
     op: RoundTripOp,
     before: dict[str, Any],
     include_direct: bool,
+    guard_out: list[str] | None,
 ) -> int:
     targets = _ranges(op, before)
+    writes = 0
     for selected in targets:
         _select(doc, *selected)
         tool_ctx = pinned_writer_tool_context(doc, ctx)
         read = get_tools().execute("get_content", tool_ctx, scope="selection")
         _require_ok(op, "read", read)
         wrote = get_tools().execute("apply_content", tool_ctx, target="selection", content=read["content"])
+        if (guard := _expected_guard_code(op, wrote)) is not None:
+            _check_diff(op, f"guarded refusal ({guard})", before, snapshot(doc, include_direct=include_direct))
+            if guard_out is not None:
+                guard_out.append(guard)
+            continue
         _require_ok(op, "write", wrote)
         _check_diff(op, str(selected), before, snapshot(doc, include_direct=include_direct), _content_str(read.get("content")))
-    return len(targets)
+        writes += 1
+    return writes
 
 
 def assert_roundtrip(
@@ -1035,7 +1045,7 @@ def assert_roundtrip(
         return _run_range(ctx, doc, before, host, include_direct)
     if op == "plain":
         return _run_plain(ctx, doc, before, host, edit_word, plain_paragraph, include_direct)
-    return _run_selection(ctx, doc, op, before, include_direct)
+    return _run_selection(ctx, doc, op, before, include_direct, guard_out)
 
 
 def roundtrip(test: Callable[..., None]) -> Callable[[Any, Any], None]:
