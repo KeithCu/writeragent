@@ -2128,12 +2128,21 @@ class UpsertShapesMany(_AnyDocumentShapeTool):
                 if res.get("warning") and res["warning"] not in warnings:
                     warnings.append(res["warning"])
 
+        writer = is_writer(ctx.doc)
         # Invalidate once after unlock so Writer paints the whole batch in one pass.
-        if created_shapes and is_writer(ctx.doc):
+        if created_shapes and writer:
             _try_writer_invalidate_and_pump(ctx.doc)
 
         for entry, shape_obj in tracked_entries:
-            entry["index"] = int(_live_shape(page, shape_obj, entry["name"]).getPropertyValue("ZOrder"))
+            live_obj = _live_shape(page, shape_obj, entry["name"])
+            entry["index"] = int(live_obj.getPropertyValue("ZOrder"))
+            if writer:
+                # Items were read under lockControllers before Writer ran layout on unlock
+                # (unlockControllers -> ~UnoActionContext -> EndAllAction), so FrameRect
+                # and the derived bbox can be stale until now.
+                bbox = shape_bbox(live_obj, writer=True)
+                if bbox is not None:
+                    entry["bbox"] = bbox
 
         out: dict[str, Any] = {"status": "ok", "page": actual_idx, "shapes": items_out}
         if warnings:
