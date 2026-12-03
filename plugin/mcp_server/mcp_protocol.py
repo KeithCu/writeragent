@@ -398,7 +398,7 @@ class MCPProtocolHandler:
             # Drain unread POST bytes and close cleanly so Windows does not RST before the 400 is read.
             write_http_json_and_close(handler, status, response, extra_headers=self._mcp_session_headers)
             return
-        body = read_json_body(handler, reply=self._send_json)
+        body = read_json_body(handler, extra_headers=self._mcp_session_headers)
         if body is None:
             return
         document_url = handler.headers.get("X-Document-URL") or None
@@ -608,10 +608,10 @@ class MCPProtocolHandler:
         forbidden = self._debug_forbidden(handler.headers, client_address=getattr(handler, "client_address", None))
         if forbidden:
             log.warning("Blocked /debug access: %s", forbidden)
-            self._send_json(handler, 403, {"error": forbidden})
+            write_http_json_and_close(handler, 403, {"error": forbidden}, extra_headers=self._mcp_session_headers)
             return
 
-        body = read_json_body(handler, reply=self._send_json)
+        body = read_json_body(handler, extra_headers=self._mcp_session_headers)
         if body is None:
             return
         # /debug routes require a JSON object; arrays/scalars get 400 while POST /mcp keeps batch lists.

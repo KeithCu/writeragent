@@ -213,17 +213,21 @@ def origin_is_forbidden(handler: Any) -> bool:
 
 
 def _write_forbidden(handler: Any) -> None:
-    """Drain any unread body and write the empty 403 shared by Host and Origin rejections."""
+    """Write the empty 403 shared by Host and Origin rejections and close cleanly."""
     # Named cycle: server.py imports cors.py at module top level.
-    from plugin.mcp_server.server import drain_request_body
+    from plugin.mcp_server.server import close_after_refusal
 
-    drain_request_body(handler)
+    handler.close_connection = True
     handler.mark_response_started()
     handler.send_response(403)
     handler.send_header("Content-Length", "0")
     handler.send_header("Connection", "close")
     handler.end_headers()
-    handler.close_connection = True
+    try:
+        handler.wfile.flush()
+    except OSError:
+        pass
+    close_after_refusal(handler)
 
 
 def reject_forbidden_origin(handler: Any) -> bool:
