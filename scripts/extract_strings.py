@@ -27,7 +27,7 @@ from scripts.merge_module_yaml_into_pot import merge_yaml_into_pot  # noqa: E402
 
 
 def _find_py_files(dir_path: str | Path, root_path: str | Path = PROJECT_ROOT) -> list[str]:
-    """Find .py files using depth-first os.scandir order without sorting."""
+    """Find .py files sorted by relative path."""
     results: list[str] = []
     with os.scandir(dir_path) as it:
         for entry in it:
@@ -36,7 +36,7 @@ def _find_py_files(dir_path: str | Path, root_path: str | Path = PROJECT_ROOT) -
             elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".py"):
                 rel_path = os.path.relpath(entry.path, root_path).replace("\\", "/")
                 results.append(rel_path)
-    return results
+    return sorted(results)
 
 
 def generate_pot(pot_only: bool = False, root_path: Path = PROJECT_ROOT) -> int:
