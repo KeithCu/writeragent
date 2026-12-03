@@ -1440,6 +1440,11 @@ class _SampleFakeDoc:
     def getText(self):
         return self
 
+    def compareRegionStarts(self, left, right):
+        lp = left.pos
+        rp = right.pos
+        return 1 if lp < rp else (-1 if lp > rp else 0)
+
     def createTextCursor(self):
         return _SampleFakeCursor(self, 0)
 

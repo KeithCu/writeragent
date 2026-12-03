@@ -1234,9 +1234,9 @@ def _literal_sources(
 ) -> Iterator[Iterator[Any]]:
     """Yield lazy match iterators in priority order: the typed literal and the paragraph chain merged in document order, then the newline-collapsed needle.
 
-    The typed literal matches a line break inside one paragraph and the chain matches across paragraph
-    breaks, so the two never return the same range. Both read as the same old_content, so one
-    occurrence count covers both.
+    The typed literal matches line breaks inside one paragraph and the chain matches across paragraph
+    breaks; both read as the same old_content, so one occurrence count covers both. The merged stream
+    can repeat or overlap ranges, and ``find_literal_ranges`` keeps the leftmost.
     """
     typed = _iter_lo_matches(doc, search_string, mode, deletions, after=after, allow_nfd=allow_nfd)
     parts = search_string.split("\n")
@@ -1311,6 +1311,24 @@ def _literal_needle_variants(search_string: str) -> list[tuple[str, bool, bool]]
     return variants
 
 
+def _skip_overlapping(hits: Iterable[Any]) -> Iterator[Any]:
+    """Drop hits that start before the end of the previous kept hit in the same text.
+
+    LibreOffice's search resumes after a match's end, so its hits never overlap. The
+    paragraph chain yields one range per anchor hit (repeating a range when the anchor
+    occurs twice in its paragraph), and chain ranges can share text with each other or
+    with a soft-break hit; keeping the leftmost hit matches LibreOffice's Find All.
+    """
+    last = None
+    for hit in hits:
+        if last is not None:
+            text = last.getText()
+            if uno_same(text, hit.getText()) and text.compareRegionStarts(hit, last.getEnd()) == 1:
+                continue
+        last = hit
+        yield hit
+
+
 def find_literal_ranges(
     doc: Any,
     search_string: str,
@@ -1325,7 +1343,8 @@ def find_literal_ranges(
     at least one hit (after optional *keep* filtering), capped at *limit*. When the
     literal needle misses, retries with HTML character references decoded (for excerpts
     copied from get_content such as ``R&amp;D`` or ``&lt;u&gt;``) and with NFC/NFD
-    decomposition alternations. On a total miss, returns ([], modes[-1]).
+    decomposition alternations. Overlapping or repeated hits keep only the leftmost.
+    On a total miss, returns ([], modes[-1]).
     """
     deletions = TrackedDeletions(doc)
     last_mode = match_modes(search_string, case_sensitive)[-1]
@@ -1336,7 +1355,7 @@ def find_literal_ranges(
             hits_iter = iter_literal_ranges(doc, candidate, mode, deletions, allow_nfd=allow_nfd)
             if keep is not None:
                 hits_iter = filter(keep, hits_iter)
-            hits = list(islice(hits_iter, limit))
+            hits = list(islice(_skip_overlapping(hits_iter), limit))
             if hits:
                 return hits, MatchMode(mode.case_sensitive, mode.folded, decoded_entities=is_decoded)
     return [], last_mode

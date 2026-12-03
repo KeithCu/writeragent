@@ -976,3 +976,72 @@ def test_end_anchor_takes_nearest_soft_break_or_paragraph_match_uno(ctx, doc):
     )
     assert res.get("status") == "ok", res
     assert body_texts(doc.getText()) == ["Done", "Middle.", "By: A\nName: A"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_repeated_chain_anchor_counts_one_match_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, ["foo foo", "bar"])
+    preview = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="foo\nbar",
+        content="baz",
+        dry_run=True,
+    )
+    assert preview.get("status") == "ok", preview
+    assert preview.get("replaceable_count") == 1, preview
+
+
+@native_test
+@with_native_doc("writer")
+def test_overlapping_soft_break_and_chain_matches_keep_leftmost_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, [("A", "A"), "A"])
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    preview = tool.execute(
+        tctx,
+        target="search",
+        old_content="A\nA",
+        content="X",
+        dry_run=True,
+    )
+    assert preview.get("status") == "ok", preview
+    assert preview.get("replaceable_count") == 1, preview
+
+    res = tool.execute(
+        tctx,
+        target="search",
+        old_content="A\nA",
+        content="X",
+        all_matches=True,
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("replaced_count") == 1, res
+    assert body_texts(doc.getText()) == ["X", "A"]
+
+
+@native_test
+@with_native_doc("writer")
+def test_overlapping_chain_matches_keep_leftmost_uno(ctx, doc):
+    from plugin.tests.testing_utils import native_writer_tool_context
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    _insert_paragraphs(doc, ["A", "A", "A"])
+    res = ApplyDocumentContent().execute(
+        native_writer_tool_context(doc, ctx),
+        target="search",
+        old_content="A\nA",
+        content="X",
+        all_matches=True,
+    )
+    assert res.get("status") == "ok", res
+    assert res.get("replaced_count") == 1, res
+    assert body_texts(doc.getText()) == ["X", "A"]
