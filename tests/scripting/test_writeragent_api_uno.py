@@ -7,6 +7,8 @@
 # (at your option) any later version.
 
 import json
+import os
+import unittest
 
 import plugin.scripting.writeragent_api as api
 from plugin.framework.uno_bootstrap import register_alias_importer
@@ -236,9 +238,15 @@ def test_sample_sunset_draw_uno(ctx, doc):
         api.call_host_tool = orig_call
 
 
+def _skip_unless_roundtrip_full() -> None:
+    if os.environ.get("WRITERAGENT_ROUNDTRIP_FULL") != "1":
+        raise unittest.SkipTest("set WRITERAGENT_ROUNDTRIP_FULL=1")
+
+
 @native_test(timeout=90)
 @with_native_doc("draw", reuse=False)
 def test_sample_penguin_draw_uno(ctx, doc):
+    _skip_unless_roundtrip_full()
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
     _run_sample_twice_in_sandbox(ctx, doc, "draw", penguin_code, "PenguinFoldingEBike")
 
@@ -259,6 +267,7 @@ def test_sample_sunset_writer_uno(ctx, doc):
 @native_test(timeout=90)
 @with_native_doc("writer", reuse=False)
 def test_sample_penguin_writer_uno(ctx, doc):
+    _skip_unless_roundtrip_full()
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
     _run_sample_twice_in_sandbox(ctx, doc, "writer", penguin_code, "PenguinFoldingEBike")
 
@@ -279,5 +288,6 @@ def test_sample_sunset_calc_uno(ctx, doc):
 @native_test(timeout=90)
 @with_native_doc("calc", reuse=False)
 def test_sample_penguin_calc_uno(ctx, doc):
+    _skip_unless_roundtrip_full()
     penguin_code = get_sample_script_templates()["Penguin E-Bike"]
     _run_sample_twice_in_sandbox(ctx, doc, "calc", penguin_code, "PenguinFoldingEBike")

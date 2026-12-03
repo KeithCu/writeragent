@@ -29,6 +29,11 @@ on:
         required: false
         default: false
         type: boolean
+      roundtrip_full:
+        description: "Run the full Writer round-trip fixture matrix (WRITERAGENT_ROUNDTRIP_FULL=1). Default CI keeps a short smoke set."
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
@@ -294,6 +299,7 @@ jobs:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
       WRITERAGENT_CI_DEBUG: ${{ inputs.ci_debug == true && '1' || '' }}
+      WRITERAGENT_ROUNDTRIP_FULL: ${{ inputs.roundtrip_full == true && '1' || '' }}
 
     steps:
       - name: Checkout repository

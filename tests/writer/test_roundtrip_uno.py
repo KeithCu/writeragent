@@ -6,6 +6,9 @@
 
 One ``@native_test`` per operation (``full``, ``search``, ``edit3``, ``range``, ``plain``,
 ``paragraph``, ``list``, ``span``) runs every fixture case and reports all failures together.
+Those matrix tests run only when ``WRITERAGENT_ROUNDTRIP_FULL=1`` (``make test-bot``,
+``make test-roundtrip``, or the PR CI ``roundtrip_full`` input). Default CI keeps the
+setup-error test and the narrow extra guards below.
 Known master gaps carry strict ``xfail`` entries in ``XFAILS`` keyed by ``(fixture, op)`` to
 the finding id: an expected failure prints ``XFAIL``, while an unexpected pass fails so fixed
 rows are removed promptly.
@@ -14,7 +17,9 @@ rows are removed promptly.
 from __future__ import annotations
 
 import contextlib
+import os
 import tempfile
+import unittest
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -1287,43 +1292,56 @@ def _run(ctx: Any, op: RoundTripOp, cases: Sequence[Case] = CASES) -> None:
     assert not problems, f"{op} roundtrip failures:\n" + "\n\n".join(problems)
 
 
+def _skip_unless_roundtrip_full() -> None:
+    if os.environ.get("WRITERAGENT_ROUNDTRIP_FULL") != "1":
+        raise unittest.SkipTest("set WRITERAGENT_ROUNDTRIP_FULL=1")
+
+
 @native_test(timeout=300)
 def test_roundtrip_full_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "full")
 
 
 @native_test(timeout=300)
 def test_roundtrip_search_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "search")
 
 
 @native_test(timeout=300)
 def test_roundtrip_edit3_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "edit3")
 
 
 @native_test(timeout=300)
 def test_roundtrip_range_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "range")
 
 
 @native_test(timeout=300)
 def test_roundtrip_plain_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "plain")
 
 
 @native_test(timeout=300)
 def test_roundtrip_paragraph_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "paragraph")
 
 
 @native_test(timeout=300)
 def test_roundtrip_list_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "list")
 
 
 @native_test(timeout=300)
 def test_roundtrip_span_uno(ctx: Any) -> None:
+    _skip_unless_roundtrip_full()
     _run(ctx, "span")
 
 
