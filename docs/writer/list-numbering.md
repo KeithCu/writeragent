@@ -62,8 +62,11 @@ project does not turn it on for these tests.
   list) on both named and automatic lists.
 - In a full read (`scope='full'`) whose XHTML contains `<ol` or `<ul`, a live
   body-paragraph walk collects `ListParagraphMeta` (`NumberingStyleName`,
-  `ListId`, `NumberingLevel`, `NumberingIsNumber`) (the flat-ODF sidecar and
-  scratch copies regenerate `ListId` on import). Range and selection reads copy
+  `ListId`, `NumberingLevel`, `NumberingIsNumber`) (non-default lists keep their
+  `ListId` through the scratch copy via `xml:id` on the first segment and
+  `text:continue-list` on later ones, `txtparae.cxx:1078-1087` and
+  `txtlists.cxx:225-231`; default-list ids are regenerated, so the live walk
+  stays the direct source). Range and selection reads copy
   named numbering styles (cloning missing ones and syncing the source definition
   of built-in ones), copy each paragraph style's list style, and copy list state
   and direct numbering suppression onto the scratch document, and pass the

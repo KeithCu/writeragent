@@ -1053,7 +1053,7 @@ def test_summarize_written_blocks_matches_extractor_slot_counts():
         ex.feed(html)
         ex.close()
         summary = summarize_written_blocks(html)
-        assert summary["paragraph_count"] == len(ex.styles), f"Mismatch for {html}"
+        assert summary["paragraph_count"] == len(ex.records), f"Mismatch for {html}"
 
 
 def test_place_formulas_reports_every_attempt():
