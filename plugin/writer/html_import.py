@@ -3233,19 +3233,32 @@ def _set_para_prop(target: Any, name: str, value: Any) -> None:
 
 
 def _numbering_format(cursor: Any) -> dict[str, Any]:
-    """Capture direct numbering properties and ``NumberingIsNumber`` on *cursor*'s paragraph."""
+    """Capture numbering properties on *cursor*'s paragraph.
+
+    ``NumberingStyleName`` and its ``ListId`` are kept only when set directly.
+    ``NumberingLevel``, ``ParaIsNumberingRestart``, ``NumberingStartValue``
+    (when non-negative), and ``NumberingIsNumber`` are kept by value for list
+    paragraphs because ``lcl_SwXParagraph_getPropertyState``
+    (``sw/source/core/unocore/unoparagraph.cxx``) reports ``DEFAULT_VALUE`` for
+    these non-pool properties on a paragraph object while a cursor reports
+    ``DIRECT_VALUE`` on every list paragraph.
+    """
     fmt: dict[str, Any] = {}
     para = next(iter_elements(cursor.createEnumeration()), None)
     target = para if para is not None else cursor
-    if target.getPropertyValue("NumberingStyleName") or target.getPropertyValue("ListId"):
-        fmt["NumberingIsNumber"] = bool(target.getPropertyValue("NumberingIsNumber"))
-    for name in _NUMBERING_PROPS:
-        if target.getPropertyState(name).value == "DIRECT_VALUE":
-            fmt[name] = target.getPropertyValue(name)
-    if "NumberingStyleName" in fmt:
+    if target.getPropertyState("NumberingStyleName").value == "DIRECT_VALUE":
+        fmt["NumberingStyleName"] = target.getPropertyValue("NumberingStyleName")
         list_id = target.getPropertyValue("ListId")
         if list_id:
             fmt["ListId"] = list_id
+    if target.getPropertyValue("NumberingStyleName") or target.getPropertyValue("ListId"):
+        fmt["NumberingIsNumber"] = bool(target.getPropertyValue("NumberingIsNumber"))
+        fmt["NumberingLevel"] = int(target.getPropertyValue("NumberingLevel"))
+        fmt["ParaIsNumberingRestart"] = bool(target.getPropertyValue("ParaIsNumberingRestart"))
+        # IsNodeNumStart (sw/source/core/unocore/unocrsrhelper.cxx) returns -1 when no start value is set.
+        start = int(target.getPropertyValue("NumberingStartValue"))
+        if start >= 0:
+            fmt["NumberingStartValue"] = start
     return fmt
 
 
@@ -3378,7 +3391,7 @@ def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
 
 
 def _restore_numbering(cursor: Any, fmt: Mapping[str, Any]) -> None:
-    """Restore saved direct numbering properties and ``NumberingIsNumber`` on *cursor*'s paragraph."""
+    """Restore saved numbering properties and ``NumberingIsNumber`` on *cursor*'s paragraph."""
     # FN_UNO_LIST_ID -> SwTextNode::SetListId (sw/source/core/unocore/unoobj.cxx:497-504) runs inside
     # SetPropertyValues before the RES_PARATR_NUMRULE item set is applied (:1979-1993), so passing both
     # in one call makes the node join the saved list rather than the rule's default list.
@@ -3386,8 +3399,9 @@ def _restore_numbering(cursor: Any, fmt: Mapping[str, Any]) -> None:
         cursor.setPropertyValues(("ListId", "NumberingStyleName"), (fmt["ListId"], fmt["NumberingStyleName"]))
     elif "NumberingStyleName" in fmt:
         cursor.setPropertyValue("NumberingStyleName", fmt["NumberingStyleName"])
+    # Writing only real differences keeps a level-0, non-restarted paragraph free of new direct list items.
     for name in _NUMBERING_PROPS:
-        if name != "NumberingStyleName" and name in fmt:
+        if name != "NumberingStyleName" and name in fmt and cursor.getPropertyValue(name) != fmt[name]:
             cursor.setPropertyValue(name, fmt[name])
     # Only False has an effect in LibreOffice (SwXTextCursor::setPropertyValue,
     # sw/source/core/unocore/unoobj.cxx:506, calls SetCountedInList(false), which
@@ -3438,6 +3452,48 @@ def _restore_paragraph_format(model: Any, cursor: Any, fmt: dict[str, Any]) -> N
             continue
         _set_para_prop(cursor, name, value)
     _restore_numbering(cursor, fmt)
+
+
+def _range_paragraphs(rng: Any) -> list[Any]:
+    """Return paragraphs of *rng* in order, skipping text tables."""
+    return [
+        el
+        for el in iter_elements(rng.createEnumeration())
+        if not supports_service(el, "com.sun.star.text.TextTable")
+    ]
+
+
+def _restore_struck_paragraphs(
+    model: Any, text_obj: Any, struck: Any, fmts: Sequence[dict[str, Any]]
+) -> None:
+    """Restore each struck paragraph's style, direct properties, numbering, and whole-node ``Char*``.
+
+    When a recorded deletion starts inside the preceding paragraph,
+    ``DocumentRedlineManager::AppendRedline`` invokes ``lcl_CopyStyle``
+    (tdf#119571, ``sw/source/core/doc/DocumentRedlineManager.cxx``) on every
+    struck paragraph. An in-session Reject undoes the copy from the redline's
+    extra data, whereas a saved file stores the copied attributes; ``lcl_CopyStyle``
+    also drops whole-paragraph ``Char*`` attributes via ``SetTextFormatColl``.
+    Callers run this with change recording disabled.
+    """
+    for para, fmt in zip(_range_paragraphs(struck), fmts):
+        _restore_paragraph_format(model, text_obj.createTextCursorByRange(para.getStart()), fmt)
+        char_items = [(n, v) for n, v in fmt.items() if n.startswith("Char")]
+        if not char_items:
+            continue
+        para_cur = text_obj.createTextCursorByRange(para)
+        names = tuple(n for n, _val in char_items)
+        values = tuple(v for _name, v in char_items)
+        try:
+            para_cur.setPropertyValues(names, values)
+        except Exception as exc:
+            reraise_if_disposed(exc)
+            for name, value in char_items:
+                try:
+                    para_cur.setPropertyValue(name, value)
+                except Exception as item_exc:
+                    reraise_if_disposed(item_exc)
+                    log.debug("restore char prop %s failed", name, exc_info=True)
 
 
 def _deletion_shape(model: Any, text_obj: Any, rng: Any, *, ends_with_table: bool = False) -> tuple[str, Any]:
@@ -3504,14 +3560,14 @@ def _replace_whole_paragraphs(
        follower untouched, and it survives ODF ``SwXMLExport`` hide/show of
        deletions. Because ``DocumentRedlineManager::AppendRedline``
        (``sw/source/core/doc/DocumentRedlineManager.cxx``) copies the
-       predecessor's style and direct paragraph attributes onto the struck
+       predecessor's style and direct paragraph attributes onto every struck
        paragraph (and resets whole-node character attributes via
        ``SetTextFormatColl``), and ``CallParser`` captures the import target's
-       ``GetParaAttr``, we restore the struck paragraph's style, direct
-       properties, numbering, and whole-range character properties untracked,
-       then split at the end of the struck text into a fresh paragraph for the
-       import—leaving the struck text first and the new blocks after while
-       pending.
+       ``GetParaAttr``, we restore every struck paragraph's own style, direct
+       properties, numbering (level and restart included), and whole-paragraph
+       character properties untracked, then split at the end of the struck text
+       into a fresh paragraph for the import—leaving the struck text first and
+       the new blocks after while pending.
     2. ``"following"`` (first-paragraph / trailing-table fallback): strike
        ``old¶`` when ``"previous"`` is unavailable or *content* ends with a
        table, the follower does not start a new page, and no pending redline
@@ -3520,8 +3576,8 @@ def _replace_whole_paragraphs(
        paragraph remains after Accept (for a text's first paragraph before a
        table, section edge, or document end), and it keeps its numbering.
 
-    After splitting, ``_restore_numbering`` restores direct numbering and
-    ``NumberingIsNumber`` untracked on the struck paragraph under
+    After splitting, ``_restore_numbering`` restores numbering, level, restart,
+    and ``NumberingIsNumber`` untracked on the first struck paragraph under
     ``"following"`` and ``"text"`` (and on the import target when
     ``keep_layout`` is True), countering ``SwTextNode::MakeNewTextNode``
     (``sw/source/core/txtnode/ndtxt.cxx``) forcing ``SetCountedInList(true)`` and
@@ -3548,6 +3604,7 @@ def _replace_whole_paragraphs(
     shape = "text"
     end_cur = text_obj.createTextCursorByRange(rng.getEnd())
     fmt: dict[str, Any] = {}
+    struck_fmts: list[dict[str, Any]] = []
     if recording:
         fmt = _paragraph_format(cursor, rng)
         kept_para = (
@@ -3560,6 +3617,14 @@ def _replace_whole_paragraphs(
         shape, doomed = _deletion_shape(
             model, text_obj, rng, ends_with_table=_content_ends_with_table(content)
         )
+        if shape == "previous":
+            struck_fmts = [
+                fmt,
+                *(
+                    _paragraph_format(text_obj.createTextCursorByRange(p.getStart()))
+                    for p in _range_paragraphs(rng)[1:]
+                ),
+            ]
     else:
         kept_para = _direct_para_props(cursor) if keep_layout and apply_styles else {}
         # Before the delete: on the emptied paragraph this reset cannot be undone, and
@@ -3577,29 +3642,13 @@ def _replace_whole_paragraphs(
         _dispose_bookmarks(model, replaced_bm_names)
     if recording:
         if shape == "previous":
-            # Untracked: AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled the struck
-            # paragraph from the predecessor, and CallParser reads GetParaAttr from the import target.
+            struck = text_obj.createTextCursorByRange(cursor.getStart())
+            struck.gotoRange(end_cur.getStart(), True)
+            # Untracked: the deletion starts at the predecessor's end, so AppendRedline
+            # (tdf#119571, DocumentRedlineManager.cxx) restyled every struck paragraph from it,
+            # and CallParser reads GetParaAttr from the import target.
             with record_changes.record_changes(model, False):
-                _restore_paragraph_format(model, cursor, fmt)
-                # The preserving setter keeps only what is on the node now. AppendRedline's
-                # lcl_CopyStyle already cleared node-level Char*, so the values captured before
-                # the delete are written back here.
-                char_items = [(n, v) for n, v in fmt.items() if n.startswith("Char")]
-                if char_items:
-                    struck = text_obj.createTextCursorByRange(cursor.getStart())
-                    struck.gotoRange(end_cur.getStart(), True)
-                    names = tuple(n for n, _val in char_items)
-                    values = tuple(v for _name, v in char_items)
-                    try:
-                        struck.setPropertyValues(names, values)
-                    except Exception as exc:
-                        reraise_if_disposed(exc)
-                        for name, value in char_items:
-                            try:
-                                struck.setPropertyValue(name, value)
-                            except Exception as item_exc:
-                                reraise_if_disposed(item_exc)
-                                log.debug("restore char prop %s failed", name, exc_info=True)
+                _restore_struck_paragraphs(model, text_obj, struck, struck_fmts)
             text_obj.insertControlCharacter(end_cur, PARAGRAPH_BREAK, False)
             cursor = end_cur
             with record_changes.record_changes(model, False):
@@ -3611,10 +3660,12 @@ def _replace_whole_paragraphs(
         else:
             text_obj.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
             cursor.goLeft(1, False)
+            struck_first = text_obj.createTextCursorByRange(cursor.getStart())
+            struck_first.gotoNextParagraph(False)
             # Untracked: the fresh paragraph copies the struck paragraph's formatting, and a
             # recorded reset would add a Format redline. The struck paragraph keeps its own for Reject.
             with record_changes.record_changes(model, False):
-                _restore_numbering(text_obj.createTextCursorByRange(rng.getEnd()), fmt)
+                _restore_numbering(struck_first, fmt)
                 if not keep_layout:
                     _drop_absorb_paragraph_props(cursor)
                 else:
