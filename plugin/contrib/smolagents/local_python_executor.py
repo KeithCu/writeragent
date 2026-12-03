@@ -134,6 +134,10 @@ def _note_user_frame(
         frames.append((frame, node))
 
 
+# str.splitlines also breaks on form feed and Unicode separators, which CPython does not count as line ends.
+PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
+
+
 # WriterAgent local patch (2026-11): format one exception's user frames and walk chained exceptions.
 def _format_user_frames(
     exc: BaseException,
@@ -154,7 +158,7 @@ def _format_user_frames(
         segment = ast.get_source_segment(source, node)
         entry = f'  File "{display_file}", line {node.lineno}, in {name}'
         if segment:
-            entry += f"\n    {segment.splitlines()[0].strip()}"
+            entry += f"\n    {PHYSICAL_LINE_END_RE.split(segment, maxsplit=1)[0].strip()}"
         lines.extend([entry] * min(count, 3))
         if count > 3:
             lines.append(f"  [Previous line repeated {count - 3} more times]")
@@ -2766,11 +2770,30 @@ def evaluate_python_code(
     """
     # WriterAgent (2026-05): hot cache for ast.parse + static sandbox policy on unchanged code.
     # Fresh executor state every call; does not cache execution results (see sandbox_cache.py).
-    from plugin.scripting.sandbox_cache import get_hot_entry
+    from plugin.scripting.sandbox_cache import get_hot_entry, rejection_lineno
 
     hot = get_hot_entry(code, authorized_imports)
     if hot.error is not None:
-        raise InterpreterError(hot.error)
+        # WriterAgent local patch (2026-12): static rejections fail before evaluation and have no
+        # recorded frames, so build a synthetic Pass node spanning the rejected line (get_source_segment
+        # offsets are UTF-8 byte counts). Format the traceback with the header line only so the source
+        # line is not repeated after err, while keeping err's full two-line message for callers.
+        err = InterpreterError(hot.error)
+        lineno = rejection_lineno(hot.error)
+        if lineno is not None:
+            first_line, _sep, source_line = hot.error.partition("\n")
+            node = ast.Pass(
+                lineno=lineno,
+                end_lineno=lineno,
+                col_offset=0,
+                end_col_offset=len(source_line.encode("utf-8")),
+            )
+            err.user_traceback = _format_user_frames(
+                InterpreterError(first_line),
+                [(("<module>", code, filename), node)],
+                code,
+            )
+        raise err
     if hot.module is None:
         raise InterpreterError("Code parsing failed.")
     expression = hot.module
