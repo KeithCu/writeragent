@@ -1276,7 +1276,7 @@ class _FootnoteProxy:
         return _result(call_host_tool("footnote_delete", note=note, index=index))
 
     def edit(self, note: str, index: int, *, text: str | None = None, label: str | None = None) -> _Item:
-        """Edits a plain-text footnote or endnote. You must provide the index (from footnote_list) and the new text content. Refuses notes with formatting, links, fields, or multiple paragraphs (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
+        """Edits a footnote or endnote. You must provide the index (from footnote_list) and the new text content. Only the words that differ are replaced, so the rest of the note keeps its fonts, sizes and italics. Refuses notes with fields, links or several paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are formatted differently (use apply_content with target='search' and old_content instead). You can optionally provide a new custom label, or set it to an empty string to revert to auto-numbering.
 
         Args:
             note (required): Whether to edit a footnote or an endnote. One of: footnote, endnote.
@@ -2041,13 +2041,13 @@ class _PageProxy:
         """
         return _result(call_host_tool("page_replace_header_footer_text", style=style, region=region, old_content=old_content, content=content, case_sensitive=case_sensitive, occurrence=occurrence, all_matches=all_matches))
 
-    def set_columns(self, column_count: int, *, style: str = 'Standard', spacing_mm: float = 0) -> _Item:
+    def set_columns(self, column_count: int, *, style: str = 'Standard', spacing_mm: float | None = None) -> _Item:
         """Set the number of columns and spacing for a page style.
 
         Args:
             column_count (required): Number of columns (1-99).
             style (optional): The name of the page style (the default page style is 'Standard'; see style_list(family='PageStyles')).
-            spacing_mm (optional): Spacing between columns in mm.
+            spacing_mm (optional): Spacing between columns in mm. Omit to keep the current column gap.
         """
         return _result(call_host_tool("page_set_columns", style=style, column_count=column_count, spacing_mm=spacing_mm))
 

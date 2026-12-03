@@ -413,10 +413,7 @@ def build_search_replace_response(
     else:
         msg = f"Replaced {replaced_count} occurrence(s)."
     if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_FLATTENED:
-        msg += (
-            " It was recorded as one tracked replacement, so the new text has the formatting of one"
-            " part of the old text; bold, italic or links on the rest of it are gone after Accept."
-        )
+        msg += html_import_styles.FLATTENED_WARNING
     elif use_preserve and (report is None or report.formatting == html_import_styles.FORMATTING_KEPT):
         msg += " (formatting preserved)"
     return {"status": "ok", "message": msg, "replaced_count": replaced_count}
@@ -586,7 +583,7 @@ def _reset_value_cell(
     """Validate and reset a number or formula cell to plain text so .odt reload keeps the edit."""
     # The reset keeps AT_PARAGRAPH objects; only in-text content is flattened.
     blockers = html_import.plain_text_blockers(
-        doc, cell, check_formatting=False, include_paragraph_anchored=False
+        doc, cell, include_paragraph_anchored=False
     )
     if blockers:
         cell_name = uno_read(lambda: cell.CellName, "")

@@ -18,6 +18,7 @@
 from typing import Any
 
 from plugin.doc.text_helpers import TrackedDeletions, normalize_linebreaks
+from plugin.writer import html_import_styles
 from plugin.writer.specialized_base import (
     ToolWriterFootnoteBase,
     enum_param,
@@ -25,8 +26,18 @@ from plugin.writer.specialized_base import (
 )
 from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
-from plugin.writer.edit_review import flag_tracked, flag_tracked_delete, flag_untracked, record_write
+from plugin.writer.edit_review import (
+    EditReviewSession,
+    flag_tracked,
+    flag_tracked_delete,
+    flag_untracked,
+    record_preserve_replace,
+    record_write,
+    review_recording_enabled,
+    run_in_undo_group,
+)
 from plugin.writer.html_import import plain_text_blockers, raise_if_pending_changes_untracked
+from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.search import (
     LADDER_CASE_SENSITIVE_DESCRIPTION,
     explicit_case_sensitive,
@@ -171,10 +182,13 @@ class FootnotesList(ToolWriterFootnoteBase):
 class FootnotesEdit(ToolWriterFootnoteBase):
     name: str | None = "footnote_edit"
     description: str = (
-        "Edits a plain-text footnote or endnote. You must provide the index (from footnote_list) "
-        "and the new text content. Refuses notes with formatting, links, fields, or multiple paragraphs "
-        "(use apply_content with target='search' and old_content instead). You can optionally provide a "
-        "new custom label, or set it to an empty string to revert to auto-numbering."
+        "Edits a footnote or endnote. You must provide the index (from footnote_list) "
+        "and the new text content. Only the words that differ are replaced, so the rest of the "
+        "note keeps its fonts, sizes and italics. Refuses notes with fields, links or several "
+        "paragraphs, and, with Track Changes off, a rewrite of most of a note whose parts are "
+        "formatted differently (use apply_content with target='search' and old_content instead). "
+        "You can optionally provide a new custom label, or set it to an empty string to revert to "
+        "auto-numbering."
     )
     parameters: dict[str, Any] | None = {
         "type": "object",
@@ -193,16 +207,19 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             return self._tool_error("Provide text and/or label.")
         note_type = kwargs["note"]
         index = kwargs["index"]
-        _notes, note, err = _note_at_index(ctx.doc, note_type, index)
+        doc = ctx.doc
+        _notes, note, err = _note_at_index(doc, note_type, index)
         if err is not None:
             return err
 
         old_label = note.getLabel() if "label" in kwargs else None
-        text_changed = False
+        new_text: str | None = None
         if "text" in kwargs:
-            current_text = TrackedDeletions(ctx.doc).text_of(note)
-            if normalize_linebreaks(kwargs["text"]) != current_text:
-                blockers = plain_text_blockers(ctx.doc, note)
+            wanted = normalize_linebreaks(kwargs["text"])
+            if wanted != TrackedDeletions(doc).text_of(note):
+                # Direct fonts and sizes are kept by record_preserve_replace; only content it
+                # cannot rewrite in place is refused.
+                blockers = plain_text_blockers(doc, note)
                 if blockers:
                     return self._tool_error(
                         "Cannot edit %s at index %d with footnote_edit because it contains more than plain text (%s). "
@@ -210,32 +227,52 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                         % (note_type, index, ", ".join(blockers)),
                         code="RICH_CONTENT_NOT_SUPPORTED",
                     )
-                text_changed = True
+                new_text = wanted
 
-        def _edit() -> None:
-            if text_changed:
+        session = EditReviewSession(doc, ctx.ctx, enabled=review_recording_enabled())
+
+        def _edit() -> tuple[html_import_styles.FormattingOutcome, bool]:
+            outcome: html_import_styles.FormattingOutcome = html_import_styles.FORMATTING_UNCHANGED
+            if new_text is not None:
                 raise_if_pending_changes_untracked(
-                    ctx.doc,
+                    doc,
                     note,
                     rewrite="rewriting the note",
                     advice="To rewrite it, ask the user to turn on Track Changes or the record/wait review mode first, or to resolve those changes.",
                 )
-                note.setString(kwargs["text"])
+                span = note.createTextCursor()
+                span.gotoEnd(True)
+                outcome = record_preserve_replace(session, doc, span, new_text, session.enabled)
+                if outcome == html_import_styles.FORMATTING_REMAPPED:
+                    # Raising rolls back the undo group, so the note is left as it was.
+                    raise ToolExecutionError(
+                        "Cannot rewrite %s at index %d with footnote_edit: the new text changes most of the note, "
+                        "and parts of the note are formatted differently (for example an italic case name), "
+                        "so with Track Changes off that formatting would land on the wrong words. "
+                        "Nothing was changed. Keep the unchanged words exactly as footnote_list shows them "
+                        "so only the changed words are replaced, or edit part of the note with apply_content "
+                        "target='search' and old_content." % (note_type, index),
+                        code="RICH_CONTENT_NOT_SUPPORTED",
+                    )
             if "label" in kwargs:
-                note.setLabel(kwargs["label"])
+                session.record_mutation(lambda: note.setLabel(kwargs["label"]))
+            return outcome, is_recording_changes(doc)
 
         try:
-            _unused, recording = record_write(ctx.doc, ctx.ctx, _edit)
+            outcome, recording = run_in_undo_group(doc, session, _edit, what="this note edit")
         except ToolExecutionError as e:
             return self._tool_error(str(e), code=e.code)
 
-        result: dict[str, Any] = {"status": "ok", "message": f"Successfully edited {note_type} at index {index}."}
-        if recording and text_changed:
+        message = f"Successfully edited {note_type} at index {index}."
+        if outcome == html_import_styles.FORMATTING_FLATTENED:
+            message += html_import_styles.FLATTENED_WARNING
+        result: dict[str, Any] = {"status": "ok", "message": message}
+        if recording and outcome != html_import_styles.FORMATTING_UNCHANGED:
             flag_tracked(result)
         if "label" in kwargs and kwargs["label"] != old_label:
             flag_untracked(
                 result,
-                ctx.doc,
+                doc,
                 _(
                     "LibreOffice cannot record changing a note's custom mark as a tracked change, "
                     "so the mark was changed directly and rejecting changes does not restore it (Ctrl+Z undoes it). Tell the user."

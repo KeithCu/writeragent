@@ -5,12 +5,31 @@ supplier and the visible body text. One test pins the underlying anchor-clear
 mechanism under change recording.
 """
 
-from plugin.framework.config import get_config, save
-from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, with_native_doc
-from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
-from tests.writer.doc_builders import list_redline_types, list_redlines, reject_all_changes
+from pathlib import Path
+import tempfile
+
+import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
+
+from plugin.framework.config import get_config, save
+from plugin.framework.uno_context import enum_has_more
+from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import (
+    TestingFactory,
+    native_writer_tool_context,
+    pinned_writer_tool_context,
+    with_native_doc,
+)
+from plugin.writer import html_import_styles
+from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
+from tests.writer.corpus_fixture import field, para, run, write_docx
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    list_redline_types,
+    list_redlines,
+    reject_all_changes,
+    review_mode,
+)
 
 
 def _insert_note(doc, note_type, text):
@@ -506,3 +525,205 @@ def test_footnote_edit_label_only_with_unchanged_text_and_pending_changes_uno(ct
     assert res["status"] == "ok", res
     assert fn.getLabel() == "*"
     assert doc.getRedlines().getCount() == redlines_before
+
+
+def _word_run(text: str, rpr: str = "") -> str:
+    return (
+        f'<w:r><w:rPr>{rpr}'
+        '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>'
+        '<w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>'
+        f'<w:t xml:space="preserve">{text}</w:t></w:r>'
+    )
+
+
+def _write_word_notes(path: Path) -> None:
+    """Write a Word-style .docx holding formatted, field, two-paragraph, and hyperlink footnotes."""
+    body = (
+        para(
+            '<w:bookmarkStart w:id="50" w:name="_Ref1"/>'
+            + run("Definitions")
+            + '<w:bookmarkEnd w:id="50"/>',
+            "Heading1",
+        )
+        + para(
+            run("Notes")
+            + "".join(f'<w:r><w:footnoteReference w:id="{nid}"/></w:r>' for nid in (2, 3, 4, 5))
+            + run(".")
+        )
+    )
+    separators = (
+        '<w:footnote w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        '<w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
+    )
+    ref = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r>'
+    footnotes = (
+        separators
+        + f'<w:footnote w:id="2"><w:p>{ref}'
+        + _word_run(" See ")
+        + _word_run("Smith v. Jones", "<w:i/>")
+        + _word_run(", 123 F.3d 456 (1999).")
+        + "</w:p></w:footnote>"
+        + f'<w:footnote w:id="3"><w:p>{ref}'
+        + _word_run(" See clause ")
+        + field("REF _Ref1 \\h", _word_run("Definitions"))
+        + _word_run(".")
+        + "</w:p></w:footnote>"
+        + f'<w:footnote w:id="4"><w:p>{ref}'
+        + _word_run(" First paragraph.")
+        + "</w:p><w:p>"
+        + _word_run("Second paragraph.")
+        + "</w:p></w:footnote>"
+        + f'<w:footnote w:id="5"><w:p>{ref}'
+        + _word_run(" Available at ")
+        + '<w:hyperlink w:anchor="_Ref1">'
+        + _word_run("the definitions")
+        + "</w:hyperlink>"
+        + _word_run(".")
+        + "</w:p></w:footnote>"
+    )
+    write_docx(path, body, notes={"footnotes": footnotes})
+
+
+def _runs(note) -> list[tuple[str, str, float, bool]]:
+    """Return (text, CharFontName, CharHeight, is_italic) for every non-empty Text portion."""
+    out: list[tuple[str, str, float, bool]] = []
+    p_enum = note.createEnumeration()
+    while enum_has_more(p_enum):
+        para_el = p_enum.nextElement()
+        r_enum = para_el.createEnumeration()
+        while enum_has_more(r_enum):
+            portion = r_enum.nextElement()
+            if portion.TextPortionType != "Text":
+                continue
+            text = portion.getString()
+            if not text:
+                continue
+            out.append(
+                (
+                    text,
+                    portion.getPropertyValue("CharFontName"),
+                    portion.getPropertyValue("CharHeight"),
+                    portion.getPropertyValue("CharPosture").value == "ITALIC",
+                )
+            )
+    return out
+
+
+@native_test
+def test_footnote_edit_keeps_word_note_formatting_uno(ctx):
+    """footnote_edit preserves Word direct fonts, sizes, and italics across untracked and recorded modes."""
+    original = " See Smith v. Jones, 123 F.3d 456 (1999)."
+    edited = " See Smith v. Jones, 123 F.3d 456 (2001)."
+    before_runs = [
+        (" See ", "Times New Roman", 9.0, False),
+        ("Smith v. Jones", "Times New Roman", 9.0, True),
+        (", 123 F.3d 456 (1999).", "Times New Roman", 9.0, False),
+    ]
+    after_runs = [
+        (" See ", "Times New Roman", 9.0, False),
+        ("Smith v. Jones", "Times New Roman", 9.0, True),
+        (", 123 F.3d 456 (2001).", "Times New Roman", 9.0, False),
+    ]
+
+    # A skipped close_doc on Windows leaves the last copy locked.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        # On Windows TestingFactory.close_doc can leave the previous Writer open. Its system
+        # file lock makes a second load of the same file read-only (SfxMedium::LockOrigFileOnDemand,
+        # sfx2/source/doc/docfile.cxx), which disables Reject All, so each open gets its own file.
+        path_off = Path(folder) / "word_notes_off.docx"
+        _write_word_notes(path_off)
+        with review_mode("off"):
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path_off)), reuse=False) as doc:
+                doc.setPropertyValue("RecordChanges", False)
+                note = doc.getFootnotes().getByIndex(0)
+                assert _runs(note) == before_runs
+                res = FootnotesEdit().execute(
+                    native_writer_tool_context(doc, ctx), note="footnote", index=0, text=edited
+                )
+                assert res["status"] == "ok", res
+                assert "tracked" not in res, res
+                assert _runs(note) == after_runs
+                doc.getUndoManager().undo()
+                assert note.getString() == original
+                assert _runs(note) == before_runs
+
+        path_rec = Path(folder) / "word_notes_rec.docx"
+        _write_word_notes(path_rec)
+        with review_mode("off"):
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path_rec)), reuse=False) as doc:
+                note = doc.getFootnotes().getByIndex(0)
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    res = FootnotesEdit().execute(
+                        native_writer_tool_context(doc, ctx), note="footnote", index=0, text=edited
+                    )
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+                assert res["status"] == "ok", res
+                assert res.get("tracked") is True, res
+                assert note.getString() == " See Smith v. Jones, 123 F.3d 456 (1999).(2001)."
+                reject_all_changes(doc, ctx)
+                assert note.getString() == original
+                assert _runs(note) == before_runs
+
+        path_review = Path(folder) / "word_notes_review.docx"
+        _write_word_notes(path_review)
+        with review_mode("record"):
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path_review)), reuse=False) as doc:
+                note = doc.getFootnotes().getByIndex(0)
+                res = FootnotesEdit().execute(
+                    native_writer_tool_context(doc, ctx), note="footnote", index=0, text=edited
+                )
+                assert res["status"] == "ok", res
+                assert res.get("tracked") is True, res
+                accept_all_changes(doc, ctx)
+                assert _runs(note) == after_runs
+
+
+@native_test
+def test_footnote_edit_refuses_word_note_with_field_link_or_two_paragraphs_uno(ctx):
+    """footnote_edit refuses fields, links, multi-paragraph notes, and untracked multi-run rewrites; recorded rewrites warn."""
+    # A skipped close_doc on Windows leaves the last copy locked.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_notes_refusals.docx"
+        _write_word_notes(path)
+        with review_mode("off"):
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+                doc.setPropertyValue("RecordChanges", False)
+                tctx = native_writer_tool_context(doc, ctx)
+                notes = doc.getFootnotes()
+
+                for idx, label in ((1, "field"), (2, "multiple paragraphs"), (3, "hyperlink")):
+                    note = notes.getByIndex(idx)
+                    before_text = note.getString()
+                    res = FootnotesEdit().execute(tctx, note="footnote", index=idx, text="Changed.")
+                    assert res["status"] == "error", (idx, res)
+                    assert res["code"] == "RICH_CONTENT_NOT_SUPPORTED", (idx, res)
+                    assert label in res["message"], (idx, res)
+                    assert note.getString() == before_text
+
+                note0 = notes.getByIndex(0)
+                before_text0 = note0.getString()
+                before_runs0 = _runs(note0)
+                undo_before = doc.getUndoManager().getAllUndoActionTitles()
+                refused = FootnotesEdit().execute(
+                    tctx, note="footnote", index=0, text="Completely different note."
+                )
+                assert refused["status"] == "error", refused
+                assert refused["code"] == "RICH_CONTENT_NOT_SUPPORTED", refused
+                assert note0.getString() == before_text0
+                assert _runs(note0) == before_runs0
+                assert doc.getUndoManager().getAllUndoActionTitles() == undo_before
+
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    recorded = FootnotesEdit().execute(
+                        tctx, note="footnote", index=0, text="Completely different note."
+                    )
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+                assert recorded["status"] == "ok", recorded
+                assert recorded.get("tracked") is True, recorded
+                assert html_import_styles.FLATTENED_WARNING in recorded["message"], recorded
+                accept_all_changes(doc, ctx)
+                assert note0.getString() == "Completely different note."

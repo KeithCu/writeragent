@@ -1059,6 +1059,11 @@ FORMATTING_KEPT: FormattingOutcome = "kept"  # new text has the old runs' format
 FORMATTING_FLATTENED: FormattingOutcome = "flattened"  # recorded whole-range replace over several runs: one run's look after Accept
 FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
 FORMATTING_UNCHANGED: FormattingOutcome = "unchanged"  # visible text already matched; nothing was written
+# Appended to tool result messages when a recorded whole-range replace flattened run formatting.
+FLATTENED_WARNING: str = (
+    " It was recorded as one tracked replacement, so the new text has the formatting of one"
+    " part of the old text; bold, italic or links on the rest of it are gone after Accept."
+)
 
 
 @dataclass

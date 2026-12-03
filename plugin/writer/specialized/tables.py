@@ -1480,9 +1480,7 @@ class TableSetCell(ToolWriterTableBase):
             if not nested and not is_value_or_formula_cell(cell):
                 paras = _cell_paragraphs(cell)
                 if len(paras) > 1 or (len(paras) == 1 and "\n" in normalized_new):
-                    blockers = plain_text_blockers(
-                        ctx.doc, cell, check_paragraphs=False, check_formatting=False
-                    )
+                    blockers = plain_text_blockers(ctx.doc, cell, check_paragraphs=False)
                     if blockers:
                         return self._tool_error(
                             "Cannot edit cell %s of table '%s' with table_set_cell because it contains "
