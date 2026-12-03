@@ -134,6 +134,10 @@ def _note_user_frame(
         frames.append((frame, node))
 
 
+# str.splitlines also breaks on form feed and Unicode separators, which CPython does not count as line ends.
+PHYSICAL_LINE_END_RE = re.compile(r"\r\n|\r|\n")
+
+
 # WriterAgent local patch (2026-11): format one exception's user frames and walk chained exceptions.
 def _format_user_frames(
     exc: BaseException,
@@ -154,7 +158,7 @@ def _format_user_frames(
         segment = ast.get_source_segment(source, node)
         entry = f'  File "{display_file}", line {node.lineno}, in {name}'
         if segment:
-            entry += f"\n    {segment.splitlines()[0].strip()}"
+            entry += f"\n    {PHYSICAL_LINE_END_RE.split(segment, maxsplit=1)[0].strip()}"
         lines.extend([entry] * min(count, 3))
         if count > 3:
             lines.append(f"  [Previous line repeated {count - 3} more times]")

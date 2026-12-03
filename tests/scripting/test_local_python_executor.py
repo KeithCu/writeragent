@@ -3212,6 +3212,25 @@ def test_user_traceback_populated_for_static_rejection() -> None:
     )
 
 
+def test_user_traceback_static_rejection_after_form_feed() -> None:
+    executor = LocalPythonExecutor(additional_authorized_imports=[])
+    with pytest.raises(InterpreterError) as exc_info:
+        executor("\fglobal x")
+    assert exc_info.value.user_traceback == (
+        "Traceback (most recent call last):\n"
+        '  File "<sandbox>", line 1, in <module>\n'
+        "    global x\n"
+        "InterpreterError: Global is not supported on line 1."
+    )
+
+
+def test_user_traceback_runtime_line_keeps_unicode_separator() -> None:
+    executor = LocalPythonExecutor(additional_authorized_imports=[])
+    with pytest.raises(InterpreterError) as exc_info:
+        executor("s = 'a\u2028b' + 1/0")
+    assert "\n    s = 'a\u2028b' + 1/0\n" in exc_info.value.user_traceback
+
+
 def test_user_traceback_text_for_chained_exception() -> None:
     executor = LocalPythonExecutor(additional_authorized_imports=[])
     code = "try:\n    1/0\nexcept ZeroDivisionError:\n    raise ValueError('b')"
