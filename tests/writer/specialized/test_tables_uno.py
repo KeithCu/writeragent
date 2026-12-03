@@ -2838,3 +2838,67 @@ def test_table_set_cell_multi_paragraph_in_tracked_inserted_row_rejects_cleanly_
 
     reject_all_changes(doc, ctx)
     assert tbl.getRows().getCount() == 2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_leaves_line_with_others_deletion_alone_uno(ctx, doc):
+    """A recorded multi-line table_set_cell skips an unchanged line holding another author's pending deletion."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    def _cell_paras(cell):
+        out = []
+        enum = cell.createEnumeration()
+        while enum_has_more(enum):
+            out.append(enum.nextElement())
+        return out
+
+    def _seed(name):
+        doc.setPropertyValue("RecordChanges", False)
+        tables = doc.getTextTables()
+        while tables.getCount() > 0:
+            tables.getByIndex(0).dispose()
+        doc.getText().setString("")
+        tbl = insert_named_table(doc, name, 1, 1)
+        cell = tbl.getCellByName("A1")
+        cur = cell.createTextCursor()
+        cell.insertString(cur, "Keep GONE line", False)
+        cur.gotoEnd(False)
+        cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cell.insertString(cur, "Second", False)
+        strike_substring(doc, cell, "GONE ", ctx=ctx, author="Alice")
+        return cell
+
+    cell = _seed("KeepLine")
+    with _review_mode(doc, "user"):
+        res = TableSetCell().execute_safe(
+            tool_ctx, name="KeepLine", cell="A1", text="Keep line\nSecond changed"
+        )
+        assert res.get("status") == "ok", res
+        assert res.get("tracked") is True, res
+
+    redlines = list_redlines(doc)
+    assert len(redlines) == 3, redlines
+    assert sum(1 for r in redlines if r["RedlineAuthor"] == "Alice") == 1, redlines
+
+    para0 = _cell_paras(cell)[0]
+    para0_redline_authors = []
+    enum = para0.createEnumeration()
+    while enum_has_more(enum):
+        portion = enum.nextElement()
+        if portion.getPropertyValue("TextPortionType") == "Redline":
+            para0_redline_authors.append(str(portion.getPropertyValue("RedlineAuthor")))
+    assert para0_redline_authors and set(para0_redline_authors) == {"Alice"}, para0_redline_authors
+
+    accept_all_changes(doc, ctx)
+    assert [p.getString() for p in _cell_paras(cell)] == ["Keep line", "Second changed"]
+
+    cell = _seed("KeepLine")
+    with _review_mode(doc, "user"):
+        res = TableSetCell().execute_safe(
+            tool_ctx, name="KeepLine", cell="A1", text="Keep line\nSecond changed"
+        )
+        assert res.get("status") == "ok", res
+        assert res.get("tracked") is True, res
+    reject_all_changes(doc, ctx)
+    assert [p.getString() for p in _cell_paras(cell)] == ["Keep GONE line", "Second"]

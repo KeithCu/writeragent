@@ -89,7 +89,8 @@ deletion (`HasTextChangesOnly` false and every cell's text struck), whose cells 
 row on Accept All (`SwTableLine::UpdateTextChangesOnly`, `sw/source/core/table/swtable.cxx`). A
 recorded `table_set_cell` in the first cell of a tracked inserted row keeps the row's U+200D, whose
 Insert redline is what lets Reject All remove the row, and reads leave a leading U+200D out of the cell
-text. A recorded `table_set_cell` or `apply_content` replace (one match or `all_matches`) over another
+text. A recorded multi-line `table_set_cell` compares each line's visible text and leaves a line alone
+when only another author's pending deletion makes its raw text differ. A recorded `table_set_cell` or `apply_content` replace (one match or `all_matches`) over another
 author's text in a table or row that is a pending insertion is refused with `CELL_IN_PENDING_INSERTION`
 before anything is written (`refuse_edit_over_pending_insertion`): the deletion stacks on that insertion
 and splits it, so Reject All would keep an empty table or row (also for Word row insertions, `w:ins` in
@@ -244,7 +245,7 @@ boundaries outside the changed words do not move:
   `"text"`, and on the import target when keeping layout), direct character formatting is reset on
   the import target (and direct paragraph formatting and numbering too when the replacement changes block
   type or style, while keeping layout and uniform font for plain `<p>` replacements), and the leftover
-  synthetic paragraph is dropped untracked. In `full_document` replace, an empty body (either blank
+  synthetic paragraph is dropped untracked. A recorded partial block replace (search match, anchor range or selection starting or ending inside a paragraph) deletes the paragraph break the HTML import ends with. That break is inside the agent's own insertion, so it leaves outright. When the replaced range ends inside a paragraph, the replace then copies the format of the paragraph it joined away onto the merged paragraph, untracked; when the range ends at the paragraph end, the last new paragraph keeps its own format. Accept All keeps the tail on the last new paragraph, as with Track Changes off, and Reject All restores the original paragraphs and formats. In `full_document` replace, an empty body (either blank
   or only struck leading tables) imports after its empty paragraph (leaving one leading empty
   paragraph after Accept and keeping it `Standard` on Reject), while non-empty bodies delete and open
   a fresh paragraph before the struck text, leaving one trailing empty paragraph after Accept; any
