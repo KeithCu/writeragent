@@ -954,7 +954,12 @@ class ApplyDocumentContent(ToolBase):
 
             def replace_html() -> None:
                 rep = html_import.replace_single_range_with_content(
-                    doc, found, content, ctx.ctx)
+                    doc,
+                    found,
+                    content,
+                    ctx.ctx,
+                    break_error_code="OBJECT_IN_REPLACE_RANGE" if fix_outline else "OBJECT_IN_ANCHOR_RANGE",
+                )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
                 report.extend(rep)

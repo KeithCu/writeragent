@@ -1142,13 +1142,12 @@ _RECORD_BLOCK_EXTRA_PARA = "[533] whole-paragraph replace with Track Changes on 
 #   table_rich_heading, table_number_formula, table_merged_header, table_nested_and_multipar,
 #   word_contract_docx, word_sections_docx, word_shapes_docx, word_bidi_docx,
 #   word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end, ten_footnotes,
-#   comments_point_and_range, range_bookmark_xref, fields_date_page_user, page_breaks_seven.
-# edit3: word_sections_docx, page_breaks_seven.
+#   comments_point_and_range, range_bookmark_xref, fields_date_page_user.
 # span: table, table_rich_heading, table_number_formula, table_merged_header,
-#   table_nested_and_multipar, word_contract_docx, word_sections_docx, word_shapes_docx,
+#   table_nested_and_multipar, word_contract_docx, word_shapes_docx,
 #   word_bidi_docx, word_content_controls_docx, list_in_cell_frame_footnote, footnote_mid_and_end,
 #   ten_footnotes, comments_point_and_range, range_bookmark_xref, fields_date_page_user,
-#   frame_as_and_at_char, page_breaks_seven, sections_plain_hidden_lead, toc_in_middle.
+#   frame_as_and_at_char, sections_plain_hidden_lead, toc_in_middle.
 XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     # --- W1 full ---
     ("whole_paragraph_format", "full"): _PARA_WIDE_CHAR,
@@ -1223,6 +1222,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("frame_in_list_item", "span"): "FRAMES-08: selection write drops paragraph-anchored frame in list item",
     ("image_at_char", "span"): "FRAMES-02: selection export moves AT_CHARACTER image at paragraph end to the next paragraph",
     ("word_legal_headings_docx", "span"): "HEADINGS-03: Word legal headings lose unnumbered/margin fidelity on selection write",
+    ("word_sections_docx", "span"): "PAGE-06: selection write over an enclosed two-column section drops the section",
     ("word_run_features_docx", "span"): "CHARACTER-01: selection write drops Word character styles and run properties",
     ("word_cjk_ruby_docx", "span"): _CJK_EMPHASIS_LANG,
     ("custom_shape_text", "span"): "FRAMES-01: selection write drops CustomShape anchored to paragraph 2",

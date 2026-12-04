@@ -4901,28 +4901,55 @@ def test_full_document_and_multiblock_gate_refuses_breaks_sections_and_formatted
 
         paras = body_paragraphs(text)
         paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
+        # Replacing 3 paragraphs with 1 cannot restore paragraph 2's direct break: rolls back.
         res_direct = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
         assert res_direct.get("code") == "OBJECT_IN_REPLACE_RANGE", res_direct
         assert "target='search'" in res_direct.get("message", ""), res_direct
+        paras = body_paragraphs(text)
+        assert [p.getString() for p in paras] == ["Alpha one", "Schedule 1", "Body text"]
+        assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        # Same count and style on 2-para search keeps the direct break instead of refusing pre-import.
         res_mb = tool.execute(
             tctx,
             target="search",
             old_content="Alpha one\nSchedule 1",
             content=["<p>Alpha one</p>", '<h1 data-lo-style="Heading1">Schedule 2</h1>'],
         )
-        assert res_mb.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb
-        res_single = tool.execute(tctx, target="search", old_content="Schedule 1", content="Schedule 2")
+        assert res_mb.get("status") == "ok", res_mb
+        assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        assert body_paragraphs(text)[1].getPropertyState("BreakType").value == "DIRECT_VALUE"
+        # Collapsing those two paragraphs into one drops the direct break and rolls back.
+        res_mb_drop = tool.execute(
+            tctx,
+            target="search",
+            old_content="Alpha one\nSchedule 2",
+            content="<p>Collapsed</p>",
+        )
+        assert res_mb_drop.get("code") == "OBJECT_IN_REPLACE_RANGE", res_mb_drop
+        assert [p.getString() for p in body_paragraphs(text)] == ["Alpha one", "Schedule 2", "Body text"]
+        assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+        res_single = tool.execute(tctx, target="search", old_content="Schedule 2", content="Schedule 3")
         assert res_single.get("status") == "ok", res_single
     finally:
         h1_style.setPropertyValue("BreakType", prev_h1_break)
 
-    # 1b. PAGE-01: direct PageDescName switch after paragraph 1 is refused on full_document.
+    # 1b. PAGE-01: direct PageDescName switch after paragraph 1 rolls back if dropped, succeeds when restored.
     _clear_body(doc)
     seed_styled_body(doc, [("Standard", "Alpha one"), ("Standard", "Gamma three")])
     body_paragraphs(text)[1].setPropertyValue("PageDescName", "Landscape")
     res_pd = tool.execute(tctx, target="full_document", content="<p>Replaced</p>")
     assert res_pd.get("code") == "OBJECT_IN_REPLACE_RANGE", res_pd
     assert "Landscape" in res_pd.get("message", ""), res_pd
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha one", "Gamma three"]
+    assert body_paragraphs(text)[1].getPropertyValue("PageDescName") == "Landscape"
+    res_pd_ok = tool.execute(
+        tctx,
+        target="full_document",
+        content='<p data-lo-style="Standard">Alpha two</p><p data-lo-style="Standard">Gamma four</p>',
+    )
+    assert res_pd_ok.get("status") == "ok", res_pd_ok
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha two", "Gamma four"]
+    assert body_paragraphs(text)[1].getPropertyValue("PageDescName") == "Landscape"
 
     # 2. PAGE-06: leading two-column section is refused by full_document with SECTION_BOUNDARY.
     _clear_body(doc)
@@ -5065,6 +5092,167 @@ def test_full_document_leading_tables_and_first_break_uno(ctx, doc):
     res_first_brk = tool.execute(tctx, target="full_document", content="<p>NEW</p><p>two</p>")
     assert res_first_brk.get("status") == "ok", res_first_brk
     assert body_paragraphs(text)[0].getPropertyValue("BreakType") == PAGE_BEFORE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
+    """Untracked writes restore direct breaks on paragraph 2+ or roll back cleanly inside the undo group."""
+    from tests.writer.doc_builders import body_paragraphs, insert_named_table, seed_styled_body
+
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+
+    # 1. full_document keeps BreakType + PageDescName + PageNumberOffset when count/style match,
+    # and rolls back when style changes or paragraph count grows.
+    seed_styled_body(doc, [("Standard", "Alpha"), ("Standard", "Bravo"), ("Standard", "Charlie")])
+    paras = body_paragraphs(text)
+    paras[1].setPropertyValue("BreakType", PAGE_BEFORE)
+    paras[2].setPropertyValue("PageDescName", "Landscape")
+    paras[2].setPropertyValue("PageNumberOffset", 5)
+
+    ok_full = tool.execute(
+        tctx,
+        target="full_document",
+        content=(
+            '<p data-lo-style="Standard">Alpha 1</p>'
+            '<p data-lo-style="Standard">Bravo 1</p>'
+            '<p data-lo-style="Standard">Charlie 1</p>'
+        ),
+    )
+    assert ok_full.get("status") == "ok", ok_full
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Alpha 1", "Bravo 1", "Charlie 1"]
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert paras[2].getPropertyValue("PageDescName") == "Landscape"
+    assert paras[2].getPropertyValue("PageNumberOffset") == 5
+
+    # Changing Bravo's style drops its direct break -> rolls back cleanly.
+    restyle_full = tool.execute(
+        tctx,
+        target="full_document",
+        content=(
+            '<p data-lo-style="Standard">Alpha 2</p>'
+            '<h1 data-lo-style="Heading1">Bravo 2</h1>'
+            '<p data-lo-style="Standard">Charlie 2</p>'
+        ),
+    )
+    assert restyle_full.get("code") == "OBJECT_IN_REPLACE_RANGE", restyle_full
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Alpha 1", "Bravo 1", "Charlie 1"]
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+    assert paras[2].getPropertyValue("PageDescName") == "Landscape"
+    assert paras[2].getPropertyValue("PageNumberOffset") == 5
+
+    # Growing paragraph count (3 -> 4) drops breaks -> rolls back cleanly.
+    grow_full = tool.execute(
+        tctx,
+        target="full_document",
+        content=(
+            '<p data-lo-style="Standard">A</p>'
+            '<p data-lo-style="Standard">B</p>'
+            '<p data-lo-style="Standard">C</p>'
+            '<p data-lo-style="Standard">D</p>'
+        ),
+    )
+    assert grow_full.get("code") == "OBJECT_IN_REPLACE_RANGE", grow_full
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha 1", "Bravo 1", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 2. dry_run on multi-paragraph search does not tag direct paragraph break as edit_refused.
+    preview = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha 1\nBravo 1",
+        content='<p data-lo-style="Standard">Alpha 1</p><p data-lo-style="Standard">Bravo 2</p>',
+        dry_run=True,
+    )
+    assert preview.get("status") == "ok", preview
+    assert "edit_refused" not in preview["replaceable"][0], preview
+
+    # 3. Anchor replace: succeeds when count/style match, rolls back with OBJECT_IN_ANCHOR_RANGE
+    # when block count shrinks or inline plain text collapses the paragraphs.
+    anc_ok = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Alpha 1",
+        end_anchor="Bravo 1",
+        content='<p data-lo-style="Standard">Alpha A</p><p data-lo-style="Standard">Bravo A</p>',
+    )
+    assert anc_ok.get("status") == "ok", anc_ok
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha A", "Bravo A", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    anc_shrink = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Alpha A",
+        end_anchor="Bravo A",
+        content="<p>One block</p>",
+    )
+    assert anc_shrink.get("code") == "OBJECT_IN_ANCHOR_RANGE", anc_shrink
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha A", "Bravo A", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    anc_inline = tool.execute(
+        tctx,
+        target="search",
+        start_anchor="Alpha A",
+        end_anchor="Bravo A",
+        content="Collapsed inline",
+    )
+    assert anc_inline.get("code") == "OBJECT_IN_ANCHOR_RANGE", anc_inline
+    assert [p.getString() for p in body_paragraphs(text)] == ["Alpha A", "Bravo A", "Charlie 1"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 4. Selection: partial multi-paragraph block replace keeps para 2's break (without stamping para 1);
+    # collapsing to 1 block or inline replace across the break rolls back cleanly.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Lead one"), ("Standard", "Break two tail")])
+    body_paragraphs(text)[1].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    def _select_lead_to_mid() -> None:
+        ps = body_paragraphs(text)
+        cur = text.createTextCursorByRange(ps[0].getStart())
+        end = text.createTextCursorByRange(ps[1].getStart())
+        end.goRight(len("Break two"), False)
+        cur.gotoRange(end.getStart(), True)
+        doc.getCurrentController().select(cur)
+
+    _select_lead_to_mid()
+    sel_ok = tool.execute(tctx, target="selection", content="<p>Lead NEW</p><p>Break NEW</p>")
+    assert sel_ok.get("status") == "ok", sel_ok
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Lead NEW", "Break NEW tail"]
+    assert paras[0].getPropertyValue("BreakType").value == "NONE"
+    assert paras[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _select_lead_to_mid()
+    sel_collapse = tool.execute(tctx, target="selection", content="<p>Only one</p>")
+    assert sel_collapse.get("code") == "OBJECT_IN_REPLACE_RANGE", sel_collapse
+    assert [p.getString() for p in body_paragraphs(text)] == ["Lead NEW", "Break NEW tail"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _select_lead_to_mid()
+    sel_inline = tool.execute(tctx, target="selection", content="Inline wipe")
+    assert sel_inline.get("code") == "OBJECT_IN_REPLACE_RANGE", sel_inline
+    assert [p.getString() for p in body_paragraphs(text)] == ["Lead NEW", "Break NEW tail"]
+    assert body_paragraphs(text)[1].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    # 5. A plain TextTable with direct BreakType=PAGE_BEFORE at element 2+ still refuses pre-import.
+    _clear_body(doc)
+    seed_styled_body(doc, [("Standard", "Before table"), ("Standard", "After table")])
+    tbl_brk = insert_named_table(doc, "BreakTbl", 1, 2, {"A1": "X", "B1": "Y"}, at=body_paragraphs(text)[0].getEnd())
+    tbl_brk.setPropertyValue("BreakType", PAGE_BEFORE)
+    res_tbl = tool.execute(
+        tctx,
+        target="full_document",
+        content="<p>Before table</p><table><tr><td>X</td><td>Y</td></tr></table><p>After table</p>",
+    )
+    assert res_tbl.get("code") == "OBJECT_IN_REPLACE_RANGE", res_tbl
+    assert "PAGE_BEFORE" in res_tbl.get("message", ""), res_tbl
+    assert "BreakTbl" in list(doc.getTextTables().getElementNames())
 
 
 @native_test

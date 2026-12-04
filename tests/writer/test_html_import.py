@@ -4083,9 +4083,21 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
     tbl.getRows.return_value.getCount.return_value = 0
     tbl.getColumns.return_value.getCount.return_value = 0
 
+    tbl_brk = MagicMock()
+    tbl_brk.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    tbl_brk.getName.return_value = "BreakTable"
+    tbl_brk.getPropertyValue.side_effect = lambda k: (
+        SimpleNamespace(value="PAGE_BEFORE")
+        if k == "BreakType"
+        else (-1 if k == "BackColor" else (6 if k == "HoriOrient" else (0 if "Margin" in k or k == "HeaderRowCount" else (True if k == "Split" else ""))))
+    )
+    tbl_brk.getCellNames.return_value = []
+    tbl_brk.getRows.return_value.getCount.return_value = 0
+    tbl_brk.getColumns.return_value.getCount.return_value = 0
+
     text = MagicMock()
     cur = MagicMock()
-    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1, p2_style_break])
+    cur.createEnumeration.side_effect = lambda: _fake_enum([p0, tbl, p1, p2_style_break, tbl_brk])
     text.createTextCursorByRange.return_value = cur
     text.compareRegionStarts.return_value = 1
     rng = MagicMock()
@@ -4094,10 +4106,86 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
     without_first = html_import.inventory_range_objects(
         None, rng, check_sections=False, check_table_formatting=True,
     )
+    # Paragraph breaks are verified post-import (not refused pre-import); table breaks stay refused pre-import.
     assert [(o.kind, o.name) for o in without_first] == [
         ("formatted_table", "FeesTable"),
-        ("page_break", "Landscape"),
+        ("page_break", "PAGE_BEFORE"),
     ]
+
+
+def test_raise_if_direct_breaks_lost_verifies_restored_and_rolls_back_missing():
+    from types import SimpleNamespace
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer import html_import
+
+    def _para_with(direct_props: dict[str, Any]) -> MagicMock:
+        para = MagicMock()
+        para.supportsService.side_effect = lambda s: s == "com.sun.star.text.Paragraph"
+        para.getPropertyStates.side_effect = lambda names: tuple(
+            SimpleNamespace(value="DIRECT_VALUE" if n in direct_props else "DEFAULT_VALUE")
+            for n in names
+        )
+        para.getPropertyValues.side_effect = lambda names: tuple(direct_props[n] for n in names)
+        return para
+
+    page_before = SimpleNamespace(value="PAGE_BEFORE")
+    none_break = SimpleNamespace(value="NONE")
+
+    # 1. Index 0 direct break and non-blocking NONE break on index 1+ are exempt even when count changes.
+    hosts_exempt = (
+        html_import._HostPara("Standard", {"BreakType": page_before}),
+        html_import._HostPara("Standard", {"BreakType": none_break}),
+    )
+    html_import._raise_if_direct_breaks_lost(hosts_exempt, [_para_with({})])
+
+    # 2. Restored BreakType + PageDescName + PageNumberOffset on paragraph 2 passes.
+    hosts_with_breaks = (
+        html_import._HostPara("Standard", {}),
+        html_import._HostPara(
+            "Standard",
+            {"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 5},
+        ),
+    )
+    restored = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 5})
+    html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), restored])
+
+    # 3. Missing PageNumberOffset on restored PageDescName raises.
+    lost_offset = _para_with({"BreakType": page_before, "PageDescName": "Wide", "PageNumberOffset": 0})
+    with pytest.raises(ToolExecutionError) as exc_off:
+        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), lost_offset])
+    assert exc_off.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "Wide" in str(exc_off.value)
+
+    # 4. Shrunk or grown element count without partial_last raises with requested error code / full_document hint.
+    with pytest.raises(ToolExecutionError) as exc_full:
+        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({})], full_document=True)
+    assert exc_full.value.code == "OBJECT_IN_REPLACE_RANGE"
+    assert "target='search'" in str(exc_full.value)
+
+    with pytest.raises(ToolExecutionError) as exc_anc:
+        html_import._raise_if_direct_breaks_lost(
+            hosts_with_breaks,
+            [_para_with({}), restored, _para_with({})],
+            code="OBJECT_IN_ANCHOR_RANGE",
+        )
+    assert exc_anc.value.code == "OBJECT_IN_ANCHOR_RANGE"
+
+    # 5. Same count with dropped break (e.g. style changed or replaced by table) raises.
+    tbl = MagicMock()
+    tbl.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
+    with pytest.raises(ToolExecutionError) as exc_tbl:
+        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [_para_with({}), tbl])
+    assert exc_tbl.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # 6. partial_last=True maps hosts[-1] to new_elems[-1] when >= 2 elements remain, and raises when collapsed to 1.
+    html_import._raise_if_direct_breaks_lost(
+        hosts_with_breaks,
+        [_para_with({}), _para_with({}), restored],
+        partial_last=True,
+    )
+    with pytest.raises(ToolExecutionError) as exc_collapse:
+        html_import._raise_if_direct_breaks_lost(hosts_with_breaks, [restored], partial_last=True)
+    assert exc_collapse.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
 def test_isolate_inline_import_cursor_exit_logs_left_failure_and_cleans_right_marker():
