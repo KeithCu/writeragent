@@ -646,7 +646,7 @@ def _differences(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     return diffs
 
 
-def _content_str(content: Any) -> str:
+def content_str(content: Any) -> str:
     return "\n".join(content) if isinstance(content, list) else str(content or "")
 
 
@@ -670,7 +670,7 @@ def _parse_elements(html: str) -> list[dict[str, Any]]:
     return out
 
 
-def _block_span_for(
+def block_span_for(
     html: str, needle: str, *, search_from: int = 0, search_to: int | None = None
 ) -> tuple[int, int, str] | None:
     """Return ``(start, end, block_html)`` for the outermost block holding *needle* (wrapping ``<li>`` in its list tag)."""
@@ -959,7 +959,7 @@ def _run_full(
             guard_out.append(guard)
         return 0
     _require_ok("full", "write", wrote)
-    _check_write("full", "the document", before, doc, include_direct, wide, record, _content_str(read.get("content")))
+    _check_write("full", "the document", before, doc, include_direct, wide, record, content_str(read.get("content")))
     return 1
 
 
@@ -976,10 +976,10 @@ def _run_search(
         return 0
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
     _require_ok("search", "read", read)
-    html = _content_str(read.get("content"))
+    html = content_str(read.get("content"))
     para = body_elements(doc.getText())[idx]
     needle = host if host is not None else para.getString()
-    span = _block_span_for(html, needle)
+    span = block_span_for(html, needle)
     if span is None:
         raise RoundtripMismatchError(f"search could not locate block for {needle!r} in read:\n{html[:600]}")
     wrote = _search_write(ctx, doc, para, span[2])
@@ -1013,17 +1013,17 @@ def _run_edit3(
 
     read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
     _require_ok("edit3", "read", read)
-    html = _content_str(read.get("content"))
+    html = content_str(read.get("content"))
     elements = body_elements(doc.getText())
     p_first, p_mid, p_last = elements[idx - 1], elements[idx], elements[idx + 1]
-    s_mid = _block_span_for(html, host if host is not None else p_mid.getString())
+    s_mid = block_span_for(html, host if host is not None else p_mid.getString())
     if s_mid is None:
         raise RoundtripMismatchError(f"edit3 could not locate middle block [{idx}] in read:\n{html[:600]}")
-    s_first = _block_span_for(html, p_first.getString(), search_to=s_mid[0])
+    s_first = block_span_for(html, p_first.getString(), search_to=s_mid[0])
     if s_first is None and p_first.getString() in html[s_mid[0]:s_mid[1]]:
         # Unnumbered list continuation paragraphs share one <li> with the preceding item.
         s_first = s_mid
-    s_last = _block_span_for(html, p_last.getString(), search_from=s_mid[1])
+    s_last = block_span_for(html, p_last.getString(), search_from=s_mid[1])
     if s_first is None or s_last is None or s_first[0] >= s_last[1]:
         raise RoundtripMismatchError(f"edit3 could not locate 3 blocks around [{idx}] in read:\n{html[:600]}")
 
@@ -1080,7 +1080,7 @@ def _run_range(
     _require_ok("range", "read", read)
     wrote = _search_write(ctx, doc, para, read["content"])
     _require_ok("range", "write", wrote)
-    _check_write("range", f"range[{span[0]}:{span[1]}]", before, doc, include_direct, True, record, _content_str(read.get("content")))
+    _check_write("range", f"range[{span[0]}:{span[1]}]", before, doc, include_direct, True, record, content_str(read.get("content")))
     return 1
 
 
@@ -1208,7 +1208,7 @@ def _run_selection(
                 guard_out.append(guard)
             continue
         _require_ok(op, "write", wrote)
-        _check_write(op, str(selected), before, doc, include_direct, True, record, _content_str(read.get("content")))
+        _check_write(op, str(selected), before, doc, include_direct, True, record, content_str(read.get("content")))
         writes += 1
     return writes
 
@@ -1249,9 +1249,15 @@ def _run_page_region(
                 guard_out.append(guard)
             continue
         _require_ok(op, "write", wrote)
-        _check_write(op, f"{style_name}/{region}", before, doc, include_direct, True, record, _content_str(read.get("content")))
+        _check_write(op, f"{style_name}/{region}", before, doc, include_direct, True, record, content_str(read.get("content")))
         writes += 1
     return writes
+
+
+def _refresh_fields_and_layout(doc: Any) -> None:
+    """Flush Writer layout and text fields so page-number headers/footers reflect the post-Accept/Reject state."""
+    doc.getTextFields().refresh()
+    doc.reformat()
 
 
 def _verify_recorded_accept_reject(
@@ -1270,6 +1276,7 @@ def _verify_recorded_accept_reject(
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_base:
         if before_redlines > 0:
             accept_all_changes(doc_base, ctx)
+        _refresh_fields_and_layout(doc_base)
         base = text_state(snapshot(doc_base, include_direct=False, wide=True))
     expected_accept = _apply_text_edits(base, edits)
 
@@ -1279,6 +1286,7 @@ def _verify_recorded_accept_reject(
         shutil.copyfile(pre_odt, pre_rej_odt)
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_rej_odt)), reuse=False) as doc_rej_base:
             reject_all_changes(doc_rej_base, ctx)
+            _refresh_fields_and_layout(doc_rej_base)
             expected_reject = text_state(snapshot(doc_rej_base, include_direct=False, wide=True))
     else:
         # No prior redlines: Accept and Reject baselines are the same reload.
@@ -1286,12 +1294,14 @@ def _verify_recorded_accept_reject(
 
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_acc:
         accept_all_changes(doc_acc, ctx)
+        _refresh_fields_and_layout(doc_acc)
         after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
 
     post_rej_odt = folder / "recorded_reject.odt"
     shutil.copyfile(post_odt, post_rej_odt)
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_rej_odt)), reuse=False) as doc_rej:
         reject_all_changes(doc_rej, ctx)
+        _refresh_fields_and_layout(doc_rej)
         after_reject = text_state(snapshot(doc_rej, include_direct=False, wide=True))
 
     _check_recorded_outcomes(

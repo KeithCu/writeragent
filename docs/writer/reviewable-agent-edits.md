@@ -265,7 +265,12 @@ boundaries outside the changed words do not move:
   `"text"`, and on the import target when keeping layout), direct character formatting is reset on
   the import target (and direct paragraph formatting and numbering too when the replacement changes block
   type or style, while keeping layout and uniform font for plain `<p>` replacements), and the leftover
-  synthetic paragraph is dropped untracked. A recorded partial block replace (search match, anchor range or selection starting or ending inside a paragraph) deletes the paragraph break the HTML import ends with. That break is inside the agent's own insertion, so it leaves outright. When the replaced range ends inside a paragraph, the replace then copies the format of the paragraph it joined away onto the merged paragraph, untracked; when the range ends at the paragraph end, the last new paragraph keeps its own format. Accept All keeps the tail on the last new paragraph, as with Track Changes off, and Reject All restores the original paragraphs and formats. In `full_document` replace, an empty body (either blank
+  synthetic paragraph is dropped untracked. Post-import block styling (`apply_block_lo_styles`) also runs
+  untracked so setting whole-paragraph `CharHighlight`/`CharBackColor` on a newly inserted paragraph does
+  not stack a `Format` redline over its `Insert` redline (whose Reject would otherwise drop only the
+  format and double the text), and `AT_PARAGRAPH` kept-frame markers (`image_placeholders.py`) are placed
+  at the end of their host paragraph so clearing the marker does not split the `Insert` redline at
+  offset 0 and leave the pasted frame attached to the preceding paragraph on Reject All. A recorded partial block replace (search match, anchor range or selection starting or ending inside a paragraph) deletes the paragraph break the HTML import ends with. That break is inside the agent's own insertion, so it leaves outright. When the replaced range ends inside a paragraph, the replace then copies the format of the paragraph it joined away onto the merged paragraph, untracked; when the range ends at the paragraph end, the last new paragraph keeps its own format. Accept All keeps the tail on the last new paragraph, as with Track Changes off, and Reject All restores the original paragraphs and formats. In `full_document` replace, an empty body (either blank
   or only struck leading tables) imports after its empty paragraph (leaving one leading empty
   paragraph after Accept and keeping it `Standard` on Reject), while non-empty bodies delete and open
   a fresh paragraph before the struck text, leaving one trailing empty paragraph after Accept; any
