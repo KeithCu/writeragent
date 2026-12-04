@@ -5486,3 +5486,109 @@ def test_search_replace_unrestorable_field_span_refused_and_rolled_back_uno(ctx,
         assert res.get("status") == "error", res
         assert res.get("code") == "FIELD_NOT_RESTORED", res
         assert text.getString() == "Alpha target Omega"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selection_and_full_document_keep_enclosed_plain_table_names_uno(ctx, doc):
+    """Plain tables enclosed by selection or full_document writes keep their original names."""
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    controller = doc.getCurrentController()
+    apply_tool = ApplyDocumentContent()
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+
+        # 1. Selection enclosing a custom-named plain table keeps its name.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Before", False)
+        text.insertControlCharacter(cur, 0, False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(cur, tbl, False)
+        tbl.setName("Pricing")
+        tbl.getCellByName("A1").setString("Old")
+        cur.gotoEnd(False)
+        text.insertString(cur, "After", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        controller.select(sel)
+
+        res = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>Before</p><table><tr><td>Updated</td></tr></table><p>After</p>",
+        )
+        assert res.get("status") == "ok", res
+        assert doc.getTextTables().hasByName("Pricing"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("Pricing").getCellByName("A1").getString() == "Updated"
+
+        # 2. Selection enclosing two plain tables in reverse default order ("Table2", "Table1") swaps cleanly.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Start", False)
+        text.insertControlCharacter(cur, 0, False)
+        t_first = doc.createInstance("com.sun.star.text.TextTable")
+        t_first.initialize(1, 1)
+        text.insertTextContent(cur, t_first, False)
+        t_first.setName("Table2")
+        cur.gotoEnd(False)
+        text.insertString(cur, "Mid", False)
+        text.insertControlCharacter(cur, 0, False)
+        t_second = doc.createInstance("com.sun.star.text.TextTable")
+        t_second.initialize(1, 1)
+        text.insertTextContent(cur, t_second, False)
+        t_second.setName("Table1")
+        cur.gotoEnd(False)
+        text.insertString(cur, "End", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        controller.select(sel)
+
+        res_swap = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>Start</p><table><tr><td>First</td></tr></table><p>Mid</p><table><tr><td>Second</td></tr></table><p>End</p>",
+        )
+        assert res_swap.get("status") == "ok", res_swap
+        assert doc.getTextTables().getByName("Table2").getCellByName("A1").getString() == "First"
+        assert doc.getTextTables().getByName("Table1").getCellByName("A1").getString() == "Second"
+
+        # 3. full_document with a leading plain table and a body plain table keeps both names (and undoes cleanly).
+        _clear_body(doc)
+        lead = doc.createInstance("com.sun.star.text.TextTable")
+        lead.initialize(1, 1)
+        text.insertTextContent(text.getStart(), lead, False)
+        lead.setName("LeadTable")
+        lead.getCellByName("A1").setString("OldLead")
+
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        text.insertString(cur, "Mid", False)
+        text.insertControlCharacter(cur, 0, False)
+        body_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        body_tbl.initialize(1, 1)
+        text.insertTextContent(cur, body_tbl, False)
+        body_tbl.setName("BodyTable")
+        body_tbl.getCellByName("A1").setString("OldBody")
+
+        res_full = apply_tool.execute(
+            tctx,
+            target="full_document",
+            content="<table><tr><td>NewLead</td></tr></table><p>Mid</p><table><tr><td>NewBody</td></tr></table>",
+        )
+        assert res_full.get("status") == "ok", res_full
+        assert doc.getTextTables().hasByName("LeadTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().hasByName("BodyTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("LeadTable").getCellByName("A1").getString() == "NewLead"
+        assert doc.getTextTables().getByName("BodyTable").getCellByName("A1").getString() == "NewBody"
+
+        doc.getUndoManager().undo()
+        assert doc.getTextTables().getByName("LeadTable").getCellByName("A1").getString() == "OldLead"
+        assert doc.getTextTables().getByName("BodyTable").getCellByName("A1").getString() == "OldBody"

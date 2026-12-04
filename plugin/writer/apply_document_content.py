@@ -1612,9 +1612,19 @@ class ApplyDocumentContent(ToolBase):
 
             # Delete-then-import inside one undo group: a failed import or a missing
             # table rolls the cleared document back.
+            leading_table_names = [
+                name
+                for tbl in leading_tables(ctx.doc.getText())
+                if (name := uno_read(lambda t=tbl: str(t.getName() or ""), ""))
+            ]
+
             def mutate() -> html_import_styles.WriteReport:
                 rep = html_import.replace_full_document(
-                    ctx.doc, ctx.ctx, content, kept_images=captured
+                    ctx.doc,
+                    ctx.ctx,
+                    content,
+                    kept_images=captured,
+                    leading_table_names=leading_table_names,
                 )
                 if has_table:
                     html_import.raise_if_no_table_added(rep.tables_added)
