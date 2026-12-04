@@ -23,6 +23,7 @@ from plugin.tests.testing_utils import (
     linked_logo_for_test,
     native_writer_tool_context,
     with_native_doc,
+    without_edit_review,
 )
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -7969,6 +7970,32 @@ def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, do
     )
     assert res_bm.get("status") == "ok", res_bm
     assert doc.getBookmarks().hasByName("bm1")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_run_writer_mutation_with_optional_review_import_error_rolls_back_uno(ctx: Any, doc: Any) -> None:
+    """LibrePy fallback rolls back a partial Writer edit when ToolExecutionError is raised mid-write."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+
+    text = doc.getText()
+    reset_body(doc, ctx, "Original text.")
+
+    def partial_then_fail() -> None:
+        text.insertString(text.getEnd(), " PARTIAL", False)
+        raise ToolExecutionError("mid-write failure", code="WRITE_FAILED")
+
+    with without_edit_review():
+        try:
+            run_writer_mutation_with_optional_review(doc, ctx, partial_then_fail)
+        except ToolExecutionError as exc:
+            assert exc.code == "WRITE_FAILED"
+        else:
+            raise AssertionError("Expected ToolExecutionError")
+
+    assert body_texts(text) == ["Original text."]
+    assert not doc.getUndoManager().isRedoPossible()
 
 
 @native_test

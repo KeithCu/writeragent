@@ -18,7 +18,7 @@ from plugin.vision.vision_egress import (
     source_image_note,
     vision_html_from_result,
 )
-from plugin.tests.testing_utils import DisposedException
+from plugin.tests.testing_utils import DisposedException, without_edit_review
 
 
 @pytest.mark.parametrize(
@@ -188,14 +188,7 @@ def test_insert_vision_result_into_writer_without_edit_review(mock_prepare, mock
     doc = MagicMock()
     result = {"status": "ok", "helper": "extract_text", "html": "<p>line</p>"}
 
-    real_import = __import__
-
-    def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "plugin.writer.edit_review":
-            raise ImportError("No module named 'plugin.writer.edit_review'")
-        return real_import(name, globals, locals, fromlist, level)
-
-    with patch("builtins.__import__", side_effect=import_without_edit_review):
+    with without_edit_review():
         insert_vision_result_into_writer(ctx, doc, result)
 
     mock_prepare.assert_called_once_with(doc, ctx, image_name=None)

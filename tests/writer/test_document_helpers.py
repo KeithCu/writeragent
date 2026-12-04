@@ -103,27 +103,31 @@ class _MockUndoManager:
         self.redo_cleared = False
         self.titles = []
         self.discard_empty_context = False
+        self._open = False
+        self.current_title = ""
 
     def isLocked(self) -> bool:
         return False
 
     def enterUndoContext(self, title: str) -> None:
         self.entered = True
+        self._open = True
         self.current_title = title
         assert "WriterAgent" in title
+        self.titles.insert(0, title)
 
     def leaveUndoContext(self) -> None:
         self.left = True
-        if hasattr(self, "current_title"):
-            if not self.discard_empty_context:
-                self.titles.insert(0, self.current_title)
-            del self.current_title
+        if self._open:
+            if self.discard_empty_context and self.titles and self.titles[0] == self.current_title:
+                self.titles.pop(0)
+            self._open = False
 
     def getAllUndoActionTitles(self):
         return tuple(self.titles)
 
     def isUndoPossible(self) -> bool:
-        return bool(self.titles)
+        return not self._open and bool(self.titles)
 
     def undo(self) -> None:
         self.undone = True
