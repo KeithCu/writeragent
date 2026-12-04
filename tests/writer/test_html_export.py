@@ -1635,22 +1635,38 @@ def test_heading_labels_with_deletions_walks_portions_only_for_headings():
     from plugin.writer import html_export as hx
     from plugin.writer.xhtml_style_postprocess import HeadingLabel
 
-    def _make_para(level: int, label: str, num_style: str = "") -> MagicMock:
+    def _make_para(
+        level: int,
+        label: str,
+        num_style: str = "",
+        *,
+        is_number: bool = True,
+        num_level: int = 0,
+    ) -> MagicMock:
         p = MagicMock()
         p.supportsService.return_value = False
-        props = {"OutlineLevel": level, "NumberingStyleName": num_style, "ListLabelString": label}
+        props = {
+            "OutlineLevel": level,
+            "NumberingStyleName": num_style,
+            "ListLabelString": label,
+            "NumberingIsNumber": is_number,
+            "NumberingLevel": num_level,
+        }
         p.getPropertyValue.side_effect = props.__getitem__
         return p
 
     plain_a = _make_para(0, "")
     heading = _make_para(1, "1")
-    list_heading = _make_para(2, "1.", num_style="WWNum1")
+    list_heading = _make_para(2, "Article II.", num_style="WWNum1", is_number=True, num_level=0)
+    list_header = _make_para(2, "", num_style="WWNum1", is_number=False, num_level=1)
     struck_table = MagicMock()
     struck_table.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
     plain_b = _make_para(0, "")
 
     body = MagicMock()
-    body.createEnumeration.return_value = FakeUnoEnum([plain_a, heading, list_heading, struck_table, plain_b])
+    body.createEnumeration.return_value = FakeUnoEnum(
+        [plain_a, heading, list_heading, list_header, struck_table, plain_b]
+    )
     model = MagicMock()
     model.getText.return_value = body
 
@@ -1660,15 +1676,33 @@ def test_heading_labels_with_deletions_walks_portions_only_for_headings():
     table_state = DeletionState(True)
     deletions.state_at.side_effect = lambda obj: table_state if obj is struck_table else heading_state
 
+    visible_by_para = {
+        heading: "Termination",
+        list_heading: "Services",
+        list_header: "Unnumbered sub",
+    }
+
     with (
         patch.object(hx, "TrackedDeletions", return_value=deletions),
-        patch.object(hx, "get_string_without_tracked_deletions", return_value="Termination") as vis,
+        patch.object(
+            hx,
+            "get_string_without_tracked_deletions",
+            side_effect=lambda el, _st: visible_by_para[el],
+        ) as vis,
         patch.object(hx.range_copy, "table_is_struck", return_value=True) as is_struck,
     ):
         labels = hx._heading_labels(model)
 
-    assert labels == [HeadingLabel(1, "1", "Termination")]
-    vis.assert_called_once_with(heading, heading_state)
+    assert labels == [
+        HeadingLabel(1, "1", "Termination", is_list=False),
+        HeadingLabel(1, "Article II.", "Services", is_list=True),
+        HeadingLabel(2, "", "Unnumbered sub", is_list=False),
+    ]
+    assert [c.args for c in vis.call_args_list] == [
+        (heading, heading_state),
+        (list_heading, heading_state),
+        (list_header, heading_state),
+    ]
     is_struck.assert_called_once_with(model, struck_table, table_state)
 
 
