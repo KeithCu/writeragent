@@ -642,6 +642,25 @@ def test_paint_direct_formatting_puts_paragraph_font_on_the_paragraph_not_each_r
     run.setPropertyValue.assert_any_call("CharPosture", 2)
 
 
+def test_paint_direct_formatting_with_base_range_keeps_host_para_and_paints_char_diffs():
+    from plugin.writer import range_copy as rc
+
+    para = MagicMock()
+    portion = MagicMock()
+    portion.getPropertyValue.side_effect = lambda name: 150.0 if name == "CharWeight" else 0
+    base_range = MagicMock(name="base_range")
+    run = MagicMock()
+    run.getPropertyValue.side_effect = lambda name: 100.0 if name == "CharWeight" else 0
+    temp_text = MagicMock()
+    temp_text.createTextCursorByRange.return_value = run
+
+    rc.paint_direct_formatting(para, [(portion, "tail")], temp_text, 0, 4, base_range=base_range)
+
+    temp_text.createTextCursor.assert_not_called()
+    temp_text.createTextCursorByRange.assert_called_once_with(base_range)
+    assert [c.args for c in run.setPropertyValue.call_args_list] == [("CharWeight", 150.0)]
+
+
 def test_source_style_is_cached_and_tolerates_a_missing_style():
     from plugin.writer import range_copy as rc
 

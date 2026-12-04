@@ -1522,8 +1522,9 @@ def test_html_export_full_read_skips_mid_deletion_ruby_uno(ctx: Any, doc: Any) -
 
 @native_test
 @with_native_doc("writer")
-def test_full_html_keeps_deleted_paragraph_breaks_and_list_joins_uno(ctx, doc):
+def test_full_html_joins_deleted_paragraph_breaks_and_list_joins_uno(ctx, doc):
     import re
+    from plugin.doc.text_helpers import get_string_without_tracked_deletions
     from plugin.tests.testing_utils import strike_across_paragraphs
     from plugin.writer.html_export import document_to_content
 
@@ -1537,10 +1538,16 @@ def test_full_html_keeps_deleted_paragraph_breaks_and_list_joins_uno(ctx, doc):
     assert doc.getRedlines().getCount() == redline_count
     assert desktop.getFrames().getCount() == frames_before
     p_texts = re.findall(r"<p\b[^>]*>(.*?)</p>", html, re.DOTALL)
-    assert any("Start" in p and "Tail" not in p for p in p_texts), html
-    assert any("Tail" in p and "Start" not in p for p in p_texts), html
+    assert any("Start" in p and "Tail" in p for p in p_texts), html
+    assert len(p_texts) == 3, html
 
-    # List join: 3 numbered items, strike across middle item.
+    full_len = len(get_string_without_tracked_deletions(text))
+    range_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=full_len)
+    range_ps = re.findall(r"<p\b[^>]*>(.*?)</p>", range_html, re.DOTALL)
+    assert any("Start" in p and "Tail" in p for p in range_ps), range_html
+    assert len(range_ps) == 3, range_html
+
+    # List join: 3 numbered items, strike across middle item (deletes both breaks -> one item).
     text.setString("")
     cur = text.createTextCursor()
     for idx, label in enumerate(("One", "Two", "Three")):
@@ -1565,8 +1572,7 @@ def test_full_html_keeps_deleted_paragraph_breaks_and_list_joins_uno(ctx, doc):
 
     list_html = document_to_content(doc, ctx, scope="full")
     li_texts = re.findall(r"<li\b[^>]*>(.*?)</li>", list_html, re.DOTALL)
-    assert any("One" in li and "Three" not in li for li in li_texts), list_html
-    assert any("Three" in li and "One" not in li for li in li_texts), list_html
+    assert len(li_texts) == 1 and "One" in li_texts[0] and "Three" in li_texts[0], list_html
 
 
 @native_test
@@ -1873,6 +1879,7 @@ def test_exported_blocks_match_accepted_paragraph_count_uno(ctx: Any, doc: Any) 
         (["AA", "BB", "", "CC"], (0, 2), (2, 0)),
         (["AA", "BB", "", "CC"], (0, 0), (3, 0)),
         (["AA", "CC"], (0, 2), (1, 2)),
+        (["AA", "CC"], (0, 2), (1, 0)),
     ]
     for paragraphs, d_start, d_end in cases:
         _setup_struck_doc(doc, paragraphs, d_start, d_end)
@@ -2274,10 +2281,10 @@ def test_deletion_spanning_at_paragraph_image_omits_image_in_range_and_accept_un
             doc, ctx, scope="range", range_start=0, range_end=get_document_length(doc), include_images=True
         )
         assert _block_styles_and_texts(full_html) == [
-            ("Standard", "A"), ("Standard", "C"), ("Standard", "DD")
+            ("Standard", "AC"), ("Standard", "DD")
         ], full_html
         assert _block_styles_and_texts(range_html) == [
-            ("Standard", "A"), ("Standard", "C"), ("Standard", "DD")
+            ("Standard", "AC"), ("Standard", "DD")
         ], range_html
         assert "<img" not in full_html and "<img" not in range_html
         execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")

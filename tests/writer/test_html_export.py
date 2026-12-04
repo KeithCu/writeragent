@@ -1563,6 +1563,68 @@ def test_list_paragraph_ids_skips_outline_and_reports_named_and_auto_lists():
     families.getByName.assert_called_once_with("NumberingStyles")
 
 
+def test_list_paragraph_ids_skips_paragraphs_merged_across_live_lead_deletion():
+    from plugin.doc.text_helpers import DeletionState
+    from plugin.writer import html_export as hx
+    from plugin.writer.xhtml_style_postprocess import ListParagraphMeta
+
+    def _redline(is_start: bool):
+        p = MagicMock()
+        p.getPropertyValue.side_effect = lambda name: {
+            "TextPortionType": "Redline",
+            "RedlineType": "Delete",
+            "IsCollapsed": False,
+            "IsStart": is_start,
+        }.get(name)
+        return p
+
+    def _text(s: str):
+        p = MagicMock()
+        p.getPropertyValue.side_effect = lambda name: "Text" if name == "TextPortionType" else None
+        p.getString.return_value = s
+        return p
+
+    def _para(num_style: str, list_id: str, level: int, portions: list):
+        p = MagicMock()
+        p.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.Paragraph"
+        p.getPropertyValues.return_value = (num_style, list_id, level, True)
+        p.createEnumeration.return_value = FakeUnoEnum(portions)
+        return p
+
+    # p1 wholly deleted into p2 (lead_live=False -> both kept so DELETED_MARK aligns),
+    # p3 live lead deleted into p4 (lead_live=True -> p4 skipped as merged into p3).
+    p1 = _para("WWNum1", "list1", 0, [_redline(True), _text("deleted")])
+    p2 = _para("WWNum1", "list1", 1, [_redline(False), _text("sub")])
+    p3 = _para("WWNum1", "list1", 0, [_text("crossA"), _redline(True), _text("tailA")])
+    p4 = _para("WWNum1", "list1", 0, [_text("headB"), _redline(False), _text("crossB")])
+
+    rules = MagicMock()
+    rules.getPropertyValue.side_effect = lambda name: "list1" if name == "DefaultListId" else None
+    num_style_obj = MagicMock()
+    num_style_obj.getPropertyValue.side_effect = lambda name: rules if name == "NumberingRules" else None
+    num_styles = MagicMock()
+    num_styles.getElementNames.return_value = ("WWNum1",)
+    num_styles.getByName.return_value = num_style_obj
+    families = MagicMock()
+    families.getByName.return_value = num_styles
+
+    text = MagicMock()
+    text.createEnumeration.return_value = FakeUnoEnum([p1, p2, p3, p4])
+    model = MagicMock()
+    model.getText.return_value = text
+    model.getStyleFamilies.return_value = families
+
+    fake_deletions = MagicMock()
+    fake_deletions.__bool__.return_value = True
+    fake_deletions.state_at.return_value = DeletionState()
+    with patch.object(hx, "TrackedDeletions", return_value=fake_deletions):
+        assert hx._list_paragraph_ids(model) == [
+            ListParagraphMeta("WWNum1", None, 0, True),
+            ListParagraphMeta("WWNum1", None, 1, True),
+            ListParagraphMeta("WWNum1", None, 0, True),
+        ]
+
+
 def test_export_semantic_walks_live_lists_for_automatic_lists_and_skips_without_lists():
     from plugin.writer import html_export as hx
     from plugin.writer.xhtml_style_postprocess import ListParagraphMeta

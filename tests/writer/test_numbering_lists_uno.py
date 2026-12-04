@@ -1634,6 +1634,11 @@ def _assert_word_list_tokens(html: str, shared_id: str, live_needles: tuple[str,
     for extra in live_needles:
         if extra.startswith("Alpha cross") or extra == "Alpha two":
             assert 'data-lo-list="WWNum1"' in by_needle[extra], by_needle[extra]
+    if "Alpha crossA" in by_needle and "Alpha crossB" in by_needle:
+        assert by_needle["Alpha crossA"] == by_needle["Alpha crossB"], (
+            by_needle["Alpha crossA"],
+            by_needle["Alpha crossB"],
+        )
     for beta_key in ("Beta one", "Beta two"):
         assert 'data-lo-list="WWNum2"' in by_needle[beta_key], by_needle[beta_key]
         assert f'data-lo-list-id="{shared_id}"' in by_needle[beta_key], by_needle[beta_key]
@@ -1756,14 +1761,14 @@ def test_word_redlined_list_ids_and_selection_roundtrip_uno(ctx):
 
 
 @native_test
-def test_word_redlined_cross_item_list_read_and_writeback_xfail_uno(ctx):
-    """Cross-item tracked deletion in a WWNum list: reads keep list-id alignment; write-back vs accepted baseline is xfailed."""
+def test_word_redlined_cross_item_list_read_and_writeback_uno(ctx):
+    """Cross-item tracked deletion in a WWNum list: reads merge the deleted break and write-back matches the accepted baseline."""
     live_needles = ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossA", "Alpha crossB", "Beta one", "Beta two")
     with _word_redlined_list_docs(ctx, include_cross_item=True, live_needles=live_needles) as (
         doc,
         by_obj,
         baseline,
-        _shared_id,
+        shared_id,
         tctx,
     ):
         get_tool = GetDocumentContent()
@@ -1778,6 +1783,8 @@ def test_word_redlined_cross_item_list_read_and_writeback_xfail_uno(ctx):
         sel_alpha_html = sel_alpha_res.get("content") or ""
         for deleted in ("Alpha deleted", "tailA", "headB"):
             assert deleted not in sel_alpha_html, sel_alpha_html
+        sel_paras = re.findall(r"<p\b[^>]*>.*?</p>", sel_alpha_html, re.DOTALL)
+        assert any("Alpha crossA" in p and "Alpha crossB" in p for p in sel_paras), sel_alpha_html
 
         doc.setPropertyValue("RecordChanges", True)
         try:
@@ -1787,19 +1794,9 @@ def test_word_redlined_cross_item_list_read_and_writeback_xfail_uno(ctx):
         finally:
             doc.setPropertyValue("RecordChanges", False)
 
-        # Strict xfail: accepting the untouched .docx merges Alpha crossA and Alpha crossB into one
-        # item, whereas write-back restores the deleted paragraph break. Because Alpha and Beta share
-        # one ListId, the extra restored item moves every later label up by one.
-        reason = "write-back of a read restores a tracked-deleted paragraph break between list items"
         after = _list_snapshot(doc)
-        if after == baseline:
-            raise AssertionError(f"XPASS (strict xfail): {reason}")
-        expected: list[tuple[str, str, int | None, int, bool, str]] = []
-        for row in baseline:
-            if row[0] == "Alpha crossAAlpha crossB":
-                expected.append(("Alpha crossA", *row[1:]))
-                expected.append(("Alpha crossB", *row[1:]))
-            else:
-                expected.append(row)
-        assert [r[:-1] for r in after] == [r[:-1] for r in expected], after
-        assert [r[-1] for r in after if r[-1]] == ["1.", "a.", "2.", "3.", "4.", "5."], after
+        assert after == baseline, (after, baseline)
+        assert [r[-1] for r in after if r[-1]] == ["1.", "a.", "2.", "3.", "4."], after
+        after_by_text = {p["text"]: p for p in _iter_paras(doc)}
+        for key in ("Alpha one", "Alpha sub", "Alpha unnumbered", "Alpha crossAAlpha crossB", "Beta one", "Beta two"):
+            assert after_by_text[key]["ListId"] == shared_id, after_by_text[key]

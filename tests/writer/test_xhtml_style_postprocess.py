@@ -526,11 +526,11 @@ def test_expand_tracked_deletions_ignores_nested_paragraphs(nested_xml: str):
         '<office:body><office:text><text:tracked-changes>'
         f'<text:changed-region text:id="ct1"><text:deletion><text:p>a{nested_xml}</text:p><text:p>b</text:p></text:deletion></text:changed-region>'
         '</text:tracked-changes>'
-        '<text:p>Keep <text:change text:change-id="ct1"/>rest</text:p></office:text></office:body>'
+        '<text:p><text:change text:change-id="ct1"/>rest</text:p></office:text></office:body>'
     )
     out = expand_tracked_deletions(two)
     assert out is not None
-    assert out.split("</text:tracked-changes>", 1)[1] == "<text:p>Keep </text:p><text:p>rest</text:p></office:text></office:body>"
+    assert out.split("</text:tracked-changes>", 1)[1] == "<text:p>\ufdd0</text:p><text:p>rest</text:p></office:text></office:body>"
 
 
 def test_expand_tracked_deletions_three_blocks_reopens_span():
@@ -544,13 +544,13 @@ def test_expand_tracked_deletions_three_blocks_reopens_span():
         '<text:p text:style-name="P2">d3</text:p>'
         '</text:deletion></text:changed-region>'
         '</text:tracked-changes>'
-        '<text:p text:style-name="P1">Start <text:span text:style-name="T1"><text:change text:change-id="ct1"/>Tail</text:span></text:p>'
+        '<text:p text:style-name="P1"><text:span text:style-name="T1"><text:change text:change-id="ct1"/>Tail</text:span></text:p>'
         '</office:text></office:body>'
     )
     out = expand_tracked_deletions(three)
     assert out is not None
     assert out.split("</text:tracked-changes>", 1)[1] == (
-        '<text:p text:style-name="P1">Start <text:span text:style-name="T1"></text:span></text:p>'
+        '<text:p text:style-name="P1">\ufdd0<text:span text:style-name="T1"></text:span></text:p>'
         '<text:h text:style-name="H1">\ufdd0<text:span text:style-name="T1"></text:span></text:h>'
         '<text:p text:style-name="P2"><text:span text:style-name="T1">Tail</text:span></text:p>'
         '</office:text></office:body>'
@@ -566,13 +566,13 @@ def test_expand_tracked_deletions_list_item_drops_start_value_and_xml_id():
         '<text:p>d1</text:p><text:p xml:id="p2">d2</text:p>'
         '</text:deletion></text:changed-region>'
         '</text:tracked-changes>'
-        '<text:list><text:list-item text:start-value="3" xml:id="li1"><text:p>One<text:change text:change-id="ct1"/>Two</text:p></text:list-item></text:list>'
+        '<text:list><text:list-item text:start-value="3" xml:id="li1"><text:p><text:change text:change-id="ct1"/>Two</text:p></text:list-item></text:list>'
         '</office:text></office:body>'
     )
     out = expand_tracked_deletions(list_fodt)
     assert out is not None
     assert out.split("</text:tracked-changes>", 1)[1] == (
-        '<text:list><text:list-item text:start-value="3" xml:id="li1"><text:p>One</text:p></text:list-item>'
+        '<text:list><text:list-item text:start-value="3" xml:id="li1"><text:p>\ufdd0</text:p></text:list-item>'
         '<text:list-item><text:p>Two</text:p></text:list-item></text:list></office:text></office:body>'
     )
 
@@ -586,19 +586,19 @@ def test_expand_tracked_deletions_deleted_heading_keeps_start_value():
         '<text:p>d1</text:p><text:h text:style-name="H1" text:start-value="5" xml:id="h5">d2</text:h>'
         '</text:deletion></text:changed-region>'
         '</text:tracked-changes>'
-        '<text:p>Start <text:change text:change-id="ct1"/>Heading</text:p>'
+        '<text:p><text:change text:change-id="ct1"/>Heading</text:p>'
         '</office:text></office:body>'
     )
     out = expand_tracked_deletions(fodt)
     assert out is not None
     assert out.split("</text:tracked-changes>", 1)[1] == (
-        '<text:p>Start </text:p>'
+        '<text:p>\ufdd0</text:p>'
         '<text:h text:style-name="H1" text:start-value="5">Heading</text:h>'
         '</office:text></office:body>'
     )
 
 
-def test_expand_tracked_deletions_table_ignored_adjacent_changes_and_successor_format():
+def test_expand_tracked_deletions_table_ignored_and_live_lead_stays_joined():
     from plugin.writer.xhtml_style_postprocess import expand_tracked_deletions
 
     fodt = (
@@ -610,14 +610,25 @@ def test_expand_tracked_deletions_table_ignored_adjacent_changes_and_successor_f
         '<text:p>e1</text:p><text:p>e2</text:p>'
         '</text:deletion></text:changed-region>'
         '</text:tracked-changes>'
-        '<text:p>A<text:change text:change-id="ct1"/>B<text:change text:change-id="ct2"/>C</text:p>'
+        '<text:p><text:change text:change-id="ct1"/>B<text:change text:change-id="ct2"/>C</text:p>'
         '</office:text></office:body>'
     )
     out = expand_tracked_deletions(fodt)
     assert out is not None
     assert out.split("</text:tracked-changes>", 1)[1] == (
-        '<text:p>A</text:p><text:p>B</text:p><text:p>C</text:p></office:text></office:body>'
+        '<text:p>\ufdd0</text:p><text:p>B<text:change text:change-id="ct2"/>C</text:p></office:text></office:body>'
     )
+
+    cross_list = (
+        '<office:body><office:text><text:tracked-changes>'
+        '<text:changed-region text:id="ct1"><text:deletion>'
+        '<text:p>tailA</text:p><text:p>headB</text:p>'
+        '</text:deletion></text:changed-region>'
+        '</text:tracked-changes>'
+        '<text:list><text:list-item><text:p>Alpha crossA<text:change text:change-id="ct1"/>Alpha crossB</text:p></text:list-item></text:list>'
+        '</office:text></office:body>'
+    )
+    assert expand_tracked_deletions(cross_list) is None
 
 
 @pytest.mark.parametrize(
@@ -638,7 +649,7 @@ def test_expand_tracked_deletions_table_ignored_adjacent_changes_and_successor_f
         pytest.param(
             "<text:p/><text:p/>",
             '<text:p>BB<text:change text:change-id="ct1"/></text:p>',
-            "<text:p>BB</text:p><text:p>\ufdd0</text:p>",
+            None,
             id="backspace_on_blank",
         ),
         pytest.param(
