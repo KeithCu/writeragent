@@ -1583,7 +1583,7 @@ def _restore_table_names(
     for cur, target in pairs:
         tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
         tbl = _get_table(tables_obj, cur)
-        if tbl is None or not uno_write(lambda t=tbl, n=tmp: t.setName(n)):
+        if tbl is None or not uno_write(lambda: tbl.setName(tmp)):
             continue
         staged.append((tmp, target, cur))
     refused: list[Any] = []
@@ -1592,7 +1592,7 @@ def _restore_table_names(
         tbl = _get_table(tables_obj, tmp)
         if tbl is None:
             continue
-        if uno_write(lambda t=tbl, n=target: t.setName(n)):
+        if uno_write(lambda: tbl.setName(target)):
             taken.add(target)
         else:
             refused.append(tbl)
@@ -1602,7 +1602,7 @@ def _restore_table_names(
     # instead of leaving the temporary name in the document.
     free = [cur for _tmp, _target, cur in staged if cur not in taken]
     for tbl, name in zip(refused, free):
-        uno_write(lambda t=tbl, n=name: t.setName(n))
+        uno_write(lambda: tbl.setName(name))
 
 
 def _inventory_range_portions(
