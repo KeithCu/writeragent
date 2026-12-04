@@ -480,7 +480,7 @@ def test_run_python_monaco_empty_name_save_errors_run_still_starts(empty_name):
                 payload, mock_run = _complete_monaco_run(
                     run_res, {"ok": True, "status_ok_text": "done"}
                 )
-                assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
+                assert payload == {"type": "saved", "ok": True, "persisted": False, "status_ok_text": "done", "markers": []}
                 assert mock_run.call_args.args[2] == "result = 3"
                 mock_save_selected.assert_not_called()
 
@@ -582,7 +582,7 @@ def test_run_python_monaco_on_save_builtin_still_runs():
     mock_save.assert_not_called()
     mock_execute.assert_not_called()
     payload, mock_run = _complete_monaco_run(response, {"ok": True, "status_ok_text": "done"})
-    assert payload == {"type": "saved", "ok": True, "status_ok_text": "done", "markers": []}
+    assert payload == {"type": "saved", "ok": True, "persisted": False, "status_ok_text": "done", "markers": []}
     mock_run.assert_called_once()
     assert mock_run.call_args.kwargs["data_range"] is None
 
