@@ -1339,13 +1339,13 @@ XFAILS.update({
     },
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
     # --- Record mode: list ---
-    ("adjacent_list_ids", "record_list"): "recorded list selection read returns empty content",
-    ("new_list_next_to_existing", "record_list"): "recorded list selection read returns empty content",
     **{
         (name, "record_list"): _RECORD_BLOCK_EXTRA_PARA
         for name in (
             "nested_list",
             "restart_same_list",
+            "adjacent_list_ids",
+            "new_list_next_to_existing",
             "unnumbered_entry",
             "interrupted_list",
             "start_value",
