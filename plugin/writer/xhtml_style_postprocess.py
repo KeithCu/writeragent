@@ -2440,15 +2440,18 @@ def _deleted_blocks(deletion: str) -> list[_DeletedBlock]:
 
 
 def expand_tracked_deletions(fodt: str) -> str | None:
-    """Split deleted breaks and mark wholly struck paragraphs in flat ODF, or return None.
+    """Mark wholly struck paragraphs and split leading deleted blocks in flat ODF, or return None.
 
-    ``SwXMLExport::exportDoc`` sets ``RedlineFlags::ShowInsert`` and ``odf2xhtml``
-    ``body.xsl`` has no ``text:change`` rule, so XHTML export otherwise joins
-    paragraphs across a multi-paragraph deletion. A deletion of *n* top-level
-    blocks produces *n* - 1 breaks, each taking the deleted block's tag and style.
-    Also puts ``DELETED_MARK`` in wholly struck paragraphs: an empty struck
-    block cannot otherwise be told from a live blank one, so the transformer
-    needs the mark to omit only the former.
+    ``SwXMLExport::exportDoc`` sets ``RedlineFlags::ShowInsert``
+    (``sw/source/filter/xml/xmlexp.cxx``), which hides deletions via
+    ``SwRangeRedline::Hide`` / ``MoveToSection`` (``sw/source/core/doc/docredln.cxx``),
+    whose ``MoveAndJoin`` joins paragraphs across a multi-paragraph deletion the same
+    way Accept All (``SwDoc::DeleteAndJoin``) does. When live content already precedes
+    ``<text:change/>`` in the paragraph, the deleted break stays joined so a
+    subsequent write-back does not restore it. When no live content precedes
+    ``<text:change/>``, leading wholly struck blocks are split out and marked
+    with ``DELETED_MARK`` so the transformer omits only struck paragraphs while
+    preserving real blank paragraphs and pre-Accept list numbers.
     """
     # crosshair: off
     regions: dict[str, list[_DeletedBlock]] = {}
@@ -2516,11 +2519,12 @@ def expand_tracked_deletions(fodt: str) -> str | None:
         cid_blocks = regions.get(cid_match.group(1)) if cid_match else None
         if para is None or not cid_blocks:
             continue
+        if stack[para].live:
+            continue
         # A paragraph in a list item becomes a new item, so it keeps its number.
         top = para - 1 if para > 0 and stack[para - 1].name == "text:list-item" else para
         out.append(fodt[pos:m.start()] if len(cid_blocks) > 1 else fodt[pos:m.end()])
         pos = m.end()
-        lead = stack[para].live
         stack[para].struck = True
         for i, block in enumerate(cid_blocks[1:], start=1):
             changed = True
@@ -2535,7 +2539,7 @@ def expand_tracked_deletions(fodt: str) -> str | None:
                 if idx == para:
                     stack[para].slot = len(out)
                     out.append("")
-            if i < len(cid_blocks) - 1 or block.has_content or lead:
+            if i < len(cid_blocks) - 1 or block.has_content:
                 stack[para].struck = True
     return "".join(out) + fodt[pos:] if changed else None
 
