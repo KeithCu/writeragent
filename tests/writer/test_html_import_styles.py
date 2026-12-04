@@ -2101,6 +2101,15 @@ def test_prepare_bookmarks_for_import_ranges_and_duplicates():
     assert struck_prep.ranges == []
     assert struck_prep.dropped_duplicates == ["Elsewhere"]
 
+    # Struck bookmark whose original was already removed (e.g. pending agent insertion cleared) is imported.
+    reimported_prep = prepare_bookmarks_for_import(
+        '<p><a id="Gone"/>x<span data-lo-bookmark-end="Gone"/></p>',
+        "n4a",
+        is_existing_bookmark=lambda name: False,
+        struck_bookmarks=frozenset({"Gone"}),
+    )
+    assert [r.name for r in reimported_prep.ranges] == ["Gone"]
+
     # Unplaced range bookmarks produce a BOOKMARK_RANGE_LOST diagnostic warning.
     lost_res = attach_write_report({"status": "ok"}, WriteReport(unplaced_bookmarks=["LostBm"]))
     assert any(w["code"] == "BOOKMARK_RANGE_LOST" and "LostBm" in w["message"] for w in lost_res["warnings"])
