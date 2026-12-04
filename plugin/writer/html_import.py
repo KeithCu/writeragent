@@ -52,7 +52,7 @@ from plugin.doc.text_helpers import (
     writable_char_names,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
-from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_error, reraise_if_disposed, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_error, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
@@ -1621,14 +1621,8 @@ def _inventory_range_sections(doc: Any, text_range: Any) -> list[RangeObject]:
     return out
 
 
-def _inventory_range_portions(
-    text_range: Any,
-    *,
-    recurse_tables: bool = False,
-    include_paragraph_anchored: bool = False,
-    check_table_formatting: bool = False,
-) -> list[RangeObject]:
-    """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
+def _range_elements(text_range: Any) -> list[Any]:
+    """Return the top-level paragraph/table elements enclosed by *text_range*."""
     text = uno_read(lambda: text_range.getText(), None)
     is_xtext = text is not None and uno_same(text_range, text)
     if not is_xtext and text is not None:
@@ -1645,7 +1639,88 @@ def _inventory_range_portions(
     enum = uno_read(lambda: enum_target.createEnumeration(), None)
     if enum is None:
         return []
-    elems = list(iter_elements(enum))
+    return list(iter_elements(enum))
+
+
+def _read_table_name(tbl: Any) -> str:
+    return uno_read(lambda: str(tbl.getName() or ""), "")
+
+
+def _range_table_names(text_range: Any) -> list[str]:
+    """Return the names of top-level TextTables enclosed by *text_range* in order."""
+    names: list[str] = []
+    for elem in _range_elements(text_range):
+        if supports_service(elem, "com.sun.star.text.TextTable"):
+            name = _read_table_name(elem)
+            if name:
+                names.append(name)
+    return names
+
+
+def _get_table(tables_obj: Any, name: str) -> Any:
+    return uno_read(lambda: tables_obj.getByName(name), None)
+
+
+def _restore_table_names(
+    tables_obj: Any,
+    new_names: Sequence[str],
+    old_names: Sequence[str],
+    existing_names: frozenset[str],
+) -> None:
+    """Rename newly imported tables back to *old_names* when counts match 1-to-1.
+
+    Tool calls, cross-references, and charts (``ChartTableName``, ``unotbl.cxx:3035-3042``)
+    refer to a table by name, whereas HTML import always mints a new ``TableN``. Matching is
+    by position in document order, so reordering tables moves the names with the positions.
+    """
+    if len(new_names) != len(old_names) or not old_names:
+        return
+    pairs = [
+        (cur, target)
+        for cur, target in zip(new_names, old_names)
+        if cur != target and target not in existing_names
+    ]
+    if not pairs:
+        return
+    # Stage every rename through a temporary name so swapped default names (e.g. Table2, Table1)
+    # never collide in SwXTextTable::setName (unotbl.cxx:3016-3024).
+    staged: list[tuple[str, str, str]] = []
+    for cur, target in pairs:
+        tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
+        tbl = _get_table(tables_obj, cur)
+        if tbl is None or not uno_write(lambda: tbl.setName(tmp)):
+            continue
+        staged.append((tmp, target, cur))
+    refused: list[Any] = []
+    taken: set[str] = set()
+    for tmp, target, _cur in staged:
+        tbl = _get_table(tables_obj, tmp)
+        if tbl is None:
+            continue
+        if uno_write(lambda: tbl.setName(target)):
+            taken.add(target)
+        else:
+            refused.append(tbl)
+    # SwXTextTable::setName refuses names with '.' or a space (unotbl.cxx:3006-3010),
+    # which ODF files and the Table Properties dialog allow, and an earlier target may have
+    # taken the refused table's own import name, so assign any remaining free import name
+    # instead of leaving the temporary name in the document.
+    free = [cur for _tmp, _target, cur in staged if cur not in taken]
+    for tbl, name in zip(refused, free):
+        uno_write(lambda: tbl.setName(name))
+
+
+def _inventory_range_portions(
+    text_range: Any,
+    *,
+    recurse_tables: bool = False,
+    include_paragraph_anchored: bool = False,
+    check_table_formatting: bool = False,
+) -> list[RangeObject]:
+    """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
+    elems = _range_elements(text_range)
+    if not elems:
+        return []
     single_para = len(elems) == 1 and not supports_service(elems[0], "com.sun.star.text.TextTable")
     out: list[RangeObject] = []
     for idx, elem in enumerate(elems):
@@ -2471,6 +2546,7 @@ def _insert_mixed_or_plain_html(
     exit_list: bool = False,
     skip_first_style: bool = False,
     skip_last_style: bool = False,
+    old_table_names: Sequence[str] = (),
 ) -> html_import_styles.WriteReport:
     """HTML import (optional MathML + TeX layer).
 
@@ -2511,6 +2587,12 @@ def _insert_mixed_or_plain_html(
     clean = prepared_bm.html
     has_table = "<table" in clean.lower()
     tables_before = _table_count(model) if has_table else None
+    tables_obj = uno_read(lambda: model.getTextTables(), None) if has_table and old_table_names else None
+    existing_table_names: frozenset[str] = (
+        frozenset(uno_read(lambda: list(tables_obj.getElementNames()), []))
+        if tables_obj is not None
+        else frozenset()
+    )
     styled = bool(apply_styles and eff.has_block_attrs())
     text_obj = cursor.getText()
     stamp_source, stamped = _capture_absorb_style_stamp(model, cursor)
@@ -2534,6 +2616,9 @@ def _insert_mixed_or_plain_html(
         if tables_before is not None and tables_after is not None
         else None
     )
+    if tables_obj is not None:
+        new_names = [n for n in _range_table_names(text_obj) if n not in existing_table_names]
+        _restore_table_names(tables_obj, new_names, old_table_names, existing_table_names)
 
     # Measure added_content before disposing the empty paragraph before a leading table:
     # afterwards a UNO cursor steps or skips over the table (SwUnoCursor::IsSelOvr,
@@ -3188,6 +3273,7 @@ def _import_and_drop_leftover(
     struck_bookmarks: frozenset[str] = frozenset(),
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
+    old_table_names: Sequence[str] = (),
 ) -> html_import_styles.WriteReport:
     """Import *content* into an emptied range and drop the leftover empty paragraph.
 
@@ -3207,6 +3293,7 @@ def _import_and_drop_leftover(
         struck_bookmarks=struck_bookmarks,
         auto_list_rules=auto_list_rules,
         exit_list=exit_list,
+        old_table_names=old_table_names,
     )
     # The import added nothing (<p></p>): the emptied paragraph is what the content asked for.
     if report.added_content:
@@ -3765,6 +3852,7 @@ def _replace_whole_paragraphs(
     *,
     apply_styles: bool,
     hosts: Sequence[_HostPara | None],
+    old_table_names: Sequence[str] = (),
 ) -> html_import_styles.WriteReport:
     """Replace whole-paragraph *rng* with block *content*, recorded or not.
 
@@ -3924,6 +4012,7 @@ def _replace_whole_paragraphs(
         replaced_bookmarks=replaced_bm_names,
         struck_bookmarks=struck_bm_names,
         auto_list_rules=auto_list_rules,
+        old_table_names=old_table_names,
     )
     first_host = hosts[0] if hosts else None
     _restore_host_para_props(
@@ -4220,11 +4309,19 @@ def _import_block_range_replace(
     cursor: Any,
     content: str,
     plan: _BlockReplacePlan,
+    *,
+    old_table_names: Sequence[str] = (),
 ) -> html_import_styles.WriteReport:
     """Import block/mixed *content* into *rng* after ``_block_range_replace_flags`` and the caller's clear."""
     if plan.whole_paragraphs:
         report = _replace_whole_paragraphs(
-            model, ctx, rng, content, apply_styles=plan.apply_styles, hosts=plan.hosts
+            model,
+            ctx,
+            rng,
+            content,
+            apply_styles=plan.apply_styles,
+            hosts=plan.hosts,
+            old_table_names=old_table_names,
         )
     else:
         text_obj = cursor.getText()
@@ -4243,6 +4340,7 @@ def _import_block_range_replace(
                 exit_list=_cursor_in_list(cursor),
                 skip_first_style=plan.skip_first_style,
                 skip_last_style=plan.skip_last_style,
+                old_table_names=old_table_names,
             )
             # SwHTMLParser::CallParser (sw/source/filter/html/swhtml.cxx) ends block HTML with a
             # paragraph break, pushing the host paragraph's surviving tail onto a new paragraph.
@@ -4417,9 +4515,13 @@ def _insert_at_selection(
     cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Whole-paragraph block selections go through _replace_whole_paragraphs.
     plan = _block_range_replace_flags(model, rng, content)
+    # Skip enumeration when content has no <table>.
+    old_table_names = _range_table_names(rng) if "<table" in content.lower() else []
     if not plan.whole_paragraphs:
         rng.setString("")
-    return _import_block_range_replace(model, ctx, rng, cursor, content, plan)
+    return _import_block_range_replace(
+        model, ctx, rng, cursor, content, plan, old_table_names=old_table_names
+    )
 
 
 def insert_content_at_position(
@@ -4549,6 +4651,7 @@ def replace_full_document(
     content: str,
     *,
     kept_images: tuple[str, list[Any]] | None = None,
+    leading_table_names: Sequence[str] = (),
 ) -> html_import_styles.WriteReport:
     """Clear the document and insert *content*.
 
@@ -4632,6 +4735,12 @@ def replace_full_document(
         if reset_first:
             reset_direct_char_formatting(cursor, language)
         saved_bookmarks = _bookmarks_in_range(cursor)
+        # Skip enumeration when content has no <table>.
+        old_table_names = (
+            [*leading_table_names, *_range_table_names(text)]
+            if "<table" in content.lower()
+            else []
+        )
         replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
         struck_bm_names = _struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
         with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
@@ -4670,6 +4779,7 @@ def replace_full_document(
             replaced_bookmarks=replaced_bm_names,
             struck_bookmarks=struck_bm_names,
             auto_list_rules=auto_list_rules,
+            old_table_names=old_table_names,
         )
         # _drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
         _restore_host_para_props(
