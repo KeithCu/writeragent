@@ -5732,7 +5732,7 @@ def _rewrite_two_table_fodt(ctx, first_name: str, second_name: str):
         return names, cells
     finally:
         if loaded is not None:
-            loaded.close(True)
+            TestingFactory.close_doc(loaded)
         if os.path.exists(fodt_path):
             os.unlink(fodt_path)
 
