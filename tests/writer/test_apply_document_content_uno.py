@@ -5486,3 +5486,283 @@ def test_search_replace_unrestorable_field_span_refused_and_rolled_back_uno(ctx,
         assert res.get("status") == "error", res
         assert res.get("code") == "FIELD_NOT_RESTORED", res
         assert text.getString() == "Alpha target Omega"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_selection_and_full_document_keep_enclosed_plain_table_names_uno(ctx, doc):
+    """Plain tables enclosed by selection or full_document writes keep their original names."""
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    controller = doc.getCurrentController()
+    apply_tool = ApplyDocumentContent()
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+
+        # 1. Selection enclosing a custom-named plain table keeps its name.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Before", False)
+        text.insertControlCharacter(cur, 0, False)
+        tbl = doc.createInstance("com.sun.star.text.TextTable")
+        tbl.initialize(1, 1)
+        text.insertTextContent(cur, tbl, False)
+        tbl.setName("Pricing")
+        tbl.getCellByName("A1").setString("Old")
+        cur.gotoEnd(False)
+        text.insertString(cur, "After", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        controller.select(sel)
+
+        res = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>Before</p><table><tr><td>Updated</td></tr></table><p>After</p>",
+        )
+        assert res.get("status") == "ok", res
+        assert doc.getTextTables().hasByName("Pricing"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("Pricing").getCellByName("A1").getString() == "Updated"
+
+        # 2. Selection enclosing two plain tables in reverse default order ("Table2", "Table1") swaps cleanly.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Start", False)
+        text.insertControlCharacter(cur, 0, False)
+        t_first = doc.createInstance("com.sun.star.text.TextTable")
+        t_first.initialize(1, 1)
+        text.insertTextContent(cur, t_first, False)
+        t_first.setName("Table2")
+        cur.gotoEnd(False)
+        text.insertString(cur, "Mid", False)
+        text.insertControlCharacter(cur, 0, False)
+        t_second = doc.createInstance("com.sun.star.text.TextTable")
+        t_second.initialize(1, 1)
+        text.insertTextContent(cur, t_second, False)
+        if t_second.getName() != "Table1":
+            t_second.setName("Table1")
+        cur.gotoEnd(False)
+        text.insertString(cur, "End", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        controller.select(sel)
+
+        res_swap = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>Start</p><table><tr><td>First</td></tr></table><p>Mid</p><table><tr><td>Second</td></tr></table><p>End</p>",
+        )
+        assert res_swap.get("status") == "ok", res_swap
+        assert doc.getTextTables().getByName("Table2").getCellByName("A1").getString() == "First"
+        assert doc.getTextTables().getByName("Table1").getCellByName("A1").getString() == "Second"
+
+        # 3. full_document with a leading plain table and a body plain table keeps both names (and undoes cleanly).
+        _clear_body(doc)
+        lead = doc.createInstance("com.sun.star.text.TextTable")
+        lead.initialize(1, 1)
+        text.insertTextContent(text.getStart(), lead, False)
+        lead.setName("LeadTable")
+        lead.getCellByName("A1").setString("OldLead")
+
+        cur = text.createTextCursor()
+        cur.gotoEnd(False)
+        text.insertString(cur, "Mid", False)
+        text.insertControlCharacter(cur, 0, False)
+        body_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        body_tbl.initialize(1, 1)
+        text.insertTextContent(cur, body_tbl, False)
+        body_tbl.setName("BodyTable")
+        body_tbl.getCellByName("A1").setString("OldBody")
+
+        res_full = apply_tool.execute(
+            tctx,
+            target="full_document",
+            content="<table><tr><td>NewLead</td></tr></table><p>Mid</p><table><tr><td>NewBody</td></tr></table>",
+        )
+        assert res_full.get("status") == "ok", res_full
+        assert doc.getTextTables().hasByName("LeadTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().hasByName("BodyTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("LeadTable").getCellByName("A1").getString() == "NewLead"
+        assert doc.getTextTables().getByName("BodyTable").getCellByName("A1").getString() == "NewBody"
+
+        doc.getUndoManager().undo()
+        assert doc.getTextTables().getByName("LeadTable").getCellByName("A1").getString() == "OldLead"
+        assert doc.getTextTables().getByName("BodyTable").getCellByName("A1").getString() == "OldBody"
+
+        # 4. Partial-paragraph selection starting mid-paragraph before a table and ending mid-paragraph after it.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Head keep", False)
+        text.insertControlCharacter(cur, 0, False)
+        part_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        part_tbl.initialize(1, 1)
+        text.insertTextContent(cur, part_tbl, False)
+        part_tbl.setName("PartialTable")
+        cur.gotoEnd(False)
+        text.insertString(cur, "drop Tail", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.goRight(5, False)  # after "Head "
+        end_cur = text.createTextCursor()
+        end_cur.gotoEnd(False)
+        end_cur.goLeft(5, False)  # before " Tail"
+        sel.gotoRange(end_cur, True)
+        controller.select(sel)
+
+        res_part = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>replaced</p><table><tr><td>PartNew</td></tr></table><p>done</p>",
+        )
+        assert res_part.get("status") == "ok", res_part
+        assert doc.getTextTables().hasByName("PartialTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("PartialTable").getCellByName("A1").getString() == "PartNew"
+
+        # 5. Count mismatch (1 enclosed table replaced with 2 tables) leaves default names and does not raise.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Intro", False)
+        text.insertControlCharacter(cur, 0, False)
+        one_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        one_tbl.initialize(1, 1)
+        text.insertTextContent(cur, one_tbl, False)
+        one_tbl.setName("OnlyOne")
+        cur.gotoEnd(False)
+        text.insertString(cur, "Outro", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        controller.select(sel)
+
+        res_mismatch = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>Intro</p><table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table><p>Outro</p>",
+        )
+        assert res_mismatch.get("status") == "ok", res_mismatch
+        assert doc.getTextTables().getCount() == 2
+        assert not doc.getTextTables().hasByName("OnlyOne")
+
+        # 6. Section-led full_document holding a plain table is not double-counted and keeps its name.
+        _clear_body(doc)
+        sec = doc.createInstance("com.sun.star.text.TextSection")
+        sec.setName("LeadSec")
+        sec_cur = text.createTextCursor()
+        sec_cur.gotoStart(False)
+        sec_cur.gotoEnd(True)
+        text.insertTextContent(sec_cur, sec, True)
+        sec_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        sec_tbl.initialize(1, 1)
+        text.insertTextContent(sec.getAnchor().getStart(), sec_tbl, False)
+        sec_tbl.setName("SectionTable")
+        sec_tbl.getCellByName("A1").setString("OldSec")
+
+        res_sec = apply_tool.execute(
+            tctx,
+            target="full_document",
+            content="<table><tr><td>NewSec</td></tr></table>",
+        )
+        assert res_sec.get("status") == "ok", res_sec
+        assert doc.getTextTables().hasByName("SectionTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("SectionTable").getCellByName("A1").getString() == "NewSec"
+
+
+def _rewrite_two_table_fodt(ctx, first_name: str, second_name: str):
+    import os
+    import tempfile
+    from plugin.framework.uno_context import create_property_value
+
+    fodt_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<office:document
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+    office:version="1.3"
+    office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body>
+    <office:text>
+      <text:p>A</text:p>
+      <table:table table:name="{first_name}">
+        <table:table-column/>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Old1</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+      <text:p>B</text:p>
+      <table:table table:name="{second_name}">
+        <table:table-column/>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Old2</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+    </office:text>
+  </office:body>
+</office:document>
+"""
+    fd, fodt_path = tempfile.mkstemp(suffix=".fodt")
+    loaded = None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(fodt_xml)
+        desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        loaded = desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(fodt_path),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        with review_mode("off"):
+            loaded.setPropertyValue("RecordChanges", False)
+            res = ApplyDocumentContent().execute(
+                native_writer_tool_context(loaded, ctx),
+                target="full_document",
+                content="<p>A</p><table><tr><td>N1</td></tr></table><p>B</p><table><tr><td>N2</td></tr></table>",
+            )
+        assert res.get("status") == "ok", res
+        tables = loaded.getTextTables()
+        names = list(tables.getElementNames())
+        cells = {n: tables.getByName(n).getCellByName("A1").getString() for n in names}
+        return names, cells
+    finally:
+        if loaded is not None:
+            TestingFactory.close_doc(loaded)
+        if os.path.exists(fodt_path):
+            os.unlink(fodt_path)
+
+
+@native_test
+def test_full_document_refused_table_name_keeps_import_name_uno(ctx):
+    """Refused SwXTextTable::setName (e.g. '.' from ODF) falls back to the import name, not __wa_tbl_."""
+    names, cells = _rewrite_two_table_fodt(ctx, "Sales.2026", "Pricing")
+    assert len(names) == 2, names
+    assert not any(n.startswith("__wa_tbl_") for n in names), names
+    assert cells.get("Pricing") == "N2", cells
+    other = [n for n in names if n != "Pricing"]
+    assert len(other) == 1 and cells[other[0]] == "N1", cells
+
+
+@native_test
+def test_full_document_refused_table_name_with_taken_import_name_uno(ctx):
+    """Refused table names fall back to a free import name even when another target took their own."""
+    # Table2 -> Table2 (taken by first table's target) forces second table (Sales.2026) onto free Table1.
+    names1, cells1 = _rewrite_two_table_fodt(ctx, "Table2", "Sales.2026")
+    assert len(names1) == 2, names1
+    assert not any(n.startswith("__wa_tbl_") for n in names1), names1
+    assert cells1.get("Table2") == "N1", cells1
+    other1 = [n for n in names1 if n != "Table2"]
+    assert len(other1) == 1 and cells1[other1[0]] == "N2", cells1
+
+    # Sales.2026 -> Table1 must not steal Table1 from the second table.
+    names2, cells2 = _rewrite_two_table_fodt(ctx, "Sales.2026", "Table1")
+    assert len(names2) == 2, names2
+    assert not any(n.startswith("__wa_tbl_") for n in names2), names2
+    assert cells2.get("Table1") == "N2", cells2
+    other2 = [n for n in names2 if n != "Table1"]
+    assert len(other2) == 1 and cells2[other2[0]] == "N1", cells2
