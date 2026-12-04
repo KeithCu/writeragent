@@ -7,6 +7,7 @@ from plugin.writer.field_restore import (
     _FIELD_TITLE_TO_SERVICE,
     _insert_restored_field,
     carried_field_counts,
+    raise_if_unrestorable_field_spans,
     restore_field_placeholders,
     rewrite_exported_field_spans,
 )
@@ -104,6 +105,13 @@ def test_rewrite_exported_field_spans_refuses_unrestorable_fields(
     for title in expected_titles:
         assert title in str(exc_info.value)
     assert carried_field_counts(html) == Counter()
+
+
+def test_raise_if_unrestorable_field_spans():
+    assert raise_if_unrestorable_field_spans('<p><span title="page-number"/></p>') is None
+    with pytest.raises(ToolExecutionError) as exc_info:
+        raise_if_unrestorable_field_spans('<p><span title="description">d</span></p>')
+    assert exc_info.value.code == "FIELD_NOT_RESTORED"
 
 
 def _mock_field_range():

@@ -18,6 +18,7 @@ import unittest.mock
 
 import uno
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.testing_runner import native_test
@@ -1718,3 +1719,42 @@ def test_set_footer_refuses_unrestorable_field_span_and_keeps_region_uno(ctx, do
     assert res.get("status") == "error", res
     assert res.get("code") == "FIELD_NOT_RESTORED", res
     assert footer.getString() == "Original Footer"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_refused_field_span_keeps_undo_and_auto_height_uno(ctx, doc):
+    """Refused field span does not change FooterIsDynamicHeight or clear undo history."""
+    style, _ = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    style.setPropertyValue("FooterIsDynamicHeight", True)
+
+    text = doc.getText()
+    text.insertString(text.getEnd(), "x", False)
+    before = undo_titles(doc)
+    assert before
+
+    res = _set_text(doc, ctx, "footer", '<p><span title="description">d</span></p>', auto_height=False)
+    assert res.get("status") == "error", res
+    assert res.get("code") == "FIELD_NOT_RESTORED", res
+    assert undo_titles(doc) == before
+    assert style.getPropertyValue("FooterIsDynamicHeight") is True
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_refused_field_span_keeps_region_off_and_undo_uno(ctx, doc):
+    """Refused field span does not turn FooterIsOn on or clear undo history."""
+    style, _ = _style(doc)
+    style.setPropertyValue("FooterIsOn", False)
+
+    text = doc.getText()
+    text.insertString(text.getEnd(), "x", False)
+    before = undo_titles(doc)
+    assert before
+
+    res = _set_text(doc, ctx, "footer", '<p><span title="description">d</span></p>')
+    assert res.get("status") == "error", res
+    assert res.get("code") == "FIELD_NOT_RESTORED", res
+    assert undo_titles(doc) == before
+    assert style.getPropertyValue("FooterIsOn") is False

@@ -212,22 +212,15 @@ def carried_field_counts(html: str) -> Counter[str]:
     )
 
 
-def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
-    """Replace XHTML field spans with placeholders the HTML import will keep."""
+def raise_if_unrestorable_field_spans(html: str) -> None:
+    """Raise FIELD_NOT_RESTORED when *html* carries an exported field span outside HEADER_FIELD_SPECS."""
     if not html or not _FIELD_SPAN_OPEN_RE.search(html):
-        return html
-
-    field_nonce = nonce if nonce is not None else uuid.uuid4().hex[:8]
-    out_chunks: list[str] = []
-    unrestorable_titles: list[str] = []
-    pos = 0
-    for start, end, title, attrs, restorable in _iter_rewritable_field_spans(html):
-        if not restorable:
-            unrestorable_titles.append(title)
-            continue
-        out_chunks.append(html[pos:start])
-        out_chunks.append(_field_token(field_nonce, title, attrs))
-        pos = end
+        return
+    unrestorable_titles = [
+        title
+        for _start, _end, title, _attrs, restorable in _iter_rewritable_field_spans(html)
+        if not restorable
+    ]
     if unrestorable_titles:
         names = ", ".join(dict.fromkeys(unrestorable_titles))
         raise ToolExecutionError(
@@ -237,6 +230,23 @@ def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
             "header or footer.",
             code="FIELD_NOT_RESTORED",
         )
+
+
+def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
+    """Replace XHTML field spans with placeholders the HTML import will keep."""
+    if not html or not _FIELD_SPAN_OPEN_RE.search(html):
+        return html
+    raise_if_unrestorable_field_spans(html)
+
+    field_nonce = nonce if nonce is not None else uuid.uuid4().hex[:8]
+    out_chunks: list[str] = []
+    pos = 0
+    for start, end, title, attrs, restorable in _iter_rewritable_field_spans(html):
+        if not restorable:
+            continue
+        out_chunks.append(html[pos:start])
+        out_chunks.append(_field_token(field_nonce, title, attrs))
+        pos = end
     out_chunks.append(html[pos:])
     return "".join(out_chunks)
 
