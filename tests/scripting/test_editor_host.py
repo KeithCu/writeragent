@@ -1237,11 +1237,113 @@ def test_deferred_stale_deliver_does_not_clear_dirty():
     sent: list[dict] = []
     editor.send = lambda message, session=None: sent.append(dict(message))  # type: ignore[method-assign]
     editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "run"})
-    # A later save of the same action replaces the token. The late frame must be a no-op.
-    editor._save_tokens["run"] = object()
+    # A later save of the same (session_id, action) replaces the token. The late frame must be a no-op.
+    editor._save_tokens[("sid", "run")] = object()
     state.dirty = True
     delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "late"})
     assert sent == []
+    assert state.dirty is True
+
+
+def test_deferred_run_tokens_are_keyed_by_session():
+    """A deferred Run in session B must not supersede session A's in-flight Run token."""
+    editor = PersistentEditor()
+    delivered: dict[str, Any] = {}
+
+    def make_on_save(sid: str):
+        def on_save(*_args: object, **_kwargs: object):
+            def _start(deliver):
+                delivered[sid] = deliver
+
+            return launch_mod.DeferredEditorResult(_start)
+
+        return on_save
+
+    state_a = launch_mod.EditorSessionState("sid-a", "run_script", {"script_name": "A"}, on_save=make_on_save("sid-a"))
+    state_b = launch_mod.EditorSessionState("sid-b", "run_script", {"script_name": "B"}, on_save=make_on_save("sid-b"))
+    state_a.dirty = True
+    state_b.dirty = True
+    editor.register_session(state_a)
+    editor.register_session(state_b)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[tuple[str | None, dict]] = []
+    editor.send = lambda message, session=None: sent.append((session.session_id if session else None, dict(message)))  # type: ignore[method-assign]
+
+    editor._dispatch_incoming({"type": "save", "session_id": "sid-a", "code": "print(1)", "action": "run"})
+    editor._dispatch_incoming({"type": "save", "session_id": "sid-b", "code": "print(2)", "action": "run"})
+
+    delivered["sid-a"]({"type": "saved", "ok": True, "status_ok_text": "done-a"})
+    delivered["sid-b"]({"type": "saved", "ok": True, "status_ok_text": "done-b"})
+    assert [(sid, msg["status_ok_text"]) for sid, msg in sent] == [
+        ("sid-a", "done-a"),
+        ("sid-b", "done-b"),
+    ]
+    assert state_a.dirty is False
+    assert state_b.dirty is False
+
+
+def test_refused_second_run_keeps_in_flight_token():
+    """A refused second Run must not overwrite the in-flight Run's token."""
+    editor = PersistentEditor()
+    delivered: dict[str, Any] = {}
+    calls = 0
+
+    def on_save(*_args: object, **_kwargs: object):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            def _start(deliver):
+                delivered["deliver"] = deliver
+
+            return launch_mod.DeferredEditorResult(_start, stop=lambda: None)
+        return {"type": "error", "message": "A script is already running."}
+
+    state = launch_mod.EditorSessionState("sid", "run_script", {"script_name": "Demo"}, on_save=on_save)
+    state.dirty = True
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    editor.send = lambda message, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "run"})
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(2)", "action": "run"})
+    assert len(sent) == 1
+    assert sent[0]["type"] == "error"
+    assert "already running" in sent[0]["message"]
+
+    delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "done"})
+    assert len(sent) == 2
+    assert sent[1]["type"] == "saved"
+    assert sent[1]["action"] == "run"
+    assert sent[1]["status_ok_text"] == "done"
+    assert state.dirty is False
+
+
+def test_non_persisted_run_reply_keeps_dirty():
+    """An execution reply with persisted=False must not clear the host dirty flag."""
+    editor = PersistentEditor()
+    delivered: dict[str, Any] = {}
+
+    def on_save(*_args: object, **_kwargs: object):
+        def _start(deliver):
+            delivered["deliver"] = deliver
+
+        return launch_mod.DeferredEditorResult(_start)
+
+    state = launch_mod.EditorSessionState("sid", "run_script", {"script_name": ""}, on_save=on_save)
+    state.dirty = True
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    editor.send = lambda message, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "run"})
+    delivered["deliver"]({"type": "saved", "ok": True, "persisted": False, "status_ok_text": "done"})
+    assert len(sent) == 1
+    assert sent[0]["persisted"] is False
     assert state.dirty is True
 
 

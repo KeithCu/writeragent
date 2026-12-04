@@ -60,6 +60,7 @@ from plugin.scripting.document_scripts import (
     build_xdl_script_picker_state,
     document_scripts_identity,
     get_user_scripts,
+    is_picker_template_name,
     resolve_run_script_name_config_key,
     resolve_run_script_selection,
     save_selected_script,
@@ -626,7 +627,9 @@ def start_native_script_run(
     run_in_background(_native_script_run_worker, name="native-run-python-script", dedicated=True)
 
 
-def _monaco_editor_run_payload(outcome: dict[str, Any], run_ok_text: str, code: str = "") -> dict[str, Any]:
+def _monaco_editor_run_payload(
+    outcome: dict[str, Any], run_ok_text: str, code: str = "", *, persisted: bool = True
+) -> dict[str, Any]:
     """Map a native-run outcome to the Monaco saved or error frame."""
     if not outcome.get("ok"):
         message = outcome.get("message") or _("Unknown error")
@@ -643,7 +646,10 @@ def _monaco_editor_run_payload(outcome: dict[str, Any], run_ok_text: str, code: 
     stdout = outcome.get("stdout")
     if isinstance(stdout, str) and stdout.strip():
         status = _("{status} ({count} line(s) printed.)").format(status=status, count=len(stdout.splitlines()))
-    return {"type": "saved", "ok": True, "status_ok_text": status, "markers": []}
+    result: dict[str, Any] = {"type": "saved", "ok": True, "status_ok_text": status, "markers": []}
+    if not persisted:
+        result["persisted"] = False
+    return result
 
 
 def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script_name: str, exe: str) -> bool:
@@ -663,6 +669,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         # Save the edited code back to the currently selected script
         name_config_key = resolve_run_script_name_config_key(doc)
         last_name = str(get_config(name_config_key) or "").strip()
+        persisted = False
         if not last_name:
             if action == "save":
                 # Save with no selected script returns an error so dirty buffer is not cleared without writing a file.
@@ -677,6 +684,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
             )
             if err:
                 return {"type": "error", "message": err}
+            persisted = not (action != "save" and is_picker_template_name(last_name))
         if action == "save":
             return {"type": "saved", "ok": True, "status_ok_text": save_ok_text}
         # The pipe reader marshals on_save onto the UI thread and blocks until
@@ -690,7 +698,7 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
         def _start(deliver: Callable[[dict[str, Any]], None]) -> None:
             def _on_complete(outcome: dict[str, Any]) -> None:
                 _monaco_run_in_flight.discard(run_key)
-                deliver(_monaco_editor_run_payload(outcome, run_ok_text, code))
+                deliver(_monaco_editor_run_payload(outcome, run_ok_text, code, persisted=persisted))
 
             try:
                 start_native_script_run(
