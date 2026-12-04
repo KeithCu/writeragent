@@ -67,7 +67,8 @@ shared `EXPORT_HEADING_ANCHOR_RE`, `EXPORT_LIST_HEADING_ANCHOR_RE`, and
 relabelled anchors cleanly, leaving native numbering untouched. `html_import_styles.resolve_heading_links` accepts both
 digit and non-digit label prefixes (such as `A.`, `(a)`, and `Article II.`) in
 copied `#a_<label>_<title>` fragments while keeping unnumbered `#a__<title>`
-fragments exact.
+fragments exact; when several headings fit a copied `#a_<label>_<title>` id, the
+longest heading wins, and a tie stays ambiguous.
 
 ## Locators
 

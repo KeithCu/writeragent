@@ -2398,3 +2398,22 @@ def test_relabelled_read_strips_like_the_filter_read():
             stripped = strip_export_heading_numbers(relabelled)
             assert stripped == expected, (label, relabelled, stripped)
             assert 'id="a_' not in stripped, (label, stripped)
+
+
+def test_export_list_label_re_many_comments_does_not_hang():
+    from plugin.writer.xhtml_style_postprocess import (
+        EXPORT_LIST_HEADING_ANCHOR_RE,
+        EXPORT_LIST_LABEL_RE,
+        export_list_label_text,
+    )
+
+    span_prefix = '<span style="display:block;float:left;min-width:1cm">'
+    unclosed = span_prefix + "<!--x-->" * 40 + "<b>"
+    assert EXPORT_LIST_LABEL_RE.search(unclosed) is None
+
+    unclosed_heading = "<h1>" + span_prefix + "<!--x-->" * 40 + '<a id="a_1_X">X</a></h1>'
+    assert EXPORT_LIST_HEADING_ANCHOR_RE.search(unclosed_heading) is None
+
+    m = EXPORT_LIST_LABEL_RE.search(span_prefix + "1.<!-- c --></span>")
+    assert m is not None
+    assert export_list_label_text(m["label"]) == "1."

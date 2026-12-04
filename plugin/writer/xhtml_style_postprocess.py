@@ -2646,7 +2646,7 @@ EXPORT_HEADING_ANCHOR_RE = re.compile(
 _EXPORT_LIST_LABEL_INNER = (
     rf'(?P<span><span\b(?=[^>]*\bstyle=(?:"[^"]*{_LIST_LABEL_STYLE_RE.pattern}[^"]*"'
     rf"|\'[^\']*{_LIST_LABEL_STYLE_RE.pattern}[^\']*\'))[^>]*?)"
-    r'(?:/>|>(?P<label>(?:[^<]|<!--.*?-->)*)</span>)'
+    r'(?:/>|>(?P<label>(?:[^<]|<!--(?:(?!-->).)*-->)*)</span>)'
 )
 EXPORT_LIST_LABEL_RE = re.compile(_EXPORT_LIST_LABEL_INNER, re.DOTALL)
 

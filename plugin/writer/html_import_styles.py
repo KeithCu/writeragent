@@ -2011,6 +2011,11 @@ def resolve_heading_links(
                 ]
             id_matches = [h for h, pat in heading_patterns if pat.fullmatch(name) is not None]
             if id_matches:
+                # heading_id_pattern matches one id character per heading character, so the
+                # longest heading is the reading with the shortest inferred label; this keeps
+                # ids from swallowing leading title words into the label.
+                longest = max(len(h) for h in id_matches)
+                id_matches = [h for h in id_matches if len(h) == longest]
                 result = (id_matches[0], []) if len(id_matches) == 1 else (None, id_matches)
                 match_cache[name] = result
                 return result

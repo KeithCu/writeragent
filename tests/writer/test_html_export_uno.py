@@ -3243,3 +3243,52 @@ def test_read_heading_numbers_list_style_headings_uno(ctx: Any) -> None:
                 "Scope of services": (2, "2.1", "a_2_1_Scope_of_services"),
             }, (del_parsed, full_del)
             assert "Definitions" not in del_parsed, del_parsed
+
+
+@native_test
+@with_native_doc("writer")
+def test_read_heading_numbers_unnumbered_list_cell_heading_uno(ctx: Any, doc: Any) -> None:
+    """An unnumbered list-rule Heading 1 in a table cell does not steal the next body heading's number."""
+    from plugin.writer.html_export import document_to_content
+    from tests.writer.chapter_numbering_fixtures import enable_chapter_numbering
+
+    enable_chapter_numbering(doc, suffix="")
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    text.insertTextContent(cur, tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell_cur = cell.createTextCursor()
+    cell_cur.setPropertyValue("ParaStyleName", "Heading 1")
+    cell_cur.setPropertyValue("NumberingStyleName", "List 1")
+    cell_cur.setPropertyValue("NumberingIsNumber", False)
+    cell.insertString(cell_cur, "Intro", False)
+
+    cur.gotoEnd(False)
+    cur.setPropertyValue("ParaStyleName", "Heading 1")
+    text.insertString(cur, "Intro", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cur.setPropertyValue("ParaStyleName", "Heading 1")
+    text.insertString(cur, "Second", False)
+
+    cell_enum = cell.createEnumeration()
+    assert enum_has_more(cell_enum)
+    cell_para = cell_enum.nextElement()
+    assert cell_para.getPropertyValue("OutlineLevel") == 1
+    assert cell_para.getPropertyValue("NumberingStyleName") == "List 1"
+    assert cell_para.getPropertyValue("NumberingIsNumber") is False
+
+    full_html = document_to_content(doc, ctx, scope="full")
+    assert 'id="a_1_Intro"' in full_html, full_html
+
+    sel = text.createTextCursor()
+    sel.gotoStart(False)
+    sel.gotoEnd(True)
+    sel_html = document_to_content(doc, ctx, scope="selection", selection=sel)
+    rng_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6)
+    for scope_name, html in (("range", rng_html), ("selection", sel_html)):
+        assert 'id="a_1_Intro"' in html, (scope_name, html)
+        assert 'id="a_2_Second"' in html, (scope_name, html)
