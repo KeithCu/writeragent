@@ -4636,10 +4636,8 @@ def replace_single_range_with_content(
         if not plan.whole_paragraphs:
             with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
-            # While recording, cursor still spans the struck text; collapse past it so
-            # InsertFile (SwUnoCursorHelper::InsertFile, sw/source/core/unocore/unocrsrhelper.cxx)
-            # inserts after the deletion instead of recording a second Delete and anchoring
-            # style application on the struck start paragraph.
+            # Same as the inline path above, plus _insert_start_anchor must anchor past
+            # the struck text so data-lo-style lands on the imported paragraphs.
             cursor.collapseToEnd()
         try:
             return _import_block_range_replace(model, ctx, text_range, cursor, prepared, plan)
