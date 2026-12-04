@@ -286,13 +286,19 @@ def redline_authors_per_range(doc: Any, ranges: list[Any], kind: str) -> list[se
     per_range: list[set[str]] = [set() for _unused in ranges]
     if not ranges:
         return per_range
+    # Keep held alive for the whole scan so UNO does not dispose redline ranges mid-loop.
+    held = held_redlines(doc.getRedlines())
+    matching = [
+        (rl, bounds_read)
+        for rl in held
+        if rl.getPropertyValue("RedlineType") == kind
+        and (bounds_read := _readable_bounds(rl)) is not None
+    ]
+    if not matching:
+        return per_range
     # Compare the getStart()/getEnd() ranges built here, not the caller's ranges (see docstring).
     bounds = [(r.getStart(), r.getEnd()) for r in ranges]
-    for rl in held_redlines(doc.getRedlines()):
-        bounds_read = _readable_bounds(rl) if rl.getPropertyValue("RedlineType") == kind else None
-        if bounds_read is None:
-            continue
-        text, start, end = bounds_read
+    for rl, (text, start, end) in matching:
         author: str | None = None
         for idx, (r_start, r_end) in enumerate(bounds):
             # compareRegionStarts(a, b): 1 when a starts before b.

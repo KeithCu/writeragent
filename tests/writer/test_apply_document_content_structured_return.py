@@ -846,6 +846,15 @@ def test_build_search_replace_response_custom_message():
     )
     assert "(formatting preserved)" not in remapped["message"]
     assert "gone after Accept" not in remapped["message"]
+    assert html_import_styles.REMAPPED_WARNING in remapped["message"]
+
+    reset = build_search_replace_response(
+        1,
+        use_preserve=True,
+        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_RESET),
+    )
+    assert "(formatting preserved)" not in reset["message"]
+    assert html_import_styles.CELL_RESET_WARNING in reset["message"]
 
     flattened = build_search_replace_response(
         1,

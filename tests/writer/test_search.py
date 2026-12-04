@@ -2296,15 +2296,15 @@ def test_unrecorded_replace_refusals_per_range():
     scan.assert_called_once_with(doc, [i, plain], "Insert")
 
 
-def test_format_change_check_skips_redlines_when_unrecorded():
+def test_format_change_check_skips_redlines_when_ranges_empty():
     from plugin.writer.search import format_change_check
 
     class _NoRedlineReadDoc:
         def getRedlines(self):
-            raise AssertionError("getRedlines must not be read when unrecorded")
+            raise AssertionError("getRedlines must not be read when ranges is empty")
 
-    kept, refusal, own = format_change_check(_NoRedlineReadDoc(), ["r"], False)
-    assert kept == ["r"]
+    kept, refusal, own = format_change_check(_NoRedlineReadDoc(), [])
+    assert kept == []
     assert refusal is None
     assert own is False
 
@@ -2322,7 +2322,7 @@ def test_format_change_check_all_matches_one_scan():
         return_value=[{"WriterAgent"}, {"Bob"}, set()],
     ) as scan:
         kept, refusal, own = format_change_check(
-            doc, [r_own, r_foreign, r_plain], True, skip_crossing=True
+            doc, [r_own, r_foreign, r_plain], skip_crossing=True
         )
 
     assert kept == [r_own, r_plain]
@@ -2356,6 +2356,20 @@ def test_replace_refusal_routes_by_recorded():
     fmt_check.assert_not_called()
     td_cls.assert_called_once_with(doc)
 
+    # When unrecorded Delete/Insert checks pass, format_change_check still guards Format redlines.
+    with (
+        patch("plugin.writer.search.TrackedDeletions"),
+        patch("plugin.writer.search.unrecorded_replace_refusals", return_value=[None]),
+        patch(
+            "plugin.writer.search.format_change_check",
+            return_value=([], {"status": "error", "code": "MATCH_CROSSES_FORMAT_CHANGE"}, False),
+        ) as fmt_check,
+    ):
+        refused, own = replace_refusal(doc, found, recorded=False)
+    assert refused["code"] == "MATCH_CROSSES_FORMAT_CHANGE"
+    assert own is False
+    fmt_check.assert_called_once_with(doc, [found])
+
     with (
         patch("plugin.writer.search.TrackedDeletions"),
         patch("plugin.writer.search.unrecorded_replace_refusals", return_value=["MATCH_IN_PENDING_INSERTION"]),
@@ -2385,7 +2399,7 @@ def test_replace_refusal_routes_by_recorded():
     assert refused["code"] == "MATCH_CROSSES_FORMAT_CHANGE"
     assert own is False
     td_cls.assert_not_called()
-    fmt_check.assert_called_once_with(doc, [found], True)
+    fmt_check.assert_called_once_with(doc, [found])
 
 
 def test_in_body_and_starts_before_order_body_before_header_when_compare_does_not_throw():
