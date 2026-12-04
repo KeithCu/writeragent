@@ -1246,6 +1246,7 @@ def run_in_undo_group(
     *,
     enter_session: bool = True,
     what: str = "this content edit",
+    title: str | None = None,
 ) -> Any:
     """Run *fn* inside one compound undo group, refusing when undo is unavailable.
 
@@ -1264,7 +1265,7 @@ def run_in_undo_group(
 
     outcome = commit_or_rollback(
         doc,
-        next_agent_edit_undo_title(),
+        next_agent_edit_undo_title() if title is None else title,
         do_mutate,
         what=what,
         session=session,
@@ -1434,9 +1435,11 @@ def record_preserve_replace(
             outcome_fmt = html_import_styles.FORMATTING_FLATTENED
         else:
             outcome_fmt = html_import_styles.FORMATTING_REMAPPED
+        wrote: Any = True
         if split_author:
             def do_mutate() -> None:
-                session.record_mutation(
+                nonlocal wrote
+                wrote = session.record_mutation(
                     lambda: replace_preserving_format(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author),
@@ -1451,11 +1454,13 @@ def record_preserve_replace(
 
             outcome.raise_failure()
         else:
-            session.record_mutation(
+            wrote = session.record_mutation(
                 lambda: replace_preserving_format(
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author),
                 original_preview=_preview(old_vis), proposed_preview=_preview(new_text))
+        if wrote is False:
+            return html_import_styles.FORMATTING_UNCHANGED
         return outcome_fmt
 
     result = _visible_sub_edits(

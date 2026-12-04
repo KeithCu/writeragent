@@ -28,6 +28,7 @@ from plugin.doc.text_helpers import (
 from plugin.doc.visual_helpers import UNITS_PER_INCH, mm_to_unit
 from plugin.framework.errors import (
     Diagnostic,
+    ToolExecutionError,
     append_warnings,
     reraise_if_disposed,
     similar_names,
@@ -1068,16 +1069,77 @@ LINK_TARGET_NOT_FOUND = "LINK_TARGET_NOT_FOUND"
 
 StyleSkipCode = Literal["STYLE_IGNORED_PARTIAL_MATCH"]
 FormattingOutcome = Literal["kept", "flattened", "remapped", "unchanged"]
+RemappedPolicy = Literal["refuse", "warn", "drop_claim"]
 
 FORMATTING_KEPT: FormattingOutcome = "kept"  # new text has the old runs' formatting
 FORMATTING_FLATTENED: FormattingOutcome = "flattened"  # recorded whole-range replace over several runs: one run's look after Accept
 FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
 FORMATTING_UNCHANGED: FormattingOutcome = "unchanged"  # visible text already matched; nothing was written
-# Appended to tool result messages when a recorded whole-range replace flattened run formatting.
+# Shared warnings when a whole-range replace over several runs could not keep run boundaries.
 FLATTENED_WARNING: str = (
     " It was recorded as one tracked replacement, so the new text has the formatting of one"
     " part of the old text; bold, italic or links on the rest of it are gone after Accept."
 )
+REMAPPED_WARNING: str = (
+    " The replacement rewrote most of a multi-run text with Track Changes off, so character"
+    " formatting boundaries stayed at their old positions and may have shifted onto different words."
+)
+
+
+def raise_if_formatting_remapped(
+    outcome: FormattingOutcome,
+    *,
+    subject: str,
+    tool_name: str,
+    keep_hint: str,
+) -> None:
+    """Raise ``RICH_CONTENT_NOT_SUPPORTED`` when an untracked whole-range replace remapped runs.
+
+    Call inside the edit's undo group so raising rolls back the write untouched.
+    """
+    if outcome == FORMATTING_REMAPPED:
+        raise ToolExecutionError(
+            f"Cannot rewrite {subject} with {tool_name}: the new text changes most of it, "
+            "and parts of it are formatted differently (for example an italic case name), "
+            "so with Track Changes off that formatting would land on the wrong words. "
+            f"Nothing was changed. {keep_hint} or edit part of it with apply_content "
+            "target='search' and old_content.",
+            code="RICH_CONTENT_NOT_SUPPORTED",
+        )
+
+
+def apply_formatting_outcome(
+    result: dict[str, Any],
+    outcome: FormattingOutcome,
+    *,
+    remapped: RemappedPolicy,
+    claim_preserved: bool = False,
+) -> dict[str, Any]:
+    """Single owner of the FormattingOutcome / remapped reporting policy across plain-text writers.
+
+    - ``flattened``: appends ``FLATTENED_WARNING`` (to ``result["message"]`` when present,
+      otherwise via ``append_warnings``).
+    - ``remapped``: ``"warn"`` reports ``REMAPPED_WARNING``; ``"drop_claim"`` omits the
+      ``" (formatting preserved)"`` claim without warning; ``"refuse"`` is rejected earlier
+      inside the undo group via ``raise_if_formatting_remapped``.
+    - ``kept``: appends ``" (formatting preserved)"`` to ``result["message"]`` when
+      *claim_preserved* is True.
+    """
+    if result.get("status") != "ok":
+        return result
+    warning: str | None = None
+    if outcome == FORMATTING_FLATTENED:
+        warning = FLATTENED_WARNING
+    elif outcome == FORMATTING_REMAPPED and remapped == "warn":
+        warning = REMAPPED_WARNING
+    if warning is not None:
+        if "message" in result:
+            result["message"] = result["message"] + warning
+        else:
+            append_warnings(result, [warning.strip()])
+    elif outcome == FORMATTING_KEPT and claim_preserved and "message" in result:
+        result["message"] = result["message"] + " (formatting preserved)"
+    return result
 
 
 @dataclass

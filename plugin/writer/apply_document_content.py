@@ -417,11 +417,13 @@ def build_search_replace_response(
         msg = "Replaced 1 occurrence (by old_content)."
     else:
         msg = f"Replaced {replaced_count} occurrence(s)."
-    if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_FLATTENED:
-        msg += html_import_styles.FLATTENED_WARNING
-    elif use_preserve and (report is None or report.formatting == html_import_styles.FORMATTING_KEPT):
-        msg += " (formatting preserved)"
-    return {"status": "ok", "message": msg, "replaced_count": replaced_count}
+    res: dict[str, Any] = {"status": "ok", "message": msg, "replaced_count": replaced_count}
+    if use_preserve:
+        outcome = html_import_styles.FORMATTING_KEPT if report is None else report.formatting
+        html_import_styles.apply_formatting_outcome(
+            res, outcome, remapped="drop_claim", claim_preserved=True
+        )
+    return res
 
 
 def _outside_indexes(found: Any) -> bool:
@@ -959,6 +961,9 @@ class ApplyDocumentContent(ToolBase):
                             "or resolve the pending change first.",
                             code=codes[0],
                         )
+                    _kept, format_refusal, _own = search_mod.format_change_check(doc, [span])
+                    if format_refusal is not None:
+                        raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
 
             def replace_html() -> None:
                 rep = html_import.replace_single_range_with_content(
@@ -1133,6 +1138,13 @@ class ApplyDocumentContent(ToolBase):
             else [None] * len(shown)
         )
         replacing_preview = params.position == "replace"
+        if replacing_preview:
+            kept_fmt, _refusal, _own = search_mod.format_change_check(ctx.doc, shown, skip_crossing=True)
+            kept_ids = {id(r) for r in kept_fmt}
+            row_codes = [
+                code if code is not None else (None if id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE")
+                for r, code in zip(shown, row_codes)
+            ]
         for idx, found in enumerate(shown):
             loc, text = _match_snippet(found)
             row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
@@ -1218,6 +1230,8 @@ class ApplyDocumentContent(ToolBase):
                 code := search_mod.unrecorded_replace_refusals(ctx.doc, deletions, [selected])[0]
             ) is not None:
                 selected_match["edit_refused"] = code
+            elif replacing_preview and search_mod.format_change_check(ctx.doc, [selected])[1] is not None:
+                selected_match["edit_refused"] = "MATCH_CROSSES_FORMAT_CHANGE"
             elif (lock := edit_lock(ctx.doc, selected, replacing=replacing_preview)) is not None:
                 selected_match["edit_refused"] = lock.code
             elif refuse_unrecorded and not params.use_preserve and (
@@ -1568,7 +1582,7 @@ class ApplyDocumentContent(ToolBase):
         if recorded:
             refuse_foreign_leading_tables(ctx.doc, _recording_author(ctx, params.track_reviewable))
         _kept, format_refusal, own_format = search_mod.format_change_check(
-            ctx.doc, list(covering_cursors(ctx.doc.getText())) if recorded else [], recorded
+            ctx.doc, list(covering_cursors(ctx.doc.getText()))
         )
         if format_refusal is not None:
             return format_refusal
@@ -1973,7 +1987,7 @@ class ApplyDocumentContent(ToolBase):
             ) is not None:
                 res = obj_lock.error()
             else:
-                _kept, format_refusal, own_format = search_mod.format_change_check(doc, [found], recorded)
+                _kept, format_refusal, own_format = search_mod.format_change_check(doc, [found])
                 if format_refusal is not None:
                     res = format_refusal
                 else:
@@ -2030,10 +2044,13 @@ class ApplyDocumentContent(ToolBase):
         crossing = refused.count("MATCH_CROSSES_DELETION")
         inserted = refused.count("MATCH_IN_PENDING_INSERTION")
         # A match over another author's pending formatting change is skipped the same way (all_matches)
-        # or refused (a single match).
-        editable, format_refusal, own_format = search_mod.format_change_check(
-            doc, uncrossed, recorded and replacing, skip_crossing=params.all_matches
-        )
+        # or refused (a single match), whether or not Track Changes is recording.
+        if replacing:
+            editable, format_refusal, own_format = search_mod.format_change_check(
+                doc, uncrossed, skip_crossing=params.all_matches
+            )
+        else:
+            editable, format_refusal, own_format = uncrossed, None, False
         inside_own = _inside_own_insertion(doc, editable, params.track_reviewable and replacing)
         # Empty ranges fall through to the existing miss / drawing-shape path (models often send occurrence=0).
         if picked and not uncrossed and locks:

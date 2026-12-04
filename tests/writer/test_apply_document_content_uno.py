@@ -2822,6 +2822,72 @@ def test_recorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_unrecorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
+    """With Track Changes off, replacing over another author's pending Format redline is refused (and skipped by all_matches), including value-cell resets."""
+    reset_body(doc, ctx, "Beta two plain text.", "Gamma two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        dry = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text", dry_run=True
+        )
+        assert dry["status"] == "ok", dry
+        assert dry["replaceable"][0].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry
+        assert "edit_refused" not in dry["replaceable"][1], dry
+
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text"
+        )
+        assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+        assert list_redlines(doc) == before
+        assert body_texts(doc.getText()) == ["Beta two plain text.", "Gamma two plain text."]
+
+        many = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text", all_matches=True
+        )
+        assert many["status"] == "ok", many
+        assert many["replaced_count"] == 1, many
+        assert "formatting change" in many["message"], many
+        assert body_texts(doc.getText()) == ["Beta two plain text.", "Gamma two simple text."]
+
+    # Reject All still undoes Alice's pending bold.
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+    # Whole-cell value/formula reset also refuses another author's Format redline elsewhere in the cell.
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    doc.getText().insertTextContent(doc.getText().getEnd(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setValue(1234.0)
+    assert cell.getString() == "1234"
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(2, True)
+    with recording_as(doc, ctx, "Alice"):
+        cur.setPropertyValue("CharWeight", 150.0)
+    cell_redlines = list_redlines(doc)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        val_res = ApplyDocumentContent().execute_safe(
+            tctx, target="search", old_content="34", content="99"
+        )
+    assert val_res["status"] == "error", val_res
+    assert val_res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", val_res
+    assert cell.getString() == "1234"
+    assert list_redlines(doc) == cell_redlines
+    reject_all_changes(doc, ctx)
+    after_cur = cell.createTextCursor()
+    after_cur.gotoStart(False)
+    after_cur.goRight(2, True)
+    assert after_cur.getPropertyValue("CharWeight") == 100.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
     """Over the agent's own pending Format redline the replace goes ahead and says Reject All keeps the formatting."""
     reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")

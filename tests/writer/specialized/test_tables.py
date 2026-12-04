@@ -329,6 +329,12 @@ class FakeWriterDoc:
             raise self._view_error
         return SimpleNamespace(getViewCursor=lambda: self._view_cursor)
 
+    def getUndoManager(self):
+        from plugin.tests.testing_utils import FakeUndoManager
+        if not hasattr(self, "_undo_manager"):
+            self._undo_manager = FakeUndoManager()
+        return self._undo_manager
+
 
 class FakeTables:
     def __init__(self, mapping):
@@ -348,10 +354,14 @@ class FakeTables:
 
 
 def _ctx(tables):
+    from plugin.tests.testing_utils import FakeUndoManager
+
+    undo_mgr = FakeUndoManager()
     doc = SimpleNamespace(
         getTextTables=lambda: FakeTables(tables),
         getTextSections=lambda: SimpleNamespace(hasElements=lambda: False),
         getRedlines=lambda: SimpleNamespace(getCount=lambda: 0, createEnumeration=lambda: FakeUnoEnum([])),
+        getUndoManager=lambda: undo_mgr,
     )
     return SimpleNamespace(doc=doc)
 

@@ -760,6 +760,15 @@ def test_footnote_edit_refuses_other_authors_format_change_uno(ctx, doc):
         assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
 
     with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        res_off = FootnotesEdit().execute(
+            tctx, note="footnote", index=0, text="Smith v Jones 2001 ruling"
+        )
+        assert res_off["status"] == "error", res_off
+        assert res_off["code"] == "MATCH_CROSSES_FORMAT_CHANGE", res_off
+        assert note.getString() == "Smith v Jones 1999 ruling"
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
         doc.setPropertyValue("RecordChanges", True)
         try:
             res_user = FootnotesEdit().execute(

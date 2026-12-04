@@ -5664,12 +5664,14 @@ def _replace_untracked_multi_para(
 def whole_replace_keeps_formatting(target_range: Any) -> bool:
     """True when a whole-range ``replace_preserving_format`` of *target_range* keeps its character formatting.
 
-    True when the range is one text run. Recorded, the new text goes in once after the longest
-    run, so over several runs the bold, italic or link of the other runs is gone after Accept;
-    untracked, ``_replace_untracked`` maps the old runs onto the new text by position, so a
-    changed length moves every later run boundary. Runs split by another author's redline marks
-    also count as several, so this can under-report.
+    True when the range is empty (no runs to lose) or one text run. Recorded, the new text goes
+    in once after the longest run, so over several runs the bold, italic or link of the other
+    runs is gone after Accept; untracked, ``_replace_untracked`` maps the old runs onto the new
+    text by position, so a changed length moves every later run boundary. Runs split by another
+    author's redline marks also count as several, so this can under-report.
     """
+    if not target_range.getString():
+        return True
     return len(_text_runs(target_range)) == 1
 
 
