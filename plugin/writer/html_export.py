@@ -48,7 +48,7 @@ from plugin.framework.scratch_writer import (
 )
 from plugin.framework.uno_context import create_property_value, get_desktop, lo_version_below, supports_service
 from plugin.writer.math.math_mml_export import (
-    OBJECT_REPLACEMENT,
+    has_visible_non_math_text,
     inject_exported_math_tex,
     is_display_math_paragraph,
     portion_math_embed,
@@ -832,10 +832,7 @@ def _copy_formula_runs(
 ) -> None:
     """Copy formula, graphic, and text runs into *temp_text*, recording placeholders."""
     # Standalone centered formula: paragraph is centered and has no other visible text.
-    display_block = allow_display and is_display_math_paragraph(para) and not any(
-        chunk.strip() and chunk != OBJECT_REPLACEMENT and not portion_math_embed(p)
-        for p, chunk in portions
-    )
+    display_block = allow_display and is_display_math_paragraph(para) and not has_visible_non_math_text(portions)
     cur_offset = 0
     for p, chunk in portions:
         run_len = len(chunk)
@@ -902,6 +899,7 @@ def _copy_window_to_scratch(
     need_break = False
     prev_in_list = False
     prev_copied_para = False
+    host_math_start = 0
     prev_heading_idx: int | None = None
 
     def _next_scratch_paragraph() -> None:
@@ -975,6 +973,12 @@ def _copy_window_to_scratch(
         merging = merged and prev_copied_para
         if merging and struck:
             continue
+        # Accept All joins the continuation's text into the host paragraph, so the
+        # host's formulas become inline; keeping $$ would make write-back split it again.
+        if merging and has_visible_non_math_text(portions):
+            math_records[host_math_start:] = [
+                (ph, sm, False) for ph, sm, _d in math_records[host_math_start:]
+            ]
         temp_cursor.gotoEnd(False)
         base_range: Any = None
         if merging:
@@ -988,6 +992,7 @@ def _copy_window_to_scratch(
             if need_break:
                 _next_scratch_paragraph()
             need_break = True
+            host_math_start = len(math_records)
             applied = range_copy.apply_temp_para_style(temp_doc, temp_cursor, style, model)
             # Copy list state even on struck paragraphs so DELETED_MARK drops only the struck <li>
             # without splitting the surrounding list or misaligning ListParagraphMeta (matching

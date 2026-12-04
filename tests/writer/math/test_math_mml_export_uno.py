@@ -196,3 +196,50 @@ def test_struck_math_formula_skipped_and_live_tex_injected_uno(ctx, doc):
     html = document_to_content(doc, ctx, scope="full")
     assert "x + 2" in html or "x+2" in html, html
     assert "a + 1" not in html and "a+1" not in html, html
+
+
+@native_test
+@with_native_doc("writer")
+def test_iter_math_objects_merged_host_is_inline_uno(ctx: Any, doc: Any) -> None:
+    """Merged host and merged continuation formulas both report display_block=False."""
+    from plugin.doc.text_helpers import iter_elements
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    insert_writer_math_formula(doc, cur, "x", display_block=True)
+    text.insertString(cur, "old tail", False)
+
+    paras = list(iter_elements(text.createEnumeration()))
+    formula_para, tail_para = paras[-2], paras[-1]
+    del_cur = text.createTextCursorByRange(formula_para.getEnd())
+    del_cur.gotoRange(tail_para.getStart(), True)
+    del_cur.goRight(len("old "), True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    assert [h.display_block for h in iter_writer_math_objects(doc)] == [False]
+
+    # Case 2: host "Lead text", display formula, "after"; strike break before formula.
+    text.setString("")
+    cur = text.createTextCursor()
+    text.insertString(cur, "Lead text", False)
+    insert_writer_math_formula(doc, cur, "x", display_block=True)
+    text.insertString(cur, "after", False)
+
+    paras = list(iter_elements(text.createEnumeration()))
+    lead_para, formula_para = paras[0], paras[1]
+    del_cur = text.createTextCursorByRange(lead_para.getEnd())
+    del_cur.gotoRange(formula_para.getStart(), True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    hits = iter_writer_math_objects(doc)
+    assert len(hits) == 1
+    assert hits[0].display_block is False

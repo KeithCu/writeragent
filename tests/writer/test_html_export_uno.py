@@ -3336,3 +3336,46 @@ def test_read_heading_numbers_unnumbered_list_cell_heading_uno(ctx: Any, doc: An
     for scope_name, html in (("range", rng_html), ("selection", sel_html)):
         assert 'id="a_1_Intro"' in html, (scope_name, html)
         assert 'id="a_2_Second"' in html, (scope_name, html)
+
+
+@native_test
+@with_native_doc("writer")
+def test_merged_formula_paragraph_exports_inline_tex_uno(ctx: Any, doc: Any) -> None:
+    """Centered formula-only host merged with continuation text exports inline TeX ($x$)."""
+    from plugin.doc.text_helpers import get_string_without_tracked_deletions, iter_elements
+    from plugin.writer.html_export import document_to_content
+    from plugin.writer.math.math_mml_convert import insert_writer_math_formula
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    insert_writer_math_formula(doc, cur, "x", display_block=True)
+    text.insertString(cur, "old tail", False)
+
+    paras = list(iter_elements(text.createEnumeration()))
+    formula_para, tail_para = paras[-2], paras[-1]
+    del_cur = text.createTextCursorByRange(formula_para.getEnd())
+    del_cur.gotoRange(tail_para.getStart(), True)
+    del_cur.goRight(len("old "), True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    visible_len = len(get_string_without_tracked_deletions(text))
+    range_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=visible_len)
+    assert "$x$" in range_html, range_html
+    assert "$$" not in range_html, range_html
+
+    full_html = document_to_content(doc, ctx, scope="full")
+    assert "$x$" in full_html, full_html
+    assert "$$" not in full_html, full_html
+
+    # Control: plain centered formula paragraph with no tracked change keeps display TeX.
+    text.setString("")
+    cur = text.createTextCursor()
+    insert_writer_math_formula(doc, cur, "x", display_block=True)
+    ctrl_len = len(get_string_without_tracked_deletions(text))
+    ctrl_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=ctrl_len)
+    assert "$$x$$" in ctrl_html, ctrl_html
