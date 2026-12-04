@@ -802,9 +802,9 @@ _SELECTION_UNRECORDED_REFUSAL_MESSAGES: dict[str, str] = {
 }
 FOREIGN_FORMAT_CHANGE_MESSAGE = (
     "The text to be replaced carries another author's pending tracked formatting change, so nothing "
-    "was changed: replacing it while Track Changes records would remove that tracked change, and its "
-    "formatting could no longer be rejected. Do not accept or reject that change; edit text outside "
-    "it, or ask the user to review it first."
+    "was changed: replacing it would remove that tracked change, and its formatting could no longer "
+    "be rejected. Do not accept or reject that change; edit text outside it, or ask the user to "
+    "review it first."
 )
 OWN_FORMAT_CHANGE_WARNING = (
     "The replaced text carried the agent's own pending tracked formatting change, which LibreOffice "
@@ -819,7 +819,8 @@ def unrecorded_replace_refusals(doc: Any, deletions: TrackedDeletions, ranges: l
     by WriterAgent is refused: with Track Changes off, ``DocumentContentOperationsManager::InsertString``
     (``sw/source/core/doc/DocumentContentOperationsManager.cxx``, ``SplitRedline(aPam)``) splits new
     text out of an existing redline and the replace deletes the inserted text outright, so Reject All
-    would keep the new text. WriterAgent's own pending insertions stay editable.
+    would keep the new text. WriterAgent's own pending insertions stay editable. Pending Format
+    redlines are checked separately by ``format_change_check`` for both recorded and unrecorded edits.
     """
     if not ranges:
         return []
@@ -836,21 +837,25 @@ def unrecorded_replace_refusals(doc: Any, deletions: TrackedDeletions, ranges: l
 
 
 def format_change_check(
-    doc: Any, ranges: list[Any], recorded: bool, *, skip_crossing: bool = False
+    doc: Any, ranges: list[Any], *, skip_crossing: bool = False
 ) -> tuple[list[Any], dict[str, Any] | None, bool]:
     """``(ranges to edit, MATCH_CROSSES_FORMAT_CHANGE error or None, own)`` for a replace of *ranges*.
 
-    Called for a search match, anchor range, non-collapsed selection, table cell, TOC refresh,
-    targeted insert replace, and the whole body for ``full_document``. A tracked deletion that covers
-    or overlaps a pending Format redline deletes or trims it
+    Single owner of the pending Format-redline guard for both recorded and unrecorded replaces:
+    search matches, anchor ranges, non-collapsed selections, table cells (including value/formula
+    cell resets), footnotes/endnotes, TOC refreshes, targeted insert replaces, and ``full_document``.
+    While recording, a tracked deletion over a pending Format redline deletes or trims it
     (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
-    ``sw/source/core/doc/DocumentRedlineManager.cxx``), and the recorded replace inserts its new text
-    inside the match first, which splits that redline at the match. Reject All then keeps the
-    formatting. A range that overlaps another author's Format redline is left out when
-    *skip_crossing* (all_matches) and refuses the edit otherwise; *own* is True when a kept range
-    overlaps only the agent's own Format redlines. Unrecorded edits are not checked.
+    ``sw/source/core/doc/DocumentRedlineManager.cxx``), and inserting inside the match splits it.
+    With Track Changes off, ``DocumentContentOperationsManager::InsertString`` calls
+    ``SplitRedline(aPam)`` (``sw/source/core/doc/DocumentContentOperationsManager.cxx:2989``) and
+    ``DeleteRangeImplImpl`` calls ``DeleteRedline(rPam, true, RedlineType::Any)``
+    (``DocumentContentOperationsManager.cxx:4664``), dropping the redline outright so Reject All
+    can no longer undo that formatting. A range that overlaps another author's Format redline is
+    left out when *skip_crossing* (all_matches) and refuses the edit otherwise; *own* is True when
+    a kept range overlaps only the agent's own Format redlines.
     """
-    if not recorded or not ranges:
+    if not ranges:
         return ranges, None, False
     per_range = redline_authors_per_range(doc, ranges, "Format")
     authors = set().union(*per_range)
@@ -872,21 +877,20 @@ def replace_refusal(
 ) -> tuple[dict[str, Any] | None, bool]:
     """``(refusal or None, own_format)`` for replacing one range.
 
-    Unrecorded edits run ``unrecorded_replace_refusals``; recorded edits run
-    ``format_change_check``. The two never both apply.
+    Unrecorded edits check ``unrecorded_replace_refusals`` (pending deletions and other authors'
+    insertions) first; every replace, recorded or unrecorded, then runs ``format_change_check``.
     """
-    if recorded:
-        _kept, refusal, own = format_change_check(doc, [found], True)
-        return refusal, own
-    code = unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
-    if code is None:
-        return None, False
-    msg = (
-        _SELECTION_UNRECORDED_REFUSAL_MESSAGES[code]
-        if selection
-        else UNRECORDED_REFUSAL_MESSAGES[code]
-    )
-    return make_tool_error(msg, code=code), False
+    if not recorded:
+        code = unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
+        if code is not None:
+            msg = (
+                _SELECTION_UNRECORDED_REFUSAL_MESSAGES[code]
+                if selection
+                else UNRECORDED_REFUSAL_MESSAGES[code]
+            )
+            return make_tool_error(msg, code=code), False
+    _kept, refusal, own = format_change_check(doc, [found])
+    return refusal, own
 
 
 def find_text_ranges(

@@ -28,9 +28,9 @@ from plugin.framework.errors import ToolExecutionError, make_tool_error
 from plugin.framework.i18n import _
 from plugin.writer.edit_review import (
     EditReviewSession,
-    edit_is_recorded,
     flag_tracked,
     flag_tracked_delete,
+    flag_unrejectable_style,
     flag_untracked,
     record_preserve_replace,
     record_write,
@@ -41,6 +41,7 @@ from plugin.writer.html_import import plain_text_blockers, raise_if_pending_chan
 from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.search import (
     LADDER_CASE_SENSITIVE_DESCRIPTION,
+    OWN_FORMAT_CHANGE_WARNING,
     explicit_case_sensitive,
     format_change_check,
     occurrence_range_or_error,
@@ -232,10 +233,9 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 new_text = wanted
 
         session = EditReviewSession(doc, ctx.ctx, enabled=review_recording_enabled())
+        own_format = False
         if new_text is not None:
-            _kept, format_refusal, _own = format_change_check(
-                doc, [note], edit_is_recorded(doc, review=session.enabled)
-            )
+            _kept, format_refusal, own_format = format_change_check(doc, [note])
             if format_refusal is not None:
                 return format_refusal
 
@@ -251,17 +251,12 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 span = note.createTextCursor()
                 span.gotoEnd(True)
                 outcome = record_preserve_replace(session, doc, span, new_text, session.enabled)
-                if outcome == html_import_styles.FORMATTING_REMAPPED:
-                    # Raising rolls back the undo group, so the note is left as it was.
-                    raise ToolExecutionError(
-                        "Cannot rewrite %s at index %d with footnote_edit: the new text changes most of the note, "
-                        "and parts of the note are formatted differently (for example an italic case name), "
-                        "so with Track Changes off that formatting would land on the wrong words. "
-                        "Nothing was changed. Keep the unchanged words exactly as footnote_list shows them "
-                        "so only the changed words are replaced, or edit part of the note with apply_content "
-                        "target='search' and old_content." % (note_type, index),
-                        code="RICH_CONTENT_NOT_SUPPORTED",
-                    )
+                html_import_styles.raise_if_formatting_remapped(
+                    outcome,
+                    subject=f"{note_type} at index {index}",
+                    tool_name="footnote_edit",
+                    keep_hint="Keep the unchanged words exactly as footnote_list shows them so only the changed words are replaced,",
+                )
             if "label" in kwargs:
                 session.record_mutation(lambda: note.setLabel(kwargs["label"]))
             return outcome, is_recording_changes(doc)
@@ -271,10 +266,13 @@ class FootnotesEdit(ToolWriterFootnoteBase):
         except ToolExecutionError as e:
             return self._tool_error(str(e), code=e.code)
 
-        message = f"Successfully edited {note_type} at index {index}."
-        if outcome == html_import_styles.FORMATTING_FLATTENED:
-            message += html_import_styles.FLATTENED_WARNING
-        result: dict[str, Any] = {"status": "ok", "message": message}
+        result: dict[str, Any] = {
+            "status": "ok",
+            "message": f"Successfully edited {note_type} at index {index}.",
+        }
+        html_import_styles.apply_formatting_outcome(result, outcome)
+        if own_format and outcome != html_import_styles.FORMATTING_UNCHANGED:
+            flag_unrejectable_style(result, OWN_FORMAT_CHANGE_WARNING)
         if recording and outcome != html_import_styles.FORMATTING_UNCHANGED:
             flag_tracked(result)
         if "label" in kwargs and kwargs["label"] != old_label:

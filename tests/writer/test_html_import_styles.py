@@ -457,6 +457,79 @@ def test_write_report_note_formatting_precedence(
     assert report.formatting == expected
 
 
+def test_formatting_outcome_policy_owner() -> None:
+    from plugin.framework.errors import ToolExecutionError
+
+    # raise_if_formatting_remapped raises only on FORMATTING_REMAPPED.
+    for other in (
+        html_import_styles.FORMATTING_KEPT,
+        html_import_styles.FORMATTING_FLATTENED,
+        html_import_styles.FORMATTING_RESET,
+        html_import_styles.FORMATTING_UNCHANGED,
+    ):
+        html_import_styles.raise_if_formatting_remapped(
+            other, subject="footnote at index 0", tool_name="footnote_edit", keep_hint="Keep words,"
+        )
+    with pytest.raises(ToolExecutionError) as exc_info:
+        html_import_styles.raise_if_formatting_remapped(
+            html_import_styles.FORMATTING_REMAPPED,
+            subject="footnote at index 0",
+            tool_name="footnote_edit",
+            keep_hint="Keep words,",
+        )
+    assert exc_info.value.code == "RICH_CONTENT_NOT_SUPPORTED"
+
+    # apply_formatting_outcome: message-based tools (apply_content / footnote_edit).
+    kept_msg: dict[str, object] = {"status": "ok", "message": "Done."}
+    html_import_styles.apply_formatting_outcome(
+        kept_msg, html_import_styles.FORMATTING_KEPT, claim_preserved=True
+    )
+    assert kept_msg["message"] == "Done. (formatting preserved)"
+
+    remapped_msg: dict[str, object] = {"status": "ok", "message": "Done."}
+    html_import_styles.apply_formatting_outcome(
+        remapped_msg, html_import_styles.FORMATTING_REMAPPED, claim_preserved=True
+    )
+    assert remapped_msg["message"] == "Done." + html_import_styles.REMAPPED_WARNING
+
+    reset_msg: dict[str, object] = {"status": "ok", "message": "Done."}
+    html_import_styles.apply_formatting_outcome(
+        reset_msg, html_import_styles.FORMATTING_RESET, claim_preserved=True
+    )
+    assert reset_msg["message"] == "Done." + html_import_styles.CELL_RESET_WARNING
+
+    flat_msg: dict[str, object] = {"status": "ok", "message": "Done."}
+    html_import_styles.apply_formatting_outcome(flat_msg, html_import_styles.FORMATTING_FLATTENED)
+    assert flat_msg["message"] == "Done." + html_import_styles.FLATTENED_WARNING
+
+    # apply_formatting_outcome: structured tools without message (table_set_cell).
+    remapped_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
+    html_import_styles.apply_formatting_outcome(remapped_cell, html_import_styles.FORMATTING_REMAPPED)
+    assert remapped_cell["warnings"] == [html_import_styles.REMAPPED_WARNING.strip()]
+
+    flat_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
+    html_import_styles.apply_formatting_outcome(flat_cell, html_import_styles.FORMATTING_FLATTENED)
+    assert flat_cell["warnings"] == [html_import_styles.FLATTENED_WARNING.strip()]
+
+    reset_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
+    html_import_styles.apply_formatting_outcome(reset_cell, html_import_styles.FORMATTING_RESET)
+    assert reset_cell["warnings"] == [html_import_styles.CELL_RESET_WARNING.strip()]
+
+    kept_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
+    html_import_styles.apply_formatting_outcome(kept_cell, html_import_styles.FORMATTING_KEPT)
+    assert "warnings" not in kept_cell
+
+    # WriteReport.note_formatting treats FORMATTING_RESET as stronger than KEPT.
+    rep = html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_KEPT)
+    rep.note_formatting(html_import_styles.FORMATTING_RESET)
+    assert rep.formatting == html_import_styles.FORMATTING_RESET
+
+    # Error payloads are left untouched.
+    err: dict[str, object] = {"status": "error", "message": "Failed."}
+    html_import_styles.apply_formatting_outcome(err, html_import_styles.FORMATTING_FLATTENED)
+    assert err == {"status": "error", "message": "Failed."}
+
+
 def test_decode_complete_character_references_only_decodes_with_semicolon() -> None:
     decode = html_import_styles.decode_complete_character_references
     assert decode("&sect 2o &amp;lt;") == "&sect 2o &lt;"
