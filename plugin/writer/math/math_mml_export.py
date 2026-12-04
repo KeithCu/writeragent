@@ -16,9 +16,9 @@ import logging
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html import escape as _html_escape
-from typing import Any, Iterator, Literal
+from typing import Any, Iterable, Iterator, Literal
 
 from plugin.doc.text_helpers import (
     DeletionState,
@@ -258,11 +258,26 @@ def is_display_math_paragraph(para: Any) -> bool:
     return uno_read(lambda: para.getPropertyValue("ParaAdjust"), None) == PARA_CENTER
 
 
-def iter_writer_math_objects(model: Any) -> Iterator[WriterMathHit]:
-    """Yield Math embeds in document order."""
+def iter_writer_math_objects(model: Any) -> list[WriterMathHit]:
+    """Return Math embeds in document order.
+
+    Hits in a paragraph joined across a live-lead deleted break are inline,
+    matching Accept All.
+    """
     text = model.getText()
+    hits: list[WriterMathHit] = []
+    host_start = 0
     for para, state in iter_xtext_paragraphs(text, TrackedDeletions(model).state_at(text)):
-        yield from _math_hits_in_paragraph(para, state)
+        _opened, merged = state.begin_paragraph()
+        para_hits, has_text = _math_hits_in_paragraph(para, state, allow_display=not merged)
+        state.end_paragraph(merged)
+        if not merged:
+            host_start = len(hits)
+        elif has_text:
+            # Keeping $$ on a joined paragraph would make write-back split it again (same rule as range_copy.demote_display).
+            hits[host_start:] = [replace(h, display_block=False) for h in hits[host_start:]]
+        hits.extend(para_hits)
+    return hits
 
 
 def inject_math_tex_into_html(model: Any, ctx: Any, html: str) -> str:
@@ -514,6 +529,14 @@ def is_math_embed(obj: Any) -> bool:
     return uno_read(lambda: str(obj.CLSID or ""), "").lower() == _MATH_CLSID_NORM
 
 
+def has_visible_non_math_text(portions: Iterable[tuple[Any, str]]) -> bool:
+    """True when a visible portion holds non-whitespace text that is not a formula object."""
+    return any(
+        chunk.strip() and chunk != OBJECT_REPLACEMENT and portion_math_embed(p) is None
+        for p, chunk in portions
+    )
+
+
 def portion_math_embed(portion: Any) -> Any | None:
     """Return the Math TextEmbeddedObject from a text portion, or None.
 
@@ -546,21 +569,24 @@ def read_starmath(embed: Any) -> str:
     return uno_read(lambda: str(embed.getEmbeddedObject().Formula or "").strip(), "")
 
 
-def _math_hits_in_paragraph(para: Any, state: DeletionState) -> list[WriterMathHit]:
+def _math_hits_in_paragraph(
+    para: Any,
+    state: DeletionState,
+    *,
+    allow_display: bool = True,
+) -> tuple[list[WriterMathHit], bool]:
+    portions = list(visible_portions(para, state=state))
     embeds: list[Any] = []
-    non_ws_text = False
-    for portion, chunk in visible_portions(para, state=state):
+    for portion, _chunk in portions:
         emb = portion_math_embed(portion)
         if emb is not None:
             # Writer can report one as-character object in two portions; count it once.
             if not any(uno_same(emb, seen) for seen in embeds):
                 embeds.append(emb)
-            continue
-        if chunk.strip() and chunk != OBJECT_REPLACEMENT:
-            non_ws_text = True
 
-    display_block = bool(embeds) and not non_ws_text and is_display_math_paragraph(para)
-    return [
+    non_ws_text = has_visible_non_math_text(portions)
+    display_block = allow_display and bool(embeds) and not non_ws_text and is_display_math_paragraph(para)
+    hits = [
         WriterMathHit(
             starmath=read_starmath(emb),
             display_block=display_block,
@@ -568,3 +594,4 @@ def _math_hits_in_paragraph(para: Any, state: DeletionState) -> list[WriterMathH
         )
         for emb in embeds
     ]
+    return hits, non_ws_text

@@ -30,6 +30,7 @@ from plugin.doc.text_helpers import (
     clear_direct_numbering,
     get_string_without_tracked_deletions,
     get_writer_selection_positions,
+    go_left,
     iter_elements,
     iter_table_paragraphs,
     iter_xtext_paragraphs,
@@ -47,7 +48,7 @@ from plugin.framework.scratch_writer import (
 )
 from plugin.framework.uno_context import create_property_value, get_desktop, lo_version_below, supports_service
 from plugin.writer.math.math_mml_export import (
-    OBJECT_REPLACEMENT,
+    has_visible_non_math_text,
     inject_exported_math_tex,
     is_display_math_paragraph,
     portion_math_embed,
@@ -826,13 +827,12 @@ def _copy_formula_runs(
     temp_text: Any,
     temp_cursor: Any,
     math_records: list[tuple[str, str, bool]],
+    *,
+    allow_display: bool = True,
 ) -> None:
     """Copy formula, graphic, and text runs into *temp_text*, recording placeholders."""
     # Standalone centered formula: paragraph is centered and has no other visible text.
-    display_block = is_display_math_paragraph(para) and not any(
-        chunk.strip() and chunk != OBJECT_REPLACEMENT and not portion_math_embed(p)
-        for p, chunk in portions
-    )
+    display_block = allow_display and is_display_math_paragraph(para) and not has_visible_non_math_text(portions)
     cur_offset = 0
     for p, chunk in portions:
         run_len = len(chunk)
@@ -898,6 +898,9 @@ def _copy_window_to_scratch(
     open_bookmarks: dict[str, Any] = {}
     need_break = False
     prev_in_list = False
+    prev_copied_para = False
+    host_math_start = 0
+    prev_heading_idx: int | None = None
 
     def _next_scratch_paragraph() -> None:
         nonlocal prev_in_list
@@ -906,6 +909,13 @@ def _copy_window_to_scratch(
             # A paragraph break copies the previous paragraph's direct list attributes.
             clear_direct_numbering(temp_cursor)
             prev_in_list = False
+
+    def _range_before_inserted_text(inserted: str) -> Any:
+        cur = temp_text.createTextCursor()
+        cur.gotoEnd(False)
+        if inserted:
+            go_left(cur, len(inserted), False)
+        return cur.getStart()
 
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -920,8 +930,9 @@ def _copy_window_to_scratch(
         # Same _visible_portions walk as get_string_without_tracked_deletions so
         # paint offsets match the helper string. Still walk here (not just the
         # helper) because we need the portion objects to copy Char* properties.
-        opened = state.in_delete
+        opened, merged = state.begin_paragraph()
         portions = list(_visible_portions(el, truncated_out=walk_warnings, state=state))
+        state.end_paragraph(merged)
         has_formula = any(portion_math_embed(p) is not None for p, _unused in portions)
         para_text = "".join(chunk for _unused, chunk in portions)
         struck = state.strikes_paragraph(el, opened)
@@ -948,33 +959,66 @@ def _copy_window_to_scratch(
             # without an anchor, and the walk must skip it.
             _walk_table_headings(model, table, deletions, copied_headings, include_list=False)
             need_break = False
+            prev_copied_para = False
+            prev_heading_idx = None
             added_any = True
         if done:
             break
         if trim is None:
+            prev_copied_para = False
+            prev_heading_idx = None
             continue
         trim_start, trim_end = trim
         para_text = para_text[trim_start:trim_end]
+        merging = merged and prev_copied_para
+        if merging and struck:
+            continue
+        # Accept All joins the continuation's text into the host paragraph, so the
+        # host's formulas become inline; keeping $$ would make write-back split it again.
+        # Formula-only continuations keep the host's flag (same rule as iter_writer_math_objects).
+        if merging and has_visible_non_math_text(portions):
+            range_copy.demote_display(math_records, host_math_start)
         temp_cursor.gotoEnd(False)
-        if need_break:
-            _next_scratch_paragraph()
-        need_break = True
-        applied = range_copy.apply_temp_para_style(temp_doc, temp_cursor, style, model)
-        # Copy list state even on struck paragraphs so DELETED_MARK drops only the struck <li>
-        # without splitting the surrounding list or misaligning ListParagraphMeta (matching
-        # _list_paragraph_ids on full reads).
-        meta = _copy_paragraph_list_state(model, el, temp_doc, temp_cursor, list_lookup, auto_scratch)
-        if meta is not None:
-            copied_list_meta.append(meta)
-        prev_in_list = meta is not None
-        found = _outline_label(el)
-        if found is not None:
-            copied_headings.append(found.to_heading(para_text))
+        base_range: Any = None
+        if merging:
+            if prev_heading_idx is not None and para_text:
+                prev_h = copied_headings[prev_heading_idx]
+                copied_headings[prev_heading_idx] = xhtml_post.HeadingLabel(
+                    prev_h.level, prev_h.label, prev_h.text + para_text, prev_h.is_list
+                )
+            src_style = None
+        else:
+            if need_break:
+                _next_scratch_paragraph()
+            need_break = True
+            host_math_start = len(math_records)
+            applied = range_copy.apply_temp_para_style(temp_doc, temp_cursor, style, model)
+            # Copy list state even on struck paragraphs so DELETED_MARK drops only the struck <li>
+            # without splitting the surrounding list or misaligning ListParagraphMeta (matching
+            # _list_paragraph_ids on full reads).
+            meta = _copy_paragraph_list_state(model, el, temp_doc, temp_cursor, list_lookup, auto_scratch)
+            if meta is not None:
+                copied_list_meta.append(meta)
+            prev_in_list = meta is not None
+            found = _outline_label(el)
+            if found is not None:
+                copied_headings.append(found.to_heading(para_text))
+                prev_heading_idx = len(copied_headings) - 1
+            else:
+                prev_heading_idx = None
+            prev_copied_para = not struck
+            src_style = range_copy.source_style(model, style, style_cache) if applied else None
 
         if not has_formula:
-            temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
-            src_style = range_copy.source_style(model, style, style_cache) if applied else None
-            range_copy.paint_direct_formatting(el, portions, temp_text, trim_start, trim_end, src_style)
+            if merging:
+                if para_text:
+                    temp_text.insertString(temp_cursor, para_text, False)
+                base_range = _range_before_inserted_text(para_text)
+            else:
+                temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
+            range_copy.paint_direct_formatting(
+                el, portions, temp_text, trim_start, trim_end, src_style, base_range=base_range
+            )
             if not struck:
                 range_copy.clone_paragraph_bookmarks(
                     el,
@@ -984,11 +1028,15 @@ def _copy_window_to_scratch(
                     trim_end,
                     opened_in_delete=opened,
                     open_bookmarks=open_bookmarks,
+                    base_range=base_range,
                 )
-            range_copy.clone_window_objects(model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions)
+            range_copy.clone_window_objects(
+                model, el, portions, temp_doc, temp_text, trim_start, trim_end, deletions, base_range=base_range
+            )
         else:
             _copy_formula_runs(
-                el, portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records
+                el, portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records,
+                allow_display=not merging,
             )
             if trim_start == 0:
                 range_copy.clone_graphics(el, temp_doc, temp_text, temp_cursor, deletions)
@@ -1134,17 +1182,29 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
     Matches ``xmloff/source/text/XMLTextNumRuleInfo.cxx`` (``XMLTextNumRuleInfo::Set``),
     which puts a paragraph inside ``text:list`` when its numbering rule is neither empty
     nor ``"Outline"`` (``sw/source/core/doc/number.cxx:83`` ``SwNumRule::GetOutlineRuleName``).
-    Tables are skipped (table lists do not carry ``data-lo-list*``). For a named list style,
-    a ``ListId`` matching its ``DefaultListId`` is reported as ``None`` because setting the
-    style alone places the paragraph in that default list. Automatic list styles (not in
-    ``NumberingStyles``) report ``num_style=""`` and always carry their ``ListId`` so write-back
-    can rejoin the existing automatic rule without creating a named style.
+    Tables are skipped (table lists do not carry ``data-lo-list*``). Paragraphs whose
+    preceding break is struck after live content are skipped because FODT export and
+    ``expand_tracked_deletions`` keep them merged into their live predecessor. For a named
+    list style, a ``ListId`` matching its ``DefaultListId`` is reported as ``None`` because
+    setting the style alone places the paragraph in that default list. Automatic list styles
+    (not in ``NumberingStyles``) report ``num_style=""`` and always carry their ``ListId`` so
+    write-back can rejoin the existing automatic rule without creating a named style.
     """
     lookup = _ListStyleLookup(model)
+    body = model.getText()
+    deletions = TrackedDeletions(model)
+    state = deletions.state_at(body) if deletions else None
     result: list[xhtml_post.ListParagraphMeta] = []
-    for el in iter_elements(model.getText().createEnumeration()):
+    for el in iter_elements(body.createEnumeration()):
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
+        if state is not None:
+            _opened, merged = state.begin_paragraph()
+            for _unused in visible_portions(el, state=state):
+                pass
+            state.end_paragraph(merged)
+            if merged:
+                continue
         num_style, list_id, level, is_number = el.getPropertyValues(
             ("NumberingStyleName", "ListId", "NumberingLevel", "NumberingIsNumber")
         )
@@ -1512,12 +1572,14 @@ def _export_full(
     multi-paragraph deletion and ``odf2xhtml`` drops empty headings/blocks and
     ``text:section[@text:display='none']``, emits bare shape titles/text
     without wrappers, and leaks non-math OLE metadata. When tracked deletions
-    cross a paragraph break or empty a paragraph, any section has ``IsVisible``
-    false, or bare shapes/non-math OLE objects are present, rewrite the flat-ODF
-    sidecar and export a hidden copy instead. Tables Accept All removes are left
-    out of the copy. With pending deletions, *model* is already a hidden copy
-    (see ``_hidden_copy_showing_changes``), so the flat-ODF and XHTML stores
-    here never touch the user's document.
+    leave a wholly struck paragraph (including leading struck blocks of a
+    multi-paragraph deletion), any section has ``IsVisible`` false, or bare
+    shapes/non-math OLE objects are present, rewrite the flat-ODF sidecar and
+    export a hidden copy instead. Deletions with live content before them stay
+    joined so write-back does not restore a deleted break. Tables Accept All
+    removes are left out of the copy. With pending deletions, *model* is
+    already a hidden copy (see ``_hidden_copy_showing_changes``), so the
+    flat-ODF and XHTML stores here never touch the user's document.
     """
     struck: list[str] = []
     if deletions:
@@ -1556,8 +1618,9 @@ def _starwriter_without_deletions(model: Any, ctx: Any) -> str:
 
     The StarWriter HTML writer (sw/source/filter/html) has no redline handling, so
     exporting *model* itself prints struck text as live. The copy is loaded from flat
-    ODF with deleted breaks split (expand_tracked_deletions) and the change list removed;
-    a wholly struck paragraph keeps its place as an empty one.
+    ODF with leading struck blocks marked and live-lead deleted breaks kept joined
+    (expand_tracked_deletions) and the change list removed; a wholly struck paragraph
+    keeps its place as an empty one.
     """
     fodt = _read_filter_text(model, FLAT_ODF_FILTER, ext=FODT_EXTENSION)
     readable = xhtml_post.drop_tracked_changes(xhtml_post.expand_tracked_deletions(fodt) or fodt)

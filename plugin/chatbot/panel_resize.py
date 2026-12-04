@@ -368,6 +368,19 @@ def _measure(ctrl: Any, method: str) -> tuple[int, int] | None:
     return w, h
 
 
+def _measure_graphic_height(ctrl: Any) -> int:
+    """Pixel height of a control's model Graphic, or 0 when absent."""
+    if ctrl is None:
+        return 0
+    model = uno_read(ctrl.getModel, None)
+    graphic = uno_read(lambda: model.Graphic, None) if model is not None else None
+    size = uno_read(lambda: graphic.SizePixel, None) if graphic is not None else None
+    if size is None:
+        return 0
+    h = size.Height
+    return h if isinstance(h, int) and h > 0 else 0
+
+
 def set_pos_size_if_changed(ctrl: Any, x: int, y: int, w: int, h: int) -> None:
     cur = ctrl.getPosSize()
     if (cur.X, cur.Y, cur.Width, cur.Height) != (x, y, w, h):
@@ -476,6 +489,19 @@ class PanelResizeListener(BaseWindowListener):
         min_size = _measure(status, "getMinimumSize")
         if min_size is not None:
             min_heights["status"] = min_size[1]
+        # CheckBox::CalcMinimumSize (vcl/source/control/button.cxx) measures only
+        # the checkbox square and text, ignoring the control's Graphic. Reserve at
+        # least graphic height + 2 so Button::ImplDrawAlignedImage centers the icon
+        # vertically instead of clamping nYOffset to 0 and clipping it.
+        voice = self._c.get("chk_voice")
+        voice_min = _measure(voice, "getMinimumSize")
+        voice_graphic_h = _measure_graphic_height(voice)
+        voice_h = max(
+            voice_min[1] if voice_min is not None else 0,
+            voice_graphic_h + 2 if voice_graphic_h > 0 else 0,
+        )
+        if voice_h > 0:
+            min_heights["chk_voice"] = voice_h
         for name in ("query_label", "base_size_input"):
             size = _measure(self._c.get(name), "getPreferredSize")
             if size is not None:

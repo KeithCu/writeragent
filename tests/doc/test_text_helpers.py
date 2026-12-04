@@ -2640,3 +2640,55 @@ def test_find_redline_endpoint_reads_catches_outside_redline_endpoints():
     )
     assert _find_redline_endpoint_reads(ast.parse(good_src), "plugin/doc/text_helpers.py") == []
     assert len(_find_redline_endpoint_reads(ast.parse(good_src), "plugin/writer/tracking.py")) == 2
+
+
+def test_deletion_state_begin_end_paragraph_tracks_live_lead_merge():
+    from plugin.doc.text_helpers import DeletionState, visible_portions
+    from tests.testing_utils import FakeUnoPara, FakeUnoPortion
+
+    # 1. Leading wholly struck paragraph (lead_live=False) does not merge the next paragraph.
+    state = DeletionState()
+    p_del = FakeUnoPara([FakeUnoPortion("Redline", redline_type="Delete", is_start=True), FakeUnoPortion("Text", "gone")])
+    p_next = FakeUnoPara([FakeUnoPortion("Redline", redline_type="Delete", is_start=False), FakeUnoPortion("Text", "keep")])
+    opened0, merged0 = state.begin_paragraph()
+    assert (opened0, merged0) == (False, False)
+    list(visible_portions(p_del, state=state))
+    state.end_paragraph(merged0)
+    opened1, merged1 = state.begin_paragraph()
+    assert (opened1, merged1) == (True, False)
+    list(visible_portions(p_next, state=state))
+    state.end_paragraph(merged1)
+
+    # 2. Live-lead deletion merges the continuation, and a chained second deletion in that
+    #    continuation with no intervening live text preserves lead_live for the third paragraph.
+    p_host = FakeUnoPara([FakeUnoPortion("Text", "host"), FakeUnoPortion("Redline", redline_type="Delete", is_start=True), FakeUnoPortion("Text", "d1")])
+    p_chain = FakeUnoPara([
+        FakeUnoPortion("Redline", redline_type="Delete", is_start=False),
+        FakeUnoPortion("Redline", redline_type="Delete", is_start=True),
+        FakeUnoPortion("Text", "d2"),
+    ])
+    p_tail = FakeUnoPara([FakeUnoPortion("Redline", redline_type="Delete", is_start=False), FakeUnoPortion("Text", "tail")])
+
+    opened_h, merged_h = state.begin_paragraph()
+    assert (opened_h, merged_h) == (False, False)
+    list(visible_portions(p_host, state=state))
+    state.end_paragraph(merged_h)
+
+    opened_c, merged_c = state.begin_paragraph()
+    assert (opened_c, merged_c) == (True, True)
+    list(visible_portions(p_chain, state=state))
+    state.end_paragraph(merged_c)
+
+    opened_t, merged_t = state.begin_paragraph()
+    assert (opened_t, merged_t) == (True, True)
+    assert [chunk for _p, chunk in visible_portions(p_tail, state=state)] == ["tail"]
+    state.end_paragraph(merged_t)
+
+
+def test_go_left_steps_in_chunks():
+    from plugin.doc.text_helpers import _GO_RIGHT_CHUNK, go_left
+
+    cursor = MagicMock()
+    cursor.goLeft.return_value = True
+    assert go_left(cursor, _GO_RIGHT_CHUNK + 5, False) is True
+    assert [c.args for c in cursor.goLeft.call_args_list] == [(_GO_RIGHT_CHUNK, False), (5, False)]

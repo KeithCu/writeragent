@@ -1563,6 +1563,36 @@ def test_list_paragraph_ids_skips_outline_and_reports_named_and_auto_lists():
     families.getByName.assert_called_once_with("NumberingStyles")
 
 
+def test_range_export_merged_astral_continuation_steps_left_by_code_points():
+    """Continuation text with an astral character (surrogate pair) steps goLeft by code points, not UTF-16 units."""
+    p1 = _para("Standard")
+    p2 = _para("Standard")
+    continuation = "🙂 bold"
+    assert len(continuation) == 6
+    assert len(continuation.encode("utf-16-le")) // 2 == 7
+
+    def _portions(element, truncated_out=None, state=None):
+        if element is p1:
+            if state is not None:
+                state.para_live = True
+            yield (_Portion(), "Intro")
+            if state is not None:
+                state.in_delete = True
+                state.lead_live = True
+        else:
+            if state is not None:
+                state.in_delete = False
+                state.para_live = True
+            yield (_Portion(), continuation)
+
+    _html, cursor, _temp_doc, _autostyle = _run_range_export(
+        [p1, p2],
+        portions_fn=_portions,
+        xhtml=f"<p>Intro{continuation}</p>",
+    )
+    cursor.goLeft.assert_called_once_with(len(continuation), False)
+
+
 def test_export_semantic_walks_live_lists_for_automatic_lists_and_skips_without_lists():
     from plugin.writer import html_export as hx
     from plugin.writer.xhtml_style_postprocess import ListParagraphMeta

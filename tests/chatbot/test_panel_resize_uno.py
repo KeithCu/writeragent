@@ -169,3 +169,57 @@ def test_voice_checkbox_centered_and_below_status_native(ctx: Any) -> None:
     assert abs(cb_mid - icon_mid) <= 1.0, (
         f"checkbox mid {cb_mid} ({cb_span}) != icon mid {icon_mid} ({icon_span}) ({diag})"
     )
+
+
+@native_test
+def test_voice_checkbox_grows_for_play_graphic_when_snapshot_short_native(ctx: Any) -> None:
+    """chk_voice grows to fit its play graphic even when AppFont maps it shorter than the icon."""
+    dialog = load_writeragent_dialog("ChatPanelDialog", ctx=ctx)
+    assert dialog is not None, "Failed to load ChatPanelDialog"
+
+    controls = {
+        name: get_optional(dialog, name)
+        for name in ("response", "status", "query_label", "chk_voice", "query")
+    }
+    chk_voice = controls["chk_voice"]
+    query = controls["query"]
+    assert chk_voice is not None and query is not None
+
+    chk_model = chk_voice.getModel()
+    chk_model.Label = ""
+    chk_model.ImageURL = menu_icon_asset_url("", STOCK_ICON_PLAY)
+    graphic_px = chk_model.Graphic.SizePixel
+    min_size = chk_voice.getMinimumSize()
+
+    # Reproduce a platform AppFont mapping shorter than the stock play graphic (e.g. 14px for 16px icon).
+    short_h = max(1, graphic_px.Height - 2)
+    v_ps = chk_voice.getPosSize()
+    q_ps = query.getPosSize()
+    chk_voice.setPosSize(v_ps.X, v_ps.Y, v_ps.Width, short_h, 15)
+    query.setPosSize(q_ps.X, v_ps.Y + short_h + 1, q_ps.Width, q_ps.Height, 15)
+
+    listener = PanelResizeListener(controls)
+    listener.set_windows(dialog, None)
+    initial = dialog.getPosSize()
+    listener.relayout_now(dialog, viewport_w=int(initial.Width) or 320)
+
+    status_ps = controls["status"].getPosSize()
+    voice_ps = chk_voice.getPosSize()
+    query_ps = query.getPosSize()
+    expected_min_h = max(min_size.Height, graphic_px.Height + 2)
+    assert voice_ps.Height >= expected_min_h, (
+        f"chk_voice height {voice_ps.Height} < required {expected_min_h}"
+    )
+    assert status_ps.Y + status_ps.Height < voice_ps.Y
+    assert voice_ps.Y + voice_ps.Height <= query_ps.Y
+
+    toolkit = dialog.getPeer().getToolkit()
+    dev = toolkit.createScreenCompatibleDevice(voice_ps.Width, voice_ps.Height)
+    chk_voice.setGraphics(dev.createGraphics())
+    chk_voice.draw(0, 0)
+    dib = dev.createBitmap(0, 0, voice_ps.Width, voice_ps.Height).getDIB().value
+    cb_span, icon_span = _painted_vertical_spans(dib, split_x=min_size.Width + 2)
+    cb_mid = (cb_span[0] + cb_span[1]) / 2
+    icon_mid = (icon_span[0] + icon_span[1]) / 2
+    assert icon_span[0] > 0, f"play icon must not be pinned to top edge: {icon_span}"
+    assert abs(cb_mid - icon_mid) <= 1.0, f"checkbox mid {cb_mid} ({cb_span}) != icon mid {icon_mid} ({icon_span})"

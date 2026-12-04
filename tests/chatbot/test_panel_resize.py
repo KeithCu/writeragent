@@ -481,6 +481,60 @@ class TestColumnFitsAtBothScales:
         assert label.Width >= 67
         assert voice.X > label.X + label.Width
 
+    def test_listener_grows_chk_voice_for_play_graphic_and_keeps_row_bounds(self):
+        snapshot = dict(_SNAPSHOT_1X)
+        # 12 AppFont maps to 14px on macOS; query sits right below chk_voice.
+        snapshot["chk_voice"] = (273, 226, 31, 14)
+        snapshot["query"] = (7, 241, 252, 49)
+        controls = {name: _mock_control(*rect) for name, rect in snapshot.items()}
+        controls["status"].getMinimumSize.return_value = SimpleNamespace(Width=38, Height=21)
+        controls["chk_voice"].getMinimumSize.return_value = SimpleNamespace(Width=13, Height=13)
+        controls["chk_voice"].getModel.return_value = SimpleNamespace(
+            Graphic=SimpleNamespace(SizePixel=SimpleNamespace(Width=16, Height=16))
+        )
+        root = MagicMock()
+        root.getPosSize.return_value = SimpleNamespace(Width=259, Height=600)
+        listener = PanelResizeListener(controls)
+        listener.relayout_now(root)
+
+        status = controls["status"].getPosSize()
+        voice = controls["chk_voice"].getPosSize()
+        query = controls["query"].getPosSize()
+        assert voice.Height == 18
+        assert status.Y + status.Height < voice.Y
+        assert voice.Y + voice.Height <= query.Y
+
+    def test_listener_grows_chk_voice_to_minimum_height_when_taller_than_graphic(self):
+        snapshot = dict(_SNAPSHOT_1X)
+        snapshot["chk_voice"] = (273, 226, 31, 14)
+        snapshot["query"] = (7, 241, 252, 49)
+        controls = {name: _mock_control(*rect) for name, rect in snapshot.items()}
+        controls["chk_voice"].getMinimumSize.return_value = SimpleNamespace(Width=22, Height=22)
+        controls["chk_voice"].getModel.return_value = SimpleNamespace(
+            Graphic=SimpleNamespace(SizePixel=SimpleNamespace(Width=16, Height=16))
+        )
+        root = MagicMock()
+        root.getPosSize.return_value = SimpleNamespace(Width=259, Height=600)
+        listener = PanelResizeListener(controls)
+        listener.relayout_now(root)
+
+        voice = controls["chk_voice"].getPosSize()
+        query = controls["query"].getPosSize()
+        assert voice.Height == 22
+        assert voice.Y + voice.Height <= query.Y
+
+    def test_listener_keeps_chk_voice_snapshot_height_when_already_tall_enough(self):
+        controls = {name: _mock_control(*rect) for name, rect in _SNAPSHOT_1X.items()}
+        controls["chk_voice"].getMinimumSize.return_value = SimpleNamespace(Width=13, Height=13)
+        controls["chk_voice"].getModel.return_value = SimpleNamespace(
+            Graphic=SimpleNamespace(SizePixel=SimpleNamespace(Width=16, Height=16))
+        )
+        root = MagicMock()
+        root.getPosSize.return_value = SimpleNamespace(Width=259, Height=600)
+        listener = PanelResizeListener(controls)
+        listener.relayout_now(root)
+        assert controls["chk_voice"].getPosSize().Height == 20
+
     def test_image_size_box_uses_measured_width_at_2x(self):
         # Measured preferred width of the "1024" size box at 2x is 68px; its
         # XDL width is 131px, which left the aspect box ~60px ("Squa").
