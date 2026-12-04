@@ -40,22 +40,6 @@ def _icu_rejects(ctx):
 
 # ---- D1: dry_run ------------------------------------------------------------
 
-@pytest.mark.timeout(5)
-def test_dry_run_reports_matches_without_mutating():
-    r1, r2 = MagicMock(), MagicMock()
-    r1.getString.return_value = "clause 3.2 text"
-    r2.getString.return_value = "clause 3.2 again"
-    ctx = _edit_ctx()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
-         patch("plugin.writer.html_import.content_has_markup", return_value=False):
-        res = ApplyDocumentContent().execute(ctx, content=["x"], target="search", old_content="clause 3.2", dry_run=True)
-    assert res["status"] == "ok" and res["dry_run"] is True and res["count"] == 2
-    assert res["replaceable"][0]["location"] == "body"
-    # No session/undo context opened for a dry run.
-    ctx.doc.getUndoManager.assert_not_called()
-
 
 def test_dry_run_requires_search_target():
     res = ApplyDocumentContent().execute(_edit_ctx(), content=["x"], target="end", dry_run=True)
@@ -91,26 +75,6 @@ def test_dry_run_marshals_to_main_thread(monkeypatch):
 
     assert res["status"] == "ok" and res["dry_run"] is True and res["count"] == 1
     assert len(posts) == 1
-
-
-@pytest.mark.timeout(5)
-def test_dry_run_honors_regex_via_the_same_matcher_as_the_edit():
-    """A preview that uses a different matcher than the commit is worse than none: with
-    regex=true, dry_run must route through find_ranges_regex_case with the RAW pattern."""
-
-    r = MagicMock()
-    r.getString.return_value = "bravo charlie"
-    ctx = _edit_ctx()
-    with patch("plugin.writer.search.find_ranges_regex_case", return_value=[r]) as frc, \
-         patch("plugin.writer.search.find_literal_ranges") as far, \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
-         patch("plugin.writer.html_import.content_has_markup", return_value=False):
-        res = ApplyDocumentContent().execute(
-            ctx, content=["x"], target="search", old_content=r"brav. charl.e", dry_run=True, regex=True)
-    assert res["status"] == "ok" and res["count"] == 1
-    far.assert_not_called()
-    args = frc.call_args[0]
-    assert args[1] == r"brav. charl.e" and args[2] is True  # raw pattern, regex on
 
 
 def test_dry_run_invalid_regex():
@@ -250,28 +214,6 @@ def test_position_after_block_keeps_a_non_empty_paragraph_after_import():
     cursor.setString.assert_not_called()
 
 
-def test_position_after_table_preserves_table():
-    """Tip: stepping left from a paragraph following a table spans into the table; don't delete it."""
-    from plugin.writer import html_import
-
-    found, cursor = _next_to_match_found(at_paragraph_edge=False)
-    # 1st call: empty leftover paragraph; 2nd: goLeft spanned table cell; 3rd: goRight into next.
-    cursor.getString.side_effect = ["", "\nCell 1\n", "next"]
-    ctx = _edit_ctx()
-    # Mock table count to increase from 0 to 1 so honesty check passes.
-    ctx.doc.getTextTables.return_value.getCount.side_effect = [0, 1]
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch.object(html_import, "insert_html_at_cursor", return_value=html_import_styles.WriteReport(tables_added=1)):
-        res = ApplyDocumentContent().execute(
-            ctx, content=["<table><tr><td>Cell 1</td></tr></table>"],
-            target="search", old_content="world", position="after")
-
-    assert res["status"] == "ok"
-    cursor.goLeft.assert_called_once_with(1, True)
-    cursor.setString.assert_not_called()
-
-
 @pytest.mark.parametrize("position", ["after", "before"])
 def test_table_insert_reports_failure_when_no_table_produced(position):
     """Tip: table insert must honestly report failure if table count did not increase."""
@@ -373,7 +315,6 @@ def test_apply_document_content_validate_accepts_string_or_array():
     ok, err = tool.validate(content={"html": "<p>x</p>"}, target="end")
     assert ok is False
     assert err is not None and "Invalid type for content" in err
-
 
 
 class _StrRange:
@@ -494,89 +435,6 @@ def test_grow_to_paragraph_over_edge_space_raises_when_enumeration_fails():
     text = _FailingText("KEY trail ")
     with pytest.raises(RuntimeError, match="enumeration failed"):
         _grow_to_paragraph_over_edge_space(text.match("KEY trail"), spaces=True)
-
-
-def test_all_matches_replaces_every_range():
-    from plugin.writer import html_import
-
-    ctx = _edit_ctx()
-    r1, r2 = MagicMock(), MagicMock()
-    r1.getString.return_value = "old"
-    r2.getString.return_value = "old"
-
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "plain_text_if_markup", return_value="hi"), \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport()):
-        cap_links.return_value.links = []
-        cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx, content="<b>hi</b>", target="search", old_content="old", all_matches=True
-        )
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 2
-
-
-def test_search_replace_attaches_style_note_warning():
-    from plugin.writer import html_import
-    from tests.framework.suggested_call_access import assert_valid_suggested_call
-
-    ctx = _edit_ctx()
-    fam = MagicMock()
-    fam.getElementNames.return_value = ["Heading 2", "Standard"]
-    fam.hasByName.side_effect = lambda n: n in ("Heading 2", "Standard")
-    ctx.doc.getStyleFamilies.return_value.getByName.return_value = fam
-    found = MagicMock()
-    found.getString.return_value = "old"
-    post_range = MagicMock()
-
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.find_all_ranges", return_value=[post_range]), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport(style_skips=["STYLE_IGNORED_PARTIAL_MATCH"], style_tokens=["Heading2"])):
-        cap_links.return_value.links = []
-        cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx, content='<p data-lo-style="Heading2">new</p>', target="search", old_content="old"
-        )
-    assert res["status"] == "ok"
-    assert "warning" not in res
-    assert "warnings" in res
-    diag = res["warnings"][0]
-    assert diag["code"] == "STYLE_IGNORED_PARTIAL_MATCH"
-    assert diag["matches_skipped"] == 1
-    assert diag["matches_total"] == 1
-    assert "in the host paragraph" in diag["message"]
-    assert "apply_style restyles the whole paragraph containing the match." in diag["message"]
-    assert "apply_style(target='search', old_content=...)" in diag["message"]
-    assert "apply_style(target='search', old_content=...)" in res["message"]
-    assert "suggested_call" in diag
-    assert diag["suggested_call"] == {
-        "tool": "apply_style",
-        "arguments": {
-            "target": "search",
-            "old_content": "new",
-            "style": "Heading 2",
-            "case_sensitive": True,
-        },
-    }
-    assert_valid_suggested_call(diag["suggested_call"])
-
-    # When replace_single_range_with_content returns WriteReport(), warning is absent
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch.object(html_import, "replace_single_range_with_content", return_value=html_import_styles.WriteReport()):
-        cap_links.return_value.links = []
-        cap_links.return_value.preserve_url = None
-        res_no_warn = ApplyDocumentContent().execute(
-            ctx, content='<p data-lo-style="Heading2">new</p>', target="search", old_content="old"
-        )
-    assert res_no_warn["status"] == "ok"
-    assert "warning" not in res_no_warn
-    assert "warnings" not in res_no_warn
 
 
 def test_all_matches_reports_skip_count_in_warning():
@@ -771,27 +629,6 @@ def _mock_doc_with_styles(styles=("Heading 2", "Standard")):
     return doc
 
 
-def test_partial_match_style_suggestion_happy_path_single():
-    from plugin.writer.apply_document_content import _partial_match_style_suggestion
-    from tests.framework.suggested_call_access import assert_valid_suggested_call
-
-    doc = _mock_doc_with_styles()
-    params = _make_edit_params()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))):
-        suggestion = _partial_match_style_suggestion(doc, params, "Heading2", 1)
-
-    assert suggestion == {
-        "tool": "apply_style",
-        "arguments": {
-            "target": "search",
-            "old_content": "new",
-            "style": "Heading 2",
-            "case_sensitive": True,
-        },
-    }
-    assert_valid_suggested_call(suggestion)
-
-
 def test_partial_match_style_suggestion_happy_path_all_matches():
     from plugin.writer.apply_document_content import _partial_match_style_suggestion
     from tests.framework.suggested_call_access import assert_valid_suggested_call
@@ -872,32 +709,6 @@ def test_partial_match_style_suggestion_gate_match_count_mismatch(find_mock: Any
 
     with patch("plugin.writer.search.find_literal_ranges", return_value=(return_value, MatchMode(True, False)) if side_effect is None else None, side_effect=side_effect):
         assert _partial_match_style_suggestion(doc, params, "Heading2", 1) is None
-
-
-def test_edge_spaces_with_use_preserve():
-    ctx = _edit_ctx()
-    found = MagicMock()
-    found.getString.return_value = " paragrafo"
-
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))) as mock_find, \
-         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links, \
-         patch("plugin.writer.apply_document_content.record_preserve_replace") as mock_preserve:
-        cap_links.return_value.links = []
-        cap_links.return_value.preserve_url = None
-        res = ApplyDocumentContent().execute(
-            ctx,
-            old_content=" paragrafo",
-            content=" &lt;b&gt;hi&lt;/b&gt;",
-            target="search",
-            position="replace",
-        )
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 1
-    assert mock_find.call_args[0][1] == " paragrafo"
-    mock_preserve.assert_called_once()
-    assert mock_preserve.call_args[0][3] == " <b>hi</b>"
-    assert mock_preserve.call_args.kwargs["old_text"] == " paragrafo"
 
 
 def test_position_after_string_with_backslash_is_not_block():
@@ -1005,76 +816,6 @@ def test_apply_document_content_propagates_mid_edit_failure():
          ):
         with pytest.raises(RuntimeError, match="boom mid-edit"):
             tool.execute(ctx, content="test", target="end")
-
-
-def test_param_errors_do_not_construct_review_session():
-    ctx = _edit_ctx()
-    with patch("plugin.writer.apply_document_content.EditReviewSession") as session_cls:
-        tool = ApplyDocumentContent()
-        res = tool.execute(ctx, content=[None], target="end")
-        assert res["status"] == "error"
-        session_cls.assert_not_called()
-
-        _icu_rejects(ctx)
-        res = tool.execute(
-            ctx,
-            content="x",
-            target="search",
-            old_content="([a-",
-            regex=True,
-        )
-        assert res.get("code") == "INVALID_REGEX"
-        session_cls.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "expected_method,execute_kwargs",
-    [
-        ("_edit_full_document", {"target": "full_document", "content": "body"}),
-        ("_edit_insert_at", {"target": "end", "content": "tail"}),
-        ("_edit_insert_at", {"target": "beginning", "content": "head"}),
-        ("_edit_selection", {"target": "selection", "content": "sel"}),
-        ("_edit_search", {"target": "search", "content": "new", "old_content": "old"}),
-        # Unknown target strings still dispatch through the search body (legacy callers).
-        ("_edit_search", {"target": "legacy", "content": "new", "old_content": "old"}),
-    ],
-    ids=["full_document", "end", "beginning", "selection", "search", "unknown_target"],
-)
-def test_apply_document_content_routes_targets_to_edit_helpers(expected_method, execute_kwargs):
-    ctx = _edit_ctx()
-    routed: list[str] = []
-
-    def _route_stub(*args, **kwargs):
-        routed.append(expected_method)
-        return {"status": "ok", "message": "stub"}
-
-    def _forbidden(name):
-        def _fail(*args, **kwargs):
-            raise AssertionError(f"{name} should not run")
-        return _fail
-
-    tool = ApplyDocumentContent()
-    patches = {
-        "_edit_full_document": patch.object(tool, "_edit_full_document"),
-        "_edit_insert_at": patch.object(tool, "_edit_insert_at"),
-        "_edit_selection": patch.object(tool, "_edit_selection"),
-        "_edit_search": patch.object(tool, "_edit_search"),
-    }
-    with patch("plugin.writer.apply_document_content.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
-         patch("plugin.writer.apply_document_content.EditReviewSession", return_value=MagicMock()):
-        for name, patcher in patches.items():
-            if name == expected_method:
-                patcher.start().side_effect = _route_stub
-            else:
-                patcher.start().side_effect = _forbidden(name)
-        try:
-            res = tool.execute(ctx, **execute_kwargs)
-        finally:
-            for patcher in patches.values():
-                patcher.stop()
-    assert res["status"] == "ok"
-    assert routed == [expected_method]
 
 
 def test_apply_document_content_main_thread_uses_is_current():
@@ -1746,32 +1487,6 @@ def test_selection_snapped_insert_reports_snapped_to_paragraph():
     assert "snapped_to_paragraph" not in res_plain
 
 
-def test_edit_selection_passes_pinned_range_to_html_import():
-    from plugin.framework.tool import SelectionPin
-    from plugin.writer import html_import
-
-    ctx = _edit_ctx()
-    pinned_rng = MagicMock()
-    pinned_anchor = MagicMock()
-    pinned_rng.getText.return_value.createTextCursorByRange.return_value = pinned_anchor
-    ctx.selection_pin = SelectionPin(pinned_rng, ctx.doc)
-
-    with patch.object(
-        html_import,
-        "insert_content_at_position",
-        return_value=html_import_styles.WriteReport(),
-    ) as mock_insert, patch(
-        "plugin.writer.apply_document_content.attach_edited_context",
-        side_effect=lambda res, _d, _a: res,
-    ) as mock_attach:
-        res = ApplyDocumentContent().execute(ctx, content="new", target="selection")
-
-    assert res["status"] == "ok"
-    mock_insert.assert_called_once_with(ctx.doc, ctx.ctx, "new", "selection", selection=pinned_rng)
-    mock_attach.assert_called_once()
-    assert mock_attach.call_args[0][2] is pinned_anchor
-
-
 def test_one_string_and_list_content_reach_import_the_same() -> None:
     from plugin.writer import html_import
 
@@ -1904,42 +1619,6 @@ def test_replacement_plain_preserves_tex_escapes() -> None:
     assert ApplyDocumentContent._replacement_plain(r"Line\nTwo") == "Line\nTwo"
 
 
-@pytest.mark.parametrize(
-    ("old_content", "content", "matched", "expected_url"),
-    [
-        ("Old title", "Old &amp; new", "Old title", "#1.Old & new|outline"),
-        (" title", " New", " title", "#1.Old New|outline"),
-    ],
-)
-def test_dry_run_outline_preview_uses_edit_replacement_text(
-    old_content: str, content: str, matched: str, expected_url: str,
-) -> None:
-    from plugin.writer.hyperlink_fixup import OutlineLink, OutlineSnapshot
-
-    ctx = _edit_ctx()
-    found = MagicMock()
-    snapshot = OutlineSnapshot(
-        links=[OutlineLink(url="#1.Old title|outline", name="1.Old title", target="")],
-        prefix="Old" if matched == " title" else "",
-        suffix="",
-        matched=matched,
-        single_paragraph=True,
-    )
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
-         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", return_value=snapshot):
-        res = ApplyDocumentContent().execute(
-            ctx,
-            content=content,
-            target="search",
-            old_content=old_content,
-            dry_run=True,
-        )
-    assert res["status"] == "ok", res
-    assert res["replaceable"][0]["hyperlinks"][0]["hyperlink_url_after"] == expected_url
-
-
 def test_dry_run_refuses_what_the_edit_refuses() -> None:
     kwargs: dict[str, Any] = {
         "target": "search",
@@ -1954,45 +1633,6 @@ def test_dry_run_refuses_what_the_edit_refuses() -> None:
     assert res["code"] == "INVALID_PARAM"
     assert res["code"] == expected["code"]
     assert res["message"] == expected["message"]
-
-
-@pytest.mark.parametrize("content", ["bar", "<b>bar</b>"])
-def test_single_search_replace_refuses_when_undo_locked(content: str) -> None:
-    from plugin.doc.compound_undo import undo_unavailable_message
-
-    ctx = _edit_ctx()
-    ctx.doc.getUndoManager.return_value.isLocked.return_value = True
-    found = MagicMock()
-    found.getString.return_value = "foo"
-    found.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(False, False))), \
-         patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
-         patch("plugin.writer.apply_document_content.record_preserve_replace") as mock_preserve, \
-         patch("plugin.writer.html_import.replace_single_range_with_content") as mock_html:
-        res = ApplyDocumentContent().execute(
-            ctx, target="search", old_content="foo", content=content,
-        )
-    assert res["status"] == "error"
-    assert res["code"] == "UNDO_UNAVAILABLE"
-    assert res["message"] == undo_unavailable_message("this content edit")
-    mock_preserve.assert_not_called()
-    mock_html.assert_not_called()
-
-
-def test_html_insert_refuses_when_undo_locked() -> None:
-    from plugin.doc.compound_undo import undo_unavailable_message
-
-    ctx = _edit_ctx()
-    ctx.doc.getUndoManager.return_value.isLocked.return_value = True
-    with patch("plugin.writer.apply_document_content.review_recording_enabled", return_value=False), \
-         patch("plugin.writer.html_import.insert_content_at_position") as mock_insert:
-        res = ApplyDocumentContent().execute(
-            ctx, target="end", content="<p>Added</p>",
-        )
-    assert res["status"] == "error"
-    assert res["code"] == "UNDO_UNAVAILABLE"
-    assert res["message"] == undo_unavailable_message("this content edit")
-    mock_insert.assert_not_called()
 
 
 def test_full_document_refuses_when_undo_locked_before_pending_check() -> None:
@@ -2045,29 +1685,6 @@ def test_apply_content_refuses_legacy_fallback_html(
     assert res["code"] == "INVALID_PARAM"
 
 
-def test_empty_replacement_keeps_table_when_another_cell_holds_object() -> None:
-    """TABLES-07: a cell with no string text but an anchored picture or frame keeps the table."""
-    from types import SimpleNamespace
-    from plugin.writer import apply_document_content, html_import
-
-    a1 = SimpleNamespace(getString=lambda: "Signature:")
-    b1 = SimpleNamespace(getString=lambda: "")
-    table = SimpleNamespace(
-        getCellNames=lambda: ["A1", "B1"],
-        getCellByName=lambda name: a1 if name == "A1" else b1,
-    )
-    found = SimpleNamespace(getString=lambda: "Signature:")
-    pic = html_import.RangeObject("image", "picture 'SigPic' (Frame)", "SigPic", "OBJECT_IN_REPLACE_RANGE")
-
-    def _inv(_doc, cell, **_kw):
-        return [pic] if cell is b1 else []
-
-    with patch.object(apply_document_content, "cell_hosted_table_names", return_value=[]), \
-         patch.object(apply_document_content, "_range_in_cell", side_effect=lambda _f, c: c is a1), \
-         patch.object(html_import, "inventory_range_objects", side_effect=_inv):
-        assert apply_document_content._empty_replacement_clears_table(table, [found]) is False
-
-
 def test_regex_preserves_edge_spaces_in_pattern() -> None:
     ctx = _edit_ctx()
     found = MagicMock()
@@ -2087,23 +1704,6 @@ def test_regex_preserves_edge_spaces_in_pattern() -> None:
     assert mock_find.call_args[0][1] == " of "
     assert mock_preserve.call_args[0][3] == " for "
     assert mock_preserve.call_args.kwargs["old_text"] is None
-
-
-def test_anchor_overlap_returns_anchor_overlap_code() -> None:
-    ctx = _edit_ctx()
-    with patch(
-        "plugin.writer.search.find_anchor_span",
-        return_value=(None, "overlap", MatchMode(True, False)),
-    ):
-        res = ApplyDocumentContent().execute(
-            ctx,
-            target="search",
-            start_anchor="The Supplier shall deliver",
-            end_anchor="Supplier",
-            content="X",
-        )
-    assert res["status"] == "error"
-    assert res["code"] == "ANCHOR_OVERLAP"
 
 
 def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:

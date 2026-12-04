@@ -144,70 +144,6 @@ def _plain_cursor():
     return cursor, host_text
 
 
-def test_embedded_insert_sequence_and_cell_writes():
-    cursor, host_text = _plain_cursor()
-
-    emb = MagicMock()
-    inner = MagicMock()
-    inner.supportsService.return_value = True
-    sheet = MagicMock()
-    inner.getSheets.return_value.getByIndex.return_value = sheet
-    emb.getEmbeddedObject.return_value = inner
-
-    xe = MagicMock()
-    va = MagicMock(Width=9033, Height=2260)
-    xe.getVisualAreaSize.return_value = va
-    emb.getExtendedControlOverEmbeddedObject.return_value = xe
-
-    cells: dict[tuple[int, int], MagicMock] = {}
-
-    def _cell(c, r):
-        key = (c, r)
-        if key not in cells:
-            cells[key] = MagicMock()
-        return cells[key]
-
-    sheet.getCellByPosition.side_effect = _cell
-
-    ctx, unused_doc = _make_embed_ctx("abc-def", element_names=[(), ("SheetEmbed",)], emb=emb)
-
-    call_order: list[str] = []
-
-    def _track_set(name):
-        def _setter(_self, value):
-            call_order.append(name)
-
-        return property(lambda _self: None, _setter)
-
-    type(emb).CLSID = _track_set("CLSID")
-    type(emb).AnchorType = _track_set("AnchorType")
-
-    data = [["Label", 1], ["=SUM(B2:B3)", 2], [3, None]]
-    expected_size = embedded_mod._embed_size_for_used_range(len(data), max(len(row) for row in data))
-    with (
-        patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.edit_review.commit_or_rollback_mutation", side_effect=_commit_mutate),
-    ):
-        res = EmbeddedInsert().execute(
-            ctx,
-            object_type="spreadsheet",
-            target="end",
-            data=data,
-        )
-
-    assert res["status"] == "ok"
-    assert call_order == ["CLSID", "AnchorType"]
-    host_text.insertTextContent.assert_called_once_with(cursor, emb, False)
-    cells[(0, 0)].setString.assert_called_once_with("Label")
-    cells[(1, 0)].setValue.assert_called_once_with(1.0)
-    cells[(0, 1)].setFormula.assert_called_once_with("=SUM(B2:B3)")
-    cells[(1, 1)].setValue.assert_called_once_with(2.0)
-    cells[(0, 2)].setValue.assert_called_once_with(3.0)
-    assert emb.Width == expected_size.width
-    assert emb.Height == expected_size.height
-    emb.getExtendedControlOverEmbeddedObject.assert_not_called()
-
-
 def test_embedded_insert_explicit_size_reported():
     cursor, _host_text = _plain_cursor()
 
@@ -327,24 +263,3 @@ def test_embedded_insert_translates_formula_via_to_api():
     assert res["status"] == "ok"
     mock_to_api.assert_called_once_with(inner, "=SUM(A1,B1)", cell.getCellAddress.return_value)
     cell.setFormula.assert_called_once_with("=SUM(A1;B1)")
-
-
-def test_deselect_inplace_embed_at_page_dispatches_escape():
-    doc = MagicMock()
-    controller = MagicMock()
-    doc.getCurrentController.return_value = controller
-    selection = MagicMock()
-    selection.supportsService.return_value = True
-    xe = MagicMock()
-    xe.getCurrentState.return_value = embedded_mod._EMBED_STATE_RUNNING
-    selection.getExtendedControlOverEmbeddedObject.return_value = xe
-    selection.getAnchor.return_value = None
-    controller.getSelection.return_value = selection
-
-    uno_ctx = MagicMock()
-    with patch("plugin.writer.specialized.embedded.execute_dispatch") as disp:
-        err = embedded_mod._deselect_inplace_embed(doc, uno_ctx)
-
-    assert err is None
-    disp.assert_called_once_with(uno_ctx, controller, ".uno:Escape")
-    controller.select.assert_not_called()

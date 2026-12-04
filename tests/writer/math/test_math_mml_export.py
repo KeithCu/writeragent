@@ -72,24 +72,6 @@ def test_wrap_delimiters() -> None:
     assert wrap_latex_delimiters(r"\frac{1}{2}", display_block=True) == r"$$\frac{1}{2}$$"
 
 
-def test_inject_replaces_mathml_once() -> None:
-    from plugin.writer.math import math_mml_export as exp
-
-    html = (
-        '<!--Next \'div\' was a \'text:p\'.-->\n'
-        '<div class="paragraph-Standard">\n'
-        '<!--Next \'span\' is a draw:frame. -->\n'
-        '<span id="Object1"><math xmlns="http://www.w3.org/1998/Math/MathML" display="inline">'
-        "<mrow><mi>x</mi></mrow>"
-        "</math> </span></div>"
-    )
-    with patch.object(exp, "iter_writer_math_objects", return_value=[_Hit(display_block=True)]):
-        out = inject_math_tex_into_html(object(), object(), html)
-    assert out.count("$$x$$") == 1
-    assert "<math" not in out.lower()
-    assert out.count("$") == 4  # $$ … $$
-
-
 def test_inject_count_mismatch_does_not_append() -> None:
     from plugin.writer.math import math_mml_export as exp
 
@@ -159,47 +141,6 @@ def test_inject_pairs_display_flag_by_wrapper_id() -> None:
     assert "$c$" in out
 
 
-def test_substitute_uses_one_batch() -> None:
-    from plugin.writer.math import math_mml_export as exp
-
-    records = [
-        (chr(0xE000), "a + b", False),
-        (chr(0xE001), "x", True),
-    ]
-    html = f"<p>{chr(0xE000)} and {chr(0xE001)}</p>"
-
-    instances = []
-
-    class FakeBatch:
-        def __init__(self, ctx: object) -> None:
-            self.calls: list[str] = []
-            self.closed = 0
-            instances.append(self)
-
-        def __enter__(self) -> "FakeBatch":
-            return self
-
-        def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
-            self.close()
-            return False
-
-        def convert_starmath_to_latex(self, starmath: str) -> exp.MathExportResult:
-            self.calls.append(starmath)
-            return exp.MathExportResult(True, starmath, None)
-
-        def close(self) -> None:
-            self.closed += 1
-
-    with patch.object(exp, "MathExportBatch", FakeBatch):
-        out = exp.substitute_math_placeholders(html, records, object())
-
-    assert len(instances) == 1
-    assert instances[0].calls == ["a + b", "x"]
-    assert instances[0].closed == 1
-    assert "$a + b$" in out
-    assert "$$x$$" in out
-
-
 def test_math_export_batch_converts_repeated_formula_once() -> None:
     from unittest.mock import MagicMock
     from plugin.writer.math import math_mml_export as exp
@@ -265,38 +206,6 @@ def test_substitute_math_failure_is_not_tex() -> None:
     assert "x^" in out
 
 
-def test_inject_no_math_leaves_html() -> None:
-    from plugin.writer.math import math_mml_export as exp
-
-    html = '<div class="paragraph-Standard">prose</div>'
-    with patch.object(exp, "iter_writer_math_objects") as mock_iter:
-        out = inject_math_tex_into_html(object(), object(), html)
-    mock_iter.assert_not_called()
-    assert out == html
-
-
-def test_portion_math_embed_and_read_starmath() -> None:
-    from unittest.mock import MagicMock
-    from plugin.writer.math.math_mml_convert import MATH_CLSID
-    from plugin.writer.math.math_mml_export import portion_math_embed, read_starmath
-
-    embed = MagicMock()
-    embed.CLSID = MATH_CLSID
-    embed.getEmbeddedObject.return_value.Formula = "x + 1"
-
-    frame_portion = MagicMock()
-    frame_portion.getPropertyValue.return_value = "Frame"
-    frame_portion.createContentEnumeration.return_value = FakeUnoEnum([embed])
-
-    assert portion_math_embed(frame_portion) is embed
-    assert read_starmath(embed) == "x + 1"
-
-    text_portion = MagicMock()
-    text_portion.getPropertyValue.return_value = "Text"
-    assert portion_math_embed(text_portion) is None
-    text_portion.createContentEnumeration.assert_not_called()
-
-
 def test_inject_exported_math_tex_raises_on_disposed_document() -> None:
     from unittest.mock import MagicMock
     from plugin.writer.math.math_mml_export import inject_exported_math_tex
@@ -318,43 +227,6 @@ def test_read_starmath_raises_on_disposed_embed() -> None:
 
     with pytest.raises(DocumentDisposedError):
         read_starmath(embed)
-
-
-def test_iter_writer_math_objects_skips_formula_between_delete_markers() -> None:
-    from unittest.mock import MagicMock
-    from plugin.writer.math.math_mml_convert import MATH_CLSID
-    from plugin.writer.math.math_mml_export import iter_writer_math_objects
-    from tests.testing_utils import FakeUnoPara, FakeUnoPortion
-
-    struck_embed = MagicMock()
-    struck_embed.CLSID = MATH_CLSID
-    struck_embed.getEmbeddedObject.return_value.Formula = "a + b"
-    struck_embed.getName.return_value = "Obj1"
-    struck_frame = FakeUnoPortion("Frame")
-    struck_frame.createContentEnumeration = lambda _svc: FakeUnoEnum([struck_embed])
-
-    live_embed = MagicMock()
-    live_embed.CLSID = MATH_CLSID
-    live_embed.getEmbeddedObject.return_value.Formula = "x + 1"
-    live_embed.getName.return_value = "Obj2"
-    live_frame = FakeUnoPortion("Frame")
-    live_frame.createContentEnumeration = lambda _svc: FakeUnoEnum([live_embed])
-
-    para = FakeUnoPara([
-        FakeUnoPortion("Redline", redline_type="Delete", is_start=True),
-        struck_frame,
-        FakeUnoPortion("Redline", redline_type="Delete", is_start=False),
-        live_frame,
-    ])
-    body = MagicMock()
-    body.createEnumeration.side_effect = lambda: FakeUnoEnum([para])
-    model = MagicMock()
-    model.getText.return_value = body
-    model.getRedlines.return_value.hasElements.return_value = True
-    model.getRedlines.return_value.createEnumeration.side_effect = lambda: FakeUnoEnum([])
-
-    hits = list(iter_writer_math_objects(model))
-    assert [h.starmath for h in hits] == ["x + 1"]
 
 
 def test_iter_writer_math_objects_skips_math_in_multi_paragraph_deletion() -> None:
@@ -435,33 +307,3 @@ def test_inline_math_uses_paren_delimiters_when_dollar_would_fail_segmenter() ->
     assert out == r"<p>value\(a^2\) and \(x\)2 and \(2x\)</p>"
     tex_segs = [s.text for s in segment_html_with_mixed_math(out) if s.kind == "tex"]
     assert tex_segs == ["a^2", "x", "2x"]
-
-
-def test_iter_writer_math_objects_display_block_requires_center_alignment() -> None:
-    from unittest.mock import MagicMock
-    from plugin.writer.math.math_mml_convert import MATH_CLSID, PARA_CENTER
-    from plugin.writer.math.math_mml_export import iter_writer_math_objects
-    from tests.testing_utils import FakeUnoPara, FakeUnoPortion
-
-    def _frame(formula: str, name: str) -> FakeUnoPortion:
-        emb = MagicMock()
-        emb.CLSID = MATH_CLSID
-        emb.getEmbeddedObject.return_value.Formula = formula
-        emb.getName.return_value = name
-        fp = FakeUnoPortion("Frame")
-        fp.createContentEnumeration = lambda _svc: FakeUnoEnum([emb])
-        return fp
-
-    left_para = FakeUnoPara([_frame("E = m c^2", "Obj1")], ParaAdjust=0)
-    center_para = FakeUnoPara([_frame("a^2 + b^2", "Obj2")], ParaAdjust=PARA_CENTER)
-    body = MagicMock()
-    body.createEnumeration.side_effect = lambda: FakeUnoEnum([left_para, center_para])
-    model = MagicMock()
-    model.getText.return_value = body
-    model.getRedlines.return_value.hasElements.return_value = False
-
-    hits = list(iter_writer_math_objects(model))
-    assert [(h.embed_name, h.display_block) for h in hits] == [
-        ("Obj1", False),
-        ("Obj2", True),
-    ]

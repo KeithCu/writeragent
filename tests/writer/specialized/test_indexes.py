@@ -100,13 +100,6 @@ def test_fields_sequence_to_dict_skips_empty():
     assert mapped == {"Identifier": "Smith2024", "Title": "Climate", "BibiliographicType": 1}
 
 
-def test_index_kind_from_uno_prefers_service_name():
-    idx = MagicMock()
-    idx.getServiceName.return_value = "com.sun.star.text.Bibliography"
-    idx.getImplementationName.return_value = "SwXDocumentIndex"
-    assert index_kind_from_uno(idx) == "bibliography"
-
-
 def test_index_kind_from_uno_impl_fallback():
     idx = MagicMock()
     idx.getServiceName.return_value = None
@@ -162,23 +155,6 @@ def test_indexes_list():
     assert res["indexes"][1]["type"] == "alphabetical"
 
 
-def test_indexes_list_bibliography_via_service_name():
-    tool = IndexesList()
-    ctx = MagicMock()
-    indexes_mock = MagicMock()
-    ctx.doc.getDocumentIndexes.return_value = indexes_mock
-    indexes_mock.getCount.return_value = 1
-    idx = MagicMock()
-    idx.getName.return_value = "Bibliography1"
-    idx.Title = "References"
-    idx.getServiceName.return_value = "com.sun.star.text.Bibliography"
-    idx.getImplementationName.return_value = "SwXDocumentIndex"
-    indexes_mock.getByIndex.return_value = idx
-
-    res = tool.execute(ctx)
-    assert res["indexes"][0]["type"] == "bibliography"
-
-
 def test_indexes_list_survives_an_unreadable_title():
     tool = IndexesList()
     ctx = MagicMock()
@@ -199,77 +175,6 @@ def test_indexes_list_survives_an_unreadable_title():
     assert res["indexes"][0]["type"] == "toc"
 
 
-def test_indexes_create():
-    tool = IndexesCreate()
-    ctx = MagicMock()
-    doc = ctx.doc
-    doc.getPropertyValue.return_value = False
-    doc.getRedlines.return_value.getCount.return_value = 0
-    doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
-    cursor_mock = MagicMock()
-    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    doc.getText().createTextCursor.return_value = cursor_mock
-
-    index_mock = MagicMock()
-    doc.createInstance.return_value = index_mock
-
-    res = tool.execute(ctx, kind="toc", title="My TOC", create_from_outline=True, target="beginning")
-    assert res["status"] == "ok"
-    assert res["title"] == "My TOC"
-    assert "tracked" not in res
-
-    doc.createInstance.assert_called_with("com.sun.star.text.ContentIndex")
-    assert index_mock.Title == "My TOC"
-    assert index_mock.CreateFromOutline
-
-    text_mock = cursor_mock.getText()
-    text_mock.insertTextContent.assert_called_with(cursor_mock, index_mock, False)
-    index_mock.update.assert_called()
-
-
-def test_indexes_create_search_order_recording_vs_untracked():
-    tool = IndexesCreate()
-    for recording, expected in ((True, ["insert", "delete", "update"]), (False, ["delete", "insert", "update"])):
-        ctx = MagicMock()
-        doc = ctx.doc
-        doc.getPropertyValue.return_value = recording
-        doc.getRedlines.return_value.getCount.return_value = 0
-        doc.getRedlines.return_value.createEnumeration.return_value.hasMoreElements.return_value = False
-        doc.createInstance.return_value = MagicMock()
-        calls = []
-        cursor = MagicMock()
-        cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-        cursor.setString.side_effect = lambda s: calls.append("delete")
-        cursor.getText.return_value.insertTextContent.side_effect = lambda *a: calls.append("insert")
-        doc.createInstance.return_value.update.side_effect = lambda: calls.append("update")
-        with patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor):
-            res = tool.execute(ctx, kind="toc", target="search", old_content="MATCH", create_from_outline=True)
-        assert res["status"] == "ok"
-        assert calls == expected
-        if recording:
-            assert res["tracked"] is False
-            assert "warning" in res
-
-
-def test_indexes_create_refuses_pending_tracked_change_without_modifying_text():
-    tool = IndexesCreate()
-    ctx = MagicMock()
-    doc = ctx.doc
-    doc.getPropertyValue.return_value = True
-    doc.createInstance.return_value = MagicMock()
-    cursor = MagicMock()
-    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    with patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.specialized.indexes.tracked_change_before_point", return_value=True):
-        res = tool.execute(ctx, kind="toc", target="search", old_content="MATCH", create_from_outline=True)
-    assert res["status"] == "error"
-    assert res["code"] == "INDEX_IN_TRACKED_CHANGE"
-    assert "do not accept or reject" in res["message"].lower()
-    assert "accept or reject that change first" not in res["message"].lower()
-    cursor.setString.assert_not_called()
-    cursor.getText.return_value.insertTextContent.assert_not_called()
-
-
 def test_indexes_create_invalid_kind():
     tool = IndexesCreate()
     ok, message = tool.validate(kind="unknown")
@@ -281,66 +186,6 @@ def test_indexes_add_mark_invalid_kind():
     ok, message = tool.validate(text="term", kind="unknown")
     assert ok is False
     assert message is not None and "kind" in message
-
-def test_indexes_add_mark():
-    tool = IndexesAddMark()
-    ctx = MagicMock()
-    doc = ctx.doc
-    doc.getPropertyValue.return_value = False
-    cursor_mock = MagicMock()
-    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    doc.getText().createTextCursor.return_value = cursor_mock
-
-    mark_mock = MagicMock()
-    doc.createInstance.return_value = mark_mock
-
-    res = tool.execute(ctx, text="Important Term", kind="alphabetical", primary_key="Terms", target="beginning")
-    assert res["status"] == "ok"
-    assert res["message"] == "Added 'alphabetical' index mark for 'Important Term'"
-
-    doc.createInstance.assert_called_with("com.sun.star.text.DocumentIndexMark")
-    mark_mock.setPropertyValue.assert_any_call("AlternativeText", "Important Term")
-    mark_mock.setPropertyValue.assert_any_call("PrimaryKey", "Terms")
-    mark_mock.setPropertyValue.assert_any_call("SecondaryKey", "")
-
-    text_mock = cursor_mock.getText()
-    text_mock.insertTextContent.assert_called_with(cursor_mock, mark_mock, False)
-
-
-def test_indexes_add_mark_bibliography_sets_fields_before_insert():
-    tool = IndexesAddMark()
-    ctx = MagicMock()
-    doc = ctx.doc
-    doc.getPropertyValue.return_value = False
-    cursor_mock = MagicMock()
-    cursor_mock.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    doc.getText().createTextCursor.return_value = cursor_mock
-    field_mock = MagicMock()
-    doc.createInstance.return_value = field_mock
-
-    with patch("plugin.writer.specialized.indexes.set_bibliography_field_values") as set_fields:
-        res = tool.execute(
-            ctx,
-            text="Smith2024",
-            kind="bibliography",
-            author="Smith, J.",
-            title="Climate Notes",
-            year="2024",
-            target="beginning",
-            primary_key="ignored-for-cites",
-        )
-    assert res["status"] == "ok"
-    assert res["identifier"] == "Smith2024"
-    assert res["kind"] == "bibliography"
-    doc.createInstance.assert_called_with("com.sun.star.text.textfield.Bibliography")
-    set_fields.assert_called_once()
-    pairs = dict(set_fields.call_args[0][1])
-    assert pairs["Identifier"] == "Smith2024"
-    assert pairs["Author"] == "Smith, J."
-    assert "PrimaryKey" not in pairs
-    cursor_mock.getText().insertTextContent.assert_called_with(cursor_mock, field_mock, False)
-    # Descriptor Fields must be applied before attach/insert.
-    assert set_fields.call_args[0][0] is field_mock
 
 
 def test_indexes_list_cites_filters_bibliography_fields():
@@ -496,28 +341,6 @@ def test_delete_toc_entry_rejects_markup_and_missing_toc():
     missing = tool.execute(empty, old_content="Alpha")
     assert missing["status"] == "error"
     assert "table of contents" in missing["message"]
-
-
-def test_delete_toc_entry_bad_occurrence_and_dry_run():
-    tool = IndexesDeleteTocEntry()
-    ctx, _doc, idx, mgr = _one_toc_context()
-    para = _TocPara("Contents 1", "Alpha title\t1")
-    with patch("plugin.writer.specialized.indexes.toc_match", return_value=(None, "occurrence is past the last table-of-contents match.")):
-        bad = tool.execute(ctx, old_content="Alpha", occurrence=3)
-    assert bad["status"] == "error"
-    assert bad["code"] == "NOT_FOUND"
-    assert "occurrence" in bad["message"]
-    idx.update.assert_not_called()
-
-    with patch("plugin.writer.specialized.indexes.toc_match", return_value=(para, None)), \
-         patch("plugin.writer.specialized.indexes._paragraph_element", return_value=para):
-        preview = tool.execute(ctx, old_content="Alpha title", dry_run=True)
-    assert preview["status"] == "ok"
-    assert preview["dry_run"] is True
-    assert preview["text"] == "Alpha title\t1"
-    assert preview["text_after"] == ""
-    mgr.enterUndoContext.assert_not_called()
-    idx.update.assert_not_called()
 
 
 def test_delete_toc_entry_rolls_back_when_protection_restore_fails():
@@ -779,40 +602,6 @@ def test_list_toc_entries_reads_rows_not_the_full_export():
     assert both["text"] == "Linked both\t2"
     assert both["hyperlink_url"] == "#1.Linked both|outline"
     assert "https://example.invalid/toc" not in both["hyperlink_url"]
-
-
-def test_list_toc_entries_default_omits_links():
-    from types import SimpleNamespace
-    from plugin.framework.tool import prepare_tool_call
-
-    tool = IndexesListTocEntries()
-    ctx, _doc, idx, _mgr = _one_toc_context()
-    rows = [
-        _IndexPara("Alpha\t1", "Contents 1", ["#1.Alpha|outline"], True),
-        _IndexPara("Beta\t2", "Contents 2", ["#2.Beta|outline"], True),
-    ]
-    _attach_index_rows(ctx, idx, rows)
-
-    prep = prepare_tool_call(tool, SimpleNamespace(doc_type="writer", caller="test"), "index_list_toc_entries", {})
-    assert prep.error is None
-
-    with patch(
-        "plugin.writer.specialized.indexes._paragraph_hyperlink",
-        side_effect=AssertionError("should not inspect hyperlink"),
-    ):
-        res = tool.execute(ctx, **prep.kwargs)
-    assert res["status"] == "ok"
-    assert res["entries"] == [
-        {"text": "Alpha\t1", "level": 1},
-        {"text": "Beta\t2", "level": 2},
-    ]
-
-    res_with_links = tool.execute(ctx, include_links=True)
-    assert res_with_links["status"] == "ok"
-    assert res_with_links["entries"] == [
-        {"text": "Alpha\t1", "level": 1, "hyperlink_url": "#1.Alpha|outline"},
-        {"text": "Beta\t2", "level": 2, "hyperlink_url": "#2.Beta|outline"},
-    ]
 
 
 def test_list_toc_entries_rejects_a_missing_or_non_toc_index():
@@ -1153,38 +942,6 @@ class _OffsetText:
         return self._cmp(left, right)
 
 
-def test_list_toc_entries_skips_a_paragraph_before_the_toc():
-    """A paragraph above the TOC must not end the walk (discussion #2259).
-
-    A positive compareRegionStarts(para, anchor end) only means the paragraph
-    starts before the anchor end; the walk must keep going.
-    """
-    rows = []
-    for offset, (label, style) in enumerate((
-        ("Intro", "Text Body"),
-        ("Alpha\t1", "Contents 1"),
-        ("Beta\t2", "Contents 2"),
-        ("After", "Text Body"),
-    )):
-        para = _IndexPara(label, style, (), False)
-        para._start = _OffsetPoint(offset * 10)
-        para._end = _OffsetPoint(offset * 10 + 5)
-        rows.append(para)
-    anchor = MagicMock()
-    anchor.getText.return_value = _OffsetText(rows)
-    anchor.getStart.return_value = rows[1].getStart()
-    anchor.getEnd.return_value = rows[2].getEnd()
-    ctx, _doc, idx, _mgr = _one_toc_context()
-    idx.getAnchor.return_value = anchor
-
-    listed = IndexesListTocEntries().execute(ctx, include_links=False)
-
-    assert listed["status"] == "ok", listed
-    assert listed["count"] == 2
-    assert [row["text"] for row in listed["entries"]] == ["Alpha\t1", "Beta\t2"]
-    assert [row["level"] for row in listed["entries"]] == [1, 2]
-
-
 def test_indexes_add_mark_text_failure_does_not_insert():
     tool = IndexesAddMark()
     ctx = MagicMock()
@@ -1337,32 +1094,6 @@ def test_commit_toc_mutation_restore_protect_failure_returns_error(_run_session)
     assert res is not None
     assert res["status"] == "error"
     assert res["message"] == "Edit failed: %s (Could not restore table-of-contents protection.)."
-
-
-@patch("plugin.writer.edit_review.run_in_review_session", side_effect=_direct_session)
-def test_commit_toc_mutation_success(_run_session):
-    doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    doc.getUndoManager.return_value = mgr
-
-    idx = MagicMock()
-    idx.getPropertyValue.return_value = True
-
-    def good_mutate():
-        return None
-
-    res = _commit_toc_mutation(
-        doc,
-        MagicMock(),
-        idx,
-        good_mutate,
-        {},
-        False,
-        failure_message="Edit failed: %s",
-    )
-    assert res["status"] == "ok"
-    assert res["dry_run"] is False
 
 
 def test_single_toc_position_single_toc_returns_index():

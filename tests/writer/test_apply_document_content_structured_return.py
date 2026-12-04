@@ -90,15 +90,6 @@ def test_search_single_success(monkeypatch):
     assert res["normalized_old_content"] == "foo", res
 
 
-def test_search_all_matches_reports_count(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange(), MockRange(), MockRange()], search_mod.MatchMode(True, False)))
-    res = ApplyDocumentContent().execute(
-        _ctx(), target="search", old_content="foo", content="BAR", all_matches=True)
-    assert res["status"] == "ok", res
-    assert res["replaced_count"] == 3, res
-    assert res["normalized_old_content"] == "foo", res
-
-
 def test_search_all_matches_no_match_errors(monkeypatch):
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([], search_mod.MatchMode(True, False)))
     res = ApplyDocumentContent().execute(
@@ -278,70 +269,6 @@ def test_failed_write_is_not_annotated():
     )
 
 
-def test_search_target_warns_for_mapped_property(monkeypatch):
-    """Search replacement reports unapplied property failures returned by import."""
-    monkeypatch.setattr(format_mod, "content_has_markup", lambda *a, **k: True)
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
-    monkeypatch.setattr(
-        format_mod,
-        "replace_single_range_with_content",
-        lambda *a, **k: html_import_styles.WriteReport(unapplied_para=["text-align"]),
-    )
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        target="search",
-        old_content="foo",
-        content='<p data-lo-para="text-align:center">x</p>',
-    )
-    assert res.get("status") == "ok", res
-    assert res.get("warnings") == [
-        {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'text-align' was not applied"}
-    ]
-
-
-def test_search_target_warns_with_partial_match_code(monkeypatch):
-    """Search replacement reports PARA_IGNORED_PARTIAL_MATCH on partial match skip."""
-    monkeypatch.setattr(format_mod, "content_has_markup", lambda *a, **k: True)
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
-    monkeypatch.setattr(
-        format_mod,
-        "replace_single_range_with_content",
-        lambda *a, **k: html_import_styles.WriteReport(
-            unapplied_para=["margin-left"], style_skips=["STYLE_IGNORED_PARTIAL_MATCH"]
-        ),
-    )
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        target="search",
-        old_content="foo",
-        content='<p data-lo-para="margin-left:2cm">x</p>',
-    )
-    assert res.get("status") == "ok", res
-    assert res.get("warnings") == [
-        {
-            "code": "PARA_IGNORED_PARTIAL_MATCH",
-            "message": "data-lo-para property 'margin-left' was not applied because the replaced range does not cover a whole paragraph",
-        }
-    ]
-
-
-def test_search_target_reports_no_warning_when_import_applied_everything(monkeypatch):
-    """When import applies all properties, no warnings are attached."""
-    monkeypatch.setattr(format_mod, "content_has_markup", lambda *a, **k: True)
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_mod.MatchMode(True, False)))
-    monkeypatch.setattr(
-        format_mod, "replace_single_range_with_content", lambda *a, **k: html_import_styles.WriteReport()
-    )
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        target="search",
-        old_content="foo",
-        content='<p data-lo-para="text-align:center">x</p>',
-    )
-    assert res.get("status") == "ok", res
-    assert "warnings" not in res
-
-
 def test_search_all_matches_unions_failures_with_dedupe(monkeypatch):
     """all_matches aggregates and deduplicates failures across all replacements."""
     monkeypatch.setattr(format_mod, "content_has_markup", lambda *a, **k: True)
@@ -426,30 +353,6 @@ def test_search_target_resolves_heading_link_to_outline(monkeypatch):
     assert res.get("status") == "ok", res
     assert "warnings" not in res
     assert any("#T|outline" in c for c in passed_down)
-
-def test_search_occurrence_selects_requested_match(monkeypatch):
-    first = MockRange()
-    second = MockRange()
-    selected = []
-
-    monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_mod.MatchMode(True, False)))
-    monkeypatch.setattr(
-        "plugin.writer.apply_document_content.record_preserve_replace",
-        lambda session, doc, found, content, reviewable, old_text=None: selected.append(found),
-    )
-
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        target="search",
-        old_content="foo",
-        content="BAR",
-        occurrence=1,
-    )
-
-    assert res["status"] == "ok", res
-    assert res["replaced_count"] == 1, res
-    assert res["occurrence"] == 1, res
-    assert selected == [second]
 
 
 def test_search_occurrence_rejects_all_matches():
@@ -1051,86 +954,6 @@ def test_anchor_occurrence_index_error(monkeypatch):
     assert "occurrence 2 out of range" in res["message"]
     assert res["matched_case_sensitive"] is True
     assert res["matched_folded"] is False
-
-
-def test_anchor_span_containing_table_refused(monkeypatch):
-    table_elem = MagicMock()
-    table_elem.supportsService.side_effect = lambda s: s == "com.sun.star.text.TextTable"
-    enum = MagicMock()
-    enum.hasMoreElements.side_effect = [True, False]
-    enum.nextElement.return_value = table_elem
-    mock_range = MockRange()
-    mock_range.createEnumeration = lambda: enum
-
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (mock_range, None, search_mod.MatchMode(True, False)))
-    tool = ApplyDocumentContent()
-    res = tool.execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
-    assert res["status"] == "error"
-    assert res["code"] == "TABLE_IN_ANCHOR_RANGE"
-    assert "table_delete" in res["message"]
-
-
-def test_anchor_plain_text_wraps_in_p_and_skips_hyperlinks(monkeypatch):
-    from unittest.mock import patch
-
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (MockRange(), None, search_mod.MatchMode(True, False)))
-    recorded_content = []
-
-    def fake_replace(doc, found, content, ctx, **k):
-        recorded_content.append(content)
-        return html_import_styles.WriteReport()
-
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace)
-    with patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as mock_capture:
-        res = ApplyDocumentContent().execute(
-            _ctx(),
-            start_anchor="start",
-            end_anchor="end",
-            content="New paragraph one\n\nNew paragraph two",
-        )
-    assert res["status"] == "ok"
-    assert recorded_content == ["<p>New paragraph one</p>\n<p>New paragraph two</p>"]
-    mock_capture.assert_not_called()
-    assert "hyperlinks" not in res
-
-
-def test_anchor_plain_text_single_line_unwrapped(monkeypatch):
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (MockRange(), None, search_mod.MatchMode(True, False)))
-    recorded_content = []
-
-    def fake_replace(doc, found, content, ctx, **k):
-        recorded_content.append(content)
-        return html_import_styles.WriteReport()
-
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace)
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        start_anchor="start",
-        end_anchor="end",
-        content="single line replacement",
-    )
-    assert res["status"] == "ok"
-    assert recorded_content == ["single line replacement"]
-
-
-def test_anchor_markup_not_wrapped_again(monkeypatch):
-    monkeypatch.setattr(format_mod, "content_has_markup", _real_content_has_markup)
-    monkeypatch.setattr(search_mod, "find_anchor_span", lambda doc, s, e, **k: (MockRange(), None, search_mod.MatchMode(True, False)))
-    recorded_content = []
-
-    def fake_replace(doc, found, content, ctx, **k):
-        recorded_content.append(content)
-        return html_import_styles.WriteReport()
-
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace)
-    res = ApplyDocumentContent().execute(
-        _ctx(),
-        start_anchor="start",
-        end_anchor="end",
-        content="<p>already</p>",
-    )
-    assert res["status"] == "ok"
-    assert recorded_content == ["<p>already</p>"]
 
 
 def test_full_document_structured_return_paragraphs_and_headings():

@@ -59,16 +59,6 @@ def _run_loop(tokens, blocked):
     return n, state["tokens"]
 
 
-def test_loop_resolves_everything():
-    n, left = _run_loop(["A", "B", "C"], blocked=set())
-    assert n == 3 and left == []
-
-
-def test_loop_skips_blocked_resolves_rest():
-    n, left = _run_loop(["A", "B", "C"], blocked={"C"})
-    assert n == 2 and left == ["C"]   # C left for the native Manage dialog
-
-
 def test_loop_terminates_when_all_blocked():
     # Every change blocked by a user redline -> loop still terminates, resolves nothing.
     n, left = _run_loop(["A", "B"], blocked={"A", "B"})

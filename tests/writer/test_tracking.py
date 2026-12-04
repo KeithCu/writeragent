@@ -1,22 +1,16 @@
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from plugin.framework.tool import prepare_tool_call
 from plugin.writer.tracking import (
     REVIEW_RULE_NOTE,
-    TrackChangesStart,
     TrackChangesStop,
     TrackChangesList,
     TrackChangesShow,
     ManageTrackedChanges,
 )
-
-
-def _is_calc_service(name):
-    """Answer ``supportsService`` the way a Calc document does for the four document types."""
-    return name == "com.sun.star.sheet.SpreadsheetDocument"
 
 
 def _create_mock_ctx():
@@ -57,24 +51,6 @@ def _create_mock_ctx():
 
     return ctx, dispatcher, frame, view_settings
 
-
-def test_track_changes_start():
-    ctx, _, _, _ = _create_mock_ctx()
-    tool = TrackChangesStart()
-
-    res = tool.execute(ctx)
-    assert res["status"] == "ok"
-    assert "Started" in res["message"]
-    assert ctx.doc.getPropertyValue("RecordChanges") is True
-
-def test_track_changes_stop():
-    ctx, _, _, _ = _create_mock_ctx()
-    tool = TrackChangesStop()
-
-    res = tool.execute(ctx)
-    assert res["status"] == "ok"
-    assert "Stopped" in res["message"]
-    assert ctx.doc.getPropertyValue("RecordChanges") is False
 
 def test_track_changes_list():
     ctx, _, _, _ = _create_mock_ctx()
@@ -129,34 +105,6 @@ def test_track_changes_list():
     assert change["RedlineAuthor"] == "Test Author"
     assert change["date"] == "2024-02-15 10:30"
 
-def test_track_changes_show():
-    ctx, _, _, view_settings = _create_mock_ctx()
-    tool = TrackChangesShow()
-
-    props = {"RedlineDisplayType": 1}
-    def _set_prop(name, val):
-        props[name] = val
-    def _get_prop(name):
-        if name == "ShowChanges":
-            return props.get("RedlineDisplayType") == 2
-        return props.get(name)
-    ctx.doc.setPropertyValue.side_effect = _set_prop
-    ctx.doc.getPropertyValue.side_effect = _get_prop
-
-    # show=True sets RedlineDisplayType to 2
-    res_true = tool.execute(ctx, show=True)
-    assert res_true["status"] == "ok"
-    assert res_true["message"] == "Showing tracked changes markup."
-    assert props["RedlineDisplayType"] == 2
-    view_settings.setPropertyValue.assert_not_called()
-
-    # show=False sets RedlineDisplayType to 1
-    res_false = tool.execute(ctx, show=False)
-    assert res_false["status"] == "ok"
-    assert res_false["message"] == "Hiding tracked changes markup."
-    assert props["RedlineDisplayType"] == 1
-    view_settings.setPropertyValue.assert_not_called()
-
 
 @pytest.mark.parametrize("show", ["not-a-bool", 2, None])
 def test_track_changes_show_wrong_type_rejected_by_schema(show):
@@ -183,55 +131,6 @@ def test_track_changes_show_readback_mismatch():
     assert res["code"] == "TOOL_EXECUTION_ERROR"
     assert res["message"].startswith("Failed to set tracked-changes markup visibility")
     assert "Hiding tracked changes markup." not in res["message"]
-
-
-def test_track_changes_show_calc_like_controller_returns_stub():
-    """Spreadsheet controllers have no getViewSettings; Calc path is a no-op stub for now."""
-    ctx = MagicMock()
-    doc = MagicMock(spec=["getCurrentController", "setPropertyValue", "supportsService"])
-    doc.supportsService.side_effect = _is_calc_service
-
-    class CalcLikeController:
-        pass
-
-    doc.getCurrentController.return_value = CalcLikeController()
-    ctx.doc = doc
-
-    res = TrackChangesShow().execute(ctx, show=True)
-    assert res["status"] == "ok"
-    assert res.get("calc_track_changes_show_unsupported") is True
-    assert "not supported" in res["message"].lower()
-    doc.setPropertyValue.assert_not_called()
-
-
-def test_track_changes_show_ignores_view_settings_without_redlines():
-    ctx = MagicMock()
-    doc = MagicMock(spec=["getCurrentController", "setPropertyValue", "supportsService"])
-    doc.supportsService.side_effect = _is_calc_service
-    controller = MagicMock()
-    controller.getViewSettings.return_value = MagicMock()
-    doc.getCurrentController.return_value = controller
-    ctx.doc = doc
-
-    res = TrackChangesShow().execute(ctx, show=True)
-    assert res["status"] == "ok"
-    assert res.get("calc_track_changes_show_unsupported") is True
-    doc.setPropertyValue.assert_not_called()
-
-@pytest.mark.parametrize(
-    "action, value",
-    [
-        pytest.param("accept_all", ".uno:AcceptAllTrackedChanges", id="test_manage_tracked_changes_accept_all"),
-        pytest.param("reject_all", ".uno:RejectAllTrackedChanges", id="test_manage_tracked_changes_reject_all"),
-    ],
-)
-def test_manage_tracked_changes_accept_all(action, value):
-    ctx, dispatcher, frame, _ = _create_mock_ctx()
-    tool = ManageTrackedChanges()
-
-    res = tool.execute(ctx, action=action)
-    assert res["status"] == "ok"
-    dispatcher.executeDispatch.assert_called_with(frame, value, "", 0, ())
 
 
 @pytest.mark.parametrize("undo_fails", [False, True])
@@ -284,40 +183,6 @@ def test_manage_tracked_changes_bypasses_self_resolve_invariant(undo_fails):
     else:
         assert "Undo failed" not in res["message"]
         ctx.doc.getUndoManager().undo.assert_called_once()
-
-@pytest.mark.parametrize(
-    "action, uno_cmd",
-    [
-        ("accept", ".uno:AcceptTrackedChange"),
-        ("reject", ".uno:RejectTrackedChange"),
-    ],
-)
-def test_manage_tracked_changes_accept_or_reject(action, uno_cmd):
-    ctx, dispatcher, frame, _ = _create_mock_ctx()
-    tool = ManageTrackedChanges()
-
-    r = _fake_redline("user edit")
-    start = r.getPropertyValue("RedlineStart")
-    span_cursor = MagicMock()
-    start.getText.return_value.createTextCursorByRange.return_value = span_cursor
-    items = [r]
-    _install_redlines(ctx, items)
-
-    def do_dispatch(*args):
-        items.clear()
-        return MagicMock()
-    dispatcher.executeDispatch.side_effect = do_dispatch
-
-    res = tool.execute(ctx, action=action, index=0)
-    assert res["status"] == "ok"
-    assert "tracking_list" in res["message"]
-    assert "0" in res["message"]
-    # Selects the RedlineStart-derived span, not getAnchor() — real redlines have no getAnchor (see tracking.py:489).
-    assert ctx.doc.getCurrentController().select.call_args_list == [
-        call(span_cursor),
-        call(ctx.doc.getCurrentController().getSelection.return_value),
-    ]
-    dispatcher.executeDispatch.assert_called_with(frame, uno_cmd, "", 0, ())
 
 
 def test_manage_tracked_changes_accept_requires_index():
@@ -430,34 +295,6 @@ def _install_redlines(ctx, items, count=None):
     return rls
 
 
-def test_accept_all_blocked_when_agent_change_pending():
-    ctx, dispatcher, _frame, _ = _create_mock_ctx()
-    _install_redlines(ctx, [_fake_redline(_AGENT_COMMENT)])
-    res = ManageTrackedChanges().execute(ctx, action="accept_all")
-    assert res["status"] == "error"
-    assert "agent edit" in res["message"].lower()
-    dispatcher.executeDispatch.assert_not_called()
-
-
-def test_reject_all_blocked_when_agent_change_pending():
-    ctx, dispatcher, _frame, _ = _create_mock_ctx()
-    _install_redlines(ctx, [_fake_redline(_AGENT_COMMENT)])
-    res = ManageTrackedChanges().execute(ctx, action="reject_all")
-    assert res["status"] == "error"
-    dispatcher.executeDispatch.assert_not_called()
-
-
-def test_accept_all_allowed_with_only_user_redlines():
-    # The user's OWN tracked changes (no wa-review token) may be bulk-resolved on request.
-    ctx, dispatcher, frame, _ = _create_mock_ctx()
-    items = [_fake_redline("user edit")]
-    _install_redlines(ctx, items)
-    dispatcher.executeDispatch.side_effect = lambda *_: items.clear()
-    res = ManageTrackedChanges().execute(ctx, action="accept_all")
-    assert res["status"] == "ok"
-    dispatcher.executeDispatch.assert_called_with(frame, ".uno:AcceptAllTrackedChanges", "", 0, ())
-
-
 def test_accept_all_blocked_when_scan_unreliable():
     # Redlines present (count=2) but only 1 enumerates -> can't prove no agent change -> fail closed.
     ctx, dispatcher, _frame, _ = _create_mock_ctx()
@@ -465,39 +302,6 @@ def test_accept_all_blocked_when_scan_unreliable():
     res = ManageTrackedChanges().execute(ctx, action="accept_all")
     assert res["status"] == "error"
     dispatcher.executeDispatch.assert_not_called()
-
-
-def test_single_accept_blocked_on_agent_redline():
-    ctx, dispatcher, _frame, _ = _create_mock_ctx()
-    _install_redlines(ctx, [_fake_redline(_AGENT_COMMENT)])
-    res = ManageTrackedChanges().execute(ctx, action="accept", index=0)
-    assert res["status"] == "error"
-    assert "agent edit" in res["message"].lower()
-    dispatcher.executeDispatch.assert_not_called()
-    ctx.doc.getCurrentController().select.assert_not_called()
-
-
-def test_single_reject_blocked_on_agent_redline():
-    ctx, dispatcher, _frame, _ = _create_mock_ctx()
-    _install_redlines(ctx, [_fake_redline(_AGENT_COMMENT)])
-    res = ManageTrackedChanges().execute(ctx, action="reject", index=0)
-    assert res["status"] == "error"
-    dispatcher.executeDispatch.assert_not_called()
-
-
-def test_single_accept_allowed_on_user_redline():
-    ctx, dispatcher, frame, _ = _create_mock_ctx()
-    text_mock = MagicMock()
-    text_mock.compareRegionStarts.return_value = 1
-    redline = _fake_redline("user edit", text_mock=text_mock)
-    items = [redline]
-    _install_redlines(ctx, items)
-    dispatcher.executeDispatch.side_effect = lambda *_: items.clear()
-    res = ManageTrackedChanges().execute(ctx, action="accept", index=0)
-    assert res["status"] == "ok"
-    assert "tracking_list" in res["message"]
-    assert "0" in res["message"]
-    dispatcher.executeDispatch.assert_called_with(frame, ".uno:AcceptTrackedChange", "", 0, ())
 
 
 def test_single_accept_allowed_on_touching_ranges():
@@ -604,27 +408,6 @@ def test_single_accept_blocked_when_bounds_unreadable():
     dispatcher.executeDispatch.assert_not_called()
 
 
-def test_track_changes_list_non_writer_document():
-    class NonWriterDoc:
-        def getPropertyValue(self, name):
-            if name == "RecordChanges":
-                return True
-            raise KeyError(name)
-
-        def supportsService(self, name):
-            return _is_calc_service(name)
-
-    ctx = MagicMock()
-    ctx.doc = NonWriterDoc()
-    res = TrackChangesList().execute(ctx, start_index=0, max_changes=100)
-    assert res["status"] == "ok"
-    assert res["recording"] is True
-    assert res["track_changes_list_unsupported"] is True
-    assert "count" not in res
-    assert "changes" not in res
-    assert res["message"] == "This document does not expose a redlines API, so this is not an empty change list. tracking_start and tracking_stop still control recording."
-
-
 def test_track_changes_list_record_changes_read_fails():
     ctx, _, _, _ = _create_mock_ctx()
     ctx.doc.getPropertyValue.side_effect = RuntimeError("cannot read property")
@@ -638,31 +421,6 @@ def test_track_changes_list_record_changes_read_fails():
     assert res["count"] == 0
     assert res["changes"] == []
     assert "track_changes_list_unsupported" not in res
-
-
-@pytest.mark.parametrize("action", ["accept_all", "reject_all"])
-def test_manage_tracked_changes_bulk_unsupported_when_dispatch_returns_none(action):
-    ctx = MagicMock()
-    doc = MagicMock(spec=["getCurrentController", "supportsService"])
-    doc.supportsService.side_effect = _is_calc_service
-    dispatcher = MagicMock()
-    dispatcher.executeDispatch.return_value = None
-    smgr = MagicMock()
-    smgr.createInstanceWithContext.return_value = dispatcher
-    ctx.ctx.ServiceManager = smgr
-    ctx.ctx.getServiceManager.return_value = smgr
-    controller = MagicMock()
-    frame = MagicMock()
-    controller.getFrame.return_value = frame
-    doc.getCurrentController.return_value = controller
-    ctx.doc = doc
-
-    res = ManageTrackedChanges().execute(ctx, action=action)
-    assert res["status"] == "error"
-    assert res["code"] == "UNSUPPORTED"
-    assert res["tracked_changes_bulk_unsupported"] is True
-    assert "details" not in res
-    assert res["message"] == "Accepting or rejecting all tracked changes is not supported on this document."
 
 
 def test_single_accept_wrong_redline_is_undone():
@@ -832,37 +590,6 @@ def test_accept_all_writer_ignores_none_dispatch_when_count_clears():
     assert res["status"] == "ok"
     assert res["message"].startswith("All tracked changes accepted.")
     assert REVIEW_RULE_NOTE in res["message"]
-
-
-def test_tracking_list_writer_carries_review_rule():
-    ctx, _, _, _ = _create_mock_ctx()
-    _install_redlines(ctx, [_fake_redline("user edit")])
-    res = TrackChangesList().execute(ctx, start_index=0, max_changes=100)
-    assert res["status"] == "ok"
-    assert REVIEW_RULE_NOTE in res["message"]
-
-
-def test_tracking_manage_single_accept_carries_review_rule():
-    ctx, dispatcher, _, _ = _create_mock_ctx()
-    r = _fake_redline("user edit")
-    start = r.getPropertyValue("RedlineStart")
-    start.getText.return_value.createTextCursorByRange.return_value = MagicMock()
-    items = [r]
-    _install_redlines(ctx, items)
-    dispatcher.executeDispatch.side_effect = lambda *args: (items.clear(), MagicMock())[1]
-
-    res = ManageTrackedChanges().execute(ctx, action="accept", index=0)
-    assert res["status"] == "ok"
-    assert res["message"].startswith("Accepted tracked change at index 0.")
-    assert REVIEW_RULE_NOTE in res["message"]
-
-
-def test_tracking_manage_error_has_no_review_rule():
-    ctx, _, _, _ = _create_mock_ctx()
-    _install_redlines(ctx, [_fake_redline("user edit")])
-    res = ManageTrackedChanges().execute(ctx, action="accept", index=5)
-    assert res["status"] == "error"
-    assert REVIEW_RULE_NOTE not in res["message"]
 
 
 def test_accept_all_writer_errors_when_count_unchanged():

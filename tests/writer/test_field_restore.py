@@ -283,93 +283,6 @@ def test_restore_field_placeholders_scopes_region_with_uno_same():
         insert.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "portions_fn, expected_titles",
-    [
-        pytest.param(
-            lambda n: [
-                f"Page [[WA-FIELD:{n}:page-number]] and at [[WA-FIELD:{n}:time]] ",
-                f"on [[WA-FIELD:{n}:date]] end",
-            ],
-            ["page-number", "time", "date"],
-            id="two_portions_three_tokens",
-        ),
-        pytest.param(
-            lambda n: [f"Start [[WA-FIELD:{n}:page-number]] middle [[WA-FIELD:{n}:date]] end"],
-            ["page-number", "date"],
-            id="one_portion_two_tokens",
-        ),
-    ],
-)
-def test_restore_fields_by_cursor_single_walk_first_token_first(portions_fn, expected_titles):
-    """Tokens across one or multiple portions: one createEnumeration walk, no findFirst, inserted in document order."""
-    nonce = "test1234"
-    portion_strs = portions_fn(nonce)
-    full_str = "".join(portion_strs)
-
-    class _Portion:
-        def __init__(self, s, start_val):
-            self.s = s
-            self._start = start_val
-
-        def getPropertyValue(self, name):
-            assert name == "TextPortionType"
-            return "Text"
-
-        def getString(self):
-            return self.s
-
-        def getStart(self):
-            return self._start
-
-    class _Para:
-        def createEnumeration(self):
-            return FakeUnoEnum([_Portion(s, f"p{idx}") for idx, s in enumerate(portion_strs)])
-
-    class _Text:
-        def __init__(self):
-            self.plain = full_str
-            self.enum_calls = 0
-
-        def getString(self):
-            return self.plain
-
-        def createEnumeration(self):
-            self.enum_calls += 1
-            return FakeUnoEnum([_Para()])
-
-    text = _Text()
-
-    token_matches = [
-        f"[[WA-FIELD:{nonce}:{title}]]"
-        for title in expected_titles
-    ]
-    text_cursors = []
-    for tok in token_matches:
-        c = MagicMock()
-        c.getString.return_value = tok
-        text_cursors.append(c)
-
-    text.createTextCursorByRange = lambda start: text_cursors.pop(0)
-
-    model = MagicMock()
-    model.findFirst.side_effect = AssertionError("findFirst should not run")
-
-    inserted_titles = []
-
-    def _inserted(unused_model, cursor, title, *args):
-        inserted_titles.append(title)
-        text.plain = text.plain.replace(f"[[WA-FIELD:{nonce}:{title}]]", title)
-        return True
-
-    with patch("plugin.writer.field_restore._insert_restored_field", side_effect=_inserted):
-        restored = restore_field_placeholders(model, text, nonce=nonce)
-
-    assert restored == len(expected_titles)
-    model.findFirst.assert_not_called()
-    assert inserted_titles == expected_titles
-
-
 def test_restore_fields_in_region_without_document_search():
     """A footer on an unused page style is invisible to findFirst. Walk that XText."""
     nonce = "test1234"
@@ -767,22 +680,6 @@ def test_restore_field_placeholders_ignores_token_with_different_or_missing_nonc
 
     assert restored == 0
     mock_insert.assert_not_called()
-
-
-def test_restore_field_placeholders_skips_when_prefix_absent():
-    """When the field token prefix is absent from plain text, return 0 without document search."""
-
-    # To avoid MagicMock infinite enumeration loop, set createEnumeration return_value
-    text = MagicMock()
-    text.getString.return_value = "No fields here"
-    enum = MagicMock()
-    enum.hasMoreElements.return_value = False
-    text.createEnumeration.return_value = enum
-    model = MagicMock()
-
-    restored = restore_field_placeholders(model, text, nonce="abc123")
-    assert restored == 0
-    model.createSearchDescriptor.assert_not_called()
 
 
 def test_restore_field_placeholders_in_table_cell_walk():

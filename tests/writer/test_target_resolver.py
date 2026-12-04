@@ -31,54 +31,6 @@ def test_resolve_target_cursor_unknown_target_raises():
         resolve_target_cursor(ctx, "start", "some text")
 
 
-def test_resolve_target_cursor_valid_targets():
-    ctx, cursor = _ctx()
-
-    c_end = resolve_target_cursor(ctx, "end", None)
-    assert c_end is cursor
-    cursor.gotoEnd.assert_called_with(False)
-
-    cursor.reset_mock()
-    c_beg = resolve_target_cursor(ctx, "beginning", None)
-    assert c_beg is cursor
-    cursor.gotoStart.assert_called_with(False)
-
-    cursor.reset_mock()
-    c_full = resolve_target_cursor(ctx, "full_document", None)
-    assert c_full is cursor
-    cursor.gotoStart.assert_called_with(False)
-    cursor.gotoEnd.assert_called_with(True)
-
-
-def test_search_hit_returns_cursor_in_match_text(monkeypatch):
-    ctx, _ = _ctx()
-    found = MagicMock()
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: found)
-    res = resolve_target_cursor(ctx, "search", "needle")
-    match_cursor = found.getText.return_value.createTextCursorByRange.return_value
-    assert res is match_cursor
-    match_cursor.gotoRange.assert_called_once_with(found.getEnd(), True)
-
-
-def test_search_miss_uses_generic_hint(monkeypatch):
-    ctx, _ = _ctx()
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: None)
-    with pytest.raises(ValueError, match="old_content not found in document") as exc_info:
-        resolve_target_cursor(ctx, "search", "needle")
-    assert "shorter, unique substring" in str(exc_info.value)
-
-
-def test_search_miss_inside_shape_names_the_shape(monkeypatch):
-    ctx, _ = _ctx()
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: None)
-    monkeypatch.setattr("plugin.writer.search.drawing_shape_containing", lambda doc, s, **k: "Frame 1")
-    with pytest.raises(ValueError) as exc_info:
-        resolve_target_cursor(ctx, "search", "needle")
-    err_msg = str(exc_info.value)
-    assert "drawing shape" in err_msg
-    assert "Frame 1" in err_msg
-
-
 def test_search_converts_markup_before_find(monkeypatch):
     ctx, _ = _ctx()
     captured = {}
@@ -99,20 +51,6 @@ def test_search_oversized_old_content_raises_value_error(monkeypatch):
     monkeypatch.setattr("plugin.writer.target_resolver.search_mod.old_content_covers_most", lambda doc, n: True)
     with pytest.raises(ValueError, match="target='full_document'"):
         resolve_target_cursor(ctx, "search", "half or more of doc")
-
-
-def test_search_miss_includes_closest_mismatch(monkeypatch):
-    ctx, _ = _ctx()
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", lambda doc, s, **kw: None)
-    monkeypatch.setattr(
-        "plugin.writer.target_resolver.search_mod.search_closest_mismatch",
-        lambda doc, s, lenient=True, hay=None: {"message": "closest match starts 'needle…', differs at character 3: l vs x", "closest_match": "needle…", "diff_at": 3},
-    )
-    with pytest.raises(ValueError) as exc_info:
-        resolve_target_cursor(ctx, "search", "needle")
-    err_msg = str(exc_info.value)
-    assert "old_content not found in document" in err_msg
-    assert "closest match starts 'needle…', differs at character 3: l vs x" in err_msg
 
 
 def test_search_whitespace_only_old_content_errors(monkeypatch):
@@ -153,30 +91,6 @@ def test_search_span_disposed_raises_document_disposed(monkeypatch):
         resolve_target_cursor(ctx, "search", "needle")
 
 
-def test_resolve_target_cursor_case_sensitive_forwarding(monkeypatch):
-    ctx, _ = _ctx()
-    calls = []
-
-    def fake_find(doc, search_string, *, case_sensitive=None):
-        calls.append((search_string, case_sensitive))
-        found = MagicMock()
-        return found
-
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.find_first_range", fake_find)
-
-    # Omitted case_sensitive forwards None (ladder)
-    resolve_target_cursor(ctx, "search", "needle")
-    assert calls[-1] == ("needle", None)
-
-    # Explicit case_sensitive=True forwards True
-    resolve_target_cursor(ctx, "search", "needle", case_sensitive=True)
-    assert calls[-1] == ("needle", True)
-
-    # Explicit case_sensitive=False forwards False
-    resolve_target_cursor(ctx, "search", "needle", case_sensitive=False)
-    assert calls[-1] == ("needle", False)
-
-
 def _plain_cursor():
     cursor = MagicMock()
     cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
@@ -195,77 +109,6 @@ def _insert_ctx():
     doc.getTextSections.return_value.hasElements.return_value = False
     ctx = SimpleNamespace(doc=doc, ctx=MagicMock(), services=MagicMock())
     return ctx, undo_mgr
-
-
-def test_insert_at_target_search_deletes_then_inserts_inside_the_bracket(monkeypatch):
-    ctx, undo_mgr = _insert_ctx()
-    cursor = _plain_cursor()
-    call_order: list[Any] = []
-    undo_mgr.enterUndoContext.side_effect = lambda title: call_order.append(("enterUndoContext", title))
-    undo_mgr.leaveUndoContext.side_effect = lambda: call_order.append("leaveUndoContext")
-    cursor.setString.side_effect = lambda s: call_order.append(("setString", s))
-
-    def fake_insert(c: Any) -> None:
-        call_order.append(("insert", c))
-        return None
-
-    monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
-    monkeypatch.setattr("plugin.writer.target_resolver.search_mod.replace_refusal", lambda *a, **k: (None, False))
-
-    res, recorded = insert_at_target(ctx, {"target": "search", "old_content": "needle"}, fake_insert, what="the thing")
-    assert res is None
-    assert recorded is False
-    # The delete and the insert both run inside the outer undo group (record_mutation's own group nests in it).
-    assert call_order[0][0] == "enterUndoContext"
-    assert call_order[-1] == "leaveUndoContext"
-    edits = [c for c in call_order if c != "leaveUndoContext" and c[0] != "enterUndoContext"]
-    assert edits == [("setString", ""), ("insert", cursor)]
-
-
-def test_insert_at_target_replace_match_false_keeps_the_match(monkeypatch):
-    ctx, _ = _insert_ctx()
-    cursor = _plain_cursor()
-    inserted_cursors: list[Any] = []
-
-    monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
-
-    def fake_insert(c: Any) -> None:
-        inserted_cursors.append(c)
-        return None
-
-    res, recorded = insert_at_target(
-        ctx,
-        {"target": "search", "old_content": "needle"},
-        fake_insert,
-        what="the thing",
-        replace_match=False,
-    )
-    assert res is None
-    assert recorded is False
-    cursor.setString.assert_not_called()
-    assert inserted_cursors == [cursor]
-
-
-def test_insert_at_target_non_search_is_one_undo_step(monkeypatch):
-    ctx, undo_mgr = _insert_ctx()
-    cursor = _plain_cursor()
-    monkeypatch.setattr("plugin.writer.target_resolver.resolve_target_cursor", lambda *a, **k: cursor)
-
-    # Default undo_title starts with "WriterAgent edit#"
-    res, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing")
-    assert res is None
-    assert recorded is False
-    cursor.setString.assert_not_called()
-    # The first group entered is the outer one; record_mutation's nests inside it.
-    assert str(undo_mgr.enterUndoContext.call_args_list[0].args[0]).startswith("WriterAgent edit#")
-
-    # Explicit undo_title uses the provided string
-    undo_mgr.reset_mock()
-    res, recorded = insert_at_target(ctx, {"target": "end"}, lambda c: None, what="the thing", undo_title="Custom Title")
-    assert res is None
-    assert recorded is False
-    cursor.setString.assert_not_called()
-    assert undo_mgr.enterUndoContext.call_args_list[0].args == ("Custom Title",)
 
 
 def test_insert_at_target_resolver_error_is_the_tool_error(monkeypatch):

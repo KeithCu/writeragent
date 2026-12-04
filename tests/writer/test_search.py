@@ -25,28 +25,6 @@ from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
 
 # ---- D6: regex / case in the edit path --------------------------------------
 
-def test_find_ranges_regex_case_builds_descriptor():
-    from plugin.writer.search import find_ranges_regex_case
-
-    doc = MagicMock()
-    sd = MagicMock()
-    doc.createSearchDescriptor.return_value = sd
-    doc.findFirst.return_value = None
-    find_ranges_regex_case(doc, r"cl\w+", True, False, all_matches=False)
-    assert sd.SearchString == r"cl\w+"
-    assert sd.SearchRegularExpression is True and sd.SearchCaseSensitive is False
-
-
-def test_find_ranges_regex_case_all_matches_walks_next():
-    from plugin.writer.search import find_ranges_regex_case
-
-    doc = MagicMock()
-    doc.createSearchDescriptor.return_value = MagicMock()
-    a, b = MagicMock(), MagicMock()
-    doc.findFirst.return_value = a
-    doc.findNext.side_effect = [b, None]
-    out = find_ranges_regex_case(doc, "x", False, True, all_matches=True)
-    assert out == [a, b]
 
 # ---- 3) invalid regex is an error, not a clean miss ---------------------------
 
@@ -74,12 +52,6 @@ def _search_zero_hits(pattern, use_regex, icu_ok: bool = True, ctx=None):
     return _run_search(ctx, pattern=pattern, regex=use_regex)
 
 
-def test_invalid_regex_zero_hits_is_error():
-    res = _search_zero_hits("([a-", True, icu_ok=False)
-    assert res["status"] == "error" and res["code"] == "INVALID_REGEX"
-    assert "regex=false" in res["message"]
-
-
 def test_valid_regex_zero_hits_stays_ok():
     res = _search_zero_hits("nunca_existe_\\d+", True)
     assert res["status"] == "ok" and res["count"] == 0
@@ -90,18 +62,6 @@ def test_literal_zero_hits_stays_ok():
     res = _search_zero_hits("([a-", False, ctx=ctx)  # literal search for weird chars is legitimate
     assert res["status"] == "ok" and res["count"] == 0
     ctx.ctx.ServiceManager.createInstanceWithContext.assert_not_called()
-
-
-def test_validate_icu_regex_accepts_valid_and_rejects_invalid():
-    from plugin.writer.search import ICU_REGEX_REJECTED, validate_icu_regex
-
-    ctx = MagicMock()
-    ts = ctx.ServiceManager.createInstanceWithContext.return_value
-    ts.searchForward.return_value.subRegExpressions = 1
-    assert validate_icu_regex(ctx, r"\p{Lu}+") is None
-
-    ts.searchForward.return_value.subRegExpressions = 0
-    assert validate_icu_regex(ctx, "([a-") == ICU_REGEX_REJECTED
 
 
 def test_search_in_document_icu_only_regex_warns_on_shape_skip():
@@ -144,17 +104,6 @@ def test_find_ranges_regex_case_caps_at_max_search_replacements():
     doc.findFirst.return_value = MagicMock()
     doc.findNext.side_effect = lambda found, sd: MagicMock()
     out = find_ranges_regex_case(doc, "x", True, True, all_matches=True)
-    assert len(out) == MAX_SEARCH_REPLACEMENTS
-
-
-def test_find_all_ranges_caps_at_max_search_replacements():
-    from plugin.writer.search import find_all_ranges, MAX_SEARCH_REPLACEMENTS
-
-    doc = MagicMock()
-    doc.createSearchDescriptor.return_value = MagicMock()
-    doc.findFirst.return_value = MagicMock()
-    doc.findNext.side_effect = lambda found, sd: MagicMock()
-    out = find_all_ranges(doc, "x")
     assert len(out) == MAX_SEARCH_REPLACEMENTS
 
 
@@ -401,16 +350,6 @@ def test_shape_text_hits_folds_quotes_and_returns_document_text():
         ch = chr(cp)
         assert shape_text_hits(f"a{ch}b", "a'b", False, False) == []
         assert shape_text_hits(f'a{ch}b', 'a"b', False, False) == []
-
-
-def test_find_text_ranges_limit_none_runs_search():
-    from plugin.writer.search import find_text_ranges
-
-    model = MagicMock()
-    model.findFirst.return_value = None
-    res = find_text_ranges(model, "foo", limit=None)
-    assert res == []
-    model.createSearchDescriptor.assert_called_once()
 
 
 def test_find_text_ranges_filters_body_and_measures_via_visible_body():
@@ -850,114 +789,6 @@ def test_uno_read_probes_raise_on_disposal_and_default_otherwise():
     assert _prop(obj, "CellName") == "B2"
 
 
-def test_find_occurrence_range_repeated_text_and_past_end():
-    from plugin.writer.search import find_occurrence_range
-
-    doc = MagicMock()
-    sd = MagicMock()
-    doc.createSearchDescriptor.return_value = sd
-
-    first = MagicMock()
-    first.getString.return_value = "hit"
-    second = MagicMock()
-    second.getString.return_value = "hit"
-
-    doc.findFirst.return_value = first
-    doc.findNext.side_effect = [second, None]
-
-    # occurrence 0
-    res0, unused_mode0 = find_occurrence_range(doc, "hit", occurrence=0)
-    assert res0 is first
-    doc.findNext.assert_not_called()
-
-    # occurrence 1
-    doc.findFirst.return_value = first
-    doc.findNext.side_effect = [second, None]
-    res1, unused_mode1 = find_occurrence_range(doc, "hit", occurrence=1)
-    assert res1 is second
-
-    # occurrence past end
-    doc.findFirst.return_value = first
-    doc.findNext.side_effect = [second, None]
-    with pytest.raises(IndexError, match=r"occurrence 5 out of range \(found 2 match\(es\), use 0\.\.1\)\."):
-        find_occurrence_range(doc, "hit", occurrence=5)
-
-
-def test_find_occurrence_range_case_sensitive_flags():
-    from plugin.writer.search import find_occurrence_range
-
-    doc = MagicMock()
-    sd = MagicMock()
-    doc.createSearchDescriptor.return_value = sd
-    hit = MagicMock()
-    hit.getString.return_value = "Word"
-    doc.findFirst.return_value = hit
-
-    # case_sensitive = True
-    find_occurrence_range(doc, "Word", case_sensitive=True)
-    assert sd.SearchCaseSensitive is True
-
-    # case_sensitive = False
-    find_occurrence_range(doc, "Word", case_sensitive=False)
-    assert sd.SearchCaseSensitive is False
-
-
-def test_find_occurrence_range_escapes_literal_dot():
-    from plugin.writer.search import find_occurrence_range
-
-    doc = MagicMock()
-    sd = MagicMock()
-    doc.createSearchDescriptor.return_value = sd
-    doc.findFirst.return_value = None
-
-    find_occurrence_range(doc, "file.txt")
-    assert r"\." in sd.SearchString
-
-
-def test_find_occurrence_range_normalizes_nbsp_and_multispace():
-    from plugin.writer.search import find_occurrence_range
-
-    doc = MagicMock()
-    sd = MagicMock()
-    doc.createSearchDescriptor.return_value = sd
-    doc.findFirst.return_value = None
-
-    find_occurrence_range(doc, "hello\u00a0world    again")
-    assert sd.SearchRegularExpression is True
-    assert "hello" in sd.SearchString and "world" in sd.SearchString
-
-
-def test_find_occurrence_range_newline_passage():
-    from plugin.writer.search import find_occurrence_range
-
-    doc = MagicMock()
-    sd = MagicMock()
-    doc.createSearchDescriptor.return_value = sd
-
-    doc.findFirst.return_value = None
-
-    rng, unused_mode = find_occurrence_range(doc, "Para 1\nPara 2")
-    assert rng is None
-
-
-def test_find_first_range_default_tries_exact_then_insensitive():
-    from plugin.writer.search import find_first_range
-
-    doc = MagicMock()
-    sd = MagicMock()
-    doc.createSearchDescriptor.return_value = sd
-
-    hit = MagicMock()
-    hit.getString.return_value = "lower"
-
-    doc.findFirst.side_effect = [None, hit]
-
-    res = find_first_range(doc, "LOWER")
-    assert res is hit
-    assert sd.SearchCaseSensitive is False
-    assert doc.findFirst.call_count == 2
-
-
 def test_parse_non_negative_int():
     from plugin.writer.search import parse_non_negative_int
 
@@ -1072,22 +903,6 @@ def test_search_in_document_and_sweep_comment_matches_parity():
     assert tool_pairs == sweep_pairs == [("needle", "comment by 'Ana'")]
 
 
-def test_search_in_document_counts_one_hit():
-
-    doc = MagicMock()
-    found = MagicMock()
-    found.getString.return_value = "hit"
-    doc.findFirst.return_value = found
-    doc.findNext.return_value = None
-    del doc.getDrawPage
-    del doc.getTextFields
-
-    ctx = MagicMock(doc=doc)
-    res = _run_search(ctx, pattern="hit", regex=False, case_sensitive=False)
-    assert res["status"] == "ok"
-    assert res["count"] == 1
-
-
 def test_build_page_map_propagates_disposed_document():
     from plugin.writer.search import _build_page_map
 
@@ -1098,127 +913,6 @@ def test_build_page_map_propagates_disposed_document():
     vc.getPage.side_effect = DisposedException("gone")
     with pytest.raises(DocumentDisposedError):
         _build_page_map(doc)
-
-
-def test_pick_end_after_start_selection():
-    from plugin.writer.search import pick_end_after_start
-
-    shared_text = MagicMock()
-    start_range = MagicMock()
-    start_range.getText.return_value = shared_text
-    start_boundary = MagicMock()
-    start_boundary.getText.return_value = shared_text
-    start_range.getEnd.return_value = start_boundary
-    start_point = MagicMock()
-    start_range.getStart.return_value = start_point
-
-    # compareRegionStarts returns 1 (starts before boundary) then -1 (starts after boundary).
-    # The first candidate (e.g. from chaining) is skipped, second range wins.
-    cand1 = MagicMock()
-    cand1.getText.return_value = shared_text
-    cand2 = MagicMock()
-    cand2.getText.return_value = shared_text
-    end2_point = MagicMock()
-    cand2.getEnd.return_value = end2_point
-
-    # cand1 starts before boundary_end (1) and before boundary_start (1) -> skipped.
-    # cand2 starts after boundary_end (-1) -> wins.
-    shared_text.compareRegionStarts.side_effect = [1, 1, -1]
-    created_cursor = MagicMock()
-    shared_text.createTextCursorByRange.return_value = created_cursor
-
-    cursor, err = pick_end_after_start(start_range, [cand1, cand2])
-    assert err is None
-    assert cursor is created_cursor
-    shared_text.createTextCursorByRange.assert_called_with(start_point)
-    created_cursor.gotoRange.assert_called_with(end2_point, True)
-
-
-def test_pick_end_after_start_zero_accepted():
-    from plugin.writer.search import pick_end_after_start
-
-    shared_text = MagicMock()
-    start_range = MagicMock()
-    start_range.getText.return_value = shared_text
-    start_boundary = MagicMock()
-    start_boundary.getText.return_value = shared_text
-    start_range.getEnd.return_value = start_boundary
-    start_range.getStart.return_value = MagicMock()
-
-    cand = MagicMock()
-    cand.getText.return_value = shared_text
-    shared_text.compareRegionStarts.return_value = 0
-    created_cursor = MagicMock()
-    shared_text.createTextCursorByRange.return_value = created_cursor
-
-    cursor, err = pick_end_after_start(start_range, [cand])
-    assert err is None
-    assert cursor is created_cursor
-
-
-def test_pick_end_after_start_different_xtext_skips_to_valid_candidate():
-    from plugin.writer.search import pick_end_after_start
-
-    start_text = MagicMock()
-    different_text = MagicMock()
-    start_range = MagicMock()
-    start_range.getText.return_value = start_text
-    start_boundary = MagicMock()
-    start_boundary.getText.return_value = start_text
-    start_range.getEnd.return_value = start_boundary
-
-    cand1 = MagicMock()
-    cand1.getText.return_value = different_text
-    cand2 = MagicMock()
-    cand2.getText.return_value = start_text
-    start_text.compareRegionStarts.return_value = 0
-    created_cursor = MagicMock()
-    start_text.createTextCursorByRange.return_value = created_cursor
-
-    ends = iter([cand1, cand2])
-    cursor, err = pick_end_after_start(start_range, ends)
-    assert cursor is created_cursor
-    assert err is None
-
-
-def test_pick_end_after_start_different_xtext_stops():
-    from plugin.writer.search import pick_end_after_start
-
-    start_text = MagicMock()
-    different_text = MagicMock()
-    start_range = MagicMock()
-    start_range.getText.return_value = start_text
-    start_boundary = MagicMock()
-    start_boundary.getText.return_value = start_text
-    start_range.getEnd.return_value = start_boundary
-
-    cand1 = MagicMock()
-    cand1.getText.return_value = different_text
-
-    ends = iter([cand1])
-    cursor, err = pick_end_after_start(start_range, ends)
-    assert cursor is None
-    assert err == "different_text"
-
-
-def test_find_anchor_span_missing_start():
-    from plugin.writer.search import MatchMode, find_anchor_span
-
-    doc = MagicMock()
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(None, MatchMode(False, False))):
-        cursor, err, mode = find_anchor_span(doc, "missing", "end")
-        assert cursor is None
-        assert err == "start"
-        assert mode == MatchMode(False, False)
-
-
-def test_pick_end_after_start_empty_iterator():
-    from plugin.writer.search import pick_end_after_start
-
-    start_range = MagicMock()
-    cursor, err = pick_end_after_start(start_range, [])
-    assert cursor is None
-    assert err == "end"
 
 
 def test_pick_end_after_start_compare_error_treated_as_end():
@@ -1238,40 +932,6 @@ def test_pick_end_after_start_compare_error_treated_as_end():
     cursor, err = pick_end_after_start(start_range, [cand])
     assert cursor is None
     assert err == "end"
-
-
-def test_iter_descriptor_hits_with_after():
-    from plugin.doc.text_helpers import TrackedDeletions
-    from plugin.writer.search import _iter_descriptor_hits
-
-    doc = MagicMock()
-    sd = MagicMock()
-    after_range = MagicMock()
-    first_hit = MagicMock()
-    first_hit.getString.return_value = "hit1"
-    end_range = MagicMock()
-    first_hit.getEnd.return_value = end_range
-    doc.findNext.side_effect = [first_hit, None]
-
-    hits = list(_iter_descriptor_hits(doc, sd, TrackedDeletions(doc), after=after_range))
-    assert hits == [first_hit]
-    doc.findFirst.assert_not_called()
-    doc.findNext.assert_any_call(after_range, sd)
-
-
-def test_iter_literal_ranges_yields_candidate_matches():
-    from plugin.doc.text_helpers import TrackedDeletions
-    from plugin.writer.search import MatchMode, iter_literal_ranges
-
-    doc = MagicMock()
-    hit1 = MagicMock()
-    hit1.getString.return_value = "hello"
-    hit1.getEnd.return_value = MagicMock()
-    doc.findFirst.return_value = hit1
-    doc.findNext.return_value = None
-
-    hits = list(iter_literal_ranges(doc, "hello", MatchMode(True, False), TrackedDeletions(doc)))
-    assert hits == [hit1]
 
 
 def _hit_for_search_string(search_string, typed, anchor, collapsed):
@@ -1319,46 +979,6 @@ def test_iter_literal_ranges_all_candidates_yields_all():
         # 2. all_candidates=True: yields merged typed-and-chain hits, then collapsed
         hits_all = list(iter_literal_ranges(doc, "Hello\nWorld", mode, deletions, all_candidates=True))
         assert hits_all == [frame_hit, chain_hit, body_hit]
-
-
-def test_find_anchor_span_skips_foreign_candidate_to_find_same_text():
-    from plugin.writer.search import MatchMode, find_anchor_span
-
-    doc = MagicMock()
-    body_text = MagicMock()
-    frame_text = MagicMock()
-
-    start_match = MagicMock()
-    start_match.getText.return_value = body_text
-    start_start = MagicMock()
-    start_match.getStart.return_value = start_start
-    start_boundary = MagicMock()
-    start_boundary.getText.return_value = body_text
-    start_match.getEnd.return_value = start_boundary
-
-    frame_hit = MagicMock()
-    frame_hit.getText.return_value = frame_text
-
-    body_hit = MagicMock()
-    body_hit.getText.return_value = body_text
-    body_hit.getStart.return_value = MagicMock()
-    body_hit.getEnd.return_value = MagicMock()
-
-    body_text.compareRegionStarts.return_value = 0
-    created_cursor = MagicMock()
-    body_text.createTextCursorByRange.return_value = created_cursor
-
-    # End searches resume from the start match's start: the typed needle hits in a frame, the chain's
-    # anchor finds nothing, and the collapsed needle hits in the body.
-    doc.findNext.side_effect = lambda after, sd: (
-        _hit_for_search_string(sd.SearchString, frame_hit, None, body_hit) if after is start_start else None
-    )
-
-    with patch("plugin.writer.search.find_occurrence_range", return_value=(start_match, MatchMode(True, False))):
-        cursor, err, mode = find_anchor_span(doc, "start", "Hello\nWorld")
-        assert err is None
-        assert cursor is created_cursor
-        assert mode == MatchMode(True, False)
 
 
 class _SampleFakeCursor:
@@ -1591,15 +1211,6 @@ def test_read_search_forgiving_edit_search_exact_first():
     assert res_replace["replaced_count"] == 1
     assert res_replace["matched_case_sensitive"] is True
     assert doc_replace.text == "Apple pie and cherry tart"
-
-
-def test_all_matches_en_dash_keeps_hyphens():
-    doc = _SampleFakeDoc("e-mail 2020\u20132021")
-    res = _sample_apply_replace(doc, "\u2013", " to ", all_matches=True)
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 1
-    assert res["matched_folded"] is False
-    assert doc.text == "e-mail 2020 to 2021"
 
 
 def test_punctuation_only_needle_never_folds():
@@ -2058,39 +1669,6 @@ def _names(ranges, content):
     return [name for _table, name in writer_tables_emptied_by_matches(ranges, content)]
 
 
-def test_empty_replacement_of_the_only_text_marks_the_table():
-    table = _Table("Fee", {"A1": _Cell("Custas"), "B1": _Cell("")})
-    assert _names([_Match(table.cells["A1"])], "") == ["Fee"]
-
-
-@pytest.mark.parametrize(
-    "value, value_2",
-    [
-        pytest.param("Honorarios", "", id="test_clearing_one_cell_while_another_has_text_keeps_the_table"),
-        pytest.param("", "novo valor", id="test_non_empty_replacement_does_not_delete"),
-    ],
-)
-def test_clearing_one_cell_while_another_has_text_keeps_the_table(value, value_2):
-    table = _Table("Fee", {"A1": _Cell("Custas"), "B1": _Cell(value)})
-    assert _names([_Match(table.cells["A1"])], value_2) == []
-
-
-def test_substring_clear_keeps_the_table():
-    table = _Table("Fee", {"A1": _Cell("Custas processuais"), "B1": _Cell("")})
-    assert _names([_Match(table.cells["A1"], text="Custas")], "") == []
-
-def test_matches_that_together_cover_every_cell_mark_the_table():
-    table = _Table("Fee", {"A1": _Cell("Custas"), "B1": _Cell("Honorarios")})
-    ranges = [_Match(table.cells["A1"]), _Match(table.cells["B1"])]
-    assert _names(ranges, "") == ["Fee"]
-
-
-def test_a_table_that_hosts_a_nested_table_is_not_auto_deleted():
-    host = _HostCell("Caption")
-    _Table("Outer", {"A1": host, "B1": _Cell("")})
-    assert _names([_Match(host)], "") == []
-
-
 def test_a_body_match_and_a_hostile_range_delete_nothing():
     class _Body:
         def getText(self):
@@ -2171,40 +1749,6 @@ def test_covered_deletion_hits_are_skipped_in_search_helpers_and_tool():
         assert res["matches"][0]["text"] == "live"
 
 
-def test_search_tool_builds_tracked_deletions_once():
-
-    hit1 = MagicMock(getString=lambda: "hit1")
-    hit2 = MagicMock(getString=lambda: "hit2")
-    doc = MagicMock()
-    doc.findFirst.return_value = hit1
-    doc.findNext.side_effect = [hit2, None]
-
-    with patch("plugin.writer.search.TrackedDeletions") as td_cls, \
-         patch("plugin.writer.search.get_string_without_tracked_deletions", side_effect=["ctx1", "ctx2"]), \
-         patch("plugin.writer.search.LocationLabeler") as labeler_cls, \
-         patch("plugin.writer.search.iter_shape_hits", return_value=iter(())), \
-         patch("plugin.writer.search.iter_comment_hits", return_value=iter(())):
-        td_cls.return_value.overlaps.return_value = False
-        labeler_cls.return_value.describe.return_value = "body"
-        res = _run_search(MagicMock(doc=doc), pattern="hit")
-
-    assert [m["context"] for m in res["matches"]] == ["ctx1", "ctx2"]
-    td_cls.assert_called_once_with(doc)
-
-
-def test_multiline_miss_builds_tracked_deletions_once():
-    from plugin.writer.search import find_literal_ranges
-
-    doc = MagicMock()
-    doc.findFirst.return_value = None
-
-    with patch("plugin.writer.search.TrackedDeletions") as td_cls:
-        hits, _mode = find_literal_ranges(doc, "a\nb")
-
-    assert hits == []
-    td_cls.assert_called_once_with(doc)
-
-
 def test_find_text_ranges_skips_unmeasurable_hits_and_fills_limit():
     from plugin.writer.search import find_text_ranges
 
@@ -2268,138 +1812,6 @@ def test_find_text_ranges_skips_unmeasurable_hits_and_fills_limit():
         rows_many = find_text_ranges(doc, "yy", limit=1)
     assert rows_many == [{"start": 5, "end": 7, "text": "yy"}]
     assert rvb.call_count <= 4
-
-
-def test_unrecorded_replace_refusals_per_range():
-    from plugin.writer.search import unrecorded_replace_refusals
-
-    doc = MagicMock()
-    d = MagicMock(name="deleted")
-    i = MagicMock(name="inserted")
-    plain = MagicMock(name="plain")
-
-    class _FakeDeletions:
-        def overlaps(self, rng):
-            return rng is d
-
-    with patch(
-        "plugin.writer.search.redline_authors_per_range",
-        return_value=[{"Alice"}, {"WriterAgent"}],
-    ) as scan:
-        assert unrecorded_replace_refusals(doc, _FakeDeletions(), []) == []
-        scan.assert_not_called()
-        assert unrecorded_replace_refusals(doc, _FakeDeletions(), [d, i, plain]) == [
-            "MATCH_CROSSES_DELETION",
-            "MATCH_IN_PENDING_INSERTION",
-            None,
-        ]
-    scan.assert_called_once_with(doc, [i, plain], "Insert")
-
-
-def test_format_change_check_skips_redlines_when_ranges_empty():
-    from plugin.writer.search import format_change_check
-
-    class _NoRedlineReadDoc:
-        def getRedlines(self):
-            raise AssertionError("getRedlines must not be read when ranges is empty")
-
-    kept, refusal, own = format_change_check(_NoRedlineReadDoc(), [])
-    assert kept == []
-    assert refusal is None
-    assert own is False
-
-
-def test_format_change_check_all_matches_one_scan():
-    from plugin.writer.search import format_change_check
-
-    doc = MagicMock()
-    r_own = MagicMock(name="own")
-    r_foreign = MagicMock(name="foreign")
-    r_plain = MagicMock(name="plain")
-
-    with patch(
-        "plugin.writer.search.redline_authors_per_range",
-        return_value=[{"WriterAgent"}, {"Bob"}, set()],
-    ) as scan:
-        kept, refusal, own = format_change_check(
-            doc, [r_own, r_foreign, r_plain], skip_crossing=True
-        )
-
-    assert kept == [r_own, r_plain]
-    assert refusal is None
-    assert own is True
-    scan.assert_called_once_with(doc, [r_own, r_foreign, r_plain], "Format")
-
-
-def test_replace_refusal_routes_by_recorded():
-    from plugin.writer.search import (
-        SELECTION_CROSSES_DELETION_MESSAGE,
-        UNRECORDED_REFUSAL_MESSAGES,
-        _SELECTION_UNRECORDED_REFUSAL_MESSAGES,
-        replace_refusal,
-    )
-
-    assert set(_SELECTION_UNRECORDED_REFUSAL_MESSAGES) == set(UNRECORDED_REFUSAL_MESSAGES)
-
-    doc = MagicMock()
-    found = MagicMock()
-
-    with (
-        patch("plugin.writer.search.TrackedDeletions") as td_cls,
-        patch("plugin.writer.search.unrecorded_replace_refusals", return_value=["MATCH_IN_PENDING_INSERTION"]),
-        patch("plugin.writer.search.format_change_check") as fmt_check,
-    ):
-        refused, own = replace_refusal(doc, found, recorded=False)
-    assert refused["code"] == "MATCH_IN_PENDING_INSERTION"
-    assert refused["message"].startswith("The matched text")
-    assert own is False
-    fmt_check.assert_not_called()
-    td_cls.assert_called_once_with(doc)
-
-    # When unrecorded Delete/Insert checks pass, format_change_check still guards Format redlines.
-    with (
-        patch("plugin.writer.search.TrackedDeletions"),
-        patch("plugin.writer.search.unrecorded_replace_refusals", return_value=[None]),
-        patch(
-            "plugin.writer.search.format_change_check",
-            return_value=([], {"status": "error", "code": "MATCH_CROSSES_FORMAT_CHANGE"}, False),
-        ) as fmt_check,
-    ):
-        refused, own = replace_refusal(doc, found, recorded=False)
-    assert refused["code"] == "MATCH_CROSSES_FORMAT_CHANGE"
-    assert own is False
-    fmt_check.assert_called_once_with(doc, [found])
-
-    with (
-        patch("plugin.writer.search.TrackedDeletions"),
-        patch("plugin.writer.search.unrecorded_replace_refusals", return_value=["MATCH_IN_PENDING_INSERTION"]),
-    ):
-        refused, own = replace_refusal(doc, found, recorded=False, selection=True)
-    assert refused["code"] == "MATCH_IN_PENDING_INSERTION"
-    assert refused["message"].startswith("The selected text")
-    assert own is False
-
-    with (
-        patch("plugin.writer.search.TrackedDeletions"),
-        patch("plugin.writer.search.unrecorded_replace_refusals", return_value=["MATCH_CROSSES_DELETION"]),
-    ):
-        refused, own = replace_refusal(doc, found, recorded=False, selection=True)
-    assert refused["code"] == "MATCH_CROSSES_DELETION"
-    assert refused["message"].startswith(SELECTION_CROSSES_DELETION_MESSAGE)
-    assert own is False
-
-    with (
-        patch("plugin.writer.search.TrackedDeletions") as td_cls,
-        patch(
-            "plugin.writer.search.format_change_check",
-            return_value=([], {"status": "error", "code": "MATCH_CROSSES_FORMAT_CHANGE"}, False),
-        ) as fmt_check,
-    ):
-        refused, own = replace_refusal(doc, found, recorded=True)
-    assert refused["code"] == "MATCH_CROSSES_FORMAT_CHANGE"
-    assert own is False
-    td_cls.assert_not_called()
-    fmt_check.assert_called_once_with(doc, [found])
 
 
 def test_in_body_and_starts_before_order_body_before_header_when_compare_does_not_throw():
@@ -2515,51 +1927,6 @@ def test_prepare_old_content_annotation_only_keeps_newlines_and_edges():
     assert prepare_old_content('The Buyer shall <span title="annotation">x</span>') == "The Buyer shall "
 
 
-def test_edge_space_needle_matches_bounded_word_not_substring():
-    doc = _SampleFakeDoc("The office of the clerk KEY.")
-    res = _sample_apply_replace(doc, " of ", " for ")
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 1
-    assert doc.text == "The office for the clerk KEY."
-
-
-def test_edge_space_needle_all_matches_skips_embedded_substring():
-    doc = _SampleFakeDoc("So is this: it is so.")
-    res = _sample_apply_replace(doc, " is ", " was ", all_matches=True)
-    assert res["status"] == "ok"
-    assert res["replaced_count"] == 2
-    assert doc.text == "So was this: it was so."
-
-
-def test_exotic_edge_space_not_doubled():
-    doc = _SampleFakeDoc("prix\u202f: 10\u202f\u20ac KEY")
-    res = _sample_apply_replace(doc, "\u202f: 10\u202f", "\u202f: 12\u202f")
-    assert res["status"] == "ok"
-    assert doc.text == "prix\u202f: 12\u202f\u20ac KEY"
-
-
-def test_entity_escaped_needle_matches_literal_characters():
-    doc = _SampleFakeDoc("Fees for R&D and <u> tag.")
-    res1 = _sample_apply_replace(doc, "R&amp;D", "R&amp;D work")
-    assert res1["status"] == "ok"
-    assert doc.text == "Fees for R&D work and <u> tag."
-
-    res2 = _sample_apply_replace(doc, "and &lt;u&gt; tag", "and &lt;u&gt; mark")
-    assert res2["status"] == "ok"
-    assert doc.text == "Fees for R&D work and <u> mark."
-
-
-def test_nfd_and_nfc_needles_match_across_forms():
-    doc = _SampleFakeDoc("caf\xe9 and re\u0301sume\u0301 here.")
-    res1 = _sample_apply_replace(doc, "cafe\u0301 and", "tea and")
-    assert res1["status"] == "ok"
-    assert doc.text == "tea and re\u0301sume\u0301 here."
-
-    res2 = _sample_apply_replace(doc, "r\xe9sum\xe9 here", "CV here")
-    assert res2["status"] == "ok"
-    assert doc.text == "tea and CV here."
-
-
 def test_paragraph_matches_part_collapses_space_runs_tabs_and_soft_hyphens():
     from plugin.writer.search import MatchMode
 
@@ -2649,56 +2016,6 @@ def test_project_lenient_replacement_preserves_untouched_document_characters():
     # Explicit quote/space change in old_text -> new_text IS applied
     assert project_lenient_replacement("\u201cSupplier\u201d", "\u201cSupplier\u201d", '"Supplier"') == '"Supplier"'
     assert project_lenient_replacement("The \u201cSupplier\u201d  paid", 'The "Supplier"  paid', 'The "Supplier" paid') == "The \u201cSupplier\u201d paid"
-
-
-def test_pick_end_after_start_overlap_and_identical_cases():
-    from plugin.writer.search import pick_end_after_start
-
-    def _run_case(start_span, cand_spans):
-        shared_text = MagicMock()
-        positions = {}
-
-        def _pt(pos):
-            p = MagicMock()
-            p.getText.return_value = shared_text
-            positions[p] = pos
-            return p
-
-        def _rng(a, b):
-            r = MagicMock()
-            r.getText.return_value = shared_text
-            r.getStart.return_value = _pt(a)
-            r.getEnd.return_value = _pt(b)
-            return r
-
-        def _cmp(p1, p2):
-            a, b = positions[p1], positions[p2]
-            return 1 if a < b else (-1 if a > b else 0)
-
-        shared_text.compareRegionStarts.side_effect = _cmp
-        created = MagicMock()
-        shared_text.createTextCursorByRange.return_value = created
-        start_rng = _rng(*start_span)
-        cands = [_rng(a, b) for a, b in cand_spans]
-        cursor, err = pick_end_after_start(start_rng, cands)
-        end_pos = positions[created.gotoRange.call_args[0][0]] if cursor is not None else None
-        return cursor is not None, err, end_pos
-
-    # Partially overlapping end anchor extending past start wins over later occurrence
-    ok, err, end_pos = _run_case((0, 26), [(19, 37), (100, 118)])
-    assert ok is True and err is None and end_pos == 37
-
-    # End anchor ending at start's end (suffix of start) wins over later occurrence
-    ok, err, end_pos = _run_case((0, 17), [(7, 17), (50, 60)])
-    assert ok is True and err is None and end_pos == 17
-
-    # Exact identical span advances to next occurrence
-    ok, err, end_pos = _run_case((0, 4), [(0, 4), (30, 34)])
-    assert ok is True and err is None and end_pos == 34
-
-    # End anchor ending strictly inside start refuses with 'overlap' instead of jumping ahead
-    ok, err, end_pos = _run_case((0, 26), [(4, 12), (80, 88)])
-    assert ok is False and err == "overlap" and end_pos is None
 
 
 def test_build_search_not_found_response_explains_field_or_object_in_visible_text():

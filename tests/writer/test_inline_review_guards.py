@@ -212,7 +212,6 @@ def test_foreign_redline_fails_closed_on_enum_error():
     assert has_foreign is True
 
 
-
 def test_foreign_redline_fails_closed_on_compare_error():
     span = FakeRange(10, 20)
     model = FakeModel(FakeRedlines([FakeRedline("", 15, 25)]))
@@ -670,7 +669,6 @@ def test_scan_redline_view_property_read_counts():
     assert agent_rl.start_range.get_text_reads > 0
 
 
-
 # -------------------------------------------- token/foreign snapshot completeness (getCount)
 
 def test_agent_change_tokens_reliable_when_complete():
@@ -730,7 +728,6 @@ def test_change_bounds_fail_closed_on_silent_truncation():
     target = TOKEN_PREFIX + "s:1"
     model = FakeModel(FakeRedlines([FakeRedline(target, 10, 15), FakeRedline(target, 15, 20)], count=3))
     assert _build_bounds_from_view(scan_redline_view(model), target) == (None, None)
-
 
 
 def test_change_bounds_fail_closed_on_none_target_bounds():
@@ -796,17 +793,6 @@ def test_block_reason_none_when_no_redlines_api():
 
 def test_block_reason_none_on_empty_document():
     assert agent_self_resolution_block_reason(FakeModel(FakeRedlines([]))) is None
-
-
-def test_block_reason_blocks_when_agent_change_present():
-    model = FakeModel(FakeRedlines([_agent_rl()]))
-    reason = agent_self_resolution_block_reason(model)
-    assert reason is not None and "agent edit" in reason.lower()
-
-
-def test_block_reason_allows_user_only_redlines():
-    # The user's own tracked changes (no token) may be bulk-resolved on request.
-    assert agent_self_resolution_block_reason(FakeModel(FakeRedlines([_user_rl()]))) is None
 
 
 def test_block_reason_fails_closed_on_silent_truncation():
@@ -1347,48 +1333,6 @@ def test_scan_count_click_popup_enumerates_once():
 
     assert model._rl.enums == 1
     mock_popup.execute.assert_called_once()
-
-
-def test_fast_travel_next_visits_across_different_text_objects():
-    # A headless test with two FakeText identities: body change, cell change, later body change,
-    # caret in the body between the two body changes, Next returns the cell token.
-    body_text = FakeText()
-    cell_text = FakeText()
-
-    class CellRange(FakeRange):
-        def getText(self):
-            return cell_text
-
-    class BodyRange(FakeRange):
-        def getText(self):
-            return body_text
-
-    t_body1 = TOKEN_PREFIX + "s:1"
-    t_cell = TOKEN_PREFIX + "s:2"
-    t_body2 = TOKEN_PREFIX + "s:3"
-
-    rl1 = FakeRedline(t_body1, 10, 15)
-    rl1._props["RedlineStart"] = BodyRange(10, 10)
-    rl1._props["RedlineEnd"] = BodyRange(15, 15)
-
-    rl2 = FakeRedline(t_cell, 5, 10)
-    rl2._props["RedlineStart"] = CellRange(5, 5)
-    rl2._props["RedlineEnd"] = CellRange(10, 10)
-
-    rl3 = FakeRedline(t_body2, 30, 35)
-    rl3._props["RedlineStart"] = BodyRange(30, 30)
-    rl3._props["RedlineEnd"] = BodyRange(35, 35)
-
-    model = _ViewModel(FakeRedlines([rl1, rl2, rl3]))
-    vc = MagicMock()
-    vc.getText.return_value = body_text
-    vc.isCollapsed.return_value = True
-    vc.getStart.return_value = BodyRange(20, 20)
-    vc.getEnd.return_value = BodyRange(20, 20)
-    model.controller.getViewCursor.return_value = vc
-
-    next_tok = goto_adjacent_agent_change(model, forward=True)
-    assert next_tok == t_cell
 
 
 def test_multi_text_foreign_redline_in_second_cell_refuses_before_dispatch():

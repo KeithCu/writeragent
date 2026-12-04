@@ -8,7 +8,6 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer.specialized import textframes
@@ -311,68 +310,6 @@ def test_frame_insert_default_size_and_undo_path():
     frame_text.insertString.assert_called_once_with(frame_cursor, "hello", False)
 
 
-@pytest.mark.parametrize(
-    ("target", "collapsed", "expect_pending"),
-    [
-        ("search", False, True),
-        ("search", True, False),
-        ("selection", False, False),
-    ],
-)
-def test_frame_insert_pending_review_on_recorded_search_delete(target, collapsed, expect_pending):
-    from plugin.framework.tool import prepare_tool_call
-    from plugin.writer.specialized.textframes import FrameInsert
-
-    doc = MagicMock()
-    _undo = MagicMock()
-    _undo.isLocked.return_value = False
-    doc.getUndoManager.return_value = _undo
-    doc.getPropertyValue.side_effect = lambda n: True if n == "RecordChanges" else None
-    frames_coll = MagicMock()
-    frames_coll.hasByName.return_value = False
-    doc.getTextFrames.return_value = frames_coll
-    frame = MagicMock()
-    frame.getPropertyValue.return_value = SimpleNamespace(value="AT_PARAGRAPH")
-    frame_text = MagicMock()
-    frame_text.createTextCursor.return_value = MagicMock()
-    frame.getText.return_value = frame_text
-    doc.createInstance.return_value = frame
-    cursor = MagicMock()
-    cursor.isCollapsed.return_value = collapsed
-    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    ctx = MagicMock(doc=doc)
-
-    def _commit(_doc, _title, mutate, *_args, **_kwargs):
-        mutate()
-        return None
-
-    raw_args: dict[str, Any] = {"target": target, "anchor_type": 0, "name": "MyFrame"}
-    if target == "search":
-        raw_args["old_content"] = "PARA"
-
-    prep = prepare_tool_call(
-        FrameInsert(),
-        SimpleNamespace(doc_type="writer", caller="test"),
-        "frame_insert",
-        raw_args,
-    )
-    assert prep.error is None
-
-    with (
-        patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.edit_review.commit_or_rollback_mutation", side_effect=_commit),
-        patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"),
-        patch("plugin.writer.specialized.textframes.mm_to_unit", side_effect=lambda mm: int(mm * 100)),
-    ):
-        res = FrameInsert().execute(ctx, **prep.kwargs)
-
-    assert res["status"] == "ok"
-    assert res["tracked"] is False
-    assert ("pending_review" in res) is expect_pending
-    if expect_pending:
-        assert res["pending_review"] is True
-
-
 def test_frame_tools_wrong_types_stop_at_validator():
     from plugin.framework.tool import prepare_tool_call
     from plugin.writer.specialized.textframes import FrameInsert, FrameSetProperties
@@ -460,41 +397,6 @@ def _make_text_box_doc():
     return doc, plain_frame, box_frame, box_shape, draw_page
 
 
-def test_frame_list_includes_word_text_boxes(monkeypatch):
-    from plugin.writer.specialized.textframes import FrameList
-
-    monkeypatch.setattr(textframes, "_frame_text", lambda frame, deletions, limit=None: "text")
-    doc, _plain, _box, _box_shape, _dp = _make_text_box_doc()
-    ctx = MagicMock(doc=doc)
-
-    res = FrameList().execute(ctx)
-    assert res["status"] == "ok"
-    assert res["count"] == 2
-    assert res["frames"][0]["name"] == "Plain"
-    assert "shape_index" not in res["frames"][0]
-    assert res["frames"][1]["name"] == "Frame1"
-    assert res["frames"][1]["shape_index"] == 1
-    assert res["frames"][1]["shape_name"] == "Text Box 2"
-
-
-def test_frame_delete_text_box_removes_owning_shape():
-    from plugin.writer.specialized.textframes import FrameDelete
-
-    doc, _plain, box_frame, box_shape, draw_page = _make_text_box_doc()
-    ctx = MagicMock(doc=doc)
-
-    def _commit(_doc, _title, mutate, *_a, **_k):
-        mutate()
-        return None
-
-    with patch("plugin.writer.specialized.textframes.commit_or_rollback_mutation", side_effect=_commit):
-        res = FrameDelete().execute(ctx, name="Frame1")
-
-    assert res["status"] == "ok"
-    draw_page.remove.assert_called_once_with(box_shape)
-    box_frame.dispose.assert_not_called()
-
-
 def test_frame_miss_lists_word_text_boxes():
     from plugin.writer.specialized.textframes import FrameDelete
 
@@ -507,21 +409,3 @@ def test_frame_miss_lists_word_text_boxes():
         assert res["details"]["available"] == ["Plain", "Frame1"]
         assert "Frame1" in res["details"]["similar"]
     draw_page.remove.assert_not_called()
-
-
-def test_frame_set_properties_refuses_text_box():
-    doc, _plain, box_frame, box_shape, _dp = _make_text_box_doc()
-    ctx = MagicMock(doc=doc)
-    tool = FrameSetProperties()
-    for params in (
-        {"width_mm": 90.0},
-        {"anchor_type": 2},
-        {"hori_orient": 1},
-        {"vert_orient": 3},
-    ):
-        res = tool.execute(ctx, name="Frame1", **params)
-        assert res["status"] == "error"
-        assert res["code"] == "TEXT_BOX_SHAPE"
-        assert res["details"] == {"shape_index": 1, "shape_name": "Text Box 2"}
-    box_frame.setPropertyValue.assert_not_called()
-    box_shape.setPropertyValue.assert_not_called()

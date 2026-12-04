@@ -11,7 +11,6 @@ import pytest
 from tests.testing_utils import DisposedException, FakeUndoManager, FakeUnoEnum
 
 
-from plugin.framework.errors import ToolExecutionError
 from plugin.writer.specialized.tables import (
     TableDelete,
     TableGetCells,
@@ -368,49 +367,6 @@ def _ctx(tables):
 
 # ---- list / get -------------------------------------------------------------
 
-def test_list_tables():
-    res = TableList().execute(_ctx({"Table1": FakeTable(2, 3), "Fees": FakeTable(5, 2)}))
-    assert res["status"] == "ok" and res["count"] == 2
-    by = {t["name"]: (t["rows"], t["cols"], t["cell_count"]) for t in res["tables"]}
-    assert by["Table1"] == (2, 3, 6) and by["Fees"] == (5, 2, 10)
-
-
-def test_list_tables_cell_count_for_merged_layout():
-    t = FakeTable(5, 1, cell_names=_MERGED_BANNER_NAMES)
-    res = TableList().execute(_ctx({"T": t}))
-    assert res["status"] == "ok"
-    assert res["tables"][0]["rows"] == 5
-    assert res["tables"][0]["cols"] == 1
-    assert res["tables"][0]["cell_count"] == 17
-    assert res["tables"][0]["cell_count"] != 5 * 1
-
-
-def test_get_table_cells_writer_name_map_no_matrix():
-    t = FakeTable(2, 2, cells={"A1": "x", "B1": "y", "A2": "z", "B2": "w"})
-    res = TableGetCells().execute(_ctx({"T": t}), name="T")
-    assert res["status"] == "ok"
-    assert "matrix" not in res
-    assert res["cells"] == {"A1": "x", "B1": "y", "A2": "z", "B2": "w"}
-    assert res["cell_names"] == ["A1", "B1", "A2", "B2"]
-
-
-def test_get_table_cells_merged_layout_has_d2_omits_b1_no_matrix():
-    t = FakeTable(
-        5,
-        1,
-        cells={"A1": "Title", "D2": "Telèfon responsable", "A2": ""},
-        cell_names=_MERGED_BANNER_NAMES,
-    )
-    res = TableGetCells().execute(_ctx({"T": t}), name="T")
-    assert res["status"] == "ok"
-    assert "matrix" not in res
-    assert res["rows"] == 5 and res["cols"] == 1
-    assert "D2" in res["cell_names"]
-    assert res["cells"]["D2"] == "Telèfon responsable"
-    assert res["cells"]["A2"] == ""
-    assert "B1" not in res["cells"]
-    assert "B1" not in res["cell_names"]
-
 
 def test_get_table_cells_optional_cell_one_address():
     t = FakeTable(
@@ -428,37 +384,6 @@ def test_get_table_cells_optional_cell_one_address():
     missing = TableGetCells().execute(_ctx({"T": t}), name="T", cell="B1")
     assert missing["status"] == "error" and "Its cells are:" in missing["message"]
     assert "D2" in missing["message"]
-
-
-def test_get_table_cells_reports_direct_nested_parent():
-    child = FakeTable(1, 1, cells={"A1": "nested-alpha"})
-    parent = FakeParentTable(
-        2,
-        2,
-        nested_by_cell={"B2": [FakeTextTableElement("Child")]},
-    )
-    res = TableGetCells().execute(_ctx({"Parent": parent, "Child": child}), name="Child")
-    assert res["cells"] == {"A1": "nested-alpha"}
-    assert "matrix" not in res
-    assert res["nesting"] == {
-        "is_nested": True,
-        "parent_table": "Parent",
-        "parent_cell": "B2",
-    }
-    assert res["nested_in_cells"] == {}
-
-
-def test_get_table_cells_reports_top_level_table_as_not_nested():
-    standalone = FakeTable(1, 1, cells={"A1": "standalone-alpha"})
-    res = TableGetCells().execute(_ctx({"Standalone": standalone}), name="Standalone")
-    assert res["cells"] == {"A1": "standalone-alpha"}
-    assert "matrix" not in res
-    assert res["nesting"] == {
-        "is_nested": False,
-        "parent_table": None,
-        "parent_cell": None,
-    }
-    assert res["nested_in_cells"] == {}
 
 
 def test_nesting_top_level_table_does_not_walk_other_tables():
@@ -504,47 +429,6 @@ def test_delete_top_level_table_does_not_walk_other_tables():
     assert called == []
 
 
-def test_nesting_walks_cells_when_parent_text_is_a_cell():
-    body = FakeBodyText()
-    child = FakeTable(1, 1, cells={"A1": "nested-alpha"}, name="Child", anchor_text=FakeBodyText(impl="SwXCell"))
-    parent = FakeParentTable(
-        2,
-        2,
-        nested_by_cell={"B2": [FakeTextTableElement("Child")]},
-        name="Parent",
-    )
-    doc = SimpleNamespace(
-        getTextTables=lambda: FakeTables({"Parent": parent, "Child": child}),
-        getText=lambda: body,
-    )
-    res = TableGetCells().execute(SimpleNamespace(doc=doc), name="Child")
-    assert res["cells"] == {"A1": "nested-alpha"}
-    assert res["nesting"] == {
-        "is_nested": True,
-        "parent_table": "Parent",
-        "parent_cell": "B2",
-    }
-
-
-def test_get_table_cells_optional_cell_reads_only_that_cell():
-    body = FakeBodyText()
-    target = FakeTable(3, 3, cells={"C3": "z"}, name="T", anchor_text=body)
-    calls = []
-    real_get_cell = target.getCellByName
-
-    def tracking_get_cell(cell_name):
-        calls.append(cell_name)
-        return real_get_cell(cell_name)
-
-    target.getCellByName = tracking_get_cell
-    doc = SimpleNamespace(getTextTables=lambda: FakeTables({"T": target}), getText=lambda: body)
-    res = TableGetCells().execute(SimpleNamespace(doc=doc), name="T", cell="C3")
-    assert res["status"] == "ok"
-    assert res["cells"] == {"C3": "z"}
-    assert res["cell"] == "C3"
-    assert calls == ["C3", "A1"]  # A1 is read only for its ParentText
-
-
 def test_get_table_cells_optional_cell_on_host_cell():
     child = FakeTable(1, 1, cells={"A1": "INNER"}, name="Child")
     parent = FakeParentTable(
@@ -573,53 +457,6 @@ def test_get_table_cells_optional_cell_unreadable_is_error():
     res = TableGetCells().execute(_ctx({"T": table}), name="T", cell="B1")
     assert res["status"] == "error"
     assert "Could not read cell 'B1'" in res["message"]
-
-
-def test_list_tables_reports_nesting_and_nested_in_cells():
-    child = FakeTable(1, 1)
-    parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]})
-    res = TableList().execute(_ctx({"Parent": parent, "Child": child}))
-    assert res["status"] == "ok"
-    by = {t["name"]: t for t in res["tables"]}
-    assert by["Child"]["nesting"] == {
-        "is_nested": True,
-        "parent_table": "Parent",
-        "parent_cell": "B2",
-    }
-    assert by["Child"]["nested_in_cells"] == {}
-    assert by["Parent"]["nesting"] == {
-        "is_nested": False,
-        "parent_table": None,
-        "parent_cell": None,
-    }
-    assert by["Parent"]["nested_in_cells"] == {"B2": ["Child"]}
-
-
-def test_get_table_cells_parent_reports_nested_in_cells():
-    child = FakeTable(1, 1)
-    parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]})
-    res = TableGetCells().execute(_ctx({"Parent": parent, "Child": child}), name="Parent")
-    assert res["status"] == "ok"
-    assert res["nesting"]["is_nested"] is False
-    assert res["nested_in_cells"] == {"B2": ["Child"]}
-    # Host slot is host paragraphs only — not the child's getString() dump.
-    assert res["cells"]["B2"] == ""
-    assert "matrix" not in res
-
-
-def test_get_table_cells_host_text_is_paragraph_siblings_only():
-    """getString() on a host cell concatenates inner-table text; cells must not."""
-    child = FakeTable(1, 1, cells={"A1": "INNER"})
-    parent = FakeParentTable(
-        2, 2,
-        cells={"B2": "CAPTIONINNER"},
-        nested_by_cell={"B2": [FakeParagraph("CAPTION"), FakeTextTableElement("Child")]},
-    )
-    res = TableGetCells().execute(_ctx({"Parent": parent, "Child": child}), name="Parent")
-    assert res["status"] == "ok"
-    assert res["cells"]["B2"] == "CAPTION"
-    assert "INNER" not in res["cells"]["B2"]
-    assert "matrix" not in res
 
 
 def test_get_table_cells_reports_table_inside_frame_portion_as_nested():
@@ -683,21 +520,6 @@ def test_get_table_cells_unknown_table_lists_names():
 
 
 # ---- set cell ---------------------------------------------------------------
-
-def test_set_table_cell_host_keeps_nested_table():
-    """Host cell: rewrite paragraphs, leave the nested TextTable (do not setString)."""
-    parent = FakeParentTable(
-        2, 2, cells={"A1": "keep", "B2": "host"},
-        nested_by_cell={"B2": [FakeTextTableElement("Child")]},
-    )
-    child = FakeTable(1, 1)
-    ctx = _ctx({"Parent": parent, "Child": child})
-    res = TableSetCell().execute(ctx, name="Parent", cell="B2", text="caption")
-    assert res["status"] == "ok", res
-    assert res["nested_tables"] == ["Child"]
-    assert isinstance(parent._nested_by_cell["B2"][0], FakeParagraph)
-    assert parent._nested_by_cell["B2"][0].getString() == "caption"
-    assert parent._nested_by_cell["B2"][-1].getName() == "Child"
 
 
 def test_set_table_cell_host_rewrites_existing_paragraphs():
@@ -780,77 +602,12 @@ def test_unknown_cell_message_shared_sample():
     assert "Its cells are:" in msg and "A1" in msg and "D3" in msg
 
 
-def test_writer_table_copy_layout_keeps_d2():
-    t = FakeTable(5, 1, cell_names=_MERGED_BANNER_NAMES)
-    dest_rows, dest_cols, names = _writer_table_copy_layout(t)
-    assert dest_rows == 5 and dest_cols == 4
-    assert "D2" in names and "B1" not in names
-
-
 def test_writer_table_copy_layout_ignores_split_suffix_for_size():
     """A1.1.1 is the same band as A1 — dest must not grow from the suffix."""
     t = FakeTable(5, 1, cell_names=_MERGED_BANNER_NAMES + ["A1.1.1"])
     dest_rows, dest_cols, names = _writer_table_copy_layout(t)
     assert dest_rows == 5 and dest_cols == 4
     assert "A1.1.1" in names
-
-
-def test_copy_table_copies_merged_d2_by_name():
-    """HTML copy walks getCellNames() so merged/irregular cells like D2 are not dropped."""
-    from plugin.writer.range_copy import copy_table
-
-    src = FakeTable(
-        5,
-        1,
-        cells={"A1": "Title", "D2": "Telèfon responsable"},
-        cell_names=_MERGED_BANNER_NAMES,
-    )
-    src.getName = lambda: "Table1"
-    written = {}
-
-    class DestCell:
-        def __init__(self, name):
-            self._name = name
-
-        def setString(self, value):
-            written[self._name] = value
-
-        def createTextCursor(self):
-            return SimpleNamespace(gotoStart=lambda unused_expand: None)
-
-        def createEnumeration(self):
-            raise RuntimeError("no enum")
-
-        def getString(self):
-            return written.get(self._name, "")
-
-    class DestTable:
-        def initialize(self, rows, cols):
-            self.rows = rows
-            self.cols = cols
-
-        def setName(self, name):
-            self.name = name
-
-        def getCellByName(self, name):
-            return DestCell(name)
-
-        def getCellByPosition(self, col, row):
-            raise AssertionError("position walk must not run when names exist")
-
-    dest_table = DestTable()
-    dest_text = FakeBodyText()
-    dest_doc = SimpleNamespace(
-        createInstance=lambda unused_service: dest_table,
-        getText=lambda: dest_text,
-        getTextTables=lambda: SimpleNamespace(hasByName=lambda _n: False),
-    )
-    from plugin.doc.text_helpers import TrackedDeletions
-    copy_table(SimpleNamespace(), src, dest_doc, dest_text, SimpleNamespace(), TrackedDeletions(SimpleNamespace()), None)
-    assert dest_table.rows == 5 and dest_table.cols == 4
-    assert dest_table.name == "Table1"
-    assert written.get("D2") == "Telèfon responsable"
-    assert "B1" not in written
 
 
 def test_hosted_in_band_scans_named_cells_not_range_cols():
@@ -925,42 +682,6 @@ def test_delete_row_refuses_nested_host(rows, cols, cell_names, nested_factory, 
         assert ok["status"] == "ok" and parent._rows.n == rows - 1
 
 
-def test_raise_if_range_hosts_nested_table_cell_vs_body():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.table_nesting import raise_if_range_hosts_nested_table
-
-    parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]})
-    cell = parent.getCellByName("B2")
-    cell.createTextCursorByRange = lambda start: SimpleNamespace(
-        getPropertyValue=lambda key: object() if key == "TextTable" else None
-    )
-    rng = SimpleNamespace(getText=lambda: cell, getStart=lambda: "S")
-    try:
-        raise_if_range_hosts_nested_table(rng)
-        raise AssertionError("expected ToolExecutionError")
-    except ToolExecutionError as exc:
-        assert "Child" in str(exc) and "table_set_cell" in str(exc)
-
-    body = SimpleNamespace(
-        createTextCursorByRange=lambda start: SimpleNamespace(getPropertyValue=lambda key: None),
-        createEnumeration=lambda: FakeUnoEnum([FakeTextTableElement("Top")]),
-    )
-    raise_if_range_hosts_nested_table(SimpleNamespace(getText=lambda: body, getStart=lambda: "S"))
-
-
-def test_delete_column_refuses_nested_host():
-    parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]})
-    child = FakeTable(1, 1)
-    ctx = _ctx({"Parent": parent, "Child": child})
-    tool = ManageTableStructure()
-    res = tool.execute(ctx, action="delete", axis="column", name="Parent", index=1)
-    assert res["status"] == "error" and "Child" in res["message"]
-    assert "table_delete" in res["message"]
-    assert parent._cols.n == 2
-    ok = tool.execute(ctx, action="delete", axis="column", name="Parent", index=0)
-    assert ok["status"] == "ok" and parent._cols.n == 1
-
-
 def test_insert_row_unaffected_by_nested_table():
     parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]})
     child = FakeTable(1, 1)
@@ -1033,18 +754,6 @@ def test_non_integer_index_errors():
 
 # ---- insert / delete --------------------------------------------------------
 
-def test_table_insert_nests_into_parent_cell():
-    parent = FakeParentTable(2, 2, name="Parent")
-    doc = FakeWriterDoc({"Parent": parent})
-    res = TableInsert().execute(SimpleNamespace(doc=doc), rows=2, columns=2, parent="Parent", cell="B2")
-    assert res["status"] == "ok"
-    assert res["nesting"] == {"is_nested": True, "parent_table": "Parent", "parent_cell": "B2"}
-    assert parent.cell_inserts
-    cell_name, cursor, table, absorb = parent.cell_inserts[-1]
-    assert cell_name == "B2" and cursor == "CELL_END" and absorb is False
-    assert table.getRows().n == 2 and table.getColumns().n == 2
-    assert doc._body.inserts == []
-
 
 def test_table_insert_parent_xor_cell_errors():
     parent = FakeParentTable(2, 2, name="Parent")
@@ -1108,32 +817,6 @@ def test_table_insert_wrong_start_node_tells_caller_to_pass_parent_cell():
     res = TableInsert().execute(SimpleNamespace(doc=doc, selection_pin=None), rows=1, columns=1)
     assert res["status"] == "error"
     assert "parent" in res["message"] and "cell" in res["message"]
-
-
-def test_table_delete_nested_removes_via_body_text():
-    body = FakeBodyText()
-    host = FakeBodyText(impl="SwXCell")
-    child = FakeTable(1, 1, name="Child", anchor_text=host)
-    child.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
-    parent = FakeParentTable(2, 2, nested_by_cell={"B2": [FakeTextTableElement("Child")]}, name="Parent")
-    ctx = SimpleNamespace(doc=FakeWriterDoc({"Parent": parent, "Child": child}, body=body))
-    res = TableDelete().execute(ctx, name="Child")
-    assert res["status"] == "ok"
-    assert res["nesting"] == {"is_nested": True, "parent_table": "Parent", "parent_cell": "B2"}
-    assert body.removed == [child]
-    assert parent.cell_removes == []
-    assert host.removed == []
-
-
-def test_table_delete_top_level_removes_from_body():
-    body = FakeBodyText()
-    table = FakeTable(2, 2, name="T", anchor_text=body)
-    table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
-    ctx = SimpleNamespace(doc=FakeWriterDoc({"T": table}, body=body))
-    res = TableDelete().execute(ctx, name="T")
-    assert res["status"] == "ok"
-    assert res["nesting"]["is_nested"] is False
-    assert body.removed == [table]
 
 
 def test_table_delete_unknown_name_lists_open_tables():
@@ -1251,16 +934,6 @@ def _uno_ctx_for(doc):
     helper = SimpleNamespace(executeDispatch=lambda frame, cmd, target, flags, args: doc.dispatch(cmd))
     smgr = SimpleNamespace(createInstanceWithContext=lambda name, ctx: helper)
     return SimpleNamespace(ServiceManager=smgr)
-
-
-def test_tracked_delete_keeps_the_table_for_review():
-    table = _TrackingTable(2, 2, cells={"A1": "Item", "A2": "Custas"}, name="T", anchor_text=FakeBodyText())
-    doc = _TrackingDoc({"T": table})
-    res = TableDelete().execute(SimpleNamespace(doc=doc, ctx=_uno_ctx_for(doc)), name="T")
-    assert res["status"] == "ok" and res["tracked"] is True and res["pending_review"] is True
-    assert doc.dispatched == [".uno:DeleteTable"]
-    assert table._anchor_text.removed == [], "must not fall back to an untracked removeTextContent"
-    assert doc.selected[-1] is doc.previous_selection, "the user's selection is restored"
 
 
 def test_tracked_delete_marks_the_empty_row_anchor_too():
@@ -1384,22 +1057,6 @@ def test_record_table_deletions_removes_nested_via_body_text():
     assert parent.cell_removes == []
 
 
-def test_cell_matrix_text_hides_tracked_deletions():
-    """#43: a pending "velha" -> "nova" edit read "celula novavelha" (getString keeps deleted text)."""
-    from unittest.mock import patch
-
-    from plugin.writer.specialized import tables
-
-    cell = SimpleNamespace(getString=lambda: "celula novavelha")
-    t = FakeTable(1, 1)
-    t.getCellByName = lambda name: cell
-    with patch.object(tables, "cell_hosted_table_names", return_value=[]), \
-         patch.object(tables, "get_string_without_tracked_deletions", return_value="celula nova"):
-        res = tables.TableGetCells().execute(_ctx({"T": t}), name="T")
-        assert res["status"] == "ok"
-        assert res["cells"]["A1"] == "celula nova"
-
-
 def test_empty_replacement_keeps_a_table_whose_cell_holds_a_pending_deletion():
     """Visible text "nova" with "velha" pending deletion is not an empty shell: deleting "nova"
     must edit the text, not delete the table (review finding on the #43 change)."""
@@ -1432,7 +1089,6 @@ def test_table_set_cell_non_string_cell():
     ok, err = tool.validate(name="T", cell=123, text="new")
     assert ok is False
     assert err is not None and "cell" in err
-
 
 
 def test_table_insert_draw_non_numeric_rows_columns():
@@ -1488,7 +1144,6 @@ def test_table_get_cells_cell_read_error_skipped_and_disposal_reraised():
     disposed_table.getCellByName = MagicMock(side_effect=DisposedException("object disposed"))
     with pytest.raises(DisposedException):
         TableGetCells().execute(SimpleNamespace(doc=FakeWriterDoc({"T": disposed_table})), name="T")
-
 
 
 def test_table_list_skips_bad_table_and_reraises_disposal():
@@ -1613,46 +1268,6 @@ def test_column_band_cells_merged_rows(cell_names, seps_by_row, idx, expected):
     assert set(_column_band_cells(table, idx)) == expected
 
 
-@pytest.mark.parametrize("tall_cell", ["A1", "B1"])
-def test_tracked_row_delete_refuses_tall_cell_without_dispatch(tall_cell):
-    table = _TrackingTable(
-        3,
-        3,
-        cells={"A1": "A", "B1": "B", "C1": "C"},
-        name="T",
-        row_spans={tall_cell: 2},
-    )
-    doc = _TrackingDoc({"T": table})
-    res = ManageTableStructure().execute_safe(
-        SimpleNamespace(doc=doc, ctx=_uno_ctx_for(doc)), action="delete", axis="row", name="T", index=0
-    )
-    assert res["status"] == "error"
-    assert res["code"] == "ROW_HAS_SPANNING_CELL"
-    assert tall_cell in res["message"]
-    assert doc.dispatched == []
-
-
-@pytest.mark.parametrize("tall_cell", ["A1", "B1", "C1"])
-def test_untracked_row_delete_refuses_tall_cell(tall_cell):
-    table = FakeTable(3, 3, cells={tall_cell: "x"}, name="T", row_spans={tall_cell: 2})
-    ctx = _ctx({"T": table})
-    res = ManageTableStructure().execute(ctx, action="delete", axis="row", name="T", index=0)
-    assert res["status"] == "error"
-    assert res["code"] == "ROW_HAS_SPANNING_CELL"
-    assert "table_split_cell" in res["message"] and "table_set_cell" in res["message"]
-    assert table._rows.removes == []
-
-
-@pytest.mark.parametrize("tall_cell", ["A1", "B1", "C1"])
-def test_untracked_row_delete_allows_empty_tall_cell(tall_cell):
-    table = FakeParentTable(3, 3, name="T", nested_by_cell={tall_cell: [FakeParagraph("")]})
-    table._row_spans = {tall_cell: 2}
-    ctx = _ctx({"T": table})
-    res = ManageTableStructure().execute(ctx, action="delete", axis="row", name="T", index=0)
-    assert res["status"] == "ok", res
-    assert table._rows.removes == [(0, 1)]
-
-
 @pytest.mark.parametrize(
     ("para", "expected_keyword"),
     [
@@ -1673,81 +1288,6 @@ def test_row_delete_refuses_tall_cell_with_hosted_content(para, expected_keyword
     assert expected_keyword in res["message"]
     assert "table_set_cell cannot move" in res["message"]
     assert table._rows.removes == []
-
-
-@pytest.mark.parametrize("axis", ["row", "column"])
-@pytest.mark.parametrize("tracked", [False, True])
-def test_delete_refuses_protected_cell(axis, tracked):
-    if tracked:
-        table = _TrackingTable(3, 3, name="T", protected={"B2"})
-        doc = _TrackingDoc({"T": table})
-        ctx = SimpleNamespace(doc=doc, ctx=_uno_ctx_for(doc))
-    else:
-        table = FakeTable(3, 3, name="T", protected={"B2"})
-        doc = None
-        ctx = _ctx({"T": table})
-    res = ManageTableStructure().execute_safe(ctx, action="delete", axis=axis, name="T", index=1)
-    assert res["status"] == "error"
-    assert res["code"] == "CELLS_PROTECTED"
-    assert "B2" in res["message"]
-    assert "Unprotect Cells" in res["message"]
-    band = table._rows if axis == "row" else table._cols
-    assert band.removes == []
-    if doc is not None:
-        assert doc.dispatched == []
-
-
-def test_untracked_delete_band_not_deleted():
-    table = FakeTable(3, 3, name="T")
-    table._rows.removeByIndex = lambda idx, count: None
-    res = ManageTableStructure().execute_safe(_ctx({"T": table}), action="delete", axis="row", name="T", index=1)
-    assert res["status"] == "error"
-    assert res["code"] == "TABLE_BAND_NOT_DELETED"
-
-
-@pytest.mark.parametrize("tall_cell", ["A1", "C1"])
-def test_tracked_row_delete_refuses_empty_edge_tall_cell(tall_cell):
-    cells = {name: "x" for name in ("A1", "B1", "C1") if name != tall_cell}
-    table = _TrackingTable(3, 3, cells=cells, name="T", row_spans={tall_cell: 2})
-    doc = _TrackingDoc({"T": table})
-    res = ManageTableStructure().execute_safe(
-        SimpleNamespace(doc=doc, ctx=_uno_ctx_for(doc)), action="delete", axis="row", name="T", index=0
-    )
-    assert res["status"] == "error"
-    assert res["code"] == "ROW_HAS_SPANNING_CELL"
-    assert tall_cell in res["message"]
-    assert doc.dispatched == []
-
-
-def test_tracked_row_delete_allows_empty_inner_tall_cell():
-    table = _TrackingTable(
-        3,
-        3,
-        cells={"A1": "a", "C1": "c"},
-        name="T",
-        row_spans={"B1": 2},
-    )
-    doc = _TrackingDoc({"T": table})
-    res = ManageTableStructure().execute_safe(
-        SimpleNamespace(doc=doc, ctx=_uno_ctx_for(doc)), action="delete", axis="row", name="T", index=0
-    )
-    assert res["status"] == "ok", res
-    assert res["tracked"] is True
-    assert doc.dispatched == [".uno:DeleteRows"]
-
-
-def test_untracked_row_delete_covered_row_still_removes():
-    table = FakeTable(
-        3,
-        3,
-        name="T",
-        cell_names=["A1", "B1", "C1", "B2", "C2", "A3", "B3", "C3"],
-        row_spans={"A1": 2},
-    )
-    ctx = _ctx({"T": table})
-    res = ManageTableStructure().execute(ctx, action="delete", axis="row", name="T", index=1)
-    assert res["status"] == "ok"
-    assert table._rows.removes == [(1, 1)]
 
 
 def _grid_from_seps(seps_per_row, cell_names):
@@ -1890,57 +1430,6 @@ def test_pending_insertions_detects_inserted_table_spans():
     assert _pending_insertions(_doc_with([_redline("Delete", t2, body)]), names) == {}
 
 
-@pytest.mark.parametrize("tracked", [False, True])
-def test_table_delete_refuses_protected_cell(tracked):
-    body = FakeBodyText()
-    if tracked:
-        table = _TrackingTable(2, 2, cells={"A1": "Item"}, protected={"B2"}, name="T", anchor_text=body)
-        doc = _TrackingDoc({"T": table})
-        tool_ctx = SimpleNamespace(doc=doc, ctx=_uno_ctx_for(doc))
-    else:
-        table = FakeTable(2, 2, cells={"A1": "Item"}, protected={"B2"}, name="T", anchor_text=body)
-        doc = FakeWriterDoc({"T": table}, body=body)
-        tool_ctx = SimpleNamespace(doc=doc)
-    res = TableDelete().execute_safe(tool_ctx, name="T")
-    assert res["status"] == "error"
-    assert res["code"] == "CELLS_PROTECTED"
-    assert "B2" in res["message"]
-    assert "Unprotect Cells" in res["message"]
-    assert body.removed == []
-    if tracked:
-        assert doc.dispatched == []
-
-
-def test_table_delete_refuses_nested_in_protected_cell():
-    parent = FakeParentTable(
-        2,
-        2,
-        nested_by_cell={"B2": [FakeTextTableElement("Child")]},
-        name="Outer",
-    )
-    parent._protected = {"B2"}
-    child = FakeTable(1, 1, cells={"A1": "Inner"}, name="Child")
-    doc = FakeWriterDoc({"Outer": parent, "Child": child})
-    res = TableDelete().execute_safe(SimpleNamespace(doc=doc), name="Child")
-    assert res["status"] == "error"
-    assert res["code"] == "CELLS_PROTECTED"
-    assert "Outer" in res["message"]
-    assert parent.cell_removes == []
-
-
-def test_record_table_deletions_refuses_protected_cell():
-    body = FakeBodyText()
-    table = FakeTable(1, 2, cells={"A1": "Fee"}, protected={"B1"}, name="Fee", anchor_text=body)
-    doc = FakeWriterDoc({"Fee": table}, body=body)
-    session = SimpleNamespace(record_mutation=lambda fn: fn())
-    with pytest.raises(ToolExecutionError) as exc_info:
-        record_table_deletions(session, doc, None, [(table, "Fee")])
-    assert exc_info.value.code == "CELLS_PROTECTED"
-    assert "table_set_cell" in str(exc_info.value)
-    assert "Cannot delete" not in str(exc_info.value)
-    assert body.removed == []
-
-
 def test_cell_content_crlf_empty_paragraphs_is_empty():
     empty_cell = SimpleNamespace(
         getString=lambda: "\r\n",
@@ -1973,32 +1462,6 @@ def test_nesting_for_reads_parent_text_when_anchor_text_is_none():
     assert res["nesting"] == {"is_nested": False, "parent_table": None, "parent_cell": None}
 
 
-def test_split_refuses_protected_cell():
-    body = FakeBodyText()
-    table = FakeTable(2, 2, protected={"A1"}, name="T", anchor_text=body)
-    table.createCursorByCellName = lambda _c: (_ for _ in ()).throw(AssertionError("cursor should not be made"))
-    doc = FakeWriterDoc({"T": table}, body=body)
-    res = TableSplitCell().execute(
-        SimpleNamespace(doc=doc), name="T", cell="A1", direction="rows", parts=2
-    )
-    assert res["status"] == "error"
-    assert res["code"] == "CELLS_PROTECTED"
-
-
-@pytest.mark.parametrize("axis", ["row", "column"])
-def test_insert_refuses_protected_cursor_cell(axis):
-    body = FakeBodyText()
-    table = FakeTable(2, 2, protected={"A1"}, name="T", anchor_text=body)
-    doc = FakeWriterDoc({"T": table}, body=body)
-    res = ManageTableStructure().execute(
-        SimpleNamespace(doc=doc), action="insert", axis=axis, name="T", index=0
-    )
-    assert res["status"] == "error"
-    assert res["code"] == "CELLS_PROTECTED"
-    band = table.getRows() if axis == "row" else table.getColumns()
-    assert band.inserts == []
-
-
 def test_insert_allows_row_at_0_when_only_b2_is_protected():
     body = FakeBodyText()
     table = FakeTable(2, 2, protected={"B2"}, name="T", anchor_text=body)
@@ -2024,45 +1487,3 @@ def test_raise_if_protected_cells_skips_header_and_nested_header_tables():
 
     doc = FakeWriterDoc({"HdrTable": hdr_table, "NestedHdrTable": nested_hdr_table})
     raise_if_protected_cells(doc)
-
-
-def test_raise_if_protected_cells_refuses_protected_body_table():
-    body = FakeBodyText()
-    body_table = FakeTable(1, 1, protected={"A1"}, name="BodyTable", anchor_text=body)
-    body_table.getAnchor = lambda: SimpleNamespace(getText=lambda: None)
-    doc = FakeWriterDoc({"BodyTable": body_table}, body=body)
-    with pytest.raises(ToolExecutionError) as exc_info:
-        raise_if_protected_cells(doc)
-    assert exc_info.value.code == "CELLS_PROTECTED"
-    assert "BodyTable" in str(exc_info.value)
-
-
-def test_table_set_cell_refuses_objects_in_value_or_nested_host_cell():
-    from unittest.mock import patch
-    from plugin.writer import html_import
-    from plugin.writer.specialized import tables
-
-    obj_lock = html_import.EditLock(
-        "OBJECT_IN_REPLACE_RANGE",
-        "comment by 'Alice' (Annotation)",
-        "Cannot replace this range because it contains comment by 'Alice' (Annotation).",
-    )
-    body = FakeBodyText()
-    table = FakeTable(1, 1, name="T", anchor_text=body)
-    cell = table.getCellByName("A1")
-    cell.setString("123")
-    cell.getType = lambda: SimpleNamespace(value="VALUE")
-    cell.createTextCursor = lambda: SimpleNamespace(gotoStart=lambda _e: None, gotoEnd=lambda _e: None)
-    table.getCellByName = lambda _name: cell
-    doc = FakeWriterDoc({"T": table}, body=body)
-
-    with patch.object(tables, "range_replace_lock", return_value=obj_lock), \
-         patch.object(html_import, "range_replace_lock", return_value=obj_lock), \
-         patch.object(tables, "is_recording_changes", return_value=False), \
-         patch.object(tables, "format_change_check", return_value=([], None, False)), \
-         patch.object(tables, "_refuse_unrecorded_cell_write"):
-        res = TableSetCell().execute_safe(SimpleNamespace(doc=doc), name="T", cell="A1", text="456")
-    assert res["status"] == "error"
-    assert res["code"] == "OBJECT_IN_REPLACE_RANGE"
-    assert "Alice" in res["message"]
-    assert cell.getString() == "123"

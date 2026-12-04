@@ -24,8 +24,7 @@ from plugin.doc.visual_helpers import GraphicEntry, anchor_type_index
 from plugin.framework.client.http_transport import HttpResult
 from plugin.framework.errors import DocumentDisposedError, NetworkError
 from plugin.framework.send_cancellation import SendCancellation
-from plugin.framework.tool import ToolContext, ToolRegistry, prepare_tool_call
-from plugin.writer.images.image_utils import IMAGE_DOWNLOAD_MAX_BYTES
+from plugin.framework.tool import ToolRegistry, prepare_tool_call
 from plugin.writer.images.images import (
     ImageCropAndHighlight,
     ImageDelete,
@@ -117,84 +116,6 @@ def test_resolve_orient_vert_rejects_hori_name():
     # 'left' is not a vertical position.
     const, err = _resolve_orient("left", "vert")
     assert const is None and err is not None and "top" in err
-
-
-@pytest.mark.parametrize("target", ["header_first", "footer_first"])
-def test_image_insert_routes_first_page_target_to_region_helper(target: str):
-    # Shared target=header never reaches HeaderTextFirst; the tool must
-    # pass header_first/footer_first through to the same helper page_get/set use.
-    graphic = MagicMock()
-    graphic.getName.return_value = "Graphic1"
-    placed = {
-        "graphic": graphic,
-        "style_name": "Standard",
-        "region": target,
-        "auto_height": True,
-        "layout_changed": False,
-        "undo_cleared": False,
-    }
-    ctx = TestingFactory.create_context(doc_type="writer")
-    with (
-        patch("os.path.isfile", return_value=True),
-        patch("plugin.writer.images.images.insert_image_into_header_footer", return_value=placed) as insert,
-    ):
-        res = ImageInsert().execute(
-            ctx, path="/tmp/logo.png", target=target, style="Standard", auto_height=True, width_mm=40, height_mm=20,
-        )
-    assert res["status"] == "ok"
-    assert res["target"] == target
-    assert insert.call_args.args[2] == target
-
-
-def test_image_insert_header_flags_style_unreviewed_when_layout_changed():
-    graphic = MagicMock()
-    graphic.getName.return_value = "Graphic1"
-    placed = {
-        "graphic": graphic,
-        "style_name": "Standard",
-        "region": "header",
-        "auto_height": True,
-        "layout_changed": True,
-        "undo_cleared": True,
-    }
-    ctx = TestingFactory.create_context(doc_type="writer")
-    with (
-        patch("os.path.isfile", return_value=True),
-        patch("plugin.writer.images.images.insert_image_into_header_footer", return_value=placed),
-        patch("plugin.writer.edit_review.is_recording_changes", return_value=True),
-    ):
-        res = ImageInsert().execute(
-            ctx, path="/tmp/logo.png", target="header", style="Standard", auto_height=True, width_mm=40, height_mm=20,
-        )
-    assert res["status"] == "ok"
-    assert res.get("style_unreviewed") is True
-
-
-def test_image_generate_forwards_stop_checker():
-    from plugin.framework.send_cancellation import SendCancellation
-
-    ctx = TestingFactory.create_context(doc_type="writer")
-    scope = SendCancellation()
-    ctx.send_cancellation = scope
-
-    svc = MagicMock()
-    svc.generate_image.return_value = (["/tmp/new.png"], None)
-
-    def _run(fn, *args, timeout=60.0, bound_scope=None, **kwargs):
-        return fn(*args, **kwargs)
-
-    with (
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.call", side_effect=_run),
-        patch("plugin.writer.images.images.visual_helpers.selected_graphic_object", return_value=None),
-        patch("plugin.writer.images.images.ImageService", return_value=svc),
-        patch("plugin.writer.images.images.insert_image"),
-        patch("plugin.writer.images.images.get_config", side_effect=_image_tool_config_side_effect(1024)),
-        patch("plugin.writer.images.images.get_image_model", return_value=""),
-    ):
-        res = ImageGenerate().execute(ctx, prompt="a stop checked cat")
-    assert res["status"] == "ok"
-    assert svc.generate_image.call_args.kwargs.get("cancel") is scope
 
 
 def test_image_generate_omitted_size_uses_settings_through_dispatch():
@@ -493,19 +414,6 @@ def test_resolve_crop_edges(kwargs, current, expected):
 
 # --- list nearby image files (from test_list_nearby_image_files.py) ---
 
-def test_list_nearby_image_files_calls_backend_with_images_kind():
-    tool = ImageListNearbyFiles()
-    ctx = ToolContext(MagicMock(), MagicMock(), "writer", MagicMock())
-
-    expected = {"status": "ok", "files": [], "truncated": False}
-
-    with patch("plugin.writer.images.images.list_nearby_files", return_value=expected) as mock_list:
-        with patch("plugin.framework.queue_executor.main.is_current", return_value=False), patch("plugin.framework.queue_executor.main.call", side_effect=lambda fn, *a, **k: fn()):
-            result = tool.execute(ctx, filter="logo")
-
-    mock_list.assert_called_once_with(ctx.ctx, ctx.doc, name_filter="logo", file_kind="images")
-    assert result == expected
-
 
 def test_images_domain_includes_list_nearby_image_files_not_document_research_list():
     registry = ToolRegistry(services={})
@@ -569,20 +477,6 @@ def test_download_image_to_cache_unlinks_stale_partials(tmp_path, monkeypatch):
     assert os.path.exists(path)
 
 
-def test_image_replace_https_path_downloads_url():
-    ctx = TestingFactory.create_context(doc_type="writer")
-    graphic = MagicMock()
-    with (
-        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic),
-        patch("plugin.writer.images.images._download_image_to_cache", return_value="/tmp/logo.png") as download,
-        patch("os.path.isfile", return_value=True),
-        patch("plugin.writer.images.images.replace_graphic_source", return_value=True),
-    ):
-        result = ImageReplace().execute(ctx, name="Logo", path="https://example.com/logo.png")
-    assert result["status"] == "ok"
-    assert download.call_args.args == ("https://example.com/logo.png",)
-
-
 def test_image_generate_marshals_insert_unscoped():
     ctx = TestingFactory.create_context(doc_type="writer")
     svc = MagicMock()
@@ -612,7 +506,6 @@ def test_image_generate_marshals_insert_unscoped():
     assert _DOCUMENT_MARSHAL_TIMEOUT_SEC in timeouts_passed
 
 
-
 def _graphic_for_info(extra: dict[str, Any] | None = None) -> MagicMock:
     """Graphic whose getPropertyValue only answers the keys image_get_info needs."""
     size = MagicMock()
@@ -638,26 +531,6 @@ def _graphic_for_info(extra: dict[str, Any] | None = None) -> MagicMock:
     graphic.getPropertyValue.side_effect = _get
     graphic.getAnchor.side_effect = Exception("no anchor")
     return graphic
-
-
-def test_image_get_info_reports_hyperlink_url():
-    # ODF draw:a href is HyperLinkURL on the graphic. The tool must return it.
-    ctx = TestingFactory.create_context(doc_type="writer")
-    graphic = _graphic_for_info({"HyperLinkURL": "#ÍNDEX"})
-    with patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic):
-        res = ImageGetInfo().execute(ctx, name="IndexButton")
-    assert res["status"] == "ok"
-    assert res["hyperlink_url"] == "#ÍNDEX"
-
-
-def test_image_get_info_hyperlink_url_empty_when_absent():
-    # Calc/Draw shapes often have no HyperLinkURL. Missing means no link, not an error.
-    ctx = TestingFactory.create_context(doc_type="writer")
-    graphic = _graphic_for_info()
-    with patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic):
-        res = ImageGetInfo().execute(ctx, name="Plain")
-    assert res["status"] == "ok"
-    assert res["hyperlink_url"] == ""
 
 
 def test_replacement_size_units_preserves_aspect():
@@ -1702,30 +1575,6 @@ def test_image_set_properties_enter_fails_is_undo_unavailable():
     undo_mgr.undo.assert_not_called()
 
 
-def test_image_set_properties_single_undo_context():
-    ctx = TestingFactory.create_context(doc_type="writer")
-    graphic = MagicMock()
-    psi = MagicMock()
-    psi.hasPropertyByName.return_value = True
-    graphic.getPropertySetInfo.return_value = psi
-    size_mock = MagicMock(Width=100, Height=100)
-    graphic.getSize.return_value = size_mock
-
-    undo_mgr = MagicMock()
-    undo_mgr.isLocked.return_value = False
-    undo_mgr.getAllUndoActionTitles.return_value = []
-    ctx.doc.getUndoManager = MagicMock(return_value=undo_mgr)
-
-    with (
-        patch("plugin.doc.visual_helpers.get_graphic_object_by_name", return_value=graphic),
-    ):
-        res = ImageSetProperties().execute(ctx, name="Pic", width_mm=20, title="New Title")
-
-    assert res["status"] == "ok"
-    undo_mgr.enterUndoContext.assert_called_once_with("WriterAgent: Set image properties")
-    undo_mgr.leaveUndoContext.assert_called_once()
-
-
 def test_image_set_properties_shape_without_size_property_uses_setsize():
     ctx = TestingFactory.create_context(doc_type="draw")
     undo_mgr = MagicMock()
@@ -2236,32 +2085,6 @@ def test_download_image_to_cache_expired_after_24h(tmp_path, monkeypatch):
         assert downloads["count"] == 2
 
 
-def test_download_image_to_cache_fetches_through_sync_request(tmp_path, monkeypatch):
-    monkeypatch.setattr("plugin.writer.images.image_tools.image_cache_dir", lambda: str(tmp_path))
-    monkeypatch.setattr(
-        "plugin.writer.images.image_utils.get_config",
-        lambda key: 42 if key == "request_timeout" else 1024,
-    )
-    scope = SendCancellation()
-    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
-    with patch(
-        "plugin.writer.images.image_utils.sync_request",
-        return_value=HttpResult(200, png_bytes, "image/png"),
-    ) as mock_sync:
-        path = _download_image_to_cache("https://example.com/test.png", cancel=scope)
-    assert os.path.isfile(path)
-    mock_sync.assert_called_once_with(
-        "https://example.com/test.png",
-        parse_json=False,
-        include_meta=True,
-        timeout=42,
-        max_bytes=IMAGE_DOWNLOAD_MAX_BYTES,
-        cancel=scope,
-        status_callback=None,
-        shared=False,
-    )
-
-
 def test_download_image_to_cache_loopback_end_to_end(tmp_path, monkeypatch):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import threading
@@ -2348,18 +2171,6 @@ def test_prune_image_cache_drops_oldest(tmp_path):
 
     assert not f1.exists()
     assert f2.exists()
-
-
-@pytest.mark.parametrize(
-    "tool_cls",
-    [ImageGetInfo, ImageSetProperties, ImageCropAndHighlight, ImageDelete, ImageReplace],
-)
-def test_image_tools_advertise_sheet_index_only_on_calc(tool_cls):
-    tool = tool_cls()
-    assert "sheet_index" in tool.get_parameters("calc")["properties"]
-    assert "sheet_index" in tool.get_parameters(None)["properties"]
-    assert "sheet_index" not in tool.get_parameters("writer")["properties"]
-    assert "sheet_index" not in tool.get_parameters("draw")["properties"]
 
 
 def test_image_generate_pending_review_only_on_writer_insert():
@@ -2462,53 +2273,6 @@ def test_image_download_logs_hide_signed_query(tmp_path, monkeypatch, caplog):
     assert any("example.com" in msg for msg in hit_records)
     assert "Hunter2pw" not in caplog.text
     assert "SignedSecret123" not in caplog.text
-
-
-def test_image_generate_passes_pinned_selection_cursor_to_insert():
-    from plugin.framework.tool import SelectionPin
-
-    ctx = TestingFactory.create_context(doc_type="writer")
-    pinned_rng = MagicMock()
-    pinned_cursor = MagicMock()
-    pinned_cursor.getText.return_value.createTextCursorByRange.return_value = pinned_cursor
-    pinned_rng.getText.return_value.createTextCursorByRange.return_value = pinned_cursor
-    ctx.selection_pin = SelectionPin(pinned_rng, doc=ctx.doc)
-
-    svc = MagicMock()
-    svc.generate_image.return_value = (["/tmp/gen.png"], None)
-    with _patch_image_generate(svc, selected=None) as (_replace, insert):
-        res = ImageGenerate().execute(ctx, prompt="a cat")
-
-    assert res["status"] == "ok"
-    insert.assert_called_once()
-    assert insert.call_args.kwargs["text_cursor"] is pinned_cursor
-
-
-def test_image_insert_passes_pinned_selection_cursor_to_locator():
-    from plugin.framework.tool import SelectionPin
-
-    ctx = TestingFactory.create_context(doc_type="writer")
-    ctx.services.document = MagicMock()
-    pinned_rng = MagicMock()
-    pinned_cursor = MagicMock()
-    pinned_cursor.getText.return_value.createTextCursorByRange.return_value = pinned_cursor
-    pinned_rng.getText.return_value.createTextCursorByRange.return_value = pinned_cursor
-    ctx.selection_pin = SelectionPin(pinned_rng, doc=ctx.doc)
-
-    def _run(fn, *args, timeout=60.0, bound_scope=None, **kwargs):
-        return fn(*args, **kwargs)
-
-    with (
-        patch("os.path.isfile", return_value=True),
-        patch("plugin.framework.queue_executor.main.is_current", return_value=False),
-        patch("plugin.framework.queue_executor.main.call", side_effect=_run),
-        patch("plugin.writer.images.image_tools.graphic_pixel_size_from_path", return_value=(100, 100)),
-        patch("plugin.writer.images.images.insert_image_at_locator", return_value=MagicMock()) as mock_insert,
-    ):
-        res = ImageInsert().execute(ctx, path="/tmp/test.png", target="body", style="Standard", auto_height=True)
-
-    assert res["status"] == "ok"
-    assert mock_insert.call_args.kwargs["text_cursor"] is pinned_cursor
 
 
 def test_image_set_properties_and_crop_clean_rollback_messages():

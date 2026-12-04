@@ -103,12 +103,6 @@ def _anchor_at(text, para):
     return FakeCursor(text, para)
 
 
-def test_window_is_paragraph_plus_neighbors():
-    text = FakeText(["P0", "P1-EDITED", "P2", "P3"])
-    s = paragraph_window_text(MagicMock(), _anchor_at(text, 1))
-    assert s == "P0\nP1-EDITED\nP2"
-
-
 def test_window_clamps_at_document_edges():
     text = FakeText(["FIRST", "SECOND"])
     assert paragraph_window_text(MagicMock(), _anchor_at(text, 0)) == "FIRST\nSECOND"

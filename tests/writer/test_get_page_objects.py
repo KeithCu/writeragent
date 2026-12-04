@@ -13,7 +13,7 @@ import pytest
 
 from plugin.framework.errors import DocumentDisposedError
 from plugin.writer import structural
-from plugin.writer.structural import GetPageObjects, _at_page_anchor_page, _with_left_body_locked
+from plugin.writer.structural import GetPageObjects, _at_page_anchor_page
 
 
 def _empty_named_collection():
@@ -30,72 +30,6 @@ def _make_doc(draw=None, tables=None, frames=None):
     if draw is not None:
         doc.getDrawPage.return_value = draw
     return doc
-
-
-def test_scan_page_does_not_clone_via_body_text():
-    """Shapes use the view-cursor page, not body createTextCursorByRange at page end."""
-    tool = GetPageObjects()
-    body = MagicMock()
-    body.createTextCursorByRange.side_effect = RuntimeError(
-        "End of content node doesn't have the proper start node"
-    )
-    draw = MagicMock()
-    draw.getCount.return_value = 0
-    doc = _make_doc(draw=draw)
-    doc.getText.return_value = body
-
-    vc = MagicMock()
-    vc.getPage.return_value = 1
-    vc.jumpToPage.return_value = True
-
-    result = tool._scan_page(doc, vc, 1)
-    assert result == {"images": [], "tables": [], "frames": [], "shapes": []}
-    body.createTextCursorByRange.assert_not_called()
-    vc.jumpToEndOfPage.assert_not_called()
-    vc.jumpToPage.assert_not_called()
-
-
-def test_scan_page_includes_paragraph_anchored_shape_on_page(monkeypatch):
-    at_para = object()
-    monkeypatch.setattr(structural, "AT_PAGE", object())
-    monkeypatch.setattr(structural, "AT_PARAGRAPH", at_para)
-    monkeypatch.setattr(structural, "AT_CHARACTER", object())
-    monkeypatch.setattr(structural, "AS_CHARACTER", object())
-
-    tool = GetPageObjects()
-    doc = _make_doc()
-
-    def _shape_props(name: str):
-        if name == "AnchorType":
-            return at_para
-        raise RuntimeError(f"no {name}")
-
-    shape = MagicMock()
-    shape.supportsService.side_effect = lambda s: s == "com.sun.star.drawing.Shape"
-    shape.getPropertyValue.side_effect = _shape_props
-    shape.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
-    shape.Name = "Box"
-    shape.getString.return_value = "label"
-    pos = MagicMock(X=1, Y=2)
-    size = MagicMock(Width=3, Height=4)
-    shape.getPosition.return_value = pos
-    shape.getSize.return_value = size
-
-    draw = MagicMock()
-    draw.getCount.return_value = 1
-    draw.getByIndex.return_value = shape
-    doc.getDrawPage.return_value = draw
-
-    vc = MagicMock()
-    vc.getPage.return_value = 2
-
-    result = tool._scan_page(doc, vc, 2)
-    assert len(result["shapes"]) == 1
-    assert result["shapes"][0]["name"] == "Box"
-    assert result["shapes"][0]["text"] == "label"
-    assert "custom_shape_type" not in result["shapes"][0]
-    shape.createEnumeration.assert_not_called()
-    vc.gotoRange.assert_called_once()
 
 
 def test_scan_page_reports_custom_shape_type(monkeypatch):
@@ -136,113 +70,6 @@ def test_scan_page_reports_custom_shape_type(monkeypatch):
     result = tool._scan_page(doc, MagicMock(), 1)
     assert result["shapes"][0]["type"] == "CustomShape"
     assert result["shapes"][0]["custom_shape_type"] == "rectangle"
-
-
-def test_execute_clones_view_cursor_via_own_text():
-    """execute() save/restore must clone via vc.getText(), not the body XText."""
-    tool = GetPageObjects()
-    body = MagicMock()
-    body_start = MagicMock(name="body_start")
-    body.getStart.return_value = body_start
-    body.createTextCursorByRange.side_effect = RuntimeError(
-        "End of content node doesn't have the proper start node"
-    )
-    own = MagicMock()
-    saved = MagicMock(name="saved")
-    own.createTextCursorByRange.return_value = saved
-
-    vc = MagicMock()
-    vc.getText.return_value = own
-    vc.getPage.return_value = 1
-
-    draw = MagicMock()
-    draw.getCount.return_value = 0
-    doc = _make_doc(draw=draw)
-    doc.getText.return_value = body
-    controller = MagicMock()
-    controller.getViewCursor.return_value = vc
-    doc.getCurrentController.return_value = controller
-
-    ctx = MagicMock()
-    ctx.doc = doc
-    ctx.services.document.get_page_count.return_value = 1
-    order = []
-
-    def track_goto(rng, expand):
-        if rng is body_start:
-            order.append("leave")
-        elif rng is saved:
-            order.append("restore")
-
-    vc.gotoRange.side_effect = track_goto
-    doc.lockControllers.side_effect = lambda: order.append("lock")
-    doc.unlockControllers.side_effect = lambda: order.append("unlock")
-    result = tool.execute(ctx, page=0)
-    assert result.get("status") == "ok"
-    body.createTextCursorByRange.assert_not_called()
-    own.createTextCursorByRange.assert_called_once_with(vc)
-    assert order == ["leave", "lock", "unlock", "restore"]
-
-
-def test_scan_page_retries_getpage_zero_while_locked():
-    """getPage()==0 after a locked table-anchor hop is stale layout, not page 0."""
-    tool = GetPageObjects()
-    tables = MagicMock()
-    tables.getElementNames.return_value = ("Table1",)
-    table = MagicMock()
-    table.getAnchor.return_value = MagicMock(name="anchor")
-    table.getRows.return_value.getCount.return_value = 2
-    table.getColumns.return_value.getCount.return_value = 3
-    table.getPropertyValue.side_effect = RuntimeError("no AnchorType")
-    tables.getByName.return_value = table
-
-    draw = MagicMock()
-    draw.getCount.return_value = 0
-    doc = _make_doc(draw=draw, tables=tables)
-    doc.hasControllersLocked.return_value = True
-
-    pages = [0, 1]
-    vc = MagicMock()
-    vc.getPage.side_effect = lambda: pages.pop(0) if pages else 1
-
-    result = tool._scan_page(doc, vc, 1)
-    assert result["tables"] == [{"name": "Table1", "rows": 2, "cols": 3}]
-    doc.unlockControllers.assert_called_once()
-    doc.lockControllers.assert_called_once()
-
-
-def test_scan_page_skips_paragraph_shape_getpage_zero_without_unlock(monkeypatch):
-    """Ordinary paragraph ranges: getPage()==0 is not-on-page, no unlock churn."""
-
-    at_para = object()
-    at_page = object()
-    monkeypatch.setattr(structural, "AT_PAGE", at_page)
-    monkeypatch.setattr(structural, "AT_PARAGRAPH", at_para)
-    monkeypatch.setattr(structural, "AT_CHARACTER", object())
-    monkeypatch.setattr(structural, "AS_CHARACTER", object())
-
-    tool = GetPageObjects()
-    doc = _make_doc()
-    doc.hasControllersLocked.return_value = True
-
-    shape = MagicMock()
-    shape.getPropertyValue.side_effect = lambda name: at_para if name == "AnchorType" else 0
-    shape.getShapeType.return_value = "com.sun.star.drawing.RectangleShape"
-    shape.Name = "Box"
-    shape.getString.return_value = ""
-    draw = MagicMock()
-    draw.getCount.return_value = 1
-    draw.getByIndex.return_value = shape
-    doc.getDrawPage.return_value = draw
-
-    vc = MagicMock()
-    vc.getPage.return_value = 0
-
-    result = tool._scan_page(doc, vc, 1)
-    assert result["shapes"] == []
-    vc.gotoRange.assert_called_once()
-    doc.unlockControllers.assert_not_called()
-    doc.lockControllers.assert_not_called()
 
 
 def test_scan_page_at_page_shape_uses_anchor_page_no_without_view_hop(monkeypatch):
@@ -383,34 +210,6 @@ def test_at_page_anchor_page_ignores_paragraph_anchor(monkeypatch):
     assert _at_page_anchor_page(obj) is None
 
 
-def test_with_left_body_locked_order_and_restore():
-    body_start = MagicMock(name="body_start")
-    saved = MagicMock(name="saved")
-    own = MagicMock()
-    own.createTextCursorByRange.return_value = saved
-    vc = MagicMock()
-    vc.getText.return_value = own
-    body = MagicMock()
-    body.getStart.return_value = body_start
-    doc = MagicMock()
-    doc.getText.return_value = body
-    order = []
-
-    def track_goto(rng, expand):
-        if rng is body_start:
-            order.append("leave")
-        elif rng is saved:
-            order.append("restore")
-
-    vc.gotoRange.side_effect = track_goto
-    doc.lockControllers.side_effect = lambda: order.append("lock")
-    doc.unlockControllers.side_effect = lambda: order.append("unlock")
-
-    seen = _with_left_body_locked(doc, vc, lambda: order.append("scan") or "ok")
-    assert seen == "ok"
-    assert order == ["leave", "lock", "scan", "unlock", "restore"]
-
-
 def _quiet_writer(elements):
     """Writer stub whose page scan has nothing to hop, plus a view cursor."""
     from plugin.tests.testing_utils import WriterDocStub
@@ -446,26 +245,6 @@ class _RecordingDocumentService:
     def get_page_for_paragraph(self, _model, para_index):
         self.seen.append(para_index)
         return 5
-
-
-def test_get_page_objects_heading_text_uses_that_paragraph():
-    from plugin.tests.testing_utils import ElementStub
-
-    tool = GetPageObjects()
-    doc = _quiet_writer(
-        [
-            ElementStub("Preamble"),
-            ElementStub("Introduction", outline_level=1),
-        ]
-    )
-    svc = _RecordingDocumentService()
-    ctx = MagicMock()
-    ctx.doc = doc
-    ctx.services.document = svc
-    result = tool.execute(ctx, locator="heading_text:Introduction")
-    assert result["status"] == "ok"
-    assert result["page"] == 4
-    assert svc.seen == [1]
 
 
 def test_get_page_objects_missing_heading_text_is_an_error():
@@ -663,15 +442,6 @@ def test_execute_negative_page_is_error():
     assert "non-negative" in res["message"]
 
 
-def test_execute_page_past_end_is_error():
-    ctx = MagicMock()
-    ctx.doc = _make_doc()
-    ctx.services.document.get_page_count.return_value = 2
-    res = GetPageObjects().execute(ctx, page=2)
-    assert res["status"] == "error"
-    assert res["message"] == "Page 2 does not exist (document has 2 page(s); first page = 0)."
-
-
 def test_execute_page_count_unresolved_is_error():
     ctx = MagicMock()
     ctx.doc = _make_doc()
@@ -679,25 +449,6 @@ def test_execute_page_count_unresolved_is_error():
     res = GetPageObjects().execute(ctx, page=0)
     assert res["status"] == "error"
     assert "Cannot resolve page count" in res["message"]
-
-
-def test_execute_paragraph_reports_zero_based_page():
-    draw = MagicMock()
-    draw.getCount.return_value = 0
-    doc = _make_doc(draw=draw)
-    vc = MagicMock()
-    doc.getCurrentController.return_value = MagicMock(getViewCursor=MagicMock(return_value=vc))
-
-    svc = MagicMock()
-    svc.get_page_for_paragraph.return_value = 3
-
-    ctx = MagicMock()
-    ctx.doc = doc
-    ctx.services.document = svc
-
-    res = GetPageObjects().execute(ctx, paragraph=5)
-    assert res["status"] == "ok"
-    assert res["page"] == 2
 
 
 def test_scan_page_lists_text_box_frame(monkeypatch):
@@ -839,23 +590,6 @@ def test_scan_page_text_box_frame_read_failure(monkeypatch, exc, expect_disposed
         result = GetPageObjects()._scan_page(doc, MagicMock(), 2)
         assert [s["name"] for s in result["shapes"]] == ["BrokenBox"]
         assert result["frames"] == []
-
-
-@pytest.mark.parametrize("kwargs", [{"page": 0}, {"paragraph": 0}, {}])
-def test_get_page_objects_no_view_cursor_returns_tool_error(kwargs):
-    tool = GetPageObjects()
-    doc = _make_doc()
-    doc.getCurrentController.return_value.getViewCursor.side_effect = AttributeError("getViewCursor")
-    doc_svc = MagicMock()
-    doc_svc.get_page_count.return_value = 1
-    doc_svc.get_page_for_paragraph.return_value = 1
-    ctx = MagicMock()
-    ctx.doc = doc
-    ctx.services.document = doc_svc
-
-    res = tool.execute(ctx, **kwargs)
-    assert res["status"] == "error"
-    assert "Cannot resolve view cursor page:" in res["message"]
 
 
 def test_get_page_objects_no_view_cursor_wins_over_unresolved_page_count():

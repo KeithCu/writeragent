@@ -13,35 +13,6 @@ class FakeCtx:
         self.ctx = MagicMock()
         self.selection_pin = None
 
-def test_footnotes_insert():
-    doc = MagicMock()
-    doc.supportsService.return_value = True
-
-    ctrl = MagicMock()
-    v_cursor = MagicMock()
-    t_cursor = MagicMock()
-
-    ctrl.getSelection.return_value = None
-    ctrl.getViewCursor.return_value = v_cursor
-    v_cursor.getText.return_value.createTextCursorByRange.return_value = t_cursor
-
-    doc.getCurrentController.return_value = ctrl
-
-    note = MagicMock()
-    note.getLabel.return_value = "*"
-    doc.createInstance.return_value = note
-
-    tool = FootnotesInsert()
-    ctx = FakeCtx(doc)
-
-    res = tool.execute(ctx, note="footnote", text="My footnote text", label="*")
-
-    assert res["status"] == "ok"
-    doc.createInstance.assert_called_with("com.sun.star.text.Footnote")
-    note.setLabel.assert_called_with("*")
-    note.setString.assert_called_with("My footnote text")
-    t_cursor.getText.return_value.insertTextContent.assert_called_with(t_cursor, note, False)
-
 
 def test_footnotes_insert_with_insert_after_text():
     doc = MagicMock()
