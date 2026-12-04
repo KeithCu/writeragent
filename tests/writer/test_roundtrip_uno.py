@@ -1227,7 +1227,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
     # --- Redlined DOCX corpus (paragraph & span) ---
-    ("corpus_row_changes_docx", "paragraph"): "unrecorded paragraph replace silently drops another author's pending Format redline",
     ("corpus_contract_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
     ("corpus_row_changes_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
     ("corpus_notes_docx", "record_paragraph"): "recorded paragraph write appends footnote/endnote body after Accept All",
@@ -1378,7 +1377,14 @@ XFAILS.update({
     ("word_sections_docx", "record_footer"): _RECORD_BLOCK_EXTRA_PARA,
 })
 
-_REJECT_XREF = "cross-references become 'Error: Reference source not found' after Reject All"
+_REJECT_XREF = (
+    "cross-references become empty after ODT reload and Reject All "
+    "(ODT export pulls the extended bookmark end out of the deletion)"
+)
+_REJECT_XREF_TRUNC = (
+    "cross-references are truncated to the first character after ODT reload and Reject All "
+    "(ODT export pulls the bookmark end out of the deletion)"
+)
 _REJECT_WORD_SHAPES = "Word floating text boxes survive Reject All"
 
 # Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
@@ -1408,14 +1414,14 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("para_whole_highlight", "record_range"): "recorded range write doubles the paragraph text after Reject All",
     ("word_sections_docx", "record_range"): "header page field changes after Reject All",
     # --- Record mode: span ---
-    ("word_contract_docx", "record_span"): _REJECT_XREF,
+    ("word_contract_docx", "record_span"): _REJECT_XREF_TRUNC,
     ("word_sections_docx", "record_span"): "header page field changes after Reject All",
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
     ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
     ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_span"): _REJECT_XREF,
+    ("range_bookmark_xref", "record_span"): _REJECT_XREF_TRUNC,
     ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
-    ("corpus_notes_docx", "record_span"): "cross-reference text is truncated to 'Clause D' after Reject All",
+    ("corpus_notes_docx", "record_span"): _REJECT_XREF_TRUNC,
     # --- Record mode: header ---
     ("letter_docx", "record_header"): "recorded header write leaves an extra empty paragraph after Reject All",
 }

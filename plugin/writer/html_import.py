@@ -690,7 +690,17 @@ class _RecordedRangeBookmark(NamedTuple):
     name: str
     para_index: int
     outline_level: int
-    range_para_count: int
+
+
+def _struck_bookmark_names(
+    recording: bool,
+    saved: Sequence[_SavedBookmark],
+    recorded: Sequence[_RecordedRangeBookmark],
+) -> frozenset[str]:
+    """Bookmark names still sitting on struck text during a recorded replace."""
+    if not recording:
+        return frozenset()
+    return frozenset(b.name for b in saved) | frozenset(b.name for b in recorded)
 
 
 def _recorded_range_bookmarks(
@@ -720,7 +730,7 @@ def _recorded_range_bookmarks(
         return []
     bookmarks = None
     seen: set[str] = set()
-    hits: list[tuple[str, int, int]] = []
+    hits: list[_RecordedRangeBookmark] = []
     para_count = 0
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -750,20 +760,8 @@ def _recorded_range_bookmarks(
                 if text.compareRegionStarts(anchor, rng) > 0 and text.compareRegionEnds(anchor, rng) < 0:
                     continue
             level = int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0)
-            hits.append((mark.name, para_idx, level))
-    return [
-        _RecordedRangeBookmark(name, para_idx, level, para_count)
-        for name, para_idx, level in hits
-    ]
-
-
-def _pick_recorded_target_para(bm: _RecordedRangeBookmark, new_paras: Sequence[Any]) -> Any:
-    """Pick the new paragraph in *new_paras* corresponding to *bm*."""
-    if len(new_paras) == bm.range_para_count and 0 <= bm.para_index < len(new_paras):
-        return new_paras[bm.para_index]
-    if bm.outline_level > 0 or bm.para_index == 0:
-        return _pick_matching_para(new_paras, bm.outline_level)
-    return new_paras[min(bm.para_index, len(new_paras) - 1)]
+            hits.append(_RecordedRangeBookmark(mark.name, para_idx, level))
+    return hits
 
 
 def _extend_bookmarks_over_insert(
@@ -780,14 +778,17 @@ def _extend_bookmarks_over_insert(
 
     After a recorded replace the bookmark still covers the struck old text, and *added* lies beside
     it. ``MarkManager::deleteMarks`` (``sw/source/core/doc/docbm.cxx``) moves a bookmark end that
-    lies inside a deleted range out of it, so a bookmark spanning both texts ends up on the new text
-    after Accept All and on the old text after Reject All, and cross-references keep working. For
-    block replaces (*block* True), the new paragraphs sit before the struck ones, and each bookmark
-    is matched to its corresponding paragraph in *added* (excluding *before_struck* and later, which
-    a trailing-table forward merge can put at *added*'s end) so ``SwGetRefField``
-    (``sw/source/core/fields/reffld.cxx``) reads the right target paragraph. A bookmark removed with
-    the agent's own pending insertion (deleting inside it removes the text outright) no longer exists
-    and is skipped.
+    lies inside a deleted range out of it, so a flush bookmark spanning both texts ends up on the
+    new text after Accept All and on the old text after in-session Reject All. A bookmark wholly
+    inside the replaced range survives Accept All over the new text, at the cost of widening to the
+    insertion boundary on Reject All (because one bookmark name cannot occupy two disjoint spans).
+    For block replaces (*block* True), the new paragraphs sit before the struck ones; only bookmarks
+    starting on the first replaced paragraph (``para_index == 0``) are extended, matched via
+    ``_pick_matching_para`` (excluding *before_struck* and later, which a trailing-table forward
+    merge can put at *added*'s end). Extending a later paragraph's bookmark (*i* > 0) would pull its
+    start back to struck paragraph 0 on Reject All, silently redirecting ``SwGetRefField``
+    (``sw/source/core/fields/reffld.cxx``) to the wrong paragraph. A bookmark removed with the
+    agent's own pending insertion no longer exists and is skipped.
     """
     if not recorded or added is None:
         return
@@ -802,14 +803,15 @@ def _extend_bookmarks_over_insert(
         if not new_paras:
             return
     bookmarks = model.getBookmarks()
-    extended = 0
     for bm in recorded:
+        if block and bm.para_index > 0:
+            continue
         if not bookmarks.hasByName(bm.name):
             continue
         mark = bookmarks.getByName(bm.name)
         anchor = mark.getAnchor()
-        if block and not (partial_first and bm.para_index == 0):
-            target = _pick_recorded_target_para(bm, new_paras)
+        if block and not partial_first:
+            target = _pick_matching_para(new_paras, bm.outline_level)
         else:
             target = added
         start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
@@ -819,13 +821,36 @@ def _extend_bookmarks_over_insert(
         start_pos = text.createTextCursorByRange(start.getStart())
         end_pos = text.createTextCursorByRange(end.getEnd())
         mark.dispose()
-        if attach_bookmark(model, text, start_pos, end_pos, bm.name):
-            extended += 1
-    if extended:
-        best_effort(
-            lambda: model.getTextFields().refresh(),
-            "_extend_bookmarks_over_insert: refresh text fields failed",
-        )
+        attach_bookmark(model, text, start_pos, end_pos, bm.name)
+
+
+def _extend_recorded_bookmarks(
+    model: Any,
+    text: Any,
+    recorded: Sequence[_RecordedRangeBookmark],
+    anchor: Any,
+    end_cursor: Any,
+    *,
+    block: bool = False,
+    before_struck: Any | None = None,
+    partial_first: bool = False,
+) -> None:
+    """Build the inserted span from *anchor* to *end_cursor* and extend *recorded* bookmarks over it."""
+    if not recorded:
+        return
+    added = text.createTextCursorByRange(
+        _insert_start_from_anchor(text, anchor, end_cursor).getStart()
+    )
+    added.gotoRange(end_cursor.getEnd(), True)
+    _extend_bookmarks_over_insert(
+        model,
+        text,
+        recorded,
+        added,
+        block=block,
+        before_struck=before_struck,
+        partial_first=partial_first,
+    )
 
 
 _SPACE_RUN_RE = re.compile(r"[ \xa0]+")
@@ -3722,6 +3747,7 @@ def _deletion_shape(
     following = text_obj.createTextCursorByRange(rng.getEnd())
     if following.goRight(1, True) and following.getString() in _PARAGRAPH_BREAKS:
         following_para = text_obj.createTextCursorByRange(following.getEnd())
+        # SwRangeRedline::HasValidRange (sw/source/core/doc/docredln.cxx) rejects a deletion whose ends lie in different sections.
         same_section = (
             [s.getName() for s in _sections_at(rng.getEnd())]
             == [s.getName() for s in _sections_at(following.getEnd())]
@@ -3821,7 +3847,7 @@ def _replace_whole_paragraphs(
             text_obj,
             rng,
             ends_with_table=_content_ends_with_table(content),
-            prefer_following=bool(extend_bms),
+            prefer_following=any(b.para_index == 0 for b in extend_bms),
         )
         if shape == "previous":
             struck_fmts = [
@@ -3836,9 +3862,8 @@ def _replace_whole_paragraphs(
         # Undo would bring the old text back without its font, size and language.
         reset_direct_char_formatting(text_obj.createTextCursorByRange(rng), kept_char)
     saved_bookmarks = _bookmarks_in_range(rng)
-    range_bm_names = frozenset(b.name for b in saved_bookmarks)
-    replaced_bm_names = frozenset() if recording else range_bm_names
-    struck_bm_names = (range_bm_names | frozenset(b.name for b in extend_bms)) if recording else frozenset()
+    replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
+    struck_bm_names = _struck_bookmark_names(recording, saved_bookmarks, extend_bms)
     with _deletion_author(model, doomed, strict=True):
         doomed.setString("")
     if not recording and replaced_bm_names:
@@ -3914,12 +3939,8 @@ def _replace_whole_paragraphs(
         host_reused=True,
     )
     if recording and extend_bms and report.added_content:
-        added = text_obj.createTextCursorByRange(
-            _insert_start_from_anchor(text_obj, anchor, cursor).getStart()
-        )
-        added.gotoRange(cursor.getEnd(), True)
-        _extend_bookmarks_over_insert(
-            model, text_obj, extend_bms, added, block=True, before_struck=struck_first
+        _extend_recorded_bookmarks(
+            model, text_obj, extend_bms, anchor, cursor, block=True, before_struck=struck_first
         )
     elif not recording and saved_bookmarks:
         _restore_omitted_replaced_bookmarks(model, text_obj, anchor, cursor, saved_bookmarks)
@@ -4149,11 +4170,7 @@ def _block_range_replace_flags(
         else None
     )
     rec_bms = tuple(_recorded_range_bookmarks(model, rng)) if recording else ()
-    struck_bms = (
-        frozenset(b.name for b in _bookmarks_in_range(rng)) | frozenset(b.name for b in rec_bms)
-        if recording
-        else frozenset()
-    )
+    struck_bms = _struck_bookmark_names(recording, _bookmarks_in_range(rng) if recording else (), rec_bms)
     return _BlockReplacePlan(
         apply_styles,
         False,
@@ -4273,15 +4290,12 @@ def _import_block_range_replace(
                 host_reused=False,
             )
         if plan.recorded_bookmarks and report.added_content:
-            added = text_obj.createTextCursorByRange(
-                _insert_start_from_anchor(text_obj, first_anchor, cursor).getStart()
-            )
-            added.gotoRange(cursor.getEnd(), True)
-            _extend_bookmarks_over_insert(
+            _extend_recorded_bookmarks(
                 model,
                 text_obj,
                 plan.recorded_bookmarks,
-                added,
+                first_anchor,
+                cursor,
                 block=len(plan.hosts) > 1,
                 partial_first=plan.skip_first_style,
             )
@@ -4369,11 +4383,7 @@ def _insert_at_selection(
     if not is_block:
         styled, note = _lo_style_for_replaced_range(content, rng)
         extend_bms = _recorded_range_bookmarks(model, rng) if recording else []
-        struck_bms = (
-            frozenset(b.name for b in _bookmarks_in_range(rng)) | frozenset(b.name for b in extend_bms)
-            if recording
-            else frozenset()
-        )
+        struck_bms = _struck_bookmark_names(recording, _bookmarks_in_range(rng) if recording else (), extend_bms)
         if recording and _within_one_paragraph(rng):
             # Insert after the struck text so plain text inherits its character
             # formatting. Multi-paragraph ranges keep inserting at the start so
@@ -4393,11 +4403,7 @@ def _insert_at_selection(
         else:
             report = _insert_inline(model, ctx, cursor, content, struck_bookmarks=struck_bms)
         if extend_bms and content:
-            added = cursor.getText().createTextCursorByRange(
-                _insert_start_from_anchor(cursor.getText(), start_anchor, cursor).getStart()
-            )
-            added.gotoRange(cursor.getEnd(), True)
-            _extend_bookmarks_over_insert(model, cursor.getText(), extend_bms, added)
+            _extend_recorded_bookmarks(model, cursor.getText(), extend_bms, start_anchor, cursor)
         if note:
             report.style_skips.append(note)
         return report
@@ -4620,9 +4626,8 @@ def replace_full_document(
         if reset_first:
             reset_direct_char_formatting(cursor, language)
         saved_bookmarks = _bookmarks_in_range(cursor)
-        range_bm_names = frozenset(b.name for b in saved_bookmarks)
-        replaced_bm_names = frozenset() if recording else range_bm_names
-        struck_bm_names = range_bm_names if recording else frozenset()
+        replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
+        struck_bm_names = _struck_bookmark_names(recording, saved_bookmarks, extend_bms)
         with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
             cursor.setString("")
         if not recording and replaced_bm_names:
@@ -4640,8 +4645,9 @@ def replace_full_document(
             # (`_drop_leftover_paragraph`).
             text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
             cursor.goLeft(1, False)
-            struck_first = text.createTextCursorByRange(cursor.getStart())
-            struck_first.gotoNextParagraph(False)
+            if extend_bms:
+                struck_first = text.createTextCursorByRange(cursor.getStart())
+                struck_first.gotoNextParagraph(False)
         # Untracked: the fresh paragraph is new, so a recorded reset would add a FORMAT redline; the
         # struck text below keeps its direct props for Reject. Character formatting and style
         # attributes left on the paragraph would become direct formatting on every imported paragraph.
@@ -4664,12 +4670,8 @@ def replace_full_document(
             model, text, anchor, cursor, hosts, content, stamped={}, host_reused=False
         )
         if recording and extend_bms and report.added_content:
-            added = text.createTextCursorByRange(
-                _insert_start_from_anchor(text, anchor, cursor).getStart()
-            )
-            added.gotoRange(cursor.getEnd(), True)
-            _extend_bookmarks_over_insert(
-                model, text, extend_bms, added, block=True, before_struck=struck_first
+            _extend_recorded_bookmarks(
+                model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
             )
         _restore_trailing_table_para_style(text, old_trailing_style)
         _restore_style_numbering_restart(model, text, heading_restart)
@@ -4722,9 +4724,8 @@ def replace_single_range_with_content(
             recording = record_changes.is_recording_changes(model)
             saved_bms = _bookmarks_in_range(text_range)
             extend_bms = _recorded_range_bookmarks(model, text_range) if recording else []
-            range_bm_names = frozenset(b.name for b in saved_bms)
-            replaced_bm_names = frozenset() if recording else range_bm_names
-            struck_bm_names = (range_bm_names | frozenset(b.name for b in extend_bms)) if recording else frozenset()
+            replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
+            struck_bm_names = _struck_bookmark_names(recording, saved_bms, extend_bms)
             deleted_keep = (
                 _uniform_direct_char_props(cursor)
                 if not recording and _range_covers_whole_paragraphs(cursor)
@@ -4791,11 +4792,7 @@ def replace_single_range_with_content(
             math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
-                added = text_obj.createTextCursorByRange(
-                    _insert_start_from_anchor(text_obj, start_anchor, cursor).getStart()
-                )
-                added.gotoRange(cursor.getEnd(), True)
-                _extend_bookmarks_over_insert(model, text_obj, extend_bms, added)
+                _extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
             # Inline content has no blocks, so data-lo-para exists only on stripped inline tags.
             skipped = html_import_styles.extract_block_lo_styles(prepared).skipped_para
             return html_import_styles.WriteReport(
@@ -4941,9 +4938,8 @@ def replace_xtext_with_html(
     recording = record_changes.is_recording_changes(model)
     saved_bms = _bookmarks_in_range(text_obj)
     extend_bms = _recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
-    range_bm_names = frozenset(b.name for b in saved_bms)
-    replaced_bm_names = frozenset() if recording else range_bm_names
-    struck_bm_names = (range_bm_names | frozenset(b.name for b in extend_bms)) if recording else frozenset()
+    replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
+    struck_bm_names = _struck_bookmark_names(recording, saved_bms, extend_bms)
     html, region_images = image_placeholders.capture_region_images(model, text_obj, html)
     html = html_import_styles.normalize_character_references(html)
     html = html_import_styles.expand_prose_escapes(html)
@@ -5049,10 +5045,8 @@ def replace_xtext_with_html(
             with record_changes.record_changes(model, False):
                 _drop_leftover_paragraph(leftover, merge_forward_after_table=True)
             if extend_bms and prepared.strip():
-                added = text_obj.createTextCursorByRange(text_obj.getStart())
-                added.gotoRange(leftover.getEnd(), True)
-                _extend_bookmarks_over_insert(
-                    model, text_obj, extend_bms, added, block=True, before_struck=struck_first
+                _extend_recorded_bookmarks(
+                    model, text_obj, extend_bms, None, leftover, block=True, before_struck=struck_first
                 )
 
         # Issue #1424: HTML import can leave a trailing empty paragraph.

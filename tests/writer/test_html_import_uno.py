@@ -7644,9 +7644,9 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         field.setPropertyValue("SourceName", name)
         target_text.insertTextContent(pos, field, False)
 
-    # 1. W2 <h1> write-back on middle paragraph ("following" shape) and last paragraph ("text" shape).
+    # 1. W2 <h1> write-back: middle ("following" shape), last ("text" shape), and follower in another section ("text" fallback).
     with review_mode("record"):
-        for kind in ("middle", "last"):
+        for kind in ("middle", "last", "section_follower"):
             for resolve, exp_ref in (
                 (accept_all_changes, "Defined terms"),
                 (reject_all_changes, "Definitions"),
@@ -7659,13 +7659,26 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                     _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
                     _add_ref(text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
                     ref_idx = 2
-                else:
+                elif kind == "last":
                     reset_body(doc, ctx, "See: ", "Definitions")
                     _clear_bms()
                     paras = body_paragraphs(text)
                     paras[1].setPropertyValue("ParaStyleName", "Heading 1")
                     _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
                     _add_ref(text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
+                    ref_idx = 0
+                else:
+                    reset_body(doc, ctx, "See: ", "Definitions", "In section.")
+                    _clear_bms()
+                    paras = body_paragraphs(text)
+                    paras[1].setPropertyValue("ParaStyleName", "Heading 1")
+                    _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                    _add_ref(text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
+                    sec_cur = text.createTextCursorByRange(paras[2].getStart())
+                    sec_cur.gotoRange(paras[2].getEnd(), True)
+                    sec = doc.createInstance("com.sun.star.text.TextSection")
+                    sec.setName("FollowerSec")
+                    text.insertTextContent(sec_cur, sec, True)
                     ref_idx = 0
                 doc.getTextFields().refresh()
                 res = ApplyDocumentContent().execute(
@@ -7676,14 +7689,17 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                 doc.getTextFields().refresh()
                 assert doc.getBookmarks().hasByName("_Ref100"), (kind, resolve.__name__)
                 assert body_texts(text)[ref_idx] == f"See: {exp_ref}", (kind, resolve.__name__, body_texts(text))
+                if kind == "section_follower" and resolve is accept_all_changes:
+                    # "text" fallback leaves an empty paragraph rather than crossing the section boundary.
+                    assert body_texts(text) == ["See: Defined terms", "Defined terms", "", "In section."], body_texts(text)
 
-    # 2. replace_full_document with range bookmarks on paragraphs 0 and 1, referenced from header.
+    # 2. replace_full_document: paragraph 0 bookmark extends cleanly; paragraph 1 bookmark stays untouched so Reject All is exact.
     ps = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     ps.setPropertyValue("HeaderIsOn", True)
     hdr = ps.getPropertyValue("HeaderText")
-    for resolve, exp_hdr in (
-        (accept_all_changes, "Hdr: Defined terms|Updated Two"),
-        (reject_all_changes, "Hdr: Definitions|Definitions"),
+    for resolve, exp_hdr, exp_ref200 in (
+        (accept_all_changes, "Hdr: Defined terms|Error: Reference source not found", False),
+        (reject_all_changes, "Hdr: Definitions|Clause Two", True),
     ):
         reset_body(doc, ctx, "Definitions", "Clause Two", "Closing.")
         _clear_bms()
@@ -7704,7 +7720,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         resolve(doc, ctx)
         doc.getTextFields().refresh()
         assert doc.getBookmarks().hasByName("_Ref100")
-        assert doc.getBookmarks().hasByName("_Ref200")
+        assert doc.getBookmarks().hasByName("_Ref200") is exp_ref200
         assert hdr.getString() == exp_hdr, (resolve.__name__, hdr.getString())
 
     # 3. replace_xtext_with_html on a header holding a range bookmark referenced from the body.
@@ -7730,7 +7746,7 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
     ps.setPropertyValue("HeaderIsOn", False)
 
-    # 4. Partial block replace (flush at end via search, and multi-para selection over inner bookmarked para).
+    # 4. Partial block replace (flush at end via search, and 3-para selection checking both Accept and Reject).
     with review_mode("record"):
         for resolve, exp_body in (
             (accept_all_changes, ["Intro.", "Definitions section", "extra", "See: Definitions section"]),
@@ -7750,25 +7766,38 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             doc.getTextFields().refresh()
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
 
-        reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
-        _clear_bms()
-        paras = body_paragraphs(text)
-        _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
-        _add_ref(text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
-        doc.getTextFields().refresh()
-        sel = text.createTextCursorByRange(paras[0].getStart())
-        sel.goRight(6, False)
-        end_c = text.createTextCursorByRange(paras[2].getStart())
-        end_c.goRight(4, False)
-        sel.gotoRange(end_c.getStart(), True)
-        doc.getCurrentController().select(sel)
-        res = ApplyDocumentContent().execute(
-            tctx, target="selection", content="<p>new0</p><p>Updated P1</p><p>new2</p>"
-        )
-        assert res.get("status") == "ok", res
-        accept_all_changes(doc, ctx)
-        doc.getTextFields().refresh()
-        assert body_texts(text) == ["Alpha new0", "Updated P1", "new2 Omega", "See: Updated P1"]
+        for resolve, exp_body in (
+            (
+                accept_all_changes,
+                ["Alpha new0", "Updated P1", "new2 Omega", "See: Alpha new0|Error: Reference source not found"],
+            ),
+            (
+                reject_all_changes,
+                ["Alpha old0", "Target P1", "old2 Omega", "See: Alpha old0|Target P1"],
+            ),
+        ):
+            reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
+            _clear_bms()
+            paras = body_paragraphs(text)
+            _add_bm(text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
+            _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+            _add_ref(text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref100")
+            text.insertString(paras[3].getEnd(), "|", False)
+            _add_ref(text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+            doc.getTextFields().refresh()
+            sel = text.createTextCursorByRange(paras[0].getStart())
+            sel.goRight(6, False)
+            end_c = text.createTextCursorByRange(paras[2].getStart())
+            end_c.goRight(4, False)
+            sel.gotoRange(end_c.getStart(), True)
+            doc.getCurrentController().select(sel)
+            res = ApplyDocumentContent().execute(
+                tctx, target="selection", content="<p>new0</p><p>Updated P1</p><p>new2</p>"
+            )
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
 
         # 5. Selection inline replace (plain and inline HTML).
         for content in ("Defined terms", ["<b>Defined</b> terms"]):
@@ -7814,7 +7843,14 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
 
     with review_mode("record"):
         # 1. Inner range bookmark wholly inside the replaced clause (plain, inline HTML, block HTML).
-        for content in ("The Vendor shall ship.", ["<b>The Vendor</b> shall ship."], "<p>The Vendor shall ship.</p>"):
+        # Extending keeps it alive on Accept All over the new text, at the documented cost of
+        # widening to the insertion boundary on Reject All.
+        inner_cases: list[tuple[Any, str, str]] = [
+            ("The Vendor shall ship.", "The Supplier", "The Supplier"),
+            (["<b>The Vendor</b> shall ship."], "Supplier shall deliver.", "Supplier shall deliver."),
+            ("<p>The Vendor shall ship.</p>", "The Supplier", "The Supplier"),
+        ]
+        for content, exp_reject_ref, exp_reject_bm in inner_cases:
             for resolve, is_accept in ((accept_all_changes, True), (reject_all_changes, False)):
                 reset_body(doc, ctx, "Intro.", "The Supplier shall deliver.", "See: ")
                 _clear_bms()
@@ -7834,11 +7870,14 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
                 resolve(doc, ctx)
                 doc.getTextFields().refresh()
                 assert doc.getBookmarks().hasByName("_RefInner"), (content, resolve.__name__)
+                got_bm = doc.getBookmarks().getByName("_RefInner").getAnchor().getString()
                 if is_accept:
                     assert body_texts(text)[2] == "See: The Vendor shall ship.", (content, body_texts(text))
+                    exp_acc_bm = "The Vendor shall ship.\n" if content == "<p>The Vendor shall ship.</p>" else "The Vendor shall ship."
+                    assert got_bm == exp_acc_bm, (content, got_bm)
                 else:
-                    assert "Error:" not in body_texts(text)[2], (content, body_texts(text))
-                    assert "Supplier" in body_texts(text)[2], (content, body_texts(text))
+                    assert body_texts(text)[2] == f"See: {exp_reject_ref}", (content, body_texts(text))
+                    assert got_bm == exp_reject_bm, (content, got_bm)
 
         # 2. Partly overlapping bookmark extends over the replacement; adjacent bookmark is untouched.
         for resolve, exp_body in (

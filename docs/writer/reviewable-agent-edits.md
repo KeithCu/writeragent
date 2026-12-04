@@ -197,12 +197,17 @@ no document state that needs releasing when an edit raises or completes.
   or an inner bookmark inside a rewritten clause) re-creates that bookmark over the struck old
   text plus the new text (`html_import._extend_bookmarks_over_insert`), because LibreOffice never
   grows a bookmark over text inserted at its edge and deletes a bookmark wholly inside a tracked
-  deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark,
-  `_replace_whole_paragraphs` prefers the `"following"` deletion shape (new paragraph before the
-  struck one, falling back to `"text"`) so Accept All leaves the bookmark starting on the new
-  paragraph (with its end spilling to the start of the following paragraph) and `GetReference`
-  fields keep working; Reject All in-session restores the old text. LibreOffice's own
-  `__RefHeading__`/`__RefNumPara__` marks are left alone.
+  deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark on the
+  first replaced paragraph, `_replace_whole_paragraphs` prefers the `"following"` deletion shape
+  (new paragraph before the struck one, falling back to `"text"`) so Accept All leaves the
+  bookmark starting on the new paragraph (with its end spilling to the start of the following
+  paragraph) and `GetReference` fields keep working. Flush bookmarks restore to the exact old text
+  on in-session Reject All; a bookmark wholly inside the replaced text survives Accept All over
+  the new text, at the cost of widening to the insertion edge on Reject All (because one bookmark
+  name cannot occupy two disjoint spans). Multi-paragraph block and `full_document` writes only
+  extend bookmarks starting on the first replaced paragraph (`para_index == 0`), leaving bookmarks
+  on later paragraphs untouched so Reject All cannot redirect them to paragraph 0. LibreOffice's
+  own `__RefHeading__`/`__RefNumPara__` marks are left alone.
 
 **Agent identity:** `tracking_manage` refuses any redline authored by `WriterAgent` or
 `WriterAgent (deletions)` in every review mode, tagged or not. This covers DOCX/DOC/RTF reloads
