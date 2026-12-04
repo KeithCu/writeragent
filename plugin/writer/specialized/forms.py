@@ -43,6 +43,7 @@ from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.visual_helpers import get_active_draw_page
 from plugin.draw.tree import CONTROL_TYPE_MAP, coerce_control_state, control_snapshot, readable_control_type
 from plugin.framework.config import get_api_config
+from plugin.framework.html_stripper import HTML_TAG_RE
 from plugin.framework.doc_type import is_calc, is_draw, is_writer
 from plugin.framework.errors import format_error_payload, make_tool_error, ToolExecutionError, is_disposal, reraise_if_disposed
 from plugin.framework.i18n import _
@@ -342,7 +343,7 @@ def _field_failure_result(results: list[Any], *, action: str, names: list[str]) 
 def _plain_text_for_calc_html_fragment(html: str) -> str:
     """Rough strip of HTML for inserting generated form labels into a cell."""
     t = re.sub(r"(?is)<script.*?>.*?</script>", "", html)
-    t = re.sub(r"<[^>]+>", "", t)
+    t = HTML_TAG_RE.sub("", t)
     t = re.sub(r"\s+", " ", t).strip()
     return t
 

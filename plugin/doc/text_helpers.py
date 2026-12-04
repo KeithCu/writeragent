@@ -144,9 +144,11 @@ def _range_within_text_bounds(text: Any, rng: Any) -> bool:
 def same_text(text: Any, first: Any, *rest: Any) -> bool:
     """True when *first* (and any *rest* ranges) belong to *text* (including its cells/sections).
 
-    ``SwXText::compareRegionStarts`` and ``compareRegionEnds`` compare ``SwXTextRange``
-    pairs by node order across texts on all LibreOffice versions, and also do so for
-    cursors on 25.2.0-25.2.6 (tdf#168008) rather than throwing ``IllegalArgumentException``.
+    ``SwXText::compareRegionStarts`` compares ``SwXTextRange`` pairs by node order
+    across texts (``sw/source/core/unocore/unotext.cxx:957-960``), and also did so for
+    cursors on 25.2.0-25.2.6 (tdf#168008) rather than throwing ``IllegalArgumentException``;
+    ``SwXText::compareRegionEnds`` always goes through ``ComparePositions`` and throws
+    across texts (``unotext.cxx:968-982``).
     Check ``XText`` identity first, falling back to ``_range_within_text_bounds`` on a
     mismatch or None so table cells, sections, and table anchors inside *text* match
     ``SwXText::CheckForOwnMember`` while headers, footers, frames, and footnotes count as
@@ -1733,13 +1735,15 @@ def with_view_cursor_left_body_locked(doc: Any, vc: Any, action_fn: Callable[[],
         in_body = True
     except Exception as exc:
         log.debug("with_view_cursor_left_body_locked: gotoRange to body start failed (%s)", type(exc).__name__)
-    if in_body:
-        doc.lockControllers()
     try:
+        if in_body:
+            # Late import: text_helpers must stay importable without unohelper/pyuno.getClass.
+            from plugin.doc.compound_undo import ControllerLock
+
+            with ControllerLock(doc):
+                return action_fn()
         return action_fn()
     finally:
-        if in_body:
-            doc.unlockControllers()
         try:
             vc.gotoRange(saved, False)
         except Exception as exc:

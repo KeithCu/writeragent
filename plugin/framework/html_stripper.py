@@ -406,6 +406,9 @@ def text_has_real_html_tag(text: str) -> bool:
     return stripper.dropped_real_tag
 
 
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
 # feed() slices so live deal never requires the whole string ≤ DEAL_MAX_HTML_CHUNK.
 @deal.post(lambda result: isinstance(result, str))
 def strip_html_tags(text: str) -> str:

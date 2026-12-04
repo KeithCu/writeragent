@@ -144,8 +144,8 @@ class ControllerLock:
         try:
             self._doc.unlockControllers()
         except Exception as unlock_exc:
-            if exc_type is None and is_disposal(unlock_exc):
-                raise
+            if exc_type is None:
+                reraise_if_disposed(unlock_exc)
             log.warning("unlockControllers failed", exc_info=True)
 
 

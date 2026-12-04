@@ -444,3 +444,11 @@ def test_blocked_statement_context_uses_python_physical_lines() -> None:
         get_hot_entry("x = 1\rglobal z", imports).error
         == "Global is not supported on line 2.\nglobal z"
     )
+
+
+def test_rejection_lineno_preserves_header_across_non_lf_separators() -> None:
+    from plugin.scripting.sandbox_cache import rejection_lineno
+
+    for sep in ("\f", "\x85", "\u2028"):
+        assert rejection_lineno(f"Forbidden{sep}name on line 4.\ncode") == 4
+    assert rejection_lineno("") is None

@@ -152,7 +152,7 @@ _LINE_NUMBER_RE = re.compile(r" on line (\d+)\.")
 def rejection_lineno(message: str) -> int | None:
     """Extract the 1-based line number from a static sandbox rejection header."""
     # crosshair: off
-    first_line = message.splitlines()[0] if message else ""
+    first_line = message.partition("\n")[0]
     match = _LINE_NUMBER_RE.search(first_line)
     return int(match.group(1)) if match else None
 
