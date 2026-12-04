@@ -244,7 +244,7 @@ def test_web_search_preview_shown_before_approval_returns():
     assert "Tool: web_search" in chat_lines[0]
 
 
-def test_web_research_tool_call_handler_redacts_thinking_arguments():
+def test_web_research_tool_call_handler_shows_url_masks_secret_keys():
     from plugin.chatbot.web_research import WebAgentRunParams, _run_web_agent
     from plugin.contrib.smolagents.memory import ToolCall
 
@@ -286,7 +286,7 @@ def test_web_research_tool_call_handler_redacts_thinking_arguments():
     assert "Running tool: visit_webpage with " in joined
     assert "supersecret123" not in joined
     assert "https://example.com/docs?token=tok-web-secret" in joined
-    assert "<redacted>" in joined
+    assert "'api_key': '<redacted>'" in joined
 
 
 def test_web_search_reject_keeps_preview_in_chat():

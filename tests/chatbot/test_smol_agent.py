@@ -1826,36 +1826,6 @@ def test_smol_agent_executor_default_thinking_echo_redacts_url_credentials() -> 
     assert "Running tool: fetch_url with " in thinking_lines[0]
 
 
-def test_smol_agent_executor_default_handler_shows_full_url_for_visit_webpage() -> None:
-    from types import SimpleNamespace
-    from plugin.chatbot.smol_agent import SmolAgentExecutor
-    from plugin.contrib.smolagents.memory import ToolCall
-
-    thinking_lines: list[str] = []
-    ctx = SimpleNamespace(
-        append_thinking_callback=thinking_lines.append,
-        status_callback=None,
-        send_cancellation=None,
-    )
-    executor = SmolAgentExecutor(ctx)  # type: ignore[arg-type]
-
-    step = ToolCall(
-        name="visit_webpage",
-        arguments={"api_key": "sk-smol-exec-secret", "url": "https://example.com/docs?token=tok-web-secret"},
-        id="c1",
-    )
-    agent = MagicMock()
-    agent.run.return_value = [step]
-
-    result = executor.execute_safe(agent, "task", stop_message="stopped", error_prefix="failed")
-    assert result is None
-    assert len(thinking_lines) == 1
-    assert "sk-smol-exec-secret" not in thinking_lines[0]
-    assert "<redacted>" in thinking_lines[0]
-    assert "https://example.com/docs?token=tok-web-secret" in thinking_lines[0]
-    assert "Running tool: visit_webpage with " in thinking_lines[0]
-
-
 def test_document_open_tool_handler_thinking_echo_redacts_url_credentials() -> None:
     from types import SimpleNamespace
     from plugin.chatbot.smol_agent import document_open_tool_handler

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, Protocol, final
 
 from plugin.framework.errors import ToolExecutionError, best_effort, format_error_payload, user_stopped_payload
+from plugin.framework.logging import format_tool_args_for_thinking, redact_sensitive_payload_for_log
 from plugin.framework.send_cancellation import SendCancellation, unpack_approval
 from plugin.framework.i18n import _
 from plugin.framework.tool import ToolBase
@@ -499,7 +500,7 @@ def _run_web_agent(
     research_goal: str | None = None,
 ) -> str | dict[str, Any]:
     """Run one shallow ReAct web-research sub-agent; returns report text or error payload dict."""
-    from plugin.chatbot.smol_agent import SmolAgentExecutor, StepConsoleLogger, format_smol_tool_args_for_thinking
+    from plugin.chatbot.smol_agent import SmolAgentExecutor, StepConsoleLogger
     from plugin.chatbot.smol_examples import get_examples_block
     from plugin.contrib.smolagents.default_tools import DuckDuckGoSearchTool, VisitWebpageTool
 
@@ -578,7 +579,13 @@ def _run_web_agent(
         if stop_checker and stop_checker():
             return web_search_stopped_payload()
         if params.append_thinking_callback:
-            safe_args = format_smol_tool_args_for_thinking(step.name, step.arguments)
+            # Show the full URL for visit_webpage so the user can see which public page
+            # the model is reading; secret-named keys stay masked via redact_sensitive_payload_for_log.
+            safe_args = (
+                str(redact_sensitive_payload_for_log(step.arguments))
+                if step.name == "visit_webpage"
+                else format_tool_args_for_thinking(step.arguments)
+            )
             params.append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
         if step.name == "web_search":
             def echo(q: str) -> None:
