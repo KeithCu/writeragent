@@ -906,6 +906,10 @@ def refuse_foreign_leading_tables(doc: Any, author: str) -> None:
             raise _pending_insertion_error("Table '%s'" % name, "table")
 
 
+def _table_name(table: Any) -> str:
+    return uno_read(lambda: str(table.getName() or ""), "")
+
+
 def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> list[str]:
     """Delete leading body TextTables before a full-document replace and return their names.
 
@@ -917,7 +921,7 @@ def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> list[str]:
     tables = _leading_tables(doc)
     if not tables:
         return []
-    names = [name for table in tables if (name := uno_read(lambda t=table: str(t.getName() or ""), ""))]
+    names = [name for table in tables if (name := _table_name(table))]
     if not uno_read(lambda: is_recording_changes(doc), False):
         # Reverse order: a deleted table passes its page style to the paragraph
         # after it, not to a following table.

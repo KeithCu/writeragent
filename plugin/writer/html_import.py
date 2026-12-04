@@ -1537,15 +1537,27 @@ def _range_elements(text_range: Any) -> list[Any]:
     return list(iter_elements(enum))
 
 
+def _read_table_name(tbl: Any) -> str:
+    return uno_read(lambda: str(tbl.getName() or ""), "")
+
+
 def _range_table_names(text_range: Any) -> list[str]:
     """Return the names of top-level TextTables enclosed by *text_range* in order."""
     names: list[str] = []
     for elem in _range_elements(text_range):
         if supports_service(elem, "com.sun.star.text.TextTable"):
-            name = uno_read(lambda el=elem: str(el.getName() or ""), "")
+            name = _read_table_name(elem)
             if name:
                 names.append(name)
     return names
+
+
+def _get_table(tables_obj: Any, name: str) -> Any:
+    return uno_read(lambda: tables_obj.getByName(name), None)
+
+
+def _set_table_name(tbl: Any, name: str, context: str) -> None:
+    best_effort(lambda: tbl.setName(name), context)
 
 
 def _restore_table_names(
@@ -1574,15 +1586,15 @@ def _restore_table_names(
     staged: list[tuple[str, str]] = []
     for cur, target in pairs:
         tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
-        tbl = uno_read(lambda c=cur: tables_obj.getByName(c), None)
+        tbl = _get_table(tables_obj, cur)
         if tbl is None:
             continue
-        best_effort(lambda t=tbl, n=tmp: t.setName(n), "_restore_table_names: temp rename failed")
+        _set_table_name(tbl, tmp, "_restore_table_names: temp rename failed")
         staged.append((tmp, target))
     for cur, target in staged:
-        tbl = uno_read(lambda c=cur: tables_obj.getByName(c), None)
+        tbl = _get_table(tables_obj, cur)
         if tbl is not None:
-            best_effort(lambda t=tbl, n=target: t.setName(n), "_restore_table_names: refused table name")
+            _set_table_name(tbl, target, "_restore_table_names: refused table name")
 
 
 def _inventory_range_portions(
@@ -2463,7 +2475,7 @@ def _insert_mixed_or_plain_html(
     has_table = "<table" in clean.lower()
     tables_before = _table_count(model) if has_table else None
     tables_obj = uno_read(lambda: model.getTextTables(), None) if has_table and old_table_names else None
-    existing_table_names = (
+    existing_table_names: frozenset[str] = (
         frozenset(uno_read(lambda: list(tables_obj.getElementNames()), []))
         if tables_obj is not None
         else frozenset()

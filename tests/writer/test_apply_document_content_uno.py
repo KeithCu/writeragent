@@ -5542,7 +5542,8 @@ def test_selection_and_full_document_keep_enclosed_plain_table_names_uno(ctx, do
         t_second = doc.createInstance("com.sun.star.text.TextTable")
         t_second.initialize(1, 1)
         text.insertTextContent(cur, t_second, False)
-        t_second.setName("Table1")
+        if t_second.getName() != "Table1":
+            t_second.setName("Table1")
         cur.gotoEnd(False)
         text.insertString(cur, "End", False)
 
