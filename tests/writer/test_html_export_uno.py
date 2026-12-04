@@ -14,11 +14,21 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
 
+from plugin.app import get_tools
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import pinned_writer_tool_context
 from tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, body_shape, list_redline_types, reject_all_changes
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_elements,
+    body_paragraphs,
+    body_shape,
+    list_redline_types,
+    reject_all_changes,
+    seed_styled_body,
+)
 from tests.writer.roundtrip import roundtrip
 
 
@@ -3294,3 +3304,106 @@ def test_read_heading_numbers_unnumbered_list_cell_heading_uno(ctx: Any, doc: An
     for scope_name, html in (("range", rng_html), ("selection", sel_html)):
         assert 'id="a_1_Intro"' in html, (scope_name, html)
         assert 'id="a_2_Second"' in html, (scope_name, html)
+
+
+@native_test
+def test_recorded_selection_read_second_of_two_adjacent_lists_uno(ctx: Any) -> None:
+    """After a recorded replace of the first of two adjacent lists, selecting the second returns its content."""
+    num = {"NumberingStyleName": "Numbering 123"}
+    cases = (
+        (
+            "adjacent_list_ids",
+            [
+                ("Standard", "L1 one", num),
+                ("Standard", "L1 two", num),
+                ("Standard", "L2 one", {**num, "ListId": "rt_list_b"}),
+                ("Standard", "L2 two", {**num, "ListId": "rt_list_b"}),
+            ],
+            "<ol>",
+            'data-lo-list="Numbering 123"',
+            'data-lo-list-id="rt_list_b"',
+            ("L2 one", "L2 two"),
+            ("L1 one", "L1 two"),
+            1,
+            "2 one",
+        ),
+        (
+            "new_list_next_to_existing",
+            [
+                ("Standard", "N one", num),
+                ("Standard", "N two", num),
+                ("Standard", "B one", {"NumberingStyleName": "List 1"}),
+                ("Standard", "B two", {"NumberingStyleName": "List 1"}),
+            ],
+            "<ul>",
+            'data-lo-list="List 1"',
+            None,
+            ("B one", "B two"),
+            ("N one", "N two"),
+            2,
+            "one",
+        ),
+    )
+
+    for (
+        name,
+        rows,
+        list_tag,
+        list_attr,
+        list_id_attr,
+        expected_items,
+        excluded_items,
+        partial_inset,
+        partial_tail,
+    ) in cases:
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            seed_styled_body(doc, [(style, text_val) for style, text_val, _props in rows])
+            for para, (_style, _text_val, props) in zip(body_paragraphs(doc.getText()), rows):
+                for key, val in props.items():
+                    para.setPropertyValue(key, val)
+
+            doc.setPropertyValue("RecordChanges", True)
+            text = doc.getText()
+            els = body_elements(text)
+            list1_start, list1_end = els[0].getStart(), els[1].getEnd()
+            list2_start, list2_end = els[2].getStart(), els[3].getEnd()
+
+            # Replace the first list while recording so a spanning Delete ends at offset 0 of list 2.
+            cur1 = text.createTextCursorByRange(list1_start)
+            cur1.gotoRange(list1_end, True)
+            doc.getCurrentController().select(cur1)
+            tool_ctx1 = pinned_writer_tool_context(doc, ctx)
+            read1 = get_tools().execute("get_content", tool_ctx1, scope="selection")
+            assert read1.get("status") == "ok" and read1.get("content"), (name, read1)
+            wrote1 = get_tools().execute("apply_content", tool_ctx1, target="selection", content=read1["content"])
+            assert wrote1.get("status") == "ok" and wrote1.get("tracked") is True, (name, wrote1)
+
+            # Read the second list via its anchored range across the closing Delete marker.
+            cur2 = text.createTextCursorByRange(list2_start)
+            cur2.gotoRange(list2_end, True)
+            doc.getCurrentController().select(cur2)
+            read2 = get_tools().execute("get_content", pinned_writer_tool_context(doc, ctx), scope="selection")
+            assert read2.get("status") == "ok", (name, read2)
+            assert "warning" not in read2, (name, read2)
+            html2 = read2["content"]
+            assert list_tag in html2, (name, html2)
+            assert list_attr in html2, (name, html2)
+            if list_id_attr is not None:
+                assert list_id_attr in html2, (name, html2)
+            else:
+                assert "data-lo-list-id=" not in html2, (name, html2)
+            for item in expected_items:
+                assert item in html2, (name, item, html2)
+            for item in excluded_items:
+                assert item not in html2, (name, item, html2)
+
+            # A partial selection starting past offset 0 of list 2's first item also stays aligned.
+            partial = text.createTextCursorByRange(list2_start)
+            partial.goRight(partial_inset, False)
+            partial.gotoEndOfParagraph(True)
+            doc.getCurrentController().select(partial)
+            read_partial = get_tools().execute("get_content", pinned_writer_tool_context(doc, ctx), scope="selection")
+            assert read_partial.get("status") == "ok" and "warning" not in read_partial, (name, read_partial)
+            assert partial_tail in read_partial["content"], (name, read_partial["content"])
+            for item in excluded_items:
+                assert item not in read_partial["content"], (name, item, read_partial["content"])
