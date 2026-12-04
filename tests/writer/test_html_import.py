@@ -2112,6 +2112,55 @@ def test_plan_paragraph_edits_aligns_across_objects_and_refuses_crossing():
     _assert_segment_edit(long_plan, p_long.segments[1], "x" * 3000 + "12.3 end")
 
 
+def test_plan_paragraph_edits_splits_bookmarked_paragraph_ops():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
+
+    toc_bm = MagicMock()
+    toc_bm.getName.return_value = "_Toc12345"
+    parsed = _parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=True),
+            _fake_portion("Text", "Section 1: "),
+            _fake_portion("Text", "IMPORTANT"),
+            _fake_portion("Text", " terms apply"),
+            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=False),
+        ],
+        ends_at_para_end=True,
+    )
+    rewritten = "Section 1.1: IMPORTANT terms apply now"
+    plan = _plan_paragraph_edits(parsed, rewritten)
+    assert len(plan.ops) == 2
+    bold_start, bold_end = len("Section 1: "), len("Section 1: IMPORTANT")
+    for op in plan.ops:
+        assert op.i2 <= bold_start or op.i1 >= bold_end
+    reconstructed = plan.parsed.text
+    for op in plan.ops:
+        reconstructed = reconstructed[: op.i1] + op.new_sub + reconstructed[op.i2 :]
+    assert reconstructed == rewritten
+
+    # Interior range bookmark: editing both ends keeps it intact, while deleting its text refuses.
+    ref_bm = MagicMock()
+    ref_bm.getName.return_value = "_Ref100"
+    parsed_ref = _parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Text", "Section 1: "),
+            _fake_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=True),
+            _fake_portion("Text", "IMPORTANT"),
+            _fake_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=False),
+            _fake_portion("Text", " terms apply"),
+        ],
+        ends_at_para_end=True,
+    )
+    ref_plan = _plan_paragraph_edits(parsed_ref, rewritten)
+    assert len(ref_plan.ops) == 2
+    with pytest.raises(ToolExecutionError, match="_Ref100") as exc_info:
+        _plan_paragraph_edits(parsed_ref, "Section 1.1:  terms apply now")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
 def test_replace_untracked_refuses_divergent_portion_and_preflights_multi_para():
     from unittest.mock import MagicMock, patch
     from plugin.framework.errors import ToolExecutionError

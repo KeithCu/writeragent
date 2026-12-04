@@ -7784,3 +7784,77 @@ def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, do
     )
     assert res_bm.get("status") == "ok", res_bm
     assert doc.getBookmarks().hasByName("bm1")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_bookmarked_heading_rewrite_keeps_bold_and_italic_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting both ends of a _Toc-bookmarked heading keeps bold and italic on the right text."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    heading = "Section 1: IMPORTANT terms apply"
+    rewritten = "Section 1.1: IMPORTANT terms apply now"
+
+    def _run_case(bookmark_name: str | None) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        bms = doc.getBookmarks()
+        for name in bms.getElementNames():
+            bms.getByName(name).dispose()
+        text.setString(heading)
+
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("CharWeight", 100.0)
+        cur.setPropertyValue("CharPosture", SLANT_NONE)
+
+        bold_cur = text.createTextCursor()
+        bold_cur.gotoStart(False)
+        bold_cur.goRight(len("Section 1: "), False)
+        bold_cur.goRight(len("IMPORTANT"), True)
+        bold_cur.setPropertyValue("CharWeight", 150.0)
+
+        italic_cur = text.createTextCursor()
+        italic_cur.gotoStart(False)
+        italic_cur.goRight(len("Section 1: IMPORTANT "), False)
+        italic_cur.goRight(len("terms"), True)
+        italic_cur.setPropertyValue("CharPosture", ITALIC)
+
+        if bookmark_name is not None:
+            bm_cur = text.createTextCursor()
+            bm_cur.gotoStart(False)
+            bm_cur.gotoEnd(True)
+            bm = doc.createInstance("com.sun.star.text.Bookmark")
+            bm.setName(bookmark_name)
+            text.insertTextContent(bm_cur, bm, True)
+
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content=heading,
+            content=rewritten,
+        )
+        assert res.get("status") == "ok", res
+        assert body_texts(text) == [rewritten]
+
+        para0 = body_paragraphs(text)[0]
+        bold_texts = [
+            p.getString()
+            for p in iter_elements(para0.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
+        ]
+        italic_texts = [
+            p.getString()
+            for p in iter_elements(para0.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharPosture") == ITALIC
+        ]
+        assert bold_texts == ["IMPORTANT"], (bookmark_name, bold_texts)
+        assert italic_texts == ["terms"], (bookmark_name, italic_texts)
+        if bookmark_name is not None:
+            assert doc.getBookmarks().hasByName(bookmark_name)
+            assert doc.getBookmarks().getByName(bookmark_name).getAnchor().getString() == rewritten
+
+    _run_case("_Toc12345")
+    _run_case(None)

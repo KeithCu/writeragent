@@ -5308,17 +5308,11 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
     if not old_text:
         anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
         return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
-    if not parsed.barriers:
-        seg = parsed.segments[0]
-        if not parsed.has_bookmarks:
-            # Pure-text paragraph without bookmarks: map runs by position as before.
-            return _ParaPlan(parsed, [_SpanOp(seg, None, 0, len(old_text), new_text)])
-        # Bookmarked paragraph: trim common prefix/suffix so unchanged runs around a range
-        # bookmark stay untouched and edits inside the bookmark keep its full extent.
-        cp, cs = _common_affix_lengths(old_text, new_text)
-        i1, i2, new_sub = cp, len(old_text) - cs, new_text[cp : len(new_text) - cs]
-        _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
-        return _ParaPlan(parsed, [_SpanOp(seg, None, i1, i2, new_sub)])
+    if not parsed.barriers and not parsed.has_bookmarks:
+        # Plain paragraph without bookmarks or object barriers: map runs by position in one span.
+        # Bookmarked paragraphs go through SequenceMatcher below so separate edits stay separate
+        # ops and do not shift inline formatting across unchanged text.
+        return _ParaPlan(parsed, [_SpanOp(parsed.segments[0], None, 0, len(old_text), new_text)])
 
     cp, cs = _common_affix_lengths(old_text, new_text)
     old_mid = old_text[cp : len(old_text) - cs]
