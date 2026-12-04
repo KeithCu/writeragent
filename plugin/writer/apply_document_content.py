@@ -1579,11 +1579,6 @@ class ApplyDocumentContent(ToolBase):
         recorded = edit_is_recorded(ctx.doc, review=params.track_reviewable)
         if recorded:
             refuse_foreign_leading_tables(ctx.doc, _recording_author(ctx, params.track_reviewable))
-        _kept, format_refusal, own_format = search_mod.format_change_check(
-            ctx.doc, list(covering_cursors(ctx.doc.getText()))
-        )
-        if format_refusal is not None:
-            return format_refusal
         content = params.content
         plain = params.plain
         has_table = params.has_table
@@ -1595,15 +1590,21 @@ class ApplyDocumentContent(ToolBase):
         )
         headings = document_headings(ctx.doc)
         labels_before = _numbered_paragraph_labels(ctx.doc)
+        own_format = False
 
         def replace() -> html_import_styles.WriteReport:
+            nonlocal own_format
             # Inside the session: the guard reads live RecordChanges, which record/wait mode turns
             # on in __enter__; and before delete_leading_tables changes anything.
             html_import.raise_if_pending_changes_untracked(ctx.doc)
+            cursors = list(covering_cursors(ctx.doc.getText()))
+            _kept, format_refusal, own_format = search_mod.format_change_check(ctx.doc, cursors)
+            if format_refusal is not None:
+                raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
             if not is_recording_changes(ctx.doc):
                 obj_lock = html_import.range_replace_lock(
                     ctx.doc,
-                    list(covering_cursors(ctx.doc.getText())),
+                    cursors,
                     content=content,
                     check_sections=True,
                     full_document=True,

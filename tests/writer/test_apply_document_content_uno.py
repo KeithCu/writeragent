@@ -2922,6 +2922,16 @@ def test_recorded_full_document_refuses_over_foreign_format_change_uno(ctx, doc)
     assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
     assert list_redlines(doc) == before
     assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        res_off = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res_off.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_off
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+
     reject_all_changes(doc, ctx)
     assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
 
