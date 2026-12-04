@@ -5136,13 +5136,14 @@ def replace_xtext_with_html(
         if stamped:
             _clear_stamped_style_attrs(model, text_obj, text_obj.getStart(), leftover, stamp_source, stamped)
         if extracted.has_block_attrs():
-            # The whole region was replaced, so the walk starts at the text start and
-            # needs no end bound: it stops after the last imported block.
+            # While recording, *leftover* bounds the walk before the struck old paragraphs so
+            # untracked styling cannot overrun onto them if StarWriter emits fewer blocks than slots.
             report.unapplied_para.extend(html_import_styles.apply_block_lo_styles(
                 model,
                 text_obj,
                 text_obj.getStart(),
                 block_styles,
+                end=leftover,
                 paras=block_paras,
                 list_styles=block_list_styles,
                 list_restarts=block_list_restarts,

@@ -41,6 +41,7 @@ from . import html_export, html_ruby, xhtml_style_postprocess as xhtml_post
 from .hyperlink_fixup import StaleReason
 from .math.html_math_segment import segment_html_with_mixed_math
 from .range_copy import is_list_rule
+from .record_changes import record_changes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -2368,186 +2369,196 @@ def apply_block_lo_styles(
     step_limit: int | None = None if (exit_list and end is not None) else slot_count
     idx = 0
 
-    while step_limit is None or idx < step_limit:
-        # Stop at the first paragraph that does not start before the parked end cursor.
-        try:
-            if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
-                break
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            break
-
-        has_slot = idx < slot_count
-        style = styles[idx] if has_slot else None
-        para_css = para_list[idx] if has_slot else None
-        list_style = list_style_list[idx] if has_slot else None
-        list_restart = list_restart_list[idx] if has_slot else None
-        list_id = list_id_list[idx] if has_slot else None
-        list_level = list_level_list[idx] if has_slot else None
-        is_unnumbered = list_unnumbered_list[idx] if has_slot else False
-        slot_in_list = in_list_list[idx] if has_slot else False
-        if has_slot:
-            reached_count = idx + 1
-
-        if style:
-            resolved, miss = resolve_paragraph_style_token(fam, style, element_names=element_names)
-            if miss is not None and misses_out is not None:
-                misses_out.append(miss)
-            # The import already set the style; re-applying only re-reads every portion.
-            current = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
-            if current != resolved:
-                try:
-                    cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-                    cur.gotoEndOfParagraph(True)
-                    apply_paragraph_style_preserving_direct_char(
-                        model, cur, resolved, style_cache=style_cache,
-                    )
-                except Exception as exc:
-                    reraise_if_disposed(exc)
-                    log.debug("data-lo-style: failed to apply %r", style, exc_info=True)
-
-        has_named = bool(
-            list_style and num_fam is not None and uno_read(lambda: num_fam.hasByName(list_style), False)
-        )
-        if list_style and num_fam is not None and not has_named and misses_out is not None:
-            if num_names is None:
-                num_names = uno_read(lambda: list(num_fam.getElementNames()), [])
-            misses_out.append(
-                StyleTokenMiss(
-                    "data-lo-list",
-                    list_style,
-                    "STYLE_NOT_FOUND",
-                    tuple(similar_names(list_style, num_names)),
-                )
-            )
-        if has_named or list_id or list_level is not None or list_restart is not None or is_unnumbered:
+    # Style newly inserted paragraphs with recording off: setting direct Char*
+    # (such as CharHighlight/CharBackColor) while RecordChanges is on triggers
+    # DocumentRedlineManager::PreAppendFormatRedline (sw/source/core/doc/DocumentRedlineManager.cxx)
+    # to stack a Format redline on top of an Insert redline that begins at the
+    # preceding paragraph break, and lcl_RejectRedline drops only the Format
+    # layer without deleting the inserted text. Only agent-inserted paragraphs
+    # are walked: partial edge slots are masked by ExtractedBlockStyles.masked,
+    # and recorded whole-paragraph and region replaces import into fresh
+    # paragraphs bounded by *end*.
+    with record_changes(model, False):
+        while step_limit is None or idx < step_limit:
+            # Stop at the first paragraph that does not start before the parked end cursor.
             try:
-                in_applied_list = False
-                if has_named:
-                    if list_id:
-                        # One call keeps the paragraph out of the style's default list (setting
-                        # NumberingStyleName alone first renumbers that list); an id the document does
-                        # not know creates a new list with that id (sw/source/core/txtnode/ndtxt.cxx FindList).
-                        walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, list_style))
-                    else:
-                        walk_cur.setPropertyValue("NumberingStyleName", list_style)
-                    in_applied_list = True
-                elif list_id:
-                    auto_rule = auto_rules.get(list_id)
-                    if auto_rule:
-                        cur_lid, cur_num = uno_read(
-                            lambda: walk_cur.getPropertyValues(("ListId", "NumberingStyleName")),
-                            ("", ""),
+                if end is not None and text_obj.compareRegionStarts(walk_cur.getStart(), end) != 1:
+                    break
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                break
+
+            has_slot = idx < slot_count
+            style = styles[idx] if has_slot else None
+            para_css = para_list[idx] if has_slot else None
+            list_style = list_style_list[idx] if has_slot else None
+            list_restart = list_restart_list[idx] if has_slot else None
+            list_id = list_id_list[idx] if has_slot else None
+            list_level = list_level_list[idx] if has_slot else None
+            is_unnumbered = list_unnumbered_list[idx] if has_slot else False
+            slot_in_list = in_list_list[idx] if has_slot else False
+            if has_slot:
+                reached_count = idx + 1
+
+            if style:
+                resolved, miss = resolve_paragraph_style_token(fam, style, element_names=element_names)
+                if miss is not None and misses_out is not None:
+                    misses_out.append(miss)
+                # The import already set the style; re-applying only re-reads every portion.
+                current = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), None)
+                if current != resolved:
+                    try:
+                        cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+                        cur.gotoEndOfParagraph(True)
+                        apply_paragraph_style_preserving_direct_char(
+                            model, cur, resolved, style_cache=style_cache,
                         )
-                        if cur_lid != list_id or cur_num != auto_rule:
-                            walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, auto_rule))
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
+                        log.debug("data-lo-style: failed to apply %r", style, exc_info=True)
+
+            has_named = bool(
+                list_style and num_fam is not None and uno_read(lambda: num_fam.hasByName(list_style), False)
+            )
+            if list_style and num_fam is not None and not has_named and misses_out is not None:
+                if num_names is None:
+                    num_names = uno_read(lambda: list(num_fam.getElementNames()), [])
+                misses_out.append(
+                    StyleTokenMiss(
+                        "data-lo-list",
+                        list_style,
+                        "STYLE_NOT_FOUND",
+                        tuple(similar_names(list_style, num_names)),
+                    )
+                )
+            if has_named or list_id or list_level is not None or list_restart is not None or is_unnumbered:
+                try:
+                    in_applied_list = False
+                    if has_named:
+                        if list_id:
+                            # One call keeps the paragraph out of the style's default list (setting
+                            # NumberingStyleName alone first renumbers that list); an id the document does
+                            # not know creates a new list with that id (sw/source/core/txtnode/ndtxt.cxx FindList).
+                            walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, list_style))
+                        else:
+                            walk_cur.setPropertyValue("NumberingStyleName", list_style)
                         in_applied_list = True
-                    else:
+                    elif list_id:
+                        auto_rule = auto_rules.get(list_id)
+                        if auto_rule:
+                            cur_lid, cur_num = uno_read(
+                                lambda: walk_cur.getPropertyValues(("ListId", "NumberingStyleName")),
+                                ("", ""),
+                            )
+                            if cur_lid != list_id or cur_num != auto_rule:
+                                walk_cur.setPropertyValues(("ListId", "NumberingStyleName"), (list_id, auto_rule))
+                            in_applied_list = True
+                        else:
+                            cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
+                            if is_list_rule(cur_num):
+                                auto_rules[list_id] = cur_num
+                                walk_cur.setPropertyValue("ListId", list_id)
+                                in_applied_list = True
+                    elif is_unnumbered and not slot_in_list and list_level is None and list_restart is None:
+                        # Outside a list data-lo-list-unnumbered="true" means numbering off (direct
+                        # NumberingStyleName=""); inside a list it means an unnumbered entry (NumberingIsNumber=False).
                         cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
                         if is_list_rule(cur_num):
-                            auto_rules[list_id] = cur_num
-                            walk_cur.setPropertyValue("ListId", list_id)
-                            in_applied_list = True
-                elif is_unnumbered and not slot_in_list and list_level is None and list_restart is None:
-                    # Outside a list data-lo-list-unnumbered="true" means numbering off (direct
-                    # NumberingStyleName=""); inside a list it means an unnumbered entry (NumberingIsNumber=False).
-                    cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                    if is_list_rule(cur_num):
-                        walk_cur.setPropertyValue("NumberingStyleName", "")
-                else:
-                    cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                    in_applied_list = is_list_rule(cur_num)
+                            walk_cur.setPropertyValue("NumberingStyleName", "")
+                    else:
+                        cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
+                        in_applied_list = is_list_rule(cur_num)
 
-                if in_applied_list:
-                    if list_level is not None:
-                        walk_cur.setPropertyValue("NumberingLevel", list_level)
-                    if list_restart is not None:
-                        walk_cur.setPropertyValue("ParaIsNumberingRestart", True)
-                        # Automatic lists emit data-lo-list-restart only from an explicit
-                        # text:start-value (level-1 restarts without one export the rule's start,
-                        # xmloff/source/text/txtparae.cxx:1273-1283), so 1 means "number this
-                        # item 1" rather than the rule's StartWith (SwTextNode::GetActualListStartValue,
-                        # sw/source/core/txtnode/ndtxt.cxx:4519-4541). Named styles infer 1 for a
-                        # new list (parse_fodt_list_restarts in xhtml_style_postprocess.py), so a
-                        # named restart at 1 leaves the start to the style.
-                        if list_restart != 1 or not has_named:
-                            walk_cur.setPropertyValue("NumberingStartValue", list_restart)
-                    if is_unnumbered:
-                        walk_cur.setPropertyValue("NumberingIsNumber", False)
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                log.debug("data-lo-list: failed to apply (%r, %r)", list_style, list_id, exc_info=True)
-        elif exit_list and not slot_in_list:
-            try:
-                cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
-                if is_list_rule(cur_num):
-                    # clear_direct_numbering checks DIRECT_VALUE on SwXParagraph (a cursor
-                    # reports DEFAULT_VALUE) and sets NumberingRules=None, because
-                    # setPropertyToDefault("NumberingStyleName") is a no-op in lcl_RstAttr
-                    # (sw/source/core/doc/docfmt.cxx:148-153, 218-220).
-                    clear_direct_numbering(walk_cur)
-                    # SwDoc::DelNumRules (sw/source/core/doc/docnum.cxx:1488-1494) sets
-                    # SetCountedInList(false) on outline-level paragraph styles, and UNO
-                    # ignores NumberingIsNumber=True (unoobj.cxx:509). Re-applying the style
-                    # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns;
-                    # preserve direct alignment/margins (e.g. <h1 align="center">) across it.
-                    if (
-                        uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "") == "Outline"
-                        and not uno_read(lambda: walk_cur.getPropertyValue("NumberingIsNumber"), True)
-                    ):
-                        prev_style = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), "")
-                        if isinstance(prev_style, str) and prev_style and prev_style != "Standard":
-                            cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-                            cur.gotoEndOfParagraph(True)
-                            para_obj = next(iter_elements(cur.createEnumeration()), None)
-                            saved_para = (
-                                {
-                                    name: para_obj.getPropertyValue(name)
-                                    for name in _EXIT_LIST_HEADING_PARA_PROPS
-                                    if para_obj.getPropertyState(name).value == "DIRECT_VALUE"
-                                }
-                                if para_obj is not None
-                                else {}
-                            )
-                            apply_paragraph_style_preserving_direct_char(
-                                model, cur, "Standard", style_cache=style_cache,
-                            )
-                            apply_paragraph_style_preserving_direct_char(
-                                model, cur, prev_style, style_cache=style_cache,
-                            )
-                            for prop_name, prop_val in saved_para.items():
-                                cur.setPropertyValue(prop_name, prop_val)
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                log.debug("exit_list: failed to clear inherited numbering", exc_info=True)
-
-        if para_css:
-            mapped, dropped = parse_data_lo_para(para_css)
-            failed.extend(dropped)
-            if mapped:
-                # A cursor spanning just this paragraph enumerates exactly one element: the
-                # SwXParagraph at the walk position, never a paragraph elsewhere in the document.
-                try:
-                    para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
-                    para_cur.gotoEndOfParagraph(True)
-                    enum = para_cur.createEnumeration()
-                    para_obj = next(iter_elements(enum), None)
+                    if in_applied_list:
+                        if list_level is not None:
+                            walk_cur.setPropertyValue("NumberingLevel", list_level)
+                        if list_restart is not None:
+                            walk_cur.setPropertyValue("ParaIsNumberingRestart", True)
+                            # Automatic lists emit data-lo-list-restart only from an explicit
+                            # text:start-value (level-1 restarts without one export the rule's start,
+                            # xmloff/source/text/txtparae.cxx:1273-1283), so 1 means "number this
+                            # item 1" rather than the rule's StartWith (SwTextNode::GetActualListStartValue,
+                            # sw/source/core/txtnode/ndtxt.cxx:4519-4541). Named styles infer 1 for a
+                            # new list (parse_fodt_list_restarts in xhtml_style_postprocess.py), so a
+                            # named restart at 1 leaves the start to the style.
+                            if list_restart != 1 or not has_named:
+                                walk_cur.setPropertyValue("NumberingStartValue", list_restart)
+                        if is_unnumbered:
+                            walk_cur.setPropertyValue("NumberingIsNumber", False)
                 except Exception as exc:
                     reraise_if_disposed(exc)
-                    log.debug("data-lo-para: could not resolve the paragraph", exc_info=True)
-                    para_obj = None
-                if para_obj is None:
-                    failed.extend(mapped.keys())
-                else:
-                    failed.extend(_apply_para_props(para_obj, mapped))
+                    log.debug("data-lo-list: failed to apply (%r, %r)", list_style, list_id, exc_info=True)
+            elif exit_list and not slot_in_list:
+                try:
+                    cur_num = uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "")
+                    if is_list_rule(cur_num):
+                        # clear_direct_numbering checks DIRECT_VALUE on SwXParagraph (a cursor
+                        # reports DEFAULT_VALUE) and sets NumberingRules=None, because
+                        # setPropertyToDefault("NumberingStyleName") is a no-op in lcl_RstAttr
+                        # (sw/source/core/doc/docfmt.cxx:148-153, 218-220).
+                        clear_direct_numbering(walk_cur)
+                        # SwDoc::DelNumRules (sw/source/core/doc/docnum.cxx:1488-1494) sets
+                        # SetCountedInList(false) on outline-level paragraph styles, and UNO
+                        # ignores NumberingIsNumber=True (unoobj.cxx:509). Re-applying the style
+                        # via Standard resets RES_PARATR_LIST_ISCOUNTED so chapter numbering returns;
+                        # preserve direct alignment/margins (e.g. <h1 align="center">) across it.
+                        if (
+                            uno_read(lambda: walk_cur.getPropertyValue("NumberingStyleName"), "") == "Outline"
+                            and not uno_read(lambda: walk_cur.getPropertyValue("NumberingIsNumber"), True)
+                        ):
+                            prev_style = uno_read(lambda: walk_cur.getPropertyValue("ParaStyleName"), "")
+                            if isinstance(prev_style, str) and prev_style and prev_style != "Standard":
+                                cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+                                cur.gotoEndOfParagraph(True)
+                                para_obj = next(iter_elements(cur.createEnumeration()), None)
+                                saved_para = (
+                                    {
+                                        name: para_obj.getPropertyValue(name)
+                                        for name in _EXIT_LIST_HEADING_PARA_PROPS
+                                        if para_obj.getPropertyState(name).value == "DIRECT_VALUE"
+                                    }
+                                    if para_obj is not None
+                                    else {}
+                                )
+                                apply_paragraph_style_preserving_direct_char(
+                                    model, cur, "Standard", style_cache=style_cache,
+                                )
+                                apply_paragraph_style_preserving_direct_char(
+                                    model, cur, prev_style, style_cache=style_cache,
+                                )
+                                for prop_name, prop_val in saved_para.items():
+                                    cur.setPropertyValue(prop_name, prop_val)
+                except Exception as exc:
+                    reraise_if_disposed(exc)
+                    log.debug("exit_list: failed to clear inherited numbering", exc_info=True)
 
-        idx += 1
-        try:
-            if not walk_cur.gotoNextParagraph(False):
+            if para_css:
+                mapped, dropped = parse_data_lo_para(para_css)
+                failed.extend(dropped)
+                if mapped:
+                    # A cursor spanning just this paragraph enumerates exactly one element: the
+                    # SwXParagraph at the walk position, never a paragraph elsewhere in the document.
+                    try:
+                        para_cur = text_obj.createTextCursorByRange(walk_cur.getStart())
+                        para_cur.gotoEndOfParagraph(True)
+                        enum = para_cur.createEnumeration()
+                        para_obj = next(iter_elements(enum), None)
+                    except Exception as exc:
+                        reraise_if_disposed(exc)
+                        log.debug("data-lo-para: could not resolve the paragraph", exc_info=True)
+                        para_obj = None
+                    if para_obj is None:
+                        failed.extend(mapped.keys())
+                    else:
+                        failed.extend(_apply_para_props(para_obj, mapped))
+
+            idx += 1
+            try:
+                if not walk_cur.gotoNextParagraph(False):
+                    break
+            except Exception as exc:
+                reraise_if_disposed(exc)
                 break
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            break
 
     failed.extend(declared_para_names(para_list[reached_count:]))
     return failed
