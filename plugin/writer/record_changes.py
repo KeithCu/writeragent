@@ -336,7 +336,9 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
     if cur.isStartOfParagraph() and cur.goLeft(1, False):
         prev_end = cur.getStart()
 
-    # redline_spans leaves out a redline whose type or bounds cannot be read.
+    # redline_spans leaves out a redline whose type or bounds cannot be read. A change that
+    # ends on a table or section has no getText (_readable_bounds), so a text-point insert
+    # cannot split it.
     for kind, (text, start, end) in redline_spans(doc):
         if kind not in INSERT_DELETE_REDLINES:
             continue

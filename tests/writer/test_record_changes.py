@@ -580,12 +580,16 @@ def test_tracked_change_scans_skip_a_redline_whose_type_cannot_be_read():
                 raise RuntimeError("redline has no document")
             return super().getPropertyValue(name)
 
-    # Insert from 1 to 10 around point 5 and span (3, 7) blocks both checks when the type can be read.
-    doc = _FakeRedlineDoc([
-        _UnreadableType("Insert", _FakePoint(1, text=text), _FakePoint(10, text=text)),
-    ])
-    assert tracked_change_before_point(doc, point) is False
-    assert tracked_change_spans_past(doc, _FakePoint(3, 7, text=text)) is False
+    start = _FakePoint(1, text=text)
+    end = _FakePoint(10, text=text)
+    span = _FakePoint(3, 7, text=text)
+    readable = _FakeRedlineDoc([_FakeRL("Insert", start, end)])
+    assert tracked_change_before_point(readable, point) is True
+    assert tracked_change_spans_past(readable, span) is True
+
+    unreadable = _FakeRedlineDoc([_UnreadableType("Insert", start, end)])
+    assert tracked_change_before_point(unreadable, point) is False
+    assert tracked_change_spans_past(unreadable, span) is False
 
 
 def test_redline_authors_per_range_reads_redlines_once():
