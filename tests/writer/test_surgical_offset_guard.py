@@ -21,9 +21,9 @@ from unittest.mock import patch
 
 import pytest
 
+from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE
 from plugin.doc.text_helpers import _GO_RIGHT_CHUNK, go_right
 from plugin.writer.edit_review import (
-    _AGENT_EDIT_UNDO_TITLE,
     _SURGICAL_UNDO_TITLE,
     record_html_atomically,
     record_preserve_replace,
@@ -637,7 +637,7 @@ def test_html_atomic_rolls_back_partial_edit_on_import_failure():
     with pytest.raises(RuntimeError, match="import boom"):
         record_html_atomically(session, FakeDoc(um), mutate, proposed_preview="x")
 
-    assert len(um.entered) == 1 and um.entered[0].startswith(_AGENT_EDIT_UNDO_TITLE)
+    assert len(um.entered) == 1 and um.entered[0].startswith(AGENT_EDIT_UNDO_TITLE)
     assert um.leaves == 1
     assert um.undos == 1            # the partial deletion was undone (document restored)
     assert session.changes == []   # nothing registered as a reviewable change
@@ -648,7 +648,7 @@ def test_html_atomic_success_opens_and_closes_context():
     session = FakeSession()
     record_html_atomically(session, FakeDoc(um), lambda: um.record_action(), proposed_preview="x")
 
-    assert len(um.entered) == 1 and um.entered[0].startswith(_AGENT_EDIT_UNDO_TITLE)
+    assert len(um.entered) == 1 and um.entered[0].startswith(AGENT_EDIT_UNDO_TITLE)
     assert um.leaves == 1 and um.undos == 0   # closed cleanly; no rollback on success
     assert len(session.changes) == 1
 

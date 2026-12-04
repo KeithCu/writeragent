@@ -23,6 +23,7 @@ from plugin.tests.testing_utils import (
     linked_logo_for_test,
     native_writer_tool_context,
     with_native_doc,
+    without_edit_review,
 )
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -4305,6 +4306,112 @@ def test_search_partial_multiblock_joins_tail_and_styles_inner_blocks_uno(ctx: A
 @native_test
 @with_native_doc("writer")
 @roundtrip
+def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Recorded target=search partial multiblock writes style inner blocks and keep exact Delete coverage."""
+    from plugin.framework.uno_context import enum_has_more
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    def _seed() -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        text = doc.getText()
+        text.setString("")
+        cur = text.createTextCursor()
+        cur.setPropertyValue("ParaStyleName", "Text body")
+        text.insertString(cur, "Lead one", False)
+        text.insertControlCharacter(cur, 0, False)
+        cur.setPropertyValue("ParaStyleName", "Quotations")
+        text.insertString(cur, "Tail two", False)
+        doc.setPropertyValue("RecordChanges", True)
+
+    def _delete_texts() -> list[str]:
+        texts: list[str] = []
+        enum = doc.getRedlines().createEnumeration()
+        while enum_has_more(enum):
+            rl = enum.nextElement()
+            if str(rl.getPropertyValue("RedlineType")) == "Delete":
+                rs = rl.getPropertyValue("RedlineStart")
+                re = rl.getPropertyValue("RedlineEnd")
+                c = rs.getText().createTextCursorByRange(rs)
+                c.gotoRange(re, True)
+                texts.append(c.getString())
+        return texts
+
+    content = '<p>ONE</p><p data-lo-style="Heading 2">INNER</p><p>TAIL</p>'
+    seed_shape = [("Text body", "Lead one"), ("Quotations", "Tail two")]
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        # 1. Mid-paragraph start and mid-paragraph end (skip_first_style=True, skip_last_style=True).
+        _seed()
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="one\nTail",
+            content=content,
+        )
+        assert res.get("status") == "ok", res
+        assert "warnings" not in res, res
+        # setString("") across a paragraph break splits the Delete redline into "one\n" and "Tail".
+        assert _delete_texts() == ["one\n", "Tail"]
+
+        accept_all_changes(doc, ctx)
+        # _rejoin_recorded_tail copies the joined-away paragraph's format after InsertFile has
+        # already restyled it to Text body (unlike the untracked path's pre-clear end_fmt;
+        # follow-up from DN6-TC-SPLIT-CELL).
+        assert body_shape(doc.getText()) == [
+            ("Text body", "Lead ONE"),
+            ("Heading 2", "INNER"),
+            ("Text body", "TAIL two"),
+        ]
+
+        _seed()
+        res_rej = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="one\nTail",
+            content=content,
+        )
+        assert res_rej.get("status") == "ok", res_rej
+        reject_all_changes(doc, ctx)
+        assert body_shape(doc.getText()) == seed_shape
+
+        # 2. Paragraph-start and mid-paragraph end (at_start=True, at_end=False).
+        _seed()
+        res_start = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Lead one\nTail",
+            content=content,
+        )
+        assert res_start.get("status") == "ok", res_start
+        assert _delete_texts() == ["Lead one\nTail"]
+
+        accept_all_changes(doc, ctx)
+        assert body_shape(doc.getText()) == [
+            ("Quotations", "ONE"),
+            ("Heading 2", "INNER"),
+            ("Quotations", "TAIL two"),
+        ]
+
+        _seed()
+        res_start_rej = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="Lead one\nTail",
+            content=content,
+        )
+        assert res_start_rej.get("status") == "ok", res_start_rej
+        reject_all_changes(doc, ctx)
+        assert body_shape(doc.getText()) == seed_shape
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
 def test_block_selection_trims_one_char_boundary_breaks_uno(ctx: Any, doc: Any) -> None:
     """Block selection from end of a 1-char para to start of the next trims boundary breaks."""
     from plugin.writer.html_import import insert_content_at_position
@@ -7969,6 +8076,32 @@ def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, do
     )
     assert res_bm.get("status") == "ok", res_bm
     assert doc.getBookmarks().hasByName("bm1")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_run_writer_mutation_with_optional_review_import_error_rolls_back_uno(ctx: Any, doc: Any) -> None:
+    """LibrePy fallback rolls back a partial Writer edit when ToolExecutionError is raised mid-write."""
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+
+    text = doc.getText()
+    reset_body(doc, ctx, "Original text.")
+
+    def partial_then_fail() -> None:
+        text.insertString(text.getEnd(), " PARTIAL", False)
+        raise ToolExecutionError("mid-write failure", code="WRITE_FAILED")
+
+    with without_edit_review():
+        try:
+            run_writer_mutation_with_optional_review(doc, ctx, partial_then_fail)
+        except ToolExecutionError as exc:
+            assert exc.code == "WRITE_FAILED"
+        else:
+            raise AssertionError("Expected ToolExecutionError")
+
+    assert body_texts(text) == ["Original text."]
+    assert not doc.getUndoManager().isRedoPossible()
 
 
 @native_test
