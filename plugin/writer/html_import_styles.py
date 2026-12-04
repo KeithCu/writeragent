@@ -28,6 +28,7 @@ from plugin.doc.text_helpers import (
 from plugin.doc.visual_helpers import UNITS_PER_INCH, mm_to_unit
 from plugin.framework.errors import (
     Diagnostic,
+    ToolExecutionError,
     append_warnings,
     reraise_if_disposed,
     similar_names,
@@ -1067,17 +1068,81 @@ MATH_POSITION_LOST = "formula position lost in the HTML import"
 LINK_TARGET_NOT_FOUND = "LINK_TARGET_NOT_FOUND"
 
 StyleSkipCode = Literal["STYLE_IGNORED_PARTIAL_MATCH"]
-FormattingOutcome = Literal["kept", "flattened", "remapped", "unchanged"]
+FormattingOutcome = Literal["kept", "flattened", "remapped", "reset", "unchanged"]
 
 FORMATTING_KEPT: FormattingOutcome = "kept"  # new text has the old runs' formatting
 FORMATTING_FLATTENED: FormattingOutcome = "flattened"  # recorded whole-range replace over several runs: one run's look after Accept
 FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
+FORMATTING_RESET: FormattingOutcome = "reset"  # SwXCell::setString cleared a number/formula cell to plain text, flattening inline runs
 FORMATTING_UNCHANGED: FormattingOutcome = "unchanged"  # visible text already matched; nothing was written
-# Appended to tool result messages when a recorded whole-range replace flattened run formatting.
+# Shared warnings when a replace could not preserve character run formatting.
 FLATTENED_WARNING: str = (
     " It was recorded as one tracked replacement, so the new text has the formatting of one"
     " part of the old text; bold, italic or links on the rest of it are gone after Accept."
 )
+REMAPPED_WARNING: str = (
+    " The replacement rewrote most of a multi-run text with Track Changes off, so character"
+    " formatting boundaries stayed at their old positions and may have shifted onto different words."
+)
+CELL_RESET_WARNING: str = (
+    " The cell held a number or formula and was reset to plain text, which flattens inline"
+    " character formatting in the cell."
+)
+_FORMATTING_LOSS_WARNINGS: dict[FormattingOutcome, str] = {
+    FORMATTING_FLATTENED: FLATTENED_WARNING,
+    FORMATTING_REMAPPED: REMAPPED_WARNING,
+    FORMATTING_RESET: CELL_RESET_WARNING,
+}
+
+
+def raise_if_formatting_remapped(
+    outcome: FormattingOutcome,
+    *,
+    subject: str,
+    tool_name: str,
+    keep_hint: str,
+) -> None:
+    """Raise ``RICH_CONTENT_NOT_SUPPORTED`` when an untracked whole-range replace remapped runs.
+
+    Call inside the edit's undo group so raising rolls back the write untouched. This is the
+    only refusal path for ``FORMATTING_REMAPPED``; every writer that allows a remapped or
+    flattened edit reports it through ``apply_formatting_outcome``.
+    """
+    if outcome == FORMATTING_REMAPPED:
+        raise ToolExecutionError(
+            f"Cannot rewrite {subject} with {tool_name}: the new text changes most of it, "
+            "and parts of it are formatted differently (for example an italic case name), "
+            "so with Track Changes off that formatting would land on the wrong words. "
+            f"Nothing was changed. {keep_hint} or edit part of it with apply_content "
+            "target='search' and old_content.",
+            code="RICH_CONTENT_NOT_SUPPORTED",
+        )
+
+
+def apply_formatting_outcome(
+    result: dict[str, Any],
+    outcome: FormattingOutcome,
+    *,
+    claim_preserved: bool = False,
+) -> dict[str, Any]:
+    """Single owner of FormattingOutcome reporting across plain-text writers.
+
+    - ``flattened``, ``remapped``, ``reset``: appends the matching warning to
+      ``result["message"]`` when present, otherwise via ``append_warnings``.
+    - ``kept``: appends ``" (formatting preserved)"`` to ``result["message"]`` when
+      *claim_preserved* is True.
+    """
+    if result.get("status") != "ok":
+        return result
+    warning = _FORMATTING_LOSS_WARNINGS.get(outcome)
+    if warning is not None:
+        if "message" in result:
+            result["message"] = result["message"] + warning
+        else:
+            append_warnings(result, [warning.strip()])
+    elif outcome == FORMATTING_KEPT and claim_preserved and "message" in result:
+        result["message"] = result["message"] + " (formatting preserved)"
+    return result
 
 
 @dataclass
@@ -1103,9 +1168,11 @@ class WriteReport:
     ``formatting`` says how a plain replace treated character formatting: ``kept``,
     ``flattened`` (a recorded whole-range replace over several runs gave the new text one
     run's look), ``remapped`` (an untracked whole-range replace over several runs kept
-    run boundaries at their old offsets), or ``unchanged`` (visible text already matched and
-    nothing was written); the result message claims "(formatting preserved)" only for
-    ``kept``. all_matches merges one report per match with ``extend``.
+    run boundaries at their old offsets), ``reset`` (``SwXCell::setString`` cleared a
+    number/formula cell to plain text, flattening inline runs), or ``unchanged`` (visible
+    text already matched and nothing was written); ``apply_formatting_outcome`` appends
+    "(formatting preserved)" for ``kept`` and the matching loss warning for ``flattened``,
+    ``remapped``, and ``reset``. all_matches merges one report per match with ``extend``.
     """
 
     unapplied_para: list[str] = field(default_factory=list)
@@ -1124,11 +1191,11 @@ class WriteReport:
     formatting: FormattingOutcome = FORMATTING_KEPT
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
-        """Record the strongest formatting outcome: loss (flattened/remapped) > kept > unchanged."""
+        """Record the strongest formatting outcome: loss (flattened/remapped/reset) > kept > unchanged."""
         if outcome == FORMATTING_UNCHANGED:
             return
         if self.formatting == FORMATTING_UNCHANGED or (
-            self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED)
+            self.formatting == FORMATTING_KEPT and outcome in _FORMATTING_LOSS_WARNINGS
         ):
             self.formatting = outcome
 
@@ -1345,51 +1412,41 @@ def has_bare_fragment_links(content: str) -> bool:
 
 
 def _compile_heading_id_pattern(heading: str) -> re.Pattern[str]:
+    # Exported heading anchors use "a_<label>_<title>" where <label> folds non-ASCII-alnum
+    # characters to "_": empty ("a__Title"), alphanumeric-starting ("a_A__Title",
+    # "a_Article_II__Title"), or punctuation-wrapped ("a__a__Title" for "(a)",
+    # "a___1__Title" for "§ 1."). A leading "_" requires a closing "_" before the separator
+    # so an unnumbered heading like "a__2024_Review" does not match "Review".
     return re.compile(
-        r"a_(?:[0-9]+(?:_[0-9]+)*_?)?_" + xhtml_post.heading_id_pattern(heading)
+        r"a_(?:[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)*_*|_+[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)*_+)?_"
+        + xhtml_post.heading_id_pattern(heading)
     )
 
 
 # odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157) emits
-# list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>
-# followed by <span class="odfLiEnd"/>&#160; (body.xsl:2612-2613 and :2683-2684 always
-# write a trailing NBSP after odfLiEnd). The label span's class is the list level's character
-# style name (Numbering_20_Symbols, Bullet_20_Symbols, Word-import ListLabel_20_1, WW8Num1z0, ...)
-# and a level with no character style has no class at all, so the float/min-width style
-# identifies the exported label regardless of style name. StarWriter imports those spans as
-# literal text on top of the native <ol>/<ul> numbering, so strip them and the trailing NBSP
-# on import. When odfLiEnd directly follows a block start tag (an empty list item), the NBSP
-# is kept because mark_empty_paragraphs runs before this strip; an item emptied here would
-# reach StarWriter as an empty <p>, which it drops, shifting the numbering after it.
-_EXPORT_LIST_LABEL_RE = re.compile(
-    r"<span\b(?=[^>]*\bstyle=(?:\"[^\"]*display:block;float:(?:left|right);min-width:[^\"]*\""
-    r"|\'[^\']*display:block;float:(?:left|right);min-width:[^\']*\'))"
-    r"[^>]*?(?:/>|>(?:[^<]|<!--.*?-->)*</span>)",
-    re.DOTALL,
-)
+# list-item labels (matched by xhtml_post.EXPORT_LIST_LABEL_RE) followed by
+# <span class="odfLiEnd"/>&#160; (body.xsl:2612-2613 and :2683-2684 always write a
+# trailing NBSP after odfLiEnd). StarWriter imports those spans as literal text on top
+# of the native <ol>/<ul> numbering, so strip them and the trailing NBSP on import. When
+# odfLiEnd directly follows a block start tag (an empty list item), the NBSP is kept
+# because mark_empty_paragraphs runs before this strip; an item emptied here would reach
+# StarWriter as an empty <p>, which it drops, shifting the numbering after it.
 _ODF_LI_END_RE = re.compile(
-    r"(<(?:p|h[1-6]|li)\b[^>]*>)?"
+    r"(<(?:p|h(?:10|[1-9])|li)\b[^>]*>)?"
     r'<span\b(?=[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\'))'
     r"[^>]*?(?:/>|>\s*</span>)"
     r"(\xa0|&#160;|&#xa0;|&nbsp;)?",
     re.IGNORECASE,
 )
 
-# LibreOffice's XHTML export emits two shapes of heading anchors:
+# LibreOffice's XHTML export emits two shapes of heading anchors (both owned by xhtml_post):
 #   1. create-heading-anchor2 (xhtml_post.EXPORT_HEADING_ANCHOR_RE): stripped so the
 #      outline style restores the chapter number on import without duplicating it.
-#   2. text:h in mode list-item-children (body.xsl:2636-2685):
+#   2. text:h in mode list-item-children (xhtml_post.EXPORT_LIST_HEADING_ANCHOR_RE):
 #      <hN ...>[list-label span]<a id="a_<label>_<title>">...title...</a><span class="odfLiEnd"/>…</hN>
 #      Unwrapping this anchor keeps the heading text while preventing StarWriter from
 #      minting a_… bookmarks.
-_LIST_HEADING_ANCHOR_OPEN_RE = re.compile(
-    r"(<h[1-6]\b([^>]*)>\s*(?:(?P<label_span>"
-    + _EXPORT_LIST_LABEL_RE.pattern
-    + r")\s*)?)<a id=\"(a_[^\"]*)\">",
-    re.DOTALL,
-)
-_ANCHOR_OR_HEADING_END_RE = re.compile(r"<(/?)(a|h[1-6])(?=[\s/>])([^>]*)>", re.IGNORECASE)
-_TAG_OR_COMMENT_RE = re.compile(r"<!--.*?-->|<[^>]+>", re.DOTALL)
+_ANCHOR_OR_HEADING_END_RE = re.compile(r"<(/?)(a|h(?:10|[1-9]))(?=[\s/>])([^>]*)>", re.IGNORECASE)
 _ODF_LI_END_AHEAD_RE = re.compile(
     r'\s*(?:<span\b[^>]*\bdata-lo-bookmark-end=[^>]*>\s*(?:</span>)?\s*)*'
     r'<span\b[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\')',
@@ -1424,7 +1481,7 @@ def _unwrap_list_heading_anchors(html: str) -> str:
     pos = 0
     search = 0
     while True:
-        m = _LIST_HEADING_ANCHOR_OPEN_RE.search(html, search)
+        m = xhtml_post.EXPORT_LIST_HEADING_ANCHOR_RE.search(html, search)
         if m is None:
             break
         close_span = _find_matching_anchor_end(html, m.end())
@@ -1432,27 +1489,25 @@ def _unwrap_list_heading_anchors(html: str) -> str:
             search = m.end()
             continue
         close_start, close_end = close_span
-        anchor_id = m.group(4)
-        label_span = m.group("label_span")
-        heading_attrs = m.group(2)
-        if label_span is not None:
+        anchor_id = m["id"]
+        if m["span"] is not None:
             matched = (
                 xhtml_post.export_heading_title_start(
-                    html_mod.unescape(_TAG_OR_COMMENT_RE.sub("", label_span)),
+                    xhtml_post.export_list_label_text(m["label"]),
                     anchor_id,
                 )
                 is not None
             )
         else:
             matched = (
-                "data-lo-list=" in heading_attrs
+                "data-lo-list=" in m["attrs"]
                 or _ODF_LI_END_AHEAD_RE.match(html, close_end) is not None
             )
         if not matched:
             search = m.end()
             continue
         out.append(html[pos:m.start()])
-        out.append(m.group(1))
+        out.append(m["prefix"])
         out.append(html[m.end():close_start])
         pos = search = close_end
     if not out:
@@ -1487,7 +1542,7 @@ def strip_export_list_labels(html: str) -> str:
     """Remove LibreOffice XHTML export list-label and list-end spans from *html*."""
     if "odfLiEnd" not in html and "display:block;float:" not in html:
         return html
-    out = _EXPORT_LIST_LABEL_RE.sub("", html)
+    out = xhtml_post.EXPORT_LIST_LABEL_RE.sub("", html)
     if "odfLiEnd" not in out:
         return out
     return _ODF_LI_END_RE.sub(
@@ -2022,6 +2077,11 @@ def resolve_heading_links(
                 ]
             id_matches = [h for h, pat in heading_patterns if pat.fullmatch(name) is not None]
             if id_matches:
+                # heading_id_pattern matches one id character per heading character, so the
+                # longest heading is the reading with the shortest inferred label; this keeps
+                # ids from swallowing leading title words into the label.
+                longest = max(len(h) for h in id_matches)
+                id_matches = [h for h in id_matches if len(h) == longest]
                 result = (id_matches[0], []) if len(id_matches) == 1 else (None, id_matches)
                 match_cache[name] = result
                 return result

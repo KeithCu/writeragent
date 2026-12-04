@@ -943,12 +943,10 @@ def _copy_window_to_scratch(
                 copied_ruby.extend(
                     html_ruby.ruby_spans_in_window(para, 0, len(para.getString()), table_state)
                 )
-                if not deletions:
-                    found = _outline_label(para)
-                    if found is not None:
-                        copied_headings.append(xhtml_post.HeadingLabel(*found, para.getString()))
-            if deletions:
-                _walk_table_headings(model, table, deletions, copied_headings)
+            # range_copy._copy_cell_xtext sets OutlineLevel only on cell paragraphs without a list
+            # rule, so any list-rule cell paragraph (numbered or unnumbered entry) exports as <p>
+            # without an anchor, and the walk must skip it.
+            _walk_table_headings(model, table, deletions, copied_headings, include_list=False)
             need_break = False
             added_any = True
         if done:
@@ -971,7 +969,7 @@ def _copy_window_to_scratch(
         prev_in_list = meta is not None
         found = _outline_label(el)
         if found is not None:
-            copied_headings.append(xhtml_post.HeadingLabel(*found, para_text))
+            copied_headings.append(found.to_heading(para_text))
 
         if not has_formula:
             temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
@@ -1164,12 +1162,37 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
     return result
 
 
-def _outline_label(para: Any) -> tuple[int, str] | None:
-    """Return ``(outline_level, ListLabelString)`` for an outline paragraph outside a list, else ``None``."""
+class _OutlineLabel(NamedTuple):
+    """Exported heading tag level, live ``ListLabelString``, and list-heading flag for one paragraph."""
+
+    level: int
+    label: str
+    is_list: bool
+
+    def to_heading(self, text: str) -> xhtml_post.HeadingLabel:
+        return xhtml_post.HeadingLabel(self.level, self.label, text, self.is_list)
+
+
+def _outline_label(para: Any, *, include_list: bool = True) -> _OutlineLabel | None:
+    """Return an ``_OutlineLabel`` for an outline paragraph, else ``None``.
+
+    Numbered list headings export via ``body.xsl:2636-2685`` with tag ``<h{NumberingLevel+1}>``
+    and a float label span; ``text:list-header`` (``NumberingIsNumber=False``) and non-list
+    outline paragraphs export via ``create-heading-anchor2`` with tag ``<h{min(OutlineLevel,6)}>``.
+    When ``include_list`` is ``False``, any paragraph with a list rule (numbered or unnumbered
+    entry) returns ``None``.
+    """
     level = para.getPropertyValue("OutlineLevel")
-    if level <= 0 or range_copy.is_list_rule(para.getPropertyValue("NumberingStyleName")):
+    if level <= 0:
         return None
-    return level, str(para.getPropertyValue("ListLabelString") or "")
+    list_rule = range_copy.is_list_rule(para.getPropertyValue("NumberingStyleName"))
+    if list_rule and not include_list:
+        return None
+    label = str(para.getPropertyValue("ListLabelString") or "")
+    if list_rule and para.getPropertyValue("NumberingIsNumber"):
+        num_level = int(para.getPropertyValue("NumberingLevel") or 0)
+        return _OutlineLabel(num_level + 1, label, True)
+    return _OutlineLabel(level, label, False)
 
 
 def _walk_table_headings(
@@ -1177,13 +1200,18 @@ def _walk_table_headings(
     table: Any,
     deletions: TrackedDeletions,
     out: list[xhtml_post.HeadingLabel],
+    *,
+    include_list: bool = True,
 ) -> None:
-    """Append live ``HeadingLabel`` entries from *table*'s cells, skipping nested struck tables."""
+    """Append live ``HeadingLabel`` entries from *table*'s cells, skipping nested struck tables.
+
+    When *include_list* is ``False``, skips every list-rule paragraph, numbered or not.
+    """
     cell_names: tuple[str, ...] = uno_read(lambda: table.getCellNames(), ()) or ()
     for cell_name in cell_names:
         cell = uno_read(lambda: table.getCellByName(cell_name), None)
         if cell is not None:
-            _walk_live_headings(model, cell, deletions, out)
+            _walk_live_headings(model, cell, deletions, out, include_list=include_list)
 
 
 def _walk_live_headings(
@@ -1191,9 +1219,12 @@ def _walk_live_headings(
     text_obj: Any,
     deletions: TrackedDeletions,
     out: list[xhtml_post.HeadingLabel],
+    *,
+    include_list: bool = True,
 ) -> None:
     """Append live ``HeadingLabel`` entries from *text_obj* in export order.
 
+    When *include_list* is ``False``, skips every list-rule paragraph, numbered or not.
     When *deletions* is empty, walks paragraphs without reading portions. With pending
     deletions, checks ``_outline_label`` first so portions are walked only for outline
     paragraphs, seeding each heading and each struck-table check from
@@ -1201,9 +1232,9 @@ def _walk_live_headings(
     """
     if not deletions:
         for para, _state in iter_xtext_paragraphs(text_obj, DeletionState()):
-            found = _outline_label(para)
+            found = _outline_label(para, include_list=include_list)
             if found is not None:
-                out.append(xhtml_post.HeadingLabel(*found, para.getString()))
+                out.append(found.to_heading(para.getString()))
         return
     enum = uno_read(lambda: text_obj.createEnumeration(), None, object_type="TextRange")
     if enum is None:
@@ -1212,12 +1243,12 @@ def _walk_live_headings(
         if supports_service(el, "com.sun.star.text.TextTable"):
             if range_copy.table_is_struck(model, el, deletions.state_at(el)):
                 continue
-            _walk_table_headings(model, el, deletions, out)
+            _walk_table_headings(model, el, deletions, out, include_list=include_list)
             continue
-        found = _outline_label(el)
+        found = _outline_label(el, include_list=include_list)
         if found is not None:
             visible = get_string_without_tracked_deletions(el, deletions.state_at(el))
-            out.append(xhtml_post.HeadingLabel(*found, visible))
+            out.append(found.to_heading(visible))
 
 
 def _heading_labels(model: Any) -> list[xhtml_post.HeadingLabel]:

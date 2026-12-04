@@ -14,7 +14,7 @@ from plugin.writer.html_import import (
     insert_html_fragment_at_cursor,
     replace_xtext_with_html,
 )
-from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
+from plugin.tests.testing_utils import DisposedException, FakeUnoEnum, without_edit_review
 
 
 
@@ -2313,25 +2313,64 @@ def test_replace_preserving_format_two_step_when_split_author_true_in_undo_conte
 
 def test_run_writer_mutation_with_optional_review_import_error():
     """LibrePy omits edit_review; helper must apply the mutation directly."""
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     from plugin.writer.html_import import run_writer_mutation_with_optional_review
 
     apply_fn = MagicMock(return_value="outcome")
-    real_import = __import__
-
-    def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "plugin.writer.edit_review":
-            raise ImportError("No module named 'plugin.writer.edit_review'")
-        return real_import(name, globals, locals, fromlist, level)
 
     with (
-        patch("builtins.__import__", side_effect=import_without_edit_review),
+        without_edit_review(),
         patch("plugin.writer.html_import.record_changes.is_recording_changes", side_effect=[False, True]),
     ):
         assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", False)
         assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", True)
     assert apply_fn.call_count == 2
+
+
+def test_run_writer_mutation_with_optional_review_import_error_rolls_back():
+    """LibrePy fallback wraps the write in UndoStepOrRollback so mid-write errors undo."""
+    from unittest.mock import MagicMock
+
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+
+    titles: list[str] = []
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.isUndoPossible.side_effect = lambda: bool(titles)
+    um.getAllUndoActionTitles.side_effect = lambda: tuple(titles)
+    um.enterUndoContext.side_effect = lambda title: titles.insert(0, title)
+    um.undo.side_effect = lambda: titles.pop(0)
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    def failing_apply():
+        raise ToolExecutionError("mid-write failure", code="WRITE_FAILED")
+
+    with without_edit_review():
+        with pytest.raises(ToolExecutionError) as exc_info:
+            run_writer_mutation_with_optional_review(doc, MagicMock(), failing_apply)
+
+    assert exc_info.value.code == "WRITE_FAILED"
+    assert um.enterUndoContext.call_count == 1
+    assert um.leaveUndoContext.call_count == 1
+    assert um.undo.call_count == 1
+    assert um.clearRedo.call_count == 1
+
+    locked_um = MagicMock()
+    locked_um.isLocked.return_value = True
+    locked_doc = MagicMock()
+    locked_doc.getUndoManager.return_value = locked_um
+    never_called = MagicMock()
+
+    with without_edit_review():
+        with pytest.raises(ToolExecutionError) as locked_exc:
+            run_writer_mutation_with_optional_review(locked_doc, MagicMock(), never_called)
+
+    assert locked_exc.value.code == "UNDO_UNAVAILABLE"
+    never_called.assert_not_called()
 
 
 @contextmanager

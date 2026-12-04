@@ -356,9 +356,9 @@ def insert_vision_result_into_writer(
     def _apply_insert() -> VisionInsertOutcome:
         # One Ctrl+Z for insert plus optional image delete. A failed delete or
         # presence check rolls the insert back, so the image is never lost without its text.
-        # In WriterAgent this group nests inside record_mutation's, which does the rollback;
-        # LibrePy ships without edit_review, so run_writer_mutation_with_optional_review applies
-        # this directly and returns (outcome, RecordChanges); this group is the only undo step there.
+        # This group always nests inside run_writer_mutation_with_optional_review's outer
+        # group (record_mutation in WriterAgent, UndoStepOrRollback in LibrePy), which
+        # performs the rollback on failure.
         with UndoStepOrRollback(doc, _("WriterAgent: Insert OCR"), what="this OCR insert"):
             cursor = prepare_vision_writer_insert(doc, ctx, image_name=image_name)
             html_import.insert_html_at_cursor(doc, ctx, cursor, html, apply_styles=False)
