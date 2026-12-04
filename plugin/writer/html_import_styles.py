@@ -17,7 +17,7 @@ import html as html_mod
 import logging
 import re
 from urllib.parse import unquote
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, final
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, Sequence, final
 
 from plugin.doc.text_helpers import (
     clear_direct_numbering,
@@ -236,7 +236,7 @@ def parse_data_lo_para(css: str) -> tuple[dict[str, tuple[str, Any]], list[str]]
 
 
 @dataclass
-class _BlockRecord:
+class BlockRecord:
     """Extracted style and list metadata for one top-level block slot."""
 
     style: str | None = None
@@ -249,7 +249,19 @@ class _BlockRecord:
     in_list: bool = False
     filled: bool = False
 
-    def merge_from(self, other: _BlockRecord) -> None:
+    def has_attrs(self) -> bool:
+        """True when this block carries any paragraph or list ``data-lo-*`` attribute."""
+        return bool(
+            self.style
+            or self.para
+            or self.list_style
+            or self.list_restart is not None
+            or self.list_id
+            or self.list_level is not None
+            or self.list_unnumbered
+        )
+
+    def merge_from(self, other: BlockRecord) -> None:
         """Merge a child block's attributes into this shared parent slot (child wins when set)."""
         if other.style is not None:
             self.style = other.style
@@ -301,7 +313,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self.records: list[_BlockRecord] = []
+        self.records: list[BlockRecord] = []
         self.skipped_para: list[str] = []
         self._list_depth: int = 0
         # Open block-level elements: _OpenBlock(tag, shared?), or _OpenBlock(tag, None) for a transparent <div>.
@@ -403,7 +415,7 @@ class _BlockLoStyleExtractor(xhtml_post.HtmlPassthroughParser):
         # current paragraph already has content (NewNumberBulletListItem,
         # NewTextFormatColl), so a nested block shares only an empty
         # parent's slot, and its own style/para/list wins when it has one.
-        incoming = _BlockRecord(
+        incoming = BlockRecord(
             style=self._style_of(attrs),
             para=self._para_of(attrs),
             list_style=self._list_of(attrs),
@@ -875,35 +887,20 @@ class ExtractedBlockStyles(NamedTuple):
     """Per-top-level-block style and list attributes extracted and stripped before HTML import."""
 
     html: str
-    styles: list[str | None]
-    paras: list[str | None]
+    records: list[BlockRecord]
     skipped_para: list[str]
-    list_styles: list[str | None]
-    list_restarts: list[int | None]
-    list_ids: list[str | None]
-    list_levels: list[int | None]
-    list_unnumbered: list[bool]
-    in_list: list[bool]
 
     def block_has_attrs(self, idx: int) -> bool:
         """True when top-level block *idx* carries any paragraph or list ``data-lo-*`` attribute."""
-        return bool(
-            self.styles[idx]
-            or self.paras[idx]
-            or self.list_styles[idx]
-            or self.list_restarts[idx] is not None
-            or self.list_ids[idx]
-            or self.list_levels[idx] is not None
-            or self.list_unnumbered[idx]
-        )
+        return self.records[idx].has_attrs()
 
     def has_block_attrs(self) -> bool:
         """True when any top-level block carries a paragraph or list ``data-lo-*`` attribute."""
-        return any(self.block_has_attrs(i) for i in range(len(self.styles)))
+        return any(r.has_attrs() for r in self.records)
 
     def edge_indices(self, *, skip_first: bool = False, skip_last: bool = False) -> frozenset[int]:
         """Return the first/last block indices to mask when partial edges are skipped."""
-        n = len(self.styles)
+        n = len(self.records)
         if not n:
             return frozenset()
         indices: set[int] = set()
@@ -921,17 +918,13 @@ class ExtractedBlockStyles(NamedTuple):
         from that host paragraph.
         """
         mask = frozenset(indices)
-        if not mask or not self.styles:
+        if not mask or not self.records:
             return self
         return self._replace(
-            styles=[None if i in mask else v for i, v in enumerate(self.styles)],
-            paras=[None if i in mask else v for i, v in enumerate(self.paras)],
-            list_styles=[None if i in mask else v for i, v in enumerate(self.list_styles)],
-            list_restarts=[None if i in mask else v for i, v in enumerate(self.list_restarts)],
-            list_ids=[None if i in mask else v for i, v in enumerate(self.list_ids)],
-            list_levels=[None if i in mask else v for i, v in enumerate(self.list_levels)],
-            list_unnumbered=[False if i in mask else v for i, v in enumerate(self.list_unnumbered)],
-            in_list=[True if i in mask else v for i, v in enumerate(self.in_list)],
+            records=[
+                BlockRecord(in_list=True) if i in mask else r
+                for i, r in enumerate(self.records)
+            ]
         )
 
 
@@ -948,7 +941,7 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
         and "data-lo-para" not in html
         and "data-lo-list" not in html
     ):
-        return ExtractedBlockStyles(html, [], [], [], [], [], [], [], [], [])
+        return ExtractedBlockStyles(html, [], [])
     ex = _BlockLoStyleExtractor()
     ex.feed(html)
     ex.close()
@@ -957,18 +950,7 @@ def extract_block_lo_styles(html: str, *, track_lists: bool = False) -> Extracte
     last = max((i for i, r in enumerate(ex.records) if r.filled), default=-1)
     kept = [r for i, r in enumerate(ex.records) if r.filled or i > last]
     dropped = [r.para for i, r in enumerate(ex.records) if r.para and not r.filled and i <= last]
-    return ExtractedBlockStyles(
-        ex.result(),
-        [r.style for r in kept],
-        [r.para for r in kept],
-        ex.skipped_para + dropped,
-        [r.list_style for r in kept],
-        [r.list_restart for r in kept],
-        [r.list_id for r in kept],
-        [r.list_level for r in kept],
-        [r.list_unnumbered for r in kept],
-        [r.in_list for r in kept],
-    )
+    return ExtractedBlockStyles(ex.result(), kept, ex.skipped_para + dropped)
 
 
 def first_block_keeps_layout(content: str, style: str, list_tag: str | None) -> bool:
@@ -985,8 +967,8 @@ def first_block_keeps_layout(content: str, style: str, list_tag: str | None) -> 
     tag = match.group()[1:].lower() if match else "p"
     if tag == list_tag and len(_LIST_ITEM_RE.findall(content)) == 1:
         tag = "p"
-    styles = extract_block_lo_styles(content).styles
-    token = styles[0] if styles else None
+    records = extract_block_lo_styles(content).records
+    token = records[0].style if records else None
     if token is None and re.fullmatch("h[1-6]", tag):
         token = f"Heading{tag[1]}"
     if token is None:
@@ -1059,7 +1041,7 @@ def unapplied_para_names_for_content(content: str) -> list[str]:
     if "data-lo-para" not in content:
         return []
     extracted = extract_block_lo_styles(content)
-    return declared_para_names(extracted.paras, extracted.skipped_para)
+    return declared_para_names((r.para for r in extracted.records), extracted.skipped_para)
 
 
 MATH_IMPORT_FAILED = "MATH_IMPORT_FAILED"
@@ -2260,7 +2242,7 @@ def collect_auto_list_rules(
         return {}
     if extracted is None:
         extracted = extract_block_lo_styles(html)
-    if not any(lid and not ls for lid, ls in zip(extracted.list_ids, extracted.list_styles)):
+    if not any(r.list_id and not r.list_style for r in extracted.records):
         return {}
     named_styles = html_export.named_list_styles(model)
     rules: dict[str, str] = {}
@@ -2288,19 +2270,15 @@ def collect_auto_list_rules(
     return rules
 
 
+_EMPTY_RECORD = BlockRecord()
+
+
 def apply_block_lo_styles(
     model: Any,
     text_obj: Any,
     start: Any,
-    styles: list[str | None],
+    records: Sequence[BlockRecord],
     end: Any = None,
-    paras: list[str | None] | None = None,
-    list_styles: list[str | None] | None = None,
-    list_restarts: list[int | None] | None = None,
-    list_ids: list[str | None] | None = None,
-    list_levels: list[int | None] | None = None,
-    list_unnumbered: list[bool] | None = None,
-    in_list: list[bool] | None = None,
     auto_list_rules: dict[str, str] | None = None,
     exit_list: bool = False,
     misses_out: list[StyleTokenMiss] | None = None,
@@ -2332,21 +2310,14 @@ def apply_block_lo_styles(
     try:
         from .styles import apply_paragraph_style_preserving_direct_char
     except ImportError:
-        return declared_para_names(paras or [])
+        return declared_para_names(r.para for r in records)
 
     fam = uno_read(lambda: model.getStyleFamilies().getByName("ParagraphStyles"), None)
     element_names: list[str] = uno_read(lambda: list(fam.getElementNames()), []) if fam is not None else []
-    slot_count = len(styles)
-    para_list = paras if paras is not None else [None] * slot_count
-    list_style_list = list_styles if list_styles is not None else [None] * slot_count
-    list_restart_list = list_restarts if list_restarts is not None else [None] * slot_count
-    list_id_list = list_ids if list_ids is not None else [None] * slot_count
-    list_level_list = list_levels if list_levels is not None else [None] * slot_count
-    list_unnumbered_list = list_unnumbered if list_unnumbered is not None else [False] * slot_count
-    in_list_list = in_list if in_list is not None else [False] * slot_count
+    slot_count = len(records)
     num_fam = (
         uno_read(lambda: model.getStyleFamilies().getByName("NumberingStyles"), None)
-        if any(list_style_list)
+        if any(r.list_style for r in records)
         else None
     )
     auto_rules: dict[str, str] = dict(auto_list_rules) if auto_list_rules else {}
@@ -2359,7 +2330,7 @@ def apply_block_lo_styles(
         walk_cur.gotoStartOfParagraph(False)
     except Exception as exc:
         reraise_if_disposed(exc)
-        return declared_para_names(para_list)
+        return declared_para_names(r.para for r in records)
 
     style_cache: dict[Any, Any] = {}
     reached_count = 0
@@ -2389,14 +2360,15 @@ def apply_block_lo_styles(
                 break
 
             has_slot = idx < slot_count
-            style = styles[idx] if has_slot else None
-            para_css = para_list[idx] if has_slot else None
-            list_style = list_style_list[idx] if has_slot else None
-            list_restart = list_restart_list[idx] if has_slot else None
-            list_id = list_id_list[idx] if has_slot else None
-            list_level = list_level_list[idx] if has_slot else None
-            is_unnumbered = list_unnumbered_list[idx] if has_slot else False
-            slot_in_list = in_list_list[idx] if has_slot else False
+            rec = records[idx] if has_slot else _EMPTY_RECORD
+            style = rec.style
+            para_css = rec.para
+            list_style = rec.list_style
+            list_restart = rec.list_restart
+            list_id = rec.list_id
+            list_level = rec.list_level
+            is_unnumbered = rec.list_unnumbered
+            slot_in_list = rec.in_list
             if has_slot:
                 reached_count = idx + 1
 
@@ -2560,5 +2532,5 @@ def apply_block_lo_styles(
                 reraise_if_disposed(exc)
                 break
 
-    failed.extend(declared_para_names(para_list[reached_count:]))
+    failed.extend(declared_para_names(r.para for r in records[reached_count:]))
     return failed
