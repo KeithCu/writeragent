@@ -843,10 +843,16 @@ def _build_text_escapes_and_breaks(doc: Any) -> None:
             ("Standard", r"Path C:\new\table.txt and \(x\) and co" + "\xad" + "operate."),
             ("Standard", "Line break trail"),
             ("Standard", ""),
+            ("Standard", "one "),
+            ("Standard", ""),
             ("Standard", ""),
         ],
     )
-    doc.getText().insertControlCharacter(paras[2].getEnd(), LINE_BREAK, False)
+    text = doc.getText()
+    text.insertControlCharacter(paras[2].getEnd(), LINE_BREAK, False)
+    text.insertControlCharacter(paras[3].getEnd(), LINE_BREAK, False)
+    text.insertControlCharacter(paras[4].getEnd(), LINE_BREAK, False)
+    text.insertString(paras[4].getEnd(), " two", False)
 
 
 def _build_text_unicode_astral(doc: Any) -> None:

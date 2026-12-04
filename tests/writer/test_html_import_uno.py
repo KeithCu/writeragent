@@ -3583,8 +3583,11 @@ def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: An
         return ("", 0.0, 0.0)
 
     # Every case loads its own copy of one stored DOCX, so each edit starts from the same reloaded clause.
-    tmpdir = tempfile.TemporaryDirectory()
-    docx_url = uno.systemPathToFileUrl(os.path.join(tmpdir.name, "clause.docx"))
+    # On Windows TestingFactory.close_doc can leave the previous Writer open, making a second load of the
+    # same path read-only, so each iteration loads from its own copied file.
+    tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    src_path = os.path.join(tmpdir.name, "clause.docx")
+    docx_url = uno.systemPathToFileUrl(src_path)
     hidden = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
     hidden.Name = "Hidden"
     hidden.Value = True
@@ -3607,7 +3610,9 @@ def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: An
                 if mode == "reject" and kind not in ("p", "p_same_style", "p_same_style_para"):
                     continue
                 save({flag: "off" if mode == "off" else "record"})
-                d = desk.loadComponentFromURL(docx_url, "_blank", 0, (hidden,))
+                iter_path = os.path.join(tmpdir.name, f"clause_{kind}_{mode}.docx")
+                shutil.copyfile(src_path, iter_path)
+                d = desk.loadComponentFromURL(uno.systemPathToFileUrl(iter_path), "_blank", 0, (hidden,))
                 try:
                     tctx = native_writer_tool_context(d, ctx)
                     res = ApplyDocumentContent().execute(
@@ -5796,6 +5801,27 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
             loaded.getBookmarks().getElementNames()
         )
         assert "Clause Defined Terms of this Agreement." in body_texts(loaded.getText())[2]
+
+        # W6 selection round-trip of the bookmarked heading keeps _Ref100 extent and REF field text.
+        loaded_body = loaded.getText()
+        live_head = next(
+            el
+            for el in iter_elements(loaded_body.createEnumeration())
+            if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Defined Terms"
+        )
+        sel_cur = loaded_body.createTextCursorByRange(live_head.getStart())
+        sel_cur.gotoRange(live_head.getEnd(), True)
+        loaded.getCurrentController().select(sel_cur)
+        sel_html = GetDocumentContent().execute(lctx, scope="selection")["content"]
+        assert 'data-lo-bookmark-end="_Ref100"' in sel_html, sel_html
+        r5 = tool.execute(lctx, target="selection", content=[sel_html.replace("Defined Terms", "Defined Clauses")])
+        assert r5.get("status") == "ok", r5
+        loaded.getTextFields().refresh()
+        assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined Clauses"
+        assert not any("Copy 1" in n for n in loaded.getBookmarks().getElementNames()), list(
+            loaded.getBookmarks().getElementNames()
+        )
+        assert "Clause Defined Clauses of this Agreement." in body_texts(loaded_body)[2]
     finally:
         if loaded is not None:
             TestingFactory.close_doc(loaded)
@@ -7379,6 +7405,63 @@ def test_recorded_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -
                 assert doc.getBookmarks().hasByName(bm_name), (old_content, content, resolve.__name__, bm_name)
                 got_bm = doc.getBookmarks().getByName(bm_name).getAnchor().getString()
                 assert got_bm == exp_bm, (old_content, content, resolve.__name__, got_bm)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_all_matches_touching_in_one_bookmark_uno(ctx: Any, doc: Any) -> None:
+    """all_matches over two touching matches inside one range bookmark keeps the bookmark across Accept/Reject."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _seed() -> None:
+        reset_body(doc, ctx, "Intro clause.", "AlphaAlpha", "See: ")
+        bookmarks = doc.getBookmarks()
+        for name in list(bookmarks.getElementNames()):
+            bookmarks.getByName(name).dispose()
+        paras = body_paragraphs(text)
+        cur = text.createTextCursorByRange(paras[1].getStart())
+        cur.gotoRange(paras[1].getEnd(), True)
+        mark = doc.createInstance("com.sun.star.text.Bookmark")
+        mark.setName("_Ref300")
+        text.insertTextContent(cur, mark, True)
+        end = text.createTextCursorByRange(paras[2].getEnd())
+        field = doc.createInstance("com.sun.star.text.TextField.GetReference")
+        field.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
+        field.setPropertyValue("ReferenceFieldPart", 2)  # TEXT
+        field.setPropertyValue("SourceName", "_Ref300")
+        text.insertTextContent(end, field, False)
+        doc.getTextFields().refresh()
+
+    with review_mode("record"):
+        for content in ("Beta", ["<b>Beta</b>"]):
+            for resolve, exp_val in (
+                (accept_all_changes, "BetaBeta"),
+                (reject_all_changes, "AlphaAlpha"),
+            ):
+                _seed()
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content="Alpha", content=content, all_matches=True
+                )
+                assert res.get("status") == "ok", res
+                resolve(doc, ctx)
+                doc.getTextFields().refresh()
+                assert doc.getBookmarks().hasByName("_Ref300"), (content, resolve.__name__)
+                got_body = body_texts(text)
+                got_bm = doc.getBookmarks().getByName("_Ref300").getAnchor().getString()
+                if content == "Beta" and resolve is accept_all_changes:
+                    # XFAIL: plain recorded all_matches over two touching matches in one bookmark drops one "Beta".
+                    if got_body == ["Intro clause.", exp_val, f"See: {exp_val}"] and got_bm == exp_val:
+                        raise AssertionError("XPASS: plain touching all_matches in one bookmark now keeps both matches")
+                    assert got_body == ["Intro clause.", "Beta", "See: Beta"], got_body
+                    assert got_bm == "Beta", got_bm
+                else:
+                    assert got_body == ["Intro clause.", exp_val, f"See: {exp_val}"], (
+                        content,
+                        resolve.__name__,
+                        got_body,
+                    )
+                    assert got_bm == exp_val, (content, resolve.__name__, got_bm)
 
 
 def _seed_direct_props_body(doc: Any, *, charlie_page_break: bool = False) -> tuple[Any, ...]:

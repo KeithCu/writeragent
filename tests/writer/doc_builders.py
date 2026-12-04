@@ -169,11 +169,13 @@ def review_mode(mode: str) -> Iterator[None]:
 
 def accept_all_changes(doc: Any, ctx: Any) -> None:
     """Accept every tracked change through the command the user runs."""
+    assert not doc.isReadonly(), "accept_all_changes is a no-op on a read-only document"
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
 
 
 def reject_all_changes(doc: Any, ctx: Any) -> None:
     """Reject every tracked change through the command the user runs."""
+    assert not doc.isReadonly(), "reject_all_changes is a no-op on a read-only document"
     execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
 
 
