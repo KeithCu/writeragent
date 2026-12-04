@@ -3394,6 +3394,67 @@ def test_merged_formula_paragraph_exports_inline_tex_uno(ctx: Any, doc: Any) -> 
     assert "$$x$$" in ctrl_html, ctrl_html
 
 
+@native_test
+@with_native_doc("writer")
+def test_merged_formula_in_table_cell_exports_inline_tex_uno(ctx: Any, doc: Any) -> None:
+    """Centered formula in a table cell joined across a deleted break exports inline TeX ($x$)."""
+    from plugin.doc.text_helpers import iter_elements
+    from plugin.writer.html_export import document_to_content
+    from plugin.writer.math.math_mml_convert import insert_writer_math_formula
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    text.insertTextContent(cur, tbl, False)
+
+    cell = tbl.getCellByName("A1")
+    cell_cur = cell.createTextCursor()
+    insert_writer_math_formula(doc, cell_cur, "x", display_block=True)
+    cell.insertString(cell_cur, "old tail", False)
+
+    paras = list(iter_elements(cell.createEnumeration()))
+    formula_para, tail_para = paras[-2], paras[-1]
+    del_cur = cell.createTextCursorByRange(formula_para.getEnd())
+    del_cur.gotoRange(tail_para.getStart(), True)
+    del_cur.goRight(len("old "), True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    range_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6)
+    assert "$x$" in range_html, range_html
+    assert "$$" not in range_html, range_html
+
+    full_html = document_to_content(doc, ctx, scope="full")
+    assert "$x$" in full_html, full_html
+    assert "$$" not in full_html, full_html
+
+    # Case 2 in a cell: "Lead text", display formula, "after"; strike break before formula.
+    cell.setString("")
+    cell_cur = cell.createTextCursor()
+    cell.insertString(cell_cur, "Lead text", False)
+    insert_writer_math_formula(doc, cell_cur, "x", display_block=True)
+    cell.insertString(cell_cur, "after", False)
+
+    paras = list(iter_elements(cell.createEnumeration()))
+    lead_para, formula_para = paras[0], paras[1]
+    del_cur = cell.createTextCursorByRange(lead_para.getEnd())
+    del_cur.gotoRange(formula_para.getStart(), True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    case2_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=10**6)
+    assert r"\(x\)" in case2_html or "$x$" in case2_html, case2_html
+    assert "$$" not in case2_html, case2_html
+
+
 class _AdjacentListCase(NamedTuple):
     name: str
     rows: list[tuple[str, str, dict[str, Any]]]

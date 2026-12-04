@@ -975,10 +975,9 @@ def _copy_window_to_scratch(
             continue
         # Accept All joins the continuation's text into the host paragraph, so the
         # host's formulas become inline; keeping $$ would make write-back split it again.
+        # Formula-only continuations keep the host's flag (same rule as iter_writer_math_objects).
         if merging and has_visible_non_math_text(portions):
-            math_records[host_math_start:] = [
-                (ph, sm, False) for ph, sm, _d in math_records[host_math_start:]
-            ]
+            range_copy.demote_display(math_records, host_math_start)
         temp_cursor.gotoEnd(False)
         base_range: Any = None
         if merging:

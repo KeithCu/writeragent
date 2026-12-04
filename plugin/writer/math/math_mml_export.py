@@ -274,6 +274,7 @@ def iter_writer_math_objects(model: Any) -> list[WriterMathHit]:
         if not merged:
             host_start = len(hits)
         elif has_text:
+            # Keeping $$ on a joined paragraph would make write-back split it again (same rule as range_copy.demote_display).
             hits[host_start:] = [replace(h, display_block=False) for h in hits[host_start:]]
         hits.extend(para_hits)
     return hits

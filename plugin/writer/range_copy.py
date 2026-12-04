@@ -29,6 +29,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.writer.math.math_mml_export import (
     OBJECT_REPLACEMENT,
+    has_visible_non_math_text,
     is_display_math_paragraph,
     portion_math_embed,
     read_starmath,
@@ -43,6 +44,11 @@ def record_math_placeholder(records: list[tuple[str, str, bool]], emb: Any, *, d
     ph = chr(0xE000 + len(records))
     records.append((ph, read_starmath(emb), display_block))
     return ph
+
+
+def demote_display(records: list[tuple[str, str, bool]], start: int) -> None:
+    """Mark recorded formulas from *start* onward as inline (same rule as ``iter_writer_math_objects``)."""
+    records[start:] = [(ph, sm, False) for ph, sm, _d in records[start:]]
 
 
 def _portion_field(portion: Any) -> Any:
@@ -78,20 +84,19 @@ def _copy_para_properties_to_end(dest_text: Any, cursor: Any, el: Any) -> None:
 
 def _copy_math_or_text(
     portion: Any,
-    parent_el: Any,
     dest_text: Any,
     dest_cursor: Any,
     math_records: list[Any] | None,
+    *,
+    display_block: bool = False,
 ) -> str:
     if math_records is not None:
         emb = portion_math_embed(portion)
         if emb is not None:
-            raw = parent_el.getString()
-            stripped = raw.replace(OBJECT_REPLACEMENT, "").strip()
             ph = record_math_placeholder(
                 math_records,
                 emb,
-                display_block=stripped == "" and is_display_math_paragraph(parent_el),
+                display_block=display_block,
             )
             dest_text.insertString(dest_cursor, ph, False)
             return ph
@@ -1251,6 +1256,7 @@ def _copy_visible_portions(
     link_getref: bool = True,
     pending_checks: list[tuple[Any, Any, Any]] | None = None,
     refresh_flag: list[bool] | None = None,
+    allow_display: bool = True,
 ) -> list[tuple[Any, str]]:
     """Copy visible portions of *para* at *cursor*.
 
@@ -1258,8 +1264,15 @@ def _copy_visible_portions(
     ``len(text)`` is the portion's cursor steps in the destination. Cells paint
     each run as they go.
     """
+    portions = list(visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions))
+    para_display = (
+        allow_display
+        and math_records is not None
+        and is_display_math_paragraph(para)
+        and not has_visible_non_math_text(portions)
+    )
     copied: list[tuple[Any, str]] = []
-    for portion, chunk in visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions):
+    for portion, chunk in portions:
         kind = portion.getPropertyValue("TextPortionType")
         if kind == "TextField":
             field = _portion_field(portion)
@@ -1311,7 +1324,9 @@ def _copy_visible_portions(
                 dest_text.insertString(cursor, chunk, False)
             copied.append((portion, chunk))
         else:
-            text = _copy_math_or_text(portion, para, dest_text, cursor, math_records)
+            text = _copy_math_or_text(
+                portion, dest_text, cursor, math_records, display_block=para_display
+            )
             if not text and kind == "Frame":
                 text = OBJECT_REPLACEMENT * clone_graphics(portion, dest_doc, dest_text, cursor, deletions)
             if text:
@@ -1349,12 +1364,15 @@ def _copy_cell_xtext(
     state = DeletionState()
     fresh = True
     prev_outline = False
+    host_math_start = len(math_records) if math_records is not None else 0
     for para in iter_elements(para_enum):
         is_table = supports_service(para, "com.sun.star.text.TextTable")
         if is_table and table_is_struck(src_doc, para, state):
             continue
         opened, merged_break = state.begin_paragraph()
         merged = not is_table and mark_struck and not fresh and merged_break
+        if not merged and math_records is not None:
+            host_math_start = len(math_records)
         if not fresh and not merged:
             begin_next_paragraph(dest_cell, dest_cursor)
             if prev_outline:
@@ -1391,7 +1409,7 @@ def _copy_cell_xtext(
                     "_copy_cell_xtext: set OutlineLevel failed",
                 )
                 prev_outline = True
-        _copy_visible_portions(
+        part_copied = _copy_visible_portions(
             para,
             dest_doc,
             dest_cell,
@@ -1404,8 +1422,11 @@ def _copy_cell_xtext(
             link_getref=link_getref,
             pending_checks=pending_checks,
             refresh_flag=refresh_flag,
+            allow_display=not merged,
         )
         state.end_paragraph(merged)
+        if merged and math_records is not None and has_visible_non_math_text(part_copied):
+            demote_display(math_records, host_math_start)
         dest_cursor.gotoEnd(False)
         if mark_struck and not merged and state.strikes_paragraph(para, opened):
             dest_cell.insertString(dest_cursor, DELETED_MARK, False)
@@ -1828,8 +1849,9 @@ def copy_xtext_into_doc(
         # lands on the paragraph (SwTextNode::SetAttr), and text inserted after a painted run
         # takes its formatting (SwTextNode::Update).
         copied: list[tuple[Any, str]] = []
-        for para, state in block.parts:
-            copied += _copy_visible_portions(
+        host_math_start = len(math_records) if math_records is not None else 0
+        for idx, (para, state) in enumerate(block.parts):
+            part_copied = _copy_visible_portions(
                 para,
                 dest_doc,
                 dest_text,
@@ -1844,7 +1866,11 @@ def copy_xtext_into_doc(
                 link_getref=False,
                 pending_checks=pending_checks,
                 refresh_flag=refresh_flag,
+                allow_display=idx == 0,
             )
+            if idx > 0 and math_records is not None and has_visible_non_math_text(part_copied):
+                demote_display(math_records, host_math_start)
+            copied += part_copied
             dest_cursor.gotoEnd(False)
         paint_direct_formatting(el, copied, dest_text, 0, sum(len(c) for _p, c in copied), style)
         dest_cursor.gotoEnd(False)
