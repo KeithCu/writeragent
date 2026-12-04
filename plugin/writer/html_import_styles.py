@@ -1804,7 +1804,7 @@ class _BookmarkImportRewriter(xhtml_post.HtmlPassthroughParser):
     def _drop_kind(self, name: str) -> _DropKind | None:
         if not name:
             return None
-        if name in self._struck:
+        if name in self._struck and (self._is_existing is None or self._is_existing(name)):
             return "struck"
         if name in self.claimed or (self._is_existing is not None and self._is_existing(name)):
             return "duplicate"
@@ -1961,11 +1961,12 @@ def prepare_bookmarks_for_import(
 ) -> PreparedBookmarks:
     """Tokenize range bookmarks and drop colliding or struck-text bookmark ids.
 
-    Names in *struck_bookmarks* (Track Changes on, still sitting on the struck old text of the
-    replaced block) are stripped silently so LibreOffice does not mint ``… Copy 1`` without
-    warning that they exist elsewhere. Plain, inline, and block recorded replaces then extend
-    each surviving overlapping range bookmark over the inserted text
-    (``html_import._extend_bookmarks_over_insert``) so Accept All keeps cross-references working.
+    Names in *struck_bookmarks* (Track Changes on) are stripped silently only while that bookmark
+    still exists on the struck old text, so LibreOffice does not mint ``… Copy 1`` without warning
+    that they exist elsewhere, while a bookmark removed with the agent's own pending insertion
+    can be re-imported. Plain, inline, and block recorded replaces then extend each surviving
+    overlapping range bookmark over the inserted text (``html_import._extend_bookmarks_over_insert``)
+    so Accept All keeps cross-references working.
     """
     if not html:
         return PreparedBookmarks(html, [], [])

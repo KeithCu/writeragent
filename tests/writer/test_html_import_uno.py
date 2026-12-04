@@ -7616,6 +7616,28 @@ def test_recorded_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -
                 assert got_bm == exp_bm, (old_content, content, resolve.__name__, got_bm)
 
 
+def _clear_bookmarks(doc: Any) -> None:
+    bms = doc.getBookmarks()
+    for name in list(bms.getElementNames()):
+        bms.getByName(name).dispose()
+
+
+def _add_range_bookmark(doc: Any, target_text: Any, start: Any, end: Any, name: str) -> None:
+    cur = target_text.createTextCursorByRange(start)
+    cur.gotoRange(end, True)
+    mark = doc.createInstance("com.sun.star.text.Bookmark")
+    mark.setName(name)
+    target_text.insertTextContent(cur, mark, True)
+
+
+def _add_bookmark_ref(doc: Any, target_text: Any, pos: Any, name: str) -> None:
+    field = doc.createInstance("com.sun.star.text.TextField.GetReference")
+    field.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
+    field.setPropertyValue("ReferenceFieldPart", 2)  # TEXT
+    field.setPropertyValue("SourceName", name)
+    target_text.insertTextContent(pos, field, False)
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
@@ -7624,25 +7646,6 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
 
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
-
-    def _clear_bms() -> None:
-        bms = doc.getBookmarks()
-        for name in list(bms.getElementNames()):
-            bms.getByName(name).dispose()
-
-    def _add_bm(target_text: Any, start: Any, end: Any, name: str) -> None:
-        cur = target_text.createTextCursorByRange(start)
-        cur.gotoRange(end, True)
-        mark = doc.createInstance("com.sun.star.text.Bookmark")
-        mark.setName(name)
-        target_text.insertTextContent(cur, mark, True)
-
-    def _add_ref(target_text: Any, pos: Any, name: str) -> None:
-        field = doc.createInstance("com.sun.star.text.TextField.GetReference")
-        field.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
-        field.setPropertyValue("ReferenceFieldPart", 2)  # TEXT
-        field.setPropertyValue("SourceName", name)
-        target_text.insertTextContent(pos, field, False)
 
     # 1. W2 <h1> write-back: middle ("following" shape), last ("text" shape), and follower in another section ("text" fallback).
     with review_mode("record"):
@@ -7653,27 +7656,27 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             ):
                 if kind == "middle":
                     reset_body(doc, ctx, "Intro.", "Definitions", "See: ")
-                    _clear_bms()
+                    _clear_bookmarks(doc)
                     paras = body_paragraphs(text)
                     paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                    _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
-                    _add_ref(text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
+                    _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                    _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
                     ref_idx = 2
                 elif kind == "last":
                     reset_body(doc, ctx, "See: ", "Definitions")
-                    _clear_bms()
+                    _clear_bookmarks(doc)
                     paras = body_paragraphs(text)
                     paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                    _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
-                    _add_ref(text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
+                    _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                    _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
                     ref_idx = 0
                 else:
                     reset_body(doc, ctx, "See: ", "Definitions", "In section.")
-                    _clear_bms()
+                    _clear_bookmarks(doc)
                     paras = body_paragraphs(text)
                     paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                    _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
-                    _add_ref(text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
+                    _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                    _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
                     sec_cur = text.createTextCursorByRange(paras[2].getStart())
                     sec_cur.gotoRange(paras[2].getEnd(), True)
                     sec = doc.createInstance("com.sun.star.text.TextSection")
@@ -7702,15 +7705,15 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         (reject_all_changes, "Hdr: Definitions|Clause Two", True),
     ):
         reset_body(doc, ctx, "Definitions", "Clause Two", "Closing.")
-        _clear_bms()
+        _clear_bookmarks(doc)
         hdr.setString("Hdr: ")
         paras = body_paragraphs(text)
         paras[0].setPropertyValue("ParaStyleName", "Heading 1")
-        _add_bm(text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
-        _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
-        _add_ref(hdr, hdr.getEnd(), "_Ref100")
+        _add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
+        _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+        _add_bookmark_ref(doc, hdr, hdr.getEnd(), "_Ref100")
         hdr.insertString(hdr.getEnd(), "|", False)
-        _add_ref(hdr, hdr.getEnd(), "_Ref200")
+        _add_bookmark_ref(doc, hdr, hdr.getEnd(), "_Ref200")
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
@@ -7729,11 +7732,11 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         (reject_all_changes, ["Body sees: Header Title"]),
     ):
         reset_body(doc, ctx, "Body sees: ")
-        _clear_bms()
+        _clear_bookmarks(doc)
         hdr.setString("Header Title")
-        _add_bm(hdr, hdr.getStart(), hdr.getEnd(), "_RefHdr")
+        _add_range_bookmark(doc, hdr, hdr.getStart(), hdr.getEnd(), "_RefHdr")
         paras = body_paragraphs(text)
-        _add_ref(text, text.createTextCursorByRange(paras[0].getEnd()), "_RefHdr")
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[0].getEnd()), "_RefHdr")
         doc.getTextFields().refresh()
         doc.setPropertyValue("RecordChanges", True)
         try:
@@ -7753,10 +7756,10 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             (reject_all_changes, ["Intro.", "Definitions clause", "See: Definitions clause"]),
         ):
             reset_body(doc, ctx, "Intro.", "Definitions clause", "See: ")
-            _clear_bms()
+            _clear_bookmarks(doc)
             paras = body_paragraphs(text)
-            _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
-            _add_ref(text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
+            _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
             doc.getTextFields().refresh()
             res = ApplyDocumentContent().execute(
                 tctx, target="search", old_content="clause", content="<p>section</p><p>extra</p>"
@@ -7777,13 +7780,13 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             ),
         ):
             reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
-            _clear_bms()
+            _clear_bookmarks(doc)
             paras = body_paragraphs(text)
-            _add_bm(text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
-            _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
-            _add_ref(text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref100")
+            _add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
+            _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref100")
             text.insertString(paras[3].getEnd(), "|", False)
-            _add_ref(text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
             doc.getTextFields().refresh()
             sel = text.createTextCursorByRange(paras[0].getStart())
             sel.goRight(6, False)
@@ -7806,11 +7809,11 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                 (reject_all_changes, "Definitions"),
             ):
                 reset_body(doc, ctx, "Intro.", "Definitions", "See: ")
-                _clear_bms()
+                _clear_bookmarks(doc)
                 paras = body_paragraphs(text)
                 paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                _add_bm(text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
-                _add_ref(text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
+                _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
                 doc.getTextFields().refresh()
                 sel = text.createTextCursorByRange(paras[1].getStart())
                 sel.gotoRange(paras[1].getEnd(), True)
@@ -7829,18 +7832,6 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
 
-    def _clear_bms() -> None:
-        bms = doc.getBookmarks()
-        for name in list(bms.getElementNames()):
-            bms.getByName(name).dispose()
-
-    def _add_ref(pos: Any, name: str) -> None:
-        field = doc.createInstance("com.sun.star.text.TextField.GetReference")
-        field.setPropertyValue("ReferenceFieldSource", 2)
-        field.setPropertyValue("ReferenceFieldPart", 2)
-        field.setPropertyValue("SourceName", name)
-        text.insertTextContent(pos, field, False)
-
     with review_mode("record"):
         # 1. Inner range bookmark wholly inside the replaced clause (plain, inline HTML, block HTML).
         # Extending keeps it alive on Accept All over the new text, at the documented cost of
@@ -7853,7 +7844,7 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
         for content, exp_reject_ref, exp_reject_bm in inner_cases:
             for resolve, is_accept in ((accept_all_changes, True), (reject_all_changes, False)):
                 reset_body(doc, ctx, "Intro.", "The Supplier shall deliver.", "See: ")
-                _clear_bms()
+                _clear_bookmarks(doc)
                 paras = body_paragraphs(text)
                 cur = text.createTextCursorByRange(paras[1].getStart())
                 cur.goRight(4, False)
@@ -7861,7 +7852,7 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
                 mark = doc.createInstance("com.sun.star.text.Bookmark")
                 mark.setName("_RefInner")
                 text.insertTextContent(cur, mark, True)
-                _add_ref(text.createTextCursorByRange(paras[2].getEnd()), "_RefInner")
+                _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[2].getEnd()), "_RefInner")
                 doc.getTextFields().refresh()
                 res = ApplyDocumentContent().execute(
                     tctx, target="search", old_content="The Supplier shall deliver.", content=content
@@ -7885,7 +7876,7 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             (reject_all_changes, ["Alpha Beta Gamma", "See: Alpha Beta|Alpha "]),
         ):
             reset_body(doc, ctx, "Alpha Beta Gamma", "See: ")
-            _clear_bms()
+            _clear_bookmarks(doc)
             paras = body_paragraphs(text)
             c1 = text.createTextCursorByRange(paras[0].getStart())
             c1.goRight(10, True)  # "Alpha Beta"
@@ -7897,9 +7888,9 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             m2 = doc.createInstance("com.sun.star.text.Bookmark")
             m2.setName("_RefAdj")
             text.insertTextContent(c2, m2, True)
-            _add_ref(text.createTextCursorByRange(paras[1].getEnd()), "_RefOverlap")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[1].getEnd()), "_RefOverlap")
             text.insertString(paras[1].getEnd(), "|", False)
-            _add_ref(text.createTextCursorByRange(paras[1].getEnd()), "_RefAdj")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[1].getEnd()), "_RefAdj")
             doc.getTextFields().refresh()
             res = ApplyDocumentContent().execute(
                 tctx, target="search", old_content="Beta Gamma", content="Delta"
@@ -7917,14 +7908,10 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: Target P1"], True),
         ):
             reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
-            _clear_bms()
+            _clear_bookmarks(doc)
             paras = body_paragraphs(text)
-            bm_cur = text.createTextCursorByRange(paras[1].getStart())
-            bm_cur.gotoRange(paras[1].getEnd(), True)
-            mark = doc.createInstance("com.sun.star.text.Bookmark")
-            mark.setName("_Ref200")
-            text.insertTextContent(bm_cur, mark, True)
-            _add_ref(text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+            _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+            _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
             doc.getTextFields().refresh()
             sel = text.createTextCursorByRange(paras[0].getStart())
             sel.goRight(6, False)
@@ -7940,6 +7927,93 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             if exp_has_bm:
                 assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "Target P1"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_reimports_bookmark_on_cleared_agent_insertion_uno(ctx: Any, doc: Any) -> None:
+    """Replacing an agent's own pending insertion re-imports an incoming bookmark with the same name."""
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("record"):
+        reset_body(doc, ctx, "Base.")
+        _clear_bookmarks(doc)
+        res_add = ApplyDocumentContent().execute(
+            tctx,
+            target="end",
+            content=['<p>Agent <a id="Mine"/>own text<span data-lo-bookmark-end="Mine"/> here.</p>'],
+        )
+        assert res_add.get("status") == "ok", res_add
+        sd = doc.createSearchDescriptor()
+        sd.setSearchString("Agent own text here.")
+        found = doc.findFirst(sd)
+        assert found is not None
+        doc.getCurrentController().select(found)
+        res_rep = ApplyDocumentContent().execute(
+            tctx,
+            target="selection",
+            content=['Agent <a id="Mine"/>new words<span data-lo-bookmark-end="Mine"/> here.'],
+        )
+        assert res_rep.get("status") == "ok", res_rep
+        assert doc.getBookmarks().hasByName("Mine")
+        assert doc.getBookmarks().getByName("Mine").getAnchor().getString() == "new words"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, doc: Any) -> None:
+    """A range bookmark starting before a multi-paragraph recorded replace extends over the replacement."""
+    from plugin.writer import html_import
+
+    text = doc.getText()
+    for resolve, exp_bm in (
+        (accept_all_changes, "Intro.\nAlpha NEW"),
+        (reject_all_changes, "Intro.\nAlpha beta\ngamma"),
+    ):
+        reset_body(doc, ctx, "Intro.", "Alpha beta", "gamma delta")
+        _clear_bookmarks(doc)
+        paras = body_paragraphs(text)
+        bm_end = text.createTextCursorByRange(paras[2].getStart())
+        bm_end.goRight(5, False)  # after "gamma"
+        _add_range_bookmark(doc, text, paras[0].getStart(), bm_end.getStart(), "_Ref1")
+        rng_start = text.createTextCursorByRange(paras[1].getStart())
+        rng_start.goRight(6, False)  # after "Alpha "
+        rng = text.createTextCursorByRange(rng_start.getStart())
+        rng.gotoRange(bm_end.getStart(), True)
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            html_import.replace_single_range_with_content(doc, rng, "<b>NEW</b>", ctx)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        resolve(doc, ctx)
+        assert doc.getBookmarks().getByName("_Ref1").getAnchor().getString() == exp_bm
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc: Any) -> None:
+    """Re-creating a range bookmark during a recorded replace preserves BookmarkHidden and BookmarkCondition."""
+    from plugin.writer import html_import
+
+    text = doc.getText()
+    reset_body(doc, ctx, "Alpha Beta")
+    _clear_bookmarks(doc)
+    paras = body_paragraphs(text)
+    beta_cur = text.createTextCursorByRange(paras[0].getStart())
+    beta_cur.goRight(6, False)
+    beta_cur.goRight(4, True)  # "Beta"
+    _add_range_bookmark(doc, text, beta_cur.getStart(), beta_cur.getEnd(), "_RefHid")
+    mark = doc.getBookmarks().getByName("_RefHid")
+    mark.setPropertyValue("BookmarkHidden", True)
+    mark.setPropertyValue("BookmarkCondition", "x==1")
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        html_import.replace_preserving_format(doc, beta_cur, "Delta", in_undo_context=True)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    recreated = doc.getBookmarks().getByName("_RefHid")
+    assert recreated.getPropertyValue("BookmarkHidden") is True
+    assert recreated.getPropertyValue("BookmarkCondition") == "x==1"
+    assert "Delta" in recreated.getAnchor().getString()
 
 
 @native_test

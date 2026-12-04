@@ -685,11 +685,12 @@ def _restore_omitted_replaced_bookmarks(
 
 
 class _RecordedRangeBookmark(NamedTuple):
-    """Range bookmark overlapping a recorded replace, with its starting paragraph in the range."""
+    """Range bookmark overlapping a recorded replace, with its starting paragraph in the range (0 when starting at or before the first replaced paragraph)."""
 
     name: str
     para_index: int
     outline_level: int
+    bookmark: Any
 
 
 def _struck_bookmark_names(
@@ -744,9 +745,11 @@ def _recorded_range_bookmarks(
                 bookmarks = model.getBookmarks()
             if not bookmarks.hasByName(mark.name):
                 continue
-            anchor = bookmarks.getByName(mark.name).getAnchor()
+            bookmark = bookmarks.getByName(mark.name)
+            anchor = bookmark.getAnchor()
             if not uno_same(anchor.getText(), text):
                 continue
+            effective_para_idx = para_idx
             if full_text is None:
                 # Skip disjoint/adjacent bookmarks (anchor.end <= rng.start or anchor.start >= rng.end)
                 # and bookmarks strictly enclosing rng (already contain the inserted text).
@@ -756,8 +759,10 @@ def _recorded_range_bookmarks(
                     continue
                 if text.compareRegionStarts(anchor, rng) > 0 and text.compareRegionEnds(anchor, rng) < 0:
                     continue
+                if text.compareRegionStarts(anchor, rng) > 0:
+                    effective_para_idx = 0
             level = int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0)
-            hits.append(_RecordedRangeBookmark(mark.name, para_idx, level))
+            hits.append(_RecordedRangeBookmark(mark.name, effective_para_idx, level, bookmark))
     return hits
 
 
@@ -777,16 +782,18 @@ def _extend_bookmarks_over_insert(
     it. ``MarkManager::deleteMarks`` (``sw/source/core/doc/docbm.cxx``) moves a bookmark end that
     lies inside a deleted range out of it, so a flush bookmark spanning both texts ends up on the
     new text after Accept All and on the old text after in-session Reject All. A bookmark wholly
-    inside the replaced range survives Accept All over the new text, at the cost of widening to the
-    insertion boundary on Reject All (because one bookmark name cannot occupy two disjoint spans).
-    Across both inline and block multi-paragraph replaces, only bookmarks starting on the first
-    replaced paragraph (``para_index == 0``) are extended: extending a later paragraph's bookmark
-    (*i* > 0) would pull its start back to struck paragraph 0 on Reject All, silently redirecting
-    ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) to the wrong paragraph. For block
-    replaces (*block* True), the new paragraphs sit before the struck ones and the target paragraph
-    is matched via ``_pick_matching_para`` (excluding *before_struck* and later, which a
+    inside or partly overlapping the replaced range survives Accept All over the new text, at the
+    cost of widening to the insertion boundary on Reject All when the new text lands after the
+    struck text (because one bookmark name cannot occupy two disjoint spans). Across both inline
+    and block multi-paragraph replaces, only bookmarks starting on or before the first replaced
+    paragraph (``para_index == 0``) are extended: extending a bookmark that starts in a later
+    paragraph (*i* > 0) would pull its start back to struck paragraph 0 on Reject All, silently
+    redirecting ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) to the wrong paragraph.
+    For block replaces (*block* True), the new paragraphs sit before the struck ones and the target
+    paragraph is matched via ``_pick_matching_para`` (excluding *before_struck* and later, which a
     trailing-table forward merge can put at *added*'s end). A bookmark removed with the agent's own
-    pending insertion no longer exists and is skipped.
+    pending insertion no longer exists, or its name now belongs to a freshly imported bookmark, and
+    is skipped.
     """
     if not recorded or added is None:
         return
@@ -807,6 +814,10 @@ def _extend_bookmarks_over_insert(
         if not bookmarks.hasByName(bm.name):
             continue
         mark = bookmarks.getByName(bm.name)
+        if not uno_same(mark, bm.bookmark):
+            # The original was removed with the agent's own pending insertion and the import
+            # re-created this name from the incoming HTML, so it already sits where intended.
+            continue
         anchor = mark.getAnchor()
         if block and not partial_first:
             target = _pick_matching_para(new_paras, bm.outline_level)
@@ -818,8 +829,13 @@ def _extend_bookmarks_over_insert(
             continue
         start_pos = text.createTextCursorByRange(start.getStart())
         end_pos = text.createTextCursorByRange(end.getEnd())
+        hidden = bool(mark.getPropertyValue("BookmarkHidden"))
+        condition = str(mark.getPropertyValue("BookmarkCondition") or "")
         mark.dispose()
-        attach_bookmark(model, text, start_pos, end_pos, bm.name)
+        if attach_bookmark(model, text, start_pos, end_pos, bm.name):
+            recreated = bookmarks.getByName(bm.name)
+            recreated.setPropertyValue("BookmarkHidden", hidden)
+            recreated.setPropertyValue("BookmarkCondition", condition)
 
 
 def _extend_recorded_bookmarks(
