@@ -2417,3 +2417,23 @@ def test_export_list_label_re_many_comments_does_not_hang():
     m = EXPORT_LIST_LABEL_RE.search(span_prefix + "1.<!-- c --></span>")
     assert m is not None
     assert export_list_label_text(m["label"]) == "1."
+
+
+def test_html_passthrough_parser_preserves_bare_entity_text():
+    from plugin.writer.xhtml_style_postprocess import HtmlPassthroughParser
+
+    for sample, expected in (
+        ("<p>AT&T\tInc.</p>", "AT&T\tInc."),
+        ("<p>AT&amp;T &amp &#65 &#65; &#x41 &#x41;</p>", "AT&amp;T &amp &#65 &#65; &#x41 &#x41;"),
+        ("<p>line1\nAT&T</p>\n<p>M&A &lt;B&gt;</p>", "line1\nAT&T\nM&A &lt;B&gt;"),
+    ):
+        parser = HtmlPassthroughParser()
+        parser.feed(sample)
+        parser.close()
+        assert parser.result() == expected, sample
+
+    chunked = HtmlPassthroughParser()
+    for chunk in ("<p>line1\n", "AT&", "T\tInc.</p>"):
+        chunked.feed(chunk)
+    chunked.close()
+    assert chunked.result() == "line1\nAT&T\tInc."

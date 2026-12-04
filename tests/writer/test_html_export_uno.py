@@ -3246,7 +3246,7 @@ def test_read_heading_numbers_list_style_headings_uno(ctx: Any) -> None:
 
 
 @native_test
-@with_native_doc("writer")
+@with_native_doc("writer", reuse=False)
 def test_read_heading_numbers_unnumbered_list_cell_heading_uno(ctx: Any, doc: Any) -> None:
     """An unnumbered list-rule Heading 1 in a table cell does not steal the next body heading's number."""
     from plugin.writer.html_export import document_to_content
