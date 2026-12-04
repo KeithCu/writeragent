@@ -1643,6 +1643,22 @@ def test_html_import_failed_inside_outline_undo_keeps_code():
     assert res["code"] == "HTML_IMPORT_FAILED"
 
 
+def test_field_not_restored_inside_outline_undo_keeps_code():
+    ctx = _edit_ctx()
+    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
+         patch("plugin.writer.apply_document_content.collapsed_anchor", return_value=None), \
+         patch("plugin.writer.apply_document_content.writer_tables_emptied_by_matches", return_value=[]), \
+         patch("plugin.writer.html_import.replace_single_range_with_content",
+               side_effect=ToolExecutionError("unrestorable field", code="FIELD_NOT_RESTORED")), \
+         patch("plugin.writer.apply_document_content.capture_outline_hyperlinks") as cap_links:
+        cap_links.return_value.links = [MagicMock()]
+        cap_links.return_value.preserve_url = None
+        res = ApplyDocumentContent().execute(
+            ctx, content='<span title="description"/>', target="search", old_content="old")
+    assert res["status"] == "error"
+    assert res["code"] == "FIELD_NOT_RESTORED"
+
+
 @pytest.mark.parametrize("extra", [{}, {"all_matches": True}, {"occurrence": 0}])
 def test_invalid_regex_is_invalid_regex_in_the_edit_path(extra):
     ctx = _icu_rejects(_edit_ctx())

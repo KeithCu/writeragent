@@ -65,14 +65,45 @@ def test_rewrite_exported_field_spans_page_count_numbering_type(attrs: str, expe
             id="mapped_docstat_titles",
         ),
         pytest.param(
-            '<p><span title="description"/> <span title="keywords"/></p>',
-            '<p><span title="description"/> <span title="keywords"/></p>',
-            id="unmapped_titles",
+            '<p><span title="tooltip">hover</span></p>',
+            '<p><span title="tooltip">hover</span></p>',
+            id="non_field_title",
         ),
     ],
 )
 def test_rewrite_exported_field_spans_mapped_and_unmapped(html: str, expected: str) -> None:
     assert rewrite_exported_field_spans(html, nonce="test1234") == expected
+
+
+@pytest.mark.parametrize(
+    "html, expected_titles",
+    [
+        pytest.param(
+            '<p><span title="description"/> <span title="keywords"/></p>',
+            ("description", "keywords"),
+            id="self_closing_exported_fields",
+        ),
+        pytest.param(
+            '<p><span title="user-defined">Custom Value</span></p>',
+            ("user-defined",),
+            id="non_empty_exported_field",
+        ),
+        pytest.param(
+            '<P><SPAN TITLE="CREATOR">Alice</SPAN></P>',
+            ("creator",),
+            id="uppercase_exported_field",
+        ),
+    ],
+)
+def test_rewrite_exported_field_spans_refuses_unrestorable_fields(
+    html: str, expected_titles: tuple[str, ...]
+) -> None:
+    with pytest.raises(ToolExecutionError) as exc_info:
+        rewrite_exported_field_spans(html, nonce="test1234")
+    assert exc_info.value.code == "FIELD_NOT_RESTORED"
+    for title in expected_titles:
+        assert title in str(exc_info.value)
+    assert carried_field_counts(html) == Counter()
 
 
 def _mock_field_range():
