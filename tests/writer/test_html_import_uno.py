@@ -7787,6 +7787,27 @@ def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, do
 
 
 @native_test
+@with_native_doc("writer")
+def test_bare_ampersand_in_tabbed_paragraph_keeps_raw_text_uno(ctx: Any, doc: Any) -> None:
+    tctx = native_writer_tool_context(doc, ctx)
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="full_document",
+        content="<p>AT&T\tInc.</p>",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["AT&T\tInc."]
+
+    res_bm = ApplyDocumentContent().execute(
+        tctx,
+        target="full_document",
+        content='<p><a id="bm1"></a>M&A</p>',
+    )
+    assert res_bm.get("status") == "ok", res_bm
+    assert body_texts(doc.getText()) == ["M&A"]
+
+
+@native_test
 @with_native_doc("writer", reuse=False)
 def test_bookmarked_heading_rewrite_keeps_bold_and_italic_uno(ctx: Any, doc: Any) -> None:
     """Rewriting both ends of a _Toc-bookmarked heading keeps bold and italic on the right text."""
