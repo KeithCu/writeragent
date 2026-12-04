@@ -2168,7 +2168,7 @@ def raise_if_pending_changes_untracked(
         )
 
 
-_STAMPED_STYLE_PROPS = (
+_STAMPED_CHAR_STYLE_PROPS = (
     "CharHeight",
     "CharHeightAsian",
     "CharHeightComplex",
@@ -2182,29 +2182,169 @@ _STAMPED_STYLE_PROPS = (
     "CharFontName",
     "CharFontNameAsian",
     "CharFontNameComplex",
-    "ParaAdjust",
-    "ParaTopMargin",
-    "ParaBottomMargin",
+)
+
+# Direct paragraph properties in SwHTMLParser::CallParser's GetParaAttr item set
+# (sw/source/filter/html/swhtml.cxx:586-591: RES_PARATR_BEGIN..RES_PARATR_CONNECT_BORDER
+# excluding RES_PARATR_NUMRULE, plus RES_LR_SPACE..RES_UL_SPACE and XATTR_FILL_*).
+# CLEARABLE_PARA_PROPERTIES also brings in ParaKeepTogether (RES_KEEP), which sits outside
+# GetParaAttr; that is harmless in _STAMPED_STYLE_PROPS because SwHTMLParser never stamps it,
+# so _clear_stamped_style_attrs only ever clears values that actually landed as direct overrides.
+_STAMPED_PARA_PROPERTIES = CLEARABLE_PARA_PROPERTIES + (
     "ParaLineSpacing",
-    "ParaBackColor",
+    "ParaContextMargin",
+    "ParaTabStops",
+    "ParaWidows",
+    "ParaOrphans",
+    "ParaIsHyphenation",
+    "ParaHyphenationNoCaps",
+    "ParaHyphenationNoLastWord",
+    "ParaHyphenationMaxLeadingChars",
+    "ParaHyphenationMaxTrailingChars",
+    "ParaHyphenationCompoundMinLeadingChars",
+    "ParaHyphenationCompoundMinTrailingChars",
+    "ParaHyphenationMaxHyphens",
+    "ParaHyphenationMinWordLength",
+    "ParaHyphenationZone",
+    "ParaHyphenationZoneAlways",
+    "ParaHyphenationZoneColumn",
+    "ParaHyphenationZonePage",
+    "ParaHyphenationZoneSpread",
+    "ParaHyphenationKeep",
+    "ParaHyphenationKeepType",
+    "ParaHyphenationKeepLine",
+    "ParaRegisterModeActive",
+    "ParaVertAlignment",
+    "SnapToGrid",
+    "DropCapFormat",
+    "DropCapWholeWord",
+    "ParaExpandSingleWord",
+    "ParaLastLineAdjust",
+    "ParaIsHangingPunctuation",
+    "ParaIsCharacterDistance",
+    "ParaIsForbiddenRules",
+    "ParaIsConnectBorder",
+)
+
+# Direct paragraph properties outside swhtml.cxx:586-591 (copied by lcl_CopyStyle,
+# DocumentRedlineManager.cxx:433-436, or left on reused host paragraphs).
+_NON_STAMPED_PARA_PROPERTIES = (
+    "LeftBorder",
+    "RightBorder",
+    "TopBorder",
+    "BottomBorder",
+    "LeftBorderDistance",
+    "RightBorderDistance",
+    "TopBorderDistance",
+    "BottomBorderDistance",
+    "ParaShadowFormat",
+    "OutlineLevel",
+    "WritingMode",
+    "WritingModeAutomatic",
+)
+
+_STAMPED_STYLE_PROPS = _STAMPED_CHAR_STYLE_PROPS + _STAMPED_PARA_PROPERTIES
+
+# All non-break direct paragraph properties dropped on absorb paragraphs and restored
+# across block/redline writes.
+_ABSORB_PARA_PROPERTIES = _STAMPED_PARA_PROPERTIES + _NON_STAMPED_PARA_PROPERTIES
+
+# Direct paragraph properties a block or header/footer write gives back to each imported
+# paragraph that takes an old paragraph's place; PageDescName must precede PageNumberOffset.
+_HOST_PARA_PROPERTIES = _ABSORB_PARA_PROPERTIES + (
+    "BreakType",
+    "PageDescName",
+    "PageNumberOffset",
+)
+
+# UNO properties that share one Writer SfxPoolItem (RES_UL_SPACE, RES_BOX, RES_PARATR_ADJUST,
+# RES_PARATR_DROP, RES_PARATR_HYPHENZONE): resetting or setting one affects its siblings.
+_SHARED_ITEM_GROUPS = (
+    frozenset({"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"}),
+    frozenset({
+        "LeftBorder",
+        "RightBorder",
+        "TopBorder",
+        "BottomBorder",
+        "LeftBorderDistance",
+        "RightBorderDistance",
+        "TopBorderDistance",
+        "BottomBorderDistance",
+    }),
+    frozenset({"ParaAdjust", "ParaLastLineAdjust", "ParaExpandSingleWord"}),
+    frozenset({"DropCapFormat", "DropCapWholeWord"}),
+    frozenset(n for n in _STAMPED_PARA_PROPERTIES if "Hyphenation" in n),
 )
 
 
-def _style_chain_sets_prop(
-    fam: Any, style: Any, name: str, element_names: frozenset[str]
-) -> bool:
-    """True when *style* or any ancestor style explicitly sets *name*."""
+def _supported_para_names(para: Any, names: Sequence[str]) -> tuple[str, ...]:
+    """The *names* that *para* has; some hyphenation and typography names exist only on newer LibreOffice."""
+    info = para.getPropertySetInfo()
+    return tuple(n for n in names if info.hasPropertyByName(n))
+
+
+def _set_para_prop(target: Any, name: str, value: Any) -> None:
+    if name == "ParaTabStops":
+        uno.invoke(target, "setPropertyValue", cast("Any", (name, uno_any("[]com.sun.star.style.TabStop", value))))
+    else:
+        target.setPropertyValue(name, value)
+
+
+def _reset_para_props_preserving_siblings(
+    para: Any,
+    to_reset: Sequence[str],
+    *,
+    should_keep: Callable[[str, Any], bool],
+) -> None:
+    """Reset *to_reset* on *para* while preserving direct siblings in shared ``SfxPoolItem`` groups."""
+    if not to_reset:
+        return
+    reset_set = set(to_reset)
+    saved: list[tuple[str, Any]] = []
+    for group in _SHARED_ITEM_GROUPS:
+        if not (group & reset_set):
+            continue
+        siblings = tuple(group - reset_set)
+        if not siblings:
+            continue
+        for sib in _supported_para_names(para, siblings):
+            if para.getPropertyState(sib).value == "DIRECT_VALUE":
+                val = para.getPropertyValue(sib)
+                if should_keep(sib, val):
+                    saved.append((sib, val))
+    reset_properties_to_default(para, to_reset)
+    for sib, val in saved:
+        _set_para_prop(para, sib, val)
+
+
+def _style_chain_direct_names(
+    fam: Any,
+    style: Any,
+    names: Sequence[str],
+    element_names: frozenset[str],
+) -> set[str]:
+    """Subset of *names* explicitly set on *style* or any ancestor style."""
+    remaining = list(names)
+    found: set[str] = set()
     visited: set[str] = set()
     cur = style
-    while cur is not None:
-        if cur.getPropertyState(name).value == "DIRECT_VALUE":
-            return True
+    while cur is not None and remaining:
+        states = cur.getPropertyStates(tuple(remaining))
+        next_remaining: list[str] = []
+        for name, state in zip(remaining, states):
+            if state.value == "DIRECT_VALUE":
+                found.add(name)
+            else:
+                next_remaining.append(name)
+        remaining = next_remaining
+        if not remaining:
+            break
         parent = cur.getParentStyle()
         if not parent or parent in visited or parent not in element_names:
-            return False
+            break
         visited.add(parent)
         cur = fam.getByName(parent)
-    return False
+    return found
 
 
 def _capture_absorb_style_stamp(model: Any, cursor: Any) -> tuple[str | None, dict[str, Any]]:
@@ -2233,13 +2373,22 @@ def _capture_absorb_style_stamp(model: Any, cursor: Any) -> tuple[str | None, di
             if follow in element_names:
                 source_name = follow
                 style = fam.getByName(source_name)
-        stamped: dict[str, Any] = {}
-        for name in _STAMPED_STYLE_PROPS:
-            if cursor.getPropertyState(name).value == "DIRECT_VALUE":
-                continue
-            if _style_chain_sets_prop(fam, style, name, element_names):
-                stamped[name] = style.getPropertyValue(name)
-        return (source_name, stamped) if stamped else (None, {})
+        names = _supported_para_names(cursor, _supported_para_names(style, _STAMPED_STYLE_PROPS))
+        if not names:
+            return None, {}
+        candidates = tuple(
+            name
+            for name, state in zip(names, cursor.getPropertyStates(names))
+            if state.value != "DIRECT_VALUE"
+        )
+        if not candidates:
+            return None, {}
+        set_in_chain = _style_chain_direct_names(fam, style, candidates, element_names)
+        if not set_in_chain:
+            return None, {}
+        hit_names = tuple(name for name in candidates if name in set_in_chain)
+        stamped = dict(zip(hit_names, style.getPropertyValues(hit_names)))
+        return source_name, stamped
 
     empty: tuple[str | None, dict[str, Any]] = (None, {})
     return uno_read(_read, empty)
@@ -2275,6 +2424,7 @@ def _clear_stamped_style_attrs(
     except Exception as exc:
         reraise_if_disposed(exc)
         return
+    stamped_names = tuple(stamped)
     diff_cache: dict[Any, tuple[tuple[tuple[str, Any], ...], Any]] = {}
     if source_style is not None:
         diff_cache[source_style] = ((), None)
@@ -2291,10 +2441,11 @@ def _clear_stamped_style_attrs(
                 cached = diff_cache.get(p_style_name)
                 if cached is None:
                     p_style = fam.getByName(p_style_name)
+                    style_vals = p_style.getPropertyValues(stamped_names)
                     diff_props = tuple(
-                        (name, val)
-                        for name, val in stamped.items()
-                        if p_style.getPropertyValue(name) != val
+                        (name, stamped[name])
+                        for name, s_val in zip(stamped_names, style_vals)
+                        if s_val != stamped[name]
                     )
                     diff_cache[p_style_name] = (diff_props, p_style)
                 else:
@@ -2304,28 +2455,29 @@ def _clear_stamped_style_attrs(
                     para_cur.gotoEndOfParagraph(True)
                     para = next(iter_elements(para_cur.createEnumeration()), None)
                     if para is not None:
-                        to_reset = [
-                            name
-                            for name, val in diff_props
-                            if para.getPropertyState(name).value == "DIRECT_VALUE"
-                            and para.getPropertyValue(name) == val
-                        ]
-                        if to_reset:
-                            # ParaTopMargin and ParaBottomMargin share RES_UL_SPACE, so resetting
-                            # one resets both; preserve an explicit direct override on the sibling.
-                            saved_margin: tuple[str, Any] | None = None
-                            has_top = "ParaTopMargin" in to_reset
-                            has_bot = "ParaBottomMargin" in to_reset
-                            if has_top != has_bot and p_style is not None:
-                                sibling = "ParaBottomMargin" if has_top else "ParaTopMargin"
-                                if (
-                                    para.getPropertyState(sibling).value == "DIRECT_VALUE"
-                                    and para.getPropertyValue(sibling) != p_style.getPropertyValue(sibling)
-                                ):
-                                    saved_margin = (sibling, para.getPropertyValue(sibling))
-                            reset_properties_to_default(para, to_reset)
-                            if saved_margin is not None:
-                                para.setPropertyValue(*saved_margin)
+                        diff_names = tuple(name for name, _val in diff_props)
+                        direct_diff = tuple(
+                            (name, val)
+                            for (name, val), st in zip(diff_props, para.getPropertyStates(diff_names))
+                            if st.value == "DIRECT_VALUE"
+                        )
+                        if direct_diff:
+                            direct_names = tuple(name for name, _val in direct_diff)
+                            to_reset = [
+                                name
+                                for (name, val), cur_val in zip(
+                                    direct_diff, para.getPropertyValues(direct_names)
+                                )
+                                if cur_val == val
+                            ]
+                            if to_reset:
+                                _reset_para_props_preserving_siblings(
+                                    para,
+                                    to_reset,
+                                    should_keep=lambda sib, val: (
+                                        p_style is not None and val != p_style.getPropertyValue(sib)
+                                    ),
+                                )
             try:
                 if not walk_cur.gotoNextParagraph(False):
                     break
@@ -3341,12 +3493,6 @@ def _direct_list_tag(cursor: Any) -> str | None:
     return "ol" if para.getPropertyValue("ListLabelString") else "ul"
 
 
-_SHARED_ITEM_GROUPS = (
-    frozenset({"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"}),
-    frozenset({"LeftBorder", "RightBorder", "TopBorder", "BottomBorder"}),
-)
-
-
 class _HostPara(NamedTuple):
     """Paragraph style and direct paragraph properties of one paragraph a block write replaces."""
 
@@ -3369,15 +3515,11 @@ def _direct_para_values(para: Any, names: Sequence[str]) -> dict[str, Any]:
     return kept
 
 
-def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
-    """Style and direct paragraph properties of each element *rng* covers, in order; None for a table.
-
-    The cursor is made on *rng*'s own text so that a range inside a table cell enumerates the
-    cell's paragraphs, not the outer table (same reason as in ``_inventory_range_portions``).
-    """
+def _host_paragraphs_from_elements(elements: Iterable[Any]) -> tuple[_HostPara | None, ...]:
+    """Style and direct paragraph properties for each element in *elements*; None for a table."""
     hosts: list[_HostPara | None] = []
     names: tuple[str, ...] = ()
-    for el in iter_elements(rng.getText().createTextCursorByRange(rng).createEnumeration()):
+    for el in elements:
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             hosts.append(None)
             continue
@@ -3387,46 +3529,100 @@ def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
     return tuple(hosts)
 
 
+def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
+    """Style and direct paragraph properties of each element *rng* covers, in order; None for a table.
+
+    The cursor is made on *rng*'s own text so that a range inside a table cell enumerates the
+    cell's paragraphs, not the outer table (same reason as in ``_inventory_range_portions``).
+    """
+    return _host_paragraphs_from_elements(
+        iter_elements(rng.getText().createTextCursorByRange(rng).createEnumeration())
+    )
+
+
+def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any) -> list[Any]:
+    """Top-level elements between *anchor* (or *text_obj* start) and *cursor*'s end."""
+    start = _insert_start_from_anchor(text_obj, anchor, cursor)
+    span = text_obj.createTextCursorByRange(start.getStart())
+    span.gotoRange(cursor.getEnd(), True)
+    return list(iter_elements(span.createEnumeration()))
+
+
+def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
+    """Top-level elements of *text_obj* imported before *leftover*, never crossing into struck content."""
+    elems: list[Any] = []
+    bound = leftover.getStart()
+    for el in iter_elements(text_obj.createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            elems.append(el)
+            continue
+        cmp = text_obj.compareRegionStarts(el.getStart(), bound)
+        if cmp == -1:
+            break
+        if cmp == 0:
+            if el.getString() or paragraph_has_non_text_portion(
+                el, ignore_markers=True, ignore_bookmarks=True, ignore_at_char_frames=True
+            ):
+                elems.append(el)
+            break
+        elems.append(el)
+        if text_obj.compareRegionStarts(el.getEnd(), bound) <= 0:
+            break
+    return elems
+
+
 def _restore_host_para_props(
     model: Any,
-    text_obj: Any,
-    anchor: Any,
-    cursor: Any,
+    new_elems: Iterable[Any],
     hosts: Sequence[_HostPara | None],
     content: str,
     *,
     stamped: Mapping[str, Any],
     host_reused: bool,
+    foreign_stamp: bool = False,
 ) -> None:
-    """Restore saved direct paragraph properties onto imported paragraphs.
+    """Restore saved direct paragraph properties onto *new_elems* and clear stamped values.
 
-    *hosts* comes from ``_host_paragraphs`` before the write. When the import made
-    exactly ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise only
-    ``hosts[0]`` is used, and only when *host_reused* says the import kept that
-    paragraph as its first one.
+    *hosts* comes from ``_host_paragraphs`` / ``_host_paragraphs_from_elements`` before the
+    write. Callers supply the bounded imported elements in *new_elems*. When the import made
+    exactly ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise, when
+    *host_reused* is true, only ``hosts[0]`` is used; when *foreign_stamp* is true and
+    *stamped* is non-empty (an untracked partial write starting at a paragraph start, where
+    ``sw_GetJoinFlags`` kept the end paragraph and stamped its attributes onto earlier blocks),
+    each non-partial imported paragraph is paired with ``hosts[0]`` so foreign attributes are
+    cleared and the first host's layout is restored.
 
-    A paragraph whose style differs from the old paragraph's is left alone. A name
-    set by that block's ``data-lo-para`` wins. A name the new paragraph already holds
+    A paragraph whose style differs from the old paragraph's does not regain the old
+    paragraph's properties, though stamped attributes it did not ask for are still cleared.
+    A name set by that block's ``data-lo-para`` wins. A name the new paragraph already holds
     directly is kept when its value differs from *stamped*; *stamped* holds the import
     target's direct attributes, which ``SwHTMLParser::SetTextCollAttrs``
-    (``sw/source/filter/html/swhtml.cxx:4835-4856``) puts on every imported paragraph,
-    so only a value different from *stamped* came from the content.
+    (``sw/source/filter/html/swhtml.cxx:4835-4856``) puts on every imported paragraph, so
+    only a value different from *stamped* came from the content, while a stamped value absent
+    from the mapped host is reset to default.
 
-    States are read once per paragraph because ``RES_UL_SPACE`` and ``RES_BOX`` are
-    each shared by several properties; a name that shares an item with an explicit
-    ``data-lo-para`` name is always written back. Writes are untracked: a recorded
-    write keeps the struck old paragraphs, and Reject restores them.
+    States are read once per paragraph because shared ``SfxPoolItem`` groups (such as
+    ``RES_UL_SPACE`` and ``RES_BOX``) couple several UNO names; resetting a stamped name
+    preserves direct siblings and writes back any host sibling in the same group. Writes are
+    untracked: a recorded write keeps the struck old paragraphs, and Reject restores them.
     """
-    if not any(hosts):
+    if not any(hosts) and not stamped:
         return
-    start = _insert_start_from_anchor(text_obj, anchor, cursor)
-    span = text_obj.createTextCursorByRange(start.getStart())
-    span.gotoRange(cursor.getEnd(), True)
-    new_elems = list(iter_elements(span.createEnumeration()))
-    if len(new_elems) == len(hosts):
-        pairs = list(zip(new_elems, hosts))
+    elems = list(new_elems)
+    if len(elems) == len(hosts):
+        pairs: list[tuple[Any, _HostPara | None]] = list(zip(elems, hosts))
     elif host_reused:
-        pairs = list(zip(new_elems[:1], hosts[:1]))
+        pairs = list(zip(elems[:1], hosts[:1]))
+    elif foreign_stamp and stamped and hosts:
+        lo = 1 if hosts[0] is None else 0
+        hi = len(elems) - 1 if hosts[-1] is None else len(elems)
+        if lo >= hi:
+            return
+        fallback = hosts[0] if hosts[0] is not None else _HostPara("", {})
+        pairs = [
+            (el, fallback if lo <= idx < hi else None)
+            for idx, el in enumerate(elems)
+        ]
     else:
         return
     block_paras = html_import_styles.extract_block_lo_styles(content).paras
@@ -3436,11 +3632,11 @@ def _restore_host_para_props(
             if not supports_service(para, "com.sun.star.text.Paragraph"):
                 continue
             para_idx += 1
-            if (
-                host is None
-                or not host.props
-                or para.getPropertyValue("ParaStyleName") != host.style
-            ):
+            if host is None:
+                continue
+            same_style = para.getPropertyValue("ParaStyleName") == host.style
+            target_props = host.props if same_style else {}
+            if not target_props and not stamped:
                 continue
             css = block_paras[para_idx] if para_idx < len(block_paras) else None
             explicit_uno = (
@@ -3448,12 +3644,32 @@ def _restore_host_para_props(
                 if css
                 else set()
             )
-            shared_with_explicit = {p for g in _SHARED_ITEM_GROUPS if g & explicit_uno for p in g}
-            current = _direct_para_values(para, tuple(host.props))
-            for name, value in host.props.items():
+            check_names = tuple(dict.fromkeys((*target_props, *stamped)))
+            current = _direct_para_values(para, check_names)
+            to_reset = [
+                name
+                for name, stamp_val in stamped.items()
+                if name not in target_props
+                and name not in explicit_uno
+                and name in current
+                and current[name] == stamp_val
+            ]
+            reset_set = set(to_reset)
+            if to_reset:
+                _reset_para_props_preserving_siblings(
+                    para,
+                    to_reset,
+                    should_keep=lambda sib, val: (
+                        sib not in target_props and (sib in explicit_uno or val != stamped.get(sib))
+                    ),
+                )
+            shared_with_touched = {
+                p for g in _SHARED_ITEM_GROUPS if g & (explicit_uno | reset_set) for p in g
+            }
+            for name, value in target_props.items():
                 if name in explicit_uno:
                     continue
-                if name not in shared_with_explicit and name in current and (
+                if name not in shared_with_touched and name in current and (
                     current[name] == value or current[name] != stamped.get(name)
                 ):
                     continue
@@ -3470,68 +3686,11 @@ _NUMBERING_PROPS = (
     "NumberingStartValue",
 )
 
-# Properties in lcl_CopyStyle's ranges (DocumentRedlineManager.cxx:433-436) outside
-# _ABSORB_PARA_PROPERTIES; hand-kept against that range so restored paragraphs do not keep predecessor attrs.
-_EXTRA_COPY_STYLE_PARA_PROPS = (
-    "ParaWidows",
-    "ParaOrphans",
-    "ParaIsHyphenation",
-    "ParaHyphenationNoCaps",
-    "ParaHyphenationNoLastWord",
-    "ParaHyphenationMaxLeadingChars",
-    "ParaHyphenationMaxTrailingChars",
-    "ParaHyphenationCompoundMinLeadingChars",
-    "ParaHyphenationCompoundMinTrailingChars",
-    "ParaHyphenationMaxHyphens",
-    "ParaHyphenationMinWordLength",
-    "ParaHyphenationZone",
-    "ParaHyphenationZoneAlways",
-    "ParaHyphenationZoneColumn",
-    "ParaHyphenationZonePage",
-    "ParaHyphenationZoneSpread",
-    "ParaHyphenationKeep",
-    "ParaHyphenationKeepType",
-    "ParaHyphenationKeepLine",
-    "ParaRegisterModeActive",
-    "ParaVertAlignment",
-    "SnapToGrid",
-    "OutlineLevel",
-    "WritingMode",
-    "WritingModeAutomatic",
-    "DropCapFormat",
-    "DropCapWholeWord",
-    "ParaShadowFormat",
-    "LeftBorderDistance",
-    "RightBorderDistance",
-    "TopBorderDistance",
-    "BottomBorderDistance",
-    "ParaExpandSingleWord",
-    "ParaLastLineAdjust",
-    "ParaIsHangingPunctuation",
-    "ParaIsCharacterDistance",
-    "ParaIsForbiddenRules",
-    "ParaIsConnectBorder",
-)
-
-
 _SKIP_DIRECT_CHAR_PROPS = frozenset({
     "CharAutoStyleName",
     "CharInteropGrabBag",
     "CharStyleNames",
 })
-
-
-def _supported_para_names(para: Any, names: Sequence[str]) -> tuple[str, ...]:
-    """The *names* that *para* has; some hyphenation and typography names exist only on newer LibreOffice."""
-    info = para.getPropertySetInfo()
-    return tuple(n for n in names if info.hasPropertyByName(n))
-
-
-def _set_para_prop(target: Any, name: str, value: Any) -> None:
-    if name == "ParaTabStops":
-        uno.invoke(target, "setPropertyValue", cast("Any", (name, uno_any("[]com.sun.star.style.TabStop", value))))
-    else:
-        target.setPropertyValue(name, value)
 
 
 def _numbering_format(cursor: Any) -> dict[str, Any]:
@@ -3669,12 +3828,6 @@ def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
     fmt: dict[str, Any] = {"ParaStyleName": cursor.getPropertyValue("ParaStyleName")}
     fmt.update(_numbering_format(cursor))
     para = next(iter_elements(cursor.createEnumeration()), None)
-    if para is not None:
-        extra_names = _supported_para_names(para, _EXTRA_COPY_STYLE_PARA_PROPS)
-        if extra_names:
-            for name, state in zip(extra_names, para.getPropertyStates(extra_names)):
-                if state.value == "DIRECT_VALUE":
-                    fmt[name] = para.getPropertyValue(name)
     # Whole-node Char* attributes set across a paragraph report DIRECT_VALUE on SwXParagraph
     # (para) even when a SwXTextRange (rng) reports DEFAULT_VALUE.
     for source in (para, rng):
@@ -3689,7 +3842,9 @@ def _paragraph_format(cursor: Any, rng: Any | None = None) -> dict[str, Any]:
                 if state.value == "DIRECT_VALUE":
                     fmt[name] = source.getPropertyValue(name)
     if para is not None:
-        fmt.update(_direct_para_values(para, _ABSORB_PARA_PROPERTIES))
+        names = _supported_para_names(para, _HOST_PARA_PROPERTIES)
+        if names:
+            fmt.update(_direct_para_values(para, names))
     return fmt
 
 
@@ -4095,16 +4250,17 @@ def _replace_whole_paragraphs(
         old_table_names=old_table_names,
     )
     first_host = hosts[0] if hosts else None
-    _restore_host_para_props(
-        model,
-        text_obj,
-        anchor,
-        cursor,
-        hosts if keep_layout and apply_styles else (None, *hosts[1:]),
-        content,
-        stamped=first_host.props if keep_layout and first_host is not None else {},
-        host_reused=True,
-    )
+    whole_hosts = hosts if keep_layout and apply_styles else (None, *hosts[1:])
+    whole_stamped = first_host.props if keep_layout and first_host is not None else {}
+    if any(whole_hosts) or whole_stamped:
+        _restore_host_para_props(
+            model,
+            _elements_in_span(text_obj, anchor, cursor),
+            whole_hosts,
+            content,
+            stamped=whole_stamped,
+            host_reused=True,
+        )
     if recording and extend_bms and report.added_content:
         _extend_recorded_bookmarks(
             model, text_obj, extend_bms, anchor, cursor, block=True, before_struck=struck_first
@@ -4325,12 +4481,17 @@ def _block_range_replace_flags(
     skip_first, skip_last = not at_start, not at_end
     recording = record_changes.is_recording_changes(model)
     text_obj = rng.getText()
-    # end_fmt is the tail's format before the clear, for the untracked rejoin only. A recorded
-    # write keeps its struck text, so _rejoin_recorded_tail copies the format of the paragraph it
-    # actually joins away, which is the one Reject All may keep.
+    # Capture the end paragraph's full pre-clear format for both untracked and recorded tail
+    # rejoins: untracked delete joins across it, and recorded HTML import splits it through
+    # SwTextNode::MakeNewTextNode (ndtxt.cxx:3135-3163), which strips RES_KEEP, RES_PARATR_SPLIT,
+    # RES_BREAK, and RES_PAGEDESC from the tail node (and on selection writes the import lands
+    # before the struck text, so the node after the import cursor is not the end paragraph).
+    # _paragraph_format captures BreakType/PageDescName/PageNumberOffset via _HOST_PARA_PROPERTIES;
+    # that is safe untracked because _inventory_range_portions refuses direct breaks/page styles on
+    # element 2+ of an untracked replace range.
     end_fmt = (
         _paragraph_format(text_obj.createTextCursorByRange(rng.getEnd()))
-        if skip_last and not recording
+        if skip_last
         else None
     )
     auto_list_rules = (
@@ -4369,7 +4530,17 @@ def _block_range_replace_flags(
     )
 
 
-def _rejoin_recorded_tail(model: Any, text_obj: Any, tail: Any, *, copy_format: bool) -> None:
+def _rejoin_recorded_tail(
+    model: Any,
+    text_obj: Any,
+    tail: Any,
+    *,
+    copy_format: bool,
+    end_fmt: dict[str, Any] | None,
+    first_anchor: Any,
+    reject_keeps_merged: bool,
+    distinct_start_host: bool,
+) -> None:
     """Join the host paragraph's tail onto the last imported block of a recorded partial block write.
 
     ``SwHTMLParser::CallParser`` (sw/source/filter/html/swhtml.cxx) ends block HTML with a paragraph
@@ -4379,17 +4550,32 @@ def _rejoin_recorded_tail(model: Any, text_obj: Any, tail: Any, *, copy_format: 
     instead of recording a Delete (``DocumentRedlineManager::PreAppendDeleteRedline``, Insert case,
     sw/source/core/doc/DocumentRedlineManager.cxx). The join keeps the last imported paragraph and drops
     the joined-away paragraph's attributes (``sw_GetJoinFlags``, sw/source/core/doc/docedt.cxx). When
-    *copy_format* is true (the replaced range ended inside a paragraph, so the joined-away paragraph
-    holds the host tail), that paragraph's format is copied onto the merged paragraph without recording;
-    Reject All keeps this paragraph when the insertion starts a paragraph, and the copy is then what
-    restores the original format. When the replaced range ended at the paragraph end (*copy_format* is
+    *copy_format* is true (the replaced range ended inside a paragraph), *end_fmt* (captured before
+    the clear and split) is restored onto the merged paragraph untracked so Accept All keeps the end
+    paragraph's style and direct properties—unless *reject_keeps_merged* is true (multi-paragraph
+    selection from a paragraph start, where Reject All keeps the merged node as the original start
+    paragraph) or *distinct_start_host* is true and the merged paragraph is still the first imported
+    paragraph (single-block mid-paragraph replace), in which case the joined-away paragraph's own
+    format is restored instead. When the replaced range ended at the paragraph end (*copy_format* is
     false), the last imported block keeps its own format, matching the untracked path.
     """
     after = text_obj.createTextCursorByRange(tail.getStart())
     if not after.isStartOfParagraph():
         return
-    fmt = _paragraph_format(after) if copy_format else None
-    if not _delete_preceding_break(after) or fmt is None:
+    after_fmt = _paragraph_format(after) if copy_format else None
+    if not _delete_preceding_break(after) or not copy_format:
+        return
+    use_after_fmt = reject_keeps_merged or end_fmt is None
+    if not use_after_fmt and distinct_start_host:
+        first_para = text_obj.createTextCursorByRange(
+            _insert_start_from_anchor(text_obj, first_anchor, after).getStart()
+        )
+        first_para.gotoStartOfParagraph(False)
+        after_para = text_obj.createTextCursorByRange(after.getStart())
+        after_para.gotoStartOfParagraph(False)
+        use_after_fmt = text_obj.compareRegionStarts(first_para, after_para) == 0
+    fmt = after_fmt if use_after_fmt else end_fmt
+    if fmt is None:
         return
     with record_changes.record_changes(model, False):
         _restore_paragraph_format(model, after, fmt)
@@ -4418,6 +4604,8 @@ def _import_block_range_replace(
         )
     else:
         text_obj = cursor.getText()
+        recording = record_changes.is_recording_changes(model)
+        after_struck = recording and text_obj.compareRegionStarts(cursor.getStart(), rng.getStart()) != 0
         if plan.struck_fmts:
             # Untracked inside _restore_struck_paragraphs so restoring does not add a Format
             # redline over the Delete redline: the deletion started mid-paragraph and spanned
@@ -4445,20 +4633,35 @@ def _import_block_range_replace(
             # paragraph break, pushing the host paragraph's surviving tail onto a new paragraph.
             # Untracked, right_mark marks the tail and deleting that break rejoins it, restoring
             # the tail's pre-clear format below. While recording, _IsolateInlineImportCursor does
-            # nothing, and _rejoin_recorded_tail joins at the import cursor and copies the
-            # joined-away paragraph's format only when the replaced range ended inside a paragraph.
+            # nothing, and _rejoin_recorded_tail joins at the import cursor and restores the end
+            # paragraph's pre-clear format whenever Reject All does not rely on the joined-away node.
             if iso.right_mark is not None and report.added_content:
                 if uno_read(lambda: iso.right_mark.isStartOfParagraph(), False):
                     _delete_preceding_break(text_obj.createTextCursorByRange(iso.right_mark.getStart()))
                 if plan.end_fmt is not None:
                     tail_pos = text_obj.createTextCursorByRange(iso.right_mark.getEnd())
-            elif report.added_content and record_changes.is_recording_changes(model):
-                _rejoin_recorded_tail(model, text_obj, cursor, copy_format=plan.skip_last_style)
+            elif report.added_content and recording:
+                # On a multi-paragraph selection from a paragraph start, Reject All drops
+                # paragraph 0 (empty at offset 0) and keeps the merged node as the original
+                # start paragraph (sw_GetJoinFlags), so the merged node must keep its own format.
+                reject_keeps_merged = (
+                    not after_struck and not plan.skip_first_style and len(plan.hosts) > 1
+                )
+                _rejoin_recorded_tail(
+                    model,
+                    text_obj,
+                    cursor,
+                    copy_format=plan.skip_last_style,
+                    end_fmt=plan.end_fmt,
+                    first_anchor=first_anchor,
+                    reject_keeps_merged=reject_keeps_merged,
+                    distinct_start_host=not after_struck and len(plan.hosts) > 1,
+                )
         # Rejoining the tail leaves the merged last paragraph with the imported block's format, so
         # restore the tail's original style, direct properties, and numbering (ListId, level, restart)
         # like a paste. Skip when the tail stayed in the first imported paragraph (single-paragraph
-        # replace keeps the leading host paragraph). plan.end_fmt is None while recording, where
-        # _rejoin_recorded_tail copies the joined-away format only when plan.skip_last_style is true.
+        # replace keeps the leading host paragraph). While recording, tail_pos is None and
+        # _rejoin_recorded_tail handles the restore above.
         if plan.end_fmt is not None and tail_pos is not None:
             first_para = text_obj.createTextCursorByRange(
                 _insert_start_from_anchor(text_obj, first_anchor, cursor).getStart()
@@ -4469,25 +4672,29 @@ def _import_block_range_replace(
             if text_obj.compareRegionStarts(first_para, tail_para) != 0:
                 _restore_paragraph_format(model, tail_para, plan.end_fmt)
         # A partial edge keeps the host's head or the rejoined tail, which the code above
-        # handles. Every paragraph the range covers fully gets its old direct properties back;
-        # stamped is read from the paragraph the import lands in, which holds the end
+        # handles; when a recorded write inserted after the struck text, slot 0 shares the last
+        # struck paragraph that Reject All relies on, so leave slot 0 untouched too. Every other
+        # fully-covered paragraph gets its old direct properties back and clears stamped target
+        # attributes; stamped is read from the paragraph the import lands in, which holds the end
         # paragraph's attributes when an untracked write starts at a paragraph start
         # (sw_GetJoinFlags, sw/source/core/doc/docedt.cxx).
         if len(plan.hosts) > 1:
-            _restore_host_para_props(
-                model,
-                text_obj,
-                first_anchor,
-                cursor,
-                (
-                    None if plan.skip_first_style else plan.hosts[0],
-                    *plan.hosts[1:-1],
-                    None if plan.skip_last_style else plan.hosts[-1],
-                ),
-                content,
-                stamped=target.props if target is not None else {},
-                host_reused=False,
+            partial_hosts = (
+                None if (plan.skip_first_style or after_struck) else plan.hosts[0],
+                *plan.hosts[1:-1],
+                None if plan.skip_last_style else plan.hosts[-1],
             )
+            partial_stamped = target.props if target is not None else {}
+            if any(partial_hosts) or partial_stamped:
+                _restore_host_para_props(
+                    model,
+                    _elements_in_span(text_obj, first_anchor, cursor),
+                    partial_hosts,
+                    content,
+                    stamped=partial_stamped,
+                    host_reused=False,
+                    foreign_stamp=not recording and not plan.skip_first_style,
+                )
         if plan.recorded_bookmarks and report.added_content:
             _extend_recorded_bookmarks(
                 model,
@@ -4690,25 +4897,6 @@ def _deletion_author(model: Any, doomed: Any, *, strict: bool) -> Any:
     return deletion_author(model, doomed, strict=strict)
 
 
-_ABSORB_PARA_PROPERTIES = CLEARABLE_PARA_PROPERTIES + (
-    "ParaLineSpacing",
-    "ParaContextMargin",
-    "ParaTabStops",
-    "LeftBorder",
-    "RightBorder",
-    "TopBorder",
-    "BottomBorder",
-)
-
-# Direct paragraph properties a block write gives back to each imported paragraph that takes
-# an old paragraph's place; PageDescName must precede PageNumberOffset.
-_HOST_PARA_PROPERTIES = _ABSORB_PARA_PROPERTIES + _EXTRA_COPY_STYLE_PARA_PROPS + (
-    "BreakType",
-    "PageDescName",
-    "PageNumberOffset",
-)
-
-
 def _drop_absorb_paragraph_props(cursor: Any, *, reset_style: bool = True) -> bool:
     """Drop direct paragraph formatting, direct numbering, and (by default) paragraph style on *cursor*.
 
@@ -4726,17 +4914,20 @@ def _drop_absorb_paragraph_props(cursor: Any, *, reset_style: bool = True) -> bo
     before deleting the old text so Undo restores it. Returns True when ``ParaStyleName``
     was switched to ``Standard``.
     """
-    reset_properties_to_default(cursor, _ABSORB_PARA_PROPERTIES)
+    # Callers pass a collapsed absorb cursor, so checking DIRECT_VALUE on its single
+    # paragraph covers the target without resetting default or version-optional properties.
     para = next(iter_elements(cursor.createEnumeration()), None)
     if para is not None:
-        extra_names = _supported_para_names(para, _EXTRA_COPY_STYLE_PARA_PROPS)
-        if extra_names:
-            extra = [
-                name for name, state in zip(extra_names, para.getPropertyStates(extra_names))
+        names = _supported_para_names(para, _ABSORB_PARA_PROPERTIES)
+        if names:
+            direct = [
+                name for name, state in zip(names, para.getPropertyStates(names))
                 if state.value == "DIRECT_VALUE"
             ]
-            if extra:
-                reset_properties_to_default(cursor, extra)
+            if direct:
+                reset_properties_to_default(cursor, direct)
+    else:
+        reset_properties_to_default(cursor, _ABSORB_PARA_PROPERTIES)
     clear_direct_numbering(cursor)
     if reset_style and cursor.getPropertyValue("ParaStyleName") != "Standard":
         cursor.setPropertyValue("ParaStyleName", "Standard")
@@ -4881,9 +5072,15 @@ def replace_full_document(
             old_table_names=old_table_names,
         )
         # _drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
-        _restore_host_para_props(
-            model, text, anchor, cursor, hosts, content, stamped={}, host_reused=False
-        )
+        if any(hosts):
+            _restore_host_para_props(
+                model,
+                _elements_in_span(text, anchor, cursor),
+                hosts,
+                content,
+                stamped={},
+                host_reused=False,
+            )
         if recording and extend_bms and report.added_content:
             _extend_recorded_bookmarks(
                 model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
@@ -5199,6 +5396,7 @@ def replace_xtext_with_html(
     title = next_agent_edit_undo_title()
 
     def mutate() -> None:
+        hosts = _host_paragraphs_from_elements(iter_elements(text_obj.createEnumeration()))
         cursor, leftover, old_style = _clear_region(model, text_obj, reset_style=bool(prepared.strip()))
         if not recording and replaced_bm_names:
             _dispose_bookmarks(model, replaced_bm_names)
@@ -5256,6 +5454,17 @@ def replace_xtext_with_html(
                 struck_first = text_obj.createTextCursorByRange(leftover.getStart())
                 if not struck_first.gotoNextParagraph(False):
                     struck_first = None
+            if any(hosts) and prepared.strip():
+                # Bound the restore before *leftover* (and before _drop_leftover_paragraph merges
+                # forward after a trailing table) so struck old paragraphs are never included.
+                _restore_host_para_props(
+                    model,
+                    _elements_before_leftover(text_obj, leftover),
+                    hosts,
+                    rewritten,
+                    stamped={},
+                    host_reused=False,
+                )
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.
             with record_changes.record_changes(model, False):
@@ -5291,6 +5500,16 @@ def replace_xtext_with_html(
         except Exception as e:
             reraise_if_disposed(e)
             log.debug("Failed to inspect trailing paragraph: %s", e)
+        if leftover is None and any(hosts) and prepared.strip():
+            # Run after trailing-empty-paragraph cleanup so element counts match hosts.
+            _restore_host_para_props(
+                model,
+                iter_elements(text_obj.createEnumeration()),
+                hosts,
+                rewritten,
+                stamped={},
+                host_reused=False,
+            )
         # Restore last, after trailing-paragraph cleanup: the inline copy's Frame portion
         # is what keeps a logo-only last paragraph from being removed above.
         image_placeholders.restore_region_images(model, region_images)

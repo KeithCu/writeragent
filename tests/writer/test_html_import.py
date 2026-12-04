@@ -1,7 +1,7 @@
 
 import itertools
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Sequence
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
@@ -3252,6 +3252,13 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
         def __init__(self, value: str) -> None:
             self.value = value
 
+    class _Info:
+        def __init__(self, names: set[str]) -> None:
+            self._names = names
+
+        def hasPropertyByName(self, prop: str) -> bool:
+            return prop in self._names
+
     class _Style:
         def __init__(self, name: str, values: dict[str, Any], direct: set[str], parent: str = "", follow: str = "") -> None:
             self.name = name
@@ -3260,13 +3267,22 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
             self._parent = parent
             self._follow = follow or name
 
+        def getPropertySetInfo(self) -> _Info:
+            return _Info(set(self._values))
+
         def getPropertyValue(self, prop: str) -> Any:
             if prop == "FollowStyle":
                 return self._follow
             return self._values.get(prop)
 
+        def getPropertyValues(self, props: Sequence[str]) -> tuple[Any, ...]:
+            return tuple(self.getPropertyValue(p) for p in props)
+
         def getPropertyState(self, prop: str) -> _State:
             return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def getPropertyStates(self, props: Sequence[str]) -> tuple[_State, ...]:
+            return tuple(self.getPropertyState(p) for p in props)
 
         def getParentStyle(self) -> str:
             return self._parent
@@ -3281,7 +3297,7 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
         def getByName(self, name: str) -> _Style:
             return self._styles[name]
 
-    base_vals = {
+    base_vals: dict[str, Any] = {
         "CharHeight": 12.0,
         "CharHeightAsian": 12.0,
         "CharHeightComplex": 12.0,
@@ -3296,11 +3312,43 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
         "CharFontNameAsian": "Serif",
         "CharFontNameComplex": "Serif",
         "ParaAdjust": 0,
+        "ParaTabStops": (),
+        "ParaWidows": 2,
+        "ParaOrphans": 2,
+        "ParaKeepTogether": False,
+        "ParaSplit": True,
+        "ParaIsHyphenation": False,
+        "ParaContextMargin": False,
     }
     lead = _Style(
         "Big Lead",
-        {**base_vals, "CharHeight": 20.0, "CharPosture": "ITALIC", "CharColor": 0x336699, "ParaAdjust": 3},
-        {"CharHeight", "CharPosture", "CharColor", "ParaAdjust"},
+        {
+            **base_vals,
+            "CharHeight": 20.0,
+            "CharPosture": "ITALIC",
+            "CharColor": 0x336699,
+            "ParaAdjust": 3,
+            "ParaTabStops": ((3000, "LEFT"),),
+            "ParaWidows": 4,
+            "ParaOrphans": 3,
+            "ParaKeepTogether": True,
+            "ParaSplit": False,
+            "ParaIsHyphenation": True,
+            "ParaContextMargin": True,
+        },
+        {
+            "CharHeight",
+            "CharPosture",
+            "CharColor",
+            "ParaAdjust",
+            "ParaTabStops",
+            "ParaWidows",
+            "ParaOrphans",
+            "ParaKeepTogether",
+            "ParaSplit",
+            "ParaIsHyphenation",
+            "ParaContextMargin",
+        },
         parent="Standard",
         follow="Big Lead",
     )
@@ -3316,15 +3364,30 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
     cursor = MagicMock()
     cursor.getPropertyValue.return_value = "Big Lead"
     cursor.isEndOfParagraph.return_value = True
-    cursor.getPropertyState.side_effect = lambda n: _State("DIRECT_VALUE" if n == "CharColor" else "DEFAULT_VALUE")
+    cursor.getPropertySetInfo.return_value = _Info(set(base_vals))
+    cursor.getPropertyStates.side_effect = lambda names: tuple(
+        _State("DIRECT_VALUE" if n == "CharColor" else "DEFAULT_VALUE") for n in names
+    )
 
     source_style, stamped = _capture_absorb_style_stamp(model, cursor)
     assert source_style == "Big Lead"
-    assert stamped == {"CharHeight": 20.0, "CharPosture": "ITALIC", "ParaAdjust": 3}
+    assert stamped == {
+        "CharHeight": 20.0,
+        "CharPosture": "ITALIC",
+        "ParaAdjust": 3,
+        "ParaTabStops": ((3000, "LEFT"),),
+        "ParaWidows": 4,
+        "ParaOrphans": 3,
+        "ParaKeepTogether": True,
+        "ParaSplit": False,
+        "ParaIsHyphenation": True,
+        "ParaContextMargin": True,
+    }
 
     # Paragraph 1 has style "Big Lead" (same as source_style -> skipped without enumeration).
-    # Paragraph 2 has style "Text body" with stamped CharHeight=20.0 and ParaAdjust=3, plus an
-    # explicit CharPosture="OBLIQUE" (different from stamped "ITALIC") that must stay untouched.
+    # Paragraph 2 has style "Text body" with stamped CharHeight=20.0, ParaAdjust=3, ParaTabStops,
+    # ParaWidows, ParaOrphans, ParaKeepTogether, ParaSplit, ParaIsHyphenation, ParaContextMargin,
+    # plus an explicit CharPosture="OBLIQUE" (different from stamped "ITALIC") that must stay untouched.
     reset_props: list[str] = []
 
     class _Para:
@@ -3332,18 +3395,50 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
             self._vals = vals
             self._direct = direct
 
+        def getPropertySetInfo(self) -> _Info:
+            return _Info(set(self._vals))
+
         def getPropertyValue(self, prop: str) -> Any:
             return self._vals.get(prop)
 
+        def getPropertyValues(self, props: Sequence[str]) -> tuple[Any, ...]:
+            return tuple(self.getPropertyValue(p) for p in props)
+
         def getPropertyState(self, prop: str) -> _State:
             return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def getPropertyStates(self, props: Sequence[str]) -> tuple[_State, ...]:
+            return tuple(self.getPropertyState(p) for p in props)
 
         def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
             reset_props.extend(names)
 
     para_body = _Para(
-        {**base_vals, "CharHeight": 20.0, "CharPosture": "OBLIQUE", "ParaAdjust": 3},
-        {"CharHeight", "CharPosture", "ParaAdjust"},
+        {
+            **base_vals,
+            "CharHeight": 20.0,
+            "CharPosture": "OBLIQUE",
+            "ParaAdjust": 3,
+            "ParaTabStops": ((3000, "LEFT"),),
+            "ParaWidows": 4,
+            "ParaOrphans": 3,
+            "ParaKeepTogether": True,
+            "ParaSplit": False,
+            "ParaIsHyphenation": True,
+            "ParaContextMargin": True,
+        },
+        {
+            "CharHeight",
+            "CharPosture",
+            "ParaAdjust",
+            "ParaTabStops",
+            "ParaWidows",
+            "ParaOrphans",
+            "ParaKeepTogether",
+            "ParaSplit",
+            "ParaIsHyphenation",
+            "ParaContextMargin",
+        },
     )
     walk_cur = MagicMock()
     walk_cur.getPropertyValue.side_effect = ["Big Lead", "Text body"]
@@ -3354,7 +3449,17 @@ def test_capture_and_clear_stamped_style_attrs_clears_only_differing_style_stamp
     text_obj.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
     _clear_stamped_style_attrs(model, text_obj, MagicMock(), None, source_style, stamped)
-    assert reset_props == ["CharHeight", "ParaAdjust"]
+    assert set(reset_props) == {
+        "CharHeight",
+        "ParaAdjust",
+        "ParaTabStops",
+        "ParaWidows",
+        "ParaOrphans",
+        "ParaKeepTogether",
+        "ParaSplit",
+        "ParaIsHyphenation",
+        "ParaContextMargin",
+    }
     assert text_obj.createTextCursorByRange.call_count == 2
 
 
@@ -3365,12 +3470,22 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
         def __init__(self, value: str) -> None:
             self.value = value
 
+    class _Info:
+        def __init__(self, names: set[str]) -> None:
+            self._names = names
+
+        def hasPropertyByName(self, prop: str) -> bool:
+            return prop in self._names
+
     class _Style:
         def __init__(self, values: dict[str, Any]) -> None:
             self._values = values
 
         def getPropertyValue(self, prop: str) -> Any:
             return self._values.get(prop)
+
+        def getPropertyValues(self, props: Sequence[str]) -> tuple[Any, ...]:
+            return tuple(self.getPropertyValue(p) for p in props)
 
     class _Fam:
         def __init__(self, styles: dict[str, _Style]) -> None:
@@ -3390,11 +3505,20 @@ def test_clear_stamped_style_attrs_restores_direct_sibling_margin():
             self._vals = vals
             self._direct = direct
 
+        def getPropertySetInfo(self) -> _Info:
+            return _Info(set(self._vals))
+
         def getPropertyValue(self, prop: str) -> Any:
             return self._vals.get(prop)
 
+        def getPropertyValues(self, props: Sequence[str]) -> tuple[Any, ...]:
+            return tuple(self.getPropertyValue(p) for p in props)
+
         def getPropertyState(self, prop: str) -> _State:
             return _State("DIRECT_VALUE" if prop in self._direct else "DEFAULT_VALUE")
+
+        def getPropertyStates(self, props: Sequence[str]) -> tuple[_State, ...]:
+            return tuple(self.getPropertyState(p) for p in props)
 
         def setPropertiesToDefault(self, names: tuple[str, ...]) -> None:
             reset_props.extend(names)
@@ -4032,16 +4156,10 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
             self.written[name] = value
 
     def _run_restore(paras, hosts, content, *, stamped, host_reused):
-        text_obj = MagicMock()
-        span = MagicMock()
-        span.createEnumeration.side_effect = lambda: _fake_enum(paras)
-        text_obj.createTextCursorByRange.return_value = span
         with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
             html_import._restore_host_para_props(
                 MagicMock(),
-                text_obj,
-                None,
-                MagicMock(),
+                paras,
                 hosts,
                 content,
                 stamped=stamped,
@@ -4125,3 +4243,125 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
         host_reused=True,
     )
     assert para_b.written == {}
+
+
+def test_restore_host_para_props_clears_stamped_values():
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from plugin.writer import html_import, record_changes
+
+    class _Info:
+        def __init__(self, names: set[str]) -> None:
+            self._names = names
+
+        def hasPropertyByName(self, prop: str) -> bool:
+            return prop in self._names
+
+    class _FakePara:
+        def __init__(self, style: str, direct: dict[str, Any] | None = None):
+            self.style = style
+            self.direct: dict[str, Any] = dict(direct or {})
+            self.written: dict[str, Any] = {}
+            self.reset: list[str] = []
+
+        def supportsService(self, svc: str) -> bool:
+            return svc == "com.sun.star.text.Paragraph"
+
+        def getPropertySetInfo(self) -> _Info:
+            return _Info(set(self.direct) | {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"})
+
+        def getPropertyState(self, name: str):
+            return SimpleNamespace(value="DIRECT_VALUE" if name in self.direct else "DEFAULT_VALUE")
+
+        def getPropertyStates(self, names: Sequence[str]):
+            return tuple(self.getPropertyState(n) for n in names)
+
+        def getPropertyValues(self, names: Sequence[str]):
+            return tuple(self.direct[n] for n in names)
+
+        def getPropertyValue(self, name: str):
+            if name == "ParaStyleName":
+                return self.style
+            if name == "FillStyle":
+                return SimpleNamespace(value="NONE")
+            return self.direct.get(name)
+
+        def setPropertyValue(self, name: str, value: Any) -> None:
+            self.direct[name] = value
+            self.written[name] = value
+
+        def setPropertiesToDefault(self, names: Sequence[str]) -> None:
+            for n in names:
+                self.reset.append(n)
+                self.direct.pop(n, None)
+            if set(names) & {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"}:
+                for sib in ("ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"):
+                    self.direct.pop(sib, None)
+
+    def _run_restore(paras, hosts, content, *, stamped, host_reused, foreign_stamp: bool = False):
+        with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
+            html_import._restore_host_para_props(
+                MagicMock(),
+                paras,
+                hosts,
+                content,
+                stamped=stamped,
+                host_reused=host_reused,
+                foreign_stamp=foreign_stamp,
+            )
+
+    # 1. Mapped paragraph with empty host clears stamped props while keeping explicit data-lo-para sibling.
+    p0 = _FakePara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500})
+    p1 = _FakePara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500, "ParaBottomMargin": 900})
+    p2 = _FakePara("Heading 1", {"ParaWidows": 4})
+    _run_restore(
+        [p0, p1, p2],
+        (
+            html_import._HostPara("Text body", {"ParaWidows": 4, "ParaTopMargin": 500}),
+            html_import._HostPara("Text body", {}),
+            html_import._HostPara("Text body", {"ParaLeftMargin": 700}),
+        ),
+        (
+            '<p data-lo-style="Textbody">A</p>'
+            '<p data-lo-style="Textbody" data-lo-para="margin-bottom:9mm">B</p>'
+            '<h1 data-lo-style="Heading1">C</h1>'
+        ),
+        stamped={"ParaWidows": 4, "ParaTopMargin": 500},
+        host_reused=True,
+    )
+    assert p0.reset == []
+    assert set(p1.reset) == {"ParaWidows", "ParaTopMargin"}
+    assert p1.direct == {"ParaBottomMargin": 900}
+    assert p2.reset == ["ParaWidows"]
+    assert p2.written == {}
+
+    # 2. Unmapped partial write: foreign_stamp=True clears foreign stamped props and restores hosts[0]
+    # on non-edge paragraphs; foreign_stamp=False leaves unmapped middle paragraphs untouched.
+    u0 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
+    u1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
+    u2 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
+    _run_restore(
+        [u0, u1, u2],
+        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}), None),
+        "<p>A1</p><p>A2</p><p>B</p>",
+        stamped={"ParaWidows": 4, "ParaLeftMargin": 1500},
+        host_reused=False,
+        foreign_stamp=True,
+    )
+    assert u0.direct == {"ParaLeftMargin": 400}
+    assert u1.direct == {"ParaLeftMargin": 400}
+    assert u2.direct == {"ParaWidows": 4, "ParaLeftMargin": 1500}
+
+    m0 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
+    m1 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
+    m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
+    _run_restore(
+        [m0, m1, m2],
+        (None, None),
+        "<p>A</p><p>Mid</p><p>B</p>",
+        stamped={"ParaAdjust": 2, "ParaLeftMargin": 900},
+        host_reused=False,
+        foreign_stamp=False,
+    )
+    assert m1.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
+    assert m1.reset == []
