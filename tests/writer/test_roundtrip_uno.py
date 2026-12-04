@@ -1376,7 +1376,14 @@ XFAILS.update({
     ("word_sections_docx", "record_footer"): _RECORD_BLOCK_EXTRA_PARA,
 })
 
-_REJECT_XREF = "cross-references become 'Error: Reference source not found' after Reject All"
+_REJECT_XREF = (
+    "cross-references become empty after ODT reload and Reject All "
+    "(ODT export pulls the extended bookmark end out of the deletion)"
+)
+_REJECT_XREF_TRUNC = (
+    "cross-references are truncated to the first character after ODT reload and Reject All "
+    "(ODT export pulls the bookmark end out of the deletion)"
+)
 _REJECT_WORD_SHAPES = "Word floating text boxes survive Reject All"
 
 # Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
@@ -1397,14 +1404,14 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
     ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
     # --- Record mode: span ---
-    ("word_contract_docx", "record_span"): _REJECT_XREF,
+    ("word_contract_docx", "record_span"): _REJECT_XREF_TRUNC,
     ("word_sections_docx", "record_span"): "header/footer page fields shift after Reject All (Portrait last para gains PageDescName='Converted1')",
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
     ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
     ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
-    ("range_bookmark_xref", "record_span"): _REJECT_XREF,
+    ("range_bookmark_xref", "record_span"): _REJECT_XREF_TRUNC,
     ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
-    ("corpus_notes_docx", "record_span"): "cross-reference text is truncated to 'Clause D' after Reject All",
+    ("corpus_notes_docx", "record_span"): _REJECT_XREF_TRUNC,
     # --- Record mode: header ---
     ("letter_docx", "record_header"): "recorded header write leaves an empty copy of the header table and blank paragraph after Reject All",
 }
