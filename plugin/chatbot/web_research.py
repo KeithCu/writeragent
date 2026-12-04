@@ -835,7 +835,7 @@ class WebResearchTool(ToolBase):
                 )
                 if hit is not None:
                     event, matched_raw_key, score, cached = hit
-                    log.debug("web_cache: research %s for key: %s", event, unique_key)
+                    log.debug("web_cache: research %s for cache_entry: %s", event, unique_key)
                     return {
                         "status": "ok",
                         "message": _("Web research completed."),

@@ -46,6 +46,7 @@ _SECRET_KEY_WORD_RE = re.compile(
     r"api[_.\-]?key|token|secret|password|passwd|passphrase|private[_.\-]?key|authorization|bearer|credentials?|cookie",
     re.IGNORECASE,
 )
+_KEY_WORD_RE = re.compile(r"key", re.IGNORECASE)
 
 
 def _is_word_start(key: str, idx: int) -> bool:
@@ -88,7 +89,8 @@ _CLOSING_QUOTE_RES = {
 }
 _AFTER_VALUE_RE = re.compile(r"""\s*(?:[,}\])"']|\\n|$)""")
 # Stop at delimiters, quotes, backslashes, and < > so JSON/repr closers survive and <redacted> stays idempotent.
-# Case-sensitive on bare "Bearer" so English prose ("the bearer of bad news") is untouched;
+# Case-sensitive on bare "Bearer" so lowercase English prose ("the bearer of bad news") is untouched;
+# a capitalised "Bearer" starting a sentence masks the next word, which is acceptable for logs.
 # "Authorization: bearer <tok>" is handled case-insensitively by _redact_bare_secret_pairs.
 _BEARER_HEADER_RE = re.compile(r"""\b(Bearer[ \t]+)([^\s,;'"\\<>\]})]+)""")
 # Match only key[:=] first so a non-secret key never hides a secret inside its value;
@@ -97,19 +99,54 @@ _BEARER_HEADER_RE = re.compile(r"""\b(Bearer[ \t]+)([^\s,;'"\\<>\]})]+)""")
 # The unquoted class stops at backslashes, quotes, delimiters, and < > so JSON/repr
 # escapes survive and <redacted> stays idempotent.
 _BARE_KEY_RE = re.compile(r"(?<![a-zA-Z0-9_.?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})[ \t]*(?:=(?!=)|:(?![/:]))[ \t]*")
-_AUTH_SCHEME_RE = re.compile(r"(?:Bearer|Basic|Token|Digest)[ \t]+", re.IGNORECASE)
+_AUTH_SCHEME_RE = re.compile(r"""[A-Za-z][\w.-]*[ \t]+(?=[^\s,;'"\\\]})])""")
 _BARE_OPEN_QUOTE_RE = re.compile(r"""(\\*)(["'])""")
 _BARE_UNQUOTED_RE = re.compile(r"""[^\s,;'"\\<>\]})]+""")
 _NON_SECRET_LITERALS = frozenset({"true", "false", "none", "null"})
 
 
-def _find_bare_closing_quote(text: str, quote_char: str, start: int, depth: int) -> int | None:
-    """Return the end index of the matching closing quote at *depth*, or None if unterminated."""
+def _find_closing_quote(
+    text: str,
+    quote_char: str,
+    start: int,
+    depth: int,
+    *,
+    after: re.Pattern[str] | None = None,
+) -> int | None:
+    """Return the end index of the matching closing quote at *depth*, or None if unterminated.
+
+    A closing quote has the value's own escape run plus whole escaped backslashes,
+    which come in multiples of ``2 * (depth + 1)``.
+    """
     mod = 2 * (depth + 1)
     for c in _CLOSING_QUOTE_RES[quote_char].finditer(text, start):
-        if len(c[1]) % mod == depth:
+        if len(c[1]) % mod == depth and (after is None or after.match(text, c.end())):
             return c.end()
     return None
+
+
+def _redact_quoted_secret_pairs(text: str) -> str:
+    """Mask quoted and numeric JSON/Python-repr secret pairs at any escape depth."""
+    out: list[str] = []
+    pos = at = 0
+    while (m := _SECRET_PAIR_RE.search(text, at)) is not None:
+        escape = m[1]
+        if not is_secret_key(m[3]):
+            # Resume at the value: it may be a string that holds another, escaped pair.
+            at = m.end(3) + len(escape) + 1
+            continue
+        if m[5] is None:
+            quote = escape + m[2]
+            out.append(text[pos : m.start(6)] + quote + LOG_REDACT_SECRET_PLACEHOLDER + quote)
+            pos = at = m.end()
+            continue
+        depth = len(m[4])
+        end = _find_closing_quote(text, m[5], m.end(), depth, after=_AFTER_VALUE_RE)
+        stop = len(text) if end is None else end - 1 - depth
+        out.append(text[pos : m.end()] + LOG_REDACT_SECRET_PLACEHOLDER)
+        pos = at = stop
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _redact_bare_secret_pairs(text: str) -> str:
@@ -124,10 +161,11 @@ def _redact_bare_secret_pairs(text: str) -> str:
             val_start = scheme.end()
         if q := _BARE_OPEN_QUOTE_RE.match(text, val_start):
             escape, quote_char = q[1], q[2]
-            end = _find_bare_closing_quote(text, quote_char, q.end(), len(escape))
+            end = _find_closing_quote(text, quote_char, q.end(), len(escape))
             if end is not None:
                 close_quote = escape + quote_char
             else:
+                # No closing quote anywhere ahead: stop at the line end so an unclosed quote cannot swallow the rest of the record.
                 nl = text.find("\n", q.end())
                 end = len(text) if nl == -1 else nl
                 close_quote = ""
@@ -153,38 +191,14 @@ def redact_secret_pairs_in_text(text: str) -> str:
     Separate from redact_sensitive_payload_for_log because approval cards round-trip
     that function's output through restore_masked, so a partly masked string could be
     sent to the remote server.
-    An unterminated JSON or repr value is masked to the end of the text, and an unterminated quoted bare value to the end of its line.
+    An unterminated JSON or repr value is masked to the end of the text; a quoted bare value
+    is masked to its matching closing quote (including across lines), or to the end of its
+    line when no closing quote exists.
     """
     has_secret_word = bool(_SECRET_KEY_WORD_RE.search(text))
-    if not has_secret_word and "key" not in text.lower():
+    if not has_secret_word and not _KEY_WORD_RE.search(text):
         return text
-    result = text
-    if has_secret_word:
-        out: list[str] = []
-        pos = at = 0
-        while (m := _SECRET_PAIR_RE.search(text, at)) is not None:
-            escape = m[1]
-            if not is_secret_key(m[3]):
-                # Resume at the value: it may be a string that holds another, escaped pair.
-                at = m.end(3) + len(escape) + 1
-                continue
-            if m[5] is None:
-                quote = escape + m[2]
-                out.append(text[pos : m.start(6)] + quote + LOG_REDACT_SECRET_PLACEHOLDER + quote)
-                pos = at = m.end()
-                continue
-            # A closing quote has the value's own escape run plus whole escaped backslashes,
-            # which come in multiples of 2 * (depth + 1), followed by valid post-value syntax.
-            depth = len(m[4])
-            stop = len(text)
-            for c in _CLOSING_QUOTE_RES[m[5]].finditer(text, m.end()):
-                if len(c[1]) % (2 * (depth + 1)) == depth and _AFTER_VALUE_RE.match(text, c.end()):
-                    stop = c.end() - 1 - depth
-                    break
-            out.append(text[pos : m.end()] + LOG_REDACT_SECRET_PLACEHOLDER)
-            pos = at = stop
-        out.append(text[pos:])
-        result = _BEARER_HEADER_RE.sub(rf"\1{LOG_REDACT_SECRET_PLACEHOLDER}", "".join(out))
+    result = _BEARER_HEADER_RE.sub(rf"\1{LOG_REDACT_SECRET_PLACEHOLDER}", _redact_quoted_secret_pairs(text)) if has_secret_word else text
     return _redact_bare_secret_pairs(result)
 
 
@@ -200,9 +214,10 @@ def redact_urls_in_text(text: str) -> str:
 
 
 def is_credential_name(name: str) -> bool:
-    """True when an HTTP header called *name* carries a credential.
+    """True when an HTTP header or bare log field called *name* carries a credential.
 
-    Also the base of ``is_credential_query_name``. Broader than ``is_secret_key``, which also
+    Also used by bare ``key[:=]value`` log redaction (so ``key=`` and ``*key:`` are masked)
+    and as the base of ``is_credential_query_name``. Broader than ``is_secret_key``, which also
     judges tool arguments, where names such as ``sort_key`` are data. ``max_tokens`` and
     ``output_modalities`` are not credentials.
     """

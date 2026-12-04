@@ -175,7 +175,7 @@ class McpModule(ModuleBase):
         reload_cors_policy_from_config()
 
         enabled = get_config("mcp.mcp_enabled")
-        log.info("HTTP/MCP config sync (key=%r): mcp_enabled=%s tunnel_enabled=%s tunnel_provider=%s", key or "(bulk)", enabled, get_config("mcp.tunnel_enabled"), get_config("mcp.tunnel_provider") or DEFAULT_PROVIDER)
+        log.info("HTTP/MCP config sync (setting=%r): mcp_enabled=%s tunnel_enabled=%s tunnel_provider=%s", key or "(bulk)", enabled, get_config("mcp.tunnel_enabled"), get_config("mcp.tunnel_provider") or DEFAULT_PROVIDER)
         if enabled and not self._mcp_routes_registered():
             self._register_mcp_routes(self._services)
         elif not enabled and self._mcp_routes_registered():
