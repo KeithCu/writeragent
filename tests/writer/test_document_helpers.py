@@ -111,19 +111,20 @@ class _MockUndoManager:
         self.entered = True
         self.current_title = title
         assert "WriterAgent" in title
+        self.titles.insert(0, title)
 
     def leaveUndoContext(self) -> None:
         self.left = True
         if hasattr(self, "current_title"):
-            if not self.discard_empty_context:
-                self.titles.insert(0, self.current_title)
+            if self.discard_empty_context and self.titles and self.titles[0] == self.current_title:
+                self.titles.pop(0)
             del self.current_title
 
     def getAllUndoActionTitles(self):
         return tuple(self.titles)
 
     def isUndoPossible(self) -> bool:
-        return bool(self.titles)
+        return not hasattr(self, "current_title") and bool(self.titles)
 
     def undo(self) -> None:
         self.undone = True

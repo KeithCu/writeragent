@@ -66,6 +66,9 @@ class _MockUndoManager:
     def isLocked(self) -> bool:
         return self.locked
 
+    def isUndoPossible(self) -> bool:
+        return not hasattr(self, "_current_title") and bool(self.titles)
+
     def enterUndoContext(self, title: str) -> None:
         self.entered = True
         self._current_title = title

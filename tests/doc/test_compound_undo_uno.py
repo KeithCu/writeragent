@@ -11,7 +11,8 @@ from plugin.doc.compound_undo import (
     undo_titles,
 )
 from plugin.testing_runner import native_test
-from plugin.tests.testing_utils import with_native_doc
+from plugin.tests.testing_utils import TestingFactory, with_native_doc
+from com.sun.star.beans import PropertyValue
 from com.sun.star.table.CellContentType import EMPTY
 
 
@@ -144,3 +145,55 @@ def test_rollback_clears_redo_uno(ctx, doc):
     assert outcome.rolled_back is True
     assert text.getString() == "Initial"
     assert um.isRedoPossible() is False
+
+
+def _set_undo_steps(ctx, steps):
+    pv = PropertyValue()
+    pv.Name = "nodepath"
+    pv.Value = "/org.openoffice.Office.Common/Undo"
+    prov = ctx.getServiceManager().createInstanceWithContext(
+        "com.sun.star.configuration.ConfigurationProvider", ctx
+    )
+    acc = prov.createInstanceWithArguments(
+        "com.sun.star.configuration.ConfigurationUpdateAccess", (pv,)
+    )
+    old = acc.getPropertyValue("Steps")
+    acc.setPropertyValue("Steps", steps)
+    acc.commitChanges()
+    return old
+
+
+@native_test
+def test_rollback_at_full_stack_of_same_title_uno(ctx):
+    old_steps = _set_undo_steps(ctx, 3)
+    hidden = PropertyValue()
+    hidden.Name = "Hidden"
+    hidden.Value = True
+    desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    doc = None
+    try:
+        doc = desktop.loadComponentFromURL("private:factory/swriter", "_blank", 0, (hidden,))
+        text = doc.getText()
+        um = doc.getUndoManager()
+        title = "WriterAgent edit"
+        for i in range(3):
+            with WriterCompoundUndo(doc, title):
+                text.insertString(text.getEnd(), f"ok{i} ", False)
+
+        step = UndoStepOrRollback(doc, title, what="this edit")
+        try:
+            with step:
+                text.insertString(text.getEnd(), "PARTIAL", False)
+                raise RuntimeError("boom")
+        except RuntimeError as exc:
+            assert str(exc) == "boom"
+        else:
+            raise AssertionError("Expected RuntimeError to propagate")
+
+        assert step.rolled_back is True
+        assert "PARTIAL" not in text.getString()
+        assert um.isRedoPossible() is False
+    finally:
+        if doc is not None:
+            TestingFactory.close_doc(doc)
+        _set_undo_steps(ctx, old_steps)

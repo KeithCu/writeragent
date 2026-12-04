@@ -225,6 +225,7 @@ class WriterCompoundUndo:
     rollback_reason: BaseException | str | None
     deferred_to_outer: bool
     _titles_before: tuple[str, ...] | None
+    _evicted_on_enter: bool
 
     def __init__(self, doc: Any, title: str, *, warn: bool = True) -> None:
         # warn=False keeps a locked undo manager out of the log for callers that report it
@@ -237,6 +238,7 @@ class WriterCompoundUndo:
         self.rollback_reason = None
         self.deferred_to_outer = False
         self._titles_before = None
+        self._evicted_on_enter = False
         try:
             um = doc.getUndoManager()
             if is_undo_locked(um):
@@ -245,6 +247,14 @@ class WriterCompoundUndo:
                 return
             self._titles_before = undo_titles(doc)
             um.enterUndoContext(title)
+            # When the stack is full of identical titles, EnterListAction drops the oldest entry
+            # at enter (ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx:580-593), so a
+            # non-empty failed group leaves after == before. At top level the open group is
+            # already listed, so an unchanged length inside the group proves eviction happened.
+            if self._titles_before and all(t == title for t in self._titles_before):
+                inside = undo_titles(doc)
+                if inside is not None and len(inside) == len(self._titles_before):
+                    self._evicted_on_enter = True
             self._undo_manager = um
             self._open = True
             self.entered = True
@@ -316,15 +326,16 @@ class WriterCompoundUndo:
             raw = self._undo_manager.getAllUndoActionTitles()
             after = tuple(raw or ())
             # EnterListAction drops the oldest entry when the undo stack is at its step limit
-            # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx), and
-            # ImplLeaveListAction removes an empty group without restoring it, leaving before[:-1].
-            # While an enclosing group is open, top-level titles include it and never change,
-            # and isUndoPossible is False (UndoManagerHelper::isUndoPossible,
-            # framework/source/fwe/helper/undomanagerhelper.cxx:944-951).
-            if after == self._titles_before or (after and after == self._titles_before[:-1]):
-                # Left no entry (ImplLeaveListAction), or an enclosing group owns the undo;
-                # when after is empty, before was also empty so no outer group is open.
-                self.deferred_to_outer = bool(after and not self._undo_manager.isUndoPossible())
+            # (SfxUndoManager::ImplAddUndoAction_NoNotify, svl/source/undo/undo.cxx:580-593).
+            # An empty group is removed without restoring it, leaving before[:-1]. When every
+            # prior entry had the same title, a non-empty group leaves after == before, so
+            # _evicted_on_enter distinguishes it from an unsaturated empty group. While an
+            # enclosing group is open, top-level titles include it and never change, and
+            # isUndoPossible is False (framework/source/fwe/helper/undomanagerhelper.cxx:944-951).
+            nested = bool(after) and not self._undo_manager.isUndoPossible()
+            unchanged = after == self._titles_before and (nested or not self._evicted_on_enter)
+            if unchanged or (after and after == self._titles_before[:-1]):
+                self.deferred_to_outer = nested
                 return False
             if after and after[0] == self._title:
                 self._undo_manager.undo()

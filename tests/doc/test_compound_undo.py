@@ -249,7 +249,7 @@ def test_writer_compound_undo_rollback_if_top():
     doc_unchanged = MagicMock()
     mgr2 = MagicMock()
     mgr2.isLocked.return_value = False
-    mgr2.getAllUndoActionTitles.side_effect = [("WriterAgent: test",), ("WriterAgent: test",)]
+    mgr2.getAllUndoActionTitles.side_effect = [("WriterAgent: test",), ("WriterAgent: test", "WriterAgent: test"), ("WriterAgent: test",)]
     doc_unchanged.getUndoManager.return_value = mgr2
     cu_unchanged = WriterCompoundUndo.try_enter(doc_unchanged, "WriterAgent: test")
     assert cu_unchanged is not None
@@ -467,6 +467,34 @@ def test_undo_step_or_rollback_rolls_back_at_full_stack():
     assert fake.titles == ["c", "b"]
 
 
+def test_undo_step_or_rollback_rolls_back_at_full_stack_of_same_title():
+    fake_nonempty = FakeUndoManager(titles=["WriterAgent: test"] * 3, limit=3, drop_empty=True)
+    doc_nonempty = _doc_with_undo(fake_nonempty)
+    step_nonempty = UndoStepOrRollback(doc_nonempty, "WriterAgent: test")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with step_nonempty:
+            fake_nonempty.record()
+            raise RuntimeError("boom")
+
+    assert step_nonempty.rolled_back is True
+    assert fake_nonempty.undone == 1
+    assert fake_nonempty.titles == ["WriterAgent: test"] * 2
+
+    fake_empty = FakeUndoManager(titles=["WriterAgent: test"] * 3, limit=3, drop_empty=True)
+    doc_empty = _doc_with_undo(fake_empty)
+    step_empty = UndoStepOrRollback(doc_empty, "WriterAgent: test")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with step_empty:
+            raise RuntimeError("boom")
+
+    assert step_empty.rolled_back is False
+    assert step_empty.rollback_reason is None
+    assert fake_empty.undone == 0
+    assert fake_empty.titles == ["WriterAgent: test"] * 2
+
+
 def test_undo_step_or_rollback_skips_rollback_on_disposal():
     fake = FakeUndoManager()
     doc = _doc_with_undo(fake)
@@ -617,7 +645,7 @@ def test_commit_or_rollback_undo_failure_keeps_cause():
 def test_commit_or_rollback_does_not_undo_previous_same_title_action():
     from plugin.doc.compound_undo import commit_or_rollback
 
-    doc, mgr = _mock_undo_doc(titles_seq=[("Title",), ("Title",)])
+    doc, mgr = _mock_undo_doc(titles_seq=[("Title",), ("Title", "Title"), ("Title",)])
     session = MagicMock()
     session.changes = [1, 2]
     discard_calls: list[int] = []
