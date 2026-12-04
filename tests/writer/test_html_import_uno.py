@@ -6923,17 +6923,27 @@ def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, d
     assert "\t" not in rng["content"], rng["content"]
 
 
+def _clear_bookmarks(doc: Any) -> None:
+    bms = doc.getBookmarks()
+    for name in bms.getElementNames():
+        bms.getByName(name).dispose()
+
+
+def _bm_offset(doc: Any, name: str = "BM") -> int:
+    text = doc.getText()
+    bm_anchor = doc.getBookmarks().getByName(name).getAnchor()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoRange(bm_anchor.getStart(), True)
+    return len(cur.getString())
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
     """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.html_import import replace_preserving_format
-
-    def _clear_bookmarks() -> None:
-        bms = doc.getBookmarks()
-        for name in bms.getElementNames():
-            bms.getByName(name).dispose()
 
     def _span(start: int, length: int) -> Any:
         text = doc.getText()
@@ -6948,7 +6958,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
     text.setString("abcd")
-    _clear_bookmarks()
+    _clear_bookmarks(doc)
     bm_cur = text.createTextCursor()
     bm_cur.gotoStart(False)
     bm_cur.goRight(2, False)
@@ -6970,7 +6980,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
 
     # 2. Range bookmark over "cde" inside "abcdef": deleting "c" shrinks it; deleting "cde" refuses.
     text.setString("abcdef")
-    _clear_bookmarks()
+    _clear_bookmarks(doc)
     bm2 = doc.createInstance("com.sun.star.text.Bookmark")
     bm2.setName("BM")
     text.insertTextContent(_span(2, 3), bm2, True)
@@ -6980,7 +6990,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
     assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "de"
 
     text.setString("abcdef")
-    _clear_bookmarks()
+    _clear_bookmarks(doc)
     bm3 = doc.createInstance("com.sun.star.text.Bookmark")
     bm3.setName("BM")
     text.insertTextContent(_span(2, 3), bm3, True)
@@ -6999,18 +7009,21 @@ def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> No
     """Insertions next to or at a point bookmark use bare insertString so the mark survives in place."""
     from plugin.writer.html_import import replace_preserving_format
 
-    def _clear_bookmarks() -> None:
-        bms = doc.getBookmarks()
-        for name in bms.getElementNames():
-            bms.getByName(name).dispose()
+    def _place_bm(offset: int) -> None:
+        _clear_bookmarks(doc)
+        bm_cur = text.createTextCursor()
+        bm_cur.gotoStart(False)
+        if offset:
+            bm_cur.goRight(offset, False)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName("BM")
+        text.insertTextContent(bm_cur, bm, True)
 
-    def _bm_offset() -> int:
-        text = doc.getText()
-        bm_anchor = doc.getBookmarks().getByName("BM").getAnchor()
+    def _para_cursor() -> Any:
         cur = text.createTextCursor()
         cur.gotoStart(False)
-        cur.gotoRange(bm_anchor.getStart(), True)
-        return len(cur.getString())
+        cur.gotoEnd(True)
+        return cur
 
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
@@ -7021,45 +7034,23 @@ def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> No
         ("abc", 1, "aXbcY", 1),
     ):
         text.setString(old)
-        _clear_bookmarks()
-        bm_cur = text.createTextCursor()
-        bm_cur.gotoStart(False)
-        if bm_at:
-            bm_cur.goRight(bm_at, False)
-        bm = doc.createInstance("com.sun.star.text.Bookmark")
-        bm.setName("BM")
-        text.insertTextContent(bm_cur, bm, True)
-
-        para_cur = text.createTextCursor()
-        para_cur.gotoStart(False)
-        para_cur.gotoEnd(True)
-        assert replace_preserving_format(doc, para_cur, new) is True
+        _place_bm(bm_at)
+        assert replace_preserving_format(doc, _para_cursor(), new) is True
         assert body_texts(text) == [new]
         assert doc.getBookmarks().hasByName("BM")
-        assert _bm_offset() == expected_offset
+        assert _bm_offset(doc) == expected_offset
 
-    # Formatting row: "abcdef" with "cd" bold and BM at 1, rewritten to "abXcdef".
+    # Mid-run formatting row: "abcdef" with "cd" bold and BM at 1, rewritten to "abXcdef".
     text.setString("abcdef")
-    _clear_bookmarks()
+    _place_bm(1)
     bold_cur = text.createTextCursor()
     bold_cur.gotoStart(False)
     bold_cur.goRight(2, False)
     bold_cur.goRight(2, True)
     bold_cur.setPropertyValue("CharWeight", 150.0)
-    bm_cur = text.createTextCursor()
-    bm_cur.gotoStart(False)
-    bm_cur.goRight(1, False)
-    bm_fmt = doc.createInstance("com.sun.star.text.Bookmark")
-    bm_fmt.setName("BM")
-    text.insertTextContent(bm_cur, bm_fmt, True)
-
-    para_cur = text.createTextCursor()
-    para_cur.gotoStart(False)
-    para_cur.gotoEnd(True)
-    assert replace_preserving_format(doc, para_cur, "abXcdef") is True
+    assert replace_preserving_format(doc, _para_cursor(), "abXcdef") is True
     assert body_texts(text) == ["abXcdef"]
-    assert doc.getBookmarks().hasByName("BM")
-    assert _bm_offset() == 1
+    assert _bm_offset(doc) == 1
     paras = list(iter_elements(text.createEnumeration()))
     bold_text = "".join(
         p.getString()
@@ -7067,6 +7058,37 @@ def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> No
         if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
     )
     assert bold_text == "cd"
+
+    # Segment-start formatting row: bold "abc" with BM at 0, rewritten to "Xabc".
+    text.setString("abc")
+    _place_bm(0)
+    _para_cursor().setPropertyValue("CharWeight", 150.0)
+    assert replace_preserving_format(doc, _para_cursor(), "Xabc") is True
+    assert body_texts(text) == ["Xabc"]
+    assert _bm_offset(doc) == 0
+    paras = list(iter_elements(text.createEnumeration()))
+    bold_start_text = "".join(
+        p.getString()
+        for p in iter_elements(paras[0].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
+    )
+    assert bold_start_text == "Xabc"
+
+    # Link-end continuation row: link "12" with BM at 2, rewritten to "123".
+    text.setString("12")
+    _place_bm(2)
+    _para_cursor().setPropertyValue("HyperLinkURL", "https://example.com")
+    assert replace_preserving_format(doc, _para_cursor(), "123") is True
+    assert body_texts(text) == ["123"]
+    assert _bm_offset(doc) == 2
+    paras = list(iter_elements(text.createEnumeration()))
+    linked_text = "".join(
+        p.getString()
+        for p in iter_elements(paras[0].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text"
+        and p.getPropertyValue("HyperLinkURL") == "https://example.com"
+    )
+    assert linked_text == "123"
 
 
 @native_test
