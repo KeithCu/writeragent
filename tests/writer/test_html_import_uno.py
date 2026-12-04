@@ -4357,13 +4357,12 @@ def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_u
         assert _delete_texts() == ["one\n", "Tail"]
 
         accept_all_changes(doc, ctx)
-        # _rejoin_recorded_tail copies the joined-away paragraph's format after InsertFile has
-        # already restyled it to Text body (unlike the untracked path's pre-clear end_fmt;
-        # follow-up from DN6-TC-SPLIT-CELL).
+        # Struck paragraphs are restored after setString("") so the rejoined tail keeps
+        # its original Quotations style, matching the untracked path.
         assert body_shape(doc.getText()) == [
             ("Text body", "Lead ONE"),
             ("Heading 2", "INNER"),
-            ("Text body", "TAIL two"),
+            ("Quotations", "TAIL two"),
         ]
 
         _seed()

@@ -1525,6 +1525,200 @@ def test_untracked_partial_range_block_replace_keeps_tail_level_and_restart_uno(
     assert _para(doc, "Third after")["ListLabelString"] == "8.", _para(doc, "Third after")
 
 
+def _seed_partial_clause_fixture(doc, *, non_list_first: bool = False) -> None:
+    """Seed numbered clauses with varied level/restart (and optional plain intro) for partial replace tests."""
+    para_styles = doc.getStyleFamilies().getByName("ParagraphStyles")
+    if not para_styles.hasByName("List Paragraph"):
+        para_styles.insertByName("List Paragraph", doc.createInstance("com.sun.star.style.ParagraphStyle"))
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingStyleName", "")
+    cur.setPropertyValue("ParaStyleName", "Standard")
+    if non_list_first:
+        items = [
+            ("Intro alpha", None, 0, False, None),
+            ("C one first", "Numbering 123", 0, True, None),
+            ("C two middle", "Numbering 123", 1, False, None),
+            ("C three end", "Numbering 123", 0, False, None),
+            ("C four after", "Numbering 123", 0, False, None),
+        ]
+    else:
+        items = [
+            ("C one alpha", "Numbering 123", 0, True, None),
+            ("C two middle", "Numbering 123", 1, False, None),
+            ("C three end", "Numbering 123", 0, True, 7),
+            ("C four after", "Numbering 123", 0, False, None),
+        ]
+    for idx, (body, style, lvl, restart, start) in enumerate(items):
+        if idx:
+            text.insertControlCharacter(cur, 0, False)
+        if style is not None:
+            cur.setPropertyValue("ParaStyleName", "List Paragraph")
+            cur.setPropertyValue("ParaAdjust", _PARA_ADJUST_BLOCK)
+            cur.setPropertyValue("NumberingStyleName", style)
+            cur.setPropertyValue("NumberingLevel", lvl)
+            if restart:
+                cur.setPropertyValue("ParaIsNumberingRestart", True)
+                if start is not None:
+                    cur.setPropertyValue("NumberingStartValue", start)
+        else:
+            cur.setPropertyValue("NumberingStyleName", "")
+        text.insertString(cur, body, False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_partial_block_replace_keeps_struck_clause_numbering_uno(ctx, doc):
+    """Recorded partial block replace starting mid-paragraph keeps struck clause numbers on reload + Reject All."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+
+    for mode, partial_end in (
+        ("search", False),
+        ("search", True),
+        ("selection", False),
+        ("selection", True),
+    ):
+        _seed_partial_clause_fixture(doc)
+        orig_rows = _list_rows(doc, "C ")
+        assert orig_rows == [
+            ("C one alpha", 0, True, "1."),
+            ("C two middle", 1, False, "1."),
+            ("C three end", 0, True, "7."),
+            ("C four after", 0, False, "8."),
+        ], orig_rows
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            if mode == "selection":
+                by_para = {str(el.getString() or ""): el for el in _iter_body_para_elements(doc)}
+                sel = text.createTextCursorByRange(by_para["C one alpha"].getStart())
+                sel.goRight(len("C one "), False)
+                if partial_end:
+                    end_cur = text.createTextCursorByRange(by_para["C three end"].getStart())
+                    end_cur.goRight(len("C three "), False)
+                    sel.gotoRange(end_cur.getStart(), True)
+                else:
+                    sel.gotoRange(by_para["C three end"].getEnd(), True)
+                doc.getCurrentController().select(sel)
+                res = ApplyDocumentContent().execute(
+                    tool_ctx,
+                    target="selection",
+                    content="<p>NEW A</p><p>NEW B</p>",
+                )
+            else:
+                old_c = (
+                    "alpha\nC two middle\nC three "
+                    if partial_end
+                    else "alpha\nC two middle\nC three end"
+                )
+                res = ApplyDocumentContent().execute(
+                    tool_ctx,
+                    target="search",
+                    old_content=old_c,
+                    content="<p>NEW A</p><p>NEW B</p>",
+                )
+            assert res.get("status") == "ok", (mode, partial_end, res)
+
+            pending_by_text = {row[0]: row for row in _list_rows(doc, "C ")}
+            assert pending_by_text["C two middle"] == ("C two middle", 1, False, "1."), (
+                mode,
+                partial_end,
+                pending_by_text,
+            )
+            struck_end_key = (
+                "C three end"
+                if mode == "selection"
+                else ("C three NEW A" if partial_end else "C three endNEW A")
+            )
+            assert pending_by_text[struck_end_key][1:] == (0, True, "7."), (
+                mode,
+                partial_end,
+                pending_by_text,
+            )
+
+            with _reloaded_as_docx(ctx, doc) as reloaded:
+                reject_all_changes(reloaded, ctx)
+                assert _list_rows(reloaded, "C ") == orig_rows, (mode, partial_end)
+                for snap in _iter_paras(reloaded):
+                    if snap["text"].startswith("C "):
+                        assert snap["ParaStyleName"] == "List Paragraph", (mode, partial_end, snap)
+                        assert snap["ParaAdjust"] == _PARA_ADJUST_BLOCK, (mode, partial_end, snap)
+
+            with _reloaded_as_docx(ctx, doc) as reloaded:
+                accept_all_changes(reloaded, ctx)
+                accepted_texts = [p["text"] for p in _iter_paras(reloaded)]
+                assert accepted_texts == [
+                    "C one NEW A",
+                    "NEW Bend" if partial_end else "NEW B",
+                    "C four after",
+                ], (mode, partial_end, accepted_texts)
+
+            reject_all_changes(doc, ctx)
+            assert _list_rows(doc, "C ") == orig_rows, (mode, partial_end)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer")
+def test_recorded_partial_block_replace_from_plain_para_keeps_struck_list_uno(ctx, doc):
+    """Recorded partial block replace starting inside a plain paragraph keeps numbering on struck list items."""
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+
+    for mode, partial_end in (("search", False), ("selection", True)):
+        _seed_partial_clause_fixture(doc, non_list_first=True)
+        orig_rows = _list_rows(doc, "C ")
+        assert orig_rows == [
+            ("C one first", 0, True, "1."),
+            ("C two middle", 1, False, "1."),
+            ("C three end", 0, False, "2."),
+            ("C four after", 0, False, "3."),
+        ], orig_rows
+
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            if mode == "selection":
+                by_para = {str(el.getString() or ""): el for el in _iter_body_para_elements(doc)}
+                sel = text.createTextCursorByRange(by_para["Intro alpha"].getStart())
+                sel.goRight(len("Intro "), False)
+                end_cur = text.createTextCursorByRange(by_para["C three end"].getStart())
+                end_cur.goRight(len("C three "), False)
+                sel.gotoRange(end_cur.getStart(), True)
+                doc.getCurrentController().select(sel)
+                res = ApplyDocumentContent().execute(
+                    tool_ctx,
+                    target="selection",
+                    content="<p>NEW A</p><p>NEW B</p>",
+                )
+            else:
+                res = ApplyDocumentContent().execute(
+                    tool_ctx,
+                    target="search",
+                    old_content="alpha\nC one first\nC two middle\nC three end",
+                    content="<p>NEW A</p><p>NEW B</p>",
+                )
+            assert res.get("status") == "ok", (mode, partial_end, res)
+
+            pending_by_text = {row[0]: row for row in _list_rows(doc, "C ")}
+            assert pending_by_text["C one first"] == ("C one first", 0, True, "1."), pending_by_text
+            assert pending_by_text["C two middle"] == ("C two middle", 1, False, "1."), pending_by_text
+            assert pending_by_text["C four after"] == ("C four after", 0, False, "3."), pending_by_text
+
+            with _reloaded_as_docx(ctx, doc) as reloaded:
+                reject_all_changes(reloaded, ctx)
+                assert _para(reloaded, "Intro alpha")["NumberingStyleName"] == ""
+                assert _list_rows(reloaded, "C ") == orig_rows, (mode, partial_end)
+
+            reject_all_changes(doc, ctx)
+            assert _para(doc, "Intro alpha")["NumberingStyleName"] == ""
+            assert _list_rows(doc, "C ") == orig_rows, (mode, partial_end)
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+
+
 def _build_word_redlined_list_docx(docx_path: str, *, include_cross_item: bool) -> None:
     """Build a Word-origin .docx with two WWNum lists sharing one abstractNum and tracked deletions."""
     from pathlib import Path

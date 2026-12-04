@@ -3756,10 +3756,14 @@ def _restore_paragraph_format(model: Any, cursor: Any, fmt: dict[str, Any]) -> N
 
 
 def _range_paragraphs(rng: Any) -> list[Any]:
-    """Return paragraphs of *rng* in order, skipping text tables."""
+    """Return paragraphs of *rng* in order, skipping text tables.
+
+    Enumerates a cursor on *rng*'s own text so a range inside a table cell
+    yields the cell's paragraphs rather than the outer table.
+    """
     return [
         el
-        for el in iter_elements(rng.createEnumeration())
+        for el in iter_elements(rng.getText().createTextCursorByRange(rng).createEnumeration())
         if not supports_service(el, "com.sun.star.text.TextTable")
     ]
 
@@ -3781,25 +3785,29 @@ def _apply_char_items(cursor: Any, char_items: Sequence[tuple[str, Any]]) -> Non
 
 
 def _restore_struck_paragraphs(
-    model: Any, text_obj: Any, struck: Any, fmts: Sequence[dict[str, Any]]
+    model: Any,
+    text_obj: Any,
+    paras: Sequence[Any],
+    fmts: Sequence[dict[str, Any]],
 ) -> None:
     """Restore each struck paragraph's style, direct properties, numbering, and lost ``Char*``.
 
-    When a recorded deletion starts inside the preceding paragraph,
-    ``DocumentRedlineManager::AppendRedline`` invokes ``lcl_CopyStyle``
-    (tdf#119571, ``sw/source/core/doc/DocumentRedlineManager.cxx``) on every
-    struck paragraph. An in-session Reject undoes the copy from the redline's
-    extra data, whereas a saved file stores the copied attributes.
-    ``lcl_CopyStyle`` drops whole-node ``Char*`` attributes via
-    ``SetTextFormatColl`` only when the struck paragraph's style differs from the
-    predecessor's, and ``_set_para_style_preserving_direct_char`` keeps only what
-    is on the node now, so the ``Char*`` values captured before the delete are
-    written back here only where the node lost them. On non-empty paragraphs they
-    are applied only onto portions without their own value for that property, so
-    inline overrides such as a single coloured word survive. Callers run this
-    with change recording disabled.
+    When a recorded deletion starts inside a paragraph and crosses at least one
+    paragraph break, ``DocumentRedlineManager::AppendRedline`` invokes
+    ``lcl_CopyStyle`` (tdf#119571, ``sw/source/core/doc/DocumentRedlineManager.cxx``)
+    on every subsequent non-table paragraph in the deleted range. An in-session
+    Reject undoes the copy from the redline's extra data, whereas a saved file
+    stores the copied attributes. ``lcl_CopyStyle`` drops whole-node ``Char*``
+    attributes via ``SetTextFormatColl`` only when the struck paragraph's style
+    differs from the source paragraph's, and
+    ``_set_para_style_preserving_direct_char`` keeps only what is on the node
+    now, so the ``Char*`` values captured before the delete are written back
+    here only where the node lost them. On non-empty paragraphs they are applied
+    only onto portions without their own value for that property, so inline
+    overrides such as a single coloured word survive. Callers run this with
+    change recording disabled.
     """
-    for para, fmt in zip(_range_paragraphs(struck), fmts):
+    for para, fmt in zip(paras, fmts):
         _restore_paragraph_format(model, text_obj.createTextCursorByRange(para.getStart()), fmt)
         para_val = {
             n: cur
@@ -3981,7 +3989,7 @@ def _replace_whole_paragraphs(
             # (tdf#119571, DocumentRedlineManager.cxx) restyled every struck paragraph from it,
             # and CallParser reads GetParaAttr from the import target.
             with record_changes.record_changes(model, False):
-                _restore_struck_paragraphs(model, text_obj, struck, struck_fmts)
+                _restore_struck_paragraphs(model, text_obj, _range_paragraphs(struck), struck_fmts)
             text_obj.insertControlCharacter(end_cur, PARAGRAPH_BREAK, False)
             cursor = end_cur
             with record_changes.record_changes(model, False):
@@ -4241,6 +4249,7 @@ class _BlockReplacePlan(NamedTuple):
     hosts: tuple[_HostPara | None, ...] = ()
     recorded_bookmarks: tuple[_RecordedRangeBookmark, ...] = ()
     struck_bookmarks: frozenset[str] = frozenset()
+    struck_fmts: tuple[dict[str, Any], ...] = ()
 
 
 def _block_range_replace_flags(
@@ -4259,25 +4268,39 @@ def _block_range_replace_flags(
         return _BlockReplacePlan(apply_styles, True, note, hosts=hosts)
     skip_first, skip_last = not at_start, not at_end
     recording = record_changes.is_recording_changes(model)
+    text_obj = rng.getText()
     # end_fmt is the tail's format before the clear, for the untracked rejoin only. A recorded
     # write keeps its struck text, so _rejoin_recorded_tail copies the format of the paragraph it
     # actually joins away, which is the one Reject All may keep.
     end_fmt = (
-        _paragraph_format(rng.getText().createTextCursorByRange(rng.getEnd()))
+        _paragraph_format(text_obj.createTextCursorByRange(rng.getEnd()))
         if skip_last and not recording
         else None
     )
     auto_list_rules = (
-        html_import_styles.collect_auto_list_rules(model, rng.getText(), content)
+        html_import_styles.collect_auto_list_rules(model, text_obj, content)
         if apply_styles
         else None
     )
     if recording:
         rec_bms = tuple(_recorded_range_bookmarks(model, rng))
         struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), rec_bms)
+        # When a recorded deletion starts mid-paragraph and spans paragraphs, AppendRedline
+        # (tdf#119571, DocumentRedlineManager.cxx) runs lcl_CopyStyle from the first paragraph
+        # onto every subsequent non-table paragraph in rng; snapshot them so
+        # _import_block_range_replace can restore them untracked after the caller's clear.
+        struck_fmts = (
+            tuple(
+                _paragraph_format(text_obj.createTextCursorByRange(p.getStart()))
+                for p in _range_paragraphs(rng)[1:]
+            )
+            if skip_first
+            else ()
+        )
     else:
         rec_bms = ()
         struck_bms = frozenset()
+        struck_fmts = ()
     return _BlockReplacePlan(
         apply_styles,
         False,
@@ -4289,6 +4312,7 @@ def _block_range_replace_flags(
         hosts,
         rec_bms,
         struck_bms,
+        struck_fmts,
     )
 
 
@@ -4341,6 +4365,14 @@ def _import_block_range_replace(
         )
     else:
         text_obj = cursor.getText()
+        if plan.struck_fmts:
+            # Untracked: the deletion started mid-paragraph and spanned paragraphs, so
+            # AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled every
+            # subsequent non-table paragraph in rng from the first paragraph.
+            with record_changes.record_changes(model, False):
+                _restore_struck_paragraphs(
+                    model, text_obj, _range_paragraphs(rng)[1:], plan.struck_fmts
+                )
         first_anchor = _insert_start_anchor(text_obj, cursor)
         target = _host_paragraphs(cursor)[0]
         tail_pos: Any = None
