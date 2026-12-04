@@ -5672,3 +5672,70 @@ def test_selection_and_full_document_keep_enclosed_plain_table_names_uno(ctx, do
         assert res_sec.get("status") == "ok", res_sec
         assert doc.getTextTables().hasByName("SectionTable"), list(doc.getTextTables().getElementNames())
         assert doc.getTextTables().getByName("SectionTable").getCellByName("A1").getString() == "NewSec"
+
+
+@native_test
+def test_full_document_refused_table_name_keeps_import_name_uno(ctx):
+    """Refused SwXTextTable::setName (e.g. '.' from ODF) falls back to the import name, not __wa_tbl_."""
+    import os
+    import tempfile
+    from plugin.framework.uno_context import create_property_value
+
+    fodt_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<office:document
+    xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+    xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+    office:version="1.3"
+    office:mimetype="application/vnd.oasis.opendocument.text">
+  <office:body>
+    <office:text>
+      <text:p>A</text:p>
+      <table:table table:name="Sales.2026">
+        <table:table-column/>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Old1</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+      <text:p>B</text:p>
+      <table:table table:name="Pricing">
+        <table:table-column/>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Old2</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+    </office:text>
+  </office:body>
+</office:document>
+"""
+    fd, fodt_path = tempfile.mkstemp(suffix=".fodt")
+    loaded = None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(fodt_xml)
+        desktop = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+        loaded = desktop.loadComponentFromURL(
+            uno.systemPathToFileUrl(fodt_path),
+            "_blank",
+            0,
+            (create_property_value("Hidden", True),),
+        )
+        with review_mode("off"):
+            loaded.setPropertyValue("RecordChanges", False)
+            res = ApplyDocumentContent().execute(
+                native_writer_tool_context(loaded, ctx),
+                target="full_document",
+                content="<p>A</p><table><tr><td>N1</td></tr></table><p>B</p><table><tr><td>N2</td></tr></table>",
+            )
+        assert res.get("status") == "ok", res
+        tables = loaded.getTextTables()
+        names = list(tables.getElementNames())
+        assert len(names) == 2, names
+        assert not any(n.startswith("__wa_tbl_") for n in names), names
+        assert tables.hasByName("Pricing"), names
+        assert tables.getByName("Pricing").getCellByName("A1").getString() == "N2"
+    finally:
+        if loaded is not None:
+            loaded.close(True)
+        if os.path.exists(fodt_path):
+            os.unlink(fodt_path)

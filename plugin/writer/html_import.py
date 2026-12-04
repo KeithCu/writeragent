@@ -52,7 +52,7 @@ from plugin.doc.text_helpers import (
     writable_char_names,
 )
 from plugin.framework.constants import HTML_WRITER_FILTER
-from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_error, reraise_if_disposed, uno_read
+from plugin.framework.errors import ToolExecutionError, best_effort, make_tool_error, reraise_if_disposed, uno_read, uno_write
 from plugin.framework.html_stripper import escape_prose_angle_brackets, html_to_search_text, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.uno_context import create_property_value, enum_has_more, supports_service, uno_any, uno_same
@@ -1583,18 +1583,21 @@ def _restore_table_names(
         return
     # Stage every rename through a temporary name so swapped default names (e.g. Table2, Table1)
     # never collide in SwXTextTable::setName (unotbl.cxx:3016-3024).
-    staged: list[tuple[str, str]] = []
+    staged: list[tuple[str, str, str]] = []
     for cur, target in pairs:
         tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
         tbl = _get_table(tables_obj, cur)
         if tbl is None:
             continue
         _set_table_name(tbl, tmp, "_restore_table_names: temp rename failed")
-        staged.append((tmp, target))
-    for cur, target in staged:
-        tbl = _get_table(tables_obj, cur)
-        if tbl is not None:
-            _set_table_name(tbl, target, "_restore_table_names: refused table name")
+        staged.append((tmp, target, cur))
+    for tmp, target, cur in staged:
+        tbl = _get_table(tables_obj, tmp)
+        # SwXTextTable::setName refuses names with '.' or a space (unotbl.cxx:3006-3010),
+        # which ODF files and the Table Properties dialog allow, so keep the import name
+        # instead of leaving the temporary name in the document.
+        if tbl is not None and not uno_write(lambda t=tbl, n=target: t.setName(n)):
+            uno_write(lambda t=tbl, n=cur: t.setName(n))
 
 
 def _inventory_range_portions(
