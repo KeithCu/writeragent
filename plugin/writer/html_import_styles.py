@@ -1357,45 +1357,29 @@ def _compile_heading_id_pattern(heading: str) -> re.Pattern[str]:
 
 
 # odf2xhtml (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157) emits
-# list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>
-# followed by <span class="odfLiEnd"/>&#160; (body.xsl:2612-2613 and :2683-2684 always
-# write a trailing NBSP after odfLiEnd). The label span's class is the list level's character
-# style name (Numbering_20_Symbols, Bullet_20_Symbols, Word-import ListLabel_20_1, WW8Num1z0, ...)
-# and a level with no character style has no class at all, so the float/min-width style
-# identifies the exported label regardless of style name. StarWriter imports those spans as
-# literal text on top of the native <ol>/<ul> numbering, so strip them and the trailing NBSP
-# on import. When odfLiEnd directly follows a block start tag (an empty list item), the NBSP
-# is kept because mark_empty_paragraphs runs before this strip; an item emptied here would
-# reach StarWriter as an empty <p>, which it drops, shifting the numbering after it.
-_EXPORT_LIST_LABEL_RE = re.compile(
-    r"<span\b(?=[^>]*\bstyle=(?:\"[^\"]*display:block;float:(?:left|right);min-width:[^\"]*\""
-    r"|\'[^\']*display:block;float:(?:left|right);min-width:[^\']*\'))"
-    r"[^>]*?(?:/>|>(?:[^<]|<!--.*?-->)*</span>)",
-    re.DOTALL,
-)
+# list-item labels (matched by xhtml_post.EXPORT_LIST_LABEL_RE) followed by
+# <span class="odfLiEnd"/>&#160; (body.xsl:2612-2613 and :2683-2684 always write a
+# trailing NBSP after odfLiEnd). StarWriter imports those spans as literal text on top
+# of the native <ol>/<ul> numbering, so strip them and the trailing NBSP on import. When
+# odfLiEnd directly follows a block start tag (an empty list item), the NBSP is kept
+# because mark_empty_paragraphs runs before this strip; an item emptied here would reach
+# StarWriter as an empty <p>, which it drops, shifting the numbering after it.
 _ODF_LI_END_RE = re.compile(
-    r"(<(?:p|h[1-6]|li)\b[^>]*>)?"
+    r"(<(?:p|h(?:10|[1-9])|li)\b[^>]*>)?"
     r'<span\b(?=[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\'))'
     r"[^>]*?(?:/>|>\s*</span>)"
     r"(\xa0|&#160;|&#xa0;|&nbsp;)?",
     re.IGNORECASE,
 )
 
-# LibreOffice's XHTML export emits two shapes of heading anchors:
+# LibreOffice's XHTML export emits two shapes of heading anchors (both owned by xhtml_post):
 #   1. create-heading-anchor2 (xhtml_post.EXPORT_HEADING_ANCHOR_RE): stripped so the
 #      outline style restores the chapter number on import without duplicating it.
-#   2. text:h in mode list-item-children (body.xsl:2636-2685):
+#   2. text:h in mode list-item-children (xhtml_post.EXPORT_LIST_HEADING_ANCHOR_RE):
 #      <hN ...>[list-label span]<a id="a_<label>_<title>">...title...</a><span class="odfLiEnd"/>…</hN>
 #      Unwrapping this anchor keeps the heading text while preventing StarWriter from
 #      minting a_… bookmarks.
-_LIST_HEADING_ANCHOR_OPEN_RE = re.compile(
-    r"(<h[1-6]\b([^>]*)>\s*(?:(?P<label_span>"
-    + _EXPORT_LIST_LABEL_RE.pattern
-    + r")\s*)?)<a id=\"(a_[^\"]*)\">",
-    re.DOTALL,
-)
-_ANCHOR_OR_HEADING_END_RE = re.compile(r"<(/?)(a|h[1-6])(?=[\s/>])([^>]*)>", re.IGNORECASE)
-_TAG_OR_COMMENT_RE = re.compile(r"<!--.*?-->|<[^>]+>", re.DOTALL)
+_ANCHOR_OR_HEADING_END_RE = re.compile(r"<(/?)(a|h(?:10|[1-9]))(?=[\s/>])([^>]*)>", re.IGNORECASE)
 _ODF_LI_END_AHEAD_RE = re.compile(
     r'\s*(?:<span\b[^>]*\bdata-lo-bookmark-end=[^>]*>\s*(?:</span>)?\s*)*'
     r'<span\b[^>]*\bclass=(?:"[^"]*\bodfLiEnd\b[^"]*"|\'[^\']*\bodfLiEnd\b[^\']*\')',
@@ -1430,7 +1414,7 @@ def _unwrap_list_heading_anchors(html: str) -> str:
     pos = 0
     search = 0
     while True:
-        m = _LIST_HEADING_ANCHOR_OPEN_RE.search(html, search)
+        m = xhtml_post.EXPORT_LIST_HEADING_ANCHOR_RE.search(html, search)
         if m is None:
             break
         close_span = _find_matching_anchor_end(html, m.end())
@@ -1438,27 +1422,25 @@ def _unwrap_list_heading_anchors(html: str) -> str:
             search = m.end()
             continue
         close_start, close_end = close_span
-        anchor_id = m.group(4)
-        label_span = m.group("label_span")
-        heading_attrs = m.group(2)
-        if label_span is not None:
+        anchor_id = m["id"]
+        if m["span"] is not None:
             matched = (
                 xhtml_post.export_heading_title_start(
-                    html_mod.unescape(_TAG_OR_COMMENT_RE.sub("", label_span)),
+                    xhtml_post.export_list_label_text(m["label"]),
                     anchor_id,
                 )
                 is not None
             )
         else:
             matched = (
-                "data-lo-list=" in heading_attrs
+                "data-lo-list=" in m["attrs"]
                 or _ODF_LI_END_AHEAD_RE.match(html, close_end) is not None
             )
         if not matched:
             search = m.end()
             continue
         out.append(html[pos:m.start()])
-        out.append(m.group(1))
+        out.append(m["prefix"])
         out.append(html[m.end():close_start])
         pos = search = close_end
     if not out:
@@ -1493,7 +1475,7 @@ def strip_export_list_labels(html: str) -> str:
     """Remove LibreOffice XHTML export list-label and list-end spans from *html*."""
     if "odfLiEnd" not in html and "display:block;float:" not in html:
         return html
-    out = _EXPORT_LIST_LABEL_RE.sub("", html)
+    out = xhtml_post.EXPORT_LIST_LABEL_RE.sub("", html)
     if "odfLiEnd" not in out:
         return out
     return _ODF_LI_END_RE.sub(

@@ -2639,19 +2639,36 @@ EXPORT_HEADING_ANCHOR_RE = re.compile(
     r'(?P<span><span\b[^>]*?)(?:/>|>(?P<label>[^<]*)</span>)(?P<close>\s*</a>)'
 )
 
+# LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157)
+# emits list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>.
+# The class is the list level's character style (or omitted), so the float/min-width style
+# identifies the exported label regardless of style name.
+_EXPORT_LIST_LABEL_INNER = (
+    rf'(?P<span><span\b(?=[^>]*\bstyle=(?:"[^"]*{_LIST_LABEL_STYLE_RE.pattern}[^"]*"'
+    rf"|\'[^\']*{_LIST_LABEL_STYLE_RE.pattern}[^\']*\'))[^>]*?)"
+    r'(?:/>|>(?P<label>(?:[^<]|<!--.*?-->)*)</span>)'
+)
+EXPORT_LIST_LABEL_RE = re.compile(_EXPORT_LIST_LABEL_INNER, re.DOTALL)
+
 # LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2636-2685,
 # text:h in mode list-item-children) emits list-numbered headings as
 # <hN ...><span style="display:block;float:...;min-width:...">label</span>
 # <a id="a_<label>_<title>">...title...</a><span class="odfLiEnd"/>&#160;</hN>, where
-# N is the 1-based list depth (NumberingLevel + 1, 1..10).
-_EXPORT_LIST_HEADING_ANCHOR_RE = re.compile(
-    r'(?P<open><h(?P<level>10|[1-9])\b[^>]*>\s*)'
-    r'(?P<span><span\b(?=[^>]*\bstyle="[^"]*display:block;float:(?:left|right);min-width:[^"]*")[^>]*?)'
-    r'(?:/>|>(?P<label>(?:[^<]|<!--.*?-->)*)</span>)'
-    r'(?P<between>\s*)<a id="(?P<id>a_[^"]*)">',
+# N is the 1-based list depth (NumberingLevel + 1, 1..10). The float span is optional
+# so write-back unwrapping also matches headings whose label span was edited out;
+# relabelling requires m["span"] is not None.
+EXPORT_LIST_HEADING_ANCHOR_RE = re.compile(
+    r'(?P<prefix>(?P<open><h(?P<level>10|[1-9])\b(?P<attrs>[^>]*)>\s*)'
+    r'(?:' + _EXPORT_LIST_LABEL_INNER + r'(?P<between>\s*))?)'
+    r'<a id="(?P<id>a_[^"]*)">',
     re.DOTALL,
 )
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def export_list_label_text(raw_label: str | None) -> str:
+    """Return unescaped label text from an ``EXPORT_LIST_LABEL_RE`` ``label`` capture."""
+    return _html.unescape(_HTML_COMMENT_RE.sub("", raw_label or ""))
 
 
 def export_heading_title_start(label: str, anchor_id: str) -> int | None:
@@ -2746,9 +2763,13 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
         for m in EXPORT_HEADING_ANCHOR_RE.finditer(xhtml)
         if (start := export_heading_title_start(_html.unescape(m["label"] or ""), m["id"])) is not None
     ]
+    # Outline anchors place <span> inside <a>; list anchors place the float <span> before <a>,
+    # so the two patterns match disjoint headings and sorting by match.start() gives document order.
     if "display:block;float:" in xhtml:
-        for m in _EXPORT_LIST_HEADING_ANCHOR_RE.finditer(xhtml):
-            raw_label = _html.unescape(_HTML_COMMENT_RE.sub("", m["label"] or ""))
+        for m in EXPORT_LIST_HEADING_ANCHOR_RE.finditer(xhtml):
+            if m["span"] is None:
+                continue
+            raw_label = export_list_label_text(m["label"])
             start = export_heading_title_start(raw_label, m["id"])
             if start is not None:
                 matches.append(
@@ -2786,11 +2807,12 @@ def relabel_export_heading_numbers(xhtml: str, headings: Sequence[HeadingLabel])
     cursor = 0
     idx = 0
     for a_idx, anchor in enumerate(matches):
-        # Skip live entries that cannot match this or any remaining anchor so one stray live
-        # heading does not blank every later heading; pause when live[idx] still matches a
-        # later anchor (this anchor is an extra, e.g. a text frame or footnote heading).
-        # Also skip a stray containment-only live entry when a later live entry matches this
-        # anchor exactly and has no unmatched later exact anchor waiting for it.
+        # Skip live entries that cannot match this or any remaining anchor (for example a
+        # heading without text nodes dropped by body.xsl:1187) so one stray live heading
+        # does not blank every later heading; pause when live[idx] still matches a later
+        # anchor (this anchor is an extra, e.g. a text frame or footnote heading). Also skip
+        # a stray containment-only live entry when a later live entry matches this anchor
+        # exactly and has no unmatched later exact anchor waiting for it.
         while idx < len(live):
             live_level, _live_label, live_fold, live_is_list = live[idx]
             if _anchor_matches(live_level, live_fold, live_is_list, anchor, exact=True):

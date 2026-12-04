@@ -1137,6 +1137,8 @@ def test_sync_existing_paragraph_style_sets_numbering_before_outline_level() -> 
     # Switching a built-in Heading style away from "Outline" resets its OutlineLevel to 0 in
     # SwXStyle::SetPropertyValue<RES_PARATR_NUMRULE> (unostyle.cxx:1993-2009), so
     # NumberingStyleName must sync before OutlineLevel restores the source outline level.
+    # Real LibreOffice behaviour is pinned by the mid-list range/selection steps of
+    # test_read_heading_numbers_list_style_headings_uno (tests/writer/test_html_export_uno.py).
     src_vals: dict[str, Any] = {
         prop: (1 if prop == "OutlineLevel" else "" if prop == "NumberingStyleName" else 0)
         for prop in rc._SYNCED_STYLE_PROPERTIES

@@ -2373,12 +2373,12 @@ def test_relabel_export_heading_numbers_list_style_headings():
     assert 'min-width:0cm;"/><a id="a__________">Введение</a>' in out, out
     assert '>1.1.1.1.1.1.1</span><a id="a_1_1_1_1_1_1_1_Deep_Heading">Deep Heading</a>' in out, out
 
-    # Every relabelled h1-h6 list heading strips cleanly on write-back.
-    h1_to_h6_part = out.split("<h7", 1)[0]
-    cleaned = strip_export_list_labels(strip_export_heading_numbers(h1_to_h6_part))
+    # Every relabelled list heading (including h7-h10) strips cleanly on write-back.
+    cleaned = strip_export_list_labels(strip_export_heading_numbers(out))
     assert 'id="a_' not in cleaned, cleaned
     assert "display:block;float:" not in cleaned, cleaned
     assert "Article II." not in cleaned and "Services" in cleaned, cleaned
+    assert "1.1.1.1.1.1.1" not in cleaned and "Deep Heading" in cleaned, cleaned
 
 
 def test_relabelled_read_strips_like_the_filter_read():

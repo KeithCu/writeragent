@@ -62,9 +62,9 @@ pointer until that anchor, so the live walk excludes tracked-deleted text,
 struck tables, and empty-fold headings to stay aligned.
 
 On HTML write-back, `html_import_styles.strip_export_heading_numbers` uses the
-shared `EXPORT_HEADING_ANCHOR_RE` and `export_heading_title_start` helpers to
-strip both outline and list-heading relabelled anchors cleanly, leaving native
-numbering untouched. `html_import_styles.resolve_heading_links` accepts both
+shared `EXPORT_HEADING_ANCHOR_RE`, `EXPORT_LIST_HEADING_ANCHOR_RE`, and
+`export_heading_title_start` helpers to strip both outline and list-heading
+relabelled anchors cleanly, leaving native numbering untouched. `html_import_styles.resolve_heading_links` accepts both
 digit and non-digit label prefixes (such as `A.`, `(a)`, and `Article II.`) in
 copied `#a_<label>_<title>` fragments while keeping unnumbered `#a__<title>`
 fragments exact.
