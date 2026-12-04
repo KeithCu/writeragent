@@ -4156,16 +4156,10 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
             self.written[name] = value
 
     def _run_restore(paras, hosts, content, *, stamped, host_reused):
-        text_obj = MagicMock()
-        span = MagicMock()
-        span.createEnumeration.side_effect = lambda: _fake_enum(paras)
-        text_obj.createTextCursorByRange.return_value = span
         with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
             html_import._restore_host_para_props(
                 MagicMock(),
-                text_obj,
-                None,
-                MagicMock(),
+                paras,
                 hosts,
                 content,
                 stamped=stamped,
@@ -4251,7 +4245,7 @@ def test_restore_host_para_props_maps_paragraphs_one_to_one():
     assert para_b.written == {}
 
 
-def test_restore_host_para_props_clears_stamped_values_and_supports_whole_region():
+def test_restore_host_para_props_clears_stamped_values():
     from contextlib import nullcontext
     from types import SimpleNamespace
     from plugin.writer import html_import, record_changes
@@ -4300,29 +4294,20 @@ def test_restore_host_para_props_clears_stamped_values_and_supports_whole_region
             for n in names:
                 self.reset.append(n)
                 self.direct.pop(n, None)
-            # Simulate RES_UL_SPACE resetting siblings together.
             if set(names) & {"ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"}:
                 for sib in ("ParaTopMargin", "ParaBottomMargin", "ParaContextMargin"):
                     self.direct.pop(sib, None)
 
-    def _run_restore(paras, hosts, content, *, stamped, host_reused, whole_region: bool = False):
-        text_obj = MagicMock()
-        if whole_region:
-            text_obj.createEnumeration.side_effect = lambda: FakeUnoEnum(paras)
-        else:
-            span = MagicMock()
-            span.createEnumeration.side_effect = lambda: FakeUnoEnum(paras)
-            text_obj.createTextCursorByRange.return_value = span
+    def _run_restore(paras, hosts, content, *, stamped, host_reused, foreign_stamp: bool = False):
         with patch.object(record_changes, "record_changes", side_effect=lambda *_a, **_kw: nullcontext()):
             html_import._restore_host_para_props(
                 MagicMock(),
-                text_obj,
-                None,
-                None if whole_region else MagicMock(),
+                paras,
                 hosts,
                 content,
                 stamped=stamped,
                 host_reused=host_reused,
+                foreign_stamp=foreign_stamp,
             )
 
     # 1. Mapped paragraph with empty host clears stamped props while keeping explicit data-lo-para sibling.
@@ -4346,38 +4331,37 @@ def test_restore_host_para_props_clears_stamped_values_and_supports_whole_region
     )
     assert p0.reset == []
     assert set(p1.reset) == {"ParaWidows", "ParaTopMargin"}
-    assert p1.direct == {"ParaBottomMargin": 900}  # explicit sibling preserved
-    assert p2.reset == ["ParaWidows"]  # stamped prop cleared even on style change
-    assert p2.written == {}  # old ParaLeftMargin NOT restored on style change
+    assert p1.direct == {"ParaBottomMargin": 900}
+    assert p2.reset == ["ParaWidows"]
+    assert p2.written == {}
 
-    # 2. Unmapped partial write (host_reused=False, count mismatch) clears stamped props on non-partial paras only.
+    # 2. Unmapped partial write: foreign_stamp=True clears foreign stamped props and restores hosts[0]
+    # on non-edge paragraphs; foreign_stamp=False leaves unmapped middle paragraphs untouched.
     u0 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
     u1 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
     u2 = _FakePara("Text body", {"ParaWidows": 4, "ParaLeftMargin": 1500})
     _run_restore(
         [u0, u1, u2],
-        (html_import._HostPara("Text body", {}), None),
+        (html_import._HostPara("Text body", {"ParaLeftMargin": 400}), None),
         "<p>A1</p><p>A2</p><p>B</p>",
         stamped={"ParaWidows": 4, "ParaLeftMargin": 1500},
         host_reused=False,
+        foreign_stamp=True,
     )
-    assert u0.direct == {}
-    assert u1.direct == {}
-    assert u2.direct == {"ParaWidows": 4, "ParaLeftMargin": 1500}  # partial tail edge untouched
+    assert u0.direct == {"ParaLeftMargin": 400}
+    assert u1.direct == {"ParaLeftMargin": 400}
+    assert u2.direct == {"ParaWidows": 4, "ParaLeftMargin": 1500}
 
-    # 3. Whole-region mode (anchor=None, cursor=None) enumerates text_obj directly, including a leading table.
-    class _FakeTable(_FakePara):
-        def supportsService(self, svc: str) -> bool:
-            return False
-
-    hdr_tbl = _FakeTable("Header")
-    hdr_para = _FakePara("Header")
+    m0 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
+    m1 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
+    m2 = _FakePara("Text body", {"ParaAdjust": 2, "ParaLeftMargin": 900})
     _run_restore(
-        [hdr_tbl, hdr_para],
-        (None, html_import._HostPara("Header", {"ParaWidows": 3})),
-        '<table><tr><td>Logo</td></tr></table><p data-lo-style="Header">Title</p>',
-        stamped={},
+        [m0, m1, m2],
+        (None, None),
+        "<p>A</p><p>Mid</p><p>B</p>",
+        stamped={"ParaAdjust": 2, "ParaLeftMargin": 900},
         host_reused=False,
-        whole_region=True,
+        foreign_stamp=False,
     )
-    assert hdr_para.written == {"ParaWidows": 3}
+    assert m1.direct == {"ParaAdjust": 2, "ParaLeftMargin": 900}
+    assert m1.reset == []

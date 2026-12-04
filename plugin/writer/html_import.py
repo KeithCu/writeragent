@@ -2186,8 +2186,10 @@ _STAMPED_CHAR_STYLE_PROPS = (
 
 # Direct paragraph properties in SwHTMLParser::CallParser's GetParaAttr item set
 # (sw/source/filter/html/swhtml.cxx:586-591: RES_PARATR_BEGIN..RES_PARATR_CONNECT_BORDER
-# excluding RES_PARATR_NUMRULE, plus RES_LR_SPACE..RES_UL_SPACE and XATTR_FILL_*;
-# CLEARABLE_PARA_PROPERTIES also includes ParaKeepTogether).
+# excluding RES_PARATR_NUMRULE, plus RES_LR_SPACE..RES_UL_SPACE and XATTR_FILL_*).
+# CLEARABLE_PARA_PROPERTIES also brings in ParaKeepTogether (RES_KEEP), which sits outside
+# GetParaAttr; that is harmless in _STAMPED_STYLE_PROPS because SwHTMLParser never stamps it,
+# so _clear_stamped_style_attrs only ever clears values that actually landed as direct overrides.
 _STAMPED_PARA_PROPERTIES = CLEARABLE_PARA_PROPERTIES + (
     "ParaLineSpacing",
     "ParaContextMargin",
@@ -3538,26 +3540,57 @@ def _host_paragraphs(rng: Any) -> tuple[_HostPara | None, ...]:
     )
 
 
+def _elements_in_span(text_obj: Any, anchor: Any, cursor: Any) -> list[Any]:
+    """Top-level elements between *anchor* (or *text_obj* start) and *cursor*'s end."""
+    start = _insert_start_from_anchor(text_obj, anchor, cursor)
+    span = text_obj.createTextCursorByRange(start.getStart())
+    span.gotoRange(cursor.getEnd(), True)
+    return list(iter_elements(span.createEnumeration()))
+
+
+def _elements_before_leftover(text_obj: Any, leftover: Any) -> list[Any]:
+    """Top-level elements of *text_obj* imported before *leftover*, never crossing into struck content."""
+    elems: list[Any] = []
+    bound = leftover.getStart()
+    for el in iter_elements(text_obj.createEnumeration()):
+        if not supports_service(el, "com.sun.star.text.Paragraph"):
+            elems.append(el)
+            continue
+        cmp = text_obj.compareRegionStarts(el.getStart(), bound)
+        if cmp == -1:
+            break
+        if cmp == 0:
+            if el.getString() or paragraph_has_non_text_portion(
+                el, ignore_markers=True, ignore_bookmarks=True, ignore_at_char_frames=True
+            ):
+                elems.append(el)
+            break
+        elems.append(el)
+        if text_obj.compareRegionStarts(el.getEnd(), bound) <= 0:
+            break
+    return elems
+
+
 def _restore_host_para_props(
     model: Any,
-    text_obj: Any,
-    anchor: Any,
-    cursor: Any | None,
+    new_elems: Iterable[Any],
     hosts: Sequence[_HostPara | None],
     content: str,
     *,
     stamped: Mapping[str, Any],
     host_reused: bool,
+    foreign_stamp: bool = False,
 ) -> None:
-    """Restore saved direct paragraph properties onto imported paragraphs and clear stamped values.
+    """Restore saved direct paragraph properties onto *new_elems* and clear stamped values.
 
     *hosts* comes from ``_host_paragraphs`` / ``_host_paragraphs_from_elements`` before the
-    write. Pass ``anchor=None, cursor=None`` to enumerate all of *text_obj* (whole-region
-    untracked header/footer writes, including leading tables). When the import made exactly
-    ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise, when *host_reused*
-    is true, only ``hosts[0]`` is used; when *host_reused* is false and *stamped* is
-    non-empty (unmapped partial writes), stamped target attributes are cleared from every
-    non-partial imported paragraph without restoring old values.
+    write. Callers supply the bounded imported elements in *new_elems*. When the import made
+    exactly ``len(hosts)`` elements, element *k* takes ``hosts[k]``. Otherwise, when
+    *host_reused* is true, only ``hosts[0]`` is used; when *foreign_stamp* is true and
+    *stamped* is non-empty (an untracked partial write starting at a paragraph start, where
+    ``sw_GetJoinFlags`` kept the end paragraph and stamped its attributes onto earlier blocks),
+    each non-partial imported paragraph is paired with ``hosts[0]`` so foreign attributes are
+    cleared and the first host's layout is restored.
 
     A paragraph whose style differs from the old paragraph's does not regain the old
     paragraph's properties, though stamped attributes it did not ask for are still cleared.
@@ -3575,25 +3608,20 @@ def _restore_host_para_props(
     """
     if not any(hosts) and not stamped:
         return
-    if cursor is None:
-        new_elems = list(iter_elements(text_obj.createEnumeration()))
-    else:
-        start = _insert_start_from_anchor(text_obj, anchor, cursor)
-        span = text_obj.createTextCursorByRange(start.getStart())
-        span.gotoRange(cursor.getEnd(), True)
-        new_elems = list(iter_elements(span.createEnumeration()))
-    if len(new_elems) == len(hosts):
-        pairs: list[tuple[Any, _HostPara | None]] = list(zip(new_elems, hosts))
+    elems = list(new_elems)
+    if len(elems) == len(hosts):
+        pairs: list[tuple[Any, _HostPara | None]] = list(zip(elems, hosts))
     elif host_reused:
-        pairs = list(zip(new_elems[:1], hosts[:1]))
-    elif stamped and hosts:
+        pairs = list(zip(elems[:1], hosts[:1]))
+    elif foreign_stamp and stamped and hosts:
         lo = 1 if hosts[0] is None else 0
-        hi = len(new_elems) - 1 if hosts[-1] is None else len(new_elems)
+        hi = len(elems) - 1 if hosts[-1] is None else len(elems)
         if lo >= hi:
             return
+        fallback = hosts[0] if hosts[0] is not None else _HostPara("", {})
         pairs = [
-            (el, _HostPara("", {}) if lo <= idx < hi else None)
-            for idx, el in enumerate(new_elems)
+            (el, fallback if lo <= idx < hi else None)
+            for idx, el in enumerate(elems)
         ]
     else:
         return
@@ -4224,16 +4252,17 @@ def _replace_whole_paragraphs(
         old_table_names=old_table_names,
     )
     first_host = hosts[0] if hosts else None
-    _restore_host_para_props(
-        model,
-        text_obj,
-        anchor,
-        cursor,
-        hosts if keep_layout and apply_styles else (None, *hosts[1:]),
-        content,
-        stamped=first_host.props if keep_layout and first_host is not None else {},
-        host_reused=True,
-    )
+    whole_hosts = hosts if keep_layout and apply_styles else (None, *hosts[1:])
+    whole_stamped = first_host.props if keep_layout and first_host is not None else {}
+    if any(whole_hosts) or whole_stamped:
+        _restore_host_para_props(
+            model,
+            _elements_in_span(text_obj, anchor, cursor),
+            whole_hosts,
+            content,
+            stamped=whole_stamped,
+            host_reused=True,
+        )
     if recording and extend_bms and report.added_content:
         _extend_recorded_bookmarks(
             model, text_obj, extend_bms, anchor, cursor, block=True, before_struck=struck_first
@@ -4459,6 +4488,9 @@ def _block_range_replace_flags(
     # SwTextNode::MakeNewTextNode (ndtxt.cxx:3135-3163), which strips RES_KEEP, RES_PARATR_SPLIT,
     # RES_BREAK, and RES_PAGEDESC from the tail node (and on selection writes the import lands
     # before the struck text, so the node after the import cursor is not the end paragraph).
+    # _paragraph_format captures BreakType/PageDescName/PageNumberOffset via _HOST_PARA_PROPERTIES;
+    # that is safe untracked because _inventory_range_portions refuses direct breaks/page styles on
+    # element 2+ of an untracked replace range.
     end_fmt = (
         _paragraph_format(text_obj.createTextCursorByRange(rng.getEnd()))
         if skip_last
@@ -4506,8 +4538,10 @@ def _rejoin_recorded_tail(
     tail: Any,
     *,
     copy_format: bool,
-    end_fmt: dict[str, Any] | None = None,
-    first_anchor: Any = None,
+    end_fmt: dict[str, Any] | None,
+    first_anchor: Any,
+    reject_keeps_merged: bool,
+    distinct_start_host: bool,
 ) -> None:
     """Join the host paragraph's tail onto the last imported block of a recorded partial block write.
 
@@ -4520,12 +4554,12 @@ def _rejoin_recorded_tail(
     the joined-away paragraph's attributes (``sw_GetJoinFlags``, sw/source/core/doc/docedt.cxx). When
     *copy_format* is true (the replaced range ended inside a paragraph), *end_fmt* (captured before
     the clear and split) is restored onto the merged paragraph untracked so Accept All keeps the end
-    paragraph's style and direct properties; when *first_anchor* is passed and the merged paragraph is
-    still the first imported paragraph (single-block mid-paragraph replace) or *end_fmt* is None
-    (multi-paragraph selection from paragraph start, where Reject All keeps the joined-away start
-    paragraph), the joined-away paragraph's own format is restored instead. When the replaced range
-    ended at the paragraph end (*copy_format* is false), the last imported block keeps its own format,
-    matching the untracked path.
+    paragraph's style and direct properties—unless *reject_keeps_merged* is true (multi-paragraph
+    selection from a paragraph start, where Reject All keeps the merged node as the original start
+    paragraph) or *distinct_start_host* is true and the merged paragraph is still the first imported
+    paragraph (single-block mid-paragraph replace), in which case the joined-away paragraph's own
+    format is restored instead. When the replaced range ended at the paragraph end (*copy_format* is
+    false), the last imported block keeps its own format, matching the untracked path.
     """
     after = text_obj.createTextCursorByRange(tail.getStart())
     if not after.isStartOfParagraph():
@@ -4533,16 +4567,16 @@ def _rejoin_recorded_tail(
     after_fmt = _paragraph_format(after) if copy_format else None
     if not _delete_preceding_break(after) or not copy_format:
         return
-    fmt = end_fmt if end_fmt is not None else after_fmt
-    if end_fmt is not None and first_anchor is not None:
+    use_after_fmt = reject_keeps_merged or end_fmt is None
+    if not use_after_fmt and distinct_start_host:
         first_para = text_obj.createTextCursorByRange(
             _insert_start_from_anchor(text_obj, first_anchor, after).getStart()
         )
         first_para.gotoStartOfParagraph(False)
         after_para = text_obj.createTextCursorByRange(after.getStart())
         after_para.gotoStartOfParagraph(False)
-        if text_obj.compareRegionStarts(first_para, after_para) == 0:
-            fmt = after_fmt
+        use_after_fmt = text_obj.compareRegionStarts(first_para, after_para) == 0
+    fmt = after_fmt if use_after_fmt else end_fmt
     if fmt is None:
         return
     with record_changes.record_changes(model, False):
@@ -4609,14 +4643,21 @@ def _import_block_range_replace(
                 if plan.end_fmt is not None:
                     tail_pos = text_obj.createTextCursorByRange(iso.right_mark.getEnd())
             elif report.added_content and recording:
-                use_end_fmt = after_struck or len(plan.hosts) <= 1 or plan.skip_first_style
+                # On a multi-paragraph selection from a paragraph start, Reject All drops
+                # paragraph 0 (empty at offset 0) and keeps the merged node as the original
+                # start paragraph (sw_GetJoinFlags), so the merged node must keep its own format.
+                reject_keeps_merged = (
+                    not after_struck and not plan.skip_first_style and len(plan.hosts) > 1
+                )
                 _rejoin_recorded_tail(
                     model,
                     text_obj,
                     cursor,
                     copy_format=plan.skip_last_style,
-                    end_fmt=plan.end_fmt if use_end_fmt else None,
-                    first_anchor=first_anchor if (not after_struck and len(plan.hosts) > 1) else None,
+                    end_fmt=plan.end_fmt,
+                    first_anchor=first_anchor,
+                    reject_keeps_merged=reject_keeps_merged,
+                    distinct_start_host=not after_struck and len(plan.hosts) > 1,
                 )
         # Rejoining the tail leaves the merged last paragraph with the imported block's format, so
         # restore the tail's original style, direct properties, and numbering (ListId, level, restart)
@@ -4640,20 +4681,22 @@ def _import_block_range_replace(
         # paragraph's attributes when an untracked write starts at a paragraph start
         # (sw_GetJoinFlags, sw/source/core/doc/docedt.cxx).
         if len(plan.hosts) > 1:
-            _restore_host_para_props(
-                model,
-                text_obj,
-                first_anchor,
-                cursor,
-                (
-                    None if (plan.skip_first_style or after_struck) else plan.hosts[0],
-                    *plan.hosts[1:-1],
-                    None if plan.skip_last_style else plan.hosts[-1],
-                ),
-                content,
-                stamped=target.props if target is not None else {},
-                host_reused=False,
+            partial_hosts = (
+                None if (plan.skip_first_style or after_struck) else plan.hosts[0],
+                *plan.hosts[1:-1],
+                None if plan.skip_last_style else plan.hosts[-1],
             )
+            partial_stamped = target.props if target is not None else {}
+            if any(partial_hosts) or partial_stamped:
+                _restore_host_para_props(
+                    model,
+                    _elements_in_span(text_obj, first_anchor, cursor),
+                    partial_hosts,
+                    content,
+                    stamped=partial_stamped,
+                    host_reused=False,
+                    foreign_stamp=not recording and not plan.skip_first_style,
+                )
         if plan.recorded_bookmarks and report.added_content:
             _extend_recorded_bookmarks(
                 model,
@@ -4873,6 +4916,8 @@ def _drop_absorb_paragraph_props(cursor: Any, *, reset_style: bool = True) -> bo
     before deleting the old text so Undo restores it. Returns True when ``ParaStyleName``
     was switched to ``Standard``.
     """
+    # Callers pass a collapsed absorb cursor, so checking DIRECT_VALUE on its single
+    # paragraph covers the target without resetting default or version-optional properties.
     para = next(iter_elements(cursor.createEnumeration()), None)
     if para is not None:
         names = _supported_para_names(para, _ABSORB_PARA_PROPERTIES)
@@ -4884,7 +4929,7 @@ def _drop_absorb_paragraph_props(cursor: Any, *, reset_style: bool = True) -> bo
             if direct:
                 reset_properties_to_default(cursor, direct)
     else:
-        reset_properties_to_default(cursor, CLEARABLE_PARA_PROPERTIES)
+        reset_properties_to_default(cursor, _ABSORB_PARA_PROPERTIES)
     clear_direct_numbering(cursor)
     if reset_style and cursor.getPropertyValue("ParaStyleName") != "Standard":
         cursor.setPropertyValue("ParaStyleName", "Standard")
@@ -5029,9 +5074,15 @@ def replace_full_document(
             old_table_names=old_table_names,
         )
         # _drop_absorb_paragraph_props already cleared the target, so nothing was stamped.
-        _restore_host_para_props(
-            model, text, anchor, cursor, hosts, content, stamped={}, host_reused=False
-        )
+        if any(hosts):
+            _restore_host_para_props(
+                model,
+                _elements_in_span(text, anchor, cursor),
+                hosts,
+                content,
+                stamped={},
+                host_reused=False,
+            )
         if recording and extend_bms and report.added_content:
             _extend_recorded_bookmarks(
                 model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
@@ -5405,15 +5456,21 @@ def replace_xtext_with_html(
                 struck_first = text_obj.createTextCursorByRange(leftover.getStart())
                 if not struck_first.gotoNextParagraph(False):
                     struck_first = None
+            if any(hosts) and prepared.strip():
+                # Bound the restore before *leftover* (and before _drop_leftover_paragraph merges
+                # forward after a trailing table) so struck old paragraphs are never included.
+                _restore_host_para_props(
+                    model,
+                    _elements_before_leftover(text_obj, leftover),
+                    hosts,
+                    rewritten,
+                    stamped={},
+                    host_reused=False,
+                )
             # merge_forward_after_table=True is right even without a table: empty content
             # merges the fresh paragraph into the struck text.
             with record_changes.record_changes(model, False):
                 _drop_leftover_paragraph(leftover, merge_forward_after_table=True)
-            if prepared.strip():
-                # _clear_region already dropped absorb props, so nothing was stamped.
-                _restore_host_para_props(
-                    model, text_obj, None, leftover, hosts, rewritten, stamped={}, host_reused=False
-                )
             if extend_bms and prepared.strip():
                 _extend_recorded_bookmarks(
                     model, text_obj, extend_bms, None, leftover, block=True, before_struck=struck_first
@@ -5445,10 +5502,15 @@ def replace_xtext_with_html(
         except Exception as e:
             reraise_if_disposed(e)
             log.debug("Failed to inspect trailing paragraph: %s", e)
-        if leftover is None and prepared.strip():
+        if leftover is None and any(hosts) and prepared.strip():
             # Run after trailing-empty-paragraph cleanup so element counts match hosts.
             _restore_host_para_props(
-                model, text_obj, None, None, hosts, rewritten, stamped={}, host_reused=False
+                model,
+                iter_elements(text_obj.createEnumeration()),
+                hosts,
+                rewritten,
+                stamped={},
+                host_reused=False,
             )
         # Restore last, after trailing-paragraph cleanup: the inline copy's Frame portion
         # is what keeps a logo-only last paragraph from being removed above.

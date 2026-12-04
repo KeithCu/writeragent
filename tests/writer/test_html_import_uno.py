@@ -8731,7 +8731,6 @@ def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replac
         "ParaTabStops",
         "ParaWidows",
         "ParaOrphans",
-        "ParaKeepTogether",
         "ParaSplit",
         "ParaIsHyphenation",
         "ParaContextMargin",
@@ -8829,8 +8828,9 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
     assert paras[0].getPropertyState("ParaWidows").value != "DIRECT_VALUE"
     assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - 1500) <= 5
 
-    # 3. Unequal count (2 -> 3): both leading new paragraphs drop Bravo's stamped props; tail keeps them.
-    _seed_and_select(p0_left=None)
+    # 3. Unequal count (2 -> 3) from paragraph start: both leading new paragraphs drop Bravo's
+    # foreign props and take P0's own layout (400 left margin); tail keeps Bravo's props.
+    _seed_and_select(p0_left=400)
     res3 = tool.execute(
         tctx, target="selection", content="<p>New A1.</p><p>New A2.</p><p>New Bravo </p>"
     )
@@ -8838,10 +8838,41 @@ def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["New A1.", "New A2.", "New Bravo tail."]
     for idx in (0, 1):
-        for prop in ("ParaTabStops", "ParaWidows", "ParaLeftMargin"):
+        assert abs(int(paras[idx].getPropertyValue("ParaLeftMargin")) - 400) <= 5
+        for prop in ("ParaTabStops", "ParaWidows"):
             assert paras[idx].getPropertyState(prop).value != "DIRECT_VALUE", (idx, prop)
     assert paras[2].getPropertyValue("ParaWidows") == 4
     assert abs(int(paras[2].getPropertyValue("ParaLeftMargin")) - 1500) <= 5
+
+    # 4. Unequal count (2 -> 3) starting mid-paragraph: the stamp is the first host's own formatting,
+    # so the unmapped middle paragraph keeps direct ParaAdjust=BLOCK and spacing like a whole write.
+    seed_styled_body(doc, [("Text body", "Clause three text."), ("Text body", "Clause four tail.")])
+    paras = body_paragraphs(text)
+    for p in paras:
+        p.setPropertyValue("ParaAdjust", PARA_ADJUST_BLOCK)
+        p.setPropertyValue("ParaTopMargin", 500)
+        p.setPropertyValue("ParaBottomMargin", 600)
+    sel = text.createTextCursorByRange(paras[0].getStart())
+    sel.goRight(len("Clause "), False)
+    end_cur = text.createTextCursorByRange(paras[1].getEnd())
+    end_cur.goLeft(len("tail."), False)
+    sel.gotoRange(end_cur.getStart(), True)
+    doc.getCurrentController().select(sel)
+    res4 = tool.execute(
+        tctx,
+        target="selection",
+        content="<p>three updated.</p><p>Inserted middle.</p><p>four </p>",
+    )
+    assert res4.get("status") == "ok", res4
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == [
+        "Clause three updated.",
+        "Inserted middle.",
+        "four tail.",
+    ]
+    assert int(paras[1].getPropertyValue("ParaAdjust")) == 2
+    assert abs(int(paras[1].getPropertyValue("ParaTopMargin")) - 500) <= 5
+    assert abs(int(paras[1].getPropertyValue("ParaBottomMargin")) - 600) <= 5
 
 
 @native_test
@@ -8984,3 +9015,31 @@ def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: 
         assert len(stops) == 1 and abs(stops[0][0] - 8000) <= 5 and stops[0][1] == "RIGHT", stops
         assert para.getPropertyValue("ParaWidows") == 4
         assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 500) <= 5
+
+    # 4. Recorded table-only header rewrite over two Header paragraphs must not touch the struck
+    # first paragraph when _drop_leftover_paragraph merges forward after the table.
+    hdr.setString("")
+    hcur = hdr.createTextCursor()
+    hcur.setPropertyValue("ParaStyleName", "Header")
+    hdr.insertString(hcur, "Company", False)
+    hdr.insertControlCharacter(hcur, PARAGRAPH_BREAK, False)
+    hcur.setPropertyValue("ParaStyleName", "Header")
+    hdr.insertString(hcur, "Address\tRight", False)
+    hparas = body_paragraphs(hdr)
+    html_import._set_para_prop(hparas[1], "ParaTabStops", (ts,))
+    hparas[1].setPropertyValue("ParaLeftMargin", 700)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        html_import.replace_xtext_with_html(
+            hdr, "<table><tr><td>Logo</td></tr></table>", model=doc
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    reject_all_changes(doc, ctx)
+    restored = [p for p in body_paragraphs(hdr) if p.getString()]
+    assert [p.getString() for p in restored] == ["Company", "Address\tRight"]
+    assert restored[0].getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+    assert restored[0].getPropertyState("ParaLeftMargin").value != "DIRECT_VALUE"
+    addr_stops = [(t.Position, t.Alignment.value) for t in restored[1].getPropertyValue("ParaTabStops")]
+    assert len(addr_stops) == 1 and abs(addr_stops[0][0] - 8000) <= 5 and addr_stops[0][1] == "RIGHT"
+    assert abs(int(restored[1].getPropertyValue("ParaLeftMargin")) - 700) <= 5
