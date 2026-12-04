@@ -24,7 +24,7 @@ import threading
 import time
 import zlib
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 # testing_runner imports tests.testing_utils while suites import
 # plugin.tests.testing_utils; alias both so keeper/pool state is shared.
@@ -1939,8 +1939,11 @@ class FakeUndoManager:
     """In-memory XUndoManager fake for unit tests.
 
     ``titles`` stores undo titles newest-first, matching LibreOffice's
-    ``getAllUndoActionTitles()``. Optional ``limit`` drops the oldest
-    entry (tail) when a closed group is pushed onto a full stack.
+    ``getAllUndoActionTitles()``. On an outermost ``enterUndoContext``,
+    optional ``limit`` drops the oldest entry (tail) if the stack is full,
+    and inserts the open group's title at index 0. An outermost
+    ``leaveUndoContext`` with ``drop_empty`` removes that index-0 entry when
+    nothing was recorded.
     """
 
     def __init__(
@@ -1981,21 +1984,21 @@ class FakeUndoManager:
             return
         if not self._ctx_stack:
             self._ctx_recorded = False
+            if self.limit is not None and len(self.titles) >= self.limit:
+                del self.titles[max(0, self.limit - 1) :]
+            self.titles.insert(0, title)
         self.entered.append(title)
         self._ctx_stack.append(title)
 
     def leaveUndoContext(self) -> None:
         if self.locked or not self._ctx_stack:
             return
-        title = self._ctx_stack.pop()
+        self._ctx_stack.pop()
         if not self._ctx_stack:
             recorded = self._ctx_recorded
             self._ctx_recorded = False
-            if self.drop_empty and not recorded:
-                return
-            self.titles.insert(0, title)
-            if self.limit is not None and len(self.titles) > self.limit:
-                del self.titles[self.limit :]
+            if self.drop_empty and not recorded and self.titles:
+                self.titles.pop(0)
 
     def undo(self) -> None:
         if self.undo_error is not None:
@@ -2006,6 +2009,18 @@ class FakeUndoManager:
 
     def clearRedo(self) -> None:
         return None
+
+
+def without_edit_review():
+    """Patch ``__import__`` so ``plugin.writer.edit_review`` raises ``ImportError``."""
+    real_import = __import__
+
+    def _blocked(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "plugin.writer.edit_review":
+            raise ImportError("No module named 'plugin.writer.edit_review'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    return patch("builtins.__import__", side_effect=_blocked)
 
 
 def fill_five_paragraphs(text: Any) -> list[Any]:

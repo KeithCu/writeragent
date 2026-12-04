@@ -367,8 +367,8 @@ Config keys: `last_python_script_name_writer`, `last_python_script_name_calc`, `
 | [`plugin/doc/udprops.py`](../../plugin/doc/udprops.py) | Document user-defined properties (session id, spill registry) |
 | [`plugin/doc/text_helpers.py`](../../plugin/doc/text_helpers.py) | Linebreaks, tracked-deletion reads, heading tree, document path |
 | [`plugin/doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) | Graphic export for Vision egress |
-| [`plugin/doc/compound_undo.py`](../../plugin/doc/compound_undo.py) | `WriterCompoundUndo` context manager, `UndoLock`, `add_undo_action`, `undo_titles` stack snapshot |
-| [`plugin/writer/html_import.py`](../../plugin/writer/html_import.py) | HTML import, replace, `insert_content_at_position` (one undo step; `UNDO_UNAVAILABLE` when undo is locked), `run_writer_mutation_with_optional_review` (returns `(value, recording)`). `review_authors` is `ImportError`-guarded (LibrePy applies HTML without split-author coloring) |
+| [`plugin/doc/compound_undo.py`](../../plugin/doc/compound_undo.py) | `WriterCompoundUndo` context manager, `UndoStepOrRollback` (rolls back a failed group even when the undo stack is full of entries with the same title), `UndoLock`, `add_undo_action`, `undo_titles` stack snapshot |
+| [`plugin/writer/html_import.py`](../../plugin/writer/html_import.py) | HTML import, replace, `insert_content_at_position` (one undo step; `UNDO_UNAVAILABLE` when undo is locked), `run_writer_mutation_with_optional_review` (wraps mutation in `UndoStepOrRollback` when `edit_review` is absent; returns `(value, recording)`). `review_authors` is `ImportError`-guarded (LibrePy applies HTML without split-author coloring) |
 | [`plugin/writer/xhtml_style_postprocess.py`](../../plugin/writer/xhtml_style_postprocess.py) | HTML post-process |
 | [`plugin/calc/bridge.py`](../../plugin/calc/bridge.py) | Active sheet / document access |
 | [`plugin/calc/address_utils.py`](../../plugin/calc/address_utils.py) | `index_to_column` for anchor cell |
@@ -1147,7 +1147,7 @@ Registered in [`trusted_action_registry.py`](../../plugin/scripting/trusted_acti
 |------|------|
 | [`calc/vision_egress.py`](../../plugin/calc/vision_egress.py) | Calc HTML / structured grid insert |
 | [`calc/rich_html.py`](../../plugin/calc/rich_html.py) | `insert_cell_html_rich` |
-| [`writer/html_import.py`](../../plugin/writer/html_import.py) | Writer HTML at cursor; `run_writer_mutation_with_optional_review` wraps insert in `EditReviewSession` when WriterAgent’s `edit_review` module is co-installed and returns `(value, recording)` (LibrePy alone applies directly and reads `RecordChanges`) |
+| [`writer/html_import.py`](../../plugin/writer/html_import.py) | Writer HTML at cursor; `run_writer_mutation_with_optional_review` wraps insert in `EditReviewSession` when WriterAgent’s `edit_review` module is co-installed and returns `(value, recording)` (LibrePy alone wraps the mutation in `UndoStepOrRollback` and reads `RecordChanges`) |
 | [`doc/visual_helpers.py`](../../plugin/doc/visual_helpers.py) | Export graphic to bytes |
 
 ### Settings / UI

@@ -15,7 +15,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.writer import review_authors
+from plugin.writer import html_import_styles, review_authors
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle
 from tests.writer.doc_builders import (
@@ -2677,6 +2677,7 @@ def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(c
     assert doc.getText().getString() == "Within forty days the Supplier shall deliver the Goods."
     assert "(formatting preserved)" not in res["message"], res
     assert "gone after Accept" not in res["message"], res
+    assert html_import_styles.REMAPPED_WARNING in res["message"], res
     bold_runs = []
     enum = body_paragraphs(doc.getText())[0].createEnumeration()
     while enum_has_more(enum):
@@ -2822,6 +2823,75 @@ def test_recorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_unrecorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
+    """With Track Changes off, replacing over another author's pending Format redline is refused (and skipped by all_matches), including value-cell resets."""
+    reset_body(doc, ctx, "Beta two plain text.", "Gamma two plain text.")
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "plain").setPropertyValue("CharWeight", 150.0)
+    before = list_redlines(doc)
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        dry = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text", dry_run=True, occurrence=0
+        )
+        assert dry["status"] == "ok", dry
+        assert dry["replaceable"][0].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry
+        assert dry["selected_match"].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry
+        assert "edit_refused" not in dry["replaceable"][1], dry
+
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text"
+        )
+        assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
+        assert list_redlines(doc) == before
+        assert body_texts(doc.getText()) == ["Beta two plain text.", "Gamma two plain text."]
+
+        many = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text", all_matches=True
+        )
+        assert many["status"] == "ok", many
+        assert many["replaced_count"] == 1, many
+        assert "formatting change" in many["message"], many
+        assert body_texts(doc.getText()) == ["Beta two plain text.", "Gamma two simple text."]
+
+    # Reject All still undoes Alice's pending bold.
+    reject_all_changes(doc, ctx)
+    assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
+
+    # Whole-cell value/formula reset also refuses another author's Format redline elsewhere in the cell.
+    tbl = doc.createInstance("com.sun.star.text.TextTable")
+    tbl.initialize(1, 1)
+    doc.getText().insertTextContent(doc.getText().getEnd(), tbl, False)
+    cell = tbl.getCellByName("A1")
+    cell.setValue(1234.0)
+    assert cell.getString() == "1234"
+    cur = cell.createTextCursor()
+    cur.gotoStart(False)
+    cur.goRight(2, True)
+    with recording_as(doc, ctx, "Alice"):
+        cur.setPropertyValue("CharWeight", 150.0)
+    cell_redlines = list_redlines(doc)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        val_res = ApplyDocumentContent().execute_safe(
+            tctx, target="search", old_content="34", content="99"
+        )
+    assert val_res["status"] == "error", val_res
+    assert val_res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", val_res
+    assert "rewrites the whole cell" in val_res["message"], val_res
+    assert "edit text outside" not in val_res["message"], val_res
+    assert cell.getString() == "1234"
+    assert list_redlines(doc) == cell_redlines
+    reject_all_changes(doc, ctx)
+    after_cur = cell.createTextCursor()
+    after_cur.gotoStart(False)
+    after_cur.goRight(2, True)
+    assert after_cur.getPropertyValue("CharWeight") == 100.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_replace_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
     """Over the agent's own pending Format redline the replace goes ahead and says Reject All keeps the formatting."""
     reset_body(doc, ctx, "Alpha one.", "Beta two plain text.")
@@ -2852,6 +2922,16 @@ def test_recorded_full_document_refuses_over_foreign_format_change_uno(ctx, doc)
     assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
     assert list_redlines(doc) == before
     assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        res_off = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx), target="full_document", content="<p>Replaced all.</p>"
+        )
+    assert res_off.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_off
+    assert list_redlines(doc) == before
+    assert body_texts(doc.getText()) == ["Alpha one.", "Beta two plain text."]
+
     reject_all_changes(doc, ctx)
     assert find_first(doc, "plain").getPropertyValue("CharWeight") == 100.0
 
@@ -5127,6 +5207,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
         res_val = tool.execute(tctx, target="search", old_content="500", content="600")
         assert res_val.get("status") == "ok", res_val
         assert "(formatting preserved)" not in res_val.get("message", ""), res_val
+        assert html_import_styles.CELL_RESET_WARNING in res_val.get("message", ""), res_val
 
         res_txt = tool.execute(tctx, target="search", old_content="plain", content="other")
         assert res_txt.get("status") == "ok", res_txt
@@ -5385,3 +5466,23 @@ def test_selection_write_over_formatted_table_is_refused_uno(ctx, doc):
         plain_wrote = apply_tool.execute(tctx, target="selection", content=plain_read["content"])
         assert plain_wrote.get("status") == "ok", plain_wrote
         assert doc.getTextTables().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_replace_unrestorable_field_span_refused_and_rolled_back_uno(ctx, doc):
+    """Search replace with an exported field span outside HEADER_FIELD_SPECS fails with FIELD_NOT_RESTORED and leaves body text unchanged."""
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        text.setString("Alpha target Omega")
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="target",
+            content='<span title="description">d</span>',
+        )
+        assert res.get("status") == "error", res
+        assert res.get("code") == "FIELD_NOT_RESTORED", res
+        assert text.getString() == "Alpha target Omega"

@@ -14,7 +14,7 @@ from plugin.writer.html_import import (
     insert_html_fragment_at_cursor,
     replace_xtext_with_html,
 )
-from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
+from plugin.tests.testing_utils import DisposedException, FakeUnoEnum, without_edit_review
 
 
 
@@ -2112,6 +2112,101 @@ def test_plan_paragraph_edits_aligns_across_objects_and_refuses_crossing():
     _assert_segment_edit(long_plan, p_long.segments[1], "x" * 3000 + "12.3 end")
 
 
+def test_plan_paragraph_edits_splits_bookmarked_paragraph_ops():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
+
+    toc_bm = MagicMock()
+    toc_bm.getName.return_value = "_Toc12345"
+    parsed = _parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=True),
+            _fake_portion("Text", "Section 1: "),
+            _fake_portion("Text", "IMPORTANT"),
+            _fake_portion("Text", " terms apply"),
+            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=False),
+        ],
+        ends_at_para_end=True,
+    )
+    rewritten = "Section 1.1: IMPORTANT terms apply now"
+    plan = _plan_paragraph_edits(parsed, rewritten)
+    assert len(plan.ops) == 2
+    bold_start, bold_end = len("Section 1: "), len("Section 1: IMPORTANT")
+    for op in plan.ops:
+        assert op.i2 <= bold_start or op.i1 >= bold_end
+    reconstructed = plan.parsed.text
+    for op in plan.ops:
+        reconstructed = reconstructed[: op.i1] + op.new_sub + reconstructed[op.i2 :]
+    assert reconstructed == rewritten
+
+    # Interior range bookmark: editing both ends splits into two ops around _Ref100 (the
+    # regression guard here — a single positional span would cross the bookmark and refuse);
+    # deleting the bookmarked text itself still refuses with OBJECT_IN_REPLACE_RANGE.
+    ref_bm = MagicMock()
+    ref_bm.getName.return_value = "_Ref100"
+    parsed_ref = _parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Text", "Section 1: "),
+            _fake_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=True),
+            _fake_portion("Text", "IMPORTANT"),
+            _fake_portion("Bookmark", "", Bookmark=ref_bm, IsCollapsed=False, IsStart=False),
+            _fake_portion("Text", " terms apply"),
+        ],
+        ends_at_para_end=True,
+    )
+    ref_plan = _plan_paragraph_edits(parsed_ref, rewritten)
+    assert len(ref_plan.ops) == 2
+    with pytest.raises(ToolExecutionError, match="_Ref100") as exc_info:
+        _plan_paragraph_edits(parsed_ref, "Section 1.1:  terms apply now")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    with pytest.raises(ToolExecutionError, match="_Ref100") as exc_info:
+        _plan_paragraph_edits(parsed_ref, "Replaced")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+
+def test_plan_paragraph_edits_per_op_bookmark_hazard_on_deleted_word():
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import _parse_paragraph, _plan_paragraph_edits
+
+    # Point bookmark at the start of a deleted word inside a multi-edit rewrite refuses because
+    # its own delete opcode would remove the mark, matching that deletion sent alone.
+    point_bm = MagicMock()
+    point_bm.getName.return_value = "_Hlk100"
+    parsed_point = _parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Text", "The "),
+            _fake_portion("Bookmark", "", Bookmark=point_bm, IsCollapsed=True, IsStart=True),
+            _fake_portion("Text", "big dog runs"),
+        ],
+        ends_at_para_end=True,
+    )
+    with pytest.raises(ToolExecutionError, match="_Hlk100") as exc_info:
+        _plan_paragraph_edits(parsed_point, "The dog runs fast")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+
+    # A whole-paragraph _Toc range bookmark keeps surviving text on the same rewrite and passes.
+    toc_bm = MagicMock()
+    toc_bm.getName.return_value = "_Toc200"
+    parsed_toc = _parse_paragraph(
+        MagicMock(),
+        [
+            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=True),
+            _fake_portion("Text", "The big dog runs"),
+            _fake_portion("Bookmark", "", Bookmark=toc_bm, IsCollapsed=False, IsStart=False),
+        ],
+        ends_at_para_end=True,
+    )
+    plan = _plan_paragraph_edits(parsed_toc, "The dog runs fast")
+    assert len(plan.ops) == 2
+    reconstructed = plan.parsed.text
+    for op in plan.ops:
+        reconstructed = reconstructed[: op.i1] + op.new_sub + reconstructed[op.i2 :]
+    assert reconstructed == "The dog runs fast"
+
+
 def test_replace_untracked_refuses_divergent_portion_and_preflights_multi_para():
     from unittest.mock import MagicMock, patch
     from plugin.framework.errors import ToolExecutionError
@@ -2218,25 +2313,64 @@ def test_replace_preserving_format_two_step_when_split_author_true_in_undo_conte
 
 def test_run_writer_mutation_with_optional_review_import_error():
     """LibrePy omits edit_review; helper must apply the mutation directly."""
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     from plugin.writer.html_import import run_writer_mutation_with_optional_review
 
     apply_fn = MagicMock(return_value="outcome")
-    real_import = __import__
-
-    def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "plugin.writer.edit_review":
-            raise ImportError("No module named 'plugin.writer.edit_review'")
-        return real_import(name, globals, locals, fromlist, level)
 
     with (
-        patch("builtins.__import__", side_effect=import_without_edit_review),
+        without_edit_review(),
         patch("plugin.writer.html_import.record_changes.is_recording_changes", side_effect=[False, True]),
     ):
         assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", False)
         assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", True)
     assert apply_fn.call_count == 2
+
+
+def test_run_writer_mutation_with_optional_review_import_error_rolls_back():
+    """LibrePy fallback wraps the write in UndoStepOrRollback so mid-write errors undo."""
+    from unittest.mock import MagicMock
+
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+
+    titles: list[str] = []
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.isUndoPossible.side_effect = lambda: bool(titles)
+    um.getAllUndoActionTitles.side_effect = lambda: tuple(titles)
+    um.enterUndoContext.side_effect = lambda title: titles.insert(0, title)
+    um.undo.side_effect = lambda: titles.pop(0)
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    def failing_apply():
+        raise ToolExecutionError("mid-write failure", code="WRITE_FAILED")
+
+    with without_edit_review():
+        with pytest.raises(ToolExecutionError) as exc_info:
+            run_writer_mutation_with_optional_review(doc, MagicMock(), failing_apply)
+
+    assert exc_info.value.code == "WRITE_FAILED"
+    assert um.enterUndoContext.call_count == 1
+    assert um.leaveUndoContext.call_count == 1
+    assert um.undo.call_count == 1
+    assert um.clearRedo.call_count == 1
+
+    locked_um = MagicMock()
+    locked_um.isLocked.return_value = True
+    locked_doc = MagicMock()
+    locked_doc.getUndoManager.return_value = locked_um
+    never_called = MagicMock()
+
+    with without_edit_review():
+        with pytest.raises(ToolExecutionError) as locked_exc:
+            run_writer_mutation_with_optional_review(locked_doc, MagicMock(), never_called)
+
+    assert locked_exc.value.code == "UNDO_UNAVAILABLE"
+    never_called.assert_not_called()
 
 
 @contextmanager

@@ -62,19 +62,25 @@ class _MockUndoManager:
         self.left = False
         self.locked = False
         self.titles: list[str] = []
+        self._open = False
+        self._current_title = ""
 
     def isLocked(self) -> bool:
         return self.locked
 
+    def isUndoPossible(self) -> bool:
+        return not self._open and bool(self.titles)
+
     def enterUndoContext(self, title: str) -> None:
         self.entered = True
+        self._open = True
         self._current_title = title
 
     def leaveUndoContext(self) -> None:
         self.left = True
-        if hasattr(self, "_current_title"):
+        if self._open:
             self.titles.insert(0, self._current_title)
-            del self._current_title
+            self._open = False
 
     def getAllUndoActionTitles(self):
         return tuple(self.titles)

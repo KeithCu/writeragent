@@ -52,6 +52,7 @@ from plugin.framework.log_redaction import (
     RedactingFormatter,
     is_secret_key,
     redact_url_credentials_in_text,
+    strip_url_credentials,
 )
 from plugin.framework.process_global import process_global
 from plugin.framework import config
@@ -331,9 +332,15 @@ def redact_sensitive_payload_for_log(obj: Any) -> Any:
     return out
 
 
-def format_tool_args_for_thinking(args: Any) -> str:
-    """Format tool arguments for the thinking pane with secret keys and URL credentials redacted."""
-    return redact_url_credentials_in_text(str(redact_sensitive_payload_for_log(args)))
+def format_tool_args_for_thinking(args: Any, *, full_urls: bool = False) -> str:
+    """Format tool arguments for the thinking pane with secret keys and URL credentials redacted.
+
+    By default, http(s)/ws(s) URLs also have their paths and queries masked. Pass
+    ``full_urls=True`` to keep host, path, and ordinary query parameters while still
+    stripping userinfo and credential query values.
+    """
+    text = str(redact_sensitive_payload_for_log(args))
+    return strip_url_credentials(text) if full_urls else redact_url_credentials_in_text(text)
 
 
 def get_debug_log_path() -> str | None:

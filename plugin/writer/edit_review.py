@@ -58,6 +58,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.compound_undo import (
+    AGENT_EDIT_UNDO_TITLE,
     UndoLock,
     UndoStepOrRollback,
     WriterCompoundUndo,
@@ -80,6 +81,7 @@ from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import (
     DocumentDisposedError,
     WriterAgentException,
+    append_warnings,
     document_is_disposed,
     reraise_if_disposed,
     uno_read,
@@ -203,6 +205,13 @@ def flag_style_unreviewed(result: dict[str, Any], doc: Any | None = None) -> Non
         return
     if edit_is_recorded(doc) if doc is not None else review_recording_enabled():
         result["style_unreviewed"] = True
+
+
+def flag_unrejectable_style(result: dict[str, Any], warning: str) -> None:
+    """Flag a successful edit whose formatting change can no longer be rejected and add *warning*."""
+    if result.get("status") == "ok":
+        result["style_unreviewed"] = True
+        append_warnings(result, [warning])
 
 
 def flag_tracked(result: dict[str, Any]) -> None:
@@ -692,7 +701,7 @@ class EditReviewSession:
         cannot be entered, raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` before
         *apply_fn* runs, so the edit never lands without an undo step.
         """
-        with UndoStepOrRollback(self.doc, _AGENT_EDIT_UNDO_TITLE, what="this edit"):
+        with UndoStepOrRollback(self.doc, AGENT_EDIT_UNDO_TITLE, what="this edit"):
             if not self._active:
                 # The user's own Track Changes recording still makes redlines; note them so
                 # left_tracked_changes can report the edit whatever the review mode.
@@ -1231,12 +1240,9 @@ def next_surgical_undo_title() -> str:
     return "%s#%d" % (_SURGICAL_UNDO_TITLE, next(_surgical_batch_counter))
 
 
-_AGENT_EDIT_UNDO_TITLE = "WriterAgent edit"
-
-
 def next_agent_edit_undo_title() -> str:
     """A process-unique grouped-undo title for one HTML/import edit (shares the monotonic counter)."""
-    return "%s#%d" % (_AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
+    return "%s#%d" % (AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
 
 
 def run_in_undo_group(
@@ -1246,6 +1252,7 @@ def run_in_undo_group(
     *,
     enter_session: bool = True,
     what: str = "this content edit",
+    title: str | None = None,
 ) -> Any:
     """Run *fn* inside one compound undo group, refusing when undo is unavailable.
 
@@ -1264,7 +1271,7 @@ def run_in_undo_group(
 
     outcome = commit_or_rollback(
         doc,
-        next_agent_edit_undo_title(),
+        next_agent_edit_undo_title() if title is None else title,
         do_mutate,
         what=what,
         session=session,
@@ -1434,9 +1441,11 @@ def record_preserve_replace(
             outcome_fmt = html_import_styles.FORMATTING_FLATTENED
         else:
             outcome_fmt = html_import_styles.FORMATTING_REMAPPED
+        wrote: Any = True
         if split_author:
             def do_mutate() -> None:
-                session.record_mutation(
+                nonlocal wrote
+                wrote = session.record_mutation(
                     lambda: replace_preserving_format(
                         doc, found, new_text,
                         in_undo_context=True, split_author=split_author),
@@ -1451,11 +1460,13 @@ def record_preserve_replace(
 
             outcome.raise_failure()
         else:
-            session.record_mutation(
+            wrote = session.record_mutation(
                 lambda: replace_preserving_format(
                     doc, found, new_text,
                     in_undo_context=False, split_author=split_author),
                 original_preview=_preview(old_vis), proposed_preview=_preview(new_text))
+        if wrote is False:
+            return html_import_styles.FORMATTING_UNCHANGED
         return outcome_fmt
 
     result = _visible_sub_edits(

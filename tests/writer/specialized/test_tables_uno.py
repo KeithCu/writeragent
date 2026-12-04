@@ -10,11 +10,13 @@ import tempfile
 
 import uno  # noqa: F401
 
-from plugin.doc.text_helpers import normalize_linebreaks
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.uno_context import enum_has_more
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
+from plugin.writer import html_import_styles, review_authors
+from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.tables import (
     ManageTableStructure,
     TableDelete,
@@ -1751,6 +1753,7 @@ def test_table_set_cell_formula_cell_becomes_text_uno(ctx, doc):
     res = TableSetCell().execute_safe(tool_ctx, name="FormulaTable", cell="A3", text="999")
     assert res["status"] == "ok", res
     assert a3.getFormula() == ""
+    assert html_import_styles.CELL_RESET_WARNING.strip() in res.get("warnings", []), res
 
     table.getCellByName("A1").setValue(150)
     assert a3.getString() == "999"
@@ -2344,6 +2347,13 @@ def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
         assert res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res
         assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
 
+    with _review_mode(doc, "off"):
+        res_off = TableSetCell().execute_safe(tool_ctx, name="T1", cell="B1", text="new text")
+        assert res_off.get("status") == "error", res_off
+        assert res_off.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_off
+        assert b1.getString() == "b1"
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
     reject_all_changes(doc, ctx)
     assert b1.getString() == "b1"
     after_cur = b1.createTextCursor()
@@ -2352,6 +2362,27 @@ def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
         before_weight,
         after_cur.getPropertyValue("CharWeight"),
     )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
+    """Over the agent's own pending Format redline, table_set_cell goes ahead with style_unreviewed and a warning."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "OwnFmt", 1, 1, {"A1": "b1 old"})
+    cell = tbl.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoEnd(False)
+    cur.goLeft(3, True)
+    assert cur.getString() == "old"
+    with recording_as(doc, ctx, review_authors.INSERT_AUTHOR):
+        cur.setPropertyValue("CharWeight", 150.0)
+
+    with _review_mode(doc, "record"):
+        res = TableSetCell().execute_safe(tool_ctx, name="OwnFmt", cell="A1", text="b1 new")
+    assert res.get("status") == "ok", res
+    assert res.get("style_unreviewed") is True, res
+    assert OWN_FORMAT_CHANGE_WARNING in res.get("warnings", []), res
 
 
 @native_test
@@ -2878,7 +2909,7 @@ def test_recorded_set_cell_leaves_line_with_others_deletion_alone_uno(ctx, doc):
         assert res.get("tracked") is True, res
 
     redlines = list_redlines(doc)
-    assert len(redlines) == 3, redlines
+    assert len(redlines) == 2, redlines
     assert sum(1 for r in redlines if r["RedlineAuthor"] == "Alice") == 1, redlines
 
     para0 = _cell_paras(cell)[0]
@@ -2902,3 +2933,191 @@ def test_recorded_set_cell_leaves_line_with_others_deletion_alone_uno(ctx, doc):
         assert res.get("tracked") is True, res
     reject_all_changes(doc, ctx)
     assert [p.getString() for p in _cell_paras(cell)] == ["Keep GONE line", "Second"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_changed_line_with_others_deletion_edits_surgically_uno(ctx, doc):
+    """A recorded multi-line table_set_cell edits a changed line surgically so another author's pending deletion on that line stays untouched."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    def _cell_paras(cell):
+        out = []
+        enum = cell.createEnumeration()
+        while enum_has_more(enum):
+            out.append(enum.nextElement())
+        return out
+
+    def _seed(name):
+        doc.setPropertyValue("RecordChanges", False)
+        tables = doc.getTextTables()
+        while tables.getCount() > 0:
+            tables.getByIndex(0).dispose()
+        doc.getText().setString("")
+        tbl = insert_named_table(doc, name, 1, 1)
+        cell = tbl.getCellByName("A1")
+        cur = cell.createTextCursor()
+        cell.insertString(cur, "Keep GONE alpha beta", False)
+        cur.gotoEnd(False)
+        cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cell.insertString(cur, "Second", False)
+        strike_substring(doc, cell, "GONE ", ctx=ctx, author="Alice")
+        return cell
+
+    cell = _seed("SurgLine")
+    with _review_mode(doc, "user"):
+        res = TableSetCell().execute_safe(
+            tool_ctx, name="SurgLine", cell="A1", text="Keep alpha GAMMA\nSecond"
+        )
+        assert res.get("status") == "ok", res
+        assert res.get("tracked") is True, res
+
+    redlines = list_redlines(doc)
+    alice_del = [r for r in redlines if r["RedlineAuthor"] == "Alice"]
+    other = [r for r in redlines if r["RedlineAuthor"] != "Alice"]
+    assert len(alice_del) == 1 and alice_del[0]["type"] == "Delete", redlines
+    # Only "beta" -> "GAMMA" was changed surgically; "Keep alpha " was not rewritten.
+    assert sorted(r["type"] for r in other) == ["Delete", "Insert"], redlines
+    accept_all_changes(doc, ctx)
+    assert [p.getString() for p in _cell_paras(cell)] == ["Keep alpha GAMMA", "Second"]
+
+    cell = _seed("SurgLine")
+    with _review_mode(doc, "user"):
+        res = TableSetCell().execute_safe(
+            tool_ctx, name="SurgLine", cell="A1", text="Keep alpha GAMMA\nSecond"
+        )
+        assert res.get("status") == "ok", res
+    reject_all_changes(doc, ctx)
+    assert [p.getString() for p in _cell_paras(cell)] == ["Keep GONE alpha beta", "Second"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_multiline_set_cell_all_struck_refuses_pending_deletion_uno(ctx, doc):
+    """Recorded multi-line table_set_cell raises CELL_TEXT_IS_PENDING_DELETION when no line is written because raw text matches."""
+    tbl = insert_named_table(doc, "StruckMulti", 1, 1)
+    cell = tbl.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cell.insertString(cur, "Keep", False)
+    cur.gotoEnd(False)
+    cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cell.insertString(cur, "ee4", False)
+    strike_substring(doc, cell, "ee4", ctx=ctx, author="Alice")
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    with _review_mode(doc, "record"):
+        res = TableSetCell().execute_safe(tool_ctx, name="StruckMulti", cell="A1", text="Keep\nee4")
+    assert res["status"] == "error", res
+    assert res.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_partly_struck_line_refuses_pending_deletion_uno(ctx, doc):
+    """Re-sending a partly struck single-line or multi-line cell while recording refuses CELL_TEXT_IS_PENDING_DELETION instead of inserting a duplicate."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    # Single-line cell: "100 " is Alice's pending deletion inside "Pay 100 dollars".
+    tbl1 = insert_named_table(doc, "PartStruck1", 1, 1, {"A1": "Pay 100 dollars"})
+    strike_substring(doc, tbl1.getCellByName("A1"), "100 ", ctx=ctx, author="Alice")
+    before_single = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res_single = TableSetCell().execute_safe(
+            tool_ctx, name="PartStruck1", cell="A1", text="Pay 100 dollars"
+        )
+    assert res_single["status"] == "error", res_single
+    assert res_single.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res_single
+    assert list_redlines(doc) == before_single
+
+    # Multi-line cell: line 0 unchanged, line 1 has Alice's partial deletion "100 ".
+    tbl2 = insert_named_table(doc, "PartStruck2", 1, 1)
+    cell2 = tbl2.getCellByName("A1")
+    cur = cell2.createTextCursor()
+    cell2.insertString(cur, "Keep", False)
+    cur.gotoEnd(False)
+    cell2.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cell2.insertString(cur, "Pay 100 dollars", False)
+    strike_substring(doc, cell2, "100 ", ctx=ctx, author="Alice")
+    before_multi = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res_multi = TableSetCell().execute_safe(
+            tool_ctx, name="PartStruck2", cell="A1", text="Keep\nPay 100 dollars"
+        )
+    assert res_multi["status"] == "error", res_multi
+    assert res_multi.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res_multi
+    assert list_redlines(doc) == before_multi
+
+    # Mixed multi-line cell: line 0 has Alice's partial deletion "100 ", line 1 differs normally.
+    tbl3 = insert_named_table(doc, "PartStruck3", 1, 1)
+    cell3 = tbl3.getCellByName("A1")
+    cur3 = cell3.createTextCursor()
+    cell3.insertString(cur3, "Pay 100 dollars", False)
+    cur3.gotoEnd(False)
+    cell3.insertControlCharacter(cur3, PARAGRAPH_BREAK, False)
+    cell3.insertString(cur3, "Second", False)
+    strike_substring(doc, cell3, "100 ", ctx=ctx, author="Alice")
+    before_mixed = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res_mixed = TableSetCell().execute_safe(
+            tool_ctx, name="PartStruck3", cell="A1", text="Pay 100 dollars\nSecond changed"
+        )
+    assert res_mixed["status"] == "error", res_mixed
+    assert res_mixed.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res_mixed
+    assert list_redlines(doc) == before_mixed
+    assert [p.getString() for p in iter_elements(cell3.createEnumeration())] == [
+        "Pay 100 dollars",
+        "Second",
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_table_set_cell_mixed_format_reports_remapped_and_flattened_uno(ctx, doc):
+    """Single-paragraph mixed-format cells keep formatting on surgical edits and report remapped/flattened on full rewrites."""
+
+    def _seed(name):
+        doc.setPropertyValue("RecordChanges", False)
+        tables = doc.getTextTables()
+        while tables.getCount() > 0:
+            tables.getByIndex(0).dispose()
+        doc.getText().setString("")
+        tbl = insert_named_table(doc, name, 1, 1)
+        cell = tbl.getCellByName("A1")
+        cur = cell.createTextCursor()
+        cell.insertString(cur, "Fee: ", False)
+        cur.gotoEnd(False)
+        cur.setPropertyValue("CharWeight", 150.0)
+        cell.insertString(cur, "100", False)
+        cur.gotoEnd(False)
+        cur.setPropertyValue("CharWeight", 100.0)
+        cell.insertString(cur, " due", False)
+        return cell
+
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    # Surgical untracked edit keeps formatting without warning.
+    cell = _seed("MixedCell")
+    with _review_mode(doc, "off"):
+        res_surg = TableSetCell().execute_safe(tool_ctx, name="MixedCell", cell="A1", text="Fee: 200 due")
+    assert res_surg["status"] == "ok", res_surg
+    assert "warnings" not in res_surg, res_surg
+    assert any(text == "200" and weight == 150.0 for text, weight, _url in _cell_portions(cell))
+
+    # Full untracked rewrite over mixed runs reports REMAPPED_WARNING.
+    _seed("MixedCell")
+    with _review_mode(doc, "off"):
+        res_remap = TableSetCell().execute_safe(
+            tool_ctx, name="MixedCell", cell="A1", text="Completely different text here"
+        )
+    assert res_remap["status"] == "ok", res_remap
+    assert html_import_styles.REMAPPED_WARNING.strip() in res_remap.get("warnings", []), res_remap
+
+    # Full recorded rewrite over mixed runs reports FLATTENED_WARNING.
+    _seed("MixedCell")
+    with _review_mode(doc, "record"):
+        res_flat = TableSetCell().execute_safe(
+            tool_ctx, name="MixedCell", cell="A1", text="Completely different text here"
+        )
+    assert res_flat["status"] == "ok", res_flat
+    assert res_flat.get("tracked") is True, res_flat
+    assert html_import_styles.FLATTENED_WARNING.strip() in res_flat.get("warnings", []), res_flat
