@@ -14,6 +14,7 @@ from plugin.framework.log_redaction import (
     redact_secret_pairs_in_text,
     redact_urls_in_text,
     register_known_secret,
+    strip_url_credentials,
 )
 
 
@@ -274,6 +275,15 @@ def _format_with_arbitrary_logger(logger_name: str, msg: str, *args: Any, exc_in
         logger.removeHandler(handler)
         logger.setLevel(prev_level)
         logger.propagate = prev_propagate
+
+
+def test_strip_url_credentials() -> None:
+    assert (
+        strip_url_credentials("https://u:p@a.com/x/AbCdEf1234567890XyZ?key=k1&page=2")
+        == "https://a.com/x/AbCdEf1234567890XyZ?key=<redacted>&page=2"
+    )
+    assert strip_url_credentials("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert strip_url_credentials("") == ""
 
 
 def test_redacting_formatter_masks_urls_on_arbitrary_loggers() -> None:

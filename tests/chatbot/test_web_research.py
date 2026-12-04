@@ -268,7 +268,10 @@ def test_web_research_tool_call_handler_shows_url_masks_secret_keys():
             tool_call_handler(
                 ToolCall(
                     name="visit_webpage",
-                    arguments={"url": "https://example.com/docs?token=tok-web-secret", "api_key": "supersecret123"},
+                    arguments={
+                        "url": "https://user:pw-web-secret@example.com/docs?token=tok-web-secret&page=2",
+                        "api_key": "supersecret123",
+                    },
                     id="t1",
                 )
             )
@@ -284,8 +287,10 @@ def test_web_research_tool_call_handler_shows_url_masks_secret_keys():
 
     joined = "".join(thinking_lines)
     assert "Running tool: visit_webpage with " in joined
+    assert "pw-web-secret" not in joined
+    assert "tok-web-secret" not in joined
     assert "supersecret123" not in joined
-    assert "https://example.com/docs?token=tok-web-secret" in joined
+    assert "https://example.com/docs?token=<redacted>&page=2" in joined
     assert "'api_key': '<redacted>'" in joined
 
 

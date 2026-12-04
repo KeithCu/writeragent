@@ -350,16 +350,33 @@ def _mask_query_credential(match: re.Match[str]) -> str:
     return match.group(0)
 
 
+def _strip_url_userinfo(text: str) -> str:
+    if "://" in text:
+        return _SCHEME_USERINFO_RE.sub(r"\1", text)
+    return text
+
+
+def _mask_query_credentials(text: str) -> str:
+    if "?" in text or "&" in text:
+        return _QUERY_CREDENTIAL_RE.sub(_mask_query_credential, text)
+    return text
+
+
 def redact_url_credentials_in_text(text: str) -> str:
     """Strip userinfo from any scheme URL, mask http(s)/ws(s) path/query, and mask credential query params."""
     if not text:
         return text
+    text = _strip_url_userinfo(text)
     if "://" in text:
-        text = _SCHEME_USERINFO_RE.sub(r"\1", text)
         text = _SCHEME_URL_RE.sub(_mask_scheme_url, text)
-    if "?" in text or "&" in text:
-        text = _QUERY_CREDENTIAL_RE.sub(_mask_query_credential, text)
-    return text
+    return _mask_query_credentials(text)
+
+
+def strip_url_credentials(text: str) -> str:
+    """Strip userinfo from scheme URLs and mask credential query values; host, path and other query parameters stay."""
+    if not text:
+        return text
+    return _mask_query_credentials(_strip_url_userinfo(text))
 
 
 def register_known_secret(secret: str | None) -> None:

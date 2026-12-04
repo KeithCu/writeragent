@@ -17,7 +17,7 @@ Deferred framework, keystore, redaction, chat, MCP, OCR, vision, and logging ite
 
 - Keystore: backend detection on the UI thread with a hung D-Bus service [2570]; a tiny read-then-`is_locked` race [2589]; a headed check with a locked keyring [2590].
 - Redaction: JSON-escaped and percent-encoded spellings of a known secret [2630]; a numeric password prefix before a raw `/` [2645]; `_full_url_for_request_path` can leak part of an endpoint password that contains a slash if such a URL is accepted (`FU-SECRET-LOGS-7`); the CORS forbidden-`Host` line [2628]; whether the venv worker ever receives a key [2629].
-- Mask only credential query parameters in the thinking pane [3123].
+- Mask only credential query parameters in the thinking pane [3123]: `visit_webpage` thinking lines now show the full URL with userinfo stripped and only credential query parameters masked (`strip_url_credentials` via `format_tool_args_for_thinking(full_urls=True)`), while other tools still get full path/query masking.
 
 ## Chat, MCP, and tool loop
 
