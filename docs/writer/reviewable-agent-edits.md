@@ -192,14 +192,17 @@ no document state that needs releasing when an edit raises or completes.
   `WriterAgent` (not `WriterAgent (deletions)`). When the user records changes with review off,
   the link redlines are still authored `WriterAgent` so they do not merge with the user's own
   redlines across a paragraph mark.
-* A recorded plain-text or inline replace whose matched text starts or ends where a range
-  bookmark starts or ends (a Word `_Ref…` heading or clause target, for example) re-creates
-  that bookmark over the struck old text plus the new text
-  (`html_import._extend_bookmarks_over_insert`), because LibreOffice never grows a bookmark
-  over text inserted at its edge. Accept All leaves it on the new text and Reject All on the
-  old text, so cross-references keep working. Block replaces (`<p>`, `<h1>`, lists,
-  `full_document`) do not yet: the struck and new paragraphs are separate, and a bookmark over
-  both would start in the previous paragraph after Accept All. LibreOffice's own
+* A recorded plain-text, inline, or block replace (`<p>`, `<h1>`, lists, partial blocks,
+  `full_document`, headers/footers, and selection replaces) whose replaced range overlaps a range
+  bookmark without strictly lying inside it (for example a Word `_Ref…` heading or clause target,
+  or an inner bookmark inside a rewritten clause) re-creates that bookmark over the struck old
+  text plus the new text (`html_import._extend_bookmarks_over_insert`), because LibreOffice never
+  grows a bookmark over text inserted at its edge and deletes a bookmark wholly inside a tracked
+  deletion on Accept All. For whole-paragraph block replaces carrying a range bookmark,
+  `_replace_whole_paragraphs` prefers the `"following"` deletion shape (new paragraph before the
+  struck one, falling back to `"text"`) so Accept All leaves the bookmark starting on the new
+  paragraph (with its end spilling to the start of the following paragraph) and `GetReference`
+  fields keep working; Reject All in-session restores the old text. LibreOffice's own
   `__RefHeading__`/`__RefNumPara__` marks are left alone.
 
 **Agent identity:** `tracking_manage` refuses any redline authored by `WriterAgent` or
@@ -240,15 +243,17 @@ boundaries outside the changed words do not move:
   link only when the whole range shares one URL. Whole-paragraph block replaces
   (whether Track Changes is recording or not)
   are owned by `_replace_whole_paragraphs`, which while recording chooses one of three deletion shapes:
-  (1) when an untracked paragraph break precedes the range in the same section and the replacement
+  (1) when an untracked paragraph break precedes the range in the same section, the replacement
   does not end with a table (a trailing table leaves a leftover empty paragraph that
   `_drop_leftover_paragraph` must merge forward into the struck paragraph rather than a live
-  follower), it deletes that break plus the old text (`¶old`), restores the struck paragraph's style,
-  direct properties, numbering, and whole-range character properties untracked, and opens the import
-  paragraph after the struck text (leaving struck text first, then new blocks while pending); (2)
-  when ``"previous"`` is unavailable or the replacement ends with a table, the follower does not
-  start a new page, and no pending redline overlaps the paragraph, it falls back to deleting across
-  the following break (`old¶`) and imports before the struck text; (3) otherwise it deletes only the
+  follower), and the range carries no range bookmark to preserve, it deletes that break plus the
+  old text (`¶old`), restores the struck paragraph's style, direct properties, numbering, and
+  whole-range character properties untracked, and opens the import paragraph after the struck text
+  (leaving struck text first, then new blocks while pending); (2) when ``"previous"`` is
+  unavailable, the replacement ends with a table, or the range carries a range bookmark, the
+  follower is in the same section and does not start a new page, and no pending redline overlaps
+  the paragraph, it falls back to deleting across the following break (`old¶`) and imports before
+  the struck text; (3) otherwise it deletes only the
   text, leaving one empty paragraph (keeping its numbering) after Accept. In all cases, direct
   numbering and `NumberingIsNumber` are restored untracked after the split (for `"following"` and
   `"text"`, and on the import target when keeping layout), direct character formatting is reset on

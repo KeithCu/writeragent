@@ -1908,10 +1908,9 @@ def prepare_bookmarks_for_import(
 
     Names in *struck_bookmarks* (Track Changes on, still sitting on the struck old text of the
     replaced block) are stripped silently so LibreOffice does not mint ``… Copy 1`` without
-    warning that they exist elsewhere. An inline replace then extends such a bookmark over the
-    new text when it starts or ends with the replaced range
-    (``html_import._extend_bookmarks_over_insert``); after a block replace the new text carries
-    no bookmark and Accept All drops the old one with the deleted text.
+    warning that they exist elsewhere. Plain, inline, and block recorded replaces then extend
+    each surviving overlapping range bookmark over the inserted text
+    (``html_import._extend_bookmarks_over_insert``) so Accept All keeps cross-references working.
     """
     if not html:
         return PreparedBookmarks(html, [], [])
