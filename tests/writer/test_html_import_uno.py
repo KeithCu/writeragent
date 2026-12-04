@@ -8598,3 +8598,80 @@ def test_bookmarked_heading_rewrite_keeps_bold_and_italic_uno(ctx: Any, doc: Any
 
     _run_case("_Toc12345")
     _run_case(None)
+
+
+@native_test
+@with_native_doc("writer")
+def test_style_fill_not_stamped_or_made_direct_on_block_replace_uno(ctx, doc):
+    """Style-borne paragraph fill is not made direct on struck paragraphs or stamped onto imported blocks."""
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    if not fam.hasByName("FillProbe"):
+        style = doc.createInstance("com.sun.star.style.ParagraphStyle")
+        fam.insertByName("FillProbe", style)
+    fam.getByName("FillProbe").setPropertyValue("ParaBackColor", 0xFFEE00)
+
+    text = doc.getText()
+    tool = ApplyDocumentContent()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _seed() -> None:
+        seed_styled_body(
+            doc,
+            [
+                ("Standard", "Lead one"),
+                ("FillProbe", "Mid two"),
+                ("FillProbe", "Tail three"),
+                ("Standard", "After four"),
+            ],
+        )
+
+    def _body_paras() -> list[Any]:
+        paras: list[Any] = []
+        enum = text.createEnumeration()
+        while enum_has_more(enum):
+            el = enum.nextElement()
+            if el.supportsService("com.sun.star.text.Paragraph"):
+                paras.append(el)
+        return paras
+
+    # Recorded partial block replace: struck FillProbe paragraphs keep style-inherited fill,
+    # and imported paragraphs do not inherit FillProbe's fill as direct formatting.
+    _seed()
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content="one\nMid two\nTail three",
+            content="<p>NEW A</p><p>NEW M</p><p>NEW B</p>",
+        )
+        assert res.get("status") == "ok", res
+
+        by_text = {str(p.getString() or ""): p for p in _body_paras()}
+        mid = by_text["Mid two"]
+        assert mid.getPropertyState("FillStyle").value == "DEFAULT_VALUE"
+        assert mid.getPropertyValue("ParaBackColor") == 0xFFEE00
+        assert mid.getPropertyValue("ParaStyleName") == "FillProbe"
+
+        for name in ("NEW M", "NEW B"):
+            assert by_text[name].getPropertyValue("FillStyle").value == "NONE", name
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    accept_all_changes(doc, ctx)
+    by_text_accepted = {str(p.getString() or ""): p for p in _body_paras()}
+    for name in ("NEW M", "NEW B"):
+        assert by_text_accepted[name].getPropertyValue("FillStyle").value == "NONE", name
+
+    # Untracked partial block replace inside a FillProbe paragraph: imported blocks have no fill.
+    _seed()
+    res_untracked = tool.execute(
+        tctx,
+        target="search",
+        old_content="two",
+        content="<p>NEW A</p><p>NEW M</p><p>NEW B</p>",
+    )
+    assert res_untracked.get("status") == "ok", res_untracked
+    by_text_untracked = {str(p.getString() or ""): p for p in _body_paras()}
+    for name in ("NEW M", "NEW B"):
+        assert by_text_untracked[name].getPropertyValue("FillStyle").value == "NONE", name

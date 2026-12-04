@@ -2186,6 +2186,7 @@ _STAMPED_STYLE_PROPS = (
     "ParaTopMargin",
     "ParaBottomMargin",
     "ParaLineSpacing",
+    "ParaBackColor",
 )
 
 
@@ -3361,8 +3362,9 @@ def _direct_para_values(para: Any, names: Sequence[str]) -> dict[str, Any]:
     names = tuple(names)
     direct = tuple(n for n, st in zip(names, para.getPropertyStates(names)) if st.value == "DIRECT_VALUE")
     kept = dict(zip(direct, para.getPropertyValues(direct))) if direct else {}
-    # Solid fill lives in XATTR_FILL* (see set_paragraph_background); store it once under ParaBackColor.
-    if para.getPropertyValue("FillStyle").value == "SOLID":
+    # A direct solid fill lives in XATTR_FILL* (see set_paragraph_background) and is stored once
+    # under ParaBackColor; a style-inherited fill is not captured.
+    if "ParaBackColor" in kept and para.getPropertyValue("FillStyle").value == "SOLID":
         kept["ParaBackColor"] = para.getPropertyValue("FillColor")
     return kept
 
@@ -3797,17 +3799,14 @@ def _snapshot_struck_paragraphs(
         paras = paras[1:]
     if not paras:
         return ()
-    if first_fmt is not None:
-        return (
-            (paras[0], first_fmt),
-            *(
-                (p, _paragraph_format(text_obj.createTextCursorByRange(p.getStart())))
-                for p in paras[1:]
-            ),
-        )
     return tuple(
-        (p, _paragraph_format(text_obj.createTextCursorByRange(p.getStart())))
-        for p in paras
+        (
+            p,
+            first_fmt
+            if idx == 0 and first_fmt is not None
+            else _paragraph_format(text_obj.createTextCursorByRange(p.getStart())),
+        )
+        for idx, p in enumerate(paras)
     )
 
 
@@ -3857,17 +3856,9 @@ def _restore_struck_paragraphs(
     for orig_para, fmt in snapshots:
         if not orig_para.hasElements():
             continue
-        try:
-            orig_start = orig_para.getStart()
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            continue
+        orig_start = orig_para.getStart()
         while live_idx < len(live_paras):
-            try:
-                cmp = text_obj.compareRegionStarts(orig_start, live_starts[live_idx])
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                break
+            cmp = text_obj.compareRegionStarts(orig_start, live_starts[live_idx])
             if cmp == 0:
                 pairs.append((live_paras[live_idx], fmt))
                 live_idx += 1

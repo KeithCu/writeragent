@@ -1711,6 +1711,7 @@ def test_recorded_partial_block_replace_across_pending_insertion_keeps_clause_nu
         # Edit 2: partial block replace from mid-"C one alpha" across "Pending clause" to "C three end".
         by_para = {str(el.getString() or ""): el for el in _iter_body_para_elements(doc)}
         assert "Pending clause" in by_para, list(by_para)
+        pending_para = by_para["Pending clause"]
         sel = text.createTextCursorByRange(by_para["C one alpha"].getStart())
         sel.goRight(len("C one "), False)
         sel.gotoRange(by_para["C three end"].getEnd(), True)
@@ -1721,6 +1722,7 @@ def test_recorded_partial_block_replace_across_pending_insertion_keeps_clause_nu
             content="<p>NEW A</p><p>NEW B</p>",
         )
         assert res_edit2.get("status") == "ok", res_edit2
+        assert not pending_para.hasElements(), "edit 2 should physically remove the pending insertion"
 
         pending_by_text = {row[0]: row for row in _list_rows(doc, "C ")}
         assert pending_by_text["C two middle"] == ("C two middle", 1, False, "1."), pending_by_text
