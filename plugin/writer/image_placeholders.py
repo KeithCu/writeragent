@@ -34,7 +34,7 @@ from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
 from .record_changes import is_recording_changes, record_changes, redline_kinds_covering, redline_spans
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 log = logging.getLogger("writeragent.writer")
 
@@ -88,6 +88,10 @@ _FLOATING_MATH_RE = re.compile(
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 _BLOCK_TAG_RE = re.compile(
     r"</?(?:p|div|li|tr|td|th|h[1-6]|br|hr|table|ul|ol|blockquote|pre)\b[^>]*>",
+    re.IGNORECASE,
+)
+_AT_PARA_BOUNDARY_RE = re.compile(
+    r'<span\b[^>]*\bclass="odfLiEnd"[^>]*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|table|ul|ol|blockquote|pre)\b[^>]*>',
     re.IGNORECASE,
 )
 
@@ -777,6 +781,29 @@ def _matching_tag_end(html: str, tag: str, start_pos: int, depth: int) -> int | 
     return None
 
 
+def _move_at_paragraph_markers(html: str, markers: Sequence[str]) -> str:
+    """Move AT_PARAGRAPH frame markers past their paragraph text to the block end.
+
+    XHTML exports floating frames at the start of their host paragraph. Deleting a
+    marker at offset 0 of a newly inserted paragraph splits LibreOffice's Insert
+    redline across the preceding paragraph break, so Reject All joins the emptied
+    paragraph into its predecessor and moves the pasted frame instead of deleting
+    it. Placing the marker at the paragraph end keeps the Insert redline unbroken
+    while anchoring the frame to the same paragraph.
+    """
+    for marker in markers:
+        idx = html.find(marker)
+        if idx < 0:
+            continue
+        after = idx + len(marker)
+        match = _AT_PARA_BOUNDARY_RE.search(html, after)
+        stop = match.start() if match is not None else len(html)
+        between = html[after:stop]
+        if between.strip():
+            html = html[:idx] + between + marker + html[stop:]
+    return html
+
+
 def _capture_frame_wrappers(
     model: Any,
     content: str,
@@ -920,6 +947,10 @@ def _capture_frame_wrappers(
 
     if not pending:
         return swapped, []
+
+    at_para_markers = [marker for marker, _name, _kind, _obj, anchor, _in_range in pending if anchor.value == "AT_PARAGRAPH"]
+    if at_para_markers:
+        swapped = _move_at_paragraph_markers(swapped, at_para_markers)
 
     transferables: list[Any] = [None] * len(pending)
     controller = uno_read(lambda: model.getCurrentController(), None)

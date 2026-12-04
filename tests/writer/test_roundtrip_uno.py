@@ -56,14 +56,16 @@ from tests.writer.corpus_fixture import (
     write_word_shapes,
     write_word_shared_abstract,
 )
-from tests.writer.doc_builders import body_elements, body_paragraphs, insert_named_table, seed_styled_body
+from tests.writer.doc_builders import body_elements, body_paragraphs, insert_named_table, reject_all_changes, seed_styled_body
 from tests.writer.roundtrip import (
     RecordedOutcomeError,
     RecordOp,
     RoundTripOp,
     RoundtripMismatchError,
     _apply_text_edits,
+    _block_span_for,
     _check_recorded_outcomes,
+    _content_str,
     assert_roundtrip,
     roundtrip,
     snapshot,
@@ -1227,7 +1229,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
     # --- Redlined DOCX corpus (paragraph & span) ---
-    ("corpus_row_changes_docx", "paragraph"): "unrecorded paragraph replace silently drops another author's pending Format redline",
     ("corpus_contract_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
     ("corpus_row_changes_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
     ("corpus_notes_docx", "record_paragraph"): "recorded paragraph write appends footnote/endnote body after Accept All",
@@ -1261,7 +1262,6 @@ XFAILS.update({
     ("unnumbered_entry", "record_search"): "unnumbered list entry duplicates or adds extra paragraph on recorded search write",
     ("frame_in_list_item", "record_search"): "FRAMES-08: recorded search write recreates frame with new name",
     ("frame_at_paragraph", "record_search"): "FRAMES-08: recorded search write drops paragraph-anchored frame",
-    ("word_sections_docx", "record_search"): "recorded search write changes section/footer text after Accept All",
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
     **{
         (name, "record_search"): _OLD_NOT_FOUND
@@ -1312,7 +1312,6 @@ XFAILS.update({
     },
     ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
     ("word_content_controls_docx", "record_edit3"): "recorded edit3 write is refused with MARKUP_IN_CONTROL inside a content control",
-    ("word_sections_docx", "record_edit3"): "recorded edit3 write changes section/footer text after Accept All",
     ("frame_as_and_at_char", "record_edit3"): "FRAMES-08: recorded edit3 write drops or reorders frames",
     ("footnote_mid_and_end", "record_edit3"): "end_anchor not found after start_anchor under Track Changes",
     ("ten_footnotes", "record_edit3"): "start_anchor not found under Track Changes",
@@ -1324,7 +1323,6 @@ XFAILS.update({
     },
     ("frame_in_list_item", "record_range"): "FRAMES-08: recorded range write drops frame",
     ("frame_at_paragraph", "record_range"): "FRAMES-08: recorded range write drops frame",
-    ("word_sections_docx", "record_range"): "recorded range write changes section/footer text after Accept All",
     **{
         (name, "record_range"): _OLD_NOT_FOUND
         for name in (
@@ -1391,25 +1389,16 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("table_nested_and_multipar", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
     # --- Record mode: paragraph ---
     ("word_contract_docx", "record_paragraph"): _REJECT_XREF,
-    ("word_sections_docx", "record_paragraph"): "header page field changes after Reject All",
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
     ("word_content_controls_docx", "record_paragraph"): "recorded paragraph write adds an extra body paragraph after Reject All",
     ("range_bookmark_xref", "record_paragraph"): _REJECT_XREF,
     ("corpus_notes_docx", "record_paragraph"): _REJECT_XREF,
-    # --- Record mode: search ---
-    ("para_whole_highlight", "record_search"): "recorded search write doubles the paragraph text after Reject All",
-    ("frame_in_list_item", "record_search"): "recorded search write duplicates the frame after Reject All",
-    ("word_sections_docx", "record_search"): "header page field changes after Reject All",
     # --- Record mode: edit3 ---
-    ("word_sections_docx", "record_edit3"): "header page field changes after Reject All",
     ("word_shapes_docx", "record_edit3"): _REJECT_WORD_SHAPES,
     ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
-    # --- Record mode: range ---
-    ("para_whole_highlight", "record_range"): "recorded range write doubles the paragraph text after Reject All",
-    ("word_sections_docx", "record_range"): "header page field changes after Reject All",
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): _REJECT_XREF,
-    ("word_sections_docx", "record_span"): "header page field changes after Reject All",
+    ("word_sections_docx", "record_span"): "LibreOffice ODF save mutates PageDescName across a deleted section break, shifting page fields after Reject All",
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
     ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
     ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
@@ -1417,7 +1406,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
     ("corpus_notes_docx", "record_span"): "cross-reference text is truncated to 'Clause D' after Reject All",
     # --- Record mode: header ---
-    ("letter_docx", "record_header"): "recorded header write leaves an extra empty paragraph after Reject All",
+    ("letter_docx", "record_header"): "recorded header table holding a picture survives Reject All (known LibreOffice limit)",
 }
 
 
@@ -1756,3 +1745,34 @@ def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
         [(1, "HOST alpha", "alpha", "beta"), (1, "HOST beta", "HOST beta", "DONE beta")],
     )
     assert sequential["body"] == ["Before", "DONE beta", "After"]
+
+
+@native_test
+def test_roundtrip_record_whole_highlight_reject_uno(ctx: Any) -> None:
+    """Recorded search/range writes on a whole-paragraph highlighted line do not double text on Reject All."""
+    for op in ("search", "range"):
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            _build_para_whole_highlight(doc)
+            assert assert_roundtrip(ctx, doc, op, host="Highlighted line", record=True) == 1
+
+
+@native_test
+def test_roundtrip_record_at_paragraph_frame_reject_uno(ctx: Any) -> None:
+    """Recorded search write over a list item with an AT_PARAGRAPH frame drops the pasted copy on Reject All."""
+    with TestingFactory.native_doc(ctx, reuse=False) as doc:
+        _build_frame_in_list_item(doc)
+        doc.setPropertyValue("RecordChanges", True)
+        read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
+        assert read.get("status") == "ok", read
+        span = _block_span_for(_content_str(read.get("content")), "Two with frame")
+        assert span is not None
+        para = body_elements(doc.getText())[1]
+        wrote = TestingFactory.execute_tool(
+            doc, ctx, "apply_content",
+            {"target": "search", "old_content": para.getString(), "content": span[2]},
+            doc_type="writer",
+        )
+        assert wrote.get("status") == "ok", wrote
+        reject_all_changes(doc, ctx)
+        assert sorted(doc.getTextFrames().getElementNames()) == ["Frame1"]
+        assert [p.getString() for p in body_elements(doc.getText())] == ["One", "Two with frame", "Three"]

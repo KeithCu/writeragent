@@ -1254,6 +1254,12 @@ def _run_page_region(
     return writes
 
 
+def _refresh_fields_and_layout(doc: Any) -> None:
+    """Flush Writer layout and text fields so page-number headers/footers reflect the post-Accept/Reject state."""
+    doc.getTextFields().refresh()
+    doc.reformat()
+
+
 def _verify_recorded_accept_reject(
     ctx: Any,
     doc: Any,
@@ -1270,6 +1276,7 @@ def _verify_recorded_accept_reject(
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_base:
         if before_redlines > 0:
             accept_all_changes(doc_base, ctx)
+        _refresh_fields_and_layout(doc_base)
         base = text_state(snapshot(doc_base, include_direct=False, wide=True))
     expected_accept = _apply_text_edits(base, edits)
 
@@ -1279,6 +1286,7 @@ def _verify_recorded_accept_reject(
         shutil.copyfile(pre_odt, pre_rej_odt)
         with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_rej_odt)), reuse=False) as doc_rej_base:
             reject_all_changes(doc_rej_base, ctx)
+            _refresh_fields_and_layout(doc_rej_base)
             expected_reject = text_state(snapshot(doc_rej_base, include_direct=False, wide=True))
     else:
         # No prior redlines: Accept and Reject baselines are the same reload.
@@ -1286,12 +1294,14 @@ def _verify_recorded_accept_reject(
 
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_acc:
         accept_all_changes(doc_acc, ctx)
+        _refresh_fields_and_layout(doc_acc)
         after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
 
     post_rej_odt = folder / "recorded_reject.odt"
     shutil.copyfile(post_odt, post_rej_odt)
     with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_rej_odt)), reuse=False) as doc_rej:
         reject_all_changes(doc_rej, ctx)
+        _refresh_fields_and_layout(doc_rej)
         after_reject = text_state(snapshot(doc_rej, include_direct=False, wide=True))
 
     _check_recorded_outcomes(

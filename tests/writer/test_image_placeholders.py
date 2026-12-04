@@ -922,3 +922,29 @@ def test_capture_placeholder_images_refuses_colliding_picture_ids(names, exporte
     assert images[0].no_data is False
     assert images[0].in_region is False
     assert 'src="data:image/png;base64,AA=="' in swapped
+
+
+def test_capture_moves_at_paragraph_frame_marker_to_block_end():
+    """AT_PARAGRAPH frame markers move to the end of their host paragraph (before odfLiEnd/closing tag);
+    AT_CHARACTER frame markers remain at their inline character position."""
+    from plugin.writer.image_placeholders import capture_placeholder_images
+
+    model = _frame_doc(frames=[("Box1", "AT_PARAGRAPH", "Frame body"), ("CharBox", "AT_CHARACTER", "Char body")])
+    html = (
+        '<ol><li><div data-lo-style="Standard">'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="Box1">'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p>Frame body</p></div></div><div style="clear:both;">&nbsp;</div>'
+        'Two with frame<span class="odfLiEnd"/>\xa0</div></li></ol>'
+        '<p>Lead '
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="CharBox">'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p>Char body</p></div></div><div style="clear:both;">&nbsp;</div>'
+        'tail</p>'
+    )
+    swapped, kept = capture_placeholder_images(model, html)
+    by_name = {k.name: k.marker for k in kept}
+    assert f'Two with frame{by_name["Box1"]}<span class="odfLiEnd"/>' in swapped, swapped
+    assert f'Lead {by_name["CharBox"]}tail</p>' in swapped, swapped
