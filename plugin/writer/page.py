@@ -51,7 +51,7 @@ from plugin.framework.errors import (
 from plugin.framework.i18n import N_, _
 from plugin.framework.uno_context import supports_service, uno_same
 from .edit_review import flag_style_unreviewed, flag_tracked, next_agent_edit_undo_title, record_write
-from .field_restore import restorable_field_title
+from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .html_import import raise_if_pending_changes_untracked, replace_xtext_with_html
 from .html_import_styles import WriteReport, attach_write_report
@@ -1063,6 +1063,16 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
 
         auto_height = kwargs.get("auto_height")
 
+        # A refused write must not touch the page style first: every page-style write empties the
+        # document's undo stack (set_header_footer_auto_height), and the rollback cannot restore it.
+        try:
+            raise_if_unrestorable_field_spans(content)
+        except ToolExecutionError as e:
+            return self._tool_error(
+                f"Error writing to {region} text on page style '{style_name}': {e}",
+                code=e.code or "FIELD_NOT_RESTORED",
+            )
+
         try:
             # Write only when off: every page-style write empties the undo stack (set_header_footer_auto_height).
             undo_cleared = not was_on
@@ -1127,9 +1137,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                             "code": "FIELD_NOT_RESTORED",
                             "message": (
                                 f"This write cannot recreate {len(lost)} field(s) the {region} held: "
-                                f"{names}. They are no longer fields; their text stays only where the "
-                                "content kept it. To change text and keep those fields, use "
-                                "page_replace_header_footer_text."
+                                f"{names}. They are no longer fields; any plain text stays only "
+                                "where the content wrote it without the field span. To change text "
+                                "and keep those fields, use page_replace_header_footer_text."
                             ),
                         }
                     ],

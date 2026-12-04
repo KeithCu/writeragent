@@ -13,10 +13,12 @@ does not require refuse-on-set. The remaining tests pin
 
 from __future__ import annotations
 
+import re
 import unittest.mock
 
 import uno
 
+from plugin.doc.compound_undo import undo_titles
 from plugin.doc.text_helpers import iter_elements, iter_portions
 from plugin.framework.uno_context import enum_has_more, uno_same
 from plugin.testing_runner import native_test
@@ -1642,7 +1644,14 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
     )
     assert read_res.get("status") == "ok", read_res
 
-    set_res = _set_text(doc, ctx, "footer", read_res["content"])
+    # Replacement content that drops the unrestorable <span title="description"> span
+    # triggers the FIELD_NOT_RESTORED warning (keeping the span is refused).
+    dropped_span_html = re.sub(
+        r'<span\b[^>]*\btitle="description"[^>]*>(.*?)</span>',
+        r"\1",
+        read_res["content"],
+    )
+    set_res = _set_text(doc, ctx, "footer", dropped_span_html)
     assert set_res.get("status") == "ok", set_res
     warnings = [w for w in (set_res.get("warnings") or []) if w.get("code") == "FIELD_NOT_RESTORED"]
     assert len(warnings) == 1, set_res
@@ -1684,9 +1693,68 @@ def test_set_footer_keeps_field_not_restored_when_shape_walk_fails_uno(ctx, doc)
     )
     assert read_res.get("status") == "ok", read_res
 
+    dropped_span_html = re.sub(
+        r'<span\b[^>]*\btitle="description"[^>]*>(.*?)</span>',
+        r"\1",
+        read_res["content"],
+    )
     with unittest.mock.patch("plugin.writer.page._region_shapes", side_effect=RuntimeError("shape read failed")):
-        set_res = _set_text(doc, ctx, "footer", read_res["content"])
+        set_res = _set_text(doc, ctx, "footer", dropped_span_html)
     assert set_res.get("status") == "ok", set_res
     warnings = [w for w in (set_res.get("warnings") or []) if w.get("code") == "FIELD_NOT_RESTORED"]
     assert len(warnings) == 1, set_res
     assert "Matter 1234" in warnings[0].get("message", ""), warnings[0]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_refuses_unrestorable_field_span_and_keeps_region_uno(ctx, doc):
+    """page_set_header_footer_text refuses a field span outside HEADER_FIELD_SPECS with FIELD_NOT_RESTORED and leaves the footer unchanged."""
+    style, _ = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    footer = style.getPropertyValue("FooterText")
+    footer.setString("Original Footer")
+
+    res = _set_text(doc, ctx, "footer", '<p><span title="description">d</span></p>')
+    assert res.get("status") == "error", res
+    assert res.get("code") == "FIELD_NOT_RESTORED", res
+    assert footer.getString() == "Original Footer"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_refused_field_span_keeps_undo_and_auto_height_uno(ctx, doc):
+    """Refused field span does not change FooterIsDynamicHeight or clear undo history."""
+    style, _ = _style(doc)
+    style.setPropertyValue("FooterIsOn", True)
+    style.setPropertyValue("FooterIsDynamicHeight", True)
+
+    text = doc.getText()
+    text.insertString(text.getEnd(), "x", False)
+    before = undo_titles(doc)
+    assert before
+
+    res = _set_text(doc, ctx, "footer", '<p><span title="description">d</span></p>', auto_height=False)
+    assert res.get("status") == "error", res
+    assert res.get("code") == "FIELD_NOT_RESTORED", res
+    assert undo_titles(doc) == before
+    assert style.getPropertyValue("FooterIsDynamicHeight") is True
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_footer_refused_field_span_keeps_region_off_and_undo_uno(ctx, doc):
+    """Refused field span does not turn FooterIsOn on or clear undo history."""
+    style, _ = _style(doc)
+    style.setPropertyValue("FooterIsOn", False)
+
+    text = doc.getText()
+    text.insertString(text.getEnd(), "x", False)
+    before = undo_titles(doc)
+    assert before
+
+    res = _set_text(doc, ctx, "footer", '<p><span title="description">d</span></p>')
+    assert res.get("status") == "error", res
+    assert res.get("code") == "FIELD_NOT_RESTORED", res
+    assert undo_titles(doc) == before
+    assert style.getPropertyValue("FooterIsOn") is False

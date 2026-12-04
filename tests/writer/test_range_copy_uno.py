@@ -523,7 +523,18 @@ def test_header_footer_read_keeps_docinfo_user_and_cross_reference_text_uno(ctx:
     for expected in ("Third", "Matter 1234", "alpha", "M-1234", "Acme", "The Title"):
         assert expected in html, (expected, html)
 
-    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", content=html)
+    refused = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", content=html)
+    assert refused.get("status") == "error", refused
+    assert refused.get("code") == "FIELD_NOT_RESTORED", refused
+
+    import re
+
+    plain_html = re.sub(
+        r'<span\b[^>]*\btitle="(?:description|keywords|user-defined)"[^>]*>(.*?)</span>',
+        r"\1",
+        html,
+    )
+    wrote = PageSetHeaderFooterText().execute(tool_ctx, style="Standard", region="footer", content=plain_html)
     assert wrote.get("status") == "ok", wrote
     doc.getTextFields().refresh()
     after_ft = standard.getPropertyValue("FooterText")
