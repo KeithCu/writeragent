@@ -1069,7 +1069,7 @@ def test_editor_shell_run_reply_before_failed_save_stays_dirty() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
-def test_editor_shell_unnamed_save_clears_dirty() -> None:
+def test_editor_shell_plain_run_script_save_clears_dirty() -> None:
     out = _run_shell_scenario(
         """
         await deliver({type: "load", mode: "run_script", code: "x", session_id: "s1"});

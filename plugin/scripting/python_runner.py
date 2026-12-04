@@ -630,7 +630,12 @@ def start_native_script_run(
 def _monaco_editor_run_payload(
     outcome: dict[str, Any], run_ok_text: str, code: str = "", *, persisted: bool = True
 ) -> dict[str, Any]:
-    """Map a native-run outcome to the Monaco saved or error frame."""
+    """Map a native-run outcome to the Monaco saved or error frame.
+
+    When *persisted* is False (unnamed script or read-only template), omit nothing from execution
+    status but tag ``persisted: False`` so the host and shell keep the buffer dirty; other
+    ``on_save`` callers omit the key and default to persisted.
+    """
     if not outcome.get("ok"):
         message = outcome.get("message") or _("Unknown error")
         traceback_text = outcome.get("traceback") or None
@@ -684,7 +689,9 @@ def _run_python_monaco(ctx: Any, doc: Any, *, initial_code: str, selected_script
             )
             if err:
                 return {"type": "error", "message": err}
-            persisted = not (action != "save" and is_picker_template_name(last_name))
+            # Only emit persisted=False when Run skipped saving (no script or read-only template)
+            # so Calc/LaTeX on_save frames keep defaulting to persisted.
+            persisted = not is_picker_template_name(last_name)
         if action == "save":
             return {"type": "saved", "ok": True, "status_ok_text": save_ok_text}
         # The pipe reader marshals on_save onto the UI thread and blocks until

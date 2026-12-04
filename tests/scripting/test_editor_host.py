@@ -1347,6 +1347,65 @@ def test_non_persisted_run_reply_keeps_dirty():
     assert state.dirty is True
 
 
+def test_end_session_drops_pending_run_token():
+    """Ending a session drops its pending Run token so a late deliver sends nothing."""
+    editor = PersistentEditor()
+    delivered: dict[str, Any] = {}
+
+    def on_save(*_args: object, **_kwargs: object):
+        def _start(deliver):
+            delivered["deliver"] = deliver
+
+        return launch_mod.DeferredEditorResult(_start)
+
+    state = launch_mod.EditorSessionState("sid", "run_script", {"script_name": "Demo"}, on_save=on_save)
+    state.dirty = True
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    editor.send = lambda message, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "run"})
+    editor.end_session("sid", call_closed=False)
+    delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "late"})
+    assert sent == []
+    assert state.dirty is True
+
+
+def test_marshal_failure_on_second_run_restores_in_flight_token():
+    """A failed marshal on a second Run must restore the in-flight Run's token."""
+    editor = PersistentEditor()
+    delivered: dict[str, Any] = {}
+
+    def on_save(*_args: object, **_kwargs: object):
+        def _start(deliver):
+            delivered["deliver"] = deliver
+
+        return launch_mod.DeferredEditorResult(_start)
+
+    state = launch_mod.EditorSessionState("sid", "run_script", {"script_name": "Demo"}, on_save=on_save)
+    state.dirty = True
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    editor.send = lambda message, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(1)", "action": "run"})
+    editor.executor.call.side_effect = RuntimeError("marshal failed")
+    editor._dispatch_incoming({"type": "save", "session_id": "sid", "code": "print(2)", "action": "run"})
+    assert len(sent) == 1
+    assert sent[0]["type"] == "error"
+
+    delivered["deliver"]({"type": "saved", "ok": True, "status_ok_text": "done"})
+    assert len(sent) == 2
+    assert sent[1]["type"] == "saved"
+    assert sent[1]["action"] == "run"
+    assert sent[1]["status_ok_text"] == "done"
+    assert state.dirty is False
+
+
 def test_save_during_run_does_not_supersede_run_result_and_tags_action():
     """Saving while a deferred run is in flight must not drop the run's result or overwrite its token."""
     editor = PersistentEditor()

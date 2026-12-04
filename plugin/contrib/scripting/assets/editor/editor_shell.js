@@ -336,9 +336,10 @@
                   // stamp later messages with the ended id.
                   continue;
                 }
-                // Only the run's own reply (or an untagged frame) ends the run; a Save reply during a run keeps Stop.
-                var isRunReply = msg.action === "run" || (!msg.action && runInFlight && !lastSaveSnapshot);
-                if (!msg.action || msg.action === "run") {
+                // Only the run's own reply (or an untagged frame while a run is in flight) ends the run;
+                // a Save reply during a run keeps Stop.
+                var isRunReply = msg.action === "run" || (!msg.action && runInFlight);
+                if (isRunReply) {
                   setRunButtonRunning(false);
                 }
                 // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
@@ -351,6 +352,8 @@
                 var codeKept = !!snap && getEditorCode() === snap.code;
                 var dataKept = !!snap && (!dataInput || dataInput.value === snap.dataBinding);
                 var plainKept = !!snap && (!plainBox || plainBox.checked === snap.plain);
+                // persisted=false means Run executed without saving (unnamed or read-only template),
+                // so dirty stays set; omitted persisted defaults to true for Calc/LaTeX saves.
                 var persisted = msg.persisted !== false;
                 var stillDirty = isDirty && !(persisted && codeKept && dataKept && plainKept);
                 // Only replace text the user has not changed since clicking Save.

@@ -892,6 +892,8 @@ class PersistentEditor:
         token_key = (captured.session_id, action)
         token = object()
         with self._save_lock:
+            # Preserve an in-flight Run's token so a refused, errored, or failed-marshal
+            # same-session second Run can restore it; a post-load Run uses a new session id.
             prev_token = self._save_tokens.get(token_key)
             self._save_tokens[token_key] = token
 
@@ -954,12 +956,9 @@ class PersistentEditor:
                     result = {"type": "saved", "ok": True}
                 saved = bool(result.get("type") == "saved" or result.get("ok"))
                 queued = self._take_pending(captured) if saved else None
-                if saved:
-                    if result.get("persisted", True):
-                        captured.dirty = False
-                    if queued is not None:
-                        # Tell the child not to unlock on saved when load is about to replace the buffer.
-                        result = {**result, "load_follows": True}
+                if saved and queued is not None:
+                    # Tell the child not to unlock on saved when load is about to replace the buffer.
+                    result = {**result, "load_follows": True}
                 _send_save(result, restore_token=prev_token if not saved else None)
                 if queued is not None:
                     self._load_after_save(captured, queued)
