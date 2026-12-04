@@ -73,7 +73,7 @@ from plugin.calc.navigation import (
     normalize_cell_address,
 )
 from plugin.framework.errors import best_effort, uno_read
-from plugin.framework.html_stripper import strip_html_tags, text_has_real_html_tag
+from plugin.framework.html_stripper import HTML_TAG_RE, strip_html_tags, text_has_real_html_tag
 from plugin.framework.i18n import _
 from plugin.framework.scratch_writer import close_scratch_document, new_blank_writer
 from plugin.framework.uno_context import focus_preserved, process_events_to_idle, enum_has_more
@@ -93,7 +93,7 @@ def extract_cell_links_from_html(html: str) -> list[tuple[str, str]]:
     links: list[tuple[str, str]] = []
     for match in _CELL_LINK_ANCHOR_RE.finditer(html):
         addr = normalize_cell_address(match.group(2))
-        label = re.sub(r"<[^>]+>", "", match.group(3))
+        label = HTML_TAG_RE.sub("", match.group(3))
         label = unescape(label).strip()
         if addr and label:
             links.append((label, addr))

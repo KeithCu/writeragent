@@ -40,6 +40,7 @@ from html.parser import HTMLParser
 from typing import TYPE_CHECKING, NamedTuple, final
 
 from plugin.framework.deal_shim import deal
+from plugin.framework.html_stripper import HTML_TAG_RE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -2078,8 +2079,7 @@ class _SemanticTransformer(HtmlPassthroughParser):
             if self._pending_anchor is not None:
                 idx, frag, real_name = self._pending_anchor
                 self._pending_anchor = None
-                inner = re.sub(r"<[^>]+>", "", "".join(self._out[idx + 1:]))
-                text = _html.unescape(inner)
+                text = visible_html_text("".join(self._out[idx + 1:]))
                 title = " ".join(re.split(r"[ \t\r\n]+", text.strip(" \t\r\n")))
                 if frag != _sanitize_xhtml_id("a_" + title) and frag != "a_" + title.translate(_STYLE_CLASS_TRANS):
                     self._out[idx] = _replace_attr_value(
@@ -2705,13 +2705,12 @@ def export_heading_title_start(label: str, anchor_id: str) -> int | None:
     return m.end() if m is not None else None
 
 
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _HEADING_BOUNDARY_RE = re.compile(r"</?h(?:10|[1-9])\b")
 
 
 def visible_html_text(fragment: str) -> str:
     """Tag-stripped, entity-unescaped text of an HTML fragment."""
-    return _html.unescape(_HTML_TAG_RE.sub("", fragment))
+    return _html.unescape(HTML_TAG_RE.sub("", fragment))
 
 
 def _fold(text: str) -> str:
