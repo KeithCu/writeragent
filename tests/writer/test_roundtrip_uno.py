@@ -1234,8 +1234,6 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("corpus_notes_docx", "record_paragraph"): "recorded paragraph write appends footnote/endnote body after Accept All",
     # --- Header & Footer ---
     ("letter_docx", "header"): "header table layout and cell styles change on page_set_header_footer_text",
-    ("word_sections_docx", "header"): "PARAGRAPH-02: direct ParaTabStops change on page_set_header_footer_text",
-    ("header_tabs_fields", "header"): "PARAGRAPH-02: direct ParaTabStops change on page_set_header_footer_text",
 }
 
 # full is refused by a product guard on these cases (writes == 0), so an XFAIL row would trip XFAIL-ON-NA.

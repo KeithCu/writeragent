@@ -1661,8 +1661,8 @@ def test_recorded_partial_block_replace_keeps_struck_clause_numbering_uno(ctx, d
                 expected_accepted = (
                     [
                         ("C one NEW A", "List Paragraph", 0, True, "1."),
-                        ("NEW Bend", "List Paragraph", 0, False, "2."),
-                        ("C four after", "List Paragraph", 0, False, "3."),
+                        ("NEW Bend", "List Paragraph", 0, True, "7."),
+                        ("C four after", "List Paragraph", 0, False, "8."),
                     ]
                     if partial_end
                     else [

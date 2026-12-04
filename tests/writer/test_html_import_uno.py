@@ -8675,3 +8675,312 @@ def test_style_fill_not_stamped_or_made_direct_on_block_replace_uno(ctx, doc):
     by_text_untracked = {str(p.getString() or ""): p for p in _body_paras()}
     for name in ("NEW M", "NEW B"):
         assert by_text_untracked[name].getPropertyValue("FillStyle").value == "NONE", name
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_stamped_style_and_direct_para_props_cleared_on_insert_and_mapped_replace_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Style-borne and direct target paragraph props are not stamped onto inserted or mapped paragraphs."""
+    from plugin.writer import html_import
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    def _tab_stop(pos: int, align: Any = TAB_ALIGN_LEFT) -> Any:
+        ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+        ts.Position = pos
+        ts.Alignment = align
+        ts.FillChar = " "
+        ts.DecimalChar = "."
+        return ts
+
+    # 1. Style-borne props (tab stops, widows/orphans, keep-together, split, hyphenation, context margin)
+    # on an insert target do not land as direct formatting on an inserted Text body paragraph.
+    fam = doc.getStyleFamilies().getByName("ParagraphStyles")
+    style_name = "StampedParaProbe"
+    if not fam.hasByName(style_name):
+        st = doc.createInstance("com.sun.star.style.ParagraphStyle")
+        fam.insertByName(style_name, st)
+    st = fam.getByName(style_name)
+    st.setParentStyle("Standard")
+    st.setPropertyValue("FollowStyle", style_name)
+    html_import._set_para_prop(st, "ParaTabStops", (_tab_stop(3000),))
+    st.setPropertyValue("ParaWidows", 4)
+    st.setPropertyValue("ParaOrphans", 3)
+    st.setPropertyValue("ParaKeepTogether", True)
+    st.setPropertyValue("ParaSplit", False)
+    st.setPropertyValue("ParaIsHyphenation", True)
+    st.setPropertyValue("ParaContextMargin", True)
+
+    seed_styled_body(doc, [(style_name, "Styled lead.")])
+    cur = text.createTextCursor()
+    cur.gotoEnd(False)
+    doc.getCurrentController().select(cur)
+    res = tool.execute(
+        tctx, target="selection", content='<p data-lo-style="Textbody">Inserted body.</p>'
+    )
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Styled lead.", "Inserted body."]
+    inserted = paras[1]
+    assert inserted.getPropertyValue("ParaStyleName") == "Text body"
+    for prop in (
+        "ParaTabStops",
+        "ParaWidows",
+        "ParaOrphans",
+        "ParaKeepTogether",
+        "ParaSplit",
+        "ParaIsHyphenation",
+        "ParaContextMargin",
+    ):
+        assert inserted.getPropertyState(prop).value != "DIRECT_VALUE", prop
+
+    # 2. Direct target props on Alpha are cleared on mapped Charlie (both same-style and style-changed).
+    seed_styled_body(doc, [("Text body", "Alpha."), ("Text body", "Charlie.")])
+    p0 = body_paragraphs(text)[0]
+    html_import._set_para_prop(p0, "ParaTabStops", (_tab_stop(2000),))
+    p0.setPropertyValue("ParaWidows", 4)
+    p0.setPropertyValue("ParaOrphans", 3)
+    p0.setPropertyValue("ParaIsHyphenation", True)
+
+    res2 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha.\nCharlie.",
+        content='<p data-lo-style="Textbody">Alpha updated.</p><p data-lo-style="Textbody">Charlie updated.</p>',
+    )
+    assert res2.get("status") == "ok", res2
+    paras = body_paragraphs(text)
+    assert [(t.Position, t.Alignment.value) for t in paras[0].getPropertyValue("ParaTabStops")] == [
+        (2000, "LEFT")
+    ]
+    assert paras[0].getPropertyValue("ParaWidows") == 4
+    for prop in ("ParaTabStops", "ParaWidows", "ParaOrphans", "ParaIsHyphenation"):
+        assert paras[1].getPropertyState(prop).value != "DIRECT_VALUE", prop
+
+    # Style-changed Charlie also drops Alpha's stamped direct tab stop.
+    res3 = tool.execute(
+        tctx,
+        target="search",
+        old_content="Alpha updated.\nCharlie updated.",
+        content='<p data-lo-style="Textbody">Alpha two.</p><h2 data-lo-style="Heading2">Charlie head.</h2>',
+    )
+    assert res3.get("status") == "ok", res3
+    paras = body_paragraphs(text)
+    assert paras[1].getPropertyValue("ParaStyleName") == "Heading 2"
+    assert paras[1].getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_untracked_partial_write_from_para_start_does_not_stamp_end_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """An untracked partial write starting at paragraph start clears end-paragraph direct props from earlier new blocks."""
+    from plugin.writer import html_import
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+    ts.Position = 3000
+    ts.Alignment = TAB_ALIGN_LEFT
+    ts.FillChar = " "
+    ts.DecimalChar = "."
+
+    def _seed_and_select(p0_left: int | None = None) -> None:
+        seed_styled_body(doc, [("Text body", "Alpha clause."), ("Text body", "Bravo tail.")])
+        paras = body_paragraphs(text)
+        if p0_left is not None:
+            paras[0].setPropertyValue("ParaLeftMargin", p0_left)
+        html_import._set_para_prop(paras[1], "ParaTabStops", (ts,))
+        paras[1].setPropertyValue("ParaWidows", 4)
+        paras[1].setPropertyValue("ParaLeftMargin", 1500)
+        sel = text.createTextCursorByRange(paras[0].getStart())
+        end_cur = text.createTextCursorByRange(paras[1].getEnd())
+        end_cur.goLeft(len("tail."), False)
+        sel.gotoRange(end_cur.getStart(), True)
+        doc.getCurrentController().select(sel)
+
+    # 1. Equal count, P0 has no direct props: P0 must not keep Bravo's tab stops, widows, or indent.
+    _seed_and_select(p0_left=None)
+    res = tool.execute(tctx, target="selection", content="<p>New Alpha.</p><p>New Bravo </p>")
+    assert res.get("status") == "ok", res
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["New Alpha.", "New Bravo tail."]
+    for prop in ("ParaTabStops", "ParaWidows", "ParaLeftMargin"):
+        assert paras[0].getPropertyState(prop).value != "DIRECT_VALUE", prop
+    stops = [(t.Position, t.Alignment.value) for t in paras[1].getPropertyValue("ParaTabStops")]
+    assert len(stops) == 1 and abs(stops[0][0] - 3000) <= 5 and stops[0][1] == "LEFT", stops
+    assert paras[1].getPropertyValue("ParaWidows") == 4
+    assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - 1500) <= 5
+
+    # 2. Equal count, P0 has its own direct left margin: P0 keeps 400 and drops Bravo's tab stops/widows.
+    _seed_and_select(p0_left=400)
+    res2 = tool.execute(tctx, target="selection", content="<p>New Alpha.</p><p>New Bravo </p>")
+    assert res2.get("status") == "ok", res2
+    paras = body_paragraphs(text)
+    assert abs(int(paras[0].getPropertyValue("ParaLeftMargin")) - 400) <= 5
+    assert paras[0].getPropertyState("ParaTabStops").value != "DIRECT_VALUE"
+    assert paras[0].getPropertyState("ParaWidows").value != "DIRECT_VALUE"
+    assert abs(int(paras[1].getPropertyValue("ParaLeftMargin")) - 1500) <= 5
+
+    # 3. Unequal count (2 -> 3): both leading new paragraphs drop Bravo's stamped props; tail keeps them.
+    _seed_and_select(p0_left=None)
+    res3 = tool.execute(
+        tctx, target="selection", content="<p>New A1.</p><p>New A2.</p><p>New Bravo </p>"
+    )
+    assert res3.get("status") == "ok", res3
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["New A1.", "New A2.", "New Bravo tail."]
+    for idx in (0, 1):
+        for prop in ("ParaTabStops", "ParaWidows", "ParaLeftMargin"):
+            assert paras[idx].getPropertyState(prop).value != "DIRECT_VALUE", (idx, prop)
+    assert paras[2].getPropertyValue("ParaWidows") == 4
+    assert abs(int(paras[2].getPropertyValue("ParaLeftMargin")) - 1500) <= 5
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_partial_write_ending_mid_para_keeps_end_direct_props_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Recorded partial writes ending mid-paragraph preserve the end paragraph's direct props on Accept and Reject."""
+    from plugin.writer import html_import
+
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+
+    ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+    ts.Position = 3000
+    ts.Alignment = TAB_ALIGN_LEFT
+    ts.FillChar = " "
+    ts.DecimalChar = "."
+
+    def _seed() -> None:
+        seed_styled_body(doc, [("Text body", "Alpha clause."), ("Text body", "Bravo tail.")])
+        p1 = body_paragraphs(text)[1]
+        html_import._set_para_prop(p1, "ParaTabStops", (ts,))
+        p1.setPropertyValue("ParaWidows", 4)
+        p1.setPropertyValue("ParaLeftMargin", 1500)
+        p1.setPropertyValue("ParaKeepTogether", True)
+        p1.setPropertyValue("ParaSplit", False)
+
+    def _assert_end_props(para: Any) -> None:
+        stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
+        assert len(stops) == 1 and abs(stops[0][0] - 3000) <= 5 and stops[0][1] == "LEFT", stops
+        assert para.getPropertyValue("ParaWidows") == 4
+        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 1500) <= 5
+        assert para.getPropertyValue("ParaKeepTogether") is True
+        assert para.getPropertyValue("ParaSplit") is False
+
+    for mode in ("selection", "search"):
+        for resolve, expected_texts in (
+            (accept_all_changes, ["AlNew Alpha.", "New Bravo tail."]),
+            (reject_all_changes, ["Alpha clause.", "Bravo tail."]),
+        ):
+            _seed()
+            with review_mode("record"):
+                if mode == "selection":
+                    paras = body_paragraphs(text)
+                    sel = text.createTextCursorByRange(paras[0].getStart())
+                    sel.goRight(2, False)
+                    end_cur = text.createTextCursorByRange(paras[1].getEnd())
+                    end_cur.goLeft(len("tail."), False)
+                    sel.gotoRange(end_cur.getStart(), True)
+                    doc.getCurrentController().select(sel)
+                    res = tool.execute(
+                        tctx, target="selection", content="<p>New Alpha.</p><p>New Bravo </p>"
+                    )
+                else:
+                    res = tool.execute(
+                        tctx,
+                        target="search",
+                        old_content="pha clause.\nBravo ",
+                        content="<p>New Alpha.</p><p>New Bravo </p>",
+                    )
+            assert res.get("status") == "ok", (mode, res)
+            resolve(doc, ctx)
+            paras = body_paragraphs(text)
+            assert [p.getString() for p in paras] == expected_texts, (mode, [p.getString() for p in paras])
+            for prop in ("ParaTabStops", "ParaWidows", "ParaLeftMargin", "ParaKeepTogether", "ParaSplit"):
+                assert paras[0].getPropertyState(prop).value != "DIRECT_VALUE", (mode, prop)
+            _assert_end_props(paras[1])
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_header_and_footer_write_preserves_direct_para_props_uno(ctx: Any, doc: Any) -> None:
+    """replace_xtext_with_html preserves direct paragraph properties on header and footer writes."""
+    from plugin.writer import html_import
+
+    std = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
+    std.setPropertyValue("HeaderIsOn", True)
+    std.setPropertyValue("FooterIsOn", True)
+
+    ts = uno.createUnoStruct("com.sun.star.style.TabStop")
+    ts.Position = 8000
+    ts.Alignment = TAB_ALIGN_RIGHT
+    ts.FillChar = " "
+    ts.DecimalChar = "."
+
+    def _seed_region(region: Any, style_name: str, text_str: str) -> None:
+        region.setString(text_str)
+        para = body_paragraphs(region)[0]
+        para.setPropertyValue("ParaStyleName", style_name)
+        html_import._set_para_prop(para, "ParaTabStops", (ts,))
+        para.setPropertyValue("ParaWidows", 4)
+        para.setPropertyValue("ParaLeftMargin", 500)
+
+    # 1. Untracked header & footer writes keep tab stops and widows while honoring explicit data-lo-para.
+    for prop_name, style_name in (("HeaderText", "Header"), ("FooterText", "Footer")):
+        region = std.getPropertyValue(prop_name)
+        _seed_region(region, style_name, "Left\tRight")
+        html_import.replace_xtext_with_html(
+            region,
+            f'<p data-lo-style="{style_name}" data-lo-para="margin-left:1cm">Updated\tRight</p>',
+            model=doc,
+        )
+        para = body_paragraphs(region)[0]
+        assert para.getString() == "Updated\tRight"
+        stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
+        assert len(stops) == 1 and abs(stops[0][0] - 8000) <= 5 and stops[0][1] == "RIGHT", stops
+        assert para.getPropertyValue("ParaWidows") == 4
+        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 1000) <= 5
+
+    # 2. Count mismatch skips restore cleanly.
+    hdr = std.getPropertyValue("HeaderText")
+    _seed_region(hdr, "Header", "Single line")
+    html_import.replace_xtext_with_html(
+        hdr, '<p data-lo-style="Header">One</p><p data-lo-style="Header">Two</p>', model=doc
+    )
+    hparas = body_paragraphs(hdr)
+    assert [p.getString() for p in hparas] == ["One", "Two"]
+    for hp in hparas:
+        assert hp.getPropertyState("ParaWidows").value != "DIRECT_VALUE"
+
+    # 3. Recorded header write preserves direct props on Accept All and restores original on Reject All.
+    for resolve, expected_text in (
+        (accept_all_changes, "Updated\tRight"),
+        (reject_all_changes, "Left\tRight"),
+    ):
+        _seed_region(hdr, "Header", "Left\tRight")
+        doc.setPropertyValue("RecordChanges", True)
+        try:
+            html_import.replace_xtext_with_html(
+                hdr, '<p data-lo-style="Header">Updated\tRight</p>', model=doc
+            )
+        finally:
+            doc.setPropertyValue("RecordChanges", False)
+        resolve(doc, ctx)
+        para = body_paragraphs(hdr)[0]
+        assert para.getString() == expected_text
+        stops = [(t.Position, t.Alignment.value) for t in para.getPropertyValue("ParaTabStops")]
+        assert len(stops) == 1 and abs(stops[0][0] - 8000) <= 5 and stops[0][1] == "RIGHT", stops
+        assert para.getPropertyValue("ParaWidows") == 4
+        assert abs(int(para.getPropertyValue("ParaLeftMargin")) - 500) <= 5
