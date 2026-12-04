@@ -849,6 +849,7 @@ def _build_text_escapes_and_breaks(doc: Any) -> None:
         ],
     )
     text = doc.getText()
+    # Break-only paragraph and space after a break: write-back must keep both (#4308).
     text.insertControlCharacter(paras[2].getEnd(), LINE_BREAK, False)
     text.insertControlCharacter(paras[3].getEnd(), LINE_BREAK, False)
     text.insertControlCharacter(paras[4].getEnd(), LINE_BREAK, False)

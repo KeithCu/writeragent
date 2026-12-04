@@ -3587,13 +3587,13 @@ def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: An
     # same path read-only, so each iteration loads from its own copied file.
     tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
     src_path = os.path.join(tmpdir.name, "clause.docx")
-    docx_url = uno.systemPathToFileUrl(src_path)
+    src_url = uno.systemPathToFileUrl(src_path)
     hidden = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
     hidden.Name = "Hidden"
     hidden.Value = True
     desk = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     try:
-        _seed_docx(docx_url)
+        _seed_docx(src_url)
         cases = (
             ("p", ["<p>Second clause revised</p>"]),
             ("p_same_style", ['<p data-lo-style="Standard">Second clause revised</p>']),
@@ -4667,21 +4667,22 @@ def test_recorded_all_matches_over_touching_matches_accepts_every_replacement_un
     flag = "doc.agent_edit_review_mode"
     prev = get_config(flag)
     cases = [
-        ("Pay 1000 by 2020.", "0", "9", "Pay 1999 by 2929."),
-        ("Say foofoofoo bar.", "foo", "qux", "Say quxquxqux bar."),
+        ("Pay 1000 by 2020.", "0", "Pay 1999 by 2929.", ["9"]),
+        ("Say foofoofoo bar.", "foo", "Say quxquxqux bar.", ["qux"]),
+        ("Say foofoo bar.", "foo", "Say quxqux bar.", "qux"),
     ]
     try:
         save({flag: "record"})
-        for original, old, new, accepted in cases:
+        for original, old, accepted, content in cases:
             for resolve, want in ((accept_all_changes, accepted), (reject_all_changes, original)):
                 reset_body(doc, ctx, original)
                 res = ApplyDocumentContent().execute(
                     native_writer_tool_context(doc, ctx),
-                    target="search", old_content=old, content=[new], all_matches=True,
+                    target="search", old_content=old, content=content, all_matches=True,
                 )
                 assert res.get("status") == "ok", res
                 resolve(doc, ctx)
-                assert body_texts(doc.getText()) == [want], (original, resolve.__name__)
+                assert body_texts(doc.getText()) == [want], (original, content, resolve.__name__)
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -5803,6 +5804,8 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         assert "Clause Defined Terms of this Agreement." in body_texts(loaded.getText())[2]
 
         # W6 selection round-trip of the bookmarked heading keeps _Ref100 extent and REF field text.
+        from tests.testing_utils import pinned_writer_tool_context
+
         loaded_body = loaded.getText()
         live_head = next(
             el
@@ -5812,9 +5815,10 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
         sel_cur = loaded_body.createTextCursorByRange(live_head.getStart())
         sel_cur.gotoRange(live_head.getEnd(), True)
         loaded.getCurrentController().select(sel_cur)
-        sel_html = GetDocumentContent().execute(lctx, scope="selection")["content"]
+        sel_ctx = pinned_writer_tool_context(loaded, ctx)
+        sel_html = GetDocumentContent().execute(sel_ctx, scope="selection")["content"]
         assert 'data-lo-bookmark-end="_Ref100"' in sel_html, sel_html
-        r5 = tool.execute(lctx, target="selection", content=[sel_html.replace("Defined Terms", "Defined Clauses")])
+        r5 = tool.execute(sel_ctx, target="selection", content=[sel_html.replace("Defined Terms", "Defined Clauses")])
         assert r5.get("status") == "ok", r5
         loaded.getTextFields().refresh()
         assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined Clauses"
@@ -7450,9 +7454,9 @@ def test_recorded_all_matches_touching_in_one_bookmark_uno(ctx: Any, doc: Any) -
                 got_body = body_texts(text)
                 got_bm = doc.getBookmarks().getByName("_Ref300").getAnchor().getString()
                 if content == "Beta" and resolve is accept_all_changes:
-                    # XFAIL: plain recorded all_matches over two touching matches in one bookmark drops one "Beta".
+                    # XFAIL [3711]: plain recorded all_matches over two touching matches in one bookmark drops one "Beta".
                     if got_body == ["Intro clause.", exp_val, f"See: {exp_val}"] and got_bm == exp_val:
-                        raise AssertionError("XPASS: plain touching all_matches in one bookmark now keeps both matches")
+                        raise AssertionError("XPASS [3711]: plain touching all_matches in one bookmark now keeps both matches")
                     assert got_body == ["Intro clause.", "Beta", "See: Beta"], got_body
                     assert got_bm == "Beta", got_bm
                 else:
