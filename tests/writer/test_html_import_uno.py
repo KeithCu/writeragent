@@ -6995,6 +6995,82 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> None:
+    """Insertions next to or at a point bookmark use bare insertString so the mark survives in place."""
+    from plugin.writer.html_import import replace_preserving_format
+
+    def _clear_bookmarks() -> None:
+        bms = doc.getBookmarks()
+        for name in bms.getElementNames():
+            bms.getByName(name).dispose()
+
+    def _bm_offset() -> int:
+        text = doc.getText()
+        bm_anchor = doc.getBookmarks().getByName("BM").getAnchor()
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoRange(bm_anchor.getStart(), True)
+        return len(cur.getString())
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+
+    for old, bm_at, new, expected_offset in (
+        ("abc", 0, "XabcY", 0),
+        ("abcdef", 5, "abcdefY", 5),
+        ("abc", 1, "aXbcY", 1),
+    ):
+        text.setString(old)
+        _clear_bookmarks()
+        bm_cur = text.createTextCursor()
+        bm_cur.gotoStart(False)
+        if bm_at:
+            bm_cur.goRight(bm_at, False)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName("BM")
+        text.insertTextContent(bm_cur, bm, True)
+
+        para_cur = text.createTextCursor()
+        para_cur.gotoStart(False)
+        para_cur.gotoEnd(True)
+        assert replace_preserving_format(doc, para_cur, new) is True
+        assert body_texts(text) == [new]
+        assert doc.getBookmarks().hasByName("BM")
+        assert _bm_offset() == expected_offset
+
+    # Formatting row: "abcdef" with "cd" bold and BM at 1, rewritten to "abXcdef".
+    text.setString("abcdef")
+    _clear_bookmarks()
+    bold_cur = text.createTextCursor()
+    bold_cur.gotoStart(False)
+    bold_cur.goRight(2, False)
+    bold_cur.goRight(2, True)
+    bold_cur.setPropertyValue("CharWeight", 150.0)
+    bm_cur = text.createTextCursor()
+    bm_cur.gotoStart(False)
+    bm_cur.goRight(1, False)
+    bm_fmt = doc.createInstance("com.sun.star.text.Bookmark")
+    bm_fmt.setName("BM")
+    text.insertTextContent(bm_cur, bm_fmt, True)
+
+    para_cur = text.createTextCursor()
+    para_cur.gotoStart(False)
+    para_cur.gotoEnd(True)
+    assert replace_preserving_format(doc, para_cur, "abXcdef") is True
+    assert body_texts(text) == ["abXcdef"]
+    assert doc.getBookmarks().hasByName("BM")
+    assert _bm_offset() == 1
+    paras = list(iter_elements(text.createEnumeration()))
+    bold_text = "".join(
+        p.getString()
+        for p in iter_elements(paras[0].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
+    )
+    assert bold_text == "cd"
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_recorded_partial_block_replace_keeps_tail_on_last_block_uno(ctx: Any, doc: Any) -> None:
     """A recorded partial block search replace joins the surviving tail onto the last new block."""
     tctx = native_writer_tool_context(doc, ctx)

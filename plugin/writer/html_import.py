@@ -5377,12 +5377,13 @@ def _apply_span_op(
     i1, i2, new_sub = op.i1, op.i2, op.new_sub
 
     if i1 == i2:
+        near_point_bm = not point_bookmark_offsets.isdisjoint((i1 - 1, i1))
         if i1 > run_offsets[0][0]:
             idx = next(k for k, (rs, re_) in enumerate(run_offsets) if rs < i1 <= re_)
             r_start, r_end = run_offsets[idx]
             local_pos = i1 - r_start
             cur = text.createTextCursorByRange(runs[idx].getStart())
-            if (
+            if near_point_bm or (
                 i1 == r_end
                 and new_sub
                 and not new_sub[0].isalnum()
@@ -5391,9 +5392,12 @@ def _apply_span_op(
                     or (i1 in range_bookmark_ends and i1 < len(old_text))
                 )
             ):
-                # A letter or digit continues the reference ("12" -> "123" stays inside), while
-                # punctuation or whitespace at a link end or an interior range-bookmark end starts
-                # new text outside (SwTextNode::Update keeps mark ends out on bare insertString).
+                # Bare insertString keeps a collapsed mark at i1 in front of the new text
+                # (SwTextNode::Update, sw/source/core/txtnode/ndtxt.cxx:1504-1540, i#29942) and
+                # avoids deleting a neighbour character at i1 - 1 or i1 (isDeleteMark,
+                # docbm.cxx:975-995). At a link end or interior range-bookmark end, punctuation
+                # or whitespace also uses bare insertString so it stays outside the mark, while
+                # a letter or digit continues the reference ("12" -> "123" stays inside).
                 _advance(cur, local_pos)
                 text.insertString(cur, new_sub, False)
                 return
@@ -5403,6 +5407,9 @@ def _apply_span_op(
             _replace_run_text(text, cur, prev_ch, prev_ch + new_sub, inside_run=local_pos > 1)
         else:
             cur = text.createTextCursorByRange(runs[0].getStart())
+            if near_point_bm:
+                text.insertString(cur, new_sub, False)
+                return
             first_ch = old_text[i1]
             _replace_run_text(text, cur, first_ch, new_sub + first_ch, inside_run=False)
         return
