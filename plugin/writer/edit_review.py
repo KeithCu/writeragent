@@ -58,6 +58,7 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
 from plugin.doc.undo import commit_or_rollback_mutation
 from plugin.doc.compound_undo import (
+    AGENT_EDIT_UNDO_TITLE,
     UndoLock,
     UndoStepOrRollback,
     WriterCompoundUndo,
@@ -692,7 +693,7 @@ class EditReviewSession:
         cannot be entered, raises ``ToolExecutionError`` with ``UNDO_UNAVAILABLE`` before
         *apply_fn* runs, so the edit never lands without an undo step.
         """
-        with UndoStepOrRollback(self.doc, _AGENT_EDIT_UNDO_TITLE, what="this edit"):
+        with UndoStepOrRollback(self.doc, AGENT_EDIT_UNDO_TITLE, what="this edit"):
             if not self._active:
                 # The user's own Track Changes recording still makes redlines; note them so
                 # left_tracked_changes can report the edit whatever the review mode.
@@ -1231,12 +1232,9 @@ def next_surgical_undo_title() -> str:
     return "%s#%d" % (_SURGICAL_UNDO_TITLE, next(_surgical_batch_counter))
 
 
-_AGENT_EDIT_UNDO_TITLE = "WriterAgent edit"
-
-
 def next_agent_edit_undo_title() -> str:
     """A process-unique grouped-undo title for one HTML/import edit (shares the monotonic counter)."""
-    return "%s#%d" % (_AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
+    return "%s#%d" % (AGENT_EDIT_UNDO_TITLE, next(_surgical_batch_counter))
 
 
 def run_in_undo_group(

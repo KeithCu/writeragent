@@ -2216,22 +2216,28 @@ def test_replace_preserving_format_two_step_when_split_author_true_in_undo_conte
     assert text.inserts == ["NEW TEXT"]    # then the new text was inserted (step 2)
 
 
-def test_run_writer_mutation_with_optional_review_import_error():
-    """LibrePy omits edit_review; helper must apply the mutation directly."""
-    from unittest.mock import MagicMock, patch
-
-    from plugin.writer.html_import import run_writer_mutation_with_optional_review
-
-    apply_fn = MagicMock(return_value="outcome")
+def _without_edit_review():
+    """Patch ``__import__`` so ``plugin.writer.edit_review`` raises ``ImportError``."""
     real_import = __import__
 
-    def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
+    def _blocked(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "plugin.writer.edit_review":
             raise ImportError("No module named 'plugin.writer.edit_review'")
         return real_import(name, globals, locals, fromlist, level)
 
+    return patch("builtins.__import__", side_effect=_blocked)
+
+
+def test_run_writer_mutation_with_optional_review_import_error():
+    """LibrePy omits edit_review; helper must apply the mutation directly."""
+    from unittest.mock import MagicMock
+
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+
+    apply_fn = MagicMock(return_value="outcome")
+
     with (
-        patch("builtins.__import__", side_effect=import_without_edit_review),
+        _without_edit_review(),
         patch("plugin.writer.html_import.record_changes.is_recording_changes", side_effect=[False, True]),
     ):
         assert run_writer_mutation_with_optional_review(MagicMock(), MagicMock(), apply_fn) == ("outcome", False)
@@ -2241,17 +2247,10 @@ def test_run_writer_mutation_with_optional_review_import_error():
 
 def test_run_writer_mutation_with_optional_review_import_error_rolls_back():
     """LibrePy fallback wraps the write in UndoStepOrRollback so mid-write errors undo."""
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.html_import import run_writer_mutation_with_optional_review
-
-    real_import = __import__
-
-    def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "plugin.writer.edit_review":
-            raise ImportError("No module named 'plugin.writer.edit_review'")
-        return real_import(name, globals, locals, fromlist, level)
 
     titles: list[str] = []
     um = MagicMock()
@@ -2267,7 +2266,7 @@ def test_run_writer_mutation_with_optional_review_import_error_rolls_back():
     def failing_apply():
         raise ToolExecutionError("mid-write failure", code="WRITE_FAILED")
 
-    with patch("builtins.__import__", side_effect=import_without_edit_review):
+    with _without_edit_review():
         with pytest.raises(ToolExecutionError) as exc_info:
             run_writer_mutation_with_optional_review(doc, MagicMock(), failing_apply)
 
@@ -2283,7 +2282,7 @@ def test_run_writer_mutation_with_optional_review_import_error_rolls_back():
     locked_doc.getUndoManager.return_value = locked_um
     never_called = MagicMock()
 
-    with patch("builtins.__import__", side_effect=import_without_edit_review):
+    with _without_edit_review():
         with pytest.raises(ToolExecutionError) as locked_exc:
             run_writer_mutation_with_optional_review(locked_doc, MagicMock(), never_called)
 

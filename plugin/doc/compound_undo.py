@@ -39,6 +39,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Shared by edit_review and html_import's LibrePy fallback so both arms of
+# run_writer_mutation_with_optional_review record the same Ctrl+Z title.
+AGENT_EDIT_UNDO_TITLE = "WriterAgent edit"
+
 
 def is_undo_locked(um: Any) -> bool:
     """Return True when *um* reports that undo recording is currently locked."""

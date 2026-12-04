@@ -28,7 +28,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Seque
 import uno
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK  # type: ignore
 
-from plugin.doc.compound_undo import UndoStepOrRollback, WriterCompoundUndo, commit_or_rollback
+from plugin.doc.compound_undo import AGENT_EDIT_UNDO_TITLE, UndoStepOrRollback, WriterCompoundUndo, commit_or_rollback
 from plugin.doc.temp_files import with_temp_buffer
 from plugin.doc.text_helpers import (
     CLEARABLE_PARA_PROPERTIES,
@@ -5899,7 +5899,7 @@ def run_writer_mutation_with_optional_review(doc: Any, ctx: Any, apply_fn: Calla
         # Lazy: LibrePy ships without plugin.writer.edit_review.
         from plugin.writer.edit_review import record_write
     except ImportError:
-        with UndoStepOrRollback(doc, _("WriterAgent: Edit"), what="this edit"):
+        with UndoStepOrRollback(doc, AGENT_EDIT_UNDO_TITLE, what="this edit"):
             value = apply_fn()
         return value, record_changes.is_recording_changes(doc)
     return record_write(doc, ctx, apply_fn)
