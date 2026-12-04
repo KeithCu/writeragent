@@ -977,12 +977,34 @@ def _attr_value(attrs: list[tuple[str, str | None]], key: str) -> str:
 class HtmlPassthroughParser(HTMLParser):
     _table_depth: int
     _out: list[str]
+    _raw_pos: int
 
     def __init__(self) -> None:
         # crosshair: off
         HTMLParser.__init__(self, convert_charrefs=False)
         self._table_depth = 0
         self._out = []
+        self._raw_pos = 0
+
+    # html/parser.py goahead() calls handle_entityref/handle_charref before
+    # updatepos(i, k), so _raw_pos holds the '&' index in self.rawdata. goahead()
+    # trims self.rawdata to rawdata[i:] on exit, so _raw_pos must reset to 0.
+    def goahead(self, end: bool) -> None:
+        # crosshair: off
+        self._raw_pos = 0
+        HTMLParser.goahead(self, end)
+
+    def updatepos(self, i: int, j: int) -> int:
+        # crosshair: off
+        self._raw_pos = HTMLParser.updatepos(self, i, j)
+        return self._raw_pos
+
+    def _raw_entity(self, prefix: str, name: str) -> str:
+        # crosshair: off
+        # HTMLParser strips any trailing ';' from entity/charref names; keep it only if present.
+        end = self._raw_pos + len(prefix) + len(name)
+        suffix = ";" if self.rawdata[end : end + 1] == ";" else ""
+        return f"{prefix}{name}{suffix}"
 
     def handle_data(self, data: str) -> None:
         # crosshair: off
@@ -990,11 +1012,11 @@ class HtmlPassthroughParser(HTMLParser):
 
     def handle_entityref(self, name: str) -> None:
         # crosshair: off
-        self._out.append("&%s;" % name)
+        self._out.append(self._raw_entity("&", name))
 
     def handle_charref(self, name: str) -> None:
         # crosshair: off
-        self._out.append("&#%s;" % name)
+        self._out.append(self._raw_entity("&#", name))
 
     def handle_comment(self, data: str) -> None:
         # crosshair: off
