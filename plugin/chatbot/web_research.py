@@ -579,7 +579,10 @@ def _run_web_agent(
         if stop_checker and stop_checker():
             return web_search_stopped_payload()
         if params.append_thinking_callback:
-            safe_args = format_tool_args_for_thinking(step.arguments)
+            # Show the full page URL for visit_webpage so the user can see which page is being
+            # read while still masking userinfo and credential query parameters; other tools'
+            # arguments get full URL path/query masking.
+            safe_args = format_tool_args_for_thinking(step.arguments, full_urls=step.name == "visit_webpage")
             params.append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
         if step.name == "web_search":
             def echo(q: str) -> None:
@@ -835,7 +838,7 @@ class WebResearchTool(ToolBase):
                 )
                 if hit is not None:
                     event, matched_raw_key, score, cached = hit
-                    log.debug("web_cache: research %s for key: %s", event, unique_key)
+                    log.debug("web_cache: research %s for cache_entry: %s", event, unique_key)
                     return {
                         "status": "ok",
                         "message": _("Web research completed."),

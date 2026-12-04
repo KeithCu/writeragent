@@ -39,6 +39,7 @@ import html as html_mod
 import math
 import os
 import re
+import shutil
 import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -1273,7 +1274,10 @@ def _verify_recorded_accept_reject(
     expected_accept = _apply_text_edits(base, edits)
 
     if before_redlines > 0:
-        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_odt)), reuse=False) as doc_rej_base:
+        # Copy to a separate path so Windows does not reopen pre_odt read-only if close_doc lingered.
+        pre_rej_odt = folder / "pre_reject.odt"
+        shutil.copyfile(pre_odt, pre_rej_odt)
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(pre_rej_odt)), reuse=False) as doc_rej_base:
             reject_all_changes(doc_rej_base, ctx)
             expected_reject = text_state(snapshot(doc_rej_base, include_direct=False, wide=True))
     else:
@@ -1284,7 +1288,9 @@ def _verify_recorded_accept_reject(
         accept_all_changes(doc_acc, ctx)
         after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
 
-    with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_odt)), reuse=False) as doc_rej:
+    post_rej_odt = folder / "recorded_reject.odt"
+    shutil.copyfile(post_odt, post_rej_odt)
+    with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(post_rej_odt)), reuse=False) as doc_rej:
         reject_all_changes(doc_rej, ctx)
         after_reject = text_state(snapshot(doc_rej, include_direct=False, wide=True))
 

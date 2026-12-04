@@ -24,9 +24,8 @@
   var editor = null;
   var backend = null;
   var pendingCode = "";
-  var lastSaveCode = null;
-  var lastSaveDataBinding = null;
-  var lastSavePlain = false;
+  var lastSaveSnapshot = null;
+  var lastRunSnapshot = null;
   var pendingMarkers = [];
   var ui = {};
   var defaultStatusOkText = "Saved.";
@@ -228,6 +227,8 @@
 
     setRunButtonRunning(false);
     setSavePendingLoad(false);
+    lastSaveSnapshot = null;
+    lastRunSnapshot = null;
     var code = msg.code || "";
     pendingCode = code || "";
     if (editor) {
@@ -335,8 +336,10 @@
                   // stamp later messages with the ended id.
                   continue;
                 }
-                // Only the run's own reply (or an untagged frame) ends the run; a Save reply during a run keeps Stop.
-                if (!msg.action || msg.action === "run") {
+                // Only the run's own reply (or an untagged frame while a run is in flight) ends the run;
+                // a Save reply during a run keeps Stop.
+                var isRunReply = msg.action === "run" || (!msg.action && runInFlight);
+                if (isRunReply) {
                   setRunButtonRunning(false);
                 }
                 // A Run never takes the requested-Save lock, so only the Save's own reply or the load releases it.
@@ -345,24 +348,32 @@
                 }
                 var dataInput = getDataBindingInput();
                 var plainBox = getPlainTextCheckbox();
-                var codeKept = getEditorCode() === lastSaveCode;
-                var dataKept = !dataInput || dataInput.value === lastSaveDataBinding;
-                var plainKept = !plainBox || plainBox.checked === lastSavePlain;
-                var stillDirty = isDirty && !(codeKept && dataKept && plainKept);
+                var snap = isRunReply ? lastRunSnapshot : lastSaveSnapshot;
+                var codeKept = !!snap && getEditorCode() === snap.code;
+                var dataKept = !!snap && (!dataInput || dataInput.value === snap.dataBinding);
+                var plainKept = !!snap && (!plainBox || plainBox.checked === snap.plain);
+                // persisted=false means Run executed without saving (unnamed or read-only template),
+                // so dirty stays set; omitted persisted defaults to true for Calc/LaTeX saves.
+                var persisted = msg.persisted !== false;
+                var stillDirty = isDirty && !(persisted && codeKept && dataKept && plainKept);
                 // Only replace text the user has not changed since clicking Save.
-                if (editor && typeof msg.code === "string" && codeKept) {
-                  suppressDirty = true;
-                  editor.setValue(msg.code);
-                  suppressDirty = false;
+                if (!isRunReply && persisted) {
+                  if (editor && typeof msg.code === "string" && codeKept) {
+                    suppressDirty = true;
+                    editor.setValue(msg.code);
+                    suppressDirty = false;
+                  }
+                  if (typeof msg.data_binding === "string" && dataInput && dataKept) {
+                    dataInput.value = msg.data_binding;
+                  }
                 }
-                if (typeof msg.data_binding === "string" && dataInput && dataKept) {
-                  dataInput.value = msg.data_binding;
-                }
-                // The host clears its own flag on each successful save; send one call because
+                // The host clears its own flag on each persisted save; send one call because
                 // pywebview dispatches each API call on a separate thread and does not order them.
                 if (stillDirty) {
-                  isDirty = false;
-                  markDirty(true);
+                  if (persisted) {
+                    isDirty = false;
+                    markDirty(true);
+                  }
                 } else {
                   markDirty(false);
                 }
@@ -422,19 +433,19 @@
     forgetRunSnapshot: forgetRunSnapshot
   };
 
-  function rememberSent(code) {
+  function captureSnapshot(code) {
     var input = getDataBindingInput();
     var plainEl = getPlainTextCheckbox();
-    lastSaveCode = code;
-    lastSaveDataBinding = input ? input.value : "";
-    lastSavePlain = !!plainEl && plainEl.checked;
+    return {
+      code: code,
+      dataBinding: input ? input.value : "",
+      plain: !!plainEl && plainEl.checked
+    };
   }
 
   // A Save sent during a Run replaces what is stored, so the Run's reply must not mark the buffer clean by matching the Run's text.
   function forgetRunSnapshot() {
-    if (runInFlight) {
-      lastSaveCode = null;
-    }
+    lastRunSnapshot = null;
   }
 
   document.getElementById("btn-run").addEventListener("click", function () {
@@ -447,7 +458,9 @@
     }
     var code = getEditorCode();
     if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_run) {
-      rememberSent(code);
+      // A Run stores the buffer it sends, so an earlier Save's reply must not mark the buffer clean by matching the Save's text.
+      lastSaveSnapshot = null;
+      lastRunSnapshot = captureSnapshot(code);
       window.pywebview.api.notify_run(code, sessionId, currentMode, sessionTarget);
       setRunButtonRunning(true);
       setStatus(t("running", "Running…"), "");
@@ -459,6 +472,7 @@
     if (window.pywebview && window.pywebview.api) {
       if (currentMode === "run_script" && window.pywebview.api.notify_save_script) {
         forgetRunSnapshot();
+        lastSaveSnapshot = captureSnapshot(code);
         window.pywebview.api.notify_save_script(code, sessionId, currentMode, sessionTarget);
         lockForRequestedSave();
         setStatus(t("saving", "Saving…"), "");
@@ -473,7 +487,8 @@
       // treat the ranges as cleared and rewrite =PY($A$1; C1:C10) to
       // =PY($A$1). Same rule as cell_editor_ui._save.
       var dataBinding = (followCodeRef || !saveAsPlain) ? (input ? input.value.trim() : "") : "";
-      rememberSent(code);
+      forgetRunSnapshot();
+      lastSaveSnapshot = captureSnapshot(code);
       window.pywebview.api.notify_save(code, saveAsPlain, dataBinding, "cell_save", sessionId, currentMode, sessionTarget);
       lockForRequestedSave();
       setStatus(pendingStatusText, "");

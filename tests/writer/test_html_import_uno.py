@@ -3583,14 +3583,17 @@ def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: An
         return ("", 0.0, 0.0)
 
     # Every case loads its own copy of one stored DOCX, so each edit starts from the same reloaded clause.
-    tmpdir = tempfile.TemporaryDirectory()
-    docx_url = uno.systemPathToFileUrl(os.path.join(tmpdir.name, "clause.docx"))
+    # On Windows TestingFactory.close_doc can leave the previous Writer open, making a second load of the
+    # same path read-only, so each iteration loads from its own copied file.
+    tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+    src_path = os.path.join(tmpdir.name, "clause.docx")
+    src_url = uno.systemPathToFileUrl(src_path)
     hidden = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
     hidden.Name = "Hidden"
     hidden.Value = True
     desk = ctx.getServiceManager().createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
     try:
-        _seed_docx(docx_url)
+        _seed_docx(src_url)
         cases = (
             ("p", ["<p>Second clause revised</p>"]),
             ("p_same_style", ['<p data-lo-style="Standard">Second clause revised</p>']),
@@ -3607,7 +3610,9 @@ def test_whole_paragraph_replace_preserves_numbered_justified_clause_uno(ctx: An
                 if mode == "reject" and kind not in ("p", "p_same_style", "p_same_style_para"):
                     continue
                 save({flag: "off" if mode == "off" else "record"})
-                d = desk.loadComponentFromURL(docx_url, "_blank", 0, (hidden,))
+                iter_path = os.path.join(tmpdir.name, f"clause_{kind}_{mode}.docx")
+                shutil.copyfile(src_path, iter_path)
+                d = desk.loadComponentFromURL(uno.systemPathToFileUrl(iter_path), "_blank", 0, (hidden,))
                 try:
                     tctx = native_writer_tool_context(d, ctx)
                     res = ApplyDocumentContent().execute(
@@ -4662,21 +4667,22 @@ def test_recorded_all_matches_over_touching_matches_accepts_every_replacement_un
     flag = "doc.agent_edit_review_mode"
     prev = get_config(flag)
     cases = [
-        ("Pay 1000 by 2020.", "0", "9", "Pay 1999 by 2929."),
-        ("Say foofoofoo bar.", "foo", "qux", "Say quxquxqux bar."),
+        ("Pay 1000 by 2020.", "0", "Pay 1999 by 2929.", ["9"]),
+        ("Say foofoofoo bar.", "foo", "Say quxquxqux bar.", ["qux"]),
+        ("Say foofoo bar.", "foo", "Say quxqux bar.", "qux"),
     ]
     try:
         save({flag: "record"})
-        for original, old, new, accepted in cases:
+        for original, old, accepted, content in cases:
             for resolve, want in ((accept_all_changes, accepted), (reject_all_changes, original)):
                 reset_body(doc, ctx, original)
                 res = ApplyDocumentContent().execute(
                     native_writer_tool_context(doc, ctx),
-                    target="search", old_content=old, content=[new], all_matches=True,
+                    target="search", old_content=old, content=content, all_matches=True,
                 )
                 assert res.get("status") == "ok", res
                 resolve(doc, ctx)
-                assert body_texts(doc.getText()) == [want], (original, resolve.__name__)
+                assert body_texts(doc.getText()) == [want], (original, content, resolve.__name__)
     finally:
         save({flag: prev})
         doc.setPropertyValue("RecordChanges", False)
@@ -5796,6 +5802,30 @@ def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: An
             loaded.getBookmarks().getElementNames()
         )
         assert "Clause Defined Terms of this Agreement." in body_texts(loaded.getText())[2]
+
+        # W6 selection round-trip of the bookmarked heading keeps _Ref100 extent and REF field text.
+        from tests.testing_utils import pinned_writer_tool_context
+
+        loaded_body = loaded.getText()
+        live_head = next(
+            el
+            for el in iter_elements(loaded_body.createEnumeration())
+            if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Defined Terms"
+        )
+        sel_cur = loaded_body.createTextCursorByRange(live_head.getStart())
+        sel_cur.gotoRange(live_head.getEnd(), True)
+        loaded.getCurrentController().select(sel_cur)
+        sel_ctx = pinned_writer_tool_context(loaded, ctx)
+        sel_html = GetDocumentContent().execute(sel_ctx, scope="selection")["content"]
+        assert 'data-lo-bookmark-end="_Ref100"' in sel_html, sel_html
+        r5 = tool.execute(sel_ctx, target="selection", content=[sel_html.replace("Defined Terms", "Defined Clauses")])
+        assert r5.get("status") == "ok", r5
+        loaded.getTextFields().refresh()
+        assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined Clauses"
+        assert not any("Copy 1" in n for n in loaded.getBookmarks().getElementNames()), list(
+            loaded.getBookmarks().getElementNames()
+        )
+        assert "Clause Defined Clauses of this Agreement." in body_texts(loaded_body)[2]
     finally:
         if loaded is not None:
             TestingFactory.close_doc(loaded)
@@ -6923,17 +6953,27 @@ def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, d
     assert "\t" not in rng["content"], rng["content"]
 
 
+def _clear_bookmarks(doc: Any) -> None:
+    bms = doc.getBookmarks()
+    for name in bms.getElementNames():
+        bms.getByName(name).dispose()
+
+
+def _bm_offset(doc: Any, name: str = "BM") -> int:
+    text = doc.getText()
+    bm_anchor = doc.getBookmarks().getByName(name).getAnchor()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoRange(bm_anchor.getStart(), True)
+    return len(cur.getString())
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
     """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.html_import import replace_preserving_format
-
-    def _clear_bookmarks() -> None:
-        bms = doc.getBookmarks()
-        for name in bms.getElementNames():
-            bms.getByName(name).dispose()
 
     def _span(start: int, length: int) -> Any:
         text = doc.getText()
@@ -6948,7 +6988,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
     doc.setPropertyValue("RecordChanges", False)
     text = doc.getText()
     text.setString("abcd")
-    _clear_bookmarks()
+    _clear_bookmarks(doc)
     bm_cur = text.createTextCursor()
     bm_cur.gotoStart(False)
     bm_cur.goRight(2, False)
@@ -6970,7 +7010,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
 
     # 2. Range bookmark over "cde" inside "abcdef": deleting "c" shrinks it; deleting "cde" refuses.
     text.setString("abcdef")
-    _clear_bookmarks()
+    _clear_bookmarks(doc)
     bm2 = doc.createInstance("com.sun.star.text.Bookmark")
     bm2.setName("BM")
     text.insertTextContent(_span(2, 3), bm2, True)
@@ -6980,7 +7020,7 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
     assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "de"
 
     text.setString("abcdef")
-    _clear_bookmarks()
+    _clear_bookmarks(doc)
     bm3 = doc.createInstance("com.sun.star.text.Bookmark")
     bm3.setName("BM")
     text.insertTextContent(_span(2, 3), bm3, True)
@@ -6991,6 +7031,94 @@ def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any
     except ToolExecutionError as exc:
         assert exc.code == "OBJECT_IN_REPLACE_RANGE"
     assert doc.getBookmarks().hasByName("BM")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> None:
+    """Insertions next to or at a point bookmark use bare insertString so the mark survives in place."""
+    from plugin.writer.html_import import replace_preserving_format
+
+    def _place_bm(offset: int) -> None:
+        _clear_bookmarks(doc)
+        bm_cur = text.createTextCursor()
+        bm_cur.gotoStart(False)
+        if offset:
+            bm_cur.goRight(offset, False)
+        bm = doc.createInstance("com.sun.star.text.Bookmark")
+        bm.setName("BM")
+        text.insertTextContent(bm_cur, bm, True)
+
+    def _para_cursor() -> Any:
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        return cur
+
+    doc.setPropertyValue("RecordChanges", False)
+    text = doc.getText()
+
+    for old, bm_at, new, expected_offset in (
+        ("abc", 0, "XabcY", 0),
+        ("abcdef", 5, "abcdefY", 5),
+        ("abc", 1, "aXbcY", 1),
+    ):
+        text.setString(old)
+        _place_bm(bm_at)
+        assert replace_preserving_format(doc, _para_cursor(), new) is True
+        assert body_texts(text) == [new]
+        assert doc.getBookmarks().hasByName("BM")
+        assert _bm_offset(doc) == expected_offset
+
+    # Mid-run formatting row: "abcdef" with "cd" bold and BM at 1, rewritten to "abXcdef".
+    text.setString("abcdef")
+    _place_bm(1)
+    bold_cur = text.createTextCursor()
+    bold_cur.gotoStart(False)
+    bold_cur.goRight(2, False)
+    bold_cur.goRight(2, True)
+    bold_cur.setPropertyValue("CharWeight", 150.0)
+    assert replace_preserving_format(doc, _para_cursor(), "abXcdef") is True
+    assert body_texts(text) == ["abXcdef"]
+    assert _bm_offset(doc) == 1
+    paras = list(iter_elements(text.createEnumeration()))
+    bold_text = "".join(
+        p.getString()
+        for p in iter_elements(paras[0].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
+    )
+    assert bold_text == "cd"
+
+    # Segment-start formatting row: bold "abc" with BM at 0, rewritten to "Xabc".
+    text.setString("abc")
+    _place_bm(0)
+    _para_cursor().setPropertyValue("CharWeight", 150.0)
+    assert replace_preserving_format(doc, _para_cursor(), "Xabc") is True
+    assert body_texts(text) == ["Xabc"]
+    assert _bm_offset(doc) == 0
+    paras = list(iter_elements(text.createEnumeration()))
+    bold_start_text = "".join(
+        p.getString()
+        for p in iter_elements(paras[0].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
+    )
+    assert bold_start_text == "Xabc"
+
+    # Link-end continuation row: link "12" with BM at 2, rewritten to "123".
+    text.setString("12")
+    _place_bm(2)
+    _para_cursor().setPropertyValue("HyperLinkURL", "https://example.com")
+    assert replace_preserving_format(doc, _para_cursor(), "123") is True
+    assert body_texts(text) == ["123"]
+    assert _bm_offset(doc) == 2
+    paras = list(iter_elements(text.createEnumeration()))
+    linked_text = "".join(
+        p.getString()
+        for p in iter_elements(paras[0].createEnumeration())
+        if p.getPropertyValue("TextPortionType") == "Text"
+        and p.getPropertyValue("HyperLinkURL") == "https://example.com"
+    )
+    assert linked_text == "123"
 
 
 @native_test
@@ -7379,6 +7507,63 @@ def test_recorded_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -
                 assert doc.getBookmarks().hasByName(bm_name), (old_content, content, resolve.__name__, bm_name)
                 got_bm = doc.getBookmarks().getByName(bm_name).getAnchor().getString()
                 assert got_bm == exp_bm, (old_content, content, resolve.__name__, got_bm)
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_all_matches_touching_in_one_bookmark_uno(ctx: Any, doc: Any) -> None:
+    """all_matches over two touching matches inside one range bookmark keeps the bookmark across Accept/Reject."""
+    text = doc.getText()
+    tctx = native_writer_tool_context(doc, ctx)
+
+    def _seed() -> None:
+        reset_body(doc, ctx, "Intro clause.", "AlphaAlpha", "See: ")
+        bookmarks = doc.getBookmarks()
+        for name in list(bookmarks.getElementNames()):
+            bookmarks.getByName(name).dispose()
+        paras = body_paragraphs(text)
+        cur = text.createTextCursorByRange(paras[1].getStart())
+        cur.gotoRange(paras[1].getEnd(), True)
+        mark = doc.createInstance("com.sun.star.text.Bookmark")
+        mark.setName("_Ref300")
+        text.insertTextContent(cur, mark, True)
+        end = text.createTextCursorByRange(paras[2].getEnd())
+        field = doc.createInstance("com.sun.star.text.TextField.GetReference")
+        field.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
+        field.setPropertyValue("ReferenceFieldPart", 2)  # TEXT
+        field.setPropertyValue("SourceName", "_Ref300")
+        text.insertTextContent(end, field, False)
+        doc.getTextFields().refresh()
+
+    with review_mode("record"):
+        for content in ("Beta", ["<b>Beta</b>"]):
+            for resolve, exp_val in (
+                (accept_all_changes, "BetaBeta"),
+                (reject_all_changes, "AlphaAlpha"),
+            ):
+                _seed()
+                res = ApplyDocumentContent().execute(
+                    tctx, target="search", old_content="Alpha", content=content, all_matches=True
+                )
+                assert res.get("status") == "ok", res
+                resolve(doc, ctx)
+                doc.getTextFields().refresh()
+                assert doc.getBookmarks().hasByName("_Ref300"), (content, resolve.__name__)
+                got_body = body_texts(text)
+                got_bm = doc.getBookmarks().getByName("_Ref300").getAnchor().getString()
+                if content == "Beta" and resolve is accept_all_changes:
+                    # XFAIL [3711]: plain recorded all_matches over two touching matches in one bookmark drops one "Beta".
+                    if got_body == ["Intro clause.", exp_val, f"See: {exp_val}"] and got_bm == exp_val:
+                        raise AssertionError("XPASS [3711]: plain touching all_matches in one bookmark now keeps both matches")
+                    assert got_body == ["Intro clause.", "Beta", "See: Beta"], got_body
+                    assert got_bm == "Beta", got_bm
+                else:
+                    assert got_body == ["Intro clause.", exp_val, f"See: {exp_val}"], (
+                        content,
+                        resolve.__name__,
+                        got_body,
+                    )
+                    assert got_bm == exp_val, (content, resolve.__name__, got_bm)
 
 
 def _seed_direct_props_body(doc: Any, *, charlie_page_break: bool = False) -> tuple[Any, ...]:
@@ -7784,3 +7969,100 @@ def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, do
     )
     assert res_bm.get("status") == "ok", res_bm
     assert doc.getBookmarks().hasByName("bm1")
+
+
+@native_test
+@with_native_doc("writer")
+def test_bare_ampersand_in_tabbed_paragraph_keeps_raw_text_uno(ctx: Any, doc: Any) -> None:
+    tctx = native_writer_tool_context(doc, ctx)
+    res = ApplyDocumentContent().execute(
+        tctx,
+        target="full_document",
+        content="<p>AT&T\tInc.</p>",
+    )
+    assert res.get("status") == "ok", res
+    assert body_texts(doc.getText()) == ["AT&T\tInc."]
+
+    res_bm = ApplyDocumentContent().execute(
+        tctx,
+        target="full_document",
+        content='<p><a id="bm1"></a>M&A</p>',
+    )
+    assert res_bm.get("status") == "ok", res_bm
+    assert body_texts(doc.getText()) == ["M&A"]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_bookmarked_heading_rewrite_keeps_bold_and_italic_uno(ctx: Any, doc: Any) -> None:
+    """Rewriting both ends of a _Toc-bookmarked heading keeps bold and italic on the right text."""
+    tctx = native_writer_tool_context(doc, ctx)
+    tool = ApplyDocumentContent()
+    text = doc.getText()
+    heading = "Section 1: IMPORTANT terms apply"
+    # The trailing " now" lands on _Toc12345's end offset, so edit_review routes this rewrite
+    # to _whole() -> _plan_paragraph_edits.
+    rewritten = "Section 1.1: IMPORTANT terms apply now"
+
+    def _run_case(bookmark_name: str | None) -> None:
+        doc.setPropertyValue("RecordChanges", False)
+        bms = doc.getBookmarks()
+        for name in bms.getElementNames():
+            bms.getByName(name).dispose()
+        text.setString(heading)
+
+        cur = text.createTextCursor()
+        cur.gotoStart(False)
+        cur.gotoEnd(True)
+        cur.setPropertyValue("ParaStyleName", "Heading 1")
+        cur.setPropertyValue("CharWeight", 100.0)
+        cur.setPropertyValue("CharPosture", SLANT_NONE)
+
+        bold_cur = text.createTextCursor()
+        bold_cur.gotoStart(False)
+        bold_cur.goRight(len("Section 1: "), False)
+        bold_cur.goRight(len("IMPORTANT"), True)
+        bold_cur.setPropertyValue("CharWeight", 150.0)
+
+        italic_cur = text.createTextCursor()
+        italic_cur.gotoStart(False)
+        italic_cur.goRight(len("Section 1: IMPORTANT "), False)
+        italic_cur.goRight(len("terms"), True)
+        italic_cur.setPropertyValue("CharPosture", ITALIC)
+
+        if bookmark_name is not None:
+            bm_cur = text.createTextCursor()
+            bm_cur.gotoStart(False)
+            bm_cur.gotoEnd(True)
+            bm = doc.createInstance("com.sun.star.text.Bookmark")
+            bm.setName(bookmark_name)
+            text.insertTextContent(bm_cur, bm, True)
+
+        res = tool.execute(
+            tctx,
+            target="search",
+            old_content=heading,
+            content=rewritten,
+        )
+        assert res.get("status") == "ok", res
+        assert body_texts(text) == [rewritten]
+
+        para0 = body_paragraphs(text)[0]
+        bold_texts = [
+            p.getString()
+            for p in iter_elements(para0.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
+        ]
+        italic_texts = [
+            p.getString()
+            for p in iter_elements(para0.createEnumeration())
+            if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharPosture") == ITALIC
+        ]
+        assert bold_texts == ["IMPORTANT"], (bookmark_name, bold_texts)
+        assert italic_texts == ["terms"], (bookmark_name, italic_texts)
+        if bookmark_name is not None:
+            assert doc.getBookmarks().hasByName(bookmark_name)
+            assert doc.getBookmarks().getByName(bookmark_name).getAnchor().getString() == rewritten
+
+    _run_case("_Toc12345")
+    _run_case(None)

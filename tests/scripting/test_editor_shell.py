@@ -1066,3 +1066,62 @@ def test_editor_shell_run_reply_before_failed_save_stays_dirty() -> None:
         """
     )
     assert out["dirty"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_plain_run_script_save_clears_dirty() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "x", session_id: "s1"});
+        type("A");
+        el("btn-save").click();
+        await deliver({type: "saved", action: "save", session_id: "s1"});
+        """
+    )
+    assert out["dirty"] is False
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_non_persisted_run_keeps_dirty() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "x", session_id: "s1"});
+        type("A");
+        el("btn-run").click();
+        await deliver({type: "saved", action: "run", persisted: false, session_id: "s1"});
+        """
+    )
+    assert out["dirty"] is True
+    assert out["runLabel"] == "Run"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_cell_mode_run_then_failed_save_stays_dirty() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "calc_cell", code: "x", session_id: "s1"});
+        type("A");
+        el("btn-run").click();
+        type("B");
+        el("btn-save").click();
+        await deliver({type: "saved", action: "run", session_id: "s1"});
+        await deliver({type: "error", action: "cell_save", session_id: "s1", message: "save failed"});
+        """
+    )
+    assert out["dirty"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_run_clears_save_snapshot() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "x", session_id: "s1"});
+        type("A");
+        el("btn-save").click();
+        type("B");
+        el("btn-run").click();
+        type("A");
+        await deliver({type: "saved", action: "save", session_id: "s1"});
+        """
+    )
+    assert out["dirty"] is True

@@ -14,6 +14,7 @@ from plugin.framework.log_redaction import (
     redact_secret_pairs_in_text,
     redact_urls_in_text,
     register_known_secret,
+    strip_url_credentials,
 )
 
 
@@ -130,7 +131,9 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
         "The user set the password to hunter2 in prose.",
         "The bearer of bad news arrived.",
         "Authorization is required for this endpoint.",
-        "Authorization: failed",
+        "Error: missing token:\nnext line",
+        "token::parse(x)",
+        "max_tokens: 1024",
         "passwordless=true max_tokens=1024 tokenizer=cl100k model=latest",
         "has_password=true password=null token=none",
         "if password == 'expected':",
@@ -154,7 +157,32 @@ def test_redact_secret_pairs_leaves_other_text() -> None:
             "tok-999",
             '{"error": "Proxy-Authorization: Bearer <redacted>\\nfailed"}',
         ),
-        ("Authorization=Bearer sk-abcdef123", "sk-abcdef123", "Authorization=<redacted> <redacted>"),
+        ("Authorization=Bearer sk-abcdef123", "sk-abcdef123", "Authorization=Bearer <redacted>"),
+        ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz", "Authorization: Basic <redacted>"),
+        ("Proxy-Authorization: basic dXNlcjpwYXNz", "dXNlcjpwYXNz", "Proxy-Authorization: basic <redacted>"),
+        ("Authorization: Negotiate YIIGhgYGKwYBBQUCoIIG", "YIIGhgYGKwYBBQUCoIIG", "Authorization: Negotiate <redacted>"),
+        ("Authorization: NTLM TlRMTVNTUAAB", "TlRMTVNTUAAB", "Authorization: NTLM <redacted>"),
+        ("Authorization: failed", "failed", "Authorization: <redacted>"),
+        ("Authorization: sk-secret-1234 status=401", "sk-secret-1234", "Authorization: <redacted> status=401"),
+        ("Authorization=sk-secret-1234 status=401", "sk-secret-1234", "Authorization=<redacted> status=401"),
+        ("Authorization: token ghp_abc123 retry", "ghp_abc123", "Authorization: token <redacted> retry"),
+        ("Authorization: Bearer\nabc123", "abc123", "Authorization: Bearer\n<redacted>"),
+        ("Cookie: theme=dark; sessionid=sid-123456789", "sid-123456789", "Cookie: <redacted>"),
+        ("Set-Cookie: sessionid=sid-123; Path=/; HttpOnly", "sid-123", "Set-Cookie: <redacted>"),
+        ('{"h": "Cookie: a=1; sid=s-77", "x": 1}', "s-77", '{"h": "Cookie: <redacted>", "x": 1}'),
+        ("Bearer sk-bare-1234", "sk-bare-1234", "Bearer <redacted>"),
+        ("Header X-Api-Key: abc failed", "abc", "Header X-Api-Key: <redacted> failed"),
+        ("token: abc", "abc", "token: <redacted>"),
+        ("password = x", "x", "password = <redacted>"),
+        ("access_key=AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE", "access_key=<redacted>"),
+        ("Ocp-Apim-Subscription-Key: sub-123", "sub-123", "Ocp-Apim-Subscription-Key: <redacted>"),
+        (
+            'private_key="-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----"',
+            "MIIEvQIBADAN",
+            'private_key="<redacted>"',
+        ),
+        ("private_key='line1\\nline2\nline3'", "line3", "private_key='<redacted>'"),
+        ('private_key="secret_a\\"secret_b\nsecret_c"', "secret_c", 'private_key="<redacted>"'),
         ("password=hunter2", "hunter2", "password=<redacted>"),
         (
             "npx server --password=hunter2 --api-key=sk-abcdef123 -token=tok1",
@@ -247,6 +275,17 @@ def _format_with_arbitrary_logger(logger_name: str, msg: str, *args: Any, exc_in
         logger.removeHandler(handler)
         logger.setLevel(prev_level)
         logger.propagate = prev_propagate
+
+
+def test_strip_url_credentials() -> None:
+    assert (
+        strip_url_credentials("https://u:p@a.com/x/AbCdEf1234567890XyZ?key=k1&page=2")
+        == "https://a.com/x/AbCdEf1234567890XyZ?key=<redacted>&page=2"
+    )
+    assert strip_url_credentials("https://a.com/cb#access_token=t1&state=1") == "https://a.com/cb#access_token=<redacted>&state=1"
+    assert strip_url_credentials("https://a.com/cb#access_token=t1") == "https://a.com/cb#access_token=<redacted>"
+    assert strip_url_credentials("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert strip_url_credentials("") == ""
 
 
 def test_redacting_formatter_masks_urls_on_arbitrary_loggers() -> None:

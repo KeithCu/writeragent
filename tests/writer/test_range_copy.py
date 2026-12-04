@@ -1131,3 +1131,52 @@ def test_copy_cell_xtext_preserves_and_resets_outline_level() -> None:
     assert _run(mark_struck=True) == [("OutlineLevel", 2), ("OutlineLevel", 0)]
     # Live page-style clones (mark_struck=False) do not write direct OutlineLevel properties.
     assert _run(mark_struck=False) == []
+
+
+def test_sync_existing_paragraph_style_sets_numbering_before_outline_level() -> None:
+    # Switching a built-in Heading style away from "Outline" resets its OutlineLevel to 0 in
+    # SwXStyle::SetPropertyValue<RES_PARATR_NUMRULE> (unostyle.cxx:1993-2009), so
+    # NumberingStyleName must sync before OutlineLevel restores the source outline level.
+    # Real LibreOffice behaviour is pinned by the mid-list range/selection steps of
+    # test_read_heading_numbers_list_style_headings_uno (tests/writer/test_html_export_uno.py).
+    src_vals: dict[str, Any] = {
+        prop: (1 if prop == "OutlineLevel" else "" if prop == "NumberingStyleName" else 0)
+        for prop in rc._SYNCED_STYLE_PROPERTIES
+    }
+    dst_vals: dict[str, Any] = dict(src_vals)
+    dst_vals["NumberingStyleName"] = "Outline"
+
+    src_style = MagicMock()
+    src_style.getParentStyle.return_value = ""
+    src_style.getPropertyValue.side_effect = src_vals.__getitem__
+    direct = MagicMock(value="DIRECT_VALUE")
+    src_style.getPropertyState.return_value = direct
+
+    dst_style = MagicMock()
+    dst_style.getPropertyValue.side_effect = dst_vals.__getitem__
+
+    def _dst_set(prop: str, val: Any) -> None:
+        dst_vals[prop] = val
+        if prop == "NumberingStyleName" and val != "Outline":
+            dst_vals["OutlineLevel"] = 0
+
+    dst_style.setPropertyValue.side_effect = _dst_set
+
+    src_fam = MagicMock()
+    src_fam.hasByName.return_value = True
+    src_fam.getByName.return_value = src_style
+    src_doc = MagicMock()
+    src_doc.getStyleFamilies.return_value.getByName.return_value = src_fam
+
+    dst_fam = MagicMock()
+    dst_fam.hasByName.return_value = True
+    dst_fam.getByName.return_value = dst_style
+    dst_doc = MagicMock()
+
+    try:
+        rc._sync_existing_paragraph_style(src_doc, dst_doc, dst_fam, "Heading 1")
+    finally:
+        rc.release_scratch_style_holds(dst_doc)
+
+    assert dst_vals["NumberingStyleName"] == ""
+    assert dst_vals["OutlineLevel"] == 1

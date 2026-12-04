@@ -1087,6 +1087,64 @@ def test_resolve_heading_links_export_anchor_id():
     assert diags_cyr[0]["code"] == "LINK_TARGET_NOT_FOUND"
 
 
+def test_resolve_heading_links_non_digit_label_prefixes():
+    from plugin.writer.html_import_styles import resolve_heading_links
+
+    for frag in (
+        "a_A__Definitions",
+        "a_A_Definitions",
+        "a__a__Definitions",
+        "a__i__Definitions",
+        "a__a___Definitions",
+        "a_I_1_Definitions",
+        "a_Article_II__Definitions",
+        "a_Section__a__Definitions",
+        "a___1__Definitions",
+    ):
+        out, diags = resolve_heading_links(
+            f'<p><a href="#{frag}">go</a></p>',
+            ["Definitions"],
+            is_bookmark=lambda _name: False,
+        )
+        assert out == '<p><a href="#Definitions|outline">go</a></p>', (frag, out, diags)
+        assert diags == [], (frag, diags)
+
+    # Unnumbered "2024 Review" still resolves uniquely when both headings exist.
+    out_unnum, diags_unnum = resolve_heading_links(
+        '<p><a href="#a__2024_Review">go</a></p>',
+        ["2024 Review", "Review"],
+        is_bookmark=lambda _name: False,
+    )
+    assert out_unnum == '<p><a href="#2024 Review|outline">go</a></p>'
+    assert diags_unnum == []
+
+    # When several headings fit a copied id, the longest heading wins; alphabetic labels still match.
+    for frag, headings, expected in (
+        ("a__Part__Review", ["Part: Review", "Review"], "Part: Review"),
+        ("a_1_Part__Review", ["Part: Review", "Review"], "Part: Review"),
+        ("a_3_Project_Overview", ["Project Overview", "Overview"], "Project Overview"),
+        ("a_Article_II__Review", ["Part: Review", "Review"], "Review"),
+    ):
+        out_long_match, diags_long_match = resolve_heading_links(
+            f'<p><a href="#{frag}">go</a></p>',
+            headings,
+            is_bookmark=lambda _name: False,
+        )
+        assert out_long_match == f'<p><a href="#{expected}|outline">go</a></p>', (frag, out_long_match, diags_long_match)
+        assert diags_long_match == [], (frag, diags_long_match)
+
+    # Long alternating non-digit / underscore prefixes do not trigger catastrophic backtracking.
+    long_html = '<a href="#a_' + "a_" * 40 + 'x">'
+    out_long, diags_long = resolve_heading_links(
+        long_html,
+        ["a " * 40],
+        is_bookmark=lambda _name: False,
+    )
+    assert out_long == long_html
+    assert len(diags_long) == 1
+    assert diags_long[0]["code"] == "LINK_TARGET_NOT_FOUND"
+
+
 def test_resolve_heading_links_long_digit_export_id_does_not_hang():
     from plugin.writer.html_import_styles import resolve_heading_links
 

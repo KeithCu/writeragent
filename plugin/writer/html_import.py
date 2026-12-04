@@ -5308,18 +5308,14 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
     if not old_text:
         anchor = parsed.portions[0].getStart() if parsed.portions else parsed.para.getStart()
         return _ParaPlan(parsed, [_SpanOp(None, anchor, 0, 0, new_text)])
-    if not parsed.barriers:
-        seg = parsed.segments[0]
-        if not parsed.has_bookmarks:
-            # Pure-text paragraph without bookmarks: map runs by position as before.
-            return _ParaPlan(parsed, [_SpanOp(seg, None, 0, len(old_text), new_text)])
-        # Bookmarked paragraph: trim common prefix/suffix so unchanged runs around a range
-        # bookmark stay untouched and edits inside the bookmark keep its full extent.
-        cp, cs = _common_affix_lengths(old_text, new_text)
-        i1, i2, new_sub = cp, len(old_text) - cs, new_text[cp : len(new_text) - cs]
-        _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
-        return _ParaPlan(parsed, [_SpanOp(seg, None, i1, i2, new_sub)])
+    if not parsed.barriers and not parsed.has_bookmarks:
+        # Plain paragraph without bookmarks or object barriers: map runs by position in one span.
+        # Bookmarked paragraphs go through SequenceMatcher below so separate edits stay separate
+        # ops and do not shift inline formatting across unchanged text.
+        return _ParaPlan(parsed, [_SpanOp(parsed.segments[0], None, 0, len(old_text), new_text)])
 
+    # Trim common prefix/suffix first so unchanged runs around a range bookmark stay
+    # untouched and edits inside the bookmark keep its full extent.
     cp, cs = _common_affix_lengths(old_text, new_text)
     old_mid = old_text[cp : len(old_text) - cs]
     new_mid = new_text[cp : len(new_text) - cs]
@@ -5339,6 +5335,7 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
                     raise _object_in_replace_error(barrier.label)
             elif i1 < barrier.start < i2:
                 raise _object_in_replace_error(barrier.label)
+        # Per-op hazard checks refuse a rewrite whose own deletion would remove a mark, matching that deletion sent alone.
         _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
         if i1 < i2:
             owner = next((s for s in parsed.segments if s.start <= i1 and i2 <= s.end), None)
@@ -5357,6 +5354,16 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
                     before_b = next((b for b in parsed.barriers if b.start == i1), parsed.barriers[0])
                     anchor = before_b.portion.getStart()
                 ops.append(_SpanOp(None, anchor, i1, i2, new_sub))
+    # SequenceMatcher can split a wholesale rewrite on accidental matches inside a range bookmark;
+    # refuse when the resulting ops strictly cross both of its ends.
+    for bm in parsed.bookmarks:
+        if (
+            bm.whole
+            and bm.start < bm.end
+            and any(op.i1 < bm.start < op.i2 for op in ops)
+            and any(op.i1 < bm.end < op.i2 for op in ops)
+        ):
+            raise _object_in_replace_error(bm.label)
     ops.reverse()
     return _ParaPlan(parsed, ops)
 
@@ -5385,20 +5392,26 @@ def _apply_span_op(
             r_start, r_end = run_offsets[idx]
             local_pos = i1 - r_start
             cur = text.createTextCursorByRange(runs[idx].getStart())
-            if (
-                i1 == r_end
-                and new_sub
-                and not new_sub[0].isalnum()
-                and (
-                    runs[idx].getPropertyValue("HyperLinkURL")
-                    or (i1 in range_bookmark_ends and i1 < len(old_text))
-                )
-            ):
-                # A letter or digit continues the reference ("12" -> "123" stays inside), while
-                # punctuation or whitespace at a link end or an interior range-bookmark end starts
-                # new text outside (SwTextNode::Update keeps mark ends out on bare insertString).
+            near_point_bm = not point_bookmark_offsets.isdisjoint((i1 - 1, i1))
+            url = runs[idx].getPropertyValue("HyperLinkURL") or ""
+            at_link_end = i1 == r_end and bool(url)
+            at_range_end = i1 == r_end and i1 in range_bookmark_ends and i1 < len(old_text)
+            is_punct_end = bool(new_sub) and not new_sub[0].isalnum() and (at_link_end or at_range_end)
+            if near_point_bm or is_punct_end:
+                # Bare insertString keeps a collapsed mark at i1 in front of the new text
+                # (SwTextNode::Update, sw/source/core/txtnode/ndtxt.cxx:1504-1540, i#29942) and
+                # avoids deleting a neighbour character at i1 - 1 or i1 (isDeleteMark,
+                # docbm.cxx:975-995). At a link end or interior range-bookmark end, punctuation
+                # or whitespace stays outside the mark, while a letter or digit continues a
+                # link via _keep_link (known gap: an alnum continuation at a range-bookmark
+                # end next to a point mark also stays outside the range mark).
                 _advance(cur, local_pos)
-                text.insertString(cur, new_sub, False)
+                if at_link_end and new_sub and new_sub[0].isalnum():
+                    props = hyperlink_fixup.read_link_props(runs[idx])
+                    text.insertString(cur, new_sub, True)
+                    _keep_link(text, cur, url, props)
+                else:
+                    text.insertString(cur, new_sub, False)
                 return
             if local_pos > 1:
                 _advance(cur, local_pos - 1)
@@ -5406,6 +5419,9 @@ def _apply_span_op(
             _replace_run_text(text, cur, prev_ch, prev_ch + new_sub, inside_run=local_pos > 1)
         else:
             cur = text.createTextCursorByRange(runs[0].getStart())
+            if i1 in point_bookmark_offsets:
+                text.insertString(cur, new_sub, False)
+                return
             first_ch = old_text[i1]
             _replace_run_text(text, cur, first_ch, new_sub + first_ch, inside_run=False)
         return
@@ -5667,8 +5683,9 @@ def whole_replace_keeps_formatting(target_range: Any) -> bool:
     True when the range is empty (no runs to lose) or one text run. Recorded, the new text goes
     in once after the longest run, so over several runs the bold, italic or link of the other
     runs is gone after Accept; untracked, ``_replace_untracked`` maps the old runs onto the new
-    text by position, so a changed length moves every later run boundary. Runs split by another
-    author's redline marks also count as several, so this can under-report.
+    text by position for a paragraph without bookmarks or object barriers, so a changed length
+    moves every later run boundary. Runs split by another author's redline marks also count as
+    several, so this can under-report.
     """
     if not target_range.getString():
         return True
