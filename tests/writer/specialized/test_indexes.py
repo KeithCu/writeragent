@@ -917,31 +917,6 @@ def test_paragraphs_in_anchor_stops_at_the_anchor_end():
     assert rows == [p1, p2]
 
 
-class _OffsetPoint:
-    def __init__(self, offset):
-        self.offset = offset
-
-
-class _OffsetText:
-    """compareRegion* with real UNO signs: 1 when the first is before, -1 when after."""
-
-    def __init__(self, rows):
-        self.rows = rows
-
-    def createEnumeration(self):
-        return FakeUnoEnum(self.rows)
-
-    @staticmethod
-    def _cmp(left, right):
-        return (left.offset < right.offset) - (left.offset > right.offset)
-
-    def compareRegionStarts(self, left, right):
-        return self._cmp(left, right)
-
-    def compareRegionEnds(self, left, right):
-        return self._cmp(left, right)
-
-
 def test_indexes_add_mark_text_failure_does_not_insert():
     tool = IndexesAddMark()
     ctx = MagicMock()

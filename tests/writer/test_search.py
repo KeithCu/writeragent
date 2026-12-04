@@ -21,7 +21,7 @@ from plugin.writer.search import (
     prepare_old_content,
     SINGLE_QUOTE_CLASS,
 )
-from plugin.tests.testing_utils import DisposedException, FakeUnoEnum
+from plugin.tests.testing_utils import DisposedException
 
 # ---- D6: regex / case in the edit path --------------------------------------
 
@@ -1629,38 +1629,6 @@ class _Match:
 
     def getStart(self):
         return None
-
-
-class _Table:
-    def __init__(self, name, cells):
-        self.name = name
-        self.cells = cells
-        for cell in cells.values():
-            cell.table = self
-
-    def getName(self):
-        return self.name
-
-    def getCellNames(self):
-        return list(self.cells)
-
-    def getCellByName(self, name):
-        return self.cells[name]
-
-
-class _Nested:
-    def getName(self):
-        return "Inner"
-
-    def supportsService(self, name):
-        return name == "com.sun.star.text.TextTable"
-
-
-class _HostCell(_Cell):
-    """A cell whose enumeration contains a nested table."""
-
-    def createEnumeration(self):
-        return FakeUnoEnum([_Nested(), _Cell(self.text)])
 
 
 def _names(ranges, content):

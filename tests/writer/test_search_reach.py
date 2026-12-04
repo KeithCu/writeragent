@@ -100,17 +100,6 @@ class FakeOtherField:
         return False
 
 
-class FakeRange:
-    def __init__(self, text):
-        self._text = text
-
-    def getText(self):
-        return self._text
-
-    def getStart(self):
-        return object()
-
-
 # ---- _header_footer_label --------------------------------------------------
 
 def test_non_headfoot_text_returns_none():
