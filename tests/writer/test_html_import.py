@@ -156,8 +156,8 @@ def test_replace_xtext_with_html_applies_and_reports_data_lo_attrs():
 
     assert "data-lo-" not in imported[0]
     args, kwargs = apply_styles.call_args
-    assert args[1] is text and args[3] == ["Header"]
-    assert kwargs["paras"] == ["margin-left:1cm; font-weight:bold"]
+    assert args[1] is text
+    assert [(r.style, r.para) for r in args[3]] == [("Header", "margin-left:1cm; font-weight:bold")]
     # The table-cell declaration is never applied, so it is reported.
     assert failed.unapplied_para == ["margin-top", "font-weight"]
 

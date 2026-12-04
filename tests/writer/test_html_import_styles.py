@@ -547,7 +547,7 @@ def test_nested_blocks_share_one_style_slot():
             '<ul><li><p data-lo-style="Standard">a</p></li><li><p data-lo-style="Standard">b</p></li></ul>'
             '<h2 data-lo-style="Heading2">D</h2>')
     res = extract_block_lo_styles(html)
-    assert res.styles == ["Heading1", "Quotations", "Standard", "Standard", "Heading2"]
+    assert [r.style for r in res.records] == ["Heading1", "Quotations", "Standard", "Standard", "Heading2"]
     assert "data-lo-style" not in res.html
 
 
@@ -556,7 +556,7 @@ def test_second_block_inside_a_block_gets_its_own_slot():
 
     res = extract_block_lo_styles(
         '<li data-lo-style="List"><p>a</p><p data-lo-style="Standard">b</p></li><p data-lo-style="Standard">c</p>')
-    assert res.styles == ["List", "Standard", "Standard"]
+    assert [r.style for r in res.records] == ["List", "Standard", "Standard"]
 
 
 def test_block_styles_stop_at_the_end_of_the_import():
@@ -584,7 +584,11 @@ def test_block_styles_stop_at_the_end_of_the_import():
     start_cursor = MagicMock()
     with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
         html_import_styles.apply_block_lo_styles(
-            MagicMock(), text, start_cursor, ["Heading1", "Standard", "Standard", "Heading2"], end=end,
+            MagicMock(),
+            text,
+            start_cursor,
+            [html_import_styles.BlockRecord(style=s) for s in ("Heading1", "Standard", "Standard", "Heading2")],
+            end=end,
         )
     assert apply.call_count == 2
 
@@ -603,7 +607,10 @@ def test_apply_block_lo_styles_token_cache_reads_element_names_once():
 
     with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
         html_import_styles.apply_block_lo_styles(
-            model, text, MagicMock(), ["Heading1", "Heading1"],
+            model,
+            text,
+            MagicMock(),
+            [html_import_styles.BlockRecord(style="Heading1"), html_import_styles.BlockRecord(style="Heading1")],
         )
     fam.getElementNames.assert_called_once()
     assert apply.call_count == 2
@@ -628,7 +635,9 @@ def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_stan
         text.createTextCursorByRange.return_value = walk_cur
         misses: list[html_import_styles.StyleTokenMiss] = []
         with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
-            html_import_styles.apply_block_lo_styles(model, text, MagicMock(), [token], misses_out=misses)
+            html_import_styles.apply_block_lo_styles(
+                model, text, MagicMock(), [html_import_styles.BlockRecord(style=token)], misses_out=misses
+            )
         assert apply.call_args.args[2] == want, (token, apply.call_args.args[2])
         if token == "AB":
             assert misses == [
@@ -654,7 +663,7 @@ def test_apply_block_lo_styles_unknown_token_resolves_to_standard():
     misses: list[html_import_styles.StyleTokenMiss] = []
     with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
         html_import_styles.apply_block_lo_styles(
-            model, text, MagicMock(), ["Nope"], misses_out=misses,
+            model, text, MagicMock(), [html_import_styles.BlockRecord(style="Nope")], misses_out=misses,
         )
     assert apply.call_args.args[2] == "Standard"
     assert misses == [
@@ -677,7 +686,7 @@ def test_apply_block_lo_styles_skips_when_style_already_matches():
 
     with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
         res = html_import_styles.apply_block_lo_styles(
-            model, text, MagicMock(), ["Heading1"],
+            model, text, MagicMock(), [html_import_styles.BlockRecord(style="Heading1")],
         )
     apply.assert_not_called()
     assert res == []
@@ -694,7 +703,7 @@ def test_styled_div_is_a_slot_and_plain_div_is_not(value, value_2):
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     res = extract_block_lo_styles(value)
-    assert res.styles == ["Standard", value_2]
+    assert [r.style for r in res.records] == ["Standard", value_2]
 
 
 def test_parse_data_lo_para_text_align_center():
@@ -727,8 +736,10 @@ def test_apply_block_lo_styles_returns_failures():
         model,
         text,
         MagicMock(),
-        [None, None],
-        paras=["margin-left:2cm; font-size:12pt", "text-align:right"],
+        [
+            html_import_styles.BlockRecord(para="margin-left:2cm; font-size:12pt"),
+            html_import_styles.BlockRecord(para="text-align:right"),
+        ],
     )
     # font-size dropped by parser, margin-left failed at runtime, text-align unreached
     assert failed == ["font-size", "margin-left", "text-align"]
@@ -855,8 +866,7 @@ def test_round_trip_read_fodt_autostyle_value():
     html = f'<p data-lo-para="{emitted}">Clause text</p>'
     extracted = html_import_styles.extract_block_lo_styles(html)
     assert extracted.html == "<p>Clause text</p>"
-    assert extracted.paras == [emitted]
-    styles, paras = extracted.styles, extracted.paras
+    assert [r.para for r in extracted.records] == [emitted]
 
     model = MagicMock()
     fam = MagicMock()
@@ -873,7 +883,7 @@ def test_round_trip_read_fodt_autostyle_value():
     text.createTextCursorByRange.side_effect = [walk_cur, para_cur]
 
     failed = html_import_styles.apply_block_lo_styles(
-        model, text, MagicMock(), styles, paras=paras
+        model, text, MagicMock(), extracted.records
     )
     assert failed == []
     para_el = para_cur.createEnumeration.return_value.nextElement.return_value
@@ -947,7 +957,7 @@ def test_apply_block_lo_styles_background_color(para_decl, has_para_el, expected
     none_style = uno.Enum("com.sun.star.drawing.FillStyle", "NONE")
 
     failed = html_import_styles.apply_block_lo_styles(
-        model, text, MagicMock(), [None], paras=[para_decl]
+        model, text, MagicMock(), [html_import_styles.BlockRecord(para=para_decl)]
     )
     assert failed == expected_failed
 
@@ -991,8 +1001,8 @@ def test_extractor_handles_data_lo_para():
     res = extract_block_lo_styles(html)
     assert "data-lo-para" not in res.html
     assert "data-lo-style" not in res.html
-    assert res.styles == ["Quotations", None]
-    assert res.paras == ["margin-left:1cm", "text-align:right"]
+    assert [r.style for r in res.records] == ["Quotations", None]
+    assert [r.para for r in res.records] == ["margin-left:1cm", "text-align:right"]
     assert res.skipped_para == []
 
 
@@ -1007,7 +1017,9 @@ def test_apply_block_lo_styles_cursor_walk_no_prefix_enumeration():
     text.createTextCursorByRange.return_value = walk_cur
     walk_cur.gotoNextParagraph.return_value = False
 
-    html_import_styles.apply_block_lo_styles(MagicMock(), text, cur, ["Heading1"])
+    html_import_styles.apply_block_lo_styles(
+        MagicMock(), text, cur, [html_import_styles.BlockRecord(style="Heading1")]
+    )
 
     assert len(next_calls) == 0, "createEnumeration should not be called when cursor is provided"
     walk_cur.gotoStartOfParagraph.assert_called_once_with(False)
@@ -1282,7 +1294,7 @@ def test_extract_block_lo_styles_drops_empty_block_before_content(empty_block: s
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = f'<p data-lo-style="Standard">A</p>{empty_block}<h1 data-lo-style="Heading1">B</h1>'
-    styles = extract_block_lo_styles(html).styles
+    styles = [r.style for r in extract_block_lo_styles(html).records]
     assert styles[0] == "Standard"
     assert styles[-1] == "Heading1"
     assert "Textbody" not in styles
@@ -1296,7 +1308,7 @@ def test_extract_block_lo_styles_keeps_alignment_after_empty_first_blockquote_pa
         '<blockquote data-lo-style="Textbody"><p></p><p>Inner</p></blockquote>'
         '<h1 data-lo-style="Heading1">B</h1>'
     )
-    styles = extract_block_lo_styles(html).styles
+    styles = [r.style for r in extract_block_lo_styles(html).records]
     assert len(styles) == 3
     assert styles[0] == "Standard"
     assert styles[-1] == "Heading1"
@@ -1314,7 +1326,7 @@ def test_extract_block_lo_styles_keeps_non_empty_blocks(kept_block: str, expecte
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = f'<p data-lo-style="Standard">A</p>{kept_block}<h1 data-lo-style="Heading1">B</h1>'
-    assert extract_block_lo_styles(html).styles == ["Standard", expected_style, "Heading1"]
+    assert [r.style for r in extract_block_lo_styles(html).records] == ["Standard", expected_style, "Heading1"]
 
 
 def test_extract_block_lo_styles_keeps_trailing_empty_block_and_reports_dropped_para():
@@ -1327,8 +1339,8 @@ def test_extract_block_lo_styles_keeps_trailing_empty_block_and_reports_dropped_
         '<p data-lo-style="Quotations"></p>'
     )
     res = extract_block_lo_styles(html)
-    assert res.styles == ["Standard", "Heading1", "Quotations"]
-    assert res.paras == [None, None, None]
+    assert [r.style for r in res.records] == ["Standard", "Heading1", "Quotations"]
+    assert [r.para for r in res.records] == [None, None, None]
     assert res.skipped_para == ["margin-left:1cm"]
 
 
@@ -1337,7 +1349,7 @@ def test_extract_block_lo_styles_allocates_slot_for_hr(hr_tag: str):
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
     html = f'<p data-lo-style="Heading1">A</p>{hr_tag}<p data-lo-style="Quotations">B</p>'
-    assert extract_block_lo_styles(html).styles == ["Heading1", None, "Quotations"]
+    assert [r.style for r in extract_block_lo_styles(html).records] == ["Heading1", None, "Quotations"]
 
 
 def test_extract_block_lo_styles_nested_list_does_not_share_outer_li_slot():
@@ -1349,13 +1361,13 @@ def test_extract_block_lo_styles_nested_list_does_not_share_outer_li_slot():
         '</li></ul>'
         '<p data-lo-style="Quotations">After</p>'
     )
-    assert extract_block_lo_styles(html).styles == ["List1", "List2", "Quotations"]
+    assert [r.style for r in extract_block_lo_styles(html).records] == ["List1", "List2", "Quotations"]
 
     exported_nested = (
         '<ul><li><ul><li><p data-lo-style="Heading2">InnerOnly</p></li></ul></li></ul>'
         '<p data-lo-style="Quotations">After</p>'
     )
-    assert extract_block_lo_styles(exported_nested).styles == ["Heading2", "Quotations"]
+    assert [r.style for r in extract_block_lo_styles(exported_nested).records] == ["Heading2", "Quotations"]
 
 
 def test_block_summarizer_marks_filled_on_text_and_hr():
@@ -1418,7 +1430,7 @@ def test_block_summarizer_marks_filled_on_text_and_hr():
 def test_extract_block_lo_styles_nested_and_void_shapes(html: str, expected: list[str | None]):
     from plugin.writer.html_import_styles import extract_block_lo_styles
 
-    assert extract_block_lo_styles(html).styles == expected
+    assert [r.style for r in extract_block_lo_styles(html).records] == expected
 
 
 def test_strip_export_heading_numbers():
@@ -1557,13 +1569,13 @@ def test_extract_block_lo_styles_collects_and_strips_data_lo_list():
     )
     extracted = extract_block_lo_styles(html)
     assert "data-lo-list" not in extracted.html
-    assert extracted.list_styles == ["WWNum1", "WWNum1", None, None, None, None]
-    assert extracted.list_restarts == [None, 1, None, None, None, None]
-    assert extracted.list_ids == ["listB", None, "listAuto", None, None, None]
-    assert extracted.list_levels == [1, None, 0, None, None, None]
-    assert extracted.list_unnumbered == [False, True, False, False, False, False]
-    assert extracted.in_list == [True, True, True, True, True, False]
-    assert extracted.styles == [None, None, None, None, None, "Standard"]
+    assert [r.list_style for r in extracted.records] == ["WWNum1", "WWNum1", None, None, None, None]
+    assert [r.list_restart for r in extracted.records] == [None, 1, None, None, None, None]
+    assert [r.list_id for r in extracted.records] == ["listB", None, "listAuto", None, None, None]
+    assert [r.list_level for r in extracted.records] == [1, None, 0, None, None, None]
+    assert [r.list_unnumbered for r in extracted.records] == [False, True, False, False, False, False]
+    assert [r.in_list for r in extracted.records] == [True, True, True, True, True, False]
+    assert [r.style for r in extracted.records] == [None, None, None, None, None, "Standard"]
     assert extracted.has_block_attrs() is True
 
 
@@ -1572,75 +1584,82 @@ def test_extract_block_lo_styles_track_lists_and_zero_level_has_block_attrs():
 
     no_attrs = "<p>Lead</p><ol><li>One</li><li>Two</li></ol><h2>Tail</h2>"
     tracked = extract_block_lo_styles(no_attrs, track_lists=True)
-    assert tracked.in_list == [False, True, True, False]
+    assert [r.in_list for r in tracked.records] == [False, True, True, False]
     assert tracked.has_block_attrs() is False
 
     zero_lvl = extract_block_lo_styles('<ol><li data-lo-list-level="0">Top</li></ol>')
-    assert zero_lvl.list_levels == [0]
+    assert [r.list_level for r in zero_lvl.records] == [0]
     assert zero_lvl.has_block_attrs() is True
 
 
 def test_extracted_block_styles_masking_and_block_has_attrs():
-    from plugin.writer.html_import_styles import ExtractedBlockStyles
+    from plugin.writer.html_import_styles import BlockRecord, ExtractedBlockStyles
 
     zero_restart = ExtractedBlockStyles(
         html="<p>a</p>",
-        styles=[None],
-        paras=[None],
+        records=[BlockRecord(list_restart=0)],
         skipped_para=[],
-        list_styles=[None],
-        list_restarts=[0],
-        list_ids=[None],
-        list_levels=[None],
-        list_unnumbered=[False],
-        in_list=[False],
     )
     assert zero_restart.block_has_attrs(0) is True
     assert zero_restart.has_block_attrs() is True
 
-    empty = zero_restart._replace(
-        html="",
-        styles=[],
-        paras=[],
-        list_styles=[],
-        list_restarts=[],
-        list_ids=[],
-        list_levels=[],
-        list_unnumbered=[],
-        in_list=[],
-    )
+    empty = zero_restart._replace(html="", records=[])
     assert empty.edge_indices(skip_first=True, skip_last=True) == frozenset()
     assert empty.masked([]) is empty
     assert empty.masked([0]) is empty
 
-    one_block = zero_restart._replace(styles=["Heading1"], list_restarts=[None])
+    one_block = zero_restart._replace(records=[BlockRecord(style="Heading1")])
     assert one_block.edge_indices(skip_first=True, skip_last=False) == frozenset({0})
     assert one_block.edge_indices(skip_first=False, skip_last=True) == frozenset({0})
     assert one_block.edge_indices(skip_first=False, skip_last=False) == frozenset()
 
     three_blocks = ExtractedBlockStyles(
         html="<p>a</p><p>b</p><p>c</p>",
-        styles=["Heading1", "Heading2", "Quotations"],
-        paras=["text-align:left", "text-align:center", "text-align:right"],
+        records=[
+            BlockRecord(
+                style="Heading1",
+                para="text-align:left",
+                list_style="List 1",
+                list_restart=1,
+                list_id="id1",
+                list_level=0,
+                list_unnumbered=True,
+                in_list=False,
+            ),
+            BlockRecord(
+                style="Heading2",
+                para="text-align:center",
+                list_style="List 2",
+                list_restart=2,
+                list_id="id2",
+                list_level=1,
+                list_unnumbered=True,
+                in_list=True,
+            ),
+            BlockRecord(
+                style="Quotations",
+                para="text-align:right",
+                list_style="List 3",
+                list_restart=3,
+                list_id="id3",
+                list_level=2,
+                list_unnumbered=True,
+                in_list=False,
+            ),
+        ],
         skipped_para=[],
-        list_styles=["List 1", "List 2", "List 3"],
-        list_restarts=[1, 2, 3],
-        list_ids=["id1", "id2", "id3"],
-        list_levels=[0, 1, 2],
-        list_unnumbered=[True, True, True],
-        in_list=[False, True, False],
     )
     edges = three_blocks.edge_indices(skip_first=True, skip_last=True)
     assert edges == frozenset({0, 2})
     masked = three_blocks.masked(edges)
-    assert masked.styles == [None, "Heading2", None]
-    assert masked.paras == [None, "text-align:center", None]
-    assert masked.list_styles == [None, "List 2", None]
-    assert masked.list_restarts == [None, 2, None]
-    assert masked.list_ids == [None, "id2", None]
-    assert masked.list_levels == [None, 1, None]
-    assert masked.list_unnumbered == [False, True, False]
-    assert masked.in_list == [True, True, True]
+    assert [r.style for r in masked.records] == [None, "Heading2", None]
+    assert [r.para for r in masked.records] == [None, "text-align:center", None]
+    assert [r.list_style for r in masked.records] == [None, "List 2", None]
+    assert [r.list_restart for r in masked.records] == [None, 2, None]
+    assert [r.list_id for r in masked.records] == [None, "id2", None]
+    assert [r.list_level for r in masked.records] == [None, 1, None]
+    assert [r.list_unnumbered for r in masked.records] == [False, True, False]
+    assert [r.in_list for r in masked.records] == [True, True, True]
     assert masked.block_has_attrs(0) is False
     assert masked.block_has_attrs(1) is True
     assert masked.block_has_attrs(2) is False
@@ -1737,13 +1756,13 @@ def test_apply_block_lo_styles_list_level_auto_id_unnumbered_and_exit_list():
         model,
         text,
         MagicMock(),
-        [None, None, None, None, None],
-        list_styles=["Clauses", None, None, None, None],
-        list_ids=[None, "autoList1", "freshAuto", None, None],
-        list_levels=[1, 2, None, None, None],
-        list_restarts=[None, 5, None, None, None],
-        list_unnumbered=[True, False, False, False, False],
-        in_list=[True, True, True, False, False],
+        [
+            html_import_styles.BlockRecord(list_style="Clauses", list_level=1, list_unnumbered=True, in_list=True),
+            html_import_styles.BlockRecord(list_id="autoList1", list_level=2, list_restart=5, in_list=True),
+            html_import_styles.BlockRecord(list_id="freshAuto", in_list=True),
+            html_import_styles.BlockRecord(in_list=False),
+            html_import_styles.BlockRecord(in_list=False),
+        ],
         auto_list_rules={"autoList1": "5012235381"},
         exit_list=True,
     )
@@ -1784,10 +1803,7 @@ def test_apply_block_lo_styles_restart_at_one_sets_start_value_only_for_auto_lis
             model,
             text,
             MagicMock(),
-            [None],
-            list_styles=[list_style],
-            list_ids=[list_id],
-            list_restarts=[1],
+            [html_import_styles.BlockRecord(list_style=list_style, list_id=list_id, list_restart=1)],
             auto_list_rules=auto_rules,
         )
         return [c.args for c in walk_cur.setPropertyValue.call_args_list]
@@ -1828,9 +1844,7 @@ def test_apply_block_lo_styles_non_list_unnumbered_suppresses_style_numbering():
             model,
             text,
             MagicMock(),
-            ["Numbered Clause"],
-            list_unnumbered=[True],
-            in_list=[False],
+            [html_import_styles.BlockRecord(style="Numbered Clause", list_unnumbered=True, in_list=False)],
         )
 
     calls = [c.args for c in walk_cur.setPropertyValue.call_args_list]
@@ -1881,9 +1895,8 @@ def test_apply_block_lo_styles_exit_list_bounds_by_end_and_keeps_outline():
         model,
         text,
         MagicMock(),
-        [None],
+        [html_import_styles.BlockRecord(in_list=False)],
         end=3,
-        in_list=[False],
         exit_list=True,
     )
     assert walk_cur.setPropertyValue.call_args_list == [
@@ -1926,8 +1939,7 @@ def test_apply_block_lo_styles_exit_list_outline_reset_preserves_direct_para_pro
             model,
             text,
             MagicMock(),
-            [None],
-            in_list=[False],
+            [html_import_styles.BlockRecord(in_list=False)],
             exit_list=True,
         )
 
@@ -2143,8 +2155,8 @@ def test_extract_block_lo_styles_skips_draw_textbox_blocks():
     extracted = extract_block_lo_styles(html)
     assert "data-lo-style" not in extracted.html
     assert "data-lo-list" not in extracted.html
-    assert extracted.styles == ["Standard", "Standard"]
-    assert extracted.list_styles == [None, None]
+    assert [r.style for r in extracted.records] == ["Standard", "Standard"]
+    assert [r.list_style for r in extracted.records] == [None, None]
     summary = summarize_written_blocks(html)
     assert summary["paragraph_count"] == 2
 
@@ -2159,7 +2171,7 @@ def test_extract_block_lo_styles_skips_draw_textbox_blocks():
         '<div data-lo-style="Heading1">Next body block.</div>'
     )
     nested_extracted = extract_block_lo_styles(nested_html)
-    assert nested_extracted.styles == ["Standard", "Heading1"]
+    assert [r.style for r in nested_extracted.records] == ["Standard", "Heading1"]
 
 
 def test_normalize_character_references_preserves_backslash_entity():

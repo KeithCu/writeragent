@@ -2812,28 +2812,29 @@ def _insert_mixed_or_plain_html(
     if styled or exit_list:
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
         start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+        records = (
+            eff.records
+            if styled
+            else [html_import_styles.BlockRecord(in_list=r.in_list) for r in eff.records]
+        )
         failures = html_import_styles.apply_block_lo_styles(
             model,
             text_obj,
             start,
-            eff.styles if styled else [None] * len(eff.in_list),
+            records,
             end=imported_end,
-            paras=eff.paras if styled else None,
-            list_styles=eff.list_styles if styled else None,
-            list_restarts=eff.list_restarts if styled else None,
-            list_ids=eff.list_ids if styled else None,
-            list_levels=eff.list_levels if styled else None,
-            list_unnumbered=eff.list_unnumbered if styled else None,
-            in_list=eff.in_list,
             auto_list_rules=auto_list_rules if styled else None,
             exit_list=exit_list,
             misses_out=style_misses,
         )
     if not styled:
         # This target does not apply paragraph formatting, so every declaration is unapplied.
-        failures = html_import_styles.declared_para_names(extracted.paras)
+        failures = html_import_styles.declared_para_names(r.para for r in extracted.records)
     elif masked:
-        skipped_paras = [*skipped_paras, *(p for i in sorted(masked) if (p := extracted.paras[i]))]
+        skipped_paras = [
+            *skipped_paras,
+            *(p for i in sorted(masked) if (p := extracted.records[i].para)),
+        ]
     # Parked cursor lives in this range's XText (which may be a cell, frame,
     # header, or footer, not just the body text) and lands right after the
     # imported content.
@@ -2857,11 +2858,11 @@ def _insert_mixed_or_plain_html(
     )
     # Run after styles and ruby so a style write cannot reset a centred display-math paragraph.
     math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
-    token_indices = sorted(masked) if (styled and masked) else range(len(extracted.styles))
+    token_indices = sorted(masked) if (styled and masked) else range(len(extracted.records))
     return html_import_styles.WriteReport(
         unapplied_para=failures,
-        style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.styles[i]))),
-        list_style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.list_styles[i]))),
+        style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.records[i].style))),
+        list_style_tokens=list(dict.fromkeys(s for i in token_indices if (s := extracted.records[i].list_style))),
         style_misses=style_misses,
         math=math_entries,
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
@@ -3199,22 +3200,26 @@ def _open_absorb_paragraph_at_end(
     text.insertControlCharacter(cursor, PARAGRAPH_BREAK, False)
 
 
+class _PreparedInlineHtml(NamedTuple):
+    """Preprocessed inline HTML and placeholder state for raw StarWriter import."""
+
+    html: str
+    ruby_spans: list[html_ruby.ImportRubySpan]
+    formulas: list[MathSegment]
+    nonce: str
+    marked_tabs: bool
+    marked_astral: bool
+    held_breaks: bool
+    bookmarks: html_import_styles.PreparedBookmarks
+
+
 def _prep_inline_html(
     html: str,
     model: Any,
     *,
     replaced_bookmarks: frozenset[str] = frozenset(),
     struck_bookmarks: frozenset[str] = frozenset(),
-) -> tuple[
-    str,
-    list[html_ruby.ImportRubySpan],
-    list[MathSegment],
-    str,
-    bool,
-    bool,
-    bool,
-    html_import_styles.PreparedBookmarks,
-]:
+) -> _PreparedInlineHtml:
     nonce = uuid.uuid4().hex[:8]
     inline_html = field_restore.rewrite_exported_field_spans(html, nonce=nonce)
     inline_html, formulas = math_placeholders(inline_html, nonce)
@@ -3229,7 +3234,16 @@ def _prep_inline_html(
         is_existing_bookmark=_existing_bookmark_checker(model, replaced_bookmarks),
         struck_bookmarks=struck_bookmarks,
     )
-    return prepared_bm.html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, held_breaks, prepared_bm
+    return _PreparedInlineHtml(
+        html=prepared_bm.html,
+        ruby_spans=ruby_spans,
+        formulas=formulas,
+        nonce=nonce,
+        marked_tabs=marked_tabs,
+        marked_astral=marked_astral,
+        held_breaks=held_breaks,
+        bookmarks=prepared_bm,
+    )
 
 
 def _edge_inline_ws(run: str) -> str:
@@ -3318,31 +3332,29 @@ def insert_inline_at_cursor(
                 plain = normalize_nbsp_text(plain, prev_char=char_before_range(cursor))
             cursor.getText().insertString(cursor, plain, False)
             return []
-        inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, held_breaks, prepared_bm = _prep_inline_html(
-            swapped, model, struck_bookmarks=struck_bookmarks
-        )
-        if duplicate_bookmarks_out is not None and prepared_bm.dropped_duplicates:
-            duplicate_bookmarks_out.extend(prepared_bm.dropped_duplicates)
+        prepped = _prep_inline_html(swapped, model, struck_bookmarks=struck_bookmarks)
+        if duplicate_bookmarks_out is not None and prepped.bookmarks.dropped_duplicates:
+            duplicate_bookmarks_out.extend(prepped.bookmarks.dropped_duplicates)
         text = cursor.getText()
         start_anchor = _insert_start_anchor(text, cursor)
-        _insert_raw_inline_html(model, text, cursor, inline_html)
+        _insert_raw_inline_html(model, text, cursor, prepped.html)
         # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
         unplaced_bms = _finish_html_import(
             model,
             text,
-            ruby_spans,
-            nonce,
+            prepped.ruby_spans,
+            prepped.nonce,
             end=cursor,
             after_anchor=start_anchor,
-            marked_empty=held_breaks,
-            marked_tabs=marked_tabs,
-            marked_astral=marked_astral,
-            bookmark_ranges=prepared_bm.ranges,
-            normalize_nbsp="\xa0" in inline_html,
+            marked_empty=prepped.held_breaks,
+            marked_tabs=prepped.marked_tabs,
+            marked_astral=prepped.marked_astral,
+            bookmark_ranges=prepped.bookmarks.ranges,
+            normalize_nbsp="\xa0" in prepped.html,
         )
         if unplaced_bookmarks_out is not None and unplaced_bms:
             unplaced_bookmarks_out.extend(unplaced_bms)
-        return _place_formulas(model, ctx, text, formulas, nonce)
+        return _place_formulas(model, ctx, text, prepped.formulas, prepped.nonce)
 
 
 def _range_paragraph_edges(text_range: Any) -> tuple[bool, bool]:
@@ -3625,7 +3637,7 @@ def _restore_host_para_props(
         ]
     else:
         return
-    block_paras = html_import_styles.extract_block_lo_styles(content).paras
+    block_paras = [r.para for r in html_import_styles.extract_block_lo_styles(content).records]
     with record_changes.record_changes(model, False):
         para_idx = -1
         for para, host in pairs:
@@ -3732,52 +3744,6 @@ def _direct_uniform_font(rng: Any) -> dict[str, Any]:
         for name, value in uniform_font(rng).items()
         if any(src.getPropertyState(name).value == "DIRECT_VALUE" for src in sources)
     }
-
-
-def _capture_style_numbering_restart(cursor: Any) -> tuple[str, int] | None:
-    """Capture a style/chapter numbering restart before ``_drop_absorb_paragraph_props`` resets the style."""
-    para = next(iter_elements(cursor.createEnumeration()), None)
-    if para is None:
-        return None
-    num_style = str(para.getPropertyValue("NumberingStyleName") or "")
-    if (
-        num_style
-        and para.getPropertyState("NumberingStyleName").value != "DIRECT_VALUE"
-        and bool(para.getPropertyValue("ParaIsNumberingRestart"))
-    ):
-        return (num_style, int(para.getPropertyValue("NumberingStartValue")))
-    return None
-
-
-def _restore_style_numbering_restart(
-    model: Any, text_obj: Any, restart: tuple[str, int] | None
-) -> None:
-    """Restore a captured style/chapter numbering restart on the first paragraph after any leading tables.
-
-    Skips leading tables because ``delete_leading_tables`` leaves struck tables in the body while
-    recording, and skips paragraphs that already have ``ParaIsNumberingRestart`` set so an explicit
-    ``data-lo-list-restart`` (or the old paragraph's own restart) is not overwritten.
-    """
-    if restart is None:
-        return
-    num_style, start_val = restart
-    first = next(
-        (
-            el for el in iter_elements(text_obj.createEnumeration())
-            if not supports_service(el, "com.sun.star.text.TextTable")
-        ),
-        None,
-    )
-    if (
-        first is None
-        or not supports_service(first, "com.sun.star.text.Paragraph")
-        or str(first.getPropertyValue("NumberingStyleName") or "") != num_style
-        or bool(first.getPropertyValue("ParaIsNumberingRestart"))
-    ):
-        return
-    with record_changes.record_changes(model, False):
-        first.setPropertyValue("ParaIsNumberingRestart", True)
-        first.setPropertyValue("NumberingStartValue", start_val)
 
 
 def _restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> None:
@@ -5008,7 +4974,8 @@ def replace_full_document(
             if trailing:
                 text.insertTextContentAfter(model.createInstance("com.sun.star.text.Paragraph"), trailing[-1])
         cursor.gotoStart(False)
-        heading_restart = _capture_style_numbering_restart(cursor)
+        heading_num_style = str(cursor.getPropertyValue("NumberingStyleName") or "")
+        heading_num_fmt = _numbering_format(cursor)
         one_paragraph = not text.createTextCursorByRange(cursor).gotoNextParagraph(False)
         cursor.gotoEnd(True)
         # When the body is empty (either blank or only struck leading tables), an insert ending at
@@ -5086,7 +5053,29 @@ def replace_full_document(
                 model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
             )
         _restore_trailing_table_para_style(text, old_trailing_style)
-        _restore_style_numbering_restart(model, text, heading_restart)
+        if "NumberingStyleName" not in heading_num_fmt and heading_num_fmt.get("ParaIsNumberingRestart"):
+            first_para = next(
+                (
+                    el for el in iter_elements(text.createEnumeration())
+                    if not supports_service(el, "com.sun.star.text.TextTable")
+                ),
+                None,
+            )
+            if (
+                first_para is not None
+                and supports_service(first_para, "com.sun.star.text.Paragraph")
+                and str(first_para.getPropertyValue("NumberingStyleName") or "") == heading_num_style
+                and not bool(first_para.getPropertyValue("ParaIsNumberingRestart"))
+            ):
+                with record_changes.record_changes(model, False):
+                    _restore_numbering(
+                        first_para,
+                        {
+                            k: heading_num_fmt[k]
+                            for k in ("ParaIsNumberingRestart", "NumberingStartValue")
+                            if k in heading_num_fmt
+                        },
+                    )
         return report
 
 
@@ -5145,7 +5134,7 @@ def replace_single_range_with_content(
             )
             with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
                 cursor.setString("")
-            inline_html, ruby_spans, formulas, nonce, marked_tabs, marked_astral, held_breaks, prepared_bm = _prep_inline_html(
+            prepped = _prep_inline_html(
                 prepared,
                 model,
                 replaced_bookmarks=replaced_bm_names,
@@ -5155,7 +5144,7 @@ def replace_single_range_with_content(
             # point bookmark at a mid-paragraph range end (kept by MarkManager::isDeleteMark,
             # sw/source/core/doc/docbm.cxx:994-995) survives when the new HTML omits its anchor.
             if not recording and replaced_bm_names:
-                to_dispose = replaced_bm_names & prepared_bm.claimed
+                to_dispose = replaced_bm_names & prepped.bookmarks.claimed
                 if to_dispose:
                     _dispose_bookmarks(model, to_dispose)
             # While recording, the cursor still spans the struck text, and InsertFile
@@ -5172,20 +5161,20 @@ def replace_single_range_with_content(
             # expands to whole paragraphs.
             start_anchor = _insert_start_anchor(text_obj, cursor)
             with _IsolateInlineImportCursor(model, text_obj, cursor, deleted_keep=deleted_keep):
-                _insert_raw_inline_html(model, text_obj, cursor, inline_html)
+                _insert_raw_inline_html(model, text_obj, cursor, prepped.html)
             # normalize_character_references already decoded &nbsp;/&#160; to \xa0 upstream.
             unplaced_bms = _finish_html_import(
                 model,
                 text_obj,
-                ruby_spans,
-                nonce,
+                prepped.ruby_spans,
+                prepped.nonce,
                 end=cursor,
                 after_anchor=start_anchor,
-                marked_empty=held_breaks,
-                marked_tabs=marked_tabs,
-                marked_astral=marked_astral,
-                bookmark_ranges=prepared_bm.ranges,
-                normalize_nbsp="\xa0" in inline_html,
+                marked_empty=prepped.held_breaks,
+                marked_tabs=prepped.marked_tabs,
+                marked_astral=prepped.marked_astral,
+                bookmark_ranges=prepped.bookmarks.ranges,
+                normalize_nbsp="\xa0" in prepped.html,
             )
             # Re-apply the saved paragraph style (the HTML import can demote Heading -> body).
             # Skip it while Track Changes is recording: setString("") above leaves the old text in
@@ -5201,7 +5190,7 @@ def replace_single_range_with_content(
 
                 best_effort(restore_style, "replace_single_range_with_content: could not restore ParaStyleName")
             # Run after restore_style so a style write cannot reset a centred display-math paragraph.
-            math_entries = _place_formulas(model, ctx, text_obj, formulas, nonce)
+            math_entries = _place_formulas(model, ctx, text_obj, prepped.formulas, prepped.nonce)
             if extend_bms:
                 # The inline import lands after the struck text, outside a bookmark that ends there.
                 _extend_recorded_bookmarks(model, text_obj, extend_bms, start_anchor, cursor)
@@ -5210,7 +5199,7 @@ def replace_single_range_with_content(
             return html_import_styles.WriteReport(
                 unapplied_para=html_import_styles.declared_para_names(skipped),
                 math=math_entries,
-                duplicate_bookmarks=prepared_bm.dropped_duplicates,
+                duplicate_bookmarks=prepped.bookmarks.dropped_duplicates,
                 unplaced_bookmarks=unplaced_bms,
             )
 
@@ -5372,20 +5361,12 @@ def replace_xtext_with_html(
         struck_bookmarks=struck_bm_names,
     )
     clean = prepared_bm.html
-    block_styles = extracted.styles
-    block_paras = extracted.paras
-    skipped_paras = extracted.skipped_para
-    block_list_styles = extracted.list_styles
-    block_list_restarts = extracted.list_restarts
-    block_list_ids = extracted.list_ids
-    block_list_levels = extracted.list_levels
-    block_list_unnumbered = extracted.list_unnumbered
     prepared = ensure_html_linebreaks(clean)
     # data-lo-para on inline tags and on blocks inside tables is stripped, never applied.
     report = html_import_styles.WriteReport(
-        unapplied_para=html_import_styles.declared_para_names(skipped_paras),
-        style_tokens=list(dict.fromkeys(s for s in block_styles if s)),
-        list_style_tokens=list(dict.fromkeys(s for s in block_list_styles if s)),
+        unapplied_para=html_import_styles.declared_para_names(extracted.skipped_para),
+        style_tokens=list(dict.fromkeys(r.style for r in extracted.records if r.style)),
+        list_style_tokens=list(dict.fromkeys(r.list_style for r in extracted.records if r.list_style)),
         duplicate_bookmarks=prepared_bm.dropped_duplicates,
     )
     # Imported at call time: edit_review imports this module at its top, so a module-level
@@ -5423,15 +5404,8 @@ def replace_xtext_with_html(
                 model,
                 text_obj,
                 text_obj.getStart(),
-                block_styles,
+                extracted.records,
                 end=leftover,
-                paras=block_paras,
-                list_styles=block_list_styles,
-                list_restarts=block_list_restarts,
-                list_ids=block_list_ids,
-                list_levels=block_list_levels,
-                list_unnumbered=block_list_unnumbered,
-                in_list=extracted.in_list,
                 auto_list_rules=auto_list_rules,
                 misses_out=report.style_misses,
             ))
