@@ -791,7 +791,7 @@ class ApplyDocumentContent(ToolBase):
         The HTML path and a surgical review replace each close their own undo context
         before returning. Without this outer step the URL write would be a second undo.
         Raises ToolExecutionError when the URL write fails; the text change is rolled back first
-        when possible.
+        when possible. Other ToolExecutionErrors from *run* propagate with their own code.
         """
         reports_holder: list[list[dict[str, Any]]] = []
 
@@ -809,10 +809,9 @@ class ApplyDocumentContent(ToolBase):
         )
         if outcome.mutate_error is not None:
             mutate_err = outcome.mutate_error
-            if isinstance(mutate_err, ToolExecutionError) and mutate_err.code in (
-                "TABLE_INSERT_FAILED",
-                "HTML_IMPORT_FAILED",
-            ):
+            # Other coded errors already name what failed and say nothing was changed;
+            # only the URL write gets the rolled-back wording (E3: deny-list, not an allow-list).
+            if isinstance(mutate_err, ToolExecutionError) and mutate_err.code != "HYPERLINK_UPDATE_FAILED":
                 raise mutate_err
             log.error("apply_content: outline hyperlink update failed", exc_info=mutate_err)
             if outcome.deferred:
