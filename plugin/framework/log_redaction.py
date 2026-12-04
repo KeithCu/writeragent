@@ -99,9 +99,13 @@ _BEARER_HEADER_RE = re.compile(r"""\b(Bearer[ \t]+)([^\s,;'"\\<>\]})]+)""")
 # The unquoted class stops at backslashes, quotes, delimiters, and < > so JSON/repr
 # escapes survive and <redacted> stays idempotent.
 _BARE_KEY_RE = re.compile(r"(?<![a-zA-Z0-9_.?&])([a-zA-Z][a-zA-Z0-9_.\-]{0,63})[ \t]*(?:=(?!=)|:(?![/:]))[ \t]*")
-_AUTH_SCHEME_RE = re.compile(r"""[A-Za-z][\w.-]*[ \t]+(?=[^\s,;'"\\\]})])""")
+# Keep only known auth schemes; any other first word is masked as the credential.
+# Whitespace after a known scheme may include a line break.
+_AUTH_SCHEME_RE = re.compile(r"""(?:basic|bearer|negotiate|ntlm|token)\s+(?=[^\s,;'"\\\]})])""", re.IGNORECASE)
 _BARE_OPEN_QUOTE_RE = re.compile(r"""(\\*)(["'])""")
 _BARE_UNQUOTED_RE = re.compile(r"""[^\s,;'"\\<>\]})]+""")
+# Mask a cookie header through its `; name=value` runs; cookie octets cannot hold space, comma, `;`, quotes, or backslash (RFC 6265 §4.1.1).
+_COOKIE_VALUE_RE = re.compile(r"""[^\s,;'"\\<>\]})]+(?:;[ \t]*[^\s,;'"\\<>\]})]+)*""")
 _NON_SECRET_LITERALS = frozenset({"true", "false", "none", "null"})
 
 
@@ -171,7 +175,7 @@ def _redact_bare_secret_pairs(text: str) -> str:
                 close_quote = ""
             out.append(text[pos:val_start] + escape + quote_char + LOG_REDACT_SECRET_PLACEHOLDER + close_quote)
             pos = end
-        elif u := _BARE_UNQUOTED_RE.match(text, val_start):
+        elif u := (_COOKIE_VALUE_RE if m[1].lower().endswith("cookie") else _BARE_UNQUOTED_RE).match(text, val_start):
             if u[0].lower() in _NON_SECRET_LITERALS:
                 continue
             out.append(text[pos:val_start] + LOG_REDACT_SECRET_PLACEHOLDER)
@@ -187,7 +191,7 @@ def redact_secret_pairs_in_text(text: str) -> str:
     messages, error text), where redact_sensitive_payload_for_log cannot see the keys.
     Handles JSON/Python-repr pairs at any escape depth, bare ``Bearer <tok>`` tokens,
     and bare ``key[:=]value`` pairs/headers (such as ``X-Api-Key: value``,
-    ``Authorization: Basic <tok>``, ``password = value``, and ``access_key=value``).
+    ``Authorization: Basic <tok>``, ``Cookie: a=1; b=2``, ``password = value``, and ``access_key=value``).
     Separate from redact_sensitive_payload_for_log because approval cards round-trip
     that function's output through restore_masked, so a partly masked string could be
     sent to the remote server.
