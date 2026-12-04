@@ -7797,3 +7797,11 @@ def test_bare_ampersand_in_tabbed_paragraph_keeps_raw_text_uno(ctx: Any, doc: An
     )
     assert res.get("status") == "ok", res
     assert body_texts(doc.getText()) == ["AT&T\tInc."]
+
+    res_bm = ApplyDocumentContent().execute(
+        tctx,
+        target="full_document",
+        content='<p><a id="bm1"></a>M&A</p>',
+    )
+    assert res_bm.get("status") == "ok", res_bm
+    assert body_texts(doc.getText()) == ["M&A"]

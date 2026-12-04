@@ -986,6 +986,9 @@ class HtmlPassthroughParser(HTMLParser):
         self._out = []
         self._raw_pos = 0
 
+    # html/parser.py goahead() calls handle_entityref/handle_charref before
+    # updatepos(i, k), so _raw_pos holds the '&' index in self.rawdata. goahead()
+    # trims self.rawdata to rawdata[i:] on exit, so _raw_pos must reset to 0.
     def goahead(self, end: bool) -> None:
         # crosshair: off
         self._raw_pos = 0

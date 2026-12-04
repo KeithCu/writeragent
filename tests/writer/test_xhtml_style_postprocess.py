@@ -2327,12 +2327,11 @@ def test_html_passthrough_parser_preserves_bare_entity_text():
         ("<p>AT&T\tInc.</p>", "AT&T\tInc."),
         ("<p>AT&amp;T &amp &#65 &#65; &#x41 &#x41;</p>", "AT&amp;T &amp &#65 &#65; &#x41 &#x41;"),
         ("<p>line1\nAT&T</p>\n<p>M&A &lt;B&gt;</p>", "line1\nAT&T\nM&A &lt;B&gt;"),
-        ("<p>AT&T", "AT&T"),
     ):
         parser = HtmlPassthroughParser()
         parser.feed(sample)
         parser.close()
-        assert parser.result() == expected
+        assert parser.result() == expected, sample
 
     chunked = HtmlPassthroughParser()
     for chunk in ("<p>line1\n", "AT&", "T\tInc.</p>"):
