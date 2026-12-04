@@ -90,7 +90,6 @@ _BLOCK_TAG_RE = re.compile(
     r"</?(?:p|div|li|tr|td|th|h[1-6]|br|hr|table|ul|ol|blockquote|pre)\b[^>]*>",
     re.IGNORECASE,
 )
-_ANY_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _frame_image_re(img: str) -> re.Pattern[str]:
@@ -500,8 +499,7 @@ def _html_plain_text(inner_html: str) -> str:
     text = _HTML_COMMENT_RE.sub("", inner_html)
     text = _strip_list_labels(text)
     text = _BLOCK_TAG_RE.sub(" ", text)
-    text = _ANY_TAG_RE.sub("", text)
-    return _normalize_plain_text(html_mod.unescape(text))
+    return _normalize_plain_text(xhtml_post.visible_html_text(text))
 
 
 _SKELETON_TAG_ALIASES = {"strong": "b", "em": "i", "del": "s", "strike": "s"}

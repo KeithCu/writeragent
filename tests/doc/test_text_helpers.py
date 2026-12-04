@@ -509,6 +509,18 @@ def test_with_view_cursor_does_not_jump_when_clone_fails():
     doc.getText.assert_not_called()
 
 
+def test_with_view_cursor_respects_existing_controller_lock():
+    from plugin.doc.text_helpers import with_view_cursor_left_body_locked
+
+    doc = MagicMock()
+    doc.hasControllersLocked.return_value = True
+    vc = MagicMock()
+    result = with_view_cursor_left_body_locked(doc, vc, lambda: "ok")
+    assert result == "ok"
+    doc.lockControllers.assert_not_called()
+    doc.unlockControllers.assert_not_called()
+
+
 def test_visible_text_midwalk_failure_keeps_deletion_free_prefix():
     from plugin.doc.text_helpers import get_string_without_tracked_deletions
 

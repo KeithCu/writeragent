@@ -1077,6 +1077,22 @@ def test_controller_lock_preserves_pyuno_exception_and_unlocks() -> None:
     doc.unlockControllers.assert_called_once_with()
 
 
+def test_controller_lock_unlock_disposal_raises_only_without_inflight_error() -> None:
+    from plugin.doc.compound_undo import ControllerLock
+
+    doc = MagicMock()
+    doc.hasControllersLocked.return_value = False
+    doc.unlockControllers.side_effect = DisposedException("gone")
+
+    with pytest.raises(DocumentDisposedError):
+        with ControllerLock(doc):
+            pass
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with ControllerLock(doc):
+            raise RuntimeError("boom")
+
+
 def test_undo_unavailable_user_text_maps_only_undo_unavailable() -> None:
     from plugin.doc.compound_undo import (
         undo_unavailable_error,

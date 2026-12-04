@@ -126,12 +126,16 @@ class _FakeCalcDoc:
     def calculateAll(self) -> None:
         self.calculated += 1
 
+    def hasControllersLocked(self) -> bool:
+        return self.locked
+
     def lockControllers(self) -> None:
         self.locked = True
 
     def unlockControllers(self) -> None:
         if self._unlock_exc is not None:
             raise self._unlock_exc
+        self.locked = False
 
     def getSheets(self):
         doc = self
@@ -232,6 +236,13 @@ def test_maybe_rewrite_unlock_disposal_raises():
     doc = _FakeCalcDoc([], unlock_exc=DisposedException("gone"))
     with pytest.raises(DocumentDisposedError):
         maybe_rewrite_collabora_py_formulas(doc)
+
+
+def test_maybe_rewrite_respects_existing_controller_lock():
+    doc = _FakeCalcDoc([_GETPY], modified=False)
+    doc.locked = True
+    assert maybe_rewrite_collabora_py_formulas(doc) == 1
+    assert doc.locked is True
 
 
 def test_rewrite_edge_spellings_unchanged():

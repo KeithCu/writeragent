@@ -43,7 +43,7 @@ from typing import Any
 from plugin.calc.calc_utils import CELL_FLAG_FORMULA
 from plugin.calc.python.formula_edit import match_py_alias
 from plugin.calc.python.formula_locator_cache import iter_range_formula_texts
-from plugin.doc.compound_undo import UndoLock
+from plugin.doc.compound_undo import ControllerLock, UndoLock
 from plugin.framework.doc_type import is_calc
 from plugin.framework.errors import best_effort, reraise_if_disposed
 from plugin.framework.thread_guard import guard_uno
@@ -146,19 +146,13 @@ def maybe_rewrite_collabora_py_formulas(doc: Any) -> int:
         log.debug("collabora PY rewrite: isModified failed", exc_info=True)
     changed = 0
     # Scan failures propagate; the OnLoadFinished handler in workbook_lifecycle.py logs them.
-    doc.lockControllers()
     try:
         # UndoLock(hide=True) hides the rewrite inside the existing undo action (or locks an empty stack), so opening the file adds no undo step.
-        with UndoLock(doc, hide=True):
+        with ControllerLock(doc), UndoLock(doc, hide=True):
             sheets = doc.getSheets()
             for i in range(int(sheets.getCount())):
                 changed += _rewrite_sheet_formulas(sheets.getByIndex(i))
     finally:
-        try:
-            doc.unlockControllers()
-        except Exception as exc:
-            reraise_if_disposed(exc)
-            log.debug("collabora PY rewrite: unlockControllers failed", exc_info=True)
         if changed:
             log.info("collabora PY rewrite: updated %s formula cell(s) to writeragent PY", changed)
             best_effort(lambda: doc.calculateAll(), "calculateAll after Collabora PY rewrite")

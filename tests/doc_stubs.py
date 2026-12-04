@@ -132,6 +132,9 @@ class WriterDocStub:
             self._created[name] = inst
         return inst
 
+    def hasControllersLocked(self):
+        return False
+
     def lockControllers(self):
         pass
 
