@@ -945,10 +945,10 @@ def _copy_window_to_scratch(
                 )
                 if not deletions:
                     found = _outline_label(para)
-                    if found is not None:
-                        copied_headings.append(xhtml_post.HeadingLabel(*found, para.getString()))
+                    if found is not None and not found[2]:
+                        copied_headings.append(xhtml_post.HeadingLabel(found[0], found[1], para.getString()))
             if deletions:
-                _walk_table_headings(model, table, deletions, copied_headings)
+                _walk_table_headings(model, table, deletions, copied_headings, include_list=False)
             need_break = False
             added_any = True
         if done:
@@ -971,7 +971,7 @@ def _copy_window_to_scratch(
         prev_in_list = meta is not None
         found = _outline_label(el)
         if found is not None:
-            copied_headings.append(xhtml_post.HeadingLabel(*found, para_text))
+            copied_headings.append(xhtml_post.HeadingLabel(found[0], found[1], para_text, found[2]))
 
         if not has_formula:
             temp_cursor.setString(para_text + xhtml_post.DELETED_MARK if struck else para_text)
@@ -1164,12 +1164,21 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
     return result
 
 
-def _outline_label(para: Any) -> tuple[int, str] | None:
-    """Return ``(outline_level, ListLabelString)`` for an outline paragraph outside a list, else ``None``."""
+def _outline_label(para: Any) -> tuple[int, str, bool] | None:
+    """Return ``(tag_level, ListLabelString, is_list)`` for an outline paragraph, else ``None``.
+
+    Numbered list headings export via ``body.xsl:2636-2685`` with tag ``<h{NumberingLevel+1}>``
+    and a float label span; ``text:list-header`` (``NumberingIsNumber=False``) and non-list
+    outline paragraphs export via ``create-heading-anchor2`` with tag ``<h{min(OutlineLevel,6)}>``.
+    """
     level = para.getPropertyValue("OutlineLevel")
-    if level <= 0 or range_copy.is_list_rule(para.getPropertyValue("NumberingStyleName")):
+    if level <= 0:
         return None
-    return level, str(para.getPropertyValue("ListLabelString") or "")
+    label = str(para.getPropertyValue("ListLabelString") or "")
+    if range_copy.is_list_rule(para.getPropertyValue("NumberingStyleName")) and para.getPropertyValue("NumberingIsNumber"):
+        num_level = int(para.getPropertyValue("NumberingLevel") or 0)
+        return num_level + 1, label, True
+    return level, label, False
 
 
 def _walk_table_headings(
@@ -1177,13 +1186,15 @@ def _walk_table_headings(
     table: Any,
     deletions: TrackedDeletions,
     out: list[xhtml_post.HeadingLabel],
+    *,
+    include_list: bool = True,
 ) -> None:
     """Append live ``HeadingLabel`` entries from *table*'s cells, skipping nested struck tables."""
     cell_names: tuple[str, ...] = uno_read(lambda: table.getCellNames(), ()) or ()
     for cell_name in cell_names:
         cell = uno_read(lambda: table.getCellByName(cell_name), None)
         if cell is not None:
-            _walk_live_headings(model, cell, deletions, out)
+            _walk_live_headings(model, cell, deletions, out, include_list=include_list)
 
 
 def _walk_live_headings(
@@ -1191,6 +1202,8 @@ def _walk_live_headings(
     text_obj: Any,
     deletions: TrackedDeletions,
     out: list[xhtml_post.HeadingLabel],
+    *,
+    include_list: bool = True,
 ) -> None:
     """Append live ``HeadingLabel`` entries from *text_obj* in export order.
 
@@ -1202,8 +1215,8 @@ def _walk_live_headings(
     if not deletions:
         for para, _state in iter_xtext_paragraphs(text_obj, DeletionState()):
             found = _outline_label(para)
-            if found is not None:
-                out.append(xhtml_post.HeadingLabel(*found, para.getString()))
+            if found is not None and (include_list or not found[2]):
+                out.append(xhtml_post.HeadingLabel(found[0], found[1], para.getString(), found[2]))
         return
     enum = uno_read(lambda: text_obj.createEnumeration(), None, object_type="TextRange")
     if enum is None:
@@ -1212,12 +1225,12 @@ def _walk_live_headings(
         if supports_service(el, "com.sun.star.text.TextTable"):
             if range_copy.table_is_struck(model, el, deletions.state_at(el)):
                 continue
-            _walk_table_headings(model, el, deletions, out)
+            _walk_table_headings(model, el, deletions, out, include_list=include_list)
             continue
         found = _outline_label(el)
-        if found is not None:
+        if found is not None and (include_list or not found[2]):
             visible = get_string_without_tracked_deletions(el, deletions.state_at(el))
-            out.append(xhtml_post.HeadingLabel(*found, visible))
+            out.append(xhtml_post.HeadingLabel(found[0], found[1], visible, found[2]))
 
 
 def _heading_labels(model: Any) -> list[xhtml_post.HeadingLabel]:

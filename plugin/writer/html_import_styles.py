@@ -1345,8 +1345,14 @@ def has_bare_fragment_links(content: str) -> bool:
 
 
 def _compile_heading_id_pattern(heading: str) -> re.Pattern[str]:
+    # Exported heading anchors use "a_<label>_<title>" where <label> folds non-ASCII-alnum
+    # characters to "_": empty ("a__Title"), alphanumeric-starting ("a_A__Title",
+    # "a_Article_II__Title"), or punctuation-wrapped ("a__a__Title" for "(a)",
+    # "a___1__Title" for "§ 1."). A leading "_" requires a closing "_" before the separator
+    # so an unnumbered heading like "a__2024_Review" does not match "Review".
     return re.compile(
-        r"a_(?:[0-9]+(?:_[0-9]+)*_?)?_" + xhtml_post.heading_id_pattern(heading)
+        r"a_(?:[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)*_*|_+[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)*_+)?_"
+        + xhtml_post.heading_id_pattern(heading)
     )
 
 

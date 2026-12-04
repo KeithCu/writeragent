@@ -390,7 +390,10 @@ def _clone_missing_paragraph_style(
 
 
 _PAINTED_PARA_PROPERTIES: tuple[str, ...] = _COPIED_PARA_PROPERTIES + _PARA_LEVEL_CHAR_PROPERTIES
-_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = _PAINTED_PARA_PROPERTIES + ("NumberingStyleName",)
+# NumberingStyleName runs before OutlineLevel: SwXStyle::SetPropertyValue<RES_PARATR_NUMRULE>
+# (sw/source/core/unocore/unostyle.cxx:1993-2009) clears a built-in Heading style's outline
+# assignment when switching away from "Outline", so syncing OutlineLevel afterwards restores it.
+_SYNCED_STYLE_PROPERTIES: tuple[str, ...] = ("NumberingStyleName",) + _PAINTED_PARA_PROPERTIES
 
 
 def _sync_existing_paragraph_style(

@@ -2271,18 +2271,28 @@ def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
     lookalike = '<h1><a id="a_2__Services"><span class="T1">Services</span></a></h1>'
     assert relabel_export_heading_numbers(lookalike, [HeadingLabel(1, "2.", "Services")]) == lookalike
 
-    # A substring-only match yields to a later exact match at the same level.
+    # A substring-only match yields to a later exact match at the same level
+    # (e.g. a frame/footnote heading "Payment Terms Table" before body "Payment Terms").
     substring_yield_xhtml = (
-        '<h2><a id="a_1_Frame_heading"><span>1</span></a>Frame heading</h2>'
-        '<h2><a id="a_2_Heading"><span>2</span></a>Heading</h2>'
+        '<h2><a id="a_1_Payment_Terms_Table"><span>1</span></a>Payment Terms Table</h2>'
+        '<h2><a id="a_2_Payment_Terms"><span>2</span></a>Payment Terms</h2>'
     )
     substring_yield_out = relabel_export_heading_numbers(
         substring_yield_xhtml,
-        [HeadingLabel(2, "1.2", "Heading")],
+        [HeadingLabel(2, "1.2", "Payment Terms")],
     )
     assert substring_yield_out == (
-        '<h2><a id="a__Frame_heading"><span/></a>Frame heading</h2>'
-        '<h2><a id="a_1_2_Heading"><span>1.2</span></a>Heading</h2>'
+        '<h2><a id="a__Payment_Terms_Table"><span/></a>Payment Terms Table</h2>'
+        '<h2><a id="a_1_2_Payment_Terms"><span>1.2</span></a>Payment Terms</h2>'
+    )
+
+    # A stray containment-only live heading yields to a later exact live heading.
+    exact_live_out = relabel_export_heading_numbers(
+        '<h2><a id="a_1_Payment_Terms_Table"><span>1</span></a>Payment Terms Table</h2>',
+        [HeadingLabel(2, "1.1", "Payment Terms"), HeadingLabel(2, "1.2", "Payment Terms Table")],
+    )
+    assert exact_live_out == (
+        '<h2><a id="a_1_2_Payment_Terms_Table"><span>1.2</span></a>Payment Terms Table</h2>'
     )
 
     # A body heading whose id fold includes an anchored non-heading frame still consumes
@@ -2299,6 +2309,76 @@ def test_relabel_export_heading_numbers_never_shows_an_unmatched_number():
         '<h1><a id="a_1_NoteIntroduction"><span>1</span></a><span class="frame">Note</span>Introduction</h1>'
         '<h1><a id="a_2_Introduction"><span>2</span></a>Introduction</h1>'
     )
+
+
+def test_relabel_export_heading_numbers_list_style_headings():
+    from plugin.writer.html_import_styles import (
+        strip_export_heading_numbers,
+        strip_export_list_labels,
+    )
+    from plugin.writer.xhtml_style_postprocess import (
+        HeadingLabel,
+        relabel_export_heading_numbers,
+    )
+
+    # body.xsl:2636-2685 list-numbered headings carry a float label span before <a id="a_...">;
+    # relabel rewrites both the float span and the anchor id, blanks unmatched frame headings,
+    # keeps list and outline headings from cross-matching, and supports levels > 6.
+    xhtml = (
+        '<ol><li>'
+        '<h1 class="P1" style="margin-left:0cm;">'
+        '<span class="ListLabel_20_1" style="display:block;float:left;min-width:0cm;">Article I.</span>'
+        '<a id="a_Article_I__Services">Services</a><span class="odfLiEnd"/>\xa0</h1>'
+        '<ol><li>'
+        '<h2 class="P2" style="margin-left:0cm;">'
+        '<span class="ListLabel_20_2" style="display:block;float:left;min-width:0cm;">1.2</span>'
+        '<a id="a_1_2_Meaning_of_terms">Meaning of terms</a><span class="odfLiEnd"/>\xa0</h2>'
+        '</li><li>'
+        '<h2 class="P2" style="margin-left:0cm;">'
+        '<span style="display:block;float:left;min-width:0cm;"><!-- \xa0 --></span>'
+        '<a id="a__Empty_Filter_Label">Empty Filter Label</a><span class="odfLiEnd"/>\xa0</h2>'
+        '</li><li>'
+        '<h2 class="P2" style="margin-left:0cm;">'
+        '<span style="display:block;float:left;min-width:0cm;"> 1.</span>'
+        '<a id="a__1__Leading_Space">Leading Space</a><span class="odfLiEnd"/>\xa0</h2>'
+        '</li></ol></li></ol>'
+        '<h1><a id="a_9_Services"><span>9</span></a>Services</h1>'
+        '<h1 class="P1" style="margin-left:0cm;">'
+        '<span style="display:block;float:left;min-width:0cm;">1.</span>'
+        '<a id="a_1__Frame_List_Heading">Frame List Heading</a><span class="odfLiEnd"/>\xa0</h1>'
+        '<h1 class="P1" style="margin-left:0cm;">'
+        '<span style="display:block;float:left;min-width:0cm;">2.</span>'
+        '<a id="a_2__________">Введение</a><span class="odfLiEnd"/>\xa0</h1>'
+        '<h7 class="P7" style="margin-left:0cm;">'
+        '<span style="display:block;float:left;min-width:0cm;">1.</span>'
+        '<a id="a_1__Deep_Heading">Deep Heading</a><span class="odfLiEnd"/>\xa0</h7>'
+    )
+    live = [
+        HeadingLabel(1, "Article II.", "Services", is_list=True),
+        HeadingLabel(2, "1.1", "Meaning of terms", is_list=True),
+        HeadingLabel(2, "A.", "Empty Filter Label", is_list=True),
+        HeadingLabel(2, "(a)", "Leading Space", is_list=True),
+        HeadingLabel(1, "3", "Services", is_list=False),
+        HeadingLabel(1, "", "Введение", is_list=True),
+        HeadingLabel(7, "1.1.1.1.1.1.1", "Deep Heading", is_list=True),
+    ]
+    out = relabel_export_heading_numbers(xhtml, live)
+
+    assert '>Article II.</span><a id="a_Article_II__Services">Services</a>' in out, out
+    assert '>1.1</span><a id="a_1_1_Meaning_of_terms">Meaning of terms</a>' in out, out
+    assert '>A.</span><a id="a_A__Empty_Filter_Label">Empty Filter Label</a>' in out, out
+    assert '>(a)</span><a id="a__a__Leading_Space">Leading Space</a>' in out, out
+    assert '<h1><a id="a_3_Services"><span>3</span></a>Services</h1>' in out, out
+    assert 'min-width:0cm;"/><a id="a__Frame_List_Heading">Frame List Heading</a>' in out, out
+    assert 'min-width:0cm;"/><a id="a__________">Введение</a>' in out, out
+    assert '>1.1.1.1.1.1.1</span><a id="a_1_1_1_1_1_1_1_Deep_Heading">Deep Heading</a>' in out, out
+
+    # Every relabelled h1-h6 list heading strips cleanly on write-back.
+    h1_to_h6_part = out.split("<h7", 1)[0]
+    cleaned = strip_export_list_labels(strip_export_heading_numbers(h1_to_h6_part))
+    assert 'id="a_' not in cleaned, cleaned
+    assert "display:block;float:" not in cleaned, cleaned
+    assert "Article II." not in cleaned and "Services" in cleaned, cleaned
 
 
 def test_relabelled_read_strips_like_the_filter_read():

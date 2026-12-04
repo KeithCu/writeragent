@@ -2887,7 +2887,8 @@ def test_read_heading_numbers_match_live_labels_uno(ctx: Any, doc: Any) -> None:
         text.insertString(cur, content, False)
         return start, cur.getEnd()
 
-    _add_para("Heading 1", "Chapter One", break_before=False)
+    _add_para("Standard", "Preamble", break_before=False)
+    _add_para("Heading 1", "Chapter One")
     _add_para("Heading 2", "Section Alpha", NumberingIsNumber=False)
     _add_para("Heading 3", "Subsection One")
 
@@ -2920,6 +2921,19 @@ def test_read_heading_numbers_match_live_labels_uno(ctx: Any, doc: Any) -> None:
     sec.setName("NumberedSection")
     text.insertTextContent(sec_cur, sec, True)
 
+    # Frame titled "<body heading> sidebar" anchored on the preamble paragraph BEFORE
+    # body Heading 1 "Chapter One" must not steal its number.
+    sidebar_frame = doc.createInstance("com.sun.star.text.TextFrame")
+    sidebar_frame.setName("SidebarHeadingFrame")
+    sidebar_frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
+    sidebar_frame.setPropertyValue("Width", 3000)
+    sidebar_frame.setPropertyValue("Height", 1200)
+    text.insertTextContent(text.getStart(), sidebar_frame, False)
+    sf_text = sidebar_frame.getText()
+    sf_cur = sf_text.createTextCursor()
+    sf_cur.setPropertyValue("ParaStyleName", "Heading 1")
+    sf_text.insertString(sf_cur, "Chapter One sidebar", False)
+
     frame = doc.createInstance("com.sun.star.text.TextFrame")
     frame.setName("HeadingFrame")
     frame.setPropertyValue("AnchorType", AT_PARAGRAPH)
@@ -2944,8 +2958,15 @@ def test_read_heading_numbers_match_live_labels_uno(ctx: Any, doc: Any) -> None:
     assert live_by_text["Chapter Two"] == "7", live_by_text
 
     full_labels = _assert_read_labels_match_live(ctx, doc)
+    assert full_labels.get("Chapter One sidebar") == "", full_labels
     assert full_labels.get("Frame heading") == "", full_labels
     assert full_labels.get("Chapter One") == "1", full_labels
+
+    # Confirm the sidebar frame heading was indeed exported before body "Chapter One".
+    from plugin.writer.html_export import document_to_content
+
+    full_html = document_to_content(doc, ctx, scope="full")
+    assert full_html.index("Chapter One sidebar") < full_html.index('id="a_1_Chapter_One"'), full_html
 
 
 @native_test
@@ -3097,3 +3118,128 @@ def test_read_heading_numbers_with_tracked_deletions_uno(ctx: Any, doc: Any) -> 
         assert "Old Clause" not in parsed, (scope_name, parsed)
         assert "Struck Table Heading" not in parsed, (scope_name, parsed)
         assert 'id="a_' not in strip_export_heading_numbers(html), (scope_name, html)
+
+
+@native_test
+def test_read_heading_numbers_list_style_headings_uno(ctx: Any) -> None:
+    """List-numbered headings (WWNum1 on Heading 1/2) match live ListLabelString across full, mid-list range/selection, and tracked-deletion reads."""
+    import html as html_mod
+    import re
+    import tempfile
+    from pathlib import Path
+
+    from plugin.writer.html_export import document_to_content
+    from plugin.writer.html_import_styles import strip_export_heading_numbers, strip_export_list_labels
+    from tests.writer import corpus_fixture as cf
+
+    list_heading_re = re.compile(
+        r'<h(?P<lvl>[1-6])\b[^>]*>\s*'
+        r'<span\b[^>]*display:block;float:(?:left|right);min-width:[^>]*?(?:/>|>(?P<label>[^<]*)</span>)'
+        r'\s*<a id="(?P<id>a_[^"]*)">(?P<title>[^<]*)</a>',
+    )
+
+    def _parse_list_headings(html: str) -> dict[str, tuple[int, str, str]]:
+        return {
+            html_mod.unescape(m["title"]): (
+                int(m["lvl"]),
+                html_mod.unescape(m["label"] or ""),
+                m["id"],
+            )
+            for m in list_heading_re.finditer(html)
+        }
+
+    word_styles = (
+        '<w:style w:type="paragraph" w:styleId="Heading1">'
+        '<w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr>'
+        "</w:style>"
+        '<w:style w:type="paragraph" w:styleId="Heading2">'
+        '<w:name w:val="heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr>'
+        "</w:style>"
+    )
+    word_numbering = (
+        '<w:abstractNum w:abstractNumId="0">'
+        '<w:lvl w:ilvl="0">'
+        '<w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="Article %1."/>'
+        "</w:lvl>"
+        '<w:lvl w:ilvl="1">'
+        '<w:start w:val="1"/><w:numFmt w:val="decimal"/><w:isLgl/><w:lvlText w:val="%1.%2"/>'
+        "</w:lvl>"
+        "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    )
+
+    def _num(lvl: int) -> str:
+        return f'<w:numPr><w:ilvl w:val="{lvl}"/><w:numId w:val="1"/></w:numPr>'
+
+    body_xml = (
+        cf.para(cf.run("Definitions"), "Heading1", _num(0))
+        + cf.para(cf.run("Meaning of terms"), "Heading2", _num(1))
+        + cf.para(cf.run("Body one."))
+        + cf.para(cf.run("Services"), "Heading1", _num(0))
+        + cf.para(cf.run("Scope of services"), "Heading2", _num(1))
+        + cf.para(cf.run("Body two."))
+    )
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path = Path(folder) / "word_list_headings.docx"
+        cf.write_docx(path, body_xml, styles=word_styles, numbering=word_numbering)
+        with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path)), reuse=False) as doc:
+            text = doc.getText()
+            paras: list[Any] = []
+            enum = text.createEnumeration()
+            while enum_has_more(enum):
+                el = enum.nextElement()
+                if el.supportsService("com.sun.star.text.Paragraph"):
+                    paras.append(el)
+
+            live = {str(p.getString()): str(p.getPropertyValue("ListLabelString") or "") for p in paras}
+            assert live["Definitions"] == "Article I.", live
+            assert live["Meaning of terms"] == "1.1", live
+            assert live["Services"] == "Article II.", live
+            assert live["Scope of services"] == "2.1", live
+
+            # 1. Full read matches live labels and strips cleanly on write-back.
+            full = document_to_content(doc, ctx, scope="full")
+            full_parsed = _parse_list_headings(full)
+            assert full_parsed == {
+                "Definitions": (1, "Article I.", "a_Article_I__Definitions"),
+                "Meaning of terms": (2, "1.1", "a_1_1_Meaning_of_terms"),
+                "Services": (1, "Article II.", "a_Article_II__Services"),
+                "Scope of services": (2, "2.1", "a_2_1_Scope_of_services"),
+            }, (full_parsed, full)
+            cleaned_full = strip_export_list_labels(strip_export_heading_numbers(full))
+            assert 'id="a_' not in cleaned_full and "display:block;float:" not in cleaned_full, cleaned_full
+
+            # 2. Mid-list selection and range reads keep live Article II. / 2.1 (not Article I. / 1.1).
+            sel = text.createTextCursorByRange(paras[3].getStart())
+            sel.gotoRange(paras[4].getEnd(), True)
+            sel_html = document_to_content(doc, ctx, scope="selection", selection=sel)
+            prefix_len = len("\n".join(str(p.getString()) for p in paras[:3]) + "\n")
+            rng_html = document_to_content(doc, ctx, scope="range", range_start=prefix_len, range_end=10**6)
+            for scope_name, html in (("selection", sel_html), ("range", rng_html)):
+                parsed = _parse_list_headings(html)
+                assert parsed == {
+                    "Services": (1, "Article II.", "a_Article_II__Services"),
+                    "Scope of services": (2, "2.1", "a_2_1_Scope_of_services"),
+                }, (scope_name, parsed, html)
+                cleaned = strip_export_list_labels(strip_export_heading_numbers(html))
+                assert 'id="a_' not in cleaned and "display:block;float:" not in cleaned, (scope_name, cleaned)
+
+            # 3. Tracked deletion of the first list heading keeps "Meaning of terms" at live "1.1" (not "1.2").
+            doc.setPropertyValue("RecordChanges", True)
+            try:
+                del_cur = text.createTextCursorByRange(paras[0].getStart())
+                del_cur.gotoEndOfParagraph(True)
+                del_cur.goRight(1, True)
+                del_cur.setString("")
+            finally:
+                doc.setPropertyValue("RecordChanges", False)
+
+            full_del = document_to_content(doc, ctx, scope="full")
+            del_parsed = _parse_list_headings(full_del)
+            assert del_parsed == {
+                "Meaning of terms": (2, "1.1", "a_1_1_Meaning_of_terms"),
+                "Services": (1, "Article II.", "a_Article_II__Services"),
+                "Scope of services": (2, "2.1", "a_2_1_Scope_of_services"),
+            }, (del_parsed, full_del)
+            assert "Definitions" not in del_parsed, del_parsed
