@@ -40,28 +40,28 @@ log = logging.getLogger("writeragent.writer")
 # those spans (probed: no TextField after insert). Swap in a token the
 # filter keeps, import, then replace the token with a real field.
 #
-# LO's XHTML filter (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl)
-# sets ``title`` to ``local-name()`` of the ODF field element. Full list
-# LO can emit (kept here so widening the map is a one-place edit):
-#   author-initials, author-name, chapter, character-count, creation-date,
-#   creation-time, creator, date, description, editing-cycles,
-#   editing-duration, file-name, image-count, initial-creator, keywords,
-#   modification-date, modification-time, object-count, page-continuation,
-#   page-count, page-number, paragraph-count, print-date, print-time,
-#   printed-by, sender-city, sender-company, sender-country, sender-email,
-#   sender-fax, sender-firstname, sender-initials, sender-lastname,
-#   sender-phone-private, sender-phone-work, sender-position,
-#   sender-postal-code, sender-state-or-province, sender-street,
-#   sender-title, sheet-name, subject, table-count, time, title,
-#   user-defined, word-count
-#
-# Restore only a letterhead-useful subset for now (page/date plus chapter,
-# author, file name, doc title/subject, and DocStat counts: word-count,
-# character-count, paragraph-count, table-count, image-count, object-count).
-# The subset is defined by ``HEADER_FIELD_SPECS`` in ``html_export.py``
-# (``_FIELD_TITLE_TO_SERVICE`` is derived from it); extend ``HEADER_FIELD_SPECS``
-# when a real bug arrives. GetReference / cross-ref is a separate loss class
-# (different markup, not this XSLT ``title=`` path).
+# LO's XHTML filter (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl,
+# ODF text fields template) sets ``title`` to ``local-name()`` of the ODF
+# field element. Restore only the letterhead-useful subset in
+# ``HEADER_FIELD_SPECS``; extend it when a real document needs another
+# field, which turns that refusal into a restore. Any other title in this
+# set is refused with ``FIELD_NOT_RESTORED`` so StarWriter import does not
+# silently flatten it to plain text. GetReference / cross-ref is a separate
+# loss class (different markup, not this XSLT ``title=`` path).
+_EXPORTED_FIELD_TITLES: frozenset[str] = frozenset(
+    (
+        "author-initials author-name chapter character-count creation-date "
+        "creation-time creator date description editing-cycles editing-duration "
+        "file-name image-count initial-creator keywords modification-date "
+        "modification-time object-count page-continuation page-count "
+        "page-number paragraph-count print-date print-time printed-by "
+        "sender-city sender-company sender-country sender-email sender-fax "
+        "sender-firstname sender-initials sender-lastname sender-phone-private "
+        "sender-phone-work sender-position sender-postal-code "
+        "sender-state-or-province sender-street sender-title sheet-name "
+        "subject table-count time title user-defined word-count"
+    ).split()
+)
 _TAG_BODY = r'(?:"[^"]*"|\'[^\']*\'|[^>"\'])*'
 _FIELD_SPAN_OPEN_RE = re.compile(r'<span\b' + _TAG_BODY + r'>', re.IGNORECASE)
 _SPAN_TAG_RE = re.compile(r'<span\b' + _TAG_BODY + r'>|</span\s*>', re.IGNORECASE)
@@ -171,8 +171,10 @@ def restorable_field_title(field: Any) -> str:
     return uno_read(lambda: header_field_title(field) or "", "")
 
 
-def _iter_rewritable_field_spans(html: str) -> Iterator[tuple[int, int, str, dict[str, str]]]:
-    """Yield ``(start, end, title, attrs)`` for each closed restorable field span not nested inside an earlier yielded span (the spans the rewrite replaces)."""
+def _iter_rewritable_field_spans(
+    html: str,
+) -> Iterator[tuple[int, int, str, dict[str, str], bool]]:
+    """Yield ``(start, end, title, attrs, restorable)`` for each closed exported field span not nested inside an earlier yielded span."""
     if not html or not _FIELD_SPAN_OPEN_RE.search(html):
         return
 
@@ -188,7 +190,8 @@ def _iter_rewritable_field_spans(html: str) -> Iterator[tuple[int, int, str, dic
             attrs[name] = html_unescape(val)
 
         title = attrs.get("title", "").strip().lower()
-        if title not in _FIELD_TITLE_TO_SERVICE:
+        restorable = title in _FIELD_TITLE_TO_SERVICE
+        if not restorable and title not in _EXPORTED_FIELD_TITLES:
             continue
 
         is_self_closing = tag_str[:-1].rstrip().endswith("/")
@@ -196,24 +199,51 @@ def _iter_rewritable_field_spans(html: str) -> Iterator[tuple[int, int, str, dic
         if end is None:
             continue
 
-        yield m.start(), end, title, attrs
+        yield m.start(), end, title, attrs, restorable
         pos = end
 
 
 def carried_field_counts(html: str) -> Counter[str]:
     """Return counts of restorable field spans carried in *html*, keyed by title."""
-    return Counter(title for _start, _end, title, _attrs in _iter_rewritable_field_spans(html))
+    return Counter(
+        title
+        for _start, _end, title, _attrs, restorable in _iter_rewritable_field_spans(html)
+        if restorable
+    )
+
+
+def raise_if_unrestorable_field_spans(html: str) -> None:
+    """Raise FIELD_NOT_RESTORED when *html* carries an exported field span outside HEADER_FIELD_SPECS."""
+    if not html or not _FIELD_SPAN_OPEN_RE.search(html):
+        return
+    unrestorable_titles = [
+        title
+        for _start, _end, title, _attrs, restorable in _iter_rewritable_field_spans(html)
+        if not restorable
+    ]
+    if unrestorable_titles:
+        names = ", ".join(dict.fromkeys(unrestorable_titles))
+        raise ToolExecutionError(
+            f"Cannot restore field span(s) ({names}); HTML import would flatten them to plain text. "
+            "Leave those fields outside the replaced text (narrow the match), drop the span's "
+            "title attribute to write plain text, or use page_replace_header_footer_text in a "
+            "header or footer.",
+            code="FIELD_NOT_RESTORED",
+        )
 
 
 def rewrite_exported_field_spans(html: str, nonce: str | None = None) -> str:
     """Replace XHTML field spans with placeholders the HTML import will keep."""
     if not html or not _FIELD_SPAN_OPEN_RE.search(html):
         return html
+    raise_if_unrestorable_field_spans(html)
 
     field_nonce = nonce if nonce is not None else uuid.uuid4().hex[:8]
     out_chunks: list[str] = []
     pos = 0
-    for start, end, title, attrs in _iter_rewritable_field_spans(html):
+    for start, end, title, attrs, restorable in _iter_rewritable_field_spans(html):
+        if not restorable:
+            continue
         out_chunks.append(html[pos:start])
         out_chunks.append(_field_token(field_nonce, title, attrs))
         pos = end

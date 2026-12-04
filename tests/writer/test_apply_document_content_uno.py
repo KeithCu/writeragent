@@ -5385,3 +5385,23 @@ def test_selection_write_over_formatted_table_is_refused_uno(ctx, doc):
         plain_wrote = apply_tool.execute(tctx, target="selection", content=plain_read["content"])
         assert plain_wrote.get("status") == "ok", plain_wrote
         assert doc.getTextTables().getCount() == 1
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_replace_unrestorable_field_span_refused_and_rolled_back_uno(ctx, doc):
+    """Search replace with an exported field span outside HEADER_FIELD_SPECS fails with FIELD_NOT_RESTORED and leaves body text unchanged."""
+    tctx = native_writer_tool_context(doc, ctx)
+    text = doc.getText()
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        text.setString("Alpha target Omega")
+        res = ApplyDocumentContent().execute(
+            tctx,
+            target="search",
+            old_content="target",
+            content='<span title="description">d</span>',
+        )
+        assert res.get("status") == "error", res
+        assert res.get("code") == "FIELD_NOT_RESTORED", res
+        assert text.getString() == "Alpha target Omega"
