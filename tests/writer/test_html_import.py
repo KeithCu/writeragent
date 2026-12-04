@@ -2239,6 +2239,58 @@ def test_run_writer_mutation_with_optional_review_import_error():
     assert apply_fn.call_count == 2
 
 
+def test_run_writer_mutation_with_optional_review_import_error_rolls_back():
+    """LibrePy fallback wraps the write in UndoStepOrRollback so mid-write errors undo."""
+    from unittest.mock import MagicMock, patch
+
+    from plugin.framework.errors import ToolExecutionError
+    from plugin.writer.html_import import run_writer_mutation_with_optional_review
+
+    real_import = __import__
+
+    def import_without_edit_review(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "plugin.writer.edit_review":
+            raise ImportError("No module named 'plugin.writer.edit_review'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    titles: list[str] = []
+    um = MagicMock()
+    um.isLocked.return_value = False
+    um.isUndoPossible.side_effect = lambda: bool(titles)
+    um.getAllUndoActionTitles.side_effect = lambda: tuple(titles)
+    um.enterUndoContext.side_effect = lambda title: titles.insert(0, title)
+    um.undo.side_effect = lambda: titles.pop(0)
+
+    doc = MagicMock()
+    doc.getUndoManager.return_value = um
+
+    def failing_apply():
+        raise ToolExecutionError("mid-write failure", code="WRITE_FAILED")
+
+    with patch("builtins.__import__", side_effect=import_without_edit_review):
+        with pytest.raises(ToolExecutionError) as exc_info:
+            run_writer_mutation_with_optional_review(doc, MagicMock(), failing_apply)
+
+    assert exc_info.value.code == "WRITE_FAILED"
+    assert um.enterUndoContext.call_count == 1
+    assert um.leaveUndoContext.call_count == 1
+    assert um.undo.call_count == 1
+    assert um.clearRedo.call_count == 1
+
+    locked_um = MagicMock()
+    locked_um.isLocked.return_value = True
+    locked_doc = MagicMock()
+    locked_doc.getUndoManager.return_value = locked_um
+    never_called = MagicMock()
+
+    with patch("builtins.__import__", side_effect=import_without_edit_review):
+        with pytest.raises(ToolExecutionError) as locked_exc:
+            run_writer_mutation_with_optional_review(locked_doc, MagicMock(), never_called)
+
+    assert locked_exc.value.code == "UNDO_UNAVAILABLE"
+    never_called.assert_not_called()
+
+
 @contextmanager
 def _capture_temp_buffer(content_holder):
     @contextmanager

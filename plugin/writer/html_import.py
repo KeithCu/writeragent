@@ -5890,13 +5890,16 @@ def run_writer_mutation_with_optional_review(doc: Any, ctx: Any, apply_fn: Calla
 
     In WriterAgent this delegates to ``edit_review.record_write``, where
     *recording* is whether Writer recorded the edit. LibrePy omits
-    ``plugin.writer.edit_review``, so there the mutation applies directly and
-    *recording* is the document's own ``RecordChanges`` state after the edit.
+    ``plugin.writer.edit_review``, so there the mutation runs inside an
+    ``UndoStepOrRollback`` group (rolling back partial writes on failure and
+    refusing with ``UNDO_UNAVAILABLE`` when undo is locked) and *recording* is
+    the document's own ``RecordChanges`` state after the edit.
     """
     try:
         # Lazy: LibrePy ships without plugin.writer.edit_review.
         from plugin.writer.edit_review import record_write
     except ImportError:
-        value = apply_fn()
+        with UndoStepOrRollback(doc, _("WriterAgent: Edit"), what="this edit"):
+            value = apply_fn()
         return value, record_changes.is_recording_changes(doc)
     return record_write(doc, ctx, apply_fn)
