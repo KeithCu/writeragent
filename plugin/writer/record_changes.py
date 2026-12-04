@@ -336,12 +336,11 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
     if cur.isStartOfParagraph() and cur.goLeft(1, False):
         prev_end = cur.getStart()
 
-    for rl in held_redlines(doc.getRedlines()):
-        kind = rl.getPropertyValue("RedlineType")
+    # redline_spans leaves out a redline whose type or bounds cannot be read.
+    for kind, (text, start, end) in redline_spans(doc):
         if kind not in INSERT_DELETE_REDLINES:
             continue
         try:
-            text, start, end = redline_bounds(rl)
             if not same_text(text, point):
                 continue
             if text.compareRegionStarts(start, point) != 1:
@@ -354,7 +353,7 @@ def tracked_change_before_point(doc: Any, point: Any) -> bool:
             if prev_end is not None and text.compareRegionEnds(end, prev_end) <= 0:
                 return True
         except Exception as exc:
-            reraise_if_disposed(exc)  # bounds could not be read or compared
+            reraise_if_disposed(exc)  # this redline could not be compared with the point
     return False
 
 
@@ -365,21 +364,12 @@ def tracked_change_spans_past(doc: Any, text_range: Any) -> bool:
     section. A redline that starts before and ends after the span becomes two pieces, and
     accepting or rejecting it then loses text outside the section; a redline that starts or
     ends at or inside the span resolves to the same text. ``tracked_change_before_point``
-    checks a single collapsed insertion point and would refuse safe spans.
+    checks a single collapsed insertion point and would refuse safe spans. The scan is
+    ``bounds_cover(..., strict=True)`` over Insert and Delete entries from ``redline_spans``:
+    a redline whose type or bounds cannot be read is left out, and a compare that fails
+    counts as not spanning (disposal still raises).
     """
-    for rl in held_redlines(doc.getRedlines()):
-        kind = rl.getPropertyValue("RedlineType")
-        if kind not in INSERT_DELETE_REDLINES:
-            continue
-        try:
-            text, start, end = redline_bounds(rl)
-            if not same_text(text, text_range):
-                continue
-            if (
-                text.compareRegionStarts(start, text_range) == 1
-                and text.compareRegionEnds(text_range, end) == 1
-            ):
-                return True
-        except Exception as exc:
-            reraise_if_disposed(exc)  # bounds could not be read or compared
-    return False
+    return any(
+        kind in INSERT_DELETE_REDLINES and bounds_cover(bounds, text_range, strict=True)
+        for kind, bounds in redline_spans(doc)
+    )
