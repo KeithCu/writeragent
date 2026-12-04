@@ -2294,7 +2294,7 @@ def _reset_para_props_preserving_siblings(
     para: Any,
     to_reset: Sequence[str],
     *,
-    should_keep: Callable[[str], bool],
+    should_keep: Callable[[str, Any], bool],
 ) -> None:
     """Reset *to_reset* on *para* while preserving direct siblings in shared ``SfxPoolItem`` groups."""
     if not to_reset:
@@ -2308,8 +2308,10 @@ def _reset_para_props_preserving_siblings(
         if not siblings:
             continue
         for sib in _supported_para_names(para, siblings):
-            if should_keep(sib):
-                saved.append((sib, para.getPropertyValue(sib)))
+            if para.getPropertyState(sib).value == "DIRECT_VALUE":
+                val = para.getPropertyValue(sib)
+                if should_keep(sib, val):
+                    saved.append((sib, val))
     reset_properties_to_default(para, to_reset)
     for sib, val in saved:
         _set_para_prop(para, sib, val)
@@ -2472,10 +2474,8 @@ def _clear_stamped_style_attrs(
                                 _reset_para_props_preserving_siblings(
                                     para,
                                     to_reset,
-                                    should_keep=lambda sib, _p=para, _ps=p_style: (
-                                        _ps is not None
-                                        and _p.getPropertyState(sib).value == "DIRECT_VALUE"
-                                        and _p.getPropertyValue(sib) != _ps.getPropertyValue(sib)
+                                    should_keep=lambda sib, val: (
+                                        p_style is not None and val != p_style.getPropertyValue(sib)
                                     ),
                                 )
             try:
@@ -3659,10 +3659,8 @@ def _restore_host_para_props(
                 _reset_para_props_preserving_siblings(
                     para,
                     to_reset,
-                    should_keep=lambda sib, _p=para, _tp=target_props, _eu=explicit_uno, _st=stamped: (
-                        sib not in _tp
-                        and _p.getPropertyState(sib).value == "DIRECT_VALUE"
-                        and (sib in _eu or _p.getPropertyValue(sib) != _st.get(sib))
+                    should_keep=lambda sib, val: (
+                        sib not in target_props and (sib in explicit_uno or val != stamped.get(sib))
                     ),
                 )
             shared_with_touched = {
