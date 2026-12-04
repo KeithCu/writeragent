@@ -533,11 +533,10 @@ def project_lenient_replacement(doc_text: str, old_text: str, new_text: str) -> 
 
 
 # LibreOffice search runs on raw node text without a layout, so matches wholly inside pending
-# deletions are filtered out and matches across a deleted paragraph break or regex across a deletion are not found.
+# deletions are filtered out and regexes across a deletion are not found.
 _TRACKED_DELETION_HINT = (
     " This document has pending tracked deletions: matches inside deleted text are left out,"
-    " and a phrase that runs across a deleted paragraph break is not found, nor is a regex that"
-    " runs across a deletion. Use a shorter piece on one side of it."
+    " and a regex that runs across a deletion is not found. Use a shorter piece on one side of it."
 )
 
 
@@ -1092,16 +1091,16 @@ def _iter_descriptor_hits_with_text(
     while found is not None:
         while crossing and _starts_before(body, crossing[0], found):
             h = crossing.popleft()
-            yield h, (deletions.visible_text(h) if with_text else None)
+            yield h, (deletions.visible_text(h, merge_deleted_breaks=True) if with_text else None)
         if not deletions.overlaps(found):
             yield found, None
         else:
-            shown = deletions.visible_text(found)
+            shown = deletions.visible_text(found, merge_deleted_breaks=True)
             if shown:
                 yield found, shown
         found = find_next_after_match(doc, found, sd)
     for h in crossing:
-        yield h, (deletions.visible_text(h) if with_text else None)
+        yield h, (deletions.visible_text(h, merge_deleted_breaks=True) if with_text else None)
 
 
 def _iter_descriptor_hits(
@@ -1754,10 +1753,14 @@ class LocationLabeler:
 
 def enclosing_paragraph_text(found: Any, deletions: TrackedDeletions) -> str:
     def paragraph() -> str:
-        _text, cur = _text_and_cursor(found)
+        text, cur = _text_and_cursor(found)
+        end_cur = text.createTextCursorByRange(found.getEnd())
         cur.gotoStartOfParagraph(False)
-        cur.gotoEndOfParagraph(True)
-        return get_string_without_tracked_deletions(cur, deletions.state_at(cur))
+        end_cur.gotoEndOfParagraph(False)
+        cur.gotoRange(end_cur.getEnd(), True)
+        return get_string_without_tracked_deletions(
+            cur, deletions.state_at(cur), merge_deleted_breaks=True
+        )
 
     para = uno_read(paragraph, FAILED)
     if para is not FAILED:

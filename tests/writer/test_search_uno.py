@@ -1085,3 +1085,57 @@ def test_search_miss_names_footnote_or_field_inside_match_uno(ctx, doc):
     assert res_absent.get("code") == "OLD_CONTENT_NOT_FOUND", res_absent
     absent_msg = res_absent.get("message", "")
     assert "footnote" not in absent_msg and "field" not in absent_msg, absent_msg
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_and_replace_across_deleted_paragraph_break_uno(ctx, doc):
+    """Literal search finds text merged across a deleted break; replace refuses untracked and edits recorded."""
+    from plugin.doc.text_helpers import normalize_linebreaks
+    from plugin.writer.get_document_content import GetDocumentContent
+    from tests.writer.doc_builders import accept_all_changes
+
+    text = doc.getText()
+    _insert_paragraphs(doc, ["The Seller shall deliver.", "The Buyer pay the fee."])
+    enum = text.createEnumeration()
+    p0 = enum.nextElement()
+    p1 = enum.nextElement()
+    del_cur = text.createTextCursorByRange(p0.getStart())
+    del_cur.goRight(len("The Seller shall"), False)
+    end_cur = text.createTextCursorByRange(p1.getStart())
+    end_cur.goRight(len("The Buyer"), False)
+    del_cur.gotoRange(end_cur, True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        del_cur.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    content_res = GetDocumentContent().execute(tctx, scope="full")
+    assert content_res.get("status") == "ok", content_res
+    assert "The Seller shall pay the fee." in (content_res.get("content") or ""), content_res
+
+    found_res = _run_search(tctx, pattern="Seller shall pay")
+    assert found_res.get("count") == 1, found_res
+    assert found_res["matches"][0]["text"] == "Seller shall pay", found_res
+    assert found_res["matches"][0]["context"] == "The Seller shall pay the fee.", found_res
+
+    raw_before = normalize_linebreaks(text.getString())
+    refused = ApplyDocumentContent().execute(
+        tctx, target="search", old_content="Seller shall pay", content="Seller must pay"
+    )
+    assert refused.get("status") == "error" and refused.get("code") == "MATCH_CROSSES_DELETION", refused
+    assert normalize_linebreaks(text.getString()) == raw_before
+    assert doc.getRedlines().getCount() == 1
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        edited = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Seller shall pay", content="Seller must pay"
+        )
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert edited.get("status") == "ok", edited
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == ["The Seller must pay the fee."], body_texts(text)

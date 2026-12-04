@@ -29,6 +29,7 @@ from plugin.doc.text_helpers import (
 )
 from plugin.writer.math.math_mml_export import (
     OBJECT_REPLACEMENT,
+    has_visible_non_math_text,
     is_display_math_paragraph,
     portion_math_embed,
     read_starmath,
@@ -43,6 +44,11 @@ def record_math_placeholder(records: list[tuple[str, str, bool]], emb: Any, *, d
     ph = chr(0xE000 + len(records))
     records.append((ph, read_starmath(emb), display_block))
     return ph
+
+
+def demote_display(records: list[tuple[str, str, bool]], start: int) -> None:
+    """Mark recorded formulas from *start* onward as inline (same rule as ``iter_writer_math_objects``)."""
+    records[start:] = [(ph, sm, False) for ph, sm, _d in records[start:]]
 
 
 def _portion_field(portion: Any) -> Any:
@@ -78,20 +84,19 @@ def _copy_para_properties_to_end(dest_text: Any, cursor: Any, el: Any) -> None:
 
 def _copy_math_or_text(
     portion: Any,
-    parent_el: Any,
     dest_text: Any,
     dest_cursor: Any,
     math_records: list[Any] | None,
+    *,
+    display_block: bool = False,
 ) -> str:
     if math_records is not None:
         emb = portion_math_embed(portion)
         if emb is not None:
-            raw = parent_el.getString()
-            stripped = raw.replace(OBJECT_REPLACEMENT, "").strip()
             ph = record_math_placeholder(
                 math_records,
                 emb,
-                display_block=stripped == "" and is_display_math_paragraph(parent_el),
+                display_block=display_block,
             )
             dest_text.insertString(dest_cursor, ph, False)
             return ph
@@ -516,41 +521,50 @@ def paint_direct_formatting(
     trim_start: int,
     trim_end: int,
     style: Any = None,
+    *,
+    base_range: Any = None,
 ) -> None:
     """Re-apply the source paragraph's direct formatting to the copy just written.
 
     setString copies plain text only; this second pass repaints direct Para* and paragraph-level
     character properties on the paragraph, then paints each run only where it differs from its
     paragraph (for those paragraph-level Char* names) or from *style* (for all other Char*
-    properties). Offset painting avoids run-by-run insertion bookkeeping, and failures here leave
-    plain text intact instead of corrupting the scratch copy.
+    properties). When *base_range* is given (merging a continuation paragraph across a deleted
+    paragraph break), paragraph-level properties stay on the host paragraph and each run starts
+    at *base_range*, copying only character properties that differ from the host run. Offset
+    painting avoids run-by-run insertion bookkeeping, and failures here leave plain text intact
+    instead of corrupting the scratch copy.
     """
-    def paragraph_start() -> tuple[Any, Any]:
-        # The copy always appends, so the paragraph just written is the one at the document end.
-        para_cursor = temp_text.createTextCursor()
-        para_cursor.gotoEnd(False)
-        para_cursor.gotoStartOfParagraph(False)
-        return para_cursor, para_cursor.getStart()
+    if base_range is not None:
+        para_start = base_range
+        char_base = None
+    else:
+        def paragraph_start() -> tuple[Any, Any]:
+            # The copy always appends, so the paragraph just written is the one at the document end.
+            para_cursor = temp_text.createTextCursor()
+            para_cursor.gotoEnd(False)
+            para_cursor.gotoStartOfParagraph(False)
+            return para_cursor, para_cursor.getStart()
 
-    got = best_effort(paragraph_start, "paint_direct_formatting: paragraph start skipped")
-    if got is None:
-        return
-    para_cursor, para_start = got
+        got = best_effort(paragraph_start, "paint_direct_formatting: paragraph start skipped")
+        if got is None:
+            return
+        para_cursor, para_start = got
 
-    def paint_paragraph() -> bool:
-        para_cursor.gotoEndOfParagraph(True)
-        _copy_properties(para, para_cursor, _PAINTED_PARA_PROPERTIES, style)
-        return True
+        def paint_paragraph() -> bool:
+            para_cursor.gotoEndOfParagraph(True)
+            _copy_properties(para, para_cursor, _PAINTED_PARA_PROPERTIES, style)
+            return True
 
-    # Must run before any run hint exists, otherwise SwTextNode::SetAttr sees CharFormat hints
-    # and stores paragraph-level Char* as run hints instead of paragraph attributes. Para*
-    # refusal is logged and the Char* loop still runs against *style* so direct character
-    # formatting is not dropped for the entire copied range.
-    char_base = (
-        para
-        if best_effort(paint_paragraph, "paint_direct_formatting: paragraph properties skipped")
-        else style
-    )
+        # Must run before any run hint exists, otherwise SwTextNode::SetAttr sees CharFormat hints
+        # and stores paragraph-level Char* as run hints instead of paragraph attributes. Para*
+        # refusal is logged and the Char* loop still runs against *style* so direct character
+        # formatting is not dropped for the entire copied range.
+        char_base = (
+            para
+            if best_effort(paint_paragraph, "paint_direct_formatting: paragraph properties skipped")
+            else style
+        )
 
     offset = 0  # position within the visible (tracked-deletions removed) paragraph text
     for portion, chunk in portions:
@@ -563,8 +577,11 @@ def paint_direct_formatting(
             run = temp_text.createTextCursorByRange(para_start)
             run.goRight(lo - trim_start, False)
             run.goRight(hi - lo, True)
-            _copy_properties(portion, run, _RUN_ONLY_CHAR_PROPERTIES, style)
-            _copy_properties(portion, run, _PARA_LEVEL_CHAR_PROPERTIES, char_base)
+            if base_range is not None:
+                _copy_properties(portion, run, _COPIED_CHAR_PROPERTIES, run)
+            else:
+                _copy_properties(portion, run, _RUN_ONLY_CHAR_PROPERTIES, style)
+                _copy_properties(portion, run, _PARA_LEVEL_CHAR_PROPERTIES, char_base)
         except Exception:
             log.debug("paint_direct_formatting: portion skipped", exc_info=True)
 
@@ -985,13 +1002,16 @@ def clone_window_objects(
     trim_start: int,
     trim_end: int,
     deletions: TrackedDeletions,
+    *,
+    base_range: Any = None,
 ) -> None:
     """Clone graphics, footnotes/endnotes, and fields in *para* fully inside ``[trim_start, trim_end]``.
 
     Runs after ``paint_direct_formatting`` so offset painting sees the plain visible
     string first. Replaces object slices last-to-first so inserting an AS_CHARACTER
     graphic, note, or field never shifts earlier character offsets. Graphics that
-    Accept All would remove are skipped.
+    Accept All would remove are skipped. When *base_range* is given, offsets start
+    there instead of the start of the last paragraph.
     """
     items: list[tuple[int, int, str, Any, str]] = []
     offset = 0
@@ -1005,12 +1025,18 @@ def clone_window_objects(
             items.append((offset, chunk_end, kind, portion, chunk))
         offset = chunk_end
 
+    def _base_cursor() -> Any:
+        if base_range is not None:
+            return dest_text.createTextCursorByRange(base_range)
+        cur = dest_text.createTextCursor()
+        cur.gotoEnd(False)
+        cur.gotoStartOfParagraph(False)
+        return cur
+
     pending_checks: list[tuple[Any, Any, Any]] = []
     refresh_flag = [False]
     for lo, hi, kind, portion, chunk in reversed(items):
-        cursor = dest_text.createTextCursor()
-        cursor.gotoEnd(False)
-        cursor.gotoStartOfParagraph(False)
+        cursor = _base_cursor()
         if lo > trim_start:
             go_right(cursor, lo - trim_start, False)
         if kind == "Frame":
@@ -1043,10 +1069,7 @@ def clone_window_objects(
     _finish_scratch_fields(dest_doc, pending_checks, refresh=refresh_flag[0])
 
     if trim_start == 0:
-        cursor = dest_text.createTextCursor()
-        cursor.gotoEnd(False)
-        cursor.gotoStartOfParagraph(False)
-        clone_graphics(para, dest_doc, dest_text, cursor, deletions)
+        clone_graphics(para, dest_doc, dest_text, _base_cursor(), deletions)
 
 
 BookmarkPortionKind = Literal["point", "start", "end"]
@@ -1145,6 +1168,7 @@ def clone_paragraph_bookmarks(
     *,
     opened_in_delete: bool = False,
     open_bookmarks: dict[str, Any] | None = None,
+    base_range: Any = None,
 ) -> None:
     """Clone bookmarks in *para* whose start and end fall inside ``[trim_start, trim_end]``.
 
@@ -1152,6 +1176,7 @@ def clone_paragraph_bookmarks(
     footnote runs, so visible character offsets match cursor steps 1:1. Passing *open_bookmarks*
     across paragraphs preserves multi-paragraph range bookmarks contained in the copied window;
     a bookmark that begins before or ends after the window is skipped rather than clipped.
+    When *base_range* is given, offsets start there instead of the start of the last paragraph.
     """
     marks, _para_len = iter_paragraph_bookmarks(para, state=DeletionState(opened_in_delete))
     if not marks:
@@ -1159,9 +1184,12 @@ def clone_paragraph_bookmarks(
     para_open: dict[str, int] = {}
 
     def _dest_at(rel: int) -> Any:
-        cur = dest_text.createTextCursor()
-        cur.gotoEnd(False)
-        cur.gotoStartOfParagraph(False)
+        if base_range is not None:
+            cur = dest_text.createTextCursorByRange(base_range)
+        else:
+            cur = dest_text.createTextCursor()
+            cur.gotoEnd(False)
+            cur.gotoStartOfParagraph(False)
         if rel > 0:
             go_right(cur, rel, False)
         return cur
@@ -1228,6 +1256,7 @@ def _copy_visible_portions(
     link_getref: bool = True,
     pending_checks: list[tuple[Any, Any, Any]] | None = None,
     refresh_flag: list[bool] | None = None,
+    allow_display: bool = True,
 ) -> list[tuple[Any, str]]:
     """Copy visible portions of *para* at *cursor*.
 
@@ -1235,8 +1264,15 @@ def _copy_visible_portions(
     ``len(text)`` is the portion's cursor steps in the destination. Cells paint
     each run as they go.
     """
+    portions = list(visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions))
+    para_display = (
+        allow_display
+        and math_records is not None
+        and is_display_math_paragraph(para)
+        and not has_visible_non_math_text(portions)
+    )
     copied: list[tuple[Any, str]] = []
-    for portion, chunk in visible_portions(para, abort_on_portion_error=True, state=state, deletions=deletions):
+    for portion, chunk in portions:
         kind = portion.getPropertyValue("TextPortionType")
         if kind == "TextField":
             field = _portion_field(portion)
@@ -1288,7 +1324,9 @@ def _copy_visible_portions(
                 dest_text.insertString(cursor, chunk, False)
             copied.append((portion, chunk))
         else:
-            text = _copy_math_or_text(portion, para, dest_text, cursor, math_records)
+            text = _copy_math_or_text(
+                portion, dest_text, cursor, math_records, display_block=para_display
+            )
             if not text and kind == "Frame":
                 text = OBJECT_REPLACEMENT * clone_graphics(portion, dest_doc, dest_text, cursor, deletions)
             if text:
@@ -1326,11 +1364,16 @@ def _copy_cell_xtext(
     state = DeletionState()
     fresh = True
     prev_outline = False
+    host_math_start = len(math_records) if math_records is not None else 0
     for para in iter_elements(para_enum):
         is_table = supports_service(para, "com.sun.star.text.TextTable")
         if is_table and table_is_struck(src_doc, para, state):
             continue
-        if not fresh:
+        opened, merged_break = state.begin_paragraph()
+        merged = not is_table and mark_struck and not fresh and merged_break
+        if not merged and math_records is not None:
+            host_math_start = len(math_records)
+        if not fresh and not merged:
             begin_next_paragraph(dest_cell, dest_cursor)
             if prev_outline:
                 # A paragraph break copies the previous paragraph's direct OutlineLevel.
@@ -1357,7 +1400,7 @@ def _copy_cell_xtext(
             )
             continue
         # Scratch export only (see docstring): page-style clones write into live documents.
-        if mark_struck:
+        if mark_struck and not merged:
             level = uno_read(lambda: para.getPropertyValue("OutlineLevel"), 0)
             if level > 0 and not is_list_rule(uno_read(lambda: para.getPropertyValue("NumberingStyleName"), "")):
                 # Preserve cell outline level so scratch-copy XHTML emits <hN> matching full reads.
@@ -1366,8 +1409,7 @@ def _copy_cell_xtext(
                     "_copy_cell_xtext: set OutlineLevel failed",
                 )
                 prev_outline = True
-        opened = state.in_delete
-        _copy_visible_portions(
+        part_copied = _copy_visible_portions(
             para,
             dest_doc,
             dest_cell,
@@ -1380,9 +1422,13 @@ def _copy_cell_xtext(
             link_getref=link_getref,
             pending_checks=pending_checks,
             refresh_flag=refresh_flag,
+            allow_display=not merged,
         )
+        state.end_paragraph(merged)
+        if merged and math_records is not None and has_visible_non_math_text(part_copied):
+            demote_display(math_records, host_math_start)
         dest_cursor.gotoEnd(False)
-        if mark_struck and state.strikes_paragraph(para, opened):
+        if mark_struck and not merged and state.strikes_paragraph(para, opened):
             dest_cell.insertString(dest_cursor, DELETED_MARK, False)
         clone_graphics(para, dest_doc, dest_cell, dest_cursor, deletions)
 
@@ -1803,8 +1849,9 @@ def copy_xtext_into_doc(
         # lands on the paragraph (SwTextNode::SetAttr), and text inserted after a painted run
         # takes its formatting (SwTextNode::Update).
         copied: list[tuple[Any, str]] = []
-        for para, state in block.parts:
-            copied += _copy_visible_portions(
+        host_math_start = len(math_records) if math_records is not None else 0
+        for idx, (para, state) in enumerate(block.parts):
+            part_copied = _copy_visible_portions(
                 para,
                 dest_doc,
                 dest_text,
@@ -1819,7 +1866,11 @@ def copy_xtext_into_doc(
                 link_getref=False,
                 pending_checks=pending_checks,
                 refresh_flag=refresh_flag,
+                allow_display=idx == 0,
             )
+            if idx > 0 and math_records is not None and has_visible_non_math_text(part_copied):
+                demote_display(math_records, host_math_start)
+            copied += part_copied
             dest_cursor.gotoEnd(False)
         paint_direct_formatting(el, copied, dest_text, 0, sum(len(c) for _p, c in copied), style)
         dest_cursor.gotoEnd(False)
