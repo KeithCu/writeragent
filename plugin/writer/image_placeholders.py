@@ -91,7 +91,7 @@ _BLOCK_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 _AT_PARA_BOUNDARY_RE = re.compile(
-    r'<span\b[^>]*\bclass="odfLiEnd"[^>]*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|table|ul|ol|blockquote|pre)\b[^>]*>',
+    r'<span\b[^>]*\bclass="odfLiEnd"[^>]*/?>|</?(?:p|div|li|tr|td|th|h[1-6]|hr|table|ul|ol|dl|dt|dd|blockquote|pre)\b[^>]*>',
     re.IGNORECASE,
 )
 
@@ -788,8 +788,10 @@ def _move_at_paragraph_markers(html: str, markers: Sequence[str]) -> str:
     marker at offset 0 of a newly inserted paragraph splits LibreOffice's Insert
     redline across the preceding paragraph break, so Reject All joins the emptied
     paragraph into its predecessor and moves the pasted frame instead of deleting
-    it. Placing the marker at the paragraph end keeps the Insert redline unbroken
-    while anchoring the frame to the same paragraph.
+    it. Placing the marker at the paragraph end keeps the Insert redline unbroken.
+    ``SwFormatAnchor::SetAnchor`` (``sw/source/core/layout/atrfrm.cxx:1701-1702``)
+    clears the content offset for ``FLY_AT_PARA``, so the frame anchors identically
+    whether Track Changes is on or off.
     """
     for marker in markers:
         idx = html.find(marker)

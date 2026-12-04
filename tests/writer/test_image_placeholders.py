@@ -925,11 +925,17 @@ def test_capture_placeholder_images_refuses_colliding_picture_ids(names, exporte
 
 
 def test_capture_moves_at_paragraph_frame_marker_to_block_end():
-    """AT_PARAGRAPH frame markers move to the end of their host paragraph (before odfLiEnd/closing tag);
-    AT_CHARACTER frame markers remain at their inline character position."""
+    """AT_PARAGRAPH frame markers move to the end of their host paragraph (before odfLiEnd/block tags
+    such as <hr>); AT_CHARACTER frame markers remain at their inline character position."""
     from plugin.writer.image_placeholders import capture_placeholder_images
 
-    model = _frame_doc(frames=[("Box1", "AT_PARAGRAPH", "Frame body"), ("CharBox", "AT_CHARACTER", "Char body")])
+    model = _frame_doc(
+        frames=[
+            ("Box1", "AT_PARAGRAPH", "Frame body"),
+            ("HrBox", "AT_PARAGRAPH", "Before rule"),
+            ("CharBox", "AT_CHARACTER", "Char body"),
+        ]
+    )
     html = (
         '<ol><li><div data-lo-style="Standard">'
         '<!--Next \'div\' is a draw:frame. -->\n'
@@ -937,6 +943,12 @@ def test_capture_moves_at_paragraph_frame_marker_to_block_end():
         '<!--Next \'div\' was a \'draw:text-box\'.-->'
         '<div><p>Frame body</p></div></div><div style="clear:both;">&nbsp;</div>'
         'Two with frame<span class="odfLiEnd"/>\xa0</div></li></ol>'
+        '<div data-lo-style="Standard">'
+        '<!--Next \'div\' is a draw:frame. -->\n'
+        '<div style="width:1in; float:left" id="HrBox">'
+        '<!--Next \'div\' was a \'draw:text-box\'.-->'
+        '<div><p>Before rule</p></div></div><div style="clear:both;">&nbsp;</div>'
+        'Above<hr/>Below</div>'
         '<p>Lead '
         '<!--Next \'div\' is a draw:frame. -->\n'
         '<div style="width:1in; float:left" id="CharBox">'
@@ -947,4 +959,5 @@ def test_capture_moves_at_paragraph_frame_marker_to_block_end():
     swapped, kept = capture_placeholder_images(model, html)
     by_name = {k.name: k.marker for k in kept}
     assert f'Two with frame{by_name["Box1"]}<span class="odfLiEnd"/>' in swapped, swapped
+    assert f'Above{by_name["HrBox"]}<hr/>Below' in swapped, swapped
     assert f'Lead {by_name["CharBox"]}tail</p>' in swapped, swapped

@@ -63,10 +63,10 @@ from tests.writer.roundtrip import (
     RoundTripOp,
     RoundtripMismatchError,
     _apply_text_edits,
-    _block_span_for,
     _check_recorded_outcomes,
-    _content_str,
     assert_roundtrip,
+    block_span_for,
+    content_str,
     roundtrip,
     snapshot,
 )
@@ -1398,7 +1398,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): _REJECT_XREF,
-    ("word_sections_docx", "record_span"): "LibreOffice ODF save mutates PageDescName across a deleted section break, shifting page fields after Reject All",
+    ("word_sections_docx", "record_span"): "header/footer page fields shift after Reject All (Portrait last para gains PageDescName='Converted1')",
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
     ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
     ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
@@ -1406,7 +1406,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
     ("corpus_notes_docx", "record_span"): "cross-reference text is truncated to 'Clause D' after Reject All",
     # --- Record mode: header ---
-    ("letter_docx", "record_header"): "recorded header table holding a picture survives Reject All (known LibreOffice limit)",
+    ("letter_docx", "record_header"): "recorded header write leaves an empty copy of the header table and blank paragraph after Reject All",
 }
 
 
@@ -1764,7 +1764,7 @@ def test_roundtrip_record_at_paragraph_frame_reject_uno(ctx: Any) -> None:
         doc.setPropertyValue("RecordChanges", True)
         read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
         assert read.get("status") == "ok", read
-        span = _block_span_for(_content_str(read.get("content")), "Two with frame")
+        span = block_span_for(content_str(read.get("content")), "Two with frame")
         assert span is not None
         para = body_elements(doc.getText())[1]
         wrote = TestingFactory.execute_tool(

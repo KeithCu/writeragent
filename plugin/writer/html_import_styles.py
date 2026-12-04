@@ -2374,7 +2374,10 @@ def apply_block_lo_styles(
     # DocumentRedlineManager::PreAppendFormatRedline (sw/source/core/doc/DocumentRedlineManager.cxx)
     # to stack a Format redline on top of an Insert redline that begins at the
     # preceding paragraph break, and lcl_RejectRedline drops only the Format
-    # layer without deleting the inserted text.
+    # layer without deleting the inserted text. Only agent-inserted paragraphs
+    # are walked: partial edge slots are masked by ExtractedBlockStyles.masked,
+    # and recorded whole-paragraph and region replaces import into fresh
+    # paragraphs bounded by *end*.
     with record_changes(model, False):
         while step_limit is None or idx < step_limit:
             # Stop at the first paragraph that does not start before the parked end cursor.
