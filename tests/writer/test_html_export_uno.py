@@ -4,7 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """UNO tests for Writer HTML range export (html_export)."""
 
-from typing import Any
+import re
+from typing import Any, NamedTuple
 
 import uno
 from com.sun.star.awt import Point, Size
@@ -14,11 +15,23 @@ from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 from com.sun.star.text.TextContentAnchorType import AS_CHARACTER, AT_CHARACTER, AT_PARAGRAPH
 from com.sun.star.text.WritingMode2 import LR_TB, RL_TB
 
+from plugin.app import get_tools
+from plugin.doc.text_helpers import redline_endpoints
 from plugin.framework.scratch_writer import close_scratch_document
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
+from plugin.tests.testing_utils import pinned_writer_tool_context
+from plugin.writer.html_import_styles import strip_export_list_labels
 from tests.testing_utils import TestingFactory, with_native_doc
-from tests.writer.doc_builders import accept_all_changes, body_shape, list_redline_types, reject_all_changes
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_elements,
+    body_paragraphs,
+    body_shape,
+    list_redline_types,
+    reject_all_changes,
+    seed_styled_body,
+)
 from tests.writer.roundtrip import roundtrip
 
 
@@ -3379,3 +3392,137 @@ def test_merged_formula_paragraph_exports_inline_tex_uno(ctx: Any, doc: Any) -> 
     ctrl_len = len(get_string_without_tracked_deletions(text))
     ctrl_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=ctrl_len)
     assert "$$x$$" in ctrl_html, ctrl_html
+
+
+class _AdjacentListCase(NamedTuple):
+    name: str
+    rows: list[tuple[str, str, dict[str, Any]]]
+    list_tag: str
+    list_attr: str
+    list_id_attr: str | None
+    expected_items: tuple[str, ...]
+    excluded_items: tuple[str, ...]
+    partial_inset: int
+    partial_expected: str
+
+
+def _list_item_texts(html: str) -> list[str]:
+    cleaned = strip_export_list_labels(html)
+    return [re.sub(r"<[^>]+>", "", item).strip() for item in re.findall(r"<li\b[^>]*>(.*?)</li>", cleaned, re.S)]
+
+
+def _has_delete_ending_at(doc: Any, text: Any, target_start: Any) -> bool:
+    """True when *doc* has a Delete redline whose document-order end sits at *target_start*.
+
+    Keep every ``SwXRedline`` proxy alive across the scan so URP does not release one while
+    ``getByIndex`` fetches the next (same guard as ``list_redlines``).
+    """
+    redlines = doc.getRedlines()
+    held = [redlines.getByIndex(idx) for idx in range(redlines.getCount())]
+    for rl in held:
+        if rl.getPropertyValue("RedlineType") != "Delete":
+            continue
+        _start, end = redline_endpoints(rl)
+        if text.compareRegionStarts(end, target_start) == 0:
+            return True
+    return False
+
+
+@native_test
+def test_recorded_selection_read_second_of_two_adjacent_lists_uno(ctx: Any) -> None:
+    """After a recorded replace of the first of two adjacent lists, selecting the second returns its content."""
+    num = {"NumberingStyleName": "Numbering 123"}
+    cases = (
+        _AdjacentListCase(
+            name="adjacent_list_ids",
+            rows=[
+                ("Standard", "L1 one", num),
+                ("Standard", "L1 two", num),
+                ("Standard", "L2 one", {**num, "ListId": "rt_list_b"}),
+                ("Standard", "L2 two", {**num, "ListId": "rt_list_b"}),
+            ],
+            list_tag="<ol>",
+            list_attr='data-lo-list="Numbering 123"',
+            list_id_attr='data-lo-list-id="rt_list_b"',
+            expected_items=("L2 one", "L2 two"),
+            excluded_items=("L1 one", "L1 two"),
+            partial_inset=1,
+            partial_expected="2 one",
+        ),
+        _AdjacentListCase(
+            name="new_list_next_to_existing",
+            rows=[
+                ("Standard", "N one", num),
+                ("Standard", "N two", num),
+                ("Standard", "B one", {"NumberingStyleName": "List 1"}),
+                ("Standard", "B two", {"NumberingStyleName": "List 1"}),
+            ],
+            list_tag="<ul>",
+            list_attr='data-lo-list="List 1"',
+            list_id_attr=None,
+            expected_items=("B one", "B two"),
+            excluded_items=("N one", "N two"),
+            partial_inset=2,
+            partial_expected="one",
+        ),
+    )
+
+    for case in cases:
+        with TestingFactory.native_doc(ctx, reuse=False) as doc:
+            seed_styled_body(doc, [(style, text_val) for style, text_val, _props in case.rows])
+            for para, (_style, _text_val, props) in zip(body_paragraphs(doc.getText()), case.rows):
+                for key, val in props.items():
+                    para.setPropertyValue(key, val)
+
+            doc.setPropertyValue("RecordChanges", True)
+            text = doc.getText()
+            els = body_elements(text)
+            list1_start, list1_end = els[0].getStart(), els[1].getEnd()
+            list2_start, list2_end = els[2].getStart(), els[3].getEnd()
+
+            # Replace the first list while recording so a spanning Delete ends at offset 0 of list 2.
+            cur1 = text.createTextCursorByRange(list1_start)
+            cur1.gotoRange(list1_end, True)
+            doc.getCurrentController().select(cur1)
+            tool_ctx1 = pinned_writer_tool_context(doc, ctx)
+            read1 = get_tools().execute("get_content", tool_ctx1, scope="selection")
+            assert read1.get("status") == "ok" and read1.get("content"), (case.name, read1)
+            wrote1 = get_tools().execute("apply_content", tool_ctx1, target="selection", content=read1["content"])
+            assert wrote1.get("status") == "ok" and wrote1.get("tracked") is True, (case.name, wrote1)
+            assert "Delete" in list_redline_types(doc), (case.name, list_redline_types(doc))
+            assert _has_delete_ending_at(doc, text, list2_start), (
+                case.name,
+                "expected recorded Delete redline ending at list 2 start",
+            )
+
+            # Read the second list via its anchored range across the closing Delete marker.
+            cur2 = text.createTextCursorByRange(list2_start)
+            cur2.gotoRange(list2_end, True)
+            doc.getCurrentController().select(cur2)
+            read2 = get_tools().execute("get_content", pinned_writer_tool_context(doc, ctx), scope="selection")
+            assert read2.get("status") == "ok", (case.name, read2)
+            assert "warning" not in read2, (case.name, read2)
+            html2 = read2["content"]
+            assert case.list_tag in html2, (case.name, html2)
+            assert case.list_attr in html2, (case.name, html2)
+            if case.list_id_attr is not None:
+                assert case.list_id_attr in html2, (case.name, html2)
+            else:
+                assert "data-lo-list-id=" not in html2, (case.name, html2)
+            assert _list_item_texts(html2) == list(case.expected_items), (case.name, html2)
+            for item in case.excluded_items:
+                assert item not in html2, (case.name, item, html2)
+
+            # A partial selection starting past offset 0 of list 2's first item also stays aligned.
+            partial = text.createTextCursorByRange(list2_start)
+            partial.goRight(case.partial_inset, False)
+            partial.gotoEndOfParagraph(True)
+            doc.getCurrentController().select(partial)
+            read_partial = get_tools().execute("get_content", pinned_writer_tool_context(doc, ctx), scope="selection")
+            assert read_partial.get("status") == "ok" and "warning" not in read_partial, (case.name, read_partial)
+            assert _list_item_texts(read_partial["content"]) == [case.partial_expected], (
+                case.name,
+                read_partial["content"],
+            )
+            for item in case.excluded_items:
+                assert item not in read_partial["content"], (case.name, item, read_partial["content"])

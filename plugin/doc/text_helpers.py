@@ -19,6 +19,7 @@ cursor move across a table lands after it.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 from collections import deque
@@ -144,9 +145,13 @@ def _range_within_text_bounds(text: Any, rng: Any) -> bool:
 def same_text(text: Any, first: Any, *rest: Any) -> bool:
     """True when *first* (and any *rest* ranges) belong to *text* (including its cells/sections).
 
-    ``SwXText::compareRegionStarts`` and ``compareRegionEnds`` compare ``SwXTextRange``
-    pairs by node order across texts on all LibreOffice versions, and also do so for
-    cursors on 25.2.0-25.2.6 (tdf#168008) rather than throwing ``IllegalArgumentException``.
+    ``SwXText::compareRegionStarts`` compares two ``SwXTextRange``s by node order even
+    across texts, on every version (fast path, ``sw/source/core/unocore/unotext.cxx:957-960``).
+    On 25.2.0-25.2.6 (tdf#168008), ``ComparePositions`` skipped ``CheckForOwnMember`` in
+    release builds, so both ``compareRegionStarts`` and ``compareRegionEnds`` compared
+    any ranges across texts instead of throwing ``IllegalArgumentException``. From 25.2.7
+    on, ``compareRegionEnds`` throws across texts. Callers therefore check ``same_text``
+    first instead of relying on the throw.
     Check ``XText`` identity first, falling back to ``_range_within_text_bounds`` on a
     mismatch or None so table cells, sections, and table anchors inside *text* match
     ``SwXText::CheckForOwnMember`` while headers, footers, frames, and footnotes count as
@@ -1829,7 +1834,7 @@ def visible_point_in_paragraph(para: Any, offset: int, *, opened: bool, at_end: 
 
 
 def with_view_cursor_left_body_locked(doc: Any, vc: Any, action_fn: Callable[[], _T]) -> _T:
-    """Move the view cursor to the body start, lock controllers, run *action_fn*, unlock, then put the view cursor back.
+    """Move the view cursor to the body start, lock controllers (via ``ControllerLock``, which leaves an outer lock alone), run *action_fn*, unlock, then put the view cursor back.
 
     The body's getText() cannot clone a cursor that sits in a table cell or frame, so the cursor is cloned through its own text first.
     """
@@ -1850,13 +1855,17 @@ def with_view_cursor_left_body_locked(doc: Any, vc: Any, action_fn: Callable[[],
         in_body = True
     except Exception as exc:
         log.debug("with_view_cursor_left_body_locked: gotoRange to body start failed (%s)", type(exc).__name__)
-    if in_body:
-        doc.lockControllers()
     try:
-        return action_fn()
-    finally:
         if in_body:
-            doc.unlockControllers()
+            # Late import: text_helpers must stay importable without unohelper/pyuno.getClass.
+            from plugin.doc.compound_undo import ControllerLock
+
+            lock_ctx: Any = ControllerLock(doc)
+        else:
+            lock_ctx = contextlib.nullcontext()
+        with lock_ctx:
+            return action_fn()
+    finally:
         try:
             vc.gotoRange(saved, False)
         except Exception as exc:

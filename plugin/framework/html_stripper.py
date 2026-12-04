@@ -406,6 +406,11 @@ def text_has_real_html_tag(text: str) -> bool:
     return stripper.dropped_real_tag
 
 
+# Crude regex strip for short, trusted fragments (labels, anchors, our own export output);
+# use strip_html_tags for model or user HTML, where `<` inside text or comments matters.
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
 # feed() slices so live deal never requires the whole string ≤ DEAL_MAX_HTML_CHUNK.
 @deal.post(lambda result: isinstance(result, str))
 def strip_html_tags(text: str) -> str:
