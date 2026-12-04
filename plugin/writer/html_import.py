@@ -2812,6 +2812,8 @@ def _insert_mixed_or_plain_html(
     if styled or exit_list:
         # Per-paragraph failures are already logged inside apply_block_lo_styles.
         start = _insert_start_from_anchor(text_obj, start_anchor, cursor)
+        # Unstyled targets apply no paragraph formatting, but exit_list still needs in_list
+        # so it does not strip numbering on list items.
         records = (
             eff.records
             if styled
@@ -3744,6 +3746,44 @@ def _direct_uniform_font(rng: Any) -> dict[str, Any]:
         for name, value in uniform_font(rng).items()
         if any(src.getPropertyState(name).value == "DIRECT_VALUE" for src in sources)
     }
+
+
+def _restore_style_numbering_restart(
+    model: Any,
+    text_obj: Any,
+    num_style: str,
+    fmt: Mapping[str, Any],
+) -> None:
+    """Restore a captured style/chapter numbering restart on the first paragraph after any leading tables.
+
+    Only style/chapter numbering (inherited, not set directly: ``NumberingStyleName`` absent
+    from *fmt*) is handled; direct list numbering is not transferred because the replacement
+    HTML declares its own lists via ``data-lo-list*``. Leading tables are skipped because
+    ``delete_leading_tables`` leaves struck tables in the body while recording, and paragraphs
+    that already have ``ParaIsNumberingRestart`` set are skipped so an explicit
+    ``data-lo-list-restart`` (or the old paragraph's own restart) is not overwritten.
+    """
+    if "NumberingStyleName" in fmt or not fmt.get("ParaIsNumberingRestart"):
+        return
+    first = next(
+        (
+            el for el in iter_elements(text_obj.createEnumeration())
+            if not supports_service(el, "com.sun.star.text.TextTable")
+        ),
+        None,
+    )
+    if (
+        first is None
+        or not supports_service(first, "com.sun.star.text.Paragraph")
+        or str(first.getPropertyValue("NumberingStyleName") or "") != num_style
+        or bool(first.getPropertyValue("ParaIsNumberingRestart"))
+    ):
+        return
+    with record_changes.record_changes(model, False):
+        _restore_numbering(
+            first,
+            {k: fmt[k] for k in ("ParaIsNumberingRestart", "NumberingStartValue") if k in fmt},
+        )
 
 
 def _restore_trailing_table_para_style(text_obj: Any, old_style: str | None) -> None:
@@ -4974,6 +5014,8 @@ def replace_full_document(
             if trailing:
                 text.insertTextContentAfter(model.createInstance("com.sun.star.text.Paragraph"), trailing[-1])
         cursor.gotoStart(False)
+        # Capture before _drop_absorb_paragraph_props resets paragraph 1 to Standard;
+        # NumberingStyleName is read separately because _numbering_format omits non-direct style names.
         heading_num_style = str(cursor.getPropertyValue("NumberingStyleName") or "")
         heading_num_fmt = _numbering_format(cursor)
         one_paragraph = not text.createTextCursorByRange(cursor).gotoNextParagraph(False)
@@ -5053,29 +5095,7 @@ def replace_full_document(
                 model, text, extend_bms, anchor, cursor, block=True, before_struck=struck_first
             )
         _restore_trailing_table_para_style(text, old_trailing_style)
-        if "NumberingStyleName" not in heading_num_fmt and heading_num_fmt.get("ParaIsNumberingRestart"):
-            first_para = next(
-                (
-                    el for el in iter_elements(text.createEnumeration())
-                    if not supports_service(el, "com.sun.star.text.TextTable")
-                ),
-                None,
-            )
-            if (
-                first_para is not None
-                and supports_service(first_para, "com.sun.star.text.Paragraph")
-                and str(first_para.getPropertyValue("NumberingStyleName") or "") == heading_num_style
-                and not bool(first_para.getPropertyValue("ParaIsNumberingRestart"))
-            ):
-                with record_changes.record_changes(model, False):
-                    _restore_numbering(
-                        first_para,
-                        {
-                            k: heading_num_fmt[k]
-                            for k in ("ParaIsNumberingRestart", "NumberingStartValue")
-                            if k in heading_num_fmt
-                        },
-                    )
+        _restore_style_numbering_restart(model, text, heading_num_style, heading_num_fmt)
         return report
 
 

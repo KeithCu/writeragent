@@ -1040,7 +1040,7 @@ def test_summarize_written_blocks_drops_specified_heading_styles():
 
 
 def test_summarize_written_blocks_matches_extractor_slot_counts():
-    """Verify summarize_written_blocks paragraph counts match _BlockLoStyleExtractor.styles."""
+    """Verify summarize_written_blocks paragraph counts match _BlockLoStyleExtractor.records."""
     from plugin.writer.html_import_styles import _BlockLoStyleExtractor, summarize_written_blocks
 
     fixtures = [
