@@ -1643,6 +1643,36 @@ def test_html_import_failed_inside_outline_undo_keeps_code():
     assert res["code"] == "HTML_IMPORT_FAILED"
 
 
+def test_outline_undo_passes_through_non_hyperlink_tool_errors_and_wraps_hyperlink_failure():
+    doc = MagicMock()
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    mgr.getAllUndoActionTitles.side_effect = [(), ("Agent Edit",), (), ("Agent Edit",)]
+    doc.getUndoManager.return_value = mgr
+    session = MagicMock()
+    session.changes = []
+
+    other_err = ToolExecutionError("cell is protected", code="FORMULA_PROTECTED")
+
+    def raise_other():
+        raise other_err
+
+    def raise_hyperlink():
+        raise ToolExecutionError("target missing", code="HYPERLINK_UPDATE_FAILED")
+
+    with patch("plugin.writer.apply_document_content.next_agent_edit_undo_title", return_value="Agent Edit"):
+        with pytest.raises(ToolExecutionError) as exc_info:
+            ApplyDocumentContent()._outline_undo(doc, session, raise_other)
+        assert exc_info.value is other_err
+        assert exc_info.value.code == "FORMULA_PROTECTED"
+
+        with pytest.raises(ToolExecutionError) as exc_info2:
+            ApplyDocumentContent()._outline_undo(doc, session, raise_hyperlink)
+        assert exc_info2.value.code == "HYPERLINK_UPDATE_FAILED"
+        assert "was rolled back" in str(exc_info2.value)
+        assert "target missing" in str(exc_info2.value)
+
+
 @pytest.mark.parametrize("extra", [{}, {"all_matches": True}, {"occurrence": 0}])
 def test_invalid_regex_is_invalid_regex_in_the_edit_path(extra):
     ctx = _icu_rejects(_edit_ctx())
