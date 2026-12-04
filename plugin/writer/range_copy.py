@@ -1353,9 +1353,8 @@ def _copy_cell_xtext(
         is_table = supports_service(para, "com.sun.star.text.TextTable")
         if is_table and table_is_struck(src_doc, para, state):
             continue
-        opened = state.in_delete
-        opened_lead_live = state.lead_live
-        merged = not is_table and mark_struck and not fresh and opened and opened_lead_live
+        opened, merged_break = state.begin_paragraph()
+        merged = not is_table and mark_struck and not fresh and merged_break
         if not fresh and not merged:
             begin_next_paragraph(dest_cell, dest_cursor)
             if prev_outline:
@@ -1406,8 +1405,7 @@ def _copy_cell_xtext(
             pending_checks=pending_checks,
             refresh_flag=refresh_flag,
         )
-        if merged and state.in_delete:
-            state.lead_live = True
+        state.end_paragraph(merged)
         dest_cursor.gotoEnd(False)
         if mark_struck and not merged and state.strikes_paragraph(para, opened):
             dest_cell.insertString(dest_cursor, DELETED_MARK, False)

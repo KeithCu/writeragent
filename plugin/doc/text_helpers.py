@@ -303,6 +303,21 @@ def go_right(cursor: Any, n: int, expand: bool) -> bool:
     return True
 
 
+def go_left(cursor: Any, n: int, expand: bool) -> bool:
+    """Move (expand=False) or extend (expand=True) *cursor* left by *n* code points in chunks of ``_GO_RIGHT_CHUNK``.
+
+    ``SwXTextCursor::goLeft`` (``sw/source/core/unocore/unoobj.cxx``) calls
+    ``SwContentNode::GoPrevious`` (``sw/source/core/docnode/node.cxx``) in
+    ``SKIPCONTROLCHARACTER`` mode, which steps by Unicode code points (matching ``len(str)``).
+    """
+    while n > 0:
+        step = min(n, _GO_RIGHT_CHUNK)
+        if not cursor.goLeft(step, expand):
+            return False
+        n -= step
+    return True
+
+
 def selected_text_range(controller: Any) -> Any:
     """Find the non-empty text selection range from the current view.
 
@@ -779,6 +794,30 @@ class DeletionState:
         except Exception as exc:
             log.debug("visible portion RedlineType unreadable (%s)", type(exc).__name__)
 
+    def begin_paragraph(self) -> tuple[bool, bool]:
+        """Return ``(opened, merged)`` before walking the next paragraph of one ``XText``.
+
+        *opened* is True when the paragraph starts inside an open Delete redline; *merged* is
+        True when that open deletion also had live content before it (``lead_live``).
+        LibreOffice's Accept All (``SwDoc::DeleteAndJoin`` / ``sw_GetJoinFlags``,
+        ``sw/source/core/doc/docedt.cxx``) and flat-ODF export (``SwRangeRedline::Hide`` →
+        ``MoveToSection`` → ``MoveAndJoin``, ``sw/source/core/doc/docredln.cxx``) join such a
+        paragraph onto its live predecessor, matching ``xhtml_style_postprocess.expand_tracked_deletions``
+        (``stack[para].live``). Call ``end_paragraph(merged)`` after walking the paragraph.
+        """
+        opened = self.in_delete
+        return opened, opened and self.lead_live
+
+    def end_paragraph(self, merged: bool) -> None:
+        """Keep ``lead_live`` set when a merged continuation opens another deletion without live text.
+
+        Because *merged* means this paragraph already joins onto a live predecessor, a second
+        deletion opened before any live text in this paragraph still has live content before it
+        and joins the following paragraph onto the same host.
+        """
+        if merged and self.in_delete:
+            self.lead_live = True
+
     def strikes_paragraph(self, para: Any, opened: bool) -> bool:
         """True when a pending deletion leaves nothing visible of *para*, the paragraph just walked.
 
@@ -956,12 +995,18 @@ def _sorts_after(run: list[tuple[Any, Any, Any]], bounds: tuple[Any, Any, Any]) 
     )
 
 
-class SplitParagraph(NamedTuple):
-    text: Any        # the XText that owns the paragraph
+class SplitSegment(NamedTuple):
     para: Any
     opened: bool     # starts inside a tracked deletion
-    visible: str     # visible text; U+007F for each character of a field, footnote number or other non-Text portion
-    cuts: list[int]  # visible offsets where a pending deletion is hidden
+    start: int       # inclusive visible offset in SplitParagraph.visible
+    end: int         # exclusive visible offset in SplitParagraph.visible
+
+
+class SplitParagraph(NamedTuple):
+    text: Any                            # the XText that owns the paragraph(s)
+    segments: tuple[SplitSegment, ...]   # participating paragraphs in document order
+    visible: str                         # visible text; U+007F for each character of a field, footnote number or other non-Text portion
+    cuts: list[int]                      # visible offsets where a pending deletion is hidden
 
 
 class TrackedDeletions:
@@ -1055,7 +1100,7 @@ class TrackedDeletions:
                 return DeletionState(in_delete=True)
         return DeletionState()
 
-    def visible_text(self, text_range: Any) -> str:
+    def visible_text(self, text_range: Any, *, merge_deleted_breaks: bool = False) -> str:
         """Visible text of *text_range*: a whole ``XText`` or any range inside one.
 
         Cursors come from the range's own text because a search hit in a cell enumerates the
@@ -1064,11 +1109,14 @@ class TrackedDeletions:
         their own ``XText`` and fall back to enumerating *text_range*. When raw text before the
         range start contains an astral code point (U+10000+), the range is read from its
         paragraph start and the lead dropped because ``lcl_CreatePortions`` (unoportenum.cxx)
-        skips UTF-16 units as code points.
+        skips UTF-16 units as code points. Pass ``merge_deleted_breaks=True`` to join paragraphs
+        across live-lead deleted breaks (matching ``get_content`` HTML and Accept All).
         """
         text = text_range.getText()
         if uno_same(text, text_range):
-            return get_string_without_tracked_deletions(text, self.state_at(text))
+            return get_string_without_tracked_deletions(
+                text, self.state_at(text), merge_deleted_breaks=merge_deleted_breaks
+            )
 
         def _span_cursor() -> Any | None:
             start_cur = text.createTextCursorByRange(text_range.getStart())
@@ -1078,7 +1126,9 @@ class TrackedDeletions:
 
         span = uno_read(_span_cursor, None, object_type="TextRange")
         if span is None:
-            return get_string_without_tracked_deletions(text_range, self.state_at(text_range))
+            return get_string_without_tracked_deletions(
+                text_range, self.state_at(text_range), merge_deleted_breaks=merge_deleted_breaks
+            )
 
         lead = text.createTextCursorByRange(span.getStart())
         lead.gotoStartOfParagraph(False)
@@ -1089,8 +1139,12 @@ class TrackedDeletions:
             wide = text.createTextCursorByRange(lead.getStart())
             wide.gotoRange(span.getEnd(), True)
             skip = len(get_string_without_tracked_deletions(lead, self.state_at(lead)))
-            return get_string_without_tracked_deletions(wide, self.state_at(wide))[skip:]
-        return get_string_without_tracked_deletions(span, self.state_at(span))
+            return get_string_without_tracked_deletions(
+                wide, self.state_at(wide), merge_deleted_breaks=merge_deleted_breaks
+            )[skip:]
+        return get_string_without_tracked_deletions(
+            span, self.state_at(span), merge_deleted_breaks=merge_deleted_breaks
+        )
 
     def overlaps(self, text_range: Any) -> bool:
         """True when a pending Delete redline strikes part of *text_range*."""
@@ -1122,49 +1176,97 @@ class TrackedDeletions:
 
     @functools.cached_property
     def _split_paragraphs(self) -> list[SplitParagraph]:
-        """Each paragraph that holds a whole pending deletion, in redline order.
+        """Each paragraph (or live-lead merged paragraph group) split by a pending deletion, in redline order.
 
-        LibreOffice keeps redlines sorted by position, so tracking the previous
-        deletion's end identifies whether a paragraph starts inside an open deletion.
+        Uses ``DeletionState.begin_paragraph`` / ``end_paragraph`` so literal search joins
+        paragraphs across a live-lead deleted break the same way ``get_content`` HTML and
+        Accept All do, while leading wholly struck deletions stay separate.
         """
-        found: list[SplitParagraph] = []
-        last: Any = None
-        prev_end: Any = None
+        # Coalesce overlapping/adjacent paragraph spans per redline run so chained deletions
+        # across breaks or within a merged tail are walked once in document order.
+        groups: list[tuple[Any, Any, Any]] = []
         for bounds_run in self._runs:
             for text, start, end in bounds_run:
-                before, prev_end = prev_end, end
-                whole = uno_read(lambda: paragraph_cursor(text, start), None, object_type="TextRange")
-                if whole is None or not starts_at_or_after(text, whole.getEnd(), end):
-                    continue  # runs into a later paragraph: its visible text lies on one side only
-                if last is not None and uno_read(lambda: text.compareRegionStarts(last, whole) == 0, False):
+                p_start = uno_read(lambda: paragraph_cursor(text, start), None, object_type="TextRange")
+                p_end = uno_read(lambda: paragraph_cursor(text, end), None, object_type="TextRange")
+                if p_start is None or p_end is None:
                     continue
-                last = whole
-                para = next(iter_elements(whole.createEnumeration()), None)
-                if para is None:
+                g_start, g_end = p_start.getStart(), p_end.getEnd()
+                if (
+                    groups
+                    and uno_same(groups[-1][0], text)
+                    and uno_read(lambda: starts_at_or_after(text, groups[-1][2], g_start), False)
+                ):
+                    if uno_read(lambda: text.compareRegionStarts(groups[-1][2], g_end) == 1, False):
+                        groups[-1] = (text, groups[-1][1], g_end)
+                else:
+                    groups.append((text, g_start, g_end))
+
+        found: list[SplitParagraph] = []
+        for g_text, g_start, g_end in groups:
+            def _make_span() -> Any:
+                cur = g_text.createTextCursorByRange(g_start)
+                cur.gotoRange(g_end, True)
+                return cur
+
+            span = uno_read(_make_span, None, object_type="TextRange")
+            if span is None:
+                continue
+            enum = uno_read(lambda: span.createEnumeration(), None, object_type="TextRange")
+            if enum is None:
+                continue
+            state = self.state_at(g_start)
+            segments: list[SplitSegment] = []
+            parts: list[str] = []
+            cuts: list[int] = []
+            run = 0
+
+            def _flush() -> None:
+                if segments and cuts:
+                    found.append(SplitParagraph(g_text, tuple(segments), "".join(parts), list(cuts)))
+
+            for el in iter_elements(enum):
+                if is_text_table(el):
                     continue
-                opened = before is not None and uno_read(lambda: text.compareRegionStarts(whole, before) == 1, False)
-                state = DeletionState(opened)
-                parts: list[str] = []
-                cuts: list[int] = []
-                run = 0
-                for portion, chunk in visible_portions(para, state=state):
-                    if state.saw_delete:
-                        cuts.append(run)
+                opened, merged = state.begin_paragraph()
+                if not merged and segments:
+                    _flush()
+                    segments.clear()
+                    parts.clear()
+                    cuts.clear()
+                    run = 0
+                seg_start = run
+                need_merge_cut = merged and run > 0
+                for portion, chunk in visible_portions(el, state=state):
+                    if state.saw_delete or need_merge_cut:
+                        if run > 0 and (not cuts or cuts[-1] != run):
+                            cuts.append(run)
                         state.saw_delete = False
+                        need_merge_cut = False
                     chunk = normalize_linebreaks(chunk)
                     # LibreOffice search sees a field as U+007F (lcl_CleanStr, findtxt.cxx), so a needle must not match inside one.
                     parts.append(chunk if _portion_type(portion) == "Text" else "\x7f" * len(chunk))
                     run += len(chunk)
-                found.append(SplitParagraph(text, para, opened, "".join(parts), cuts))
+                state.end_paragraph(merged)
+                if run > seg_start:
+                    segments.append(SplitSegment(el, opened, seg_start, run))
+            _flush()
         return found
 
     def crossing_matches(self, pattern: re.Pattern[str]) -> Iterator[Any]:
-        """Ranges where *pattern* matches visible text on both sides of a pending deletion in one paragraph."""
-        for text, para, opened, visible, cuts in self._split_paragraphs:
+        """Ranges where *pattern* matches visible text on both sides of a pending deletion."""
+        def _point_at(segments: tuple[SplitSegment, ...], offset: int, *, at_end: bool) -> Any:
+            for seg in segments:
+                if (offset <= seg.end) if at_end else (offset < seg.end):
+                    return visible_point_in_paragraph(seg.para, offset - seg.start, opened=seg.opened, at_end=at_end)[0]
+            last = segments[-1]
+            return visible_point_in_paragraph(last.para, offset - last.start, opened=last.opened, at_end=at_end)[0]
+
+        for text, segments, visible, cuts in self._split_paragraphs:
             for m in pattern.finditer(visible):
                 if any(m.start() < cut < m.end() for cut in cuts):
-                    start, _rel = visible_point_in_paragraph(para, m.start(), opened=opened, at_end=False)
-                    end, _rel = visible_point_in_paragraph(para, m.end(), opened=opened, at_end=True)
+                    start = _point_at(segments, m.start(), at_end=False)
+                    end = _point_at(segments, m.end(), at_end=True)
                     cursor = text.createTextCursorByRange(start)
                     cursor.gotoRange(end, True)
                     yield cursor
@@ -1303,27 +1405,33 @@ def _visible_blocks(
     state: DeletionState,
     *,
     deletions: TrackedDeletions | None = None,
-) -> Iterator[tuple[Any, str, bool, bool]]:
-    """Yield (paragraph, visible text, opened inside a deletion, struck) per element of a text
+) -> Iterator[tuple[Any, str, bool, bool, bool]]:
+    """Yield ``(paragraph, visible_text, opened, struck, merged)`` per element of a text
     enumeration; paragraph is None for a table. One shared ``DeletionState`` covers the walk
     because redline markers may be in an earlier paragraph. A mid-walk error ends the walk
     with what was read (never falling back to ``getString()``, which would return deleted
     text); disposal raises DocumentDisposedError."""
     try:
         for element in iter_elements(para_enum):
-            opened = state.in_delete
+            opened, merged = state.begin_paragraph()
             if is_text_table(element):
-                yield None, table_visible_text(element, opened, deletions=deletions), opened, False
+                yield None, table_visible_text(element, opened, deletions=deletions), opened, False, merged
             else:
                 text = _paragraph_visible_text(element, state)
-                yield element, text, opened, state.strikes_paragraph(element, opened)
+                state.end_paragraph(merged)
+                yield element, text, opened, state.strikes_paragraph(element, opened), merged
     except Exception as exc:
         reraise_if_disposed(exc, object_type="TextRange")
         log.debug("visible blocks: walk stopped early", exc_info=True)
 
 
 @main_thread_only
-def get_string_without_tracked_deletions(text_range: Any, state: DeletionState | None = None) -> str:
+def get_string_without_tracked_deletions(
+    text_range: Any,
+    state: DeletionState | None = None,
+    *,
+    merge_deleted_breaks: bool = False,
+) -> str:
     """Return *text_range* text while skipping tracked deletions when possible.
 
     A draw shape returns ``getString()`` directly. A paragraph
@@ -1331,9 +1439,10 @@ def get_string_without_tracked_deletions(text_range: Any, state: DeletionState |
     concatenates visible portions without a mid-``\\n``. A document or
     multi-paragraph range still joins paragraphs with ``\\n`` (keeping
     deleted paragraph breaks, so a wholly struck paragraph keeps its slot as
-    an empty line and offsets count that slot) and includes table-cell text,
-    including nested tables, unless the table falls inside an open tracked
-    deletion.
+    an empty line and offsets count that slot) unless *merge_deleted_breaks* is
+    True, in which case paragraphs joined across a live-lead deleted break
+    concatenate without ``\\n``. Includes table-cell text, including nested
+    tables, unless the table falls inside an open tracked deletion.
     """
     try:
         # Draw-shape text is editeng, which never reports a Redline portion
@@ -1356,7 +1465,15 @@ def get_string_without_tracked_deletions(text_range: Any, state: DeletionState |
 
     if state is None:
         state = DeletionState()
-    return "\n".join(chunk for _para, chunk, _opened, _struck in _visible_blocks(para_enum, state))
+    if not merge_deleted_breaks:
+        return "\n".join(chunk for _para, chunk, _opened, _struck, _merged in _visible_blocks(para_enum, state))
+    parts: list[str] = []
+    for _para, chunk, _opened, _struck, merged in _visible_blocks(para_enum, state):
+        if merged and parts:
+            parts[-1] += chunk
+        else:
+            parts.append(chunk)
+    return "\n".join(parts)
 
 
 @main_thread_only
@@ -1564,7 +1681,7 @@ def _body_blocks(model: Any, body: Any) -> Iterator[VisibleBlock]:
     deletions = TrackedDeletions(model)
     state = deletions.state_at(body)
     start = 0
-    for para, chunk, opened, struck in _visible_blocks(
+    for para, chunk, opened, struck, _merged in _visible_blocks(
         uno_call(body.createEnumeration, "Enumerate body"),
         state,
         deletions=deletions,

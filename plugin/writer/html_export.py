@@ -30,6 +30,7 @@ from plugin.doc.text_helpers import (
     clear_direct_numbering,
     get_string_without_tracked_deletions,
     get_writer_selection_positions,
+    go_left,
     iter_elements,
     iter_table_paragraphs,
     iter_xtext_paragraphs,
@@ -826,10 +827,12 @@ def _copy_formula_runs(
     temp_text: Any,
     temp_cursor: Any,
     math_records: list[tuple[str, str, bool]],
+    *,
+    allow_display: bool = True,
 ) -> None:
     """Copy formula, graphic, and text runs into *temp_text*, recording placeholders."""
     # Standalone centered formula: paragraph is centered and has no other visible text.
-    display_block = is_display_math_paragraph(para) and not any(
+    display_block = allow_display and is_display_math_paragraph(para) and not any(
         chunk.strip() and chunk != OBJECT_REPLACEMENT and not portion_math_embed(p)
         for p, chunk in portions
     )
@@ -912,11 +915,8 @@ def _copy_window_to_scratch(
     def _range_before_inserted_text(inserted: str) -> Any:
         cur = temp_text.createTextCursor()
         cur.gotoEnd(False)
-        rem = len(inserted.encode("utf-16-le")) // 2
-        while rem > 0:
-            step = min(rem, 8192)
-            cur.goLeft(step, False)
-            rem -= step
+        if inserted:
+            go_left(cur, len(inserted), False)
         return cur.getStart()
 
     for el in iter_elements(enum):
@@ -932,12 +932,9 @@ def _copy_window_to_scratch(
         # Same _visible_portions walk as get_string_without_tracked_deletions so
         # paint offsets match the helper string. Still walk here (not just the
         # helper) because we need the portion objects to copy Char* properties.
-        opened = state.in_delete
-        opened_lead_live = state.lead_live
+        opened, merged = state.begin_paragraph()
         portions = list(_visible_portions(el, truncated_out=walk_warnings, state=state))
-        merged = opened and opened_lead_live
-        if merged and state.in_delete:
-            state.lead_live = True
+        state.end_paragraph(merged)
         has_formula = any(portion_math_embed(p) is not None for p, _unused in portions)
         para_text = "".join(chunk for _unused, chunk in portions)
         struck = state.strikes_paragraph(el, opened)
@@ -1034,7 +1031,8 @@ def _copy_window_to_scratch(
             )
         else:
             _copy_formula_runs(
-                el, portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records
+                el, portions, trim_start, trim_end, temp_doc, temp_text, temp_cursor, math_records,
+                allow_display=not merging,
             )
             if trim_start == 0:
                 range_copy.clone_graphics(el, temp_doc, temp_text, temp_cursor, deletions)
@@ -1197,13 +1195,10 @@ def _list_paragraph_ids(model: Any) -> list[xhtml_post.ListParagraphMeta]:
         if not supports_service(el, "com.sun.star.text.Paragraph"):
             continue
         if state is not None:
-            opened = state.in_delete
-            opened_lead_live = state.lead_live
+            _opened, merged = state.begin_paragraph()
             for _unused in visible_portions(el, state=state):
                 pass
-            merged = opened and opened_lead_live
-            if merged and state.in_delete:
-                state.lead_live = True
+            state.end_paragraph(merged)
             if merged:
                 continue
         num_style, list_id, level, is_number = el.getPropertyValues(
@@ -1619,8 +1614,9 @@ def _starwriter_without_deletions(model: Any, ctx: Any) -> str:
 
     The StarWriter HTML writer (sw/source/filter/html) has no redline handling, so
     exporting *model* itself prints struck text as live. The copy is loaded from flat
-    ODF with deleted breaks split (expand_tracked_deletions) and the change list removed;
-    a wholly struck paragraph keeps its place as an empty one.
+    ODF with leading struck blocks marked and live-lead deleted breaks kept joined
+    (expand_tracked_deletions) and the change list removed; a wholly struck paragraph
+    keeps its place as an empty one.
     """
     fodt = _read_filter_text(model, FLAT_ODF_FILTER, ext=FODT_EXTENSION)
     readable = xhtml_post.drop_tracked_changes(xhtml_post.expand_tracked_deletions(fodt) or fodt)

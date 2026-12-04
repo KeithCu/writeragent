@@ -2442,10 +2442,11 @@ def _deleted_blocks(deletion: str) -> list[_DeletedBlock]:
 def expand_tracked_deletions(fodt: str) -> str | None:
     """Mark wholly struck paragraphs and split leading deleted blocks in flat ODF, or return None.
 
-    ``SwXMLExport::exportDoc`` sets ``RedlineFlags::ShowInsert`` and runs
-    ``SwRangeRedline::MoveToSection`` (``sw/source/core/doc/docredln.cxx``), which
-    joins paragraphs across a multi-paragraph deletion the same way Accept All
-    (``SwDoc::DeleteAndJoin``) does. When live content already precedes
+    ``SwXMLExport::exportDoc`` sets ``RedlineFlags::ShowInsert``
+    (``sw/source/filter/xml/xmlexp.cxx``), which hides deletions via
+    ``SwRangeRedline::Hide`` / ``MoveToSection`` (``sw/source/core/doc/docredln.cxx``),
+    whose ``MoveAndJoin`` joins paragraphs across a multi-paragraph deletion the same
+    way Accept All (``SwDoc::DeleteAndJoin``) does. When live content already precedes
     ``<text:change/>`` in the paragraph, the deleted break stays joined so a
     subsequent write-back does not restore it. When no live content precedes
     ``<text:change/>``, leading wholly struck blocks are split out and marked

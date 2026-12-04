@@ -1574,6 +1574,41 @@ def test_full_html_joins_deleted_paragraph_breaks_and_list_joins_uno(ctx, doc):
     li_texts = re.findall(r"<li\b[^>]*>(.*?)</li>", list_html, re.DOTALL)
     assert len(li_texts) == 1 and "One" in li_texts[0] and "Three" in li_texts[0], list_html
 
+    # Range read over a deleted break whose continuation starts with an astral emoji keeps bold aligned.
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("NumberingStyleName", "")
+    text.insertString(cur, "Intro old", False)
+    text.insertControlCharacter(cur, 0, False)
+    text.insertString(cur, "old 🙂 ", False)
+    b_start = cur.getEnd()
+    text.insertString(cur, "bold", False)
+    b_cur = text.createTextCursorByRange(b_start)
+    b_cur.gotoRange(cur.getEnd(), True)
+    b_cur.setPropertyValue("CharWeight", 150.0)
+    cur.gotoEnd(False)
+    cur.setPropertyValue("CharWeight", 100.0)
+    text.insertString(cur, " tail", False)
+
+    enum2 = text.createEnumeration()
+    a0 = enum2.nextElement()
+    a1 = enum2.nextElement()
+    d2 = text.createTextCursorByRange(a0.getStart())
+    d2.goRight(len("Intro"), False)
+    d2_end = text.createTextCursorByRange(a1.getStart())
+    d2_end.goRight(len("old"), False)
+    d2.gotoRange(d2_end, True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        d2.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+    astral_len = len(get_string_without_tracked_deletions(text))
+    astral_html = document_to_content(doc, ctx, scope="range", range_start=0, range_end=astral_len)
+    assert re.search(r'<span[^>]*font-weight:\s*bold[^>]*>bold</span>', astral_html), astral_html
+    assert "Intro 🙂 " in re.sub(r"<[^>]+>", "", astral_html), astral_html
+
 
 @native_test
 @with_native_doc("writer")
