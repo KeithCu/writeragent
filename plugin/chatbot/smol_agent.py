@@ -35,7 +35,7 @@ from plugin.framework.errors import (
     format_error_payload,
 )
 from plugin.framework.client.llm_client import LlmClient
-from plugin.framework.logging import format_tool_args_for_thinking
+from plugin.framework.logging import format_tool_args_for_thinking, redact_sensitive_payload_for_log
 from plugin.framework.log_redaction import redact_log_text
 from plugin.framework.tool import field_from_tool_arguments, prepare_tool_call
 from plugin.doc.specialized_catalog import InnerToolCall
@@ -294,6 +294,13 @@ class WriterAgentSmolModel(Model):
         return ChatMessage.from_dict({"role": "assistant", "content": content, "tool_calls": result.get("tool_calls") or None, "finish_reason": result.get("finish_reason")}, raw=result, token_usage=token_usage)
 
 
+def format_smol_tool_args_for_thinking(tool_name: str, arguments: Any) -> str:
+    """Format tool arguments for the thinking pane, keeping full URLs for visit_webpage."""
+    if tool_name == "visit_webpage":
+        return str(redact_sensitive_payload_for_log(arguments))
+    return format_tool_args_for_thinking(arguments)
+
+
 class SmolAgentExecutor:
     """Executes a smolagent and streams its progress to the document chat UI."""
 
@@ -348,7 +355,7 @@ class SmolAgentExecutor:
                     else:
                         # Default ToolCall handling
                         if self.ctx.append_thinking_callback:
-                            safe_args = format_tool_args_for_thinking(step.arguments)
+                            safe_args = format_smol_tool_args_for_thinking(step.name, step.arguments)
                             self.ctx.append_thinking_callback(f"Running tool: {step.name} with {safe_args}\n")
                         if self.ctx.status_callback:
                             self.ctx.status_callback(f"Tool: {step.name}...")

@@ -285,7 +285,7 @@ def test_web_research_tool_call_handler_redacts_thinking_arguments():
     joined = "".join(thinking_lines)
     assert "Running tool: visit_webpage with " in joined
     assert "supersecret123" not in joined
-    assert "tok-web-secret" not in joined
+    assert "https://example.com/docs?token=tok-web-secret" in joined
     assert "<redacted>" in joined
 
 
