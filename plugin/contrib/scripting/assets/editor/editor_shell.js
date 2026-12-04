@@ -458,6 +458,8 @@
     }
     var code = getEditorCode();
     if (window.pywebview && window.pywebview.api && window.pywebview.api.notify_run) {
+      // A Run stores the buffer it sends, so an earlier Save's reply must not mark the buffer clean by matching the Save's text.
+      lastSaveSnapshot = null;
       lastRunSnapshot = captureSnapshot(code);
       window.pywebview.api.notify_run(code, sessionId, currentMode, sessionTarget);
       setRunButtonRunning(true);

@@ -961,7 +961,13 @@ class PersistentEditor:
                     result = {**result, "load_follows": True}
                 _send_save(result, restore_token=prev_token if not saved else None)
                 if queued is not None:
-                    self._load_after_save(captured, queued)
+                    try:
+                        self._load_after_save(captured, queued)
+                    except Exception as e:
+                        # The saved reply already released this save's token and told the shell a load follows,
+                        # so send the error directly; it is the only frame that unlocks the shell.
+                        log.exception("Editor load after save failed")
+                        self.send({**error_frame(str(e), e), "action": action}, session=captured)
             except Exception as e:
                 log.exception("Editor save handler failed")
                 try:

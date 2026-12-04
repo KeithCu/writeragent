@@ -990,6 +990,43 @@ def test_sync_save_with_pending_load_sets_load_follows_and_activates_next(monkey
     assert "load_follows" not in sent[0]
 
 
+@pytest.mark.parametrize("fail_at", ["resolve", "activate"])
+def test_sync_save_with_pending_load_sends_error_when_load_fails(monkeypatch, fail_at: str):
+    editor = PersistentEditor()
+    monkeypatch.setattr(launch_mod, "get_user_scripts", lambda: {})
+    monkeypatch.setattr(launch_mod, "build_xdl_script_picker_state", lambda doc, scripts: {})
+    if fail_at == "resolve":
+        def _fail_resolve(doc, st):
+            raise RuntimeError("read failed")
+        monkeypatch.setattr(launch_mod, "resolve_run_script_selection", _fail_resolve)
+    else:
+        monkeypatch.setattr(launch_mod, "resolve_run_script_selection", lambda doc, st: ("S2", "y"))
+        def _fail_activate(msg, on_save, on_closed):
+            raise RuntimeError("activate failed")
+        monkeypatch.setattr(launch_mod, "_activate_load", _fail_activate)
+
+    state = launch_mod.EditorSessionState(
+        "sid1",
+        "run_script",
+        {"script_name": "S1"},
+        on_save=lambda *_a: {"type": "saved", "ok": True},
+        on_closed=lambda: None,
+    )
+    state.pending_load = {"type": "load", "mode": "run_script", "code": "stale", "run_script_doc": object()}
+    state.pending_on_save = lambda *_a: {"type": "saved", "ok": True}
+    state.pending_on_closed = lambda: None
+    editor.register_session(state)
+    editor.executor = MagicMock()
+    editor.executor.call.side_effect = lambda fn, *args, **kwargs: fn()
+    sent: list[dict] = []
+    editor.send = lambda message, *, session=None: sent.append(dict(message))  # type: ignore[method-assign]
+
+    editor._dispatch_incoming({"type": "save", "session_id": "sid1", "code": "x", "action": "save"})
+    assert sent[0]["type"] == "saved"
+    assert sent[0].get("load_follows") is True
+    assert any(frame.get("type") == "error" and frame.get("action") == "save" for frame in sent[1:])
+
+
 def test_save_script_requested_ok_sends_load_follows_and_rereads_run_script(monkeypatch):
     editor = PersistentEditor()
     activated: list[dict] = []

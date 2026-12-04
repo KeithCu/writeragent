@@ -1109,3 +1109,19 @@ def test_editor_shell_cell_mode_run_then_failed_save_stays_dirty() -> None:
         """
     )
     assert out["dirty"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_editor_shell_run_clears_save_snapshot() -> None:
+    out = _run_shell_scenario(
+        """
+        await deliver({type: "load", mode: "run_script", code: "x", session_id: "s1"});
+        type("A");
+        el("btn-save").click();
+        type("B");
+        el("btn-run").click();
+        type("A");
+        await deliver({type: "saved", action: "save", session_id: "s1"});
+        """
+    )
+    assert out["dirty"] is True
