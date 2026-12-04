@@ -2642,7 +2642,8 @@ EXPORT_HEADING_ANCHOR_RE = re.compile(
 # LibreOffice's XHTML export (filter/source/xslt/odf2xhtml/export/xhtml/body.xsl:2069-2157)
 # emits list-item labels as <span style="display:block;float:(left|right);min-width:...">label</span>.
 # The class is the list level's character style (or omitted), so the float/min-width style
-# identifies the exported label regardless of style name.
+# identifies the exported label regardless of style name. Each comment must end at its first
+# '-->'; under DOTALL, '.*?' lets one comment span several, causing 2^k backtracking on an unclosed </span>.
 _EXPORT_LIST_LABEL_INNER = (
     rf'(?P<span><span\b(?=[^>]*\bstyle=(?:"[^"]*{_LIST_LABEL_STYLE_RE.pattern}[^"]*"'
     rf"|\'[^\']*{_LIST_LABEL_STYLE_RE.pattern}[^\']*\'))[^>]*?)"

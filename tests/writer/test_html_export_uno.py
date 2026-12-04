@@ -3256,6 +3256,8 @@ def test_read_heading_numbers_unnumbered_list_cell_heading_uno(ctx: Any, doc: An
     text = doc.getText()
     text.setString("")
     cur = text.createTextCursor()
+    text.insertString(cur, "Lead", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
 
     tbl = doc.createInstance("com.sun.star.text.TextTable")
     tbl.initialize(1, 1)
