@@ -1556,10 +1556,6 @@ def _get_table(tables_obj: Any, name: str) -> Any:
     return uno_read(lambda: tables_obj.getByName(name), None)
 
 
-def _set_table_name(tbl: Any, name: str, context: str) -> None:
-    best_effort(lambda: tbl.setName(name), context)
-
-
 def _restore_table_names(
     tables_obj: Any,
     new_names: Sequence[str],
@@ -1587,17 +1583,26 @@ def _restore_table_names(
     for cur, target in pairs:
         tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
         tbl = _get_table(tables_obj, cur)
+        if tbl is None or not uno_write(lambda t=tbl, n=tmp: t.setName(n)):
+            continue
+        staged.append((tmp, target, cur))
+    refused: list[Any] = []
+    taken: set[str] = set()
+    for tmp, target, _cur in staged:
+        tbl = _get_table(tables_obj, tmp)
         if tbl is None:
             continue
-        _set_table_name(tbl, tmp, "_restore_table_names: temp rename failed")
-        staged.append((tmp, target, cur))
-    for tmp, target, cur in staged:
-        tbl = _get_table(tables_obj, tmp)
-        # SwXTextTable::setName refuses names with '.' or a space (unotbl.cxx:3006-3010),
-        # which ODF files and the Table Properties dialog allow, so keep the import name
-        # instead of leaving the temporary name in the document.
-        if tbl is not None and not uno_write(lambda t=tbl, n=target: t.setName(n)):
-            uno_write(lambda t=tbl, n=cur: t.setName(n))
+        if uno_write(lambda t=tbl, n=target: t.setName(n)):
+            taken.add(target)
+        else:
+            refused.append(tbl)
+    # SwXTextTable::setName refuses names with '.' or a space (unotbl.cxx:3006-3010),
+    # which ODF files and the Table Properties dialog allow, and an earlier target may have
+    # taken the refused table's own import name, so assign any remaining free import name
+    # instead of leaving the temporary name in the document.
+    free = [cur for _tmp, _target, cur in staged if cur not in taken]
+    for tbl, name in zip(refused, free):
+        uno_write(lambda t=tbl, n=name: t.setName(n))
 
 
 def _inventory_range_portions(

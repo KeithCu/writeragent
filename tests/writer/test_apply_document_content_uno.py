@@ -5674,14 +5674,12 @@ def test_selection_and_full_document_keep_enclosed_plain_table_names_uno(ctx, do
         assert doc.getTextTables().getByName("SectionTable").getCellByName("A1").getString() == "NewSec"
 
 
-@native_test
-def test_full_document_refused_table_name_keeps_import_name_uno(ctx):
-    """Refused SwXTextTable::setName (e.g. '.' from ODF) falls back to the import name, not __wa_tbl_."""
+def _rewrite_two_table_fodt(ctx, first_name: str, second_name: str):
     import os
     import tempfile
     from plugin.framework.uno_context import create_property_value
 
-    fodt_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    fodt_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <office:document
     xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
     xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
@@ -5691,14 +5689,14 @@ def test_full_document_refused_table_name_keeps_import_name_uno(ctx):
   <office:body>
     <office:text>
       <text:p>A</text:p>
-      <table:table table:name="Sales.2026">
+      <table:table table:name="{first_name}">
         <table:table-column/>
         <table:table-row>
           <table:table-cell office:value-type="string"><text:p>Old1</text:p></table:table-cell>
         </table:table-row>
       </table:table>
       <text:p>B</text:p>
-      <table:table table:name="Pricing">
+      <table:table table:name="{second_name}">
         <table:table-column/>
         <table:table-row>
           <table:table-cell office:value-type="string"><text:p>Old2</text:p></table:table-cell>
@@ -5730,12 +5728,41 @@ def test_full_document_refused_table_name_keeps_import_name_uno(ctx):
         assert res.get("status") == "ok", res
         tables = loaded.getTextTables()
         names = list(tables.getElementNames())
-        assert len(names) == 2, names
-        assert not any(n.startswith("__wa_tbl_") for n in names), names
-        assert tables.hasByName("Pricing"), names
-        assert tables.getByName("Pricing").getCellByName("A1").getString() == "N2"
+        cells = {n: tables.getByName(n).getCellByName("A1").getString() for n in names}
+        return names, cells
     finally:
         if loaded is not None:
             loaded.close(True)
         if os.path.exists(fodt_path):
             os.unlink(fodt_path)
+
+
+@native_test
+def test_full_document_refused_table_name_keeps_import_name_uno(ctx):
+    """Refused SwXTextTable::setName (e.g. '.' from ODF) falls back to the import name, not __wa_tbl_."""
+    names, cells = _rewrite_two_table_fodt(ctx, "Sales.2026", "Pricing")
+    assert len(names) == 2, names
+    assert not any(n.startswith("__wa_tbl_") for n in names), names
+    assert cells.get("Pricing") == "N2", cells
+    other = [n for n in names if n != "Pricing"]
+    assert len(other) == 1 and cells[other[0]] == "N1", cells
+
+
+@native_test
+def test_full_document_refused_table_name_with_taken_import_name_uno(ctx):
+    """Refused table names fall back to a free import name even when another target took their own."""
+    # Table2 -> Table2 (taken by first table's target) forces second table (Sales.2026) onto free Table1.
+    names1, cells1 = _rewrite_two_table_fodt(ctx, "Table2", "Sales.2026")
+    assert len(names1) == 2, names1
+    assert not any(n.startswith("__wa_tbl_") for n in names1), names1
+    assert cells1.get("Table2") == "N1", cells1
+    other1 = [n for n in names1 if n != "Table2"]
+    assert len(other1) == 1 and cells1[other1[0]] == "N2", cells1
+
+    # Sales.2026 -> Table1 must not steal Table1 from the second table.
+    names2, cells2 = _rewrite_two_table_fodt(ctx, "Sales.2026", "Table1")
+    assert len(names2) == 2, names2
+    assert not any(n.startswith("__wa_tbl_") for n in names2), names2
+    assert cells2.get("Table1") == "N2", cells2
+    other2 = [n for n in names2 if n != "Table1"]
+    assert len(other2) == 1 and cells2[other2[0]] == "N1", cells2
