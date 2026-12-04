@@ -1584,6 +1584,7 @@ def _load_word_redlined_list_doc(ctx, docx_path: str):
     hidden = PropertyValue()
     hidden.Name, hidden.Value = "Hidden", True
     doc = desktop.loadComponentFromURL(uno.systemPathToFileUrl(docx_path), "_blank", 0, (hidden,))
+    # Fail at load time with the path, earlier than the doc_builders guard.
     if doc.isReadonly():
         TestingFactory.close_doc(doc)
         raise AssertionError(f"Loaded read-only (blocks .uno:AcceptAllTrackedChanges): {docx_path}")
