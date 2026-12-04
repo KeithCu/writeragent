@@ -7910,6 +7910,37 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
             assert doc.getBookmarks().getByName("_RefAdj").getAnchor().getString() == "Alpha "
 
+        # 3. Multi-paragraph inline selection: bookmark on middle paragraph (para_index == 1) is
+        # not extended so Reject All leaves it on paragraph 1 instead of redirecting to paragraph 0.
+        for resolve, exp_body, exp_has_bm in (
+            (accept_all_changes, ["Alpha merged inline Omega", "See: Error: Reference source not found"], False),
+            (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: Target P1"], True),
+        ):
+            reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
+            _clear_bms()
+            paras = body_paragraphs(text)
+            bm_cur = text.createTextCursorByRange(paras[1].getStart())
+            bm_cur.gotoRange(paras[1].getEnd(), True)
+            mark = doc.createInstance("com.sun.star.text.Bookmark")
+            mark.setName("_Ref200")
+            text.insertTextContent(bm_cur, mark, True)
+            _add_ref(text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
+            doc.getTextFields().refresh()
+            sel = text.createTextCursorByRange(paras[0].getStart())
+            sel.goRight(6, False)
+            end_c = text.createTextCursorByRange(paras[2].getStart())
+            end_c.goRight(4, False)
+            sel.gotoRange(end_c.getStart(), True)
+            doc.getCurrentController().select(sel)
+            res = ApplyDocumentContent().execute(tctx, target="selection", content="merged inline")
+            assert res.get("status") == "ok", res
+            resolve(doc, ctx)
+            doc.getTextFields().refresh()
+            assert doc.getBookmarks().hasByName("_Ref200") is exp_has_bm, resolve.__name__
+            assert body_texts(text) == exp_body, (resolve.__name__, body_texts(text))
+            if exp_has_bm:
+                assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == "Target P1"
+
 
 @native_test
 @with_native_doc("writer", reuse=False)

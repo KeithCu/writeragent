@@ -693,13 +693,10 @@ class _RecordedRangeBookmark(NamedTuple):
 
 
 def _struck_bookmark_names(
-    recording: bool,
     saved: Sequence[_SavedBookmark],
     recorded: Sequence[_RecordedRangeBookmark],
 ) -> frozenset[str]:
     """Bookmark names still sitting on struck text during a recorded replace."""
-    if not recording:
-        return frozenset()
     return frozenset(b.name for b in saved) | frozenset(b.name for b in recorded)
 
 
@@ -782,13 +779,14 @@ def _extend_bookmarks_over_insert(
     new text after Accept All and on the old text after in-session Reject All. A bookmark wholly
     inside the replaced range survives Accept All over the new text, at the cost of widening to the
     insertion boundary on Reject All (because one bookmark name cannot occupy two disjoint spans).
-    For block replaces (*block* True), the new paragraphs sit before the struck ones; only bookmarks
-    starting on the first replaced paragraph (``para_index == 0``) are extended, matched via
-    ``_pick_matching_para`` (excluding *before_struck* and later, which a trailing-table forward
-    merge can put at *added*'s end). Extending a later paragraph's bookmark (*i* > 0) would pull its
-    start back to struck paragraph 0 on Reject All, silently redirecting ``SwGetRefField``
-    (``sw/source/core/fields/reffld.cxx``) to the wrong paragraph. A bookmark removed with the
-    agent's own pending insertion no longer exists and is skipped.
+    Across both inline and block multi-paragraph replaces, only bookmarks starting on the first
+    replaced paragraph (``para_index == 0``) are extended: extending a later paragraph's bookmark
+    (*i* > 0) would pull its start back to struck paragraph 0 on Reject All, silently redirecting
+    ``SwGetRefField`` (``sw/source/core/fields/reffld.cxx``) to the wrong paragraph. For block
+    replaces (*block* True), the new paragraphs sit before the struck ones and the target paragraph
+    is matched via ``_pick_matching_para`` (excluding *before_struck* and later, which a
+    trailing-table forward merge can put at *added*'s end). A bookmark removed with the agent's own
+    pending insertion no longer exists and is skipped.
     """
     if not recorded or added is None:
         return
@@ -804,7 +802,7 @@ def _extend_bookmarks_over_insert(
             return
     bookmarks = model.getBookmarks()
     for bm in recorded:
-        if block and bm.para_index > 0:
+        if bm.para_index > 0:
             continue
         if not bookmarks.hasByName(bm.name):
             continue
@@ -3863,7 +3861,7 @@ def _replace_whole_paragraphs(
         reset_direct_char_formatting(text_obj.createTextCursorByRange(rng), kept_char)
     saved_bookmarks = _bookmarks_in_range(rng)
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
-    struck_bm_names = _struck_bookmark_names(recording, saved_bookmarks, extend_bms)
+    struck_bm_names = _struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
     with _deletion_author(model, doomed, strict=True):
         doomed.setString("")
     if not recording and replaced_bm_names:
@@ -4169,8 +4167,12 @@ def _block_range_replace_flags(
         if apply_styles
         else None
     )
-    rec_bms = tuple(_recorded_range_bookmarks(model, rng)) if recording else ()
-    struck_bms = _struck_bookmark_names(recording, _bookmarks_in_range(rng) if recording else (), rec_bms)
+    if recording:
+        rec_bms = tuple(_recorded_range_bookmarks(model, rng))
+        struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), rec_bms)
+    else:
+        rec_bms = ()
+        struck_bms = frozenset()
     return _BlockReplacePlan(
         apply_styles,
         False,
@@ -4382,8 +4384,12 @@ def _insert_at_selection(
     # sw/source/filter/html/swhtml.cxx).
     if not is_block:
         styled, note = _lo_style_for_replaced_range(content, rng)
-        extend_bms = _recorded_range_bookmarks(model, rng) if recording else []
-        struck_bms = _struck_bookmark_names(recording, _bookmarks_in_range(rng) if recording else (), extend_bms)
+        if recording:
+            extend_bms = _recorded_range_bookmarks(model, rng)
+            struck_bms = _struck_bookmark_names(_bookmarks_in_range(rng), extend_bms)
+        else:
+            extend_bms = []
+            struck_bms = frozenset()
         if recording and _within_one_paragraph(rng):
             # Insert after the struck text so plain text inherits its character
             # formatting. Multi-paragraph ranges keep inserting at the start so
@@ -4627,7 +4633,7 @@ def replace_full_document(
             reset_direct_char_formatting(cursor, language)
         saved_bookmarks = _bookmarks_in_range(cursor)
         replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bookmarks)
-        struck_bm_names = _struck_bookmark_names(recording, saved_bookmarks, extend_bms)
+        struck_bm_names = _struck_bookmark_names(saved_bookmarks, extend_bms) if recording else frozenset()
         with _deletion_author(model, cursor, strict=True):  # author the deletion distinctly (split by-author coloring)
             cursor.setString("")
         if not recording and replaced_bm_names:
@@ -4725,7 +4731,7 @@ def replace_single_range_with_content(
             saved_bms = _bookmarks_in_range(text_range)
             extend_bms = _recorded_range_bookmarks(model, text_range) if recording else []
             replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
-            struck_bm_names = _struck_bookmark_names(recording, saved_bms, extend_bms)
+            struck_bm_names = _struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
             deleted_keep = (
                 _uniform_direct_char_props(cursor)
                 if not recording and _range_covers_whole_paragraphs(cursor)
@@ -4939,7 +4945,7 @@ def replace_xtext_with_html(
     saved_bms = _bookmarks_in_range(text_obj)
     extend_bms = _recorded_range_bookmarks(model, text_obj, full_text=text_obj) if recording else []
     replaced_bm_names = frozenset() if recording else frozenset(b.name for b in saved_bms)
-    struck_bm_names = _struck_bookmark_names(recording, saved_bms, extend_bms)
+    struck_bm_names = _struck_bookmark_names(saved_bms, extend_bms) if recording else frozenset()
     html, region_images = image_placeholders.capture_region_images(model, text_obj, html)
     html = html_import_styles.normalize_character_references(html)
     html = html_import_styles.expand_prose_escapes(html)
