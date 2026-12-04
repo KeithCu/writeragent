@@ -30,6 +30,7 @@ from plugin.writer.edit_review import (
     EditReviewSession,
     flag_tracked,
     flag_tracked_delete,
+    flag_unrejectable_style,
     flag_untracked,
     record_preserve_replace,
     record_write,
@@ -40,6 +41,7 @@ from plugin.writer.html_import import plain_text_blockers, raise_if_pending_chan
 from plugin.writer.record_changes import is_recording_changes
 from plugin.writer.search import (
     LADDER_CASE_SENSITIVE_DESCRIPTION,
+    OWN_FORMAT_CHANGE_WARNING,
     explicit_case_sensitive,
     format_change_check,
     occurrence_range_or_error,
@@ -231,8 +233,9 @@ class FootnotesEdit(ToolWriterFootnoteBase):
                 new_text = wanted
 
         session = EditReviewSession(doc, ctx.ctx, enabled=review_recording_enabled())
+        own_format = False
         if new_text is not None:
-            _kept, format_refusal, _own = format_change_check(doc, [note])
+            _kept, format_refusal, own_format = format_change_check(doc, [note])
             if format_refusal is not None:
                 return format_refusal
 
@@ -268,6 +271,8 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             "message": f"Successfully edited {note_type} at index {index}.",
         }
         html_import_styles.apply_formatting_outcome(result, outcome)
+        if own_format and outcome != html_import_styles.FORMATTING_UNCHANGED:
+            flag_unrejectable_style(result, OWN_FORMAT_CHANGE_WARNING)
         if recording and outcome != html_import_styles.FORMATTING_UNCHANGED:
             flag_tracked(result)
         if "label" in kwargs and kwargs["label"] != old_label:

@@ -33,6 +33,7 @@ from plugin.writer.edit_review import (
     edit_is_recorded,
     edit_review_wait_seconds,
     flag_tracked,
+    flag_unrejectable_style,
     review_recording_enabled,
     get_agent_edit_review_mode,
     record_preserve_replace,
@@ -128,15 +129,9 @@ def _flag_replace_result(result: dict[str, Any], own_format: bool, inside_own: b
     if result.get("status") != "ok":
         return
     if own_format:
-        _flag_unrejectable_style(result, search_mod.OWN_FORMAT_CHANGE_WARNING)
+        flag_unrejectable_style(result, search_mod.OWN_FORMAT_CHANGE_WARNING)
     if inside_own:
         result[_INSIDE_OWN_INSERTION] = True
-
-
-def _flag_unrejectable_style(result: dict[str, Any], warning: str) -> None:
-    if result.get("status") == "ok":
-        result["style_unreviewed"] = True
-        append_warnings(result, [warning])
 
 
 _OVERRIDE_NEEDS_ONE_LINK = (
@@ -1300,7 +1295,7 @@ class ApplyDocumentContent(ToolBase):
             result = self._dispatch_edit(ctx, session, parsed)
             result = append_warnings(result, diags)
             if result.get("status") == "ok" and session.accepted_paragraph_formats():
-                _flag_unrejectable_style(result, _PARAGRAPH_FORMAT_ACCEPTED_WARNING)
+                flag_unrejectable_style(result, _PARAGRAPH_FORMAT_ACCEPTED_WARNING)
             pending = result.get("status") == "ok" and session.left_tracked_changes()
             if result.pop(_INSIDE_OWN_INSERTION, False) and not pending:
                 result["message"] = (result.get("message") or "").rstrip() + " " + FOLDED_EDIT_NOTE
@@ -1647,7 +1642,7 @@ class ApplyDocumentContent(ToolBase):
             "headings": summary["headings"],
         }
         if own_format:
-            _flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
+            flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
         if labels_before:
             # A recorded replace imports into a fresh paragraph before the struck old text,
             # so the first paragraph_count body paragraphs are the new ones.
@@ -1782,7 +1777,7 @@ class ApplyDocumentContent(ToolBase):
             )
         res = attach_edited_context(res, ctx.doc, anchor)
         if own_format:
-            _flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
+            flag_unrejectable_style(res, search_mod.OWN_FORMAT_CHANGE_WARNING)
         return html_import_styles.attach_write_report(
             res, report,
             suggest_style_fix=functools.partial(_partial_match_style_suggestion, ctx.doc, params))

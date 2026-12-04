@@ -10,12 +10,13 @@ import tempfile
 
 import uno  # noqa: F401
 
-from plugin.doc.text_helpers import normalize_linebreaks
+from plugin.doc.text_helpers import iter_elements, normalize_linebreaks
 from plugin.framework.uno_context import enum_has_more
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
-from plugin.writer import html_import_styles
+from plugin.writer import html_import_styles, review_authors
+from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.tables import (
     ManageTableStructure,
     TableDelete,
@@ -2365,6 +2366,27 @@ def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
+    """Over the agent's own pending Format redline, table_set_cell goes ahead with style_unreviewed and a warning."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "OwnFmt", 1, 1, {"A1": "b1 old"})
+    cell = tbl.getCellByName("A1")
+    cur = cell.createTextCursor()
+    cur.gotoEnd(False)
+    cur.goLeft(3, True)
+    assert cur.getString() == "old"
+    with recording_as(doc, ctx, review_authors.INSERT_AUTHOR):
+        cur.setPropertyValue("CharWeight", 150.0)
+
+    with _review_mode(doc, "record"):
+        res = TableSetCell().execute_safe(tool_ctx, name="OwnFmt", cell="A1", text="b1 new")
+    assert res.get("status") == "ok", res
+    assert res.get("style_unreviewed") is True, res
+    assert OWN_FORMAT_CHANGE_WARNING in res.get("warnings", []), res
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_table_parent_reads_parent_text_uno(ctx, doc):
     """_table_parent returns _not_nested() for body, frame, and header tables, and None for nested."""
     from plugin.writer.specialized.tables import _nesting_for, _not_nested, _table_parent
@@ -3024,6 +3046,28 @@ def test_recorded_set_cell_partly_struck_line_refuses_pending_deletion_uno(ctx, 
     assert res_multi["status"] == "error", res_multi
     assert res_multi.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res_multi
     assert list_redlines(doc) == before_multi
+
+    # Mixed multi-line cell: line 0 has Alice's partial deletion "100 ", line 1 differs normally.
+    tbl3 = insert_named_table(doc, "PartStruck3", 1, 1)
+    cell3 = tbl3.getCellByName("A1")
+    cur3 = cell3.createTextCursor()
+    cell3.insertString(cur3, "Pay 100 dollars", False)
+    cur3.gotoEnd(False)
+    cell3.insertControlCharacter(cur3, PARAGRAPH_BREAK, False)
+    cell3.insertString(cur3, "Second", False)
+    strike_substring(doc, cell3, "100 ", ctx=ctx, author="Alice")
+    before_mixed = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res_mixed = TableSetCell().execute_safe(
+            tool_ctx, name="PartStruck3", cell="A1", text="Pay 100 dollars\nSecond changed"
+        )
+    assert res_mixed["status"] == "error", res_mixed
+    assert res_mixed.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res_mixed
+    assert list_redlines(doc) == before_mixed
+    assert [p.getString() for p in iter_elements(cell3.createEnumeration())] == [
+        "Pay 100 dollars",
+        "Second",
+    ]
 
 
 @native_test

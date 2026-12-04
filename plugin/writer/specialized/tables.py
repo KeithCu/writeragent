@@ -43,6 +43,7 @@ from plugin.writer.edit_review import (
     EditReviewSession,
     edit_is_recorded,
     flag_tracked,
+    flag_unrejectable_style,
     flag_untracked,
     record_preserve_replace,
     record_write,
@@ -68,7 +69,7 @@ from plugin.writer.record_changes import (
     redline_spans,
 )
 from plugin.writer.review_scan import scan_redlines
-from plugin.writer.search import format_change_check, unrecorded_replace_refusals
+from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING, format_change_check, unrecorded_replace_refusals
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param
@@ -1371,10 +1372,11 @@ def _set_plain_cell_paragraphs(
 ) -> html_import_styles.FormattingOutcome:
     """Write *new_text* lines onto *cell* paragraph by paragraph so ``\\n`` never merges paragraphs.
 
-    A line whose visible text already matches is left alone, and each changed line goes through
-    ``record_preserve_replace`` so a line holding another author's pending deletion is edited
-    surgically rather than rewritten whole. Returns the strongest ``FormattingOutcome`` across
-    all touched lines (``FORMATTING_UNCHANGED`` when nothing was written).
+    If any differing line's raw text already equals its requested line, returns
+    ``FORMATTING_UNCHANGED`` before writing anything so the caller refuses with
+    ``CELL_TEXT_IS_PENDING_DELETION``. Otherwise changed lines go through
+    ``record_preserve_replace``, returning the strongest ``FormattingOutcome`` across
+    all touched lines.
     """
     lines = new_text.split("\n")
     common = min(len(paras), len(lines))
@@ -1386,16 +1388,18 @@ def _set_plain_cell_paragraphs(
 
     # Read every line before the first write: *deletions* holds the redlines from before this edit.
     shown = [deletions.text_of(_line(i)) for i in range(common)]
+    # A differing line whose raw text already matches holds the requested text only as another
+    # author's pending deletion; writing the other lines would report ok while Accept All drops it.
+    if any(
+        shown[i] != lines[i] and normalize_linebreaks(_line(i).getString()) == lines[i]
+        for i in range(common)
+    ):
+        return html_import_styles.FORMATTING_UNCHANGED
     report = html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_UNCHANGED)
     for i in range(common):
         if shown[i] != lines[i]:
-            line_cur = _line(i)
-            # A line whose raw text already matches holds the wanted text as a pending deletion:
-            # skip it so record_preserve_replace does not insert a duplicate beside the deletion.
-            if normalize_linebreaks(line_cur.getString()) == lines[i]:
-                continue
             line_outcome = record_preserve_replace(
-                session, doc, line_cur, lines[i], session.enabled
+                session, doc, _line(i), lines[i], session.enabled
             )
             report.note_formatting(line_outcome)
     if len(lines) > len(paras):
@@ -1497,7 +1501,7 @@ class TableSetCell(ToolWriterTableBase):
             pos = writer_cell_position(cell_name)
             if pos is not None and _row_pending_deletion(ctx.doc, table, pos[1]):
                 return self._tool_error(_STRUCK_ROW_REFUSAL % (cell_name, name), code="MATCH_CROSSES_DELETION")
-            _kept, format_refusal, _own = format_change_check(
+            _kept, format_refusal, own_format = format_change_check(
                 ctx.doc,
                 list(host_paragraphs(cell)) if nested else [cell],
             )
@@ -1579,8 +1583,9 @@ class TableSetCell(ToolWriterTableBase):
                     outcome = record_preserve_replace(
                         session, ctx.doc, span, normalized_new, session.enabled
                     )
-                # The visible text differs (checked above), so an unwritten replace means the
-                # new text equals the cell's raw text, struck deletions included.
+                # The visible text differs (checked above), so FORMATTING_UNCHANGED means the
+                # requested text (or, multi-line, some changed line of it) already sits in the cell
+                # as a pending deletion.
                 if outcome == html_import_styles.FORMATTING_UNCHANGED:
                     raise ToolExecutionError(
                         "Cell %s of table '%s' already holds this text as a pending tracked deletion, "
@@ -1598,6 +1603,8 @@ class TableSetCell(ToolWriterTableBase):
                 what="this table cell edit",
             )
             html_import_styles.apply_formatting_outcome(result, outcome)
+            if own_format:
+                flag_unrejectable_style(result, OWN_FORMAT_CHANGE_WARNING)
             if recorded:
                 flag_tracked(result)
             return result

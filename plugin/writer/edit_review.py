@@ -80,6 +80,7 @@ from plugin.framework.doc_type import is_writer
 from plugin.framework.errors import (
     DocumentDisposedError,
     WriterAgentException,
+    append_warnings,
     document_is_disposed,
     reraise_if_disposed,
     uno_read,
@@ -203,6 +204,13 @@ def flag_style_unreviewed(result: dict[str, Any], doc: Any | None = None) -> Non
         return
     if edit_is_recorded(doc) if doc is not None else review_recording_enabled():
         result["style_unreviewed"] = True
+
+
+def flag_unrejectable_style(result: dict[str, Any], warning: str) -> None:
+    """Flag a successful edit whose formatting change can no longer be rejected and add *warning*."""
+    if result.get("status") == "ok":
+        result["style_unreviewed"] = True
+        append_warnings(result, [warning])
 
 
 def flag_tracked(result: dict[str, Any]) -> None:

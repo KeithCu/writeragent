@@ -21,7 +21,8 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.writer import html_import_styles
+from plugin.writer import html_import_styles, review_authors
+from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING
 from plugin.writer.specialized.footnotes import FootnotesDelete, FootnotesEdit, FootnotesInsert
 from tests.writer.corpus_fixture import field, para, run, write_docx
 from tests.writer.doc_builders import (
@@ -787,3 +788,27 @@ def test_footnote_edit_refuses_other_authors_format_change_uno(ctx, doc):
     after_cur.goRight(4, True)
     assert after_cur.getString() == "1999"
     assert after_cur.getPropertyValue("CharPosture") == SLANT_NONE
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):
+    """Over the agent's own pending Format redline, footnote_edit goes ahead with style_unreviewed and a warning."""
+    doc.getText().setString("probe text ")
+    note = _insert_note(doc, "footnote", "Smith v Jones 1999 ruling")
+
+    cur = note.createTextCursor()
+    cur.goRight(14, False)
+    cur.goRight(4, True)
+    assert cur.getString() == "1999"
+    with recording_as(doc, ctx, review_authors.INSERT_AUTHOR):
+        cur.setPropertyValue("CharWeight", 150.0)
+
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("record"):
+        res = FootnotesEdit().execute(
+            tctx, note="footnote", index=0, text="Smith v Jones 2001 ruling"
+        )
+    assert res.get("status") == "ok", res
+    assert res.get("style_unreviewed") is True, res
+    assert OWN_FORMAT_CHANGE_WARNING in res.get("warnings", []), res
