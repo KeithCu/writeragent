@@ -906,8 +906,8 @@ def refuse_foreign_leading_tables(doc: Any, author: str) -> None:
             raise _pending_insertion_error("Table '%s'" % name, "table")
 
 
-def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> None:
-    """Delete leading body TextTables before a full-document replace.
+def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> list[str]:
+    """Delete leading body TextTables before a full-document replace and return their names.
 
     Body ``gotoStart`` (``sw/source/core/unocore/unoobj.cxx:SwXTextCursor::gotoStart``)
     steps past leading tables, so ``replace_full_document`` would leave them behind.
@@ -916,16 +916,16 @@ def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> None:
     """
     tables = _leading_tables(doc)
     if not tables:
-        return
+        return []
+    names = [name for table in tables if (name := uno_read(lambda t=table: str(t.getName() or ""), ""))]
     if not uno_read(lambda: is_recording_changes(doc), False):
         # Reverse order: a deleted table passes its page style to the paragraph
         # after it, not to a following table.
         for table in reversed(tables):
             _remove_writer_table(doc, table)
-        return
+        return names
     # Compute pending insertions once before any removal, because deleting one
     # table can shift the redline start off the next table node.
-    names = [table.getName() for table in tables]
     pending = _pending_insertions(doc, names)
     for table, name in zip(tables, names):
         # One change per table: a redline end inside a cell and one in the body
@@ -935,6 +935,7 @@ def delete_leading_tables(session: Any, doc: Any, uno_ctx: Any) -> None:
                 doc, uno_ctx, t, n, pending_insertion=n in pending
             )
         )
+    return names
 
 
 def _delete_band_tracked(doc: Any, uno_ctx: Any, table: Any, name: str, axis: str, idx: int) -> None:

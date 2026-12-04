@@ -1554,7 +1554,12 @@ def _restore_table_names(
     old_names: Sequence[str],
     existing_names: frozenset[str],
 ) -> None:
-    """Rename newly imported tables back to *old_names* when counts match 1-to-1."""
+    """Rename newly imported tables back to *old_names* when counts match 1-to-1.
+
+    Tool calls, cross-references, and charts (``ChartTableName``, ``unotbl.cxx:3035-3042``)
+    refer to a table by name, whereas HTML import always mints a new ``TableN``. Matching is
+    by position in document order, so reordering tables moves the names with the positions.
+    """
     if len(new_names) != len(old_names) or not old_names:
         return
     pairs = [
@@ -1564,21 +1569,16 @@ def _restore_table_names(
     ]
     if not pairs:
         return
-    new_set = set(new_names)
-    # Two-phase rename when a target name is currently held by another new table
-    # (e.g. two tables whose old names were Table2, Table1).
-    colliding = {target for _cur, target in pairs} & new_set
+    # Stage every rename through a temporary name so swapped default names (e.g. Table2, Table1)
+    # never collide in SwXTextTable::setName (unotbl.cxx:3016-3024).
     staged: list[tuple[str, str]] = []
     for cur, target in pairs:
-        if cur in colliding or target in new_set:
-            tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
-            tbl = uno_read(lambda c=cur: tables_obj.getByName(c), None)
-            if tbl is None:
-                continue
-            best_effort(lambda t=tbl, n=tmp: t.setName(n), "_restore_table_names: temp rename failed")
-            staged.append((tmp, target))
-        else:
-            staged.append((cur, target))
+        tmp = f"__wa_tbl_{uuid.uuid4().hex[:8]}"
+        tbl = uno_read(lambda c=cur: tables_obj.getByName(c), None)
+        if tbl is None:
+            continue
+        best_effort(lambda t=tbl, n=tmp: t.setName(n), "_restore_table_names: temp rename failed")
+        staged.append((tmp, target))
     for cur, target in staged:
         tbl = uno_read(lambda c=cur: tables_obj.getByName(c), None)
         if tbl is not None:
@@ -2462,10 +2462,7 @@ def _insert_mixed_or_plain_html(
     clean = prepared_bm.html
     has_table = "<table" in clean.lower()
     tables_before = _table_count(model) if has_table else None
-    restore_tables = bool(
-        has_table and old_table_names and not record_changes.is_recording_changes(model)
-    )
-    tables_obj = uno_read(lambda: model.getTextTables(), None) if restore_tables else None
+    tables_obj = uno_read(lambda: model.getTextTables(), None) if has_table and old_table_names else None
     existing_table_names = (
         frozenset(uno_read(lambda: list(tables_obj.getElementNames()), []))
         if tables_obj is not None
@@ -2495,8 +2492,7 @@ def _insert_mixed_or_plain_html(
         else None
     )
     if tables_obj is not None:
-        after_names = uno_read(lambda: list(tables_obj.getElementNames()), [])
-        new_names = [n for n in after_names if n not in existing_table_names]
+        new_names = [n for n in _range_table_names(text_obj) if n not in existing_table_names]
         _restore_table_names(tables_obj, new_names, old_table_names, existing_table_names)
 
     # Measure added_content before disposing the empty paragraph before a leading table:
@@ -4319,6 +4315,7 @@ def _insert_at_selection(
     cursor = rng_text.createTextCursorByRange(rng.getStart())
     # Whole-paragraph block selections go through _replace_whole_paragraphs.
     plan = _block_range_replace_flags(model, rng, content)
+    # Skip enumeration when content has no <table>.
     old_table_names = _range_table_names(rng) if "<table" in content.lower() else []
     if not plan.whole_paragraphs:
         rng.setString("")
@@ -4537,6 +4534,7 @@ def replace_full_document(
         if reset_first:
             reset_direct_char_formatting(cursor, language)
         saved_bookmarks = _bookmarks_in_range(cursor)
+        # Skip enumeration when content has no <table>.
         old_table_names = (
             [*leading_table_names, *_range_table_names(text)]
             if "<table" in content.lower()

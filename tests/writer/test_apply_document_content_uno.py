@@ -5592,3 +5592,82 @@ def test_selection_and_full_document_keep_enclosed_plain_table_names_uno(ctx, do
         doc.getUndoManager().undo()
         assert doc.getTextTables().getByName("LeadTable").getCellByName("A1").getString() == "OldLead"
         assert doc.getTextTables().getByName("BodyTable").getCellByName("A1").getString() == "OldBody"
+
+        # 4. Partial-paragraph selection starting mid-paragraph before a table and ending mid-paragraph after it.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Head keep", False)
+        text.insertControlCharacter(cur, 0, False)
+        part_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        part_tbl.initialize(1, 1)
+        text.insertTextContent(cur, part_tbl, False)
+        part_tbl.setName("PartialTable")
+        cur.gotoEnd(False)
+        text.insertString(cur, "drop Tail", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.goRight(5, False)  # after "Head "
+        end_cur = text.createTextCursor()
+        end_cur.gotoEnd(False)
+        end_cur.goLeft(5, False)  # before " Tail"
+        sel.gotoRange(end_cur, True)
+        controller.select(sel)
+
+        res_part = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>replaced</p><table><tr><td>PartNew</td></tr></table><p>done</p>",
+        )
+        assert res_part.get("status") == "ok", res_part
+        assert doc.getTextTables().hasByName("PartialTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("PartialTable").getCellByName("A1").getString() == "PartNew"
+
+        # 5. Count mismatch (1 enclosed table replaced with 2 tables) leaves default names and does not raise.
+        _clear_body(doc)
+        cur = text.createTextCursor()
+        text.insertString(cur, "Intro", False)
+        text.insertControlCharacter(cur, 0, False)
+        one_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        one_tbl.initialize(1, 1)
+        text.insertTextContent(cur, one_tbl, False)
+        one_tbl.setName("OnlyOne")
+        cur.gotoEnd(False)
+        text.insertString(cur, "Outro", False)
+
+        sel = text.createTextCursor()
+        sel.gotoStart(False)
+        sel.gotoEnd(True)
+        controller.select(sel)
+
+        res_mismatch = apply_tool.execute(
+            tctx,
+            target="selection",
+            content="<p>Intro</p><table><tr><td>A</td></tr></table><table><tr><td>B</td></tr></table><p>Outro</p>",
+        )
+        assert res_mismatch.get("status") == "ok", res_mismatch
+        assert doc.getTextTables().getCount() == 2
+        assert not doc.getTextTables().hasByName("OnlyOne")
+
+        # 6. Section-led full_document holding a plain table is not double-counted and keeps its name.
+        _clear_body(doc)
+        sec = doc.createInstance("com.sun.star.text.TextSection")
+        sec.setName("LeadSec")
+        sec_cur = text.createTextCursor()
+        sec_cur.gotoStart(False)
+        sec_cur.gotoEnd(True)
+        text.insertTextContent(sec_cur, sec, True)
+        sec_tbl = doc.createInstance("com.sun.star.text.TextTable")
+        sec_tbl.initialize(1, 1)
+        text.insertTextContent(sec.getAnchor().getStart(), sec_tbl, False)
+        sec_tbl.setName("SectionTable")
+        sec_tbl.getCellByName("A1").setString("OldSec")
+
+        res_sec = apply_tool.execute(
+            tctx,
+            target="full_document",
+            content="<table><tr><td>NewSec</td></tr></table>",
+        )
+        assert res_sec.get("status") == "ok", res_sec
+        assert doc.getTextTables().hasByName("SectionTable"), list(doc.getTextTables().getElementNames())
+        assert doc.getTextTables().getByName("SectionTable").getCellByName("A1").getString() == "NewSec"

@@ -1612,11 +1612,12 @@ class ApplyDocumentContent(ToolBase):
 
             # Delete-then-import inside one undo group: a failed import or a missing
             # table rolls the cleared document back.
-            leading_table_names = [
-                name
-                for tbl in leading_tables(ctx.doc.getText())
-                if (name := uno_read(lambda t=tbl: str(t.getName() or ""), ""))
-            ]
+            leading_table_names: list[str] = []
+
+            def clear_leading() -> None:
+                removed = delete_leading_tables(session, ctx.doc, ctx.ctx)
+                if removed:
+                    leading_table_names.extend(removed)
 
             def mutate() -> html_import_styles.WriteReport:
                 rep = html_import.replace_full_document(
@@ -1634,7 +1635,7 @@ class ApplyDocumentContent(ToolBase):
                 session,
                 ctx.doc,
                 mutate,
-                clear_first=lambda: delete_leading_tables(session, ctx.doc, ctx.ctx),
+                clear_first=clear_leading,
                 proposed_preview=plain,
             )
             rep.links_retargeted, rep.stale_links = retarget_renamed_links(session, ctx.doc, headings)
