@@ -2318,3 +2318,24 @@ def test_relabelled_read_strips_like_the_filter_read():
             stripped = strip_export_heading_numbers(relabelled)
             assert stripped == expected, (label, relabelled, stripped)
             assert 'id="a_' not in stripped, (label, stripped)
+
+
+def test_html_passthrough_parser_preserves_bare_entity_text():
+    from plugin.writer.xhtml_style_postprocess import HtmlPassthroughParser
+
+    for sample, expected in (
+        ("<p>AT&T\tInc.</p>", "AT&T\tInc."),
+        ("<p>AT&amp;T &amp &#65 &#65; &#x41 &#x41;</p>", "AT&amp;T &amp &#65 &#65; &#x41 &#x41;"),
+        ("<p>line1\nAT&T</p>\n<p>M&A &lt;B&gt;</p>", "line1\nAT&T\nM&A &lt;B&gt;"),
+        ("<p>AT&T", "AT&T"),
+    ):
+        parser = HtmlPassthroughParser()
+        parser.feed(sample)
+        parser.close()
+        assert parser.result() == expected
+
+    chunked = HtmlPassthroughParser()
+    for chunk in ("<p>line1\n", "AT&", "T\tInc.</p>"):
+        chunked.feed(chunk)
+    chunked.close()
+    assert chunked.result() == "line1\nAT&T\tInc."
