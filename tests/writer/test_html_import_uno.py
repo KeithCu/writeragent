@@ -4305,6 +4305,52 @@ def test_search_partial_multiblock_joins_tail_and_styles_inner_blocks_uno(ctx: A
 @native_test
 @with_native_doc("writer")
 @roundtrip
+def test_search_partial_multiblock_recorded_styles_inner_without_second_delete_uno(
+    ctx: Any, doc: Any
+) -> None:
+    """Recorded target=search partial multiblock write styles inner blocks and records one Delete."""
+    from plugin.framework.uno_context import enum_has_more
+    from plugin.writer.apply_document_content import ApplyDocumentContent
+
+    text = doc.getText()
+    text.setString("")
+    cur = text.createTextCursor()
+    cur.setPropertyValue("ParaStyleName", "Text body")
+    text.insertString(cur, "Lead one", False)
+    text.insertControlCharacter(cur, 0, False)
+    cur.setPropertyValue("ParaStyleName", "Quotations")
+    text.insertString(cur, "Tail two", False)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            native_writer_tool_context(doc, ctx),
+            target="search",
+            old_content="one\nTail",
+            content='<p>ONE</p><p data-lo-style="Heading 2">INNER</p><p>TAIL</p>',
+        )
+        assert res.get("status") == "ok", res
+        assert "warnings" not in res, res
+
+        rl_types: list[str] = []
+        enum = doc.getRedlines().createEnumeration()
+        while enum_has_more(enum):
+            rl_types.append(str(enum.nextElement().getPropertyValue("RedlineType")))
+        assert rl_types == ["Delete", "Delete", "Insert"], rl_types
+
+        accept_all_changes(doc, ctx)
+        assert body_shape(doc.getText()) == [
+            ("Text body", "Lead ONE"),
+            ("Heading 2", "INNER"),
+            ("Text body", "TAIL two"),
+        ]
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+@native_test
+@with_native_doc("writer")
+@roundtrip
 def test_block_selection_trims_one_char_boundary_breaks_uno(ctx: Any, doc: Any) -> None:
     """Block selection from end of a 1-char para to start of the next trims boundary breaks."""
     from plugin.writer.html_import import insert_content_at_position
