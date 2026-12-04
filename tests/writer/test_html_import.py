@@ -2161,6 +2161,9 @@ def test_plan_paragraph_edits_splits_bookmarked_paragraph_ops():
     with pytest.raises(ToolExecutionError, match="_Ref100") as exc_info:
         _plan_paragraph_edits(parsed_ref, "Section 1.1:  terms apply now")
     assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
+    with pytest.raises(ToolExecutionError, match="_Ref100") as exc_info:
+        _plan_paragraph_edits(parsed_ref, "Replaced")
+    assert exc_info.value.code == "OBJECT_IN_REPLACE_RANGE"
 
 
 def test_plan_paragraph_edits_per_op_bookmark_hazard_on_deleted_word():

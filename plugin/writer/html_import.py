@@ -5354,6 +5354,16 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
                     before_b = next((b for b in parsed.barriers if b.start == i1), parsed.barriers[0])
                     anchor = before_b.portion.getStart()
                 ops.append(_SpanOp(None, anchor, i1, i2, new_sub))
+    # SequenceMatcher can split a wholesale rewrite on accidental matches inside a range bookmark;
+    # refuse when the resulting ops strictly cross both of its ends.
+    for bm in parsed.bookmarks:
+        if (
+            bm.whole
+            and bm.start < bm.end
+            and any(op.i1 < bm.start < op.i2 for op in ops)
+            and any(op.i1 < bm.end < op.i2 for op in ops)
+        ):
+            raise _object_in_replace_error(bm.label)
     ops.reverse()
     return _ParaPlan(parsed, ops)
 
