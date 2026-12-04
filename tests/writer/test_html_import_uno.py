@@ -7794,6 +7794,8 @@ def test_bookmarked_heading_rewrite_keeps_bold_and_italic_uno(ctx: Any, doc: Any
     tool = ApplyDocumentContent()
     text = doc.getText()
     heading = "Section 1: IMPORTANT terms apply"
+    # The trailing " now" lands on _Toc12345's end offset, so edit_review routes this rewrite
+    # to _whole() -> _plan_paragraph_edits.
     rewritten = "Section 1.1: IMPORTANT terms apply now"
 
     def _run_case(bookmark_name: str | None) -> None:

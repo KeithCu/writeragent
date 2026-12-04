@@ -5314,6 +5314,8 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
         # ops and do not shift inline formatting across unchanged text.
         return _ParaPlan(parsed, [_SpanOp(parsed.segments[0], None, 0, len(old_text), new_text)])
 
+    # Trim common prefix/suffix first so unchanged runs around a range bookmark stay
+    # untouched and edits inside the bookmark keep its full extent.
     cp, cs = _common_affix_lengths(old_text, new_text)
     old_mid = old_text[cp : len(old_text) - cs]
     new_mid = new_text[cp : len(new_text) - cs]
@@ -5333,6 +5335,7 @@ def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
                     raise _object_in_replace_error(barrier.label)
             elif i1 < barrier.start < i2:
                 raise _object_in_replace_error(barrier.label)
+        # Per-op hazard checks refuse a rewrite whose own deletion would remove a mark, matching that deletion sent alone.
         _check_bookmark_edit_hazard(parsed, i1, i2, new_sub)
         if i1 < i2:
             owner = next((s for s in parsed.segments if s.start <= i1 and i2 <= s.end), None)
@@ -5660,9 +5663,10 @@ def whole_replace_keeps_formatting(target_range: Any) -> bool:
 
     True when the range is one text run. Recorded, the new text goes in once after the longest
     run, so over several runs the bold, italic or link of the other runs is gone after Accept;
-    untracked, ``_replace_untracked`` maps the old runs onto the new text by position, so a
-    changed length moves every later run boundary. Runs split by another author's redline marks
-    also count as several, so this can under-report.
+    untracked, ``_replace_untracked`` maps the old runs onto the new text by position for a
+    paragraph without bookmarks or object barriers, so a changed length moves every later run
+    boundary. Runs split by another author's redline marks also count as several, so this can
+    under-report.
     """
     return len(_text_runs(target_range)) == 1
 
