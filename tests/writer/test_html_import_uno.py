@@ -7791,8 +7791,6 @@ def test_inline_write_that_imports_nothing_fails_and_rolls_back_uno(ctx: Any, do
 @with_native_doc("writer", reuse=False)
 def test_run_writer_mutation_with_optional_review_import_error_rolls_back_uno(ctx: Any, doc: Any) -> None:
     """LibrePy fallback rolls back a partial Writer edit when ToolExecutionError is raised mid-write."""
-    import pytest
-
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.html_import import run_writer_mutation_with_optional_review
 
@@ -7804,10 +7802,13 @@ def test_run_writer_mutation_with_optional_review_import_error_rolls_back_uno(ct
         raise ToolExecutionError("mid-write failure", code="WRITE_FAILED")
 
     with without_edit_review():
-        with pytest.raises(ToolExecutionError) as exc_info:
+        try:
             run_writer_mutation_with_optional_review(doc, ctx, partial_then_fail)
+        except ToolExecutionError as exc:
+            assert exc.code == "WRITE_FAILED"
+        else:
+            raise AssertionError("Expected ToolExecutionError")
 
-    assert exc_info.value.code == "WRITE_FAILED"
     assert body_texts(text) == ["Original text."]
     assert not doc.getUndoManager().isRedoPossible()
 
