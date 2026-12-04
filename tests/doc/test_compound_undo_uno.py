@@ -191,7 +191,7 @@ def test_rollback_at_full_stack_of_same_title_uno(ctx):
             raise AssertionError("Expected RuntimeError to propagate")
 
         assert step.rolled_back is True
-        assert "PARTIAL" not in text.getString()
+        assert text.getString() == "ok0 ok1 ok2 "
         assert um.isRedoPossible() is False
     finally:
         if doc is not None:

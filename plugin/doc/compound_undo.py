@@ -253,7 +253,10 @@ class WriterCompoundUndo:
             # already listed, so an unchanged length inside the group proves eviction happened.
             if self._titles_before and all(t == title for t in self._titles_before):
                 inside = undo_titles(doc)
-                if inside is not None and len(inside) == len(self._titles_before):
+                if inside is None:
+                    # An unreadable read cannot tell eviction from an empty group, so rollback refuses.
+                    self._titles_before = None
+                elif len(inside) == len(self._titles_before):
                     self._evicted_on_enter = True
             self._undo_manager = um
             self._open = True

@@ -495,6 +495,43 @@ def test_undo_step_or_rollback_rolls_back_at_full_stack_of_same_title():
     assert fake_empty.titles == ["WriterAgent: test"] * 2
 
 
+def test_undo_step_or_rollback_nested_same_title_defers_to_outer():
+    title = "WriterAgent: test"
+    fake = FakeUndoManager(titles=[title] * 2, limit=3, drop_empty=True)
+    doc = _doc_with_undo(fake)
+    outer = UndoStepOrRollback(doc, title)
+    inner = UndoStepOrRollback(doc, title)
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with outer:
+            with inner:
+                fake.record()
+                raise RuntimeError("boom")
+
+    assert inner.deferred_to_outer is True
+    assert inner.rolled_back is False
+    assert outer.rolled_back is True
+    assert fake.undone == 1
+    assert fake.titles == [title] * 2
+
+
+def test_undo_step_or_rollback_refuses_when_eviction_check_read_fails():
+    title = "WriterAgent: test"
+    mgr = MagicMock()
+    mgr.isLocked.return_value = False
+    mgr.isUndoPossible.return_value = True
+    mgr.getAllUndoActionTitles.side_effect = [(title,) * 3, RuntimeError("unreadable"), (title,) * 3]
+    doc = MagicMock()
+    doc.getUndoManager.return_value = mgr
+
+    with pytest.raises(RollbackFailedError) as exc_info:
+        with UndoStepOrRollback(doc, title):
+            raise RuntimeError("boom")
+
+    assert exc_info.value.code == "ROLLBACK_FAILED"
+    mgr.undo.assert_not_called()
+
+
 def test_undo_step_or_rollback_skips_rollback_on_disposal():
     fake = FakeUndoManager()
     doc = _doc_with_undo(fake)
