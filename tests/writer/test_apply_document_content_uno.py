@@ -15,7 +15,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.writer import review_authors
+from plugin.writer import html_import_styles, review_authors
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle
 from tests.writer.doc_builders import (
@@ -2677,6 +2677,7 @@ def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(c
     assert doc.getText().getString() == "Within forty days the Supplier shall deliver the Goods."
     assert "(formatting preserved)" not in res["message"], res
     assert "gone after Accept" not in res["message"], res
+    assert html_import_styles.REMAPPED_WARNING in res["message"], res
     bold_runs = []
     enum = body_paragraphs(doc.getText())[0].createEnumeration()
     while enum_has_more(enum):
@@ -2832,10 +2833,11 @@ def test_unrecorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
     with review_mode("off"):
         doc.setPropertyValue("RecordChanges", False)
         dry = ApplyDocumentContent().execute(
-            tctx, target="search", old_content="two plain text", content="two simple text", dry_run=True
+            tctx, target="search", old_content="two plain text", content="two simple text", dry_run=True, occurrence=0
         )
         assert dry["status"] == "ok", dry
         assert dry["replaceable"][0].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry
+        assert dry["selected_match"].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry
         assert "edit_refused" not in dry["replaceable"][1], dry
 
         res = ApplyDocumentContent().execute(
@@ -2877,6 +2879,8 @@ def test_unrecorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
         )
     assert val_res["status"] == "error", val_res
     assert val_res.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", val_res
+    assert "rewrites the whole cell" in val_res["message"], val_res
+    assert "edit text outside" not in val_res["message"], val_res
     assert cell.getString() == "1234"
     assert list_redlines(doc) == cell_redlines
     reject_all_changes(doc, ctx)
@@ -5193,6 +5197,7 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
         res_val = tool.execute(tctx, target="search", old_content="500", content="600")
         assert res_val.get("status") == "ok", res_val
         assert "(formatting preserved)" not in res_val.get("message", ""), res_val
+        assert html_import_styles.CELL_RESET_WARNING in res_val.get("message", ""), res_val
 
         res_txt = tool.execute(tctx, target="search", old_content="plain", content="other")
         assert res_txt.get("status") == "ok", res_txt

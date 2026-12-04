@@ -1068,14 +1068,14 @@ MATH_POSITION_LOST = "formula position lost in the HTML import"
 LINK_TARGET_NOT_FOUND = "LINK_TARGET_NOT_FOUND"
 
 StyleSkipCode = Literal["STYLE_IGNORED_PARTIAL_MATCH"]
-FormattingOutcome = Literal["kept", "flattened", "remapped", "unchanged"]
-RemappedPolicy = Literal["refuse", "warn", "drop_claim"]
+FormattingOutcome = Literal["kept", "flattened", "remapped", "reset", "unchanged"]
 
 FORMATTING_KEPT: FormattingOutcome = "kept"  # new text has the old runs' formatting
 FORMATTING_FLATTENED: FormattingOutcome = "flattened"  # recorded whole-range replace over several runs: one run's look after Accept
 FORMATTING_REMAPPED: FormattingOutcome = "remapped"  # untracked whole-range replace over several runs: run boundaries stay at old offsets
+FORMATTING_RESET: FormattingOutcome = "reset"  # SwXCell::setString cleared a number/formula cell to plain text, flattening inline runs
 FORMATTING_UNCHANGED: FormattingOutcome = "unchanged"  # visible text already matched; nothing was written
-# Shared warnings when a whole-range replace over several runs could not keep run boundaries.
+# Shared warnings when a replace could not preserve character run formatting.
 FLATTENED_WARNING: str = (
     " It was recorded as one tracked replacement, so the new text has the formatting of one"
     " part of the old text; bold, italic or links on the rest of it are gone after Accept."
@@ -1084,6 +1084,15 @@ REMAPPED_WARNING: str = (
     " The replacement rewrote most of a multi-run text with Track Changes off, so character"
     " formatting boundaries stayed at their old positions and may have shifted onto different words."
 )
+CELL_RESET_WARNING: str = (
+    " The cell held a number or formula and was reset to plain text, which flattens inline"
+    " character formatting in the cell."
+)
+_FORMATTING_LOSS_WARNINGS: dict[FormattingOutcome, str] = {
+    FORMATTING_FLATTENED: FLATTENED_WARNING,
+    FORMATTING_REMAPPED: REMAPPED_WARNING,
+    FORMATTING_RESET: CELL_RESET_WARNING,
+}
 
 
 def raise_if_formatting_remapped(
@@ -1095,7 +1104,9 @@ def raise_if_formatting_remapped(
 ) -> None:
     """Raise ``RICH_CONTENT_NOT_SUPPORTED`` when an untracked whole-range replace remapped runs.
 
-    Call inside the edit's undo group so raising rolls back the write untouched.
+    Call inside the edit's undo group so raising rolls back the write untouched. This is the
+    only refusal path for ``FORMATTING_REMAPPED``; every writer that allows a remapped or
+    flattened edit reports it through ``apply_formatting_outcome``.
     """
     if outcome == FORMATTING_REMAPPED:
         raise ToolExecutionError(
@@ -1112,26 +1123,18 @@ def apply_formatting_outcome(
     result: dict[str, Any],
     outcome: FormattingOutcome,
     *,
-    remapped: RemappedPolicy,
     claim_preserved: bool = False,
 ) -> dict[str, Any]:
-    """Single owner of the FormattingOutcome / remapped reporting policy across plain-text writers.
+    """Single owner of FormattingOutcome reporting across plain-text writers.
 
-    - ``flattened``: appends ``FLATTENED_WARNING`` (to ``result["message"]`` when present,
-      otherwise via ``append_warnings``).
-    - ``remapped``: ``"warn"`` reports ``REMAPPED_WARNING``; ``"drop_claim"`` omits the
-      ``" (formatting preserved)"`` claim without warning; ``"refuse"`` is rejected earlier
-      inside the undo group via ``raise_if_formatting_remapped``.
+    - ``flattened``, ``remapped``, ``reset``: appends the matching warning to
+      ``result["message"]`` when present, otherwise via ``append_warnings``.
     - ``kept``: appends ``" (formatting preserved)"`` to ``result["message"]`` when
       *claim_preserved* is True.
     """
     if result.get("status") != "ok":
         return result
-    warning: str | None = None
-    if outcome == FORMATTING_FLATTENED:
-        warning = FLATTENED_WARNING
-    elif outcome == FORMATTING_REMAPPED and remapped == "warn":
-        warning = REMAPPED_WARNING
+    warning = _FORMATTING_LOSS_WARNINGS.get(outcome)
     if warning is not None:
         if "message" in result:
             result["message"] = result["message"] + warning
@@ -1165,9 +1168,11 @@ class WriteReport:
     ``formatting`` says how a plain replace treated character formatting: ``kept``,
     ``flattened`` (a recorded whole-range replace over several runs gave the new text one
     run's look), ``remapped`` (an untracked whole-range replace over several runs kept
-    run boundaries at their old offsets), or ``unchanged`` (visible text already matched and
-    nothing was written); the result message claims "(formatting preserved)" only for
-    ``kept``. all_matches merges one report per match with ``extend``.
+    run boundaries at their old offsets), ``reset`` (``SwXCell::setString`` cleared a
+    number/formula cell to plain text, flattening inline runs), or ``unchanged`` (visible
+    text already matched and nothing was written); ``apply_formatting_outcome`` appends
+    "(formatting preserved)" for ``kept`` and the matching loss warning for ``flattened``,
+    ``remapped``, and ``reset``. all_matches merges one report per match with ``extend``.
     """
 
     unapplied_para: list[str] = field(default_factory=list)
@@ -1186,11 +1191,11 @@ class WriteReport:
     formatting: FormattingOutcome = FORMATTING_KEPT
 
     def note_formatting(self, outcome: FormattingOutcome) -> None:
-        """Record the strongest formatting outcome: loss (flattened/remapped) > kept > unchanged."""
+        """Record the strongest formatting outcome: loss (flattened/remapped/reset) > kept > unchanged."""
         if outcome == FORMATTING_UNCHANGED:
             return
         if self.formatting == FORMATTING_UNCHANGED or (
-            self.formatting == FORMATTING_KEPT and outcome in (FORMATTING_FLATTENED, FORMATTING_REMAPPED)
+            self.formatting == FORMATTING_KEPT and outcome in _FORMATTING_LOSS_WARNINGS
         ):
             self.formatting = outcome
 

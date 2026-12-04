@@ -464,6 +464,7 @@ def test_formatting_outcome_policy_owner() -> None:
     for other in (
         html_import_styles.FORMATTING_KEPT,
         html_import_styles.FORMATTING_FLATTENED,
+        html_import_styles.FORMATTING_RESET,
         html_import_styles.FORMATTING_UNCHANGED,
     ):
         html_import_styles.raise_if_formatting_remapped(
@@ -481,47 +482,51 @@ def test_formatting_outcome_policy_owner() -> None:
     # apply_formatting_outcome: message-based tools (apply_content / footnote_edit).
     kept_msg: dict[str, object] = {"status": "ok", "message": "Done."}
     html_import_styles.apply_formatting_outcome(
-        kept_msg, html_import_styles.FORMATTING_KEPT, remapped="drop_claim", claim_preserved=True
+        kept_msg, html_import_styles.FORMATTING_KEPT, claim_preserved=True
     )
     assert kept_msg["message"] == "Done. (formatting preserved)"
 
-    drop_msg: dict[str, object] = {"status": "ok", "message": "Done."}
+    remapped_msg: dict[str, object] = {"status": "ok", "message": "Done."}
     html_import_styles.apply_formatting_outcome(
-        drop_msg, html_import_styles.FORMATTING_REMAPPED, remapped="drop_claim", claim_preserved=True
+        remapped_msg, html_import_styles.FORMATTING_REMAPPED, claim_preserved=True
     )
-    assert drop_msg["message"] == "Done."
-    assert "warnings" not in drop_msg
+    assert remapped_msg["message"] == "Done." + html_import_styles.REMAPPED_WARNING
+
+    reset_msg: dict[str, object] = {"status": "ok", "message": "Done."}
+    html_import_styles.apply_formatting_outcome(
+        reset_msg, html_import_styles.FORMATTING_RESET, claim_preserved=True
+    )
+    assert reset_msg["message"] == "Done." + html_import_styles.CELL_RESET_WARNING
 
     flat_msg: dict[str, object] = {"status": "ok", "message": "Done."}
-    html_import_styles.apply_formatting_outcome(
-        flat_msg, html_import_styles.FORMATTING_FLATTENED, remapped="refuse"
-    )
+    html_import_styles.apply_formatting_outcome(flat_msg, html_import_styles.FORMATTING_FLATTENED)
     assert flat_msg["message"] == "Done." + html_import_styles.FLATTENED_WARNING
 
     # apply_formatting_outcome: structured tools without message (table_set_cell).
     remapped_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
-    html_import_styles.apply_formatting_outcome(
-        remapped_cell, html_import_styles.FORMATTING_REMAPPED, remapped="warn"
-    )
+    html_import_styles.apply_formatting_outcome(remapped_cell, html_import_styles.FORMATTING_REMAPPED)
     assert remapped_cell["warnings"] == [html_import_styles.REMAPPED_WARNING.strip()]
 
     flat_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
-    html_import_styles.apply_formatting_outcome(
-        flat_cell, html_import_styles.FORMATTING_FLATTENED, remapped="warn"
-    )
+    html_import_styles.apply_formatting_outcome(flat_cell, html_import_styles.FORMATTING_FLATTENED)
     assert flat_cell["warnings"] == [html_import_styles.FLATTENED_WARNING.strip()]
 
+    reset_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
+    html_import_styles.apply_formatting_outcome(reset_cell, html_import_styles.FORMATTING_RESET)
+    assert reset_cell["warnings"] == [html_import_styles.CELL_RESET_WARNING.strip()]
+
     kept_cell: dict[str, object] = {"status": "ok", "cell": "A1"}
-    html_import_styles.apply_formatting_outcome(
-        kept_cell, html_import_styles.FORMATTING_KEPT, remapped="warn"
-    )
+    html_import_styles.apply_formatting_outcome(kept_cell, html_import_styles.FORMATTING_KEPT)
     assert "warnings" not in kept_cell
+
+    # WriteReport.note_formatting treats FORMATTING_RESET as stronger than KEPT.
+    rep = html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_KEPT)
+    rep.note_formatting(html_import_styles.FORMATTING_RESET)
+    assert rep.formatting == html_import_styles.FORMATTING_RESET
 
     # Error payloads are left untouched.
     err: dict[str, object] = {"status": "error", "message": "Failed."}
-    html_import_styles.apply_formatting_outcome(
-        err, html_import_styles.FORMATTING_FLATTENED, remapped="warn"
-    )
+    html_import_styles.apply_formatting_outcome(err, html_import_styles.FORMATTING_FLATTENED)
     assert err == {"status": "error", "message": "Failed."}
 
 

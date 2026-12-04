@@ -405,9 +405,9 @@ def build_search_replace_response(
     """Standardized search-replace response dictionary.
 
     A plain replace claims "(formatting preserved)" unless *report* says a whole-range replace
-    over several runs flattened the formatting (recorded; the message says what is gone after
-    Accept), remapped it by position (untracked; the claim is dropped), or wrote nothing because
-    the visible text was already identical.
+    over several runs flattened the formatting (recorded), remapped it by position (untracked),
+    reset a value/formula cell to plain text, or wrote nothing because the visible text was
+    already identical.
     """
     if use_preserve and report is not None and report.formatting == html_import_styles.FORMATTING_UNCHANGED:
         return {"status": "ok", "message": "No change needed (visible text is already identical).", "replaced_count": 0}
@@ -420,9 +420,7 @@ def build_search_replace_response(
     res: dict[str, Any] = {"status": "ok", "message": msg, "replaced_count": replaced_count}
     if use_preserve:
         outcome = html_import_styles.FORMATTING_KEPT if report is None else report.formatting
-        html_import_styles.apply_formatting_outcome(
-            res, outcome, remapped="drop_claim", claim_preserved=True
-        )
+        html_import_styles.apply_formatting_outcome(res, outcome, claim_preserved=True)
     return res
 
 
@@ -609,7 +607,7 @@ def _reset_value_cell(
         proposed_preview=plain,
     )
     if use_preserve:
-        report.note_formatting(html_import_styles.FORMATTING_REMAPPED)
+        report.note_formatting(html_import_styles.FORMATTING_RESET)
 
 
 class ApplyDocumentContent(ToolBase):
@@ -950,20 +948,15 @@ class ApplyDocumentContent(ToolBase):
                     span = cell.createTextCursor()
                     span.gotoStart(False)
                     span.gotoEnd(True)
-                    codes = search_mod.unrecorded_replace_refusals(
-                        doc, TrackedDeletions(doc), [span]
-                    )
-                    if codes[0] is not None:
+                    refused, _own = search_mod.replace_refusal(doc, span, recorded=False)
+                    if refused is not None:
                         raise ToolExecutionError(
                             f"{label} holds a number or formula, so editing it rewrites the whole cell. "
                             "With Track Changes off, that would remove the pending tracked change in it "
-                            "without review. Nothing was changed; ask the user to turn on Track Changes "
-                            "or resolve the pending change first.",
-                            code=codes[0],
+                            "without review. Nothing was changed; ask the user to resolve the pending "
+                            "change first.",
+                            code=refused["code"],
                         )
-                    _kept, format_refusal, _own = search_mod.format_change_check(doc, [span])
-                    if format_refusal is not None:
-                        raise ToolExecutionError(format_refusal["message"], code=format_refusal["code"])
 
             def replace_html() -> None:
                 rep = html_import.replace_single_range_with_content(
@@ -1138,11 +1131,12 @@ class ApplyDocumentContent(ToolBase):
             else [None] * len(shown)
         )
         replacing_preview = params.position == "replace"
+        kept_fmt_ids: set[int] = set()
         if replacing_preview:
             kept_fmt, _refusal, _own = search_mod.format_change_check(ctx.doc, shown, skip_crossing=True)
-            kept_ids = {id(r) for r in kept_fmt}
+            kept_fmt_ids = {id(r) for r in kept_fmt}
             row_codes = [
-                code if code is not None else (None if id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE")
+                code if code is not None else (None if id(r) in kept_fmt_ids else "MATCH_CROSSES_FORMAT_CHANGE")
                 for r, code in zip(shown, row_codes)
             ]
         for idx, found in enumerate(shown):
@@ -1230,7 +1224,11 @@ class ApplyDocumentContent(ToolBase):
                 code := search_mod.unrecorded_replace_refusals(ctx.doc, deletions, [selected])[0]
             ) is not None:
                 selected_match["edit_refused"] = code
-            elif replacing_preview and search_mod.format_change_check(ctx.doc, [selected])[1] is not None:
+            elif replacing_preview and (
+                id(selected) not in kept_fmt_ids
+                if occurrence < len(shown)
+                else search_mod.format_change_check(ctx.doc, [selected])[1] is not None
+            ):
                 selected_match["edit_refused"] = "MATCH_CROSSES_FORMAT_CHANGE"
             elif (lock := edit_lock(ctx.doc, selected, replacing=replacing_preview)) is not None:
                 selected_match["edit_refused"] = lock.code

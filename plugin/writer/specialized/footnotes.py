@@ -267,7 +267,7 @@ class FootnotesEdit(ToolWriterFootnoteBase):
             "status": "ok",
             "message": f"Successfully edited {note_type} at index {index}.",
         }
-        html_import_styles.apply_formatting_outcome(result, outcome, remapped="refuse")
+        html_import_styles.apply_formatting_outcome(result, outcome)
         if recording and outcome != html_import_styles.FORMATTING_UNCHANGED:
             flag_tracked(result)
         if "label" in kwargs and kwargs["label"] != old_label:

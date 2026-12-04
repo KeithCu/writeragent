@@ -1389,8 +1389,13 @@ def _set_plain_cell_paragraphs(
     report = html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_UNCHANGED)
     for i in range(common):
         if shown[i] != lines[i]:
+            line_cur = _line(i)
+            # A line whose raw text already matches holds the wanted text as a pending deletion:
+            # skip it so record_preserve_replace does not insert a duplicate beside the deletion.
+            if normalize_linebreaks(line_cur.getString()) == lines[i]:
+                continue
             line_outcome = record_preserve_replace(
-                session, doc, _line(i), lines[i], session.enabled
+                session, doc, line_cur, lines[i], session.enabled
             )
             report.note_formatting(line_outcome)
     if len(lines) > len(paras):
@@ -1553,7 +1558,7 @@ class TableSetCell(ToolWriterTableBase):
                         cell_label="Cell %s of table '%s'" % (cell_name, name),
                     )
                     session.record_mutation(lambda: cell.setString(new))
-                    return html_import_styles.FORMATTING_KEPT, recording
+                    return html_import_styles.FORMATTING_RESET, recording
                 if paras and (len(paras) > 1 or "\n" in normalized_new):
                     outcome = _set_plain_cell_paragraphs(
                         session,
@@ -1564,7 +1569,13 @@ class TableSetCell(ToolWriterTableBase):
                         deletions,
                         para0_start=span.getStart(),
                     )
+                elif normalize_linebreaks(span.getString()) == normalized_new:
+                    # Raw text already matches (only struck deletions make visible text differ):
+                    # skip so record_preserve_replace does not insert a duplicate beside the deletion.
+                    outcome = html_import_styles.FORMATTING_UNCHANGED
                 else:
+                    # Surgical per-word replace keeps run formatting and neighbouring deletions
+                    # intact; the outer run_in_undo_group rolls back the batch if a sub-edit fails.
                     outcome = record_preserve_replace(
                         session, ctx.doc, span, normalized_new, session.enabled
                     )
@@ -1586,7 +1597,7 @@ class TableSetCell(ToolWriterTableBase):
                 title=_("WriterAgent: Set table cell"),
                 what="this table cell edit",
             )
-            html_import_styles.apply_formatting_outcome(result, outcome, remapped="warn")
+            html_import_styles.apply_formatting_outcome(result, outcome)
             if recorded:
                 flag_tracked(result)
             return result

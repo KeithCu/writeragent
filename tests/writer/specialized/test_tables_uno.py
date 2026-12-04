@@ -15,6 +15,7 @@ from plugin.framework.uno_context import enum_has_more
 from plugin.framework.errors import ToolExecutionError
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, pinned_writer_tool_context, TestingFactory, with_native_doc
+from plugin.writer import html_import_styles
 from plugin.writer.specialized.tables import (
     ManageTableStructure,
     TableDelete,
@@ -1751,6 +1752,7 @@ def test_table_set_cell_formula_cell_becomes_text_uno(ctx, doc):
     res = TableSetCell().execute_safe(tool_ctx, name="FormulaTable", cell="A3", text="999")
     assert res["status"] == "ok", res
     assert a3.getFormula() == ""
+    assert html_import_styles.CELL_RESET_WARNING.strip() in res.get("warnings", []), res
 
     table.getCellByName("A1").setValue(150)
     assert a3.getString() == "999"
@@ -2989,9 +2991,45 @@ def test_recorded_multiline_set_cell_all_struck_refuses_pending_deletion_uno(ctx
 
 @native_test
 @with_native_doc("writer", reuse=False)
+def test_recorded_set_cell_partly_struck_line_refuses_pending_deletion_uno(ctx, doc):
+    """Re-sending a partly struck single-line or multi-line cell while recording refuses CELL_TEXT_IS_PENDING_DELETION instead of inserting a duplicate."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+
+    # Single-line cell: "100 " is Alice's pending deletion inside "Pay 100 dollars".
+    tbl1 = insert_named_table(doc, "PartStruck1", 1, 1, {"A1": "Pay 100 dollars"})
+    strike_substring(doc, tbl1.getCellByName("A1"), "100 ", ctx=ctx, author="Alice")
+    before_single = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res_single = TableSetCell().execute_safe(
+            tool_ctx, name="PartStruck1", cell="A1", text="Pay 100 dollars"
+        )
+    assert res_single["status"] == "error", res_single
+    assert res_single.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res_single
+    assert list_redlines(doc) == before_single
+
+    # Multi-line cell: line 0 unchanged, line 1 has Alice's partial deletion "100 ".
+    tbl2 = insert_named_table(doc, "PartStruck2", 1, 1)
+    cell2 = tbl2.getCellByName("A1")
+    cur = cell2.createTextCursor()
+    cell2.insertString(cur, "Keep", False)
+    cur.gotoEnd(False)
+    cell2.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    cell2.insertString(cur, "Pay 100 dollars", False)
+    strike_substring(doc, cell2, "100 ", ctx=ctx, author="Alice")
+    before_multi = list_redlines(doc)
+    with _review_mode(doc, "record"):
+        res_multi = TableSetCell().execute_safe(
+            tool_ctx, name="PartStruck2", cell="A1", text="Keep\nPay 100 dollars"
+        )
+    assert res_multi["status"] == "error", res_multi
+    assert res_multi.get("code") == "CELL_TEXT_IS_PENDING_DELETION", res_multi
+    assert list_redlines(doc) == before_multi
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
 def test_table_set_cell_mixed_format_reports_remapped_and_flattened_uno(ctx, doc):
     """Single-paragraph mixed-format cells keep formatting on surgical edits and report remapped/flattened on full rewrites."""
-    from plugin.writer import html_import_styles
 
     def _seed(name):
         doc.setPropertyValue("RecordChanges", False)

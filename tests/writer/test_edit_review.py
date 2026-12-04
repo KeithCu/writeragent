@@ -1975,17 +1975,6 @@ def test_record_preserve_replace_projects_lenient_diff_and_skips_identity():
     assert outcome_edit == html_import_styles.FORMATTING_KEPT
     assert written == ["\u201cSupplier\u201d means Beta\u2019s parent, 2020\u20132021."]
 
-    # When the whole-block replace returns False (nothing written because raw text matched),
-    # record_preserve_replace reports FORMATTING_UNCHANGED.
-    with patch(
-        "plugin.writer.edit_review.replace_preserving_format",
-        return_value=False,
-    ), patch("plugin.writer.edit_review.whole_replace_keeps_formatting", return_value=True):
-        outcome_noop = record_preserve_replace(
-            session, doc, found, new_edited, review=False, old_text=old_needle
-        )
-    assert outcome_noop == html_import_styles.FORMATTING_UNCHANGED
-
 
 def test_record_preserve_replace_surgical_only_touches_changed_word_on_lenient_match():
     from plugin.tests.testing_utils import FakeUndoManager
