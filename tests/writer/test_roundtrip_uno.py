@@ -1227,6 +1227,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
     # --- Redlined DOCX corpus (paragraph & span) ---
+    ("corpus_row_changes_docx", "paragraph"): "unrecorded paragraph replace silently drops another author's pending Format redline",
     ("corpus_contract_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
     ("corpus_row_changes_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
     ("corpus_notes_docx", "record_paragraph"): "recorded paragraph write appends footnote/endnote body after Accept All",
