@@ -3784,13 +3784,42 @@ def _apply_char_items(cursor: Any, char_items: Sequence[tuple[str, Any]]) -> Non
                 log.debug("restore char prop %s failed", name, exc_info=True)
 
 
+def _snapshot_struck_paragraphs(
+    text_obj: Any,
+    rng: Any,
+    *,
+    skip_first: bool = False,
+    first_fmt: dict[str, Any] | None = None,
+) -> tuple[tuple[Any, dict[str, Any]], ...]:
+    """Snapshot ``(SwXParagraph, fmt)`` pairs for struck paragraphs that ``lcl_CopyStyle`` will overwrite."""
+    paras = _range_paragraphs(rng)
+    if skip_first:
+        paras = paras[1:]
+    if not paras:
+        return ()
+    if first_fmt is not None:
+        return (
+            (paras[0], first_fmt),
+            *(
+                (p, _paragraph_format(text_obj.createTextCursorByRange(p.getStart())))
+                for p in paras[1:]
+            ),
+        )
+    return tuple(
+        (p, _paragraph_format(text_obj.createTextCursorByRange(p.getStart())))
+        for p in paras
+    )
+
+
 def _restore_struck_paragraphs(
     model: Any,
     text_obj: Any,
-    paras: Sequence[Any],
-    fmts: Sequence[dict[str, Any]],
+    struck: Any,
+    snapshots: Sequence[tuple[Any, dict[str, Any]]],
+    *,
+    skip_first: bool = False,
 ) -> None:
-    """Restore each struck paragraph's style, direct properties, numbering, and lost ``Char*``.
+    """Restore each surviving struck paragraph's style, direct properties, numbering, and lost ``Char*``.
 
     When a recorded deletion starts inside a paragraph and crosses at least one
     paragraph break, ``DocumentRedlineManager::AppendRedline`` invokes
@@ -3804,32 +3833,74 @@ def _restore_struck_paragraphs(
     now, so the ``Char*`` values captured before the delete are written back
     here only where the node lost them. On non-empty paragraphs they are applied
     only onto portions without their own value for that property, so inline
-    overrides such as a single coloured word survive. Callers run this with
-    change recording disabled.
+    overrides such as a single coloured word survive.
+
+    Runs untracked (``record_changes(model, False)``) so restoring the struck
+    paragraphs does not add a Format redline over the Delete redline. Matches
+    each snapshot back to the surviving post-clear paragraphs by paragraph start
+    position (skipping any snapshot whose ``SwTextNode`` was physically removed
+    by ``PreAppendDeleteRedline``'s Insert case, where ``SwXParagraph::hasElements``
+    in ``sw/source/core/unocore/unoparagraph.cxx:1253-1256`` returns False) so
+    disappearing pending insertions never shift later formats onto the wrong
+    paragraph.
     """
-    for para, fmt in zip(paras, fmts):
-        _restore_paragraph_format(model, text_obj.createTextCursorByRange(para.getStart()), fmt)
-        para_val = {
-            n: cur
-            for n, v in fmt.items()
-            if n.startswith("Char") and (cur := para.getPropertyValue(n)) != v
-        }
-        if not para_val:
+    if not snapshots:
+        return
+    live_paras = _range_paragraphs(struck)
+    if skip_first:
+        live_paras = live_paras[1:]
+    if not live_paras:
+        return
+    live_starts = [p.getStart() for p in live_paras]
+    pairs: list[tuple[Any, dict[str, Any]]] = []
+    live_idx = 0
+    for orig_para, fmt in snapshots:
+        if not orig_para.hasElements():
             continue
-        char_items = [(n, fmt[n]) for n in para_val]
-        if not para.getString():
-            _apply_char_items(text_obj.createTextCursorByRange(para), char_items)
+        try:
+            orig_start = orig_para.getStart()
+        except Exception as exc:
+            reraise_if_disposed(exc)
             continue
-        for portion in iter_elements(para.createEnumeration()):
-            if not portion.getString():
+        while live_idx < len(live_paras):
+            try:
+                cmp = text_obj.compareRegionStarts(orig_start, live_starts[live_idx])
+            except Exception as exc:
+                reraise_if_disposed(exc)
+                break
+            if cmp == 0:
+                pairs.append((live_paras[live_idx], fmt))
+                live_idx += 1
+                break
+            if cmp > 0:
+                break
+            live_idx += 1
+    if not pairs:
+        return
+    with record_changes.record_changes(model, False):
+        for para, fmt in pairs:
+            _restore_paragraph_format(model, text_obj.createTextCursorByRange(para.getStart()), fmt)
+            para_val = {
+                n: cur
+                for n, v in fmt.items()
+                if n.startswith("Char") and (cur := para.getPropertyValue(n)) != v
+            }
+            if not para_val:
                 continue
-            # Object-valued Char* (e.g. CharComplexColor) never compares equal across pyuno
-            # reads, so it is skipped here rather than resetting theme colours to automatic.
-            portion_items = [
-                (n, v) for n, v in char_items if portion.getPropertyValue(n) == para_val[n]
-            ]
-            if portion_items:
-                _apply_char_items(text_obj.createTextCursorByRange(portion), portion_items)
+            char_items = [(n, fmt[n]) for n in para_val]
+            if not para.getString():
+                _apply_char_items(text_obj.createTextCursorByRange(para), char_items)
+                continue
+            for portion in iter_elements(para.createEnumeration()):
+                if not portion.getString():
+                    continue
+                # Object-valued Char* (e.g. CharComplexColor) never compares equal across pyuno
+                # reads, so it is skipped here rather than resetting theme colours to automatic.
+                portion_items = [
+                    (n, v) for n, v in char_items if portion.getPropertyValue(n) == para_val[n]
+                ]
+                if portion_items:
+                    _apply_char_items(text_obj.createTextCursorByRange(portion), portion_items)
 
 
 def _deletion_shape(
@@ -3943,7 +4014,7 @@ def _replace_whole_paragraphs(
     shape = "text"
     end_cur = text_obj.createTextCursorByRange(rng.getEnd())
     fmt: dict[str, Any] = {}
-    struck_fmts: list[dict[str, Any]] = []
+    struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
     extend_bms: list[_RecordedRangeBookmark] = []
     if recording:
         fmt = _paragraph_format(cursor, rng)
@@ -3960,13 +4031,7 @@ def _replace_whole_paragraphs(
             prefer_following=any(b.para_index == 0 for b in extend_bms),
         )
         if shape == "previous":
-            struck_fmts = [
-                fmt,
-                *(
-                    _paragraph_format(text_obj.createTextCursorByRange(p.getStart()))
-                    for p in _range_paragraphs(rng)[1:]
-                ),
-            ]
+            struck_fmts = _snapshot_struck_paragraphs(text_obj, rng, first_fmt=fmt)
     else:
         # Before the delete: on the emptied paragraph this reset cannot be undone, and
         # Undo would bring the old text back without its font, size and language.
@@ -3985,11 +4050,11 @@ def _replace_whole_paragraphs(
         if shape == "previous":
             struck = text_obj.createTextCursorByRange(cursor.getStart())
             struck.gotoRange(end_cur.getStart(), True)
-            # Untracked: the deletion starts at the predecessor's end, so AppendRedline
-            # (tdf#119571, DocumentRedlineManager.cxx) restyled every struck paragraph from it,
-            # and CallParser reads GetParaAttr from the import target.
-            with record_changes.record_changes(model, False):
-                _restore_struck_paragraphs(model, text_obj, _range_paragraphs(struck), struck_fmts)
+            # Untracked inside _restore_struck_paragraphs so restoring does not add a Format
+            # redline over the Delete redline: the deletion starts at the predecessor's end, so
+            # AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled every struck
+            # paragraph from it, and CallParser reads GetParaAttr from the import target.
+            _restore_struck_paragraphs(model, text_obj, struck, struck_fmts)
             text_obj.insertControlCharacter(end_cur, PARAGRAPH_BREAK, False)
             cursor = end_cur
             with record_changes.record_changes(model, False):
@@ -4249,7 +4314,7 @@ class _BlockReplacePlan(NamedTuple):
     hosts: tuple[_HostPara | None, ...] = ()
     recorded_bookmarks: tuple[_RecordedRangeBookmark, ...] = ()
     struck_bookmarks: frozenset[str] = frozenset()
-    struck_fmts: tuple[dict[str, Any], ...] = ()
+    struck_fmts: tuple[tuple[Any, dict[str, Any]], ...] = ()
 
 
 def _block_range_replace_flags(
@@ -4290,10 +4355,7 @@ def _block_range_replace_flags(
         # onto every subsequent non-table paragraph in rng; snapshot them so
         # _import_block_range_replace can restore them untracked after the caller's clear.
         struck_fmts = (
-            tuple(
-                _paragraph_format(text_obj.createTextCursorByRange(p.getStart()))
-                for p in _range_paragraphs(rng)[1:]
-            )
+            _snapshot_struck_paragraphs(text_obj, rng, skip_first=True)
             if skip_first
             else ()
         )
@@ -4366,13 +4428,11 @@ def _import_block_range_replace(
     else:
         text_obj = cursor.getText()
         if plan.struck_fmts:
-            # Untracked: the deletion started mid-paragraph and spanned paragraphs, so
-            # AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled every
-            # subsequent non-table paragraph in rng from the first paragraph.
-            with record_changes.record_changes(model, False):
-                _restore_struck_paragraphs(
-                    model, text_obj, _range_paragraphs(rng)[1:], plan.struck_fmts
-                )
+            # Untracked inside _restore_struck_paragraphs so restoring does not add a Format
+            # redline over the Delete redline: the deletion started mid-paragraph and spanned
+            # paragraphs, so AppendRedline (tdf#119571, DocumentRedlineManager.cxx) restyled
+            # every subsequent non-table paragraph in rng from the first paragraph.
+            _restore_struck_paragraphs(model, text_obj, rng, plan.struck_fmts, skip_first=True)
         first_anchor = _insert_start_anchor(text_obj, cursor)
         target = _host_paragraphs(cursor)[0]
         tail_pos: Any = None
