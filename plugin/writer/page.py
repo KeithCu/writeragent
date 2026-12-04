@@ -1127,9 +1127,9 @@ class PageSetHeaderFooterText(ToolWriterPageBase):
                             "code": "FIELD_NOT_RESTORED",
                             "message": (
                                 f"This write cannot recreate {len(lost)} field(s) the {region} held: "
-                                f"{names}. They are no longer fields; their text stays only where the "
-                                "content kept it. To change text and keep those fields, use "
-                                "page_replace_header_footer_text."
+                                f"{names}. They are no longer fields; any plain text stays only "
+                                "where the content wrote it without the field span. To change text "
+                                "and keep those fields, use page_replace_header_footer_text."
                             ),
                         }
                     ],
