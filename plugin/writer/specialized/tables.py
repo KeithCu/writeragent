@@ -63,7 +63,7 @@ from plugin.writer.record_changes import (
     redline_spans,
 )
 from plugin.writer.review_scan import scan_redlines
-from plugin.writer.search import OWN_FORMAT_CHANGE_WARNING, format_change_check, unrecorded_replace_refusals
+from plugin.writer.replace_refusals import OWN_FORMAT_CHANGE_WARNING, format_change_check, unrecorded_replace_refusals
 
 from ..range_copy import cells_all_tracked_deleted, row_is_tracked, tracked_row_of, writer_cell_position  # range_copy/table_nesting also ship in LibrePy and must not import this module.
 from ..specialized_base import ToolWriterTableBase, enum_param

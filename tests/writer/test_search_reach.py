@@ -11,7 +11,7 @@ defensiveness of iter_comment_hits."""
 from unittest.mock import MagicMock
 
 
-from plugin.writer.search import describe_match_location, _header_footer_label
+from plugin.writer.match_location import describe_match_location, _header_footer_label
 from plugin.writer.shape_text_search import iter_comment_hits
 from plugin.tests.testing_utils import FakeUnoEnum
 

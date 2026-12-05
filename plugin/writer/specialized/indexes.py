@@ -68,12 +68,9 @@ from plugin.writer.specialized_base import (
     index_error,
     target_params,
 )
-from ..search import (
-    CROSSES_DELETION_MESSAGE,
-    LocationLabeler,
-    find_literal_ranges,
-    replace_refusal,
-)
+from ..match_location import LocationLabeler
+from ..replace_refusals import CROSSES_DELETION_MESSAGE, replace_refusal
+from ..search import find_literal_ranges
 from ..search_options import LADDER_CASE_SENSITIVE_DESCRIPTION, parse_non_negative_int
 from ..target_resolver import insert_at_target
 

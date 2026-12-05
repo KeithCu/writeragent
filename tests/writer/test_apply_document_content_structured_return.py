@@ -16,6 +16,7 @@ import pytest
 
 import plugin.writer.html_import as format_mod
 import plugin.writer.html_import_styles as html_import_styles
+import plugin.writer.match_location as match_location
 import plugin.writer.search as search_mod
 import plugin.writer.search_normalize as search_normalize
 import plugin.writer.shape_text_search as shape_text_search
@@ -399,7 +400,7 @@ def test_search_occurrence_dry_run_selects_without_editing(monkeypatch):
 
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(
-        search_mod,
+        match_location,
         "describe_match_location",
         lambda found, doc, label_cache=None, has_indexes=None:
             "first" if found is first else "second",
@@ -564,7 +565,7 @@ def test_search_occurrence_dry_run_oor_includes_replaceable(monkeypatch):
 
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(
-        search_mod,
+        match_location,
         "describe_match_location",
         lambda found, doc, label_cache=None, has_indexes=None:
             "first" if found is first else "second",
@@ -605,7 +606,7 @@ def test_dry_run_splits_replaceable_and_not_replaceable(monkeypatch):
 
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr(
-        search_mod,
+        match_location,
         "describe_match_location",
         lambda found, doc, label_cache=None, has_indexes=None:
             "first_loc" if found is first else "second_loc",
@@ -681,7 +682,7 @@ def test_dry_run_shared_preview_cap(monkeypatch):
         lambda doc, s, **k: (body_ranges, search_normalize.MatchMode(True, False)),
     )
     monkeypatch.setattr(
-        search_mod,
+        match_location,
         "describe_match_location",
         lambda found, doc, label_cache=None, has_indexes=None: "body",
     )

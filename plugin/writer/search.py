@@ -26,7 +26,6 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal
 
 from plugin.doc.text_helpers import (
-    FAILED,
     TrackedDeletions,
     get_document_length,
     get_string_without_tracked_deletions,
@@ -41,8 +40,13 @@ from plugin.framework.doc_type import TEXT_DOCUMENT_SERVICE
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
 from plugin.framework.tool import ToolBase, ToolBaseDummy
 from plugin.framework.uno_context import supports_service, uno_same
-from plugin.writer import html_import, html_import_styles, review_authors
-from plugin.writer.record_changes import redline_authors_per_range
+from plugin.writer import html_import_styles
+from plugin.writer.match_location import (
+    LocationLabeler,
+    document_has_indexes,
+    enclosing_paragraph_text,
+    iter_header_footer_texts,
+)
 from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.search_options import (
     DEFAULT_SEARCH_RESULTS,
@@ -310,151 +314,6 @@ def anchor_miss_message(kind: AnchorMissKind, *, tracked_deletions: bool = False
         msg = "end_anchor not found after start_anchor."
     hint = _TRACKED_DELETION_HINT if tracked_deletions else ""
     return msg + hint
-
-
-CROSSES_DELETION_MESSAGE = (
-    "The matched text overlaps a pending tracked deletion, so it was not changed. Do not accept or "
-    "reject that deletion; use a shorter piece of text on one side of it."
-)
-SELECTION_CROSSES_DELETION_MESSAGE = (
-    "The selected text overlaps a pending tracked deletion, so it was not changed. Do not accept or "
-    "reject that deletion; to change the selection, use target='search' on the text on one side of it."
-)
-_RECORDED_CROSSES_DELETION_ADVICE = (
-    " With Track Changes on, this edit is recorded beside the deletion, so ask the user to turn "
-    "Track Changes on if the whole passage must change."
-)
-UNRECORDED_CROSSES_DELETION_MESSAGE = CROSSES_DELETION_MESSAGE + _RECORDED_CROSSES_DELETION_ADVICE
-_SELECTION_UNRECORDED_CROSSES_DELETION_MESSAGE = (
-    SELECTION_CROSSES_DELETION_MESSAGE + _RECORDED_CROSSES_DELETION_ADVICE
-)
-
-
-def append_skipped_crossing_note(res: dict[str, Any], count: int) -> None:
-    """Append the skipped-crossing-match count to an ``all_matches`` success result."""
-    if count:
-        res["message"] = (
-            res["message"].rstrip()
-            + f" {count} more match(es) run across a pending tracked deletion and were not changed."
-        )
-
-
-_UNRECORDED_IN_INSERTION_BODY = (
-    " is part of another author's pending tracked insertion and Track Changes is off, "
-    "so replacing it would change that insertion without a trace (rejecting it would no longer remove "
-    "the new text); nothing was changed. Do not accept or reject that insertion; "
-)
-UNRECORDED_IN_INSERTION_MESSAGE = (
-    "The matched text"
-    + _UNRECORDED_IN_INSERTION_BODY
-    + "use text outside it, or ask the user to turn Track Changes on so the edit is recorded beside it."
-)
-_SELECTION_UNRECORDED_IN_INSERTION_MESSAGE = (
-    "The selected text"
-    + _UNRECORDED_IN_INSERTION_BODY
-    + "to change the selection, use target='search' on text outside it, "
-    "or ask the user to turn Track Changes on so the edit is recorded beside it."
-)
-# Both dicts are keyed by the same codes from unrecorded_replace_refusals.
-UNRECORDED_REFUSAL_MESSAGES: dict[str, str] = {
-    "MATCH_CROSSES_DELETION": UNRECORDED_CROSSES_DELETION_MESSAGE,
-    "MATCH_IN_PENDING_INSERTION": UNRECORDED_IN_INSERTION_MESSAGE,
-}
-_SELECTION_UNRECORDED_REFUSAL_MESSAGES: dict[str, str] = {
-    "MATCH_CROSSES_DELETION": _SELECTION_UNRECORDED_CROSSES_DELETION_MESSAGE,
-    "MATCH_IN_PENDING_INSERTION": _SELECTION_UNRECORDED_IN_INSERTION_MESSAGE,
-}
-FOREIGN_FORMAT_CHANGE_MESSAGE = (
-    "The text to be replaced carries another author's pending tracked formatting change, so nothing "
-    "was changed: replacing it would remove that tracked change, and its formatting could no longer "
-    "be rejected. Do not accept or reject that change; edit text outside it, or ask the user to "
-    "review it first."
-)
-OWN_FORMAT_CHANGE_WARNING = (
-    "The replaced text carried the agent's own pending tracked formatting change, which LibreOffice "
-    "drops when that text is replaced, so rejecting the changes keeps that formatting. Tell the user."
-)
-
-
-def unrecorded_replace_refusals(doc: Any, deletions: TrackedDeletions, ranges: list[Any]) -> list[str | None]:
-    """Per range, the error code that refuses replacing it with Track Changes off, or None.
-
-    Deletion overlap is checked first. Otherwise a range overlapping a pending Insert not authored
-    by WriterAgent is refused: with Track Changes off, ``DocumentContentOperationsManager::InsertString``
-    (``sw/source/core/doc/DocumentContentOperationsManager.cxx``, ``SplitRedline(aPam)``) splits new
-    text out of an existing redline and the replace deletes the inserted text outright, so Reject All
-    would keep the new text. WriterAgent's own pending insertions stay editable. Pending Format
-    redlines are checked separately by ``format_change_check`` for both recorded and unrecorded edits.
-    """
-    if not ranges:
-        return []
-    codes: list[str | None] = [
-        "MATCH_CROSSES_DELETION" if deletions.overlaps(r) else None for r in ranges
-    ]
-    remaining = [idx for idx, code in enumerate(codes) if code is None]
-    if remaining:
-        per_range = redline_authors_per_range(doc, [ranges[idx] for idx in remaining], "Insert")
-        for idx, authors in zip(remaining, per_range):
-            if authors - {review_authors.INSERT_AUTHOR}:
-                codes[idx] = "MATCH_IN_PENDING_INSERTION"
-    return codes
-
-
-def format_change_check(
-    doc: Any, ranges: list[Any], *, skip_crossing: bool = False
-) -> tuple[list[Any], dict[str, Any] | None, bool]:
-    """``(ranges to edit, MATCH_CROSSES_FORMAT_CHANGE error or None, own)`` for a replace of *ranges*.
-
-    Single owner of the pending Format-redline guard for both recorded and unrecorded replaces:
-    search matches, anchor ranges, non-collapsed selections, table cells (including value/formula
-    cell resets), footnotes/endnotes, TOC refreshes, targeted insert replaces, and ``full_document``.
-    While recording, a tracked deletion over a pending Format redline deletes or trims it
-    (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
-    ``sw/source/core/doc/DocumentRedlineManager.cxx``), and inserting inside the match splits it.
-    With Track Changes off, ``DocumentContentOperationsManager::InsertString`` calls
-    ``SplitRedline(aPam)`` (``sw/source/core/doc/DocumentContentOperationsManager.cxx:2989``) and
-    ``DeleteRangeImplImpl`` calls ``DeleteRedline(rPam, true, RedlineType::Any)``
-    (``DocumentContentOperationsManager.cxx:4664``), dropping the redline outright so Reject All
-    can no longer undo that formatting. A range that overlaps another author's Format redline is
-    left out when *skip_crossing* (all_matches) and refuses the edit otherwise; *own* is True when
-    a kept range overlaps only the agent's own Format redlines.
-    """
-    if not ranges:
-        return ranges, None, False
-    per_range = redline_authors_per_range(doc, ranges, "Format")
-    authors = set().union(*per_range)
-    if not authors - review_authors.AGENT_AUTHORS:
-        return ranges, None, bool(authors)
-    kept: list[tuple[Any, set[str]]] = []
-    if skip_crossing:
-        kept = [(r, found) for r, found in zip(ranges, per_range) if not found - review_authors.AGENT_AUTHORS]
-    if not kept:
-        refusal = make_tool_error(
-            FOREIGN_FORMAT_CHANGE_MESSAGE, code="MATCH_CROSSES_FORMAT_CHANGE", top_level={"replaced_count": 0}
-        )
-        return [], refusal, False
-    return [r for r, _found in kept], None, any(found for _r, found in kept)
-
-
-def replace_refusal(
-    doc: Any, found: Any, *, recorded: bool, selection: bool = False
-) -> tuple[dict[str, Any] | None, bool]:
-    """``(refusal or None, own_format)`` for replacing one range.
-
-    Unrecorded edits check ``unrecorded_replace_refusals`` (pending deletions and other authors'
-    insertions) first; every replace, recorded or unrecorded, then runs ``format_change_check``.
-    """
-    if not recorded:
-        code = unrecorded_replace_refusals(doc, TrackedDeletions(doc), [found])[0]
-        if code is not None:
-            msg = (
-                _SELECTION_UNRECORDED_REFUSAL_MESSAGES[code]
-                if selection
-                else UNRECORDED_REFUSAL_MESSAGES[code]
-            )
-            return make_tool_error(msg, code=code), False
-    _kept, refusal, own = format_change_check(doc, [found])
-    return refusal, own
 
 
 def find_text_ranges(
@@ -1122,182 +981,6 @@ def find_anchor_span(
     return None, _miss_kind(saw_different_text), combined_miss
 
 
-def _safe_name(obj: Any) -> str:
-    name = uno_read(lambda: obj.getName(), FAILED)
-    if name is not FAILED:
-        return name
-    return uno_read(lambda: getattr(obj, "Name", "") or "", "")
-
-
-def _prop(obj: Any, name: str) -> Any:
-    value = uno_read(lambda: obj.getPropertyValue(name), FAILED)
-    return getattr(obj, name, None) if value is FAILED else value
-
-
-def _cell_name(cur: Any, text: Any) -> str:
-    # A non-string CellName must not become location text.
-    for obj in (text, cur, _prop(cur, "Cell")):
-        v = _prop(obj, "CellName")
-        if isinstance(v, str) and v:
-            return v
-    return _safe_name(_prop(cur, "Cell"))
-
-
-# A region that is off reads as None; Left, Right, and First return the shared
-# text when their *IsShared flag is on (sw/source/core/unocore/unostyle.cxx:
-# lcl_makeHeaderFooter / SwXHeadFootText::CreateXHeadFootText).
-_HEADER_FOOTER_TEXT_PROPS: tuple[tuple[str, str], ...] = (
-    ("HeaderText", "header"), ("HeaderTextLeft", "header"), ("HeaderTextRight", "header"),
-    ("HeaderTextFirst", "first-page header"),
-    ("FooterText", "footer"), ("FooterTextLeft", "footer"), ("FooterTextRight", "footer"),
-    ("FooterTextFirst", "first-page footer"),
-)
-
-
-def _iter_header_footer_texts(doc: Any) -> Iterator[tuple[Any, str, Any]]:
-    """Yield (page_style, region_label, xtext) for enabled header/footer regions on in-use page styles."""
-    try:
-        styles = doc.getStyleFamilies().getByName("PageStyles")
-        for i in range(int(styles.getCount())):
-            st = styles.getByIndex(i)
-            try:
-                if not st.isInUse():
-                    continue
-            except Exception as exc:
-                reraise_if_disposed(exc)
-                log.debug("_iter_header_footer_texts: isInUse failed", exc_info=True)
-            for attr, region in _HEADER_FOOTER_TEXT_PROPS:
-                try:
-                    xtext = getattr(st, attr, None)
-                except Exception as exc:
-                    reraise_if_disposed(exc)
-                    log.debug("_iter_header_footer_texts: %s unreadable: %s", attr, exc)
-                    continue
-                if xtext is not None:
-                    yield st, region, xtext
-    except Exception as exc:
-        reraise_if_disposed(exc)
-        log.debug("_iter_header_footer_texts: page-style walk failed", exc_info=True)
-
-
-def _find_page_style_label(doc: Any, text_obj: Any) -> str | None:
-    for st, region, region_text in _iter_header_footer_texts(doc):
-        if uno_same(region_text, text_obj):
-            name = _safe_name(st)
-            return "%s (page style '%s')" % (region, name) if name else region
-    return None
-
-
-def _header_footer_label(text_obj: Any, doc: Any, label_cache: dict[int, str] | None = None) -> str | None:
-    """ImplementationName == "SwXHeadFootText" is the discriminator because header/footer text
-    is its own XText and there is no header/footer service to query. Body, cells, and frames use
-    other implementation names.
-    """
-    if uno_read(lambda: getattr(text_obj, "ImplementationName", "") != "SwXHeadFootText", True):
-        return None
-    if label_cache is not None:
-        key = id(text_obj)
-        if key in label_cache:
-            return label_cache[key]
-    result = _find_page_style_label(doc, text_obj)
-    if result is None:
-        result = "header or footer"
-    if label_cache is not None:
-        label_cache[id(text_obj)] = result
-    return result
-
-
-def _text_and_cursor(found: Any) -> tuple[Any, Any]:
-    """*found*'s XText and a cursor at its start."""
-    text = found.getText()
-    return text, text.createTextCursorByRange(found.getStart())
-
-
-def document_has_indexes(doc: Any) -> bool:
-    """True when *doc* has a document index such as a TOC (``is True`` keeps a test mock from counting)."""
-    return uno_read(lambda: doc.getDocumentIndexes().hasElements() is True, False)
-
-
-def describe_match_location(
-    found: Any, doc: Any, label_cache: dict[int, str] | None = None, *, has_indexes: bool | None = None,
-) -> str:
-    """Where *found* sits: a table cell, text box, index, footnote or endnote, header or footer, or body.
-
-    *has_indexes* is ``document_has_indexes(doc)``, passed by ``LocationLabeler`` so a long hit
-    list reads it once; without it each call reads it.
-    """
-    got = uno_read(lambda: _text_and_cursor(found), None)
-    if got is None:
-        return "body"
-    text, cur = got
-    tt = uno_read(lambda: cur.getPropertyValue("TextTable"), None)
-    if tt is not None:
-        tname = _safe_name(tt)
-        cname = _cell_name(cur, text)
-        if tname and cname:
-            return "table '%s' cell %s" % (tname, cname)
-        return "table '%s'" % tname if tname else "a table"
-    tf = uno_read(lambda: cur.getPropertyValue("TextFrame"), None)
-    if tf is not None:
-        name = _safe_name(tf)
-        return "text box '%s'" % name if name else "a text box"
-    # search lists index rows, but apply_content does not count them as occurrences; the label
-    # tells the model which hits those are.
-    if has_indexes is None:
-        has_indexes = document_has_indexes(doc)
-    if has_indexes:
-        index = html_import.enclosing_index(cur)
-        if index is not None:
-            name = _safe_name(index)
-            return "index '%s'" % name if name else "an index"
-    # A note's text is the SwXFootnote itself (SwXFootnote::getImplementationName,
-    # sw/source/core/unocore/unoftn.cxx), so one read tells a note from body text. An endnote
-    # also supports com.sun.star.text.Endnote (g_ServicesFootnote in the same file).
-    if uno_read(lambda: text.getImplementationName() == "SwXFootnote", False):
-        kind = "endnote" if supports_service(text, "com.sun.star.text.Endnote") else "footnote"
-        mark = uno_read(lambda: text.getAnchor().getString().strip(), "")
-        return "%s %s" % (kind, mark) if mark else "a %s" % kind
-    hf = _header_footer_label(text, doc, label_cache=label_cache)
-    if hf:
-        return hf
-    return "body"
-
-
-class LocationLabeler:
-    """Labels match locations (body, table cell, text box, index, footnote, header/footer) with cached lookups."""
-
-    doc: Any
-    _cache: dict[int, str]
-    _has_indexes: bool | None
-
-    def __init__(self, doc: Any) -> None:
-        self.doc = doc
-        self._cache = {}
-        self._has_indexes = None
-
-    def describe(self, found: Any) -> str:
-        if self._has_indexes is None:
-            self._has_indexes = document_has_indexes(self.doc)
-        return describe_match_location(found, self.doc, label_cache=self._cache, has_indexes=self._has_indexes)
-
-
-def enclosing_paragraph_text(found: Any, deletions: TrackedDeletions) -> str:
-    def paragraph() -> str:
-        text, cur = _text_and_cursor(found)
-        end_cur = text.createTextCursorByRange(found.getEnd())
-        cur.gotoStartOfParagraph(False)
-        end_cur.gotoEndOfParagraph(False)
-        cur.gotoRange(end_cur.getEnd(), True)
-        return get_string_without_tracked_deletions(
-            cur, deletions.state_at(cur), merge_deleted_breaks=True
-        )
-
-    para = uno_read(paragraph, FAILED)
-    if para is not FAILED:
-        return para
-    return uno_read(lambda: found.getString(), "")
-
-
 def _search_descriptor(doc: Any, pattern: str, use_regex: bool, case_sensitive: bool) -> Any:
     sd = doc.createSearchDescriptor()
     sd.SearchString = pattern
@@ -1474,7 +1157,7 @@ def get_search_miss_haystack(doc: Any) -> str:
         log.warning("Failed to enumerate text frames for search miss: %s", exc)
 
     seen_regions: set[str] = set()
-    for _style, _region, xtext in _iter_header_footer_texts(doc):
+    for _style, _region, xtext in iter_header_footer_texts(doc):
         try:
             region_text = get_string_without_tracked_deletions(xtext, deletions.state_at(xtext))
         except Exception as exc:

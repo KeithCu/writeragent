@@ -214,7 +214,7 @@ def test_indexes_list_cites_filters_bibliography_fields():
     fields_enum.nextElement.side_effect = [page_field, cite_field]
     ctx.doc.getTextFields.return_value.createEnumeration.return_value = fields_enum
 
-    with patch("plugin.writer.search.describe_match_location", return_value="body"):
+    with patch("plugin.writer.match_location.describe_match_location", return_value="body"):
         res = tool.execute(ctx, include_links=False)
     assert res["status"] == "ok"
     assert res["count"] == 1
@@ -259,7 +259,7 @@ def test_list_cites_plain_runtime_error_still_degrades():
     fields_enum.nextElement.side_effect = [cite_field]
     ctx.doc.getTextFields.return_value.createEnumeration.return_value = fields_enum
 
-    with patch("plugin.writer.search.describe_match_location", return_value="unknown"):
+    with patch("plugin.writer.match_location.describe_match_location", return_value="unknown"):
         res = tool.execute(ctx, include_links=False)
     assert res["status"] == "ok"
     assert res["count"] == 1

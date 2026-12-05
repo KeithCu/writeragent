@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 
 from plugin.doc.text_helpers import clone_text_range, iter_elements, live_insert_range, live_selection_range
 from plugin.framework.errors import ToolExecutionError, make_tool_error, reraise_if_disposed, uno_read
-from plugin.writer import search as search_mod, search_normalize
+from plugin.writer import replace_refusals, search as search_mod, search_normalize
 from plugin.writer.edit_review import commit_recorded_mutation, edit_is_recorded, next_agent_edit_undo_title
 from plugin.writer.table_protection import edit_lock
 
@@ -223,7 +223,7 @@ def insert_at_target(
         return lock.error(), False
     delete_match = replace_match and target == "search"
     if delete_match:
-        refused, _own = search_mod.replace_refusal(ctx.doc, cursor, recorded=edit_is_recorded(ctx.doc))
+        refused, _own = replace_refusals.replace_refusal(ctx.doc, cursor, recorded=edit_is_recorded(ctx.doc))
         if refused is not None:
             return refused, False
 

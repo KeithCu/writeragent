@@ -68,7 +68,7 @@ def test_dry_run_marshals_to_main_thread(monkeypatch):
 
     with patch("plugin.framework.queue_executor.main.call", fake_execute), \
          patch("plugin.writer.search.find_literal_ranges", return_value=([r1], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False):
         res = ApplyDocumentContent().execute(ctx, content=["x"], target="search", old_content="clause 3.2", dry_run=True)
@@ -1142,7 +1142,7 @@ def test_dry_run_outline_capture_failure_is_not_a_missing_link():
     ctx = _edit_ctx()
     found = MagicMock()
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=RuntimeError("boom")):
@@ -1162,7 +1162,7 @@ def test_dry_run_outline_capture_failure_is_not_a_missing_link():
 
     disposed_exc = DisposedException("gone")
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", side_effect=disposed_exc):
@@ -1190,7 +1190,7 @@ def test_dry_run_empty_replacement_omits_outline_rewrite_fields(empty_content):
         single_paragraph=True,
     )
     with patch("plugin.writer.search.find_literal_ranges", return_value=([found], MatchMode(True, False))), \
-         patch("plugin.writer.search.describe_match_location", return_value="body"), \
+         patch("plugin.writer.match_location.describe_match_location", return_value="body"), \
          patch("plugin.writer.search_normalize.normalize_search_string_for_find", side_effect=lambda s: s), \
          patch("plugin.writer.html_import.content_has_markup", return_value=False), \
          patch("plugin.writer.apply_document_content.capture_outline_hyperlinks", return_value=snapshot) as mock_capture:
