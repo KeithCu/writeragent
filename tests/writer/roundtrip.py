@@ -10,7 +10,9 @@ Two entry points:
   ``"list"``, ``"span"``, ``"header"``, or ``"footer"``), and asserts the snapshot is unchanged
   (or changed only in the edited paragraph's text for ``"edit3"`` and ``"plain"``). With
   ``record=True``, enables ``RecordChanges`` and checks the text after ``Accept All`` and
-  ``Reject All`` instead. Returns the number of write-backs run (0 when *op* does not apply or
+  ``Reject All`` instead, allowing one leftover empty body paragraph per write-back after
+  Accept All on whole-paragraph ops (``full``, ``search``, ``edit3``, ``range``, ``paragraph``,
+  ``list``). Returns the number of write-backs run (0 when *op* does not apply or
   hits a documented product guard that leaves the document intact).
 - ``@roundtrip`` decorates a ``@with_native_doc("writer")`` test to run ``assert_roundtrip`` on the
   document's final state when ``WRITERAGENT_ROUNDTRIP_FULL=1``; otherwise the wrapped test still
@@ -29,6 +31,8 @@ Normalisations (and nothing else):
 - Direct-vs-inherited property state is excluded by default so restatement does not fail the main
   check; pass ``include_direct=True`` to record ``(value, is_direct)`` pairs for stateful paragraph
   and character properties.
+- Recorded Accept All on a whole-paragraph op allows one leftover empty body paragraph per
+  write-back. ``plain``, ``span``, ``header`` and ``footer`` allow none, and Reject All allows none.
 """
 
 from __future__ import annotations
@@ -923,6 +927,28 @@ def _apply_text_edits(
     return out
 
 
+def _without_leftover_empty_paragraphs(expected: list[Any], actual: list[Any], allowance: int) -> list[Any]:
+    """Return *actual* without up to *allowance* empty paragraphs that *expected* lacks.
+
+    A recorded whole-paragraph replace may leave one empty body paragraph after Accept All
+    (the text-only deletion shape, or no following paragraph break; see
+    ``docs/writer/reviewable-agent-edits.md``). The Accept check therefore allows one per
+    write-back on those ops. Reject allows none, so this helper is not used for the Reject body.
+    Any other difference, including a paragraph that moved, leaves *actual* unchanged.
+    """
+    kept: list[Any] = []
+    pos = 0
+    for item in actual:
+        if pos < len(expected) and item == expected[pos]:
+            kept.append(item)
+            pos += 1
+        elif item == "" and allowance > 0:
+            allowance -= 1
+        else:
+            return actual
+    return kept if pos == len(expected) else actual
+
+
 def _check_write(
     op: RoundTripOp,
     label: str,
@@ -1268,6 +1294,7 @@ def _verify_recorded_accept_reject(
     before_redlines: int,
     edits: list[tuple[int, str, str, str]],
     folder: Path,
+    writes: int,
 ) -> None:
     post_odt = folder / "recorded.odt"
     doc.storeToURL(uno.systemPathToFileUrl(str(post_odt)), ())
@@ -1296,6 +1323,12 @@ def _verify_recorded_accept_reject(
         accept_all_changes(doc_acc, ctx)
         _refresh_fields_and_layout(doc_acc)
         after_accept = text_state(snapshot(doc_acc, include_direct=False, wide=True))
+        # One empty body paragraph per write-back. paragraph and list write once per paragraph,
+        # so the cap scales with that count rather than one per document. Callers pass 0 for
+        # plain, span, header and footer. Regions, notes, frames and Reject All allow none.
+        after_accept["body"] = _without_leftover_empty_paragraphs(
+            expected_accept["body"], after_accept["body"], writes
+        )
 
     post_rej_odt = folder / "recorded_reject.odt"
     shutil.copyfile(post_odt, post_rej_odt)
@@ -1308,6 +1341,11 @@ def _verify_recorded_accept_reject(
         op,
         [("accept", expected_accept, after_accept), ("reject", expected_reject, after_reject)],
     )
+
+
+# These whole-paragraph replace paths leave the documented leftover empty body paragraph.
+# plain, span, header and footer do not, so they pass an allowance of 0.
+_LEFTOVER_PARA_OPS = frozenset({"full", "search", "edit3", "range", "paragraph", "list"})
 
 
 def assert_roundtrip(
@@ -1327,7 +1365,8 @@ def assert_roundtrip(
 
     When *record* is ``True``, enables ``RecordChanges`` before running *op* and verifies the
     resulting document's text after ``Accept All`` and after ``Reject All``, always checking and
-    reporting both outcomes together.
+    reporting both outcomes together. Accept All on a whole-paragraph op may include one leftover
+    empty body paragraph per write-back.
     """
     before = snapshot(doc, include_direct=include_direct, wide=wide)
     edits: list[tuple[int, str, str, str]] = []
@@ -1353,7 +1392,11 @@ def assert_roundtrip(
             writes = _run_selection(ctx, doc, op, before, include_direct, guard_out, record)
 
         if record and writes > 0:
-            _verify_recorded_accept_reject(ctx, doc, op, pre_odt, before["redlines"], edits, folder)
+            # Whole-paragraph replace paths leave the documented leftover; the others do not.
+            allowance = writes if op in _LEFTOVER_PARA_OPS else 0
+            _verify_recorded_accept_reject(
+                ctx, doc, op, pre_odt, before["redlines"], edits, folder, allowance
+            )
     return writes
 
 

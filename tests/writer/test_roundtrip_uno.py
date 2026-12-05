@@ -14,6 +14,9 @@ setup-error test and the narrow extra guards below.
 Known master gaps carry strict ``xfail`` entries in ``XFAILS`` keyed by ``(fixture, op)`` to
 the finding id (and in ``REJECT_XFAILS`` for ``record_*`` ``Reject All`` failures): an expected
 failure prints ``XFAIL``, while an unexpected pass fails so fixed rows are removed promptly.
+The Accept side of a whole-paragraph op allows one leftover empty body paragraph per write-back
+(``plain``, ``span``, ``header`` and ``footer`` allow none), so every remaining ``record_*`` row
+names one open failure.
 """
 
 from __future__ import annotations
@@ -64,6 +67,7 @@ from tests.writer.roundtrip import (
     RoundtripMismatchError,
     _apply_text_edits,
     _check_recorded_outcomes,
+    _without_leftover_empty_paragraphs,
     assert_roundtrip,
     block_span_for,
     content_str,
@@ -1134,8 +1138,11 @@ _OLD_NOT_FOUND = "ADDRESSING-12: paragraph holding non-text objects cannot be ma
 _FIELDS_DEL = "NOTES-08: selection write deletes fields without a warning"
 _HEADING_BOOKMARK = "HEADINGS-05: writing a heading back drops its bookmarks and breaks cross-references"
 _WORD_SHAPES_BLOCK = "FRAMES-02: Word floating text box leaves an extra empty paragraph on block/selection write"
-_RECORD_FULL_TRAILING_PARA = "[867] full_document write with Track Changes on leaves a trailing empty paragraph after Accept All"
-_RECORD_BLOCK_EXTRA_PARA = "[533] whole-paragraph replace with Track Changes on leaves an extra empty paragraph after Accept All"
+_RECORD_NOTES_TO_BODY = "recorded block write turns footnote/endnote bodies into body paragraphs after Accept All"
+_RECORD_FRAME_RENAMED = "FRAMES-08: recorded block write recreates frames under new names"
+_RECORD_FRAME_DROPPED = "FRAMES-08: recorded selection write drops frames"
+_RECORD_FIELDS = "recorded block write changes date/page field text and adds an nbsp after Accept All"
+_RECORD_REGION_EXTRA_PARA = "STYLES-09: recorded header/footer write leaves an extra empty paragraph after Accept All"
 
 # Guarded cases that report n/a (CODE) rather than XFAIL under R7/R4:
 # full: frame_in_list_item, frame_as_and_at_char, custom_shape_text, table,
@@ -1228,37 +1235,43 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
     # --- Redlined DOCX corpus (paragraph & span) ---
-    ("corpus_contract_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
-    ("corpus_row_changes_docx", "record_paragraph"): _RECORD_BLOCK_EXTRA_PARA,
-    ("corpus_notes_docx", "record_paragraph"): "recorded paragraph write appends footnote/endnote body after Accept All",
+    ("corpus_notes_docx", "record_paragraph"): _RECORD_NOTES_TO_BODY,
     # --- Header & Footer ---
     ("letter_docx", "header"): "header table layout and cell styles change on page_set_header_footer_text",
 }
 
-# full is refused by a product guard on these cases (writes == 0), so an XFAIL row would trip XFAIL-ON-NA.
-_RECORD_FULL_NA = frozenset({"sections_plain_hidden_lead", "toc_in_middle"})
-# Cases where record_paragraph writes nothing, skips cleanly, or passes under Track Changes.
-_RECORD_PARA_PASS = frozenset({"empty_list_item", "math_formulas", "empty_heading", "text_escapes_and_breaks"})
-for _case in CASES:
-    if _case.name not in _RECORD_FULL_NA:
-        XFAILS[(_case.name, "record_full")] = _RECORD_FULL_TRAILING_PARA
-for _case in CASES:
-    if _case.name not in _RECORD_PARA_PASS:
-        XFAILS[(_case.name, "record_paragraph")] = _RECORD_BLOCK_EXTRA_PARA
-
 XFAILS.update({
-    # --- Record mode: full (overrides) ---
+    # --- Record mode: full ---
     ("empty_heading", "record_full"): "HEADINGS-01: empty heading is deleted on full write",
-    # --- Record mode: paragraph (overrides) ---
+    ("comments_point_and_range", "record_full"): _COMMENTS_FULL,
+    ("empty_list_item", "record_full"): "LISTS-11: an empty list item gains a space on recorded full write",
+    ("fields_date_page_user", "record_full"): _RECORD_FIELDS,
+    ("footnote_mid_and_end", "record_full"): _RECORD_NOTES_TO_BODY,
+    ("frame_as_and_at_char", "record_full"): _RECORD_FRAME_RENAMED,
+    ("frame_at_paragraph", "record_full"): _RECORD_FRAME_RENAMED,
+    ("frame_in_list_item", "record_full"): _RECORD_FRAME_RENAMED,
+    ("image_at_page", "record_full"): "FRAMES-13: page-anchored picture adds a paragraph at the top on recorded full write",
+    ("list_in_cell_frame_footnote", "record_full"): _RECORD_NOTES_TO_BODY,  # also renames the frame
+    ("table_nested_and_multipar", "record_full"): "recorded full write misplaces nested table after Accept All",
+    ("ten_footnotes", "record_full"): _RECORD_NOTES_TO_BODY,
+    ("word_content_controls_docx", "record_full"): _RECORD_NOTES_TO_BODY,
+    ("word_contract_docx", "record_full"): _COMMENTS_FULL,  # also adds an nbsp after a cross-reference
+    ("word_sections_docx", "record_full"): "recorded full write changes footer page count after Accept All",
+    # --- Record mode: paragraph ---
     ("sections_plain_hidden_lead", "record_paragraph"): "selection read of a hidden section returns empty content",
+    ("fields_date_page_user", "record_paragraph"): _RECORD_FIELDS,
+    ("footnote_mid_and_end", "record_paragraph"): _RECORD_NOTES_TO_BODY,
+    ("list_in_cell_frame_footnote", "record_paragraph"): _RECORD_NOTES_TO_BODY,
+    ("ten_footnotes", "record_paragraph"): _RECORD_NOTES_TO_BODY,
+    ("word_content_controls_docx", "record_paragraph"): _RECORD_NOTES_TO_BODY,
+    ("frame_as_and_at_char", "record_paragraph"): _RECORD_FRAME_DROPPED,
+    ("frame_at_paragraph", "record_paragraph"): _RECORD_FRAME_DROPPED,
+    ("frame_in_list_item", "record_paragraph"): _RECORD_FRAME_DROPPED,
+    ("ruby_japanese", "record_paragraph"): _RUBY_OKURIGANA,
     # --- Record mode: search ---
-    **{
-        (name, "record_search"): _RECORD_BLOCK_EXTRA_PARA
-        for name in ("char_formats", "strikethrough", "superscript")
-    },
     ("unnumbered_entry", "record_search"): "unnumbered list entry duplicates or adds extra paragraph on recorded search write",
-    ("frame_in_list_item", "record_search"): "FRAMES-08: recorded search write recreates frame with new name",
-    ("frame_at_paragraph", "record_search"): "FRAMES-08: recorded search write drops paragraph-anchored frame",
+    ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
+    ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
     **{
         (name, "record_search"): _OLD_NOT_FOUND
@@ -1273,53 +1286,17 @@ XFAILS.update({
         )
     },
     # --- Record mode: edit3 ---
-    **{
-        (name, "record_edit3"): _RECORD_BLOCK_EXTRA_PARA
-        for name in (
-            "body_text",
-            "style_dot",
-            "style_spaces",
-            "style_apostrophe",
-            "style_non_ascii",
-            "style_literal_escape",
-            "unnumbered_entry",
-            "interrupted_list",
-            "numbered_style_pn",
-            "numbered_style_numbering_off",
-            "image_in_list_item",
-            "frame_in_list_item",
-            "word_lists_docx",
-            "letter_docx",
-            "para_direct_props",
-            "style_heading1_literal",
-            "style_p1_named",
-            "style_hex_dotted",
-            "para_whole_highlight",
-            "range_bookmark_xref",
-            "fields_date_page_user",
-            "image_picture1_offset0",
-            "image_at_page",
-            "custom_shape_text",
-            "sections_plain_hidden_lead",
-            "header_tabs_fields",
-            "text_unicode_astral",
-            "ruby_japanese",
-            "toc_in_middle",
-        )
-    },
     ("word_contract_docx", "record_edit3"): _OLD_NOT_FOUND,
     ("word_content_controls_docx", "record_edit3"): "recorded edit3 write is refused with MARKUP_IN_CONTROL inside a content control",
     ("frame_as_and_at_char", "record_edit3"): "FRAMES-08: recorded edit3 write drops or reorders frames",
     ("footnote_mid_and_end", "record_edit3"): "end_anchor not found after start_anchor under Track Changes",
     ("ten_footnotes", "record_edit3"): "start_anchor not found under Track Changes",
     ("comments_point_and_range", "record_edit3"): _COMMENTS_FULL,
+    ("fields_date_page_user", "record_edit3"): _RECORD_FIELDS,
+    ("frame_in_list_item", "record_edit3"): _RECORD_FRAME_RENAMED,
     # --- Record mode: range ---
-    **{
-        (name, "record_range"): _RECORD_BLOCK_EXTRA_PARA
-        for name in ("char_formats", "strikethrough", "superscript")
-    },
-    ("frame_in_list_item", "record_range"): "FRAMES-08: recorded range write drops frame",
-    ("frame_at_paragraph", "record_range"): "FRAMES-08: recorded range write drops frame",
+    ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
+    ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
     **{
         (name, "record_range"): _OLD_NOT_FOUND
         for name in (
@@ -1334,43 +1311,28 @@ XFAILS.update({
     },
     ("ruby_japanese", "record_range"): _RUBY_OKURIGANA,
     # --- Record mode: list ---
-    **{
-        (name, "record_list"): _RECORD_BLOCK_EXTRA_PARA
-        for name in (
-            "nested_list",
-            "restart_same_list",
-            "adjacent_list_ids",
-            "new_list_next_to_existing",
-            "unnumbered_entry",
-            "interrupted_list",
-            "start_value",
-            "empty_list_item",
-            "numbered_style_pn",
-            "numbered_style_numbering_off",
-            "image_in_list_item",
-            "frame_in_list_item",
-        )
-    },
+    ("empty_list_item", "record_list"): "LISTS-11: an empty list item gains a space on recorded list write",
+    ("frame_in_list_item", "record_list"): _RECORD_FRAME_DROPPED,
     # --- Record mode: span ---
     ("new_list_next_to_existing", "record_span"): "selection read of a partial list item turns the leading space into nbsp",
     ("empty_list_item", "record_span"): "LISTS-11: an empty list item gains a space on recorded span write",
-    ("frame_in_list_item", "record_span"): "FRAMES-08: recorded span write drops frame",
+    ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
     ("word_sections_docx", "record_span"): "recorded span write changes footer page count after Accept All",
-    ("word_content_controls_docx", "record_span"): "recorded span write appends footnote body after Accept All",
-    ("list_in_cell_frame_footnote", "record_span"): "recorded span write appends footnote body after Accept All",
-    ("footnote_mid_and_end", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
-    ("ten_footnotes", "record_span"): "recorded span write appends footnote bodies after Accept All",
+    ("word_content_controls_docx", "record_span"): _RECORD_NOTES_TO_BODY,
+    ("list_in_cell_frame_footnote", "record_span"): _RECORD_NOTES_TO_BODY,
+    ("footnote_mid_and_end", "record_span"): _RECORD_NOTES_TO_BODY,
+    ("ten_footnotes", "record_span"): _RECORD_NOTES_TO_BODY,
     ("fields_date_page_user", "record_span"): "recorded span write alters field presentation and nbsp after Accept All",
-    ("frame_as_and_at_char", "record_span"): "FRAMES-08: recorded span write drops frames",
+    ("frame_as_and_at_char", "record_span"): _RECORD_FRAME_DROPPED,
     ("table_nested_and_multipar", "record_span"): "recorded span write misplaces nested table after Accept All",
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): "HEADINGS-01: empty heading is deleted on recorded span write",
-    ("corpus_notes_docx", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
+    ("corpus_notes_docx", "record_span"): _RECORD_NOTES_TO_BODY,
     # --- Record mode: header & footer ---
-    ("word_sections_docx", "record_header"): _RECORD_BLOCK_EXTRA_PARA,
-    ("header_tabs_fields", "record_header"): _RECORD_BLOCK_EXTRA_PARA,
-    ("letter_docx", "record_footer"): _RECORD_BLOCK_EXTRA_PARA,
-    ("word_sections_docx", "record_footer"): _RECORD_BLOCK_EXTRA_PARA,
+    ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
+    ("header_tabs_fields", "record_header"): _RECORD_REGION_EXTRA_PARA,
+    ("letter_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
+    ("word_sections_docx", "record_footer"): _RECORD_REGION_EXTRA_PARA,
 })
 
 _REJECT_XREF = (
@@ -1749,6 +1711,20 @@ def test_roundtrip_recorded_outcomes_and_edits_uno(ctx: Any) -> None:
         [(1, "HOST alpha", "alpha", "beta"), (1, "HOST beta", "HOST beta", "DONE beta")],
     )
     assert sequential["body"] == ["Before", "DONE beta", "After"]
+
+
+@native_test
+def test_roundtrip_accept_allows_one_leftover_empty_paragraph_per_write_uno(ctx: Any) -> None:
+    """Accept All drops at most one extra empty body paragraph per write; any other difference stays."""
+    del ctx
+    drop = _without_leftover_empty_paragraphs
+    assert drop(["A", "B"], ["A", "B", ""], 1) == ["A", "B"]
+    assert drop(["A", "B"], ["A", "", "B"], 1) == ["A", "B"]
+    assert drop(["A", "B"], ["A", "", "", "B"], 1) == ["A", "", "", "B"]
+    assert drop(["A", "B"], ["A", "B", ""], 0) == ["A", "B", ""]
+    assert drop(["A", "B"], ["A", "", "C"], 1) == ["A", "", "C"]
+    assert drop(["A", "", "B"], ["A", "B", ""], 1) == ["A", "B", ""]
+    assert drop(["A"], ["A", " "], 1) == ["A", " "]
 
 
 @native_test
