@@ -54,6 +54,8 @@ _T = TypeVar("_T")
 PARAGRAPH_SERVICE = "com.sun.star.text.Paragraph"
 _DRAW_SHAPE_SERVICE = "com.sun.star.drawing.Shape"
 TEXT_TABLE_SERVICE = "com.sun.star.text.TextTable"
+# Check-box and drop-down form fields. Portion text expands them; the ASCII writer drops them.
+_FORM_FIELDMARK_SERVICE = "com.sun.star.text.FormFieldmark"
 # uno_read default where None is a real UNO result.
 FAILED: Any = object()
 
@@ -1047,21 +1049,52 @@ class TrackedDeletions:
 
     def __init__(self, doc: Any) -> None:
         self._runs: list[list[tuple[Any, Any, Any]]] = []
+        # False until every redline has been read. hidden_widths refuses an incomplete scan,
+        # because a skipped deletion's characters would be counted as visible text.
+        self._complete: bool = False
+        missed: Any = object()
+
+        def read(fn: Any) -> Any:
+            box: list[Any] = []
+
+            def _run() -> bool:
+                box.append(fn())
+                return True
+
+            if not uno_read(_run, False):
+                return missed
+            return box[0]
+
         redlines = uno_read(lambda: doc.getRedlines(), None)
-        if redlines is None or not uno_read(lambda: redlines.hasElements(), False):
+        if redlines is None:
+            return
+        has_elements = read(lambda: redlines.hasElements())
+        if has_elements is missed:
+            return
+        if not has_elements:
+            self._complete = True
             return
         # Every redline stays referenced until the scan ends (see held_redlines).
-        items: list[Any] = uno_read(lambda: held_redlines(redlines), [])
+        items = read(lambda: held_redlines(redlines))
+        if items is missed:
+            return
+        complete = True
         for rl in items:
-            if uno_read(lambda: str(rl.getPropertyValue("RedlineType")), None) != "Delete":
+            kind = read(lambda: str(rl.getPropertyValue("RedlineType")))
+            if kind is missed:
+                complete = False
+                continue
+            if kind != "Delete":
                 continue
             bounds = uno_read(lambda: redline_bounds(rl), None)
             if bounds is None or bounds[0] is None:
+                complete = False
                 continue
             if self._runs and _sorts_after(self._runs[-1], bounds):
                 self._runs[-1].append(bounds)
             else:
                 self._runs.append([bounds])
+        self._complete = complete
 
     def __bool__(self) -> bool:
         return bool(self._runs)
@@ -1091,6 +1124,14 @@ class TrackedDeletions:
             if lo < len(run):
                 yield text, run[lo][1]
 
+    def _covering_start(self, position: Any) -> Any | None:
+        """Start of the pending deletion that contains *position*, or None."""
+        for text, start in self._first_ending_after(position):
+            # Half-open [start, end): the end marker sits at end and has already been passed.
+            if uno_read(lambda: text.compareRegionStarts(start, position) >= 0, False, object_type="TextRange"):
+                return start
+        return None
+
     def state_at(self, text_range: Any) -> DeletionState:
         """Return ``DeletionState`` at the start of *text_range* (XText, cursor, paragraph, or table)."""
         if not self._runs:
@@ -1114,11 +1155,7 @@ class TrackedDeletions:
         position = uno_read(lambda: point.getStart(), None, object_type="TextRange")
         if position is None:
             return DeletionState()
-        for text, start in self._first_ending_after(position):
-            # Half-open [start, end): the end marker sits at end and has already been passed.
-            if uno_read(lambda: text.compareRegionStarts(start, position) >= 0, False, object_type="TextRange"):
-                return DeletionState(in_delete=True)
-        return DeletionState()
+        return DeletionState(in_delete=self._covering_start(position) is not None)
 
     def visible_text(self, text_range: Any, *, merge_deleted_breaks: bool = False) -> str:
         """Visible text of *text_range*: a whole ``XText`` or any range inside one.
@@ -1182,6 +1219,56 @@ class TrackedDeletions:
             uno_read(lambda: text.compareRegionStarts(start, last) == 1, False, object_type="TextRange")
             for text, start in self._first_ending_after(first)
         )
+
+    def hidden_widths(self, body: Any) -> list[tuple[Any, int]] | None:
+        """``(end, hidden)`` for every pending deletion in *body*, or None when one cannot be placed there.
+
+        Deleted paragraph breaks stay empty slots in ``_body_blocks``, so *hidden* is the raw
+        length minus one per break inside the deletion. The raw text includes the deleted
+        characters because ``SwUnoCursorHelper::GetTextFromPam`` (``unoobj.cxx``) writes through
+        the ASCII writer with no layout. A deletion in a cell, frame, or header, one whose
+        span contains a table, or one whose start is not a text node, cannot be placed in the
+        body lead: its raw text is not that empty slot. None also when the scan did not
+        read every redline, because a skipped deletion's characters would be counted as
+        visible text.
+        """
+        if not self._complete:
+            return None
+        widths: list[tuple[Any, int]] = []
+        for run in self._runs:
+            for text, start, end in run:
+                if not uno_same(text, body):
+                    return None
+                # createXTextCursorByRangeImpl rejects a point that is not a text node
+                # (SwXBodyText, unotext.cxx). A deletion that starts on a table is the table
+                # anchor, an SwXTextRange on the table node (SwXTextRange::SwXTextRange,
+                # unoobj2.cxx); a section start stays an SwXTextSection (unoredline.cxx).
+                point = start
+                cursor = uno_read(lambda: body.createTextCursorByRange(point), None)
+                if cursor is None:
+                    return None
+                cursor.gotoRange(end, True)
+                elems = list(iter_elements(cursor.createEnumeration()))
+                if any(is_text_table(el) for el in elems):
+                    return None
+                raw = len(normalize_linebreaks(cursor.getString()))
+                widths.append((end, raw - max(0, len(elems) - 1)))
+        return widths
+
+    def joining_start(self, text: Any, para_start: Any) -> Any | None:
+        """Start of the pending deletion covering the point just before *para_start*, or None.
+
+        The walk then enters this paragraph inside that deletion
+        (``DeletionState.begin_paragraph``). ``state_at(para_start)`` alone misses a deletion
+        that ends exactly at the paragraph start: the end marker has already been passed, so
+        the point just before *para_start* is the one still inside it.
+        """
+        if not self._runs:
+            return None
+        back = text.createTextCursorByRange(para_start)
+        if not back.goLeft(1, False):
+            return None
+        return self._covering_start(back.getStart())
 
     def text_of(self, text_range: Any) -> str:
         """Text of *text_range*: ``getString()`` unless a pending deletion strikes part of it,
@@ -1711,6 +1798,42 @@ def _body_blocks(model: Any, body: Any) -> Iterator[VisibleBlock]:
         start = block.end + 1
 
 
+def body_lead_widths(model: Any, body: Any, deletions: TrackedDeletions) -> list[tuple[Any, int]] | None:
+    """Hidden widths for a one-call body lead, or None when that lead would disagree with ``_body_blocks``.
+
+    None when the body is empty or starts with a table (``SwXBodyText::CreateTextCursor``
+    skips a leading table, ``unotext.cxx``, and so does ``SwXTextCursor::gotoStart``,
+    ``unoobj.cxx``), or when any text field is a check-box or drop-down form field.
+    ``ModelToViewHelper`` expands those in portion text (``getNoTextFieldmarksIn``,
+    ``modeltoviewhelper.cxx``) while the ASCII writer drops ``CH_TXT_ATR_FORMELEMENT``
+    (``OutASC_SwTextNode``, ``ascatr.cxx``). ``getTextFields()`` lists every fieldmark,
+    including ones in a header (``SwXFieldEnumeration``, ``unofield.cxx``;
+    ``SwXFieldmark::getSupportedServiceNames``, ``unobkm.cxx``).
+    """
+    first = next(iter_elements(body.createEnumeration()), None)
+    if first is None or is_text_table(first):
+        return None
+    fields = model.getTextFields().createEnumeration()
+    if any(supports_service(field, _FORM_FIELDMARK_SERVICE) for field in iter_elements(fields)):
+        return None
+    return deletions.hidden_widths(body)
+
+
+def visible_lead_length(body: Any, point: Any, widths: Sequence[tuple[Any, int]]) -> int:
+    """Visible characters from the body start through *point*.
+
+    Measured from ``createTextCursor()`` rather than ``gotoStart``, because ``gotoStart``
+    skips a leading hidden section (``SwXTextCursor::gotoStart``, ``unoobj.cxx``). Each
+    deletion in *widths* that ends at or before *point* is subtracted, which leaves the
+    empty slots ``_body_blocks`` keeps for deleted paragraph breaks.
+    """
+    lead = body.createTextCursor()
+    lead.gotoRange(point, True)
+    counted = len(normalize_linebreaks(lead.getString()))
+    hidden = sum(width for end, width in widths if body.compareRegionStarts(end, point) >= 0)
+    return counted - hidden
+
+
 class VisibleBodyRange(NamedTuple):
     cursor: Any
     start: int
@@ -1796,12 +1919,27 @@ def get_document_length(model: Any) -> int:
 
     Pending tracked deletions are hidden, paragraph breaks are counted, and fields /
     footnote numbers are measured as shown (matching ``get_content`` ``document_length``
-    and ``read_visible_body``).
+    and ``read_visible_body``). When the body does not start with a table, no check-box
+    or drop-down form field is present, every pending deletion lies in the body
+    without covering a table, and every redline was read, the length is one ``getString()``
+    from the body start minus those deletions' hidden widths. Otherwise it is
+    ``len(read_visible_body(model)[0])``.
+    Disposal still propagates; any other UNO failure still returns 0.
     """
     if model is None:
         return 0
     try:
         if _doc_type.get_document_type(model) == _doc_type.DocumentType.WRITER:
+            body = uno_call(model.getText, "Get document text")
+            widths = uno_call(
+                lambda: body_lead_widths(model, body, TrackedDeletions(model)),
+                "Check document length shortcut",
+            )
+            if widths is not None:
+                return uno_call(
+                    lambda: visible_lead_length(body, body.getEnd(), widths),
+                    "Measure document length",
+                )
             return len(read_visible_body(model)[0])
         return 0
     except UnoObjectError:
