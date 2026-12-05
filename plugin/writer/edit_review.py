@@ -86,12 +86,8 @@ from plugin.writer import html_import_styles
 from plugin.writer import review_authors
 from plugin.writer import review_scan as _review_scan
 from plugin.writer.search import project_lenient_replacement
-from plugin.writer.html_import import (
-    char_before_range,
-    normalize_replaced_nbsp,
-    replace_preserving_format,
-    whole_replace_keeps_formatting,
-)
+from plugin.writer.format_preserving_replace import replace_preserving_format, whole_replace_keeps_formatting
+from plugin.writer.html_import import char_before_range, normalize_replaced_nbsp
 from plugin.writer.record_changes import (
     INSERT_DELETE_REDLINES,
     is_recording_changes,

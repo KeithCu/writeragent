@@ -620,7 +620,7 @@ class ApplyDocumentContent(ToolBase):
         ``insertDocumentFromURL``. This is what all of the `insert_*` helpers
         use.
       - *Format‑preserving path* (plain text): for small textual corrections
-        we avoid HTML entirely and call `html_import.replace_preserving_format`,
+        we avoid HTML entirely and call `format_preserving_replace.replace_preserving_format`,
         which mutates characters in place so existing character‑level styling
         (bold, colors, background fills, etc.) is preserved even when the
         replacement text length differs.

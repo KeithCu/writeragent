@@ -13,7 +13,7 @@ from plugin.doc.text_helpers import TrackedDeletions
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import native_writer_tool_context, with_native_doc
-from plugin.writer import html_import, review_authors
+from plugin.writer import format_preserving_replace, review_authors
 from plugin.writer.apply_document_content import FOLDED_EDIT_NOTE, ApplyDocumentContent
 from plugin.writer.edit_review import EditReviewSession
 from plugin.writer.inline_review import ResolveStatus, resolve_agent_change
@@ -158,7 +158,7 @@ def test_replace_inside_own_pending_insertion_registers_no_change_uno(ctx: Any, 
         session = EditReviewSession(doc, ctx, enabled=True)
         with session:
             session.record_mutation(
-                lambda: html_import.replace_preserving_format(doc, find_first(doc, "agent"), "AGENT", in_undo_context=True)
+                lambda: format_preserving_replace.replace_preserving_format(doc, find_first(doc, "agent"), "AGENT", in_undo_context=True)
             )
     assert session.changes == []
     assert "Beta two inserted AGENT words." in body_texts(doc.getText())

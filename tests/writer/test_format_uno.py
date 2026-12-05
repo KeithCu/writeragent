@@ -17,10 +17,8 @@
 from plugin.doc.text_helpers import normalize_linebreaks as _normalize
 from plugin.framework.uno_context import enum_has_more
 from plugin.writer.html_export import document_to_content
-from plugin.writer.html_import import (
-    insert_content_at_position as _insert_content_at_position,
-    replace_preserving_format as _replace_text_preserving_format,
-)
+from plugin.writer.format_preserving_replace import replace_preserving_format as _replace_text_preserving_format
+from plugin.writer.html_import import insert_content_at_position as _insert_content_at_position
 from plugin.writer.search import find_text_ranges
 from tests.writer.doc_builders import body_paragraphs
 from tests.writer.roundtrip import roundtrip

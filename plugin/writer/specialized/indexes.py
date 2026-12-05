@@ -48,7 +48,8 @@ from plugin.writer.edit_review import (
     next_agent_edit_undo_title,
 )
 from plugin.writer.streamed_edit import range_has_redline
-from plugin.writer.html_import import content_has_markup, replace_preserving_format
+from plugin.writer.format_preserving_replace import replace_preserving_format
+from plugin.writer.html_import import content_has_markup
 from plugin.writer.hyperlink_fixup import (
     LINK_STYLE_PROPS,
     capture_outline_hyperlinks,

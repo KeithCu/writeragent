@@ -36,6 +36,32 @@ def bookmark_service() -> BookmarkService:
     return BookmarkService(SimpleNamespace(document=DocumentService()))
 
 
+def clear_bookmarks(doc: Any) -> None:
+    """Remove every bookmark on *doc*."""
+    bms = doc.getBookmarks()
+    for name in list(bms.getElementNames()):
+        bms.getByName(name).dispose()
+
+
+def bookmark_offset(doc: Any, name: str = "BM") -> int:
+    """Return how many characters lie before bookmark *name*."""
+    text = doc.getText()
+    bm_anchor = doc.getBookmarks().getByName(name).getAnchor()
+    cur = text.createTextCursor()
+    cur.gotoStart(False)
+    cur.gotoRange(bm_anchor.getStart(), True)
+    return len(cur.getString())
+
+
+def add_range_bookmark(doc: Any, target_text: Any, start: Any, end: Any, name: str) -> None:
+    """Insert a range bookmark named *name* covering *start* through *end*."""
+    cur = target_text.createTextCursorByRange(start)
+    cur.gotoRange(end, True)
+    mark = doc.createInstance("com.sun.star.text.Bookmark")
+    mark.setName(name)
+    target_text.insertTextContent(cur, mark, True)
+
+
 def reset_body(doc: Any, ctx: Any, *paragraphs: str) -> None:
     """Stop recording, replace the body with *paragraphs*, then accept the redlines still listed."""
     text = doc.getText()

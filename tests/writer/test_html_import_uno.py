@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import tempfile
-import zipfile
 from typing import Any
 
 import uno  # noqa: F401
@@ -27,11 +26,12 @@ from plugin.tests.testing_utils import (
 )
 from tests.writer.doc_builders import (
     accept_all_changes,
+    add_range_bookmark,
     body_paragraphs,
     body_shape,
     body_texts,
+    clear_bookmarks,
     list_redline_types,
-    list_redlines,
     reject_all_changes,
     reset_body,
     review_mode,
@@ -3884,156 +3884,6 @@ def test_whole_paragraph_single_item_ul_keeps_bullet_layout_uno(ctx: Any, doc: A
 
 @native_test
 @with_native_doc("writer", reuse=False)
-@roundtrip
-def test_replace_preserving_format_edges_fields_links_and_other_author_uno(ctx: Any, doc: Any) -> None:
-    """replace_preserving_format keeps adjacent fields, bold/links, and other-author redlines at run edges."""
-    from plugin.writer import review_authors
-    from plugin.writer.html_import import replace_preserving_format
-
-    def _read_lo_author() -> tuple[str, str]:
-        cp = ctx.ServiceManager.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
-        prop = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
-        prop.Name = "nodepath"
-        prop.Value = "/org.openoffice.UserProfile/Data"
-        acc = cp.createInstanceWithArguments("com.sun.star.configuration.ConfigurationAccess", (prop,))
-        return str(acc.getPropertyValue("givenname") or ""), str(acc.getPropertyValue("sn") or "")
-
-    def _restore_lo_author(given: str, sn: str) -> None:
-        cp = ctx.ServiceManager.createInstanceWithContext("com.sun.star.configuration.ConfigurationProvider", ctx)
-        prop = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
-        prop.Name = "nodepath"
-        prop.Value = "/org.openoffice.UserProfile/Data"
-        upd = cp.createInstanceWithArguments("com.sun.star.configuration.ConfigurationUpdateAccess", (prop,))
-        upd.setPropertyValue("givenname", given)
-        upd.setPropertyValue("sn", sn)
-        upd.commitChanges()
-
-    def _portions(para: Any) -> list[tuple[str, str, float, str]]:
-        out = []
-        enum = para.createEnumeration()
-        while enum_has_more(enum):
-            pt = enum.nextElement()
-            kind = str(pt.getPropertyValue("TextPortionType") or "")
-            if kind == "Redline":
-                continue
-            out.append((
-                kind,
-                pt.getString(),
-                float(pt.getPropertyValue("CharWeight")),
-                str(pt.getPropertyValue("HyperLinkURL") or ""),
-            ))
-        return out
-
-    prev_given, prev_sn = _read_lo_author()
-    try:
-        # 1. Fields directly at start and end edges of a bold + linked target
-        for recording in (False, True):
-            for mode in (("off",) if not recording else ("accept", "reject")):
-                doc.setPropertyValue("RecordChanges", False)
-                text = doc.getText()
-                text.setString("")
-                cur = text.createTextCursor()
-                f1 = doc.createInstance("com.sun.star.text.textfield.DateTime")
-                text.insertTextContent(cur, f1, False)
-                text.insertString(cur, "click here", False)
-                lcur = text.createTextCursorByRange(cur.getEnd())
-                lcur.goLeft(len("click here"), True)
-                lcur.setPropertyValue("CharWeight", 150.0)
-                lcur.setPropertyValue("HyperLinkURL", "https://example.com/target")
-                f2 = doc.createInstance("com.sun.star.text.textfield.DateTime")
-                text.insertTextContent(cur, f2, False)
-
-                rng = text.createTextCursor()
-                rng.gotoStart(False)
-                rng.goRight(1, False)  # directly after start field
-                rng.goRight(len("click here"), True)
-                doc.setPropertyValue("RecordChanges", recording)
-                replace_preserving_format(doc, rng, "tap now", in_undo_context=False)
-
-                if mode == "accept":
-                    accept_all_changes(doc, ctx)
-                elif mode == "reject":
-                    reject_all_changes(doc, ctx)
-
-                pts = _portions(body_paragraphs(doc.getText())[0])
-                assert pts[0][0] == "TextField" and pts[-1][0] == "TextField", (mode, pts)
-                expected_text = "click here" if mode == "reject" else "tap now"
-                mid = [p for p in pts if p[0] == "Text"]
-                assert "".join(p[1] for p in mid) == expected_text, (mode, pts)
-                assert all(p[2] == 150.0 and p[3] == "https://example.com/target" for p in mid), (mode, pts)
-
-        # 2. Another author's insertion & deletion at start and end edges of bold + linked target
-        for mode in ("off", "accept", "reject"):
-            doc.setPropertyValue("RecordChanges", False)
-            text = doc.getText()
-            text.setString("")
-            cur = text.createTextCursor()
-            text.insertString(cur, "alpha ", False)
-            review_authors.set_office_author(ctx, "Alice")
-            doc.setPropertyValue("RecordChanges", True)
-            text.insertString(cur, "ADDED", False)
-            doc.setPropertyValue("RecordChanges", False)
-            text.insertString(cur, "DEL1", False)
-            dcur1 = text.createTextCursorByRange(cur.getEnd())
-            dcur1.goLeft(4, True)
-            doc.setPropertyValue("RecordChanges", True)
-            dcur1.setString("")
-            doc.setPropertyValue("RecordChanges", False)
-
-            cur.gotoEnd(False)
-            text.insertString(cur, "old words", False)
-            tcur = text.createTextCursorByRange(cur.getEnd())
-            tcur.goLeft(len("old words"), True)
-            tcur.setPropertyValue("CharWeight", 150.0)
-            tcur.setPropertyValue("HyperLinkURL", "https://example.com/clause")
-
-            doc.setPropertyValue("RecordChanges", True)
-            text.insertString(cur, "TAIL", False)
-            doc.setPropertyValue("RecordChanges", False)
-            text.insertString(cur, "DEL2", False)
-            dcur2 = text.createTextCursorByRange(cur.getEnd())
-            dcur2.goLeft(4, True)
-            doc.setPropertyValue("RecordChanges", True)
-            dcur2.setString("")
-            doc.setPropertyValue("RecordChanges", False)
-            text.insertString(cur, " omega", False)
-
-            review_authors.set_office_author(ctx, "Bob")
-            doc.setPropertyValue("RecordChanges", mode != "off")
-            rng = text.createTextCursor()
-            rng.gotoStart(False)
-            rng.goRight(len("alpha ADDEDDEL1"), False)
-            rng.goRight(len("old words"), True)
-            assert rng.getString() == "old words", repr(rng.getString())
-            replace_preserving_format(doc, rng, "ZZ", in_undo_context=False)
-
-            authors = [r["RedlineAuthor"] for r in list_redlines(doc)]
-            assert authors.count("Alice") == 4, (mode, authors)
-            if mode == "off":
-                assert "Bob" not in authors, authors
-                zz = [p for p in _portions(body_paragraphs(doc.getText())[0]) if p[1] == "ZZ"]
-                assert zz and zz[0][2] == 150.0 and zz[0][3] == "https://example.com/clause", zz
-                accept_all_changes(doc, ctx)
-                assert text.getString() == "alpha ADDEDZZTAIL omega"
-            elif mode == "accept":
-                assert "Bob" in authors, authors
-                accept_all_changes(doc, ctx)
-                assert text.getString() == "alpha ADDEDZZTAIL omega"
-                zz = [p for p in _portions(body_paragraphs(doc.getText())[0]) if p[1] == "ZZ"]
-                assert zz and zz[0][2] == 150.0 and zz[0][3] == "https://example.com/clause", zz
-            else:
-                assert "Bob" in authors, authors
-                reject_all_changes(doc, ctx)
-                assert text.getString() == "alpha DEL1old wordsDEL2 omega"
-                ow = [p for p in _portions(body_paragraphs(doc.getText())[0]) if p[1] == "old words"]
-                assert ow and ow[0][2] == 150.0 and ow[0][3] == "https://example.com/clause", ow
-    finally:
-        _restore_lo_author(prev_given, prev_sn)
-        doc.setPropertyValue("RecordChanges", False)
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
 def test_block_insert_on_empty_paragraph_preserves_page_break_and_bookmark_uno(ctx: Any, doc: Any) -> None:
     """Block insert (<p> or <table>) on an empty paragraph preserves page break, page style, and bookmark."""
     from plugin.writer.html_import import insert_content_at_position
@@ -5356,588 +5206,6 @@ def test_plain_replace_across_comment_keeps_alignment_and_comment_uno(ctx: Any, 
     assert _annotation_count() == 1
 
 
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_plain_replace_names_content_control_past_comment_uno(ctx: Any, doc: Any) -> None:
-    """When portion text diverges from range text, the error names ContentControl rather than an earlier comment."""
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import replace_preserving_format
-
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString("Lead  mid CTRL tail")
-
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.goRight(len("Lead "), False)
-    ann = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    ann.setPropertyValue("Author", "Reviewer")
-    ann.setPropertyValue("Content", "Earlier comment")
-    text.insertTextContent(cur, ann, False)
-
-    sel = text.createTextCursor()
-    sel.gotoStart(False)
-    sel.goRight(len("Lead  mid "), False)
-    sel.goRight(len("CTRL"), True)
-    cc = doc.createInstance("com.sun.star.text.ContentControl")
-    text.insertTextContent(sel, cc, True)
-
-    span = text.createTextCursor()
-    span.gotoStart(False)
-    span.gotoEnd(True)
-    try:
-        replace_preserving_format(doc, span, span.getString().replace("tail", "end"))
-    except ToolExecutionError as exc:
-        assert exc.code == "OBJECT_IN_REPLACE_RANGE", exc
-        assert "ContentControl" in str(exc), exc
-        assert "Annotation" not in str(exc), exc
-    else:
-        raise AssertionError("expected OBJECT_IN_REPLACE_RANGE for ContentControl")
-    assert body_texts(text) == ["Lead  mid CTRL tail"]
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_plain_replace_multi_paragraph_preserves_breaks_styles_and_objects_uno(ctx: Any, doc: Any) -> None:
-    """Plain multi-paragraph replace keeps paragraph breaks, styles, fields, and 2-digit footnotes."""
-    from plugin.doc.text_helpers import iter_elements
-    from plugin.writer.apply_document_content import ApplyDocumentContent
-
-    tctx = native_writer_tool_context(doc, ctx)
-    tool = ApplyDocumentContent()
-
-    def _seed_styled_paras() -> None:
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        lines = [
-            ("First clause ends here.", None),
-            ("Second clause starts here.", "Heading 2"),
-            ("Third clause.", None),
-            ("Tail.", None),
-        ]
-        for idx, (line, style) in enumerate(lines):
-            if idx:
-                text.insertControlCharacter(cur, 0, False)
-            if style:
-                cur.setPropertyValue("ParaStyleName", style)
-            else:
-                cur.setPropertyValue("ParaStyleName", "Standard")
-            text.insertString(cur, line, False)
-
-    old3 = "First clause ends here.\nSecond clause starts here.\nThird clause."
-
-    # Middle paragraph grows: paragraph count and Heading 2 style stay intact.
-    _seed_styled_paras()
-    res = tool.execute(tctx, target="search", old_content=old3, content=old3.replace("starts", "commences"))
-    assert res.get("status") == "ok", res
-    paras = body_paragraphs(doc.getText())
-    assert [p.getString() for p in paras] == [
-        "First clause ends here.",
-        "Second clause commences here.",
-        "Third clause.",
-        "Tail.",
-    ]
-    assert paras[1].getPropertyValue("ParaStyleName") == "Heading 2"
-
-    # First paragraph shrinks: all 4 paragraphs and Heading 2 style stay intact.
-    _seed_styled_paras()
-    res = tool.execute(tctx, target="search", old_content=old3, content=old3.replace("ends here", "ends"))
-    assert res.get("status") == "ok", res
-    paras = body_paragraphs(doc.getText())
-    assert [p.getString() for p in paras] == [
-        "First clause ends.",
-        "Second clause starts here.",
-        "Third clause.",
-        "Tail.",
-    ]
-    assert paras[1].getPropertyValue("ParaStyleName") == "Heading 2"
-
-    # List content form with length change.
-    _seed_styled_paras()
-    res = tool.execute(
-        tctx,
-        target="search",
-        old_content=old3,
-        content=["First clause ends here.", "Second clause commences here.", "Third clause."],
-    )
-    assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == [
-        "First clause ends here.",
-        "Second clause commences here.",
-        "Third clause.",
-        "Tail.",
-    ]
-
-    # Paragraph-count changes produce real paragraphs rather than manual line breaks.
-    _seed_styled_paras()
-    res = tool.execute(
-        tctx,
-        target="search",
-        old_content="First clause ends here.\nSecond clause starts here.",
-        content="Combined first and second.",
-    )
-    assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == ["Combined first and second.", "Third clause.", "Tail."]
-
-    _seed_styled_paras()
-    res = tool.execute(
-        tctx,
-        target="search",
-        old_content="First clause ends here.\nSecond clause starts here.",
-        content="First clause ends here.\nInserted clause.\nSecond clause starts here.",
-    )
-    assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == [
-        "First clause ends here.",
-        "Inserted clause.",
-        "Second clause starts here.",
-        "Third clause.",
-        "Tail.",
-    ]
-
-    # Dropping a Heading 2 while editing the following Body keeps Body style on the body text.
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString("")
-    cur = text.createTextCursor()
-    for idx, (line, style) in enumerate(
-        [("Intro.", "Standard"), ("Scope", "Heading 2"), ("This applies to X.", "Standard")]
-    ):
-        if idx:
-            text.insertControlCharacter(cur, 0, False)
-        cur.setPropertyValue("ParaStyleName", style)
-        text.insertString(cur, line, False)
-    res = tool.execute(
-        tctx,
-        target="search",
-        old_content="Intro.\nScope\nThis applies to X.",
-        content="Intro.\nThis applies to Y.",
-    )
-    assert res.get("status") == "ok", res
-    paras = body_paragraphs(doc.getText())
-    assert [(p.getString(), p.getPropertyValue("ParaStyleName")) for p in paras] == [
-        ("Intro.", "Standard"),
-        ("This applies to Y.", "Standard"),
-    ]
-
-    # Equal paragraph count with a dropped Heading 2 keeps Standard style on the shifted body text.
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString("")
-    cur = text.createTextCursor()
-    for idx, (line, style) in enumerate(
-        [("Intro.", "Standard"), ("Scope", "Heading 2"), ("Body.", "Standard"), ("Tail.", "Standard")]
-    ):
-        if idx:
-            text.insertControlCharacter(cur, 0, False)
-        cur.setPropertyValue("ParaStyleName", style)
-        text.insertString(cur, line, False)
-    res = tool.execute(
-        tctx,
-        target="search",
-        old_content="Intro.\nScope\nBody.\nTail.",
-        content="Intro.\nBody.\nAppendix.\nTail.",
-    )
-    assert res.get("status") == "ok", res
-    paras = body_paragraphs(doc.getText())
-    assert [(p.getString(), p.getPropertyValue("ParaStyleName")) for p in paras] == [
-        ("Intro.", "Standard"),
-        ("Body.", "Standard"),
-        ("Appendix.", "Standard"),
-        ("Tail.", "Standard"),
-    ]
-
-    # Address block with soft break (Shift+Enter) followed by merged body paragraphs succeeds;
-    # changing line count inside the soft-break paragraph refuses with AMBIGUOUS_LINE_BREAK.
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import replace_preserving_format
-
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString("")
-    cur = text.createTextCursor()
-    text.insertString(cur, "Acme Ltd", False)
-    text.insertControlCharacter(cur, 1, False)  # LINE_BREAK
-    text.insertString(cur, "1 Main St", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "Body one.", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "Body two.", False)
-    span = text.createTextCursor()
-    span.gotoStart(False)
-    span.gotoEnd(True)
-    assert replace_preserving_format(doc, span, "Acme Ltd\n1 Main St\nMerged body.") is True
-    assert body_texts(doc.getText()) == ["Acme Ltd\n1 Main St", "Merged body."]
-
-    span2 = text.createTextCursor()
-    span2.gotoStart(False)
-    span2.gotoEnd(True)
-    try:
-        replace_preserving_format(doc, span2, "Beta Ltd\nMerged body.")
-    except ToolExecutionError as exc:
-        assert exc.code == "AMBIGUOUS_LINE_BREAK", exc
-        assert "manual line break" in str(exc), exc
-    else:
-        raise AssertionError("expected AMBIGUOUS_LINE_BREAK for soft-break line-count change")
-    assert body_texts(doc.getText()) == ["Acme Ltd\n1 Main St", "Merged body."]
-
-    # Multi-paragraph range with a User field in paragraph 2: edit after and before field.
-    def _seed_field_chain() -> None:
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString("")
-        cur = text.createTextCursor()
-        text.insertString(cur, "Intro paragraph.", False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertString(cur, "The Supplier shall deliver the Goods under Clause ", False)
-        master_name = "com.sun.star.text.fieldmaster.User.ClauseRefR2"
-        masters = doc.getTextFieldMasters()
-        master = masters.getByName(master_name) if masters.hasByName(master_name) else doc.createInstance(
-            "com.sun.star.text.fieldmaster.User"
-        )
-        if not masters.hasByName(master_name):
-            master.setPropertyValue("Name", "ClauseRefR2")
-        master.setPropertyValue("Content", "12.3")
-        fld = doc.createInstance("com.sun.star.text.textfield.User")
-        fld.attachTextFieldMaster(master)
-        text.insertTextContent(cur, fld, False)
-        text.insertString(cur, " within ten days.", False)
-        text.insertControlCharacter(cur, 0, False)
-        text.insertString(cur, "Closing paragraph.", False)
-
-    old_f = "Intro paragraph.\nThe Supplier shall deliver the Goods under Clause 12.3 within ten days."
-    _seed_field_chain()
-    res = tool.execute(tctx, target="search", old_content=old_f, content=old_f.replace("ten", "thirty"))
-    assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == [
-        "Intro paragraph.",
-        "The Supplier shall deliver the Goods under Clause 12.3 within thirty days.",
-        "Closing paragraph.",
-    ]
-    assert sum(1 for _ in iter_elements(doc.getTextFields().createEnumeration())) == 1
-
-    _seed_field_chain()
-    res = tool.execute(
-        tctx, target="search", old_content=old_f, content=old_f.replace("shall deliver", "shall promptly deliver")
-    )
-    assert res.get("status") == "ok", res
-    assert body_texts(doc.getText()) == [
-        "Intro paragraph.",
-        "The Supplier shall promptly deliver the Goods under Clause 12.3 within ten days.",
-        "Closing paragraph.",
-    ]
-    assert sum(1 for _ in iter_elements(doc.getTextFields().createEnumeration())) == 1
-
-    # Regex across the field refuses naming TextField without deleting the field or later text.
-    _seed_field_chain()
-    ref = tool.execute(
-        tctx,
-        target="search",
-        old_content="Clause.*within",
-        content="Clause within",
-        regex=True,
-    )
-    assert ref.get("status") == "error", ref
-    assert ref.get("code") == "OBJECT_IN_REPLACE_RANGE", ref
-    assert "TextField" in ref.get("message", ""), ref
-    assert body_texts(doc.getText())[1] == "The Supplier shall deliver the Goods under Clause 12.3 within ten days."
-    assert sum(1 for _ in iter_elements(doc.getTextFields().createEnumeration())) == 1
-
-    # Two-digit footnote ("10") in a multi-paragraph replace.
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString("")
-    cur = text.createTextCursor()
-    text.insertString(cur, "Notes: a b c d e f g h i", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "Intro paragraph.", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "The Supplier shall deliver the Goods within ten days.", False)
-    text.insertControlCharacter(cur, 0, False)
-    text.insertString(cur, "Closing paragraph.", False)
-    p0 = body_paragraphs(text)[0]
-    for idx in range(9):
-        fc = text.createTextCursorByRange(p0.getStart())
-        fc.goRight(len("Notes: a") + idx * 3, False)
-        fn = doc.createInstance("com.sun.star.text.Footnote")
-        text.insertTextContent(fc, fn, False)
-        fn.setString(f"Note {idx + 1}.")
-    p2 = body_paragraphs(text)[2]
-    fc10 = text.createTextCursorByRange(p2.getStart())
-    fc10.goRight(len("The Supplier"), False)
-    fn10 = doc.createInstance("com.sun.star.text.Footnote")
-    text.insertTextContent(fc10, fn10, False)
-    fn10.setString("Tenth note.")
-    old_fn = "Intro paragraph.\nThe Supplier10 shall deliver the Goods within ten days."
-    res = tool.execute(tctx, target="search", old_content=old_fn, content=old_fn.replace("ten days", "thirty days"))
-    assert res.get("status") == "ok", res
-    assert body_texts(text)[1:] == [
-        "Intro paragraph.",
-        "The Supplier10 shall deliver the Goods within thirty days.",
-        "Closing paragraph.",
-    ]
-    assert doc.getFootnotes().getCount() == 10
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_plain_replace_range_bookmark_keeps_extent_and_word_contract_uno(ctx: Any, doc: Any) -> None:
-    """Plain replace over a range bookmark keeps its full extent, and Word contract edits stay aligned."""
-    from plugin.writer.apply_document_content import ApplyDocumentContent
-
-    tctx = native_writer_tool_context(doc, ctx)
-    tool = ApplyDocumentContent()
-    base_sent = "The Supplier shall deliver the Goods to the Buyer."
-
-    # 1. UNO range bookmark over "the Goods": edge/word edits expand it; interior punctuation/prefix stay outside.
-    for old_s, new_s, expected_bm in (
-        ("the Goods", "the Products", "the Products"),
-        ("deliver the Goods to", "deliver the Products to", "the Products"),
-        ("the Goods", "the Goodz", "the Goodz"),
-        ("the Goods", "the Goods and Services", "the Goods and Services"),
-        ("deliver the Goods to", "deliver the Goods, as amended, to", "the Goods"),
-        ("deliver the Goods to", "deliver all the Goods to", "the Goods"),
-    ):
-        doc.setPropertyValue("RecordChanges", False)
-        text = doc.getText()
-        text.setString(base_sent)
-        bms = doc.getBookmarks()
-        for name in bms.getElementNames():
-            bms.getByName(name).dispose()
-        cur = text.createTextCursor()
-        cur.gotoStart(False)
-        cur.goRight(len("The Supplier shall deliver "), False)
-        cur.goRight(len("the Goods"), True)
-        bm = doc.createInstance("com.sun.star.text.Bookmark")
-        bm.setName("GoodsDef")
-        text.insertTextContent(cur, bm, True)
-
-        res = tool.execute(tctx, target="search", old_content=old_s, content=new_s)
-        assert res.get("status") == "ok", (old_s, new_s, res)
-        assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == expected_bm, (old_s, new_s)
-        assert body_texts(text) == [base_sent.replace(old_s, new_s, 1)], (old_s, new_s)
-
-    # 1b. Multi-edit with a bold run before the bookmark keeps bold extent and bookmark text intact.
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString(base_sent)
-    bms = doc.getBookmarks()
-    for name in bms.getElementNames():
-        bms.getByName(name).dispose()
-    bold_cur = text.createTextCursor()
-    bold_cur.gotoStart(False)
-    bold_cur.goRight(len("The "), False)
-    bold_cur.goRight(len("Supplier"), True)
-    bold_cur.setPropertyValue("CharWeight", 150.0)
-    bm_cur = text.createTextCursor()
-    bm_cur.gotoStart(False)
-    bm_cur.goRight(len("The Supplier shall deliver "), False)
-    bm_cur.goRight(len("the Goods"), True)
-    bm2 = doc.createInstance("com.sun.star.text.Bookmark")
-    bm2.setName("GoodsDef")
-    text.insertTextContent(bm_cur, bm2, True)
-
-    res = tool.execute(
-        tctx,
-        target="search",
-        old_content=base_sent,
-        content="This Supplier shall deliver the Goods, to the Buyer.",
-    )
-    assert res.get("status") == "ok", res
-    assert body_texts(text) == ["This Supplier shall deliver the Goods, to the Buyer."]
-    assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == "the Goods"
-
-    para0 = body_paragraphs(text)[0]
-    bold_texts = [
-        p.getString()
-        for p in iter_elements(para0.createEnumeration())
-        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
-    ]
-    assert bold_texts == ["Supplier"], bold_texts
-
-    # 1c. Direct replace_preserving_format over an interior bookmark end keeps punctuation outside.
-    from plugin.writer.html_import import replace_preserving_format
-
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString(base_sent)
-    bms = doc.getBookmarks()
-    for name in bms.getElementNames():
-        bms.getByName(name).dispose()
-    bm_cur = text.createTextCursor()
-    bm_cur.gotoStart(False)
-    bm_cur.goRight(len("The Supplier shall deliver "), False)
-    bm_cur.goRight(len("the Goods"), True)
-    bm3 = doc.createInstance("com.sun.star.text.Bookmark")
-    bm3.setName("GoodsDef")
-    text.insertTextContent(bm_cur, bm3, True)
-
-    span = text.createTextCursor()
-    span.gotoStart(False)
-    span.goRight(len("The Supplier shall "), False)
-    span.goRight(len("deliver the Goods to"), True)
-    assert replace_preserving_format(doc, span, "deliver the Goods, as amended, to") is True
-    assert doc.getBookmarks().getByName("GoodsDef").getAnchor().getString() == "the Goods"
-    assert body_texts(text) == ["The Supplier shall deliver the Goods, as amended, to the Buyer."]
-
-    # 2. Hand-built Word .docx contract (addressing.md fixture 7): heading bookmark + REF + range comment.
-    w_ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-    doc_xml = (
-        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        f'<w:document {w_ns}><w:body>'
-        f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
-        f'<w:bookmarkStart w:id="1" w:name="_Ref100"/><w:r><w:t>Definitions</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>'
-        f'<w:p><w:r><w:t>Intro clause.</w:t></w:r></w:p>'
-        f'<w:p><w:r><w:t xml:space="preserve">The Supplier shall deliver within ten days, subject to Clause </w:t></w:r>'
-        f'<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
-        f'<w:r><w:instrText xml:space="preserve"> REF _Ref100 \\h </w:instrText></w:r>'
-        f'<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Definitions</w:t></w:r>'
-        f'<w:r><w:fldChar w:fldCharType="end"/></w:r>'
-        f'<w:r><w:t xml:space="preserve"> of this Agreement.</w:t></w:r></w:p>'
-        f'<w:p><w:r><w:t xml:space="preserve">The Buyer shall </w:t></w:r><w:commentRangeStart w:id="0"/>'
-        f'<w:r><w:t>pay the Price</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>'
-        f'<w:r><w:t xml:space="preserve"> within thirty days.</w:t></w:r></w:p>'
-        f'<w:p><w:r><w:t>End of agreement.</w:t></w:r></w:p>'
-        f'</w:body></w:document>'
-    )
-    comments_xml = (
-        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        f'<w:comments {w_ns}><w:comment w:id="0" w:author="Ana" w:date="2026-01-05T10:00:00Z" w:initials="A">'
-        f'<w:p><w:r><w:t>Check the amount.</w:t></w:r></w:p></w:comment></w:comments>'
-    )
-    styles_xml = (
-        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        f'<w:styles {w_ns}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
-        f'<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/>'
-        f'<w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style></w:styles>'
-    )
-    ct_xml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
-        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-        '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
-        '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>'
-        '</Types>'
-    )
-    rels_xml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
-        '</Relationships>'
-    )
-    drels_xml = (
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>'
-        '</Relationships>'
-    )
-
-    fd, docx_path = tempfile.mkstemp(suffix=".docx")
-    os.close(fd)
-    loaded = None
-    try:
-        with zipfile.ZipFile(docx_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("[Content_Types].xml", ct_xml)
-            zf.writestr("_rels/.rels", rels_xml)
-            zf.writestr("word/document.xml", doc_xml)
-            zf.writestr("word/_rels/document.xml.rels", drels_xml)
-            zf.writestr("word/styles.xml", styles_xml)
-            zf.writestr("word/comments.xml", comments_xml)
-        desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
-        hidden = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
-        hidden.Name = "Hidden"
-        hidden.Value = True
-        loaded = desktop.loadComponentFromURL(uno.systemPathToFileUrl(docx_path), "_blank", 0, (hidden,))
-        loaded.setPropertyValue("RecordChanges", False)
-        lctx = native_writer_tool_context(loaded, ctx)
-
-        # Rename bookmarked heading: _Ref100 and its REF field update cleanly.
-        r1 = tool.execute(lctx, target="search", old_content="Definitions", content="Defined terms")
-        assert r1.get("status") == "ok", r1
-        loaded.getTextFields().refresh()
-        assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined terms"
-        assert "Clause Defined terms of this Agreement." in body_texts(loaded.getText())[2]
-
-        # Sentence-level edit across the Word range comment.
-        r2 = tool.execute(
-            lctx,
-            target="search",
-            old_content="The Buyer shall pay the Price within thirty days.",
-            content="The Buyer shall pay the Price within sixty days.",
-        )
-        assert r2.get("status") == "ok", r2
-        assert body_texts(loaded.getText())[3] == "The Buyer shall pay the Price within sixty days."
-
-        # Two-paragraph plain edit across the REF field.
-        two_old = (
-            "Intro clause.\n"
-            "The Supplier shall deliver within ten days, subject to Clause Defined terms of this Agreement."
-        )
-        r3 = tool.execute(lctx, target="search", old_content=two_old, content=two_old.replace("ten", "thirty"))
-        assert r3.get("status") == "ok", r3
-        assert body_texts(loaded.getText())[1:5] == [
-            "Intro clause.",
-            "The Supplier shall deliver within thirty days, subject to Clause Defined terms of this Agreement.",
-            "The Buyer shall pay the Price within sixty days.",
-            "End of agreement.",
-        ]
-
-        # W2 lifted block write-back of the bookmarked heading keeps _Ref100 extent and REF field text.
-        # "Defined terms" also matches the REF field's shown text in paragraph 3; target="search" hits the heading first.
-        from plugin.writer.get_document_content import GetDocumentContent
-
-        full_html = GetDocumentContent().execute(lctx, scope="full")["content"]
-        head_block = re.search(r"<h1\b[^>]*>.*?</h1>", full_html, re.DOTALL)
-        assert head_block is not None, full_html
-        assert 'data-lo-bookmark-end="_Ref100"' in head_block.group(0), head_block.group(0)
-        r4 = tool.execute(
-            lctx,
-            target="search",
-            old_content="Defined terms",
-            content=[head_block.group(0).replace("Defined terms", "Defined Terms")],
-        )
-        assert r4.get("status") == "ok", r4
-        loaded.getTextFields().refresh()
-        assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined Terms"
-        assert not any("Copy 1" in n for n in loaded.getBookmarks().getElementNames()), list(
-            loaded.getBookmarks().getElementNames()
-        )
-        assert "Clause Defined Terms of this Agreement." in body_texts(loaded.getText())[2]
-
-        # W6 selection round-trip of the bookmarked heading keeps _Ref100 extent and REF field text.
-        from tests.testing_utils import pinned_writer_tool_context
-
-        loaded_body = loaded.getText()
-        live_head = next(
-            el
-            for el in iter_elements(loaded_body.createEnumeration())
-            if el.supportsService("com.sun.star.text.Paragraph") and el.getString() == "Defined Terms"
-        )
-        sel_cur = loaded_body.createTextCursorByRange(live_head.getStart())
-        sel_cur.gotoRange(live_head.getEnd(), True)
-        loaded.getCurrentController().select(sel_cur)
-        sel_ctx = pinned_writer_tool_context(loaded, ctx)
-        sel_html = GetDocumentContent().execute(sel_ctx, scope="selection")["content"]
-        assert 'data-lo-bookmark-end="_Ref100"' in sel_html, sel_html
-        r5 = tool.execute(sel_ctx, target="selection", content=[sel_html.replace("Defined Terms", "Defined Clauses")])
-        assert r5.get("status") == "ok", r5
-        loaded.getTextFields().refresh()
-        assert loaded.getBookmarks().getByName("_Ref100").getAnchor().getString() == "Defined Clauses"
-        assert not any("Copy 1" in n for n in loaded.getBookmarks().getElementNames()), list(
-            loaded.getBookmarks().getElementNames()
-        )
-        assert "Clause Defined Clauses of this Agreement." in body_texts(loaded_body)[2]
-    finally:
-        if loaded is not None:
-            TestingFactory.close_doc(loaded)
-        os.unlink(docx_path)
-
-
 @native_test(timeout=120)
 @with_native_doc("writer", reuse=False)
 def test_first_paragraph_style_does_not_stamp_following_paragraphs_uno(ctx: Any, doc: Any) -> None:
@@ -7059,174 +6327,6 @@ def test_text_frame_tab_preserved_alongside_eight_leading_spaces_uno(ctx: Any, d
     assert "\t" not in rng["content"], rng["content"]
 
 
-def _clear_bookmarks(doc: Any) -> None:
-    bms = doc.getBookmarks()
-    for name in bms.getElementNames():
-        bms.getByName(name).dispose()
-
-
-def _bm_offset(doc: Any, name: str = "BM") -> int:
-    text = doc.getText()
-    bm_anchor = doc.getBookmarks().getByName(name).getAnchor()
-    cur = text.createTextCursor()
-    cur.gotoStart(False)
-    cur.gotoRange(bm_anchor.getStart(), True)
-    return len(cur.getString())
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_plain_replace_point_bookmark_emptied_run_and_clipped_range_uno(ctx: Any, doc: Any) -> None:
-    """Point bookmark at an emptied run refuses; clipped range bookmark shrinks instead of refusing."""
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.html_import import replace_preserving_format
-
-    def _span(start: int, length: int) -> Any:
-        text = doc.getText()
-        cur = text.createTextCursor()
-        cur.gotoStart(False)
-        if start:
-            cur.goRight(start, False)
-        cur.goRight(length, True)
-        return cur
-
-    # 1. Point bookmark at offset 2 inside "abcd": short replacement empties its run and is refused.
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-    text.setString("abcd")
-    _clear_bookmarks(doc)
-    bm_cur = text.createTextCursor()
-    bm_cur.gotoStart(False)
-    bm_cur.goRight(2, False)
-    bm = doc.createInstance("com.sun.star.text.Bookmark")
-    bm.setName("BM")
-    text.insertTextContent(bm_cur, bm, True)
-
-    try:
-        replace_preserving_format(doc, _span(0, 4), "X")
-        raise AssertionError("expected ToolExecutionError")
-    except ToolExecutionError as exc:
-        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
-    assert body_texts(text) == ["abcd"]
-    assert doc.getBookmarks().hasByName("BM")
-
-    assert replace_preserving_format(doc, _span(0, 4), "WXYZ") is True
-    assert body_texts(text) == ["WXYZ"]
-    assert doc.getBookmarks().hasByName("BM")
-
-    # 2. Range bookmark over "cde" inside "abcdef": deleting "c" shrinks it; deleting "cde" refuses.
-    text.setString("abcdef")
-    _clear_bookmarks(doc)
-    bm2 = doc.createInstance("com.sun.star.text.Bookmark")
-    bm2.setName("BM")
-    text.insertTextContent(_span(2, 3), bm2, True)
-
-    assert replace_preserving_format(doc, _span(2, 1), "") is True
-    assert body_texts(text) == ["abdef"]
-    assert doc.getBookmarks().getByName("BM").getAnchor().getString() == "de"
-
-    text.setString("abcdef")
-    _clear_bookmarks(doc)
-    bm3 = doc.createInstance("com.sun.star.text.Bookmark")
-    bm3.setName("BM")
-    text.insertTextContent(_span(2, 3), bm3, True)
-
-    try:
-        replace_preserving_format(doc, _span(2, 3), "")
-        raise AssertionError("expected ToolExecutionError")
-    except ToolExecutionError as exc:
-        assert exc.code == "OBJECT_IN_REPLACE_RANGE"
-    assert doc.getBookmarks().hasByName("BM")
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_insertion_next_to_point_bookmark_keeps_it_uno(ctx: Any, doc: Any) -> None:
-    """Insertions next to or at a point bookmark use bare insertString so the mark survives in place."""
-    from plugin.writer.html_import import replace_preserving_format
-
-    def _place_bm(offset: int) -> None:
-        _clear_bookmarks(doc)
-        bm_cur = text.createTextCursor()
-        bm_cur.gotoStart(False)
-        if offset:
-            bm_cur.goRight(offset, False)
-        bm = doc.createInstance("com.sun.star.text.Bookmark")
-        bm.setName("BM")
-        text.insertTextContent(bm_cur, bm, True)
-
-    def _para_cursor() -> Any:
-        cur = text.createTextCursor()
-        cur.gotoStart(False)
-        cur.gotoEnd(True)
-        return cur
-
-    doc.setPropertyValue("RecordChanges", False)
-    text = doc.getText()
-
-    for old, bm_at, new, expected_offset in (
-        ("abc", 0, "XabcY", 0),
-        ("abcdef", 5, "abcdefY", 5),
-        ("abc", 1, "aXbcY", 1),
-    ):
-        text.setString(old)
-        _place_bm(bm_at)
-        assert replace_preserving_format(doc, _para_cursor(), new) is True
-        assert body_texts(text) == [new]
-        assert doc.getBookmarks().hasByName("BM")
-        assert _bm_offset(doc) == expected_offset
-
-    # Mid-run formatting row: "abcdef" with "cd" bold and BM at 1, rewritten to "abXcdef".
-    text.setString("abcdef")
-    _place_bm(1)
-    bold_cur = text.createTextCursor()
-    bold_cur.gotoStart(False)
-    bold_cur.goRight(2, False)
-    bold_cur.goRight(2, True)
-    bold_cur.setPropertyValue("CharWeight", 150.0)
-    assert replace_preserving_format(doc, _para_cursor(), "abXcdef") is True
-    assert body_texts(text) == ["abXcdef"]
-    assert _bm_offset(doc) == 1
-    paras = list(iter_elements(text.createEnumeration()))
-    bold_text = "".join(
-        p.getString()
-        for p in iter_elements(paras[0].createEnumeration())
-        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
-    )
-    assert bold_text == "cd"
-
-    # Segment-start formatting row: bold "abc" with BM at 0, rewritten to "Xabc".
-    text.setString("abc")
-    _place_bm(0)
-    _para_cursor().setPropertyValue("CharWeight", 150.0)
-    assert replace_preserving_format(doc, _para_cursor(), "Xabc") is True
-    assert body_texts(text) == ["Xabc"]
-    assert _bm_offset(doc) == 0
-    paras = list(iter_elements(text.createEnumeration()))
-    bold_start_text = "".join(
-        p.getString()
-        for p in iter_elements(paras[0].createEnumeration())
-        if p.getPropertyValue("TextPortionType") == "Text" and p.getPropertyValue("CharWeight") == 150.0
-    )
-    assert bold_start_text == "Xabc"
-
-    # Link-end continuation row: link "12" with BM at 2, rewritten to "123".
-    text.setString("12")
-    _place_bm(2)
-    _para_cursor().setPropertyValue("HyperLinkURL", "https://example.com")
-    assert replace_preserving_format(doc, _para_cursor(), "123") is True
-    assert body_texts(text) == ["123"]
-    assert _bm_offset(doc) == 2
-    paras = list(iter_elements(text.createEnumeration()))
-    linked_text = "".join(
-        p.getString()
-        for p in iter_elements(paras[0].createEnumeration())
-        if p.getPropertyValue("TextPortionType") == "Text"
-        and p.getPropertyValue("HyperLinkURL") == "https://example.com"
-    )
-    assert linked_text == "123"
-
-
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_partial_block_replace_keeps_tail_on_last_block_uno(ctx: Any, doc: Any) -> None:
@@ -7615,20 +6715,6 @@ def test_recorded_replace_keeps_cross_reference_target_uno(ctx: Any, doc: Any) -
                 assert got_bm == exp_bm, (old_content, content, resolve.__name__, got_bm)
 
 
-def _clear_bookmarks(doc: Any) -> None:
-    bms = doc.getBookmarks()
-    for name in list(bms.getElementNames()):
-        bms.getByName(name).dispose()
-
-
-def _add_range_bookmark(doc: Any, target_text: Any, start: Any, end: Any, name: str) -> None:
-    cur = target_text.createTextCursorByRange(start)
-    cur.gotoRange(end, True)
-    mark = doc.createInstance("com.sun.star.text.Bookmark")
-    mark.setName(name)
-    target_text.insertTextContent(cur, mark, True)
-
-
 def _add_bookmark_ref(doc: Any, target_text: Any, pos: Any, name: str) -> None:
     field = doc.createInstance("com.sun.star.text.TextField.GetReference")
     field.setPropertyValue("ReferenceFieldSource", 2)  # BOOKMARK
@@ -7655,26 +6741,26 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             ):
                 if kind == "middle":
                     reset_body(doc, ctx, "Intro.", "Definitions", "See: ")
-                    _clear_bookmarks(doc)
+                    clear_bookmarks(doc)
                     paras = body_paragraphs(text)
                     paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                    _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                    add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
                     _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
                     ref_idx = 2
                 elif kind == "last":
                     reset_body(doc, ctx, "See: ", "Definitions")
-                    _clear_bookmarks(doc)
+                    clear_bookmarks(doc)
                     paras = body_paragraphs(text)
                     paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                    _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                    add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
                     _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
                     ref_idx = 0
                 else:
                     reset_body(doc, ctx, "See: ", "Definitions", "In section.")
-                    _clear_bookmarks(doc)
+                    clear_bookmarks(doc)
                     paras = body_paragraphs(text)
                     paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                    _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                    add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
                     _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[0].getEnd()), "_Ref100")
                     sec_cur = text.createTextCursorByRange(paras[2].getStart())
                     sec_cur.gotoRange(paras[2].getEnd(), True)
@@ -7704,12 +6790,12 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         (reject_all_changes, "Hdr: Definitions|Clause Two", True),
     ):
         reset_body(doc, ctx, "Definitions", "Clause Two", "Closing.")
-        _clear_bookmarks(doc)
+        clear_bookmarks(doc)
         hdr.setString("Hdr: ")
         paras = body_paragraphs(text)
         paras[0].setPropertyValue("ParaStyleName", "Heading 1")
-        _add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
-        _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+        add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
+        add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
         _add_bookmark_ref(doc, hdr, hdr.getEnd(), "_Ref100")
         hdr.insertString(hdr.getEnd(), "|", False)
         _add_bookmark_ref(doc, hdr, hdr.getEnd(), "_Ref200")
@@ -7731,9 +6817,9 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
         (reject_all_changes, ["Body sees: Header Title"]),
     ):
         reset_body(doc, ctx, "Body sees: ")
-        _clear_bookmarks(doc)
+        clear_bookmarks(doc)
         hdr.setString("Header Title")
-        _add_range_bookmark(doc, hdr, hdr.getStart(), hdr.getEnd(), "_RefHdr")
+        add_range_bookmark(doc, hdr, hdr.getStart(), hdr.getEnd(), "_RefHdr")
         paras = body_paragraphs(text)
         _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[0].getEnd()), "_RefHdr")
         doc.getTextFields().refresh()
@@ -7755,9 +6841,9 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             (reject_all_changes, ["Intro.", "Definitions clause", "See: Definitions clause"]),
         ):
             reset_body(doc, ctx, "Intro.", "Definitions clause", "See: ")
-            _clear_bookmarks(doc)
+            clear_bookmarks(doc)
             paras = body_paragraphs(text)
-            _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+            add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
             _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
             doc.getTextFields().refresh()
             res = ApplyDocumentContent().execute(
@@ -7779,10 +6865,10 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
             ),
         ):
             reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
-            _clear_bookmarks(doc)
+            clear_bookmarks(doc)
             paras = body_paragraphs(text)
-            _add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
-            _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+            add_range_bookmark(doc, text, paras[0].getStart(), paras[0].getEnd(), "_Ref100")
+            add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
             _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref100")
             text.insertString(paras[3].getEnd(), "|", False)
             _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
@@ -7808,10 +6894,10 @@ def test_recorded_block_replace_keeps_cross_reference_target_uno(ctx: Any, doc: 
                 (reject_all_changes, "Definitions"),
             ):
                 reset_body(doc, ctx, "Intro.", "Definitions", "See: ")
-                _clear_bookmarks(doc)
+                clear_bookmarks(doc)
                 paras = body_paragraphs(text)
                 paras[1].setPropertyValue("ParaStyleName", "Heading 1")
-                _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
+                add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref100")
                 _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[2].getEnd()), "_Ref100")
                 doc.getTextFields().refresh()
                 sel = text.createTextCursorByRange(paras[1].getStart())
@@ -7843,7 +6929,7 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
         for content, exp_reject_ref, exp_reject_bm in inner_cases:
             for resolve, is_accept in ((accept_all_changes, True), (reject_all_changes, False)):
                 reset_body(doc, ctx, "Intro.", "The Supplier shall deliver.", "See: ")
-                _clear_bookmarks(doc)
+                clear_bookmarks(doc)
                 paras = body_paragraphs(text)
                 cur = text.createTextCursorByRange(paras[1].getStart())
                 cur.goRight(4, False)
@@ -7875,7 +6961,7 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             (reject_all_changes, ["Alpha Beta Gamma", "See: Alpha Beta|Alpha "]),
         ):
             reset_body(doc, ctx, "Alpha Beta Gamma", "See: ")
-            _clear_bookmarks(doc)
+            clear_bookmarks(doc)
             paras = body_paragraphs(text)
             c1 = text.createTextCursorByRange(paras[0].getStart())
             c1.goRight(10, True)  # "Alpha Beta"
@@ -7907,9 +6993,9 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
             (reject_all_changes, ["Alpha old0", "Target P1", "old2 Omega", "See: Target P1"], True),
         ):
             reset_body(doc, ctx, "Alpha old0", "Target P1", "old2 Omega", "See: ")
-            _clear_bookmarks(doc)
+            clear_bookmarks(doc)
             paras = body_paragraphs(text)
-            _add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
+            add_range_bookmark(doc, text, paras[1].getStart(), paras[1].getEnd(), "_Ref200")
             _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[3].getEnd()), "_Ref200")
             doc.getTextFields().refresh()
             sel = text.createTextCursorByRange(paras[0].getStart())
@@ -7935,7 +7021,7 @@ def test_recorded_replace_reimports_bookmark_on_cleared_agent_insertion_uno(ctx:
     tctx = native_writer_tool_context(doc, ctx)
     with review_mode("record"):
         reset_body(doc, ctx, "Base.")
-        _clear_bookmarks(doc)
+        clear_bookmarks(doc)
         res_add = ApplyDocumentContent().execute(
             tctx,
             target="end",
@@ -7969,11 +7055,11 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
         (reject_all_changes, "Intro.\nAlpha beta\ngamma"),
     ):
         reset_body(doc, ctx, "Intro.", "Alpha beta", "gamma delta")
-        _clear_bookmarks(doc)
+        clear_bookmarks(doc)
         paras = body_paragraphs(text)
         bm_end = text.createTextCursorByRange(paras[2].getStart())
         bm_end.goRight(5, False)  # after "gamma"
-        _add_range_bookmark(doc, text, paras[0].getStart(), bm_end.getStart(), "_Ref1")
+        add_range_bookmark(doc, text, paras[0].getStart(), bm_end.getStart(), "_Ref1")
         rng_start = text.createTextCursorByRange(paras[1].getStart())
         rng_start.goRight(6, False)  # after "Alpha "
         rng = text.createTextCursorByRange(rng_start.getStart())
@@ -7985,34 +7071,6 @@ def test_recorded_replace_extends_bookmark_starting_before_match_uno(ctx: Any, d
             doc.setPropertyValue("RecordChanges", False)
         resolve(doc, ctx)
         assert doc.getBookmarks().getByName("_Ref1").getAnchor().getString() == exp_bm
-
-
-@native_test
-@with_native_doc("writer", reuse=False)
-def test_recorded_replace_preserves_hidden_bookmark_properties_uno(ctx: Any, doc: Any) -> None:
-    """Re-creating a range bookmark during a recorded replace preserves BookmarkHidden and BookmarkCondition."""
-    from plugin.writer import html_import
-
-    text = doc.getText()
-    reset_body(doc, ctx, "Alpha Beta")
-    _clear_bookmarks(doc)
-    paras = body_paragraphs(text)
-    beta_cur = text.createTextCursorByRange(paras[0].getStart())
-    beta_cur.goRight(6, False)
-    beta_cur.goRight(4, True)  # "Beta"
-    _add_range_bookmark(doc, text, beta_cur.getStart(), beta_cur.getEnd(), "_RefHid")
-    mark = doc.getBookmarks().getByName("_RefHid")
-    mark.setPropertyValue("BookmarkHidden", True)
-    mark.setPropertyValue("BookmarkCondition", "x==1")
-    doc.setPropertyValue("RecordChanges", True)
-    try:
-        html_import.replace_preserving_format(doc, beta_cur, "Delta", in_undo_context=True)
-    finally:
-        doc.setPropertyValue("RecordChanges", False)
-    recreated = doc.getBookmarks().getByName("_RefHid")
-    assert recreated.getPropertyValue("BookmarkHidden") is True
-    assert recreated.getPropertyValue("BookmarkCondition") == "x==1"
-    assert "Delta" in recreated.getAnchor().getString()
 
 
 @native_test
