@@ -14,8 +14,9 @@ setup-error test and the narrow extra guards below.
 Known master gaps carry strict ``xfail`` entries in ``XFAILS`` keyed by ``(fixture, op)`` to
 the finding id (and in ``REJECT_XFAILS`` for ``record_*`` ``Reject All`` failures): an expected
 failure prints ``XFAIL``, while an unexpected pass fails so fixed rows are removed promptly.
-The Accept side allows one leftover empty body paragraph per write-back, so every remaining
-``record_*`` row names one open failure.
+The Accept side of a whole-paragraph op allows one leftover empty body paragraph per write-back
+(``plain``, ``span``, ``header`` and ``footer`` allow none), so every remaining ``record_*`` row
+names one open failure.
 """
 
 from __future__ import annotations
@@ -1234,7 +1235,7 @@ XFAILS: dict[tuple[str, RoundTripOp | RecordOp], str] = {
     ("ruby_japanese", "span"): _RUBY_OKURIGANA,
     ("empty_heading", "span"): "HEADINGS-01: empty heading is deleted on selection write",
     # --- Redlined DOCX corpus (paragraph & span) ---
-    ("corpus_notes_docx", "record_paragraph"): "recorded paragraph write appends footnote/endnote body after Accept All",
+    ("corpus_notes_docx", "record_paragraph"): _RECORD_NOTES_TO_BODY,
     # --- Header & Footer ---
     ("letter_docx", "header"): "header table layout and cell styles change on page_set_header_footer_text",
 }
@@ -1269,8 +1270,8 @@ XFAILS.update({
     ("ruby_japanese", "record_paragraph"): _RUBY_OKURIGANA,
     # --- Record mode: search ---
     ("unnumbered_entry", "record_search"): "unnumbered list entry duplicates or adds extra paragraph on recorded search write",
-    ("frame_in_list_item", "record_search"): "FRAMES-08: recorded search write recreates frame with new name",
-    ("frame_at_paragraph", "record_search"): "FRAMES-08: recorded search write drops paragraph-anchored frame",
+    ("frame_in_list_item", "record_search"): _RECORD_FRAME_RENAMED,
+    ("frame_at_paragraph", "record_search"): _RECORD_FRAME_DROPPED,
     ("comments_point_and_range", "record_search"): _COMMENTS_FULL,
     **{
         (name, "record_search"): _OLD_NOT_FOUND
@@ -1294,8 +1295,8 @@ XFAILS.update({
     ("fields_date_page_user", "record_edit3"): _RECORD_FIELDS,
     ("frame_in_list_item", "record_edit3"): _RECORD_FRAME_RENAMED,
     # --- Record mode: range ---
-    ("frame_in_list_item", "record_range"): "FRAMES-08: recorded range write drops frame",
-    ("frame_at_paragraph", "record_range"): "FRAMES-08: recorded range write drops frame",
+    ("frame_in_list_item", "record_range"): _RECORD_FRAME_DROPPED,
+    ("frame_at_paragraph", "record_range"): _RECORD_FRAME_DROPPED,
     **{
         (name, "record_range"): _OLD_NOT_FOUND
         for name in (
@@ -1315,18 +1316,18 @@ XFAILS.update({
     # --- Record mode: span ---
     ("new_list_next_to_existing", "record_span"): "selection read of a partial list item turns the leading space into nbsp",
     ("empty_list_item", "record_span"): "LISTS-11: an empty list item gains a space on recorded span write",
-    ("frame_in_list_item", "record_span"): "FRAMES-08: recorded span write drops frame",
+    ("frame_in_list_item", "record_span"): _RECORD_FRAME_DROPPED,
     ("word_sections_docx", "record_span"): "recorded span write changes footer page count after Accept All",
-    ("word_content_controls_docx", "record_span"): "recorded span write appends footnote body after Accept All",
-    ("list_in_cell_frame_footnote", "record_span"): "recorded span write appends footnote body after Accept All",
-    ("footnote_mid_and_end", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
-    ("ten_footnotes", "record_span"): "recorded span write appends footnote bodies after Accept All",
+    ("word_content_controls_docx", "record_span"): _RECORD_NOTES_TO_BODY,
+    ("list_in_cell_frame_footnote", "record_span"): _RECORD_NOTES_TO_BODY,
+    ("footnote_mid_and_end", "record_span"): _RECORD_NOTES_TO_BODY,
+    ("ten_footnotes", "record_span"): _RECORD_NOTES_TO_BODY,
     ("fields_date_page_user", "record_span"): "recorded span write alters field presentation and nbsp after Accept All",
-    ("frame_as_and_at_char", "record_span"): "FRAMES-08: recorded span write drops frames",
+    ("frame_as_and_at_char", "record_span"): _RECORD_FRAME_DROPPED,
     ("table_nested_and_multipar", "record_span"): "recorded span write misplaces nested table after Accept All",
     ("ruby_japanese", "record_span"): _RUBY_OKURIGANA,
     ("empty_heading", "record_span"): "HEADINGS-01: empty heading is deleted on recorded span write",
-    ("corpus_notes_docx", "record_span"): "recorded span write appends footnote/endnote body after Accept All",
+    ("corpus_notes_docx", "record_span"): _RECORD_NOTES_TO_BODY,
     # --- Record mode: header & footer ---
     ("word_sections_docx", "record_header"): _RECORD_REGION_EXTRA_PARA,
     ("header_tabs_fields", "record_header"): _RECORD_REGION_EXTRA_PARA,

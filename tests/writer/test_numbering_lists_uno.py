@@ -1392,6 +1392,11 @@ def _clause_rows(doc: Any) -> list[tuple[str, str, int, str]]:
     ]
 
 
+def _body_para_texts(doc: Any) -> list[str]:
+    """Every body paragraph string, including the empty ones ``_iter_paras`` skips."""
+    return [para.getString() for para in body_paragraphs(doc.getText())]
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_clause_rewrite_rejects_after_docx_reload_uno(ctx, doc):
@@ -1413,6 +1418,7 @@ def test_recorded_clause_rewrite_rejects_after_docx_reload_uno(ctx, doc):
         para.setPropertyValue("NumberingStyleName", "Numbering 123")
         para.setPropertyValue("ParaAdjust", _PARA_ADJUST_BLOCK)
     baseline = _clause_rows(doc)
+    baseline_texts = _body_para_texts(doc)
     assert baseline[:3] == [
         ("Y one", "Text body", _PARA_ADJUST_BLOCK, "1."),
         ("Y two clause", "Text body", _PARA_ADJUST_BLOCK, "2."),
@@ -1429,11 +1435,14 @@ def test_recorded_clause_rewrite_rejects_after_docx_reload_uno(ctx, doc):
             content="<p>Y two rewritten</p>",
         )
         assert res.get("status") == "ok", res
+        assert doc.getRedlines().getCount() > 0
         with _reloaded_as_docx(ctx, doc) as reloaded:
             reject_all_changes(reloaded, ctx)
             assert _clause_rows(reloaded) == baseline
+            assert _body_para_texts(reloaded) == baseline_texts
         reject_all_changes(doc, ctx)
         assert _clause_rows(doc) == baseline
+        assert _body_para_texts(doc) == baseline_texts
     finally:
         doc.setPropertyValue("RecordChanges", False)
 
