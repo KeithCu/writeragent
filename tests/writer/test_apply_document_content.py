@@ -318,7 +318,7 @@ def test_apply_document_content_validate_accepts_string_or_array():
 
 
 class _StrRange:
-    """A [a, b) range over a string, with paragraph-edge moves for _grow_to_paragraph_over_edge_space."""
+    """A [a, b) range over a string, with paragraph-edge moves for grow_to_paragraph_over_edge_space."""
 
     def __init__(self, text, a, b, *, portions=None):
         self.text, self.a, self.b = text, a, b
@@ -399,30 +399,30 @@ class _StrText:
     ("Alpha KEY trail ", "KEY trail", "KEY trail"),
 ])
 def test_grow_to_paragraph_over_edge_space(body, word, expected):
-    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
+    from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space
 
     text = _StrText(body)
-    assert _grow_to_paragraph_over_edge_space(text.match(word), spaces=True).getString() == expected
+    assert grow_to_paragraph_over_edge_space(text.match(word), spaces=True).getString() == expected
 
 
 def test_grow_to_paragraph_over_edge_space_anchor_keeps_edge_spaces():
-    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
+    from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space
 
     text = _StrText("KEY trail ")
     found = text.match("KEY trail")
-    assert _grow_to_paragraph_over_edge_space(found, spaces=False) is found
+    assert grow_to_paragraph_over_edge_space(found, spaces=False) is found
 
 
 def test_grow_to_paragraph_over_edge_space_skips_non_text_portions():
-    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
+    from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space
 
     text = _StrText("KEY trail ", portions=["Annotation"])
     found = text.match("KEY trail")
-    assert _grow_to_paragraph_over_edge_space(found, spaces=True) is found
+    assert grow_to_paragraph_over_edge_space(found, spaces=True) is found
 
 
 def test_grow_to_paragraph_over_edge_space_raises_when_enumeration_fails():
-    from plugin.writer.apply_document_content import _grow_to_paragraph_over_edge_space
+    from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space
 
     class _FailingRange(_StrRange):
         def createEnumeration(self):
@@ -434,7 +434,7 @@ def test_grow_to_paragraph_over_edge_space_raises_when_enumeration_fails():
 
     text = _FailingText("KEY trail ")
     with pytest.raises(RuntimeError, match="enumeration failed"):
-        _grow_to_paragraph_over_edge_space(text.match("KEY trail"), spaces=True)
+        grow_to_paragraph_over_edge_space(text.match("KEY trail"), spaces=True)
 
 
 def test_all_matches_reports_skip_count_in_warning():

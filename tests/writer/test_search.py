@@ -1247,7 +1247,7 @@ class _Match:
 
 
 def _names(ranges, content):
-    from plugin.writer.apply_document_content import writer_tables_emptied_by_matches
+    from plugin.writer.emptied_tables import writer_tables_emptied_by_matches
 
     return [name for _table, name in writer_tables_emptied_by_matches(ranges, content)]
 

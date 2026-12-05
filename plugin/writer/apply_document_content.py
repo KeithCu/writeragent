@@ -56,7 +56,8 @@ from plugin.writer.specialized.tables import (
 )
 from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.streamed_edit import range_contains_table
-from plugin.writer.table_nesting import cell_hosted_table_names
+from plugin.writer.emptied_tables import table_and_name, table_deletion_result, writer_tables_emptied_by_matches
+from plugin.writer.paragraph_edges import grow_to_paragraph_over_edge_space, paragraph_boundary_cursor
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param
 from plugin.framework.errors import (
     Diagnostic,
@@ -145,91 +146,6 @@ _OVERRIDE_NEEDS_ONE_LINK = (
 )
 
 
-def _paragraph_boundary_cursor(text_obj: Any, found: Any, position: str) -> tuple[Any, bool]:
-    """Collapsed cursor at the paragraph boundary nearest the match, for block content.
-
-    ``before`` -> start of the paragraph holding the match start; ``after`` -> end of the
-    paragraph holding the match end. The flag says whether the match edge was not already
-    on that boundary (the insert moved away from the exact edge).
-    """
-    if position == "before":
-        cursor = text_obj.createTextCursorByRange(found.getStart())
-        moved = not cursor.isStartOfParagraph()
-        cursor.gotoStartOfParagraph(False)
-        return cursor, moved
-    cursor = text_obj.createTextCursorByRange(found.getEnd())
-    moved = not cursor.isEndOfParagraph()
-    cursor.gotoEndOfParagraph(False)
-    return cursor, moved
-
-
-def _is_plain_edge_range(rng: Any, *, spaces: bool) -> bool:
-    """True when *rng* holds only manual line breaks, plus horizontal whitespace when *spaces*, and no non-text objects or redlines."""
-    edge = rng.getString()
-    rest = edge.replace("\n", "")
-    if not edge or (rest and not (spaces and search_normalize.is_horizontal_space(rest))):
-        return False
-    for para in iter_elements(rng.createEnumeration()):
-        for portion in iter_elements(para.createEnumeration()):
-            kind = uno_read(lambda: portion.getPropertyValue("TextPortionType"), None)
-            if kind not in ("Text", "SoftPageBreak"):
-                return False
-    return True
-
-
-def _grow_to_paragraph_over_edge_space(found: Any, *, spaces: bool) -> Any:
-    """Expand *found* to the paragraph edges when only manual line breaks, plus horizontal whitespace when *spaces*, lie outside it.
-
-    Block HTML written over a range that stops short of the paragraph edge counts as a partial
-    match and splits the paragraph, and search needles never reach a paragraph's edge line breaks
-    (``normalize_search_string_for_find`` strips them), so a block that writes its own ``<br>``
-    would double them. Anchor spans pass ``spaces=False``: their ends are the caller's anchors,
-    and only the edge line breaks every needle drops are added.
-    """
-    text = found.getText()
-    start = text.createTextCursorByRange(found.getStart())
-    end = text.createTextCursorByRange(found.getEnd())
-    if start.isStartOfParagraph() and end.isEndOfParagraph():
-        return found
-    start_pos = found.getStart()
-    end_pos = found.getEnd()
-    if not start.isStartOfParagraph():
-        left = text.createTextCursorByRange(start_pos)
-        left.gotoStartOfParagraph(True)
-        if not _is_plain_edge_range(left, spaces=spaces):
-            return found
-        start_pos = left.getStart()
-    if not end.isEndOfParagraph():
-        right = text.createTextCursorByRange(end_pos)
-        right.gotoEndOfParagraph(True)
-        if not _is_plain_edge_range(right, spaces=spaces):
-            return found
-        end_pos = right.getEnd()
-    grown = text.createTextCursorByRange(start_pos)
-    grown.gotoRange(end_pos, True)
-    return grown
-
-
-def _table_deletion_result(names: list[str], tracked: bool) -> dict[str, Any]:
-    """Result fields when an empty replacement removed the table, not just its text."""
-    label = ", ".join("'%s'" % name for name in names)
-    if tracked:
-        message = (
-            "Table %s marked for deletion as a tracked change: it stays in the document, "
-            "struck through, until the user accepts the change."
-            % label
-        )
-    elif len(names) == 1:
-        message = "Table %s deleted." % label
-    else:
-        message = "Tables deleted: %s." % label
-    return {
-        "status": "ok",
-        "message": message,
-        "table_deleted": names[0] if len(names) == 1 else names,
-    }
-
-
 NUMBERING_LOST = "NUMBERING_LOST"
 
 
@@ -292,96 +208,6 @@ def _refuse_edits_over_pending_insertions(ctx: ToolContext, params: EditParams, 
     spans = redline_spans(ctx.doc)
     for found in ranges:
         refuse_edit_over_pending_insertion(ctx.doc, found, author, spans)
-
-
-def _table_and_name(found: Any) -> tuple[Any, str | None]:
-    """The TextTable and name for a search match, or (None, None) when not in a cell."""
-    table = uno_read(lambda: found.getText().createTextCursorByRange(found.getStart()).getPropertyValue("TextTable"), None)
-    if table is None:
-        return None, None
-    return table, uno_read(lambda: table.getName(), "") or None
-
-
-def _range_in_cell(found: Any, cell: Any) -> bool:
-    """True when *found* lies in *cell*.
-
-    PyUNO hands out distinct wrappers for one cell, so identity is checked with
-    ``uno_same`` and then by asking the cell to build a cursor at the match.
-    A match in a different cell raises instead of building that cursor.
-    """
-
-    def same_text() -> bool:
-        return bool(uno_same(found.getText(), cell))
-
-    def cursor_fits() -> bool:
-        cell.createTextCursorByRange(found.getStart())
-        return True
-
-    return uno_read(same_text, False) or uno_read(cursor_fits, False)
-
-
-def _match_is_whole_cell(found: Any, cell: Any, cell_text: str) -> bool:
-    if not _range_in_cell(found, cell):
-        return False
-    return uno_read(lambda: found.getString().strip() == cell_text, False)
-
-
-def _empty_replacement_clears_table(table: Any, matches: list[Any]) -> bool:
-    """True when every cell is empty (text and objects) or fully covered by *matches*.
-
-    Unreadable cells, hosted nested tables, and cells holding a picture, frame, shape,
-    chart, field, note, comment, bookmark, or control return False so the caller edits
-    text instead of deleting a table that still carries content.
-    """
-    cell_names: list[Any] = uno_read(lambda: list(table.getCellNames()), [])
-    if not cell_names:
-        return False
-
-    for cell_name in cell_names:
-        cell = uno_read(lambda: table.getCellByName(cell_name), None)
-        if cell is None or cell_hosted_table_names(cell):
-            return False
-        if html_import.inventory_range_objects(
-            None, cell, check_sections=False, include_paragraph_anchored=True
-        ):
-            return False
-        # Raw text, pending deletions included: a cell that still holds a pending change is
-        # not an empty shell, so an empty replacement must not delete the whole table.
-        text = uno_read(lambda: cell.getString().strip(), None)
-        if text is None:
-            return False
-        if not text:
-            continue
-        if not any(_match_is_whole_cell(found, cell, text) for found in matches):
-            return False
-    return True
-
-
-def writer_tables_emptied_by_matches(ranges: list[Any], content: Any) -> list[tuple[Any, str]]:
-    """Tables whose last text this empty replacement removes.
-
-    Asked to delete a table, agents empty its text with
-    apply_content and get status ok — the shell stays and
-    the agent reports success. A hint on every empty cell is the
-    wrong signal: clearing one cell of a fee table is a normal
-    edit. The table goes only when every cell is already empty or
-    one of *ranges* is that cell's entire text. A table that hosts
-    a nested table is left alone (the host-cell wipe refusal still
-    applies). A non-empty replacement returns [].
-    """
-    if str(content or "").strip():
-        return []
-    grouped: dict[str, tuple[Any, list[Any]]] = {}
-    for found in ranges:
-        table, name = _table_and_name(found)
-        if not name:
-            continue
-        grouped.setdefault(name, (table, []))[1].append(found)
-    emptied: list[tuple[Any, str]] = []
-    for name, (table, matches) in grouped.items():
-        if _empty_replacement_clears_table(table, matches):
-            emptied.append((table, name))
-    return emptied
 
 
 def build_search_replace_response(
@@ -1859,12 +1685,12 @@ class ApplyDocumentContent(ToolBase):
         doomed = writer_tables_emptied_by_matches(ranges, params.content)
         doomed_names = {name for _table, name in doomed}
         if doomed_names:
-            anchor_range = next((item for item in ranges if _table_and_name(item)[1] not in doomed_names), None)
+            anchor_range = next((item for item in ranges if table_and_name(item)[1] not in doomed_names), None)
             anchor = collapsed_anchor(anchor_range) if anchor_range is not None else None
         else:
             anchor = collapsed_anchor(ranges[0])
         _refuse_edits_over_pending_insertions(
-            ctx, params, [item for item in ranges if _table_and_name(item)[1] not in doomed_names]
+            ctx, params, [item for item in ranges if table_and_name(item)[1] not in doomed_names]
         )
         count = 0
         report = html_import_styles.WriteReport(
@@ -1884,10 +1710,10 @@ class ApplyDocumentContent(ToolBase):
                 grow_block = params.grows_block_over_edge_space
                 value_cells: list[Any] = []
                 for found in reversed(ranges):
-                    if doomed_names and _table_and_name(found)[1] in doomed_names:
+                    if doomed_names and table_and_name(found)[1] in doomed_names:
                         continue
                     if grow_block:
-                        found = _grow_to_paragraph_over_edge_space(found, spaces=params.anchor is None)
+                        found = grow_to_paragraph_over_edge_space(found, spaces=params.anchor is None)
                     # batch=True: this loop already holds the undo context, so the
                     # outline URL write stays in the same Ctrl+Z as the text.
                     reports = self._replace_found(
@@ -1953,7 +1779,7 @@ class ApplyDocumentContent(ToolBase):
             return payload
 
         if doomed and count == 0:
-            resp = _table_deletion_result([name for _table, name in doomed], tracked_delete)
+            resp = table_deletion_result([name for _table, name in doomed], tracked_delete)
         else:
             resp = build_search_replace_response(count, use_preserve=params.use_preserve, report=report)
             if max_limit_hit:
@@ -1961,7 +1787,7 @@ class ApplyDocumentContent(ToolBase):
             if count > 1 and resp["replaced_count"] > 0:
                 resp["message"] += " edited_context shows the first occurrence's neighborhood."
             if doomed:
-                deletion = _table_deletion_result([name for _table, name in doomed], tracked_delete)
+                deletion = table_deletion_result([name for _table, name in doomed], tracked_delete)
                 resp["table_deleted"] = deletion["table_deleted"]
                 resp["message"] = resp["message"].rstrip() + " " + deletion["message"]
         html_import_styles.attach_write_report(
@@ -2223,7 +2049,7 @@ class ApplyDocumentContent(ToolBase):
             is_block = html_import.content_is_block(content)
         text_obj = found.getText()
         if is_block:
-            insert_cursor, snapped = _paragraph_boundary_cursor(text_obj, found, position)
+            insert_cursor, snapped = paragraph_boundary_cursor(text_obj, found, position)
         else:
             edge = found.getStart() if position == "before" else found.getEnd()
             insert_cursor, snapped = text_obj.createTextCursorByRange(edge), False
@@ -2280,7 +2106,7 @@ class ApplyDocumentContent(ToolBase):
     ) -> dict[str, Any]:
         doc = ctx.doc
         if params.grows_block_over_edge_space:
-            found = _grow_to_paragraph_over_edge_space(found, spaces=params.anchor is None)
+            found = grow_to_paragraph_over_edge_space(found, spaces=params.anchor is None)
         # Anchor BEFORE the mutation: the found range's content is replaced (HTML path even
         # deletes-then-imports). edited_context uses this collapsed start.
         # replace_preserving_format pushes a cursor saved here forward, so the
@@ -2300,7 +2126,7 @@ class ApplyDocumentContent(ToolBase):
             tracked_delete = run_in_undo_group(
                 doc, session, lambda: record_table_deletions(session, doc, ctx, doomed)
             )
-            return _table_deletion_result([name for _table, name in doomed], tracked_delete)
+            return table_deletion_result([name for _table, name in doomed], tracked_delete)
         _refuse_edits_over_pending_insertions(ctx, params, [found])
         report = html_import_styles.WriteReport(
             formatting=(
