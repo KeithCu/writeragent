@@ -44,6 +44,33 @@ def test_escape_for_lo_regex_expands_ascii_space_runs():
     assert escape_for_lo_regex("hello world", fold=True) == "hello" + HORIZONTAL_SPACE_CLASS + "+" + "world"
 
 
+@pytest.mark.parametrize("needle", ["one\ntwo", "one \n two"])
+def test_escape_for_lo_regex_line_break_ignores_adjacent_spaces(needle):
+    import re
+
+    pattern = escape_for_lo_regex(needle, fold=False)
+    for hay in ("one \n two", "one\ntwo", "one\u00a0\n\ttwo"):
+        assert re.fullmatch(pattern, hay), hay
+    assert not re.fullmatch(pattern, "one two")
+
+
+@pytest.mark.parametrize("needle", ["one\n\ntwo", "one \n \n two"])
+def test_escape_for_lo_regex_consecutive_line_breaks(needle):
+    import re
+
+    pattern = escape_for_lo_regex(needle, fold=False)
+    for hay in ("one \n \n two", "one\n\ntwo", "one \n\t\ntwo"):
+        assert re.fullmatch(pattern, hay), hay
+    assert not re.fullmatch(pattern, "one \n two")
+
+
+def test_escape_for_lo_regex_consecutive_line_breaks_share_one_space_quantifier():
+    # Two adjacent optional-space quantifiers split a space run in many ways, so a near miss
+    # against blank lines holding spaces would backtrack exponentially in ICU.
+    pattern = escape_for_lo_regex("a \n \n b", fold=False)
+    assert HORIZONTAL_SPACE_CLASS + "*" + HORIZONTAL_SPACE_CLASS + "*" not in pattern
+
+
 def test_escape_for_lo_regex_normalizes_exotic_spaces_in_needle():
     nbsp = "\u00a0"
     # NBSP in needle is normalized to ASCII space, then expanded to the flex space class.
@@ -109,6 +136,18 @@ def test_prepare_old_content_annotation_only_keeps_newlines_and_edges():
     assert prepare_old_content('A\n<span title="annotation">note</span>B') == "A\nB"
     assert plain_old_content_for_diff('A\n<span title="annotation">note</span>B') == "A\nB"
     assert prepare_old_content('The Buyer shall <span title="annotation">x</span>') == "The Buyer shall "
+
+
+def test_project_lenient_replacement_keeps_spaces_beside_line_break():
+    from plugin.writer.search_normalize import project_lenient_replacement
+
+    assert project_lenient_replacement("one \n two", "one\ntwo", "one\nTWO") == "one \n TWO"
+    assert (
+        project_lenient_replacement("\u201cone\u201d \n two", '"one"\ntwo', '"one"\nTWO')
+        == "\u201cone\u201d \n TWO"
+    )
+    # Spaces written in old_content are an explicit part of the edit, so removing them wins.
+    assert project_lenient_replacement("one \n two", "one \n two", "one\nTWO") == "one\nTWO"
 
 
 def test_project_lenient_replacement_preserves_untouched_document_characters():
