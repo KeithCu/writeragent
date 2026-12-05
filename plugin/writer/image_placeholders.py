@@ -29,6 +29,7 @@ from plugin.doc.text_helpers import KeepViewSelection, TrackedDeletions, iter_el
 from plugin.framework.errors import ToolExecutionError, reraise_if_disposed, uno_read
 from plugin.framework.uno_context import supports_service, uno_same
 from . import xhtml_style_postprocess as xhtml_post
+from .html_import_prep import strip_export_list_labels
 from .math.math_mml_export import OBJECT_REPLACEMENT, MathExportBatch, read_starmath
 from .range_copy import GRAPHIC_LAYOUT_PROPS, table_is_all_deleted
 from .record_changes import is_recording_changes, record_changes, redline_kinds_covering, redline_spans
@@ -492,16 +493,10 @@ def _normalize_plain_text(text: str) -> str:
     return " ".join(text.replace(OBJECT_REPLACEMENT, "").split())
 
 
-def _strip_list_labels(inner_html: str) -> str:
-    from .html_import_styles import strip_export_list_labels  # cycle: html_import_styles -> html_export -> image_placeholders
-
-    return strip_export_list_labels(inner_html)
-
-
 def _html_plain_text(inner_html: str) -> str:
     """Extract normalized plain text from a frame wrapper's inner HTML."""
     text = _HTML_COMMENT_RE.sub("", inner_html)
-    text = _strip_list_labels(text)
+    text = strip_export_list_labels(text)
     text = _BLOCK_TAG_RE.sub(" ", text)
     return _normalize_plain_text(xhtml_post.visible_html_text(text))
 
@@ -584,7 +579,7 @@ class _MarkupSkeletonParser(HTMLParser):
 
 def _markup_skeleton(inner_html: str) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
     """Return a formatting/style tag and text-run skeleton for *inner_html* with layout classes removed."""
-    cleaned = _strip_list_labels(_HTML_COMMENT_RE.sub("", inner_html))
+    cleaned = strip_export_list_labels(_HTML_COMMENT_RE.sub("", inner_html))
     parser = _MarkupSkeletonParser()
     parser.feed(cleaned)
     parser.close()

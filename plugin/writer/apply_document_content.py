@@ -76,6 +76,7 @@ from plugin.framework.json_utils import parse_html_fragment_list
 from plugin.writer import (
     html_export,
     html_import,
+    html_import_prep,
     html_import_styles,
     image_placeholders,
     review_authors,
@@ -86,7 +87,9 @@ from plugin.writer import (
 )
 from plugin.writer.heading_links import (
     document_headings,
+    has_bare_fragment_links,
     headings_if_touched,
+    resolve_heading_links,
     retarget_renamed_links,
 )
 from plugin.writer.hyperlink_fixup import (
@@ -1277,7 +1280,7 @@ class ApplyDocumentContent(ToolBase):
         self, doc: Any, params: EditParams
     ) -> tuple[EditParams, list[Diagnostic]]:
         """Resolve bare heading links in written HTML against document headings."""
-        if not html_import_styles.has_bare_fragment_links(params.content):
+        if not has_bare_fragment_links(params.content):
             return params, []
 
         doc_headings: list[str] = (
@@ -1289,7 +1292,7 @@ class ApplyDocumentContent(ToolBase):
         def is_bookmark(name: str) -> bool:
             return bool(uno_read(lambda: doc.getBookmarks().hasByName(name), False))
 
-        new_content, diags = html_import_styles.resolve_heading_links(
+        new_content, diags = resolve_heading_links(
             params.content,
             doc_headings,
             is_bookmark=is_bookmark,
@@ -1505,7 +1508,7 @@ class ApplyDocumentContent(ToolBase):
         # anchor text remains unwrapped so mid-paragraph edits stay on the inline path without splitting
         # the host paragraph. Entities are left intact here because the HTML parser decodes them during import.
         if needs_import:
-            content = html_import_styles.strip_export_heading_numbers(content)
+            content = html_import_prep.strip_export_heading_numbers(content)
         use_preserve = (not needs_import) and anchor is None
         decoded = ""
 
