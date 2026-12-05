@@ -224,31 +224,25 @@ def _is_diff_word_char(ch: str) -> bool:
     return ch.isalnum() or ch == _SOFT_HYPHEN or unicodedata.category(ch).startswith("M")
 
 
-def _is_hspace_token(tok: str) -> bool:
-    return bool(tok) and tok[0] in _HORIZONTAL_SPACE_CHARS
-
-
 def _tokenize_for_projection(text: str) -> list[str]:
-    """Split *text* into lossless tokens: word runs, horizontal-space runs, linebreaks, or single chars."""
+    """Split *text* into lossless tokens: word runs, horizontal-space runs, linebreaks, or single chars.
+
+    A linebreak token also takes the horizontal-space runs directly before and after it, so a
+    line break with or without spaces beside it is still one token between two words.
+    """
     tokens: list[str] = []
     n = len(text)
     i = 0
     while i < n:
         ch = text[i]
-        if ch == "\r":
-            if i + 1 < n and text[i + 1] == "\n":
-                tokens.append("\r\n")
-                i += 2
-            else:
-                tokens.append("\r")
-                i += 1
-        elif ch == "\n":
-            tokens.append("\n")
-            i += 1
-        elif ch in _HORIZONTAL_SPACE_CHARS:
-            j = i + 1
+        if ch in _HORIZONTAL_SPACE_CHARS or ch in "\r\n":
+            j = i
             while j < n and text[j] in _HORIZONTAL_SPACE_CHARS:
                 j += 1
+            if j < n and text[j] in "\r\n":
+                j += 2 if text[j : j + 2] == "\r\n" else 1
+                while j < n and text[j] in _HORIZONTAL_SPACE_CHARS:
+                    j += 1
             tokens.append(text[i:j])
             i = j
         elif _is_diff_word_char(ch):
@@ -265,7 +259,7 @@ def _tokenize_for_projection(text: str) -> list[str]:
 
 def _canonical_token(tok: str) -> str:
     """Fold *tok* under the shared search-folding rules."""
-    if tok in ("\n", "\r", "\r\n") or _is_hspace_token(tok):
+    if "\n" in tok or "\r" in tok or is_horizontal_space(tok):
         return " "
     return _fold_cluster(tok, case_sensitive=False, folded=True)
 
@@ -287,7 +281,8 @@ def project_lenient_replacement(doc_text: str, old_text: str, new_text: str) -> 
     - When literal search matched *doc_text* leniently (folded quotes/dashes, case, tabs,
       NBSP/exotic spaces, space runs, soft hyphens, or NFC/NFD), tokens unchanged between
       *old_text* and *new_text* keep *doc_text*'s original characters instead of rewriting
-      every folded difference across the match.
+      every folded difference across the match. Spaces beside a line break keep their
+      document form too.
     """
     if not old_text:
         return new_text
@@ -296,8 +291,8 @@ def project_lenient_replacement(doc_text: str, old_text: str, new_text: str) -> 
     if not _tokens_align(doc_tokens, old_tokens):
         return new_text
 
-    old_lead = _is_hspace_token(old_tokens[0])
-    old_trail = _is_hspace_token(old_tokens[-1])
+    old_lead = is_horizontal_space(old_tokens[0])
+    old_trail = is_horizontal_space(old_tokens[-1])
     if not new_text or is_horizontal_space(new_text):
         # A deletion takes one separating space: keep the document's leading space when both
         # edges were spaces, take that single space when only one edge was a space, and keep
@@ -310,9 +305,9 @@ def project_lenient_replacement(doc_text: str, old_text: str, new_text: str) -> 
 
     new_tokens = _tokenize_for_projection(new_text)
     # A stray edge space on old_text alone is match context, not text to delete on replace.
-    if old_lead and not _is_hspace_token(new_tokens[0]):
+    if old_lead and not is_horizontal_space(new_tokens[0]):
         new_tokens = [old_tokens[0], *new_tokens]
-    if old_trail and not _is_hspace_token(new_tokens[-1]):
+    if old_trail and not is_horizontal_space(new_tokens[-1]):
         new_tokens = [*new_tokens, old_tokens[-1]]
 
     if doc_text == old_text:
@@ -371,6 +366,8 @@ def escape_for_lo_regex(s: str, *, fold: bool, allow_nfd: bool = False) -> str:
     collapsed horizontal whitespace in the needle. When *fold* is True, straight and curly
     quotes and hyphen/dash variants match interchangeably while keeping match length 1:1.
     When *allow_nfd* is True, precomposed characters also match their NFD decomposition.
+    A line break in the needle matches the paragraph's manual line break with or without
+    horizontal spaces beside it, but a space never stands in for the break itself.
     """
     s = s.translate(SPACE_NORMALIZE_MAP)
     escaped = _REGEX_META_RE.sub(r'\\\1', s)
@@ -380,4 +377,17 @@ def escape_for_lo_regex(s: str, *, fold: bool, allow_nfd: bool = False) -> str:
         escaped = _SINGLE_QUOTE_RE.sub(lambda match: SINGLE_QUOTE_CLASS, escaped)
         escaped = _DOUBLE_QUOTE_RE.sub(lambda match: DOUBLE_QUOTE_CLASS, escaped)
         escaped = _DASH_RE.sub(lambda match: DASH_CLASS, escaped)
+    # A manual line break is character 10 in the paragraph text (sw/source/core/unocore/unotext.cxx
+    # SwXText::insertControlCharacter). A read keeps the spaces beside <br/>, but html_to_search_text
+    # drops them, so spaces next to a break are optional. A run of consecutive breaks becomes one
+    # optional-space class per gap, so no two quantifiers compete for the same spaces (adjacent
+    # quantifiers would backtrack exponentially on a near miss). The class has no literal spaces,
+    # so the space expansion below leaves the inserted pattern alone.
+    escaped = re_mod.sub(
+        r"(?: *\n)+ *",
+        lambda match: HORIZONTAL_SPACE_CLASS
+        + "*"
+        + ("\n" + HORIZONTAL_SPACE_CLASS + "*") * match.group().count("\n"),
+        escaped,
+    )
     return re_mod.sub(r' +', lambda match: HORIZONTAL_SPACE_CLASS + '+', escaped)
