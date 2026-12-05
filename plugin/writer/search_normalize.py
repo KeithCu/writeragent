@@ -58,6 +58,8 @@ def _char_class(cps: tuple[int, ...]) -> str:
 
 
 HORIZONTAL_SPACE_CLASS = _char_class((0x20, 0x09, *_SPACE_CODEPOINTS))
+# A line break in a needle must match, with any horizontal space (or none) on either side.
+_LINE_BREAK_PATTERN = HORIZONTAL_SPACE_CLASS + "*\n" + HORIZONTAL_SPACE_CLASS + "*"
 _HORIZONTAL_SPACE_CHARS = frozenset(chr(cp) for cp in (0x20, 0x09, *_SPACE_CODEPOINTS))
 _SOFT_HYPHEN = "\u00ad"
 
@@ -371,6 +373,8 @@ def escape_for_lo_regex(s: str, *, fold: bool, allow_nfd: bool = False) -> str:
     collapsed horizontal whitespace in the needle. When *fold* is True, straight and curly
     quotes and hyphen/dash variants match interchangeably while keeping match length 1:1.
     When *allow_nfd* is True, precomposed characters also match their NFD decomposition.
+    A line break in the needle matches the paragraph's manual line break with or without
+    horizontal spaces beside it, but a space never stands in for the break itself.
     """
     s = s.translate(SPACE_NORMALIZE_MAP)
     escaped = _REGEX_META_RE.sub(r'\\\1', s)
@@ -380,4 +384,9 @@ def escape_for_lo_regex(s: str, *, fold: bool, allow_nfd: bool = False) -> str:
         escaped = _SINGLE_QUOTE_RE.sub(lambda match: SINGLE_QUOTE_CLASS, escaped)
         escaped = _DOUBLE_QUOTE_RE.sub(lambda match: DOUBLE_QUOTE_CLASS, escaped)
         escaped = _DASH_RE.sub(lambda match: DASH_CLASS, escaped)
+    # A manual line break is character 10 in the paragraph text (sw/source/core/unocore/unotext.cxx
+    # SwXText::insertControlCharacter). A read keeps the spaces beside <br/>, but html_to_search_text
+    # drops them, so spaces next to the break are optional on both sides. The class has no literal
+    # spaces, so the space expansion below leaves the inserted pattern alone.
+    escaped = re_mod.sub(r" *\n *", lambda match: _LINE_BREAK_PATTERN, escaped)
     return re_mod.sub(r' +', lambda match: HORIZONTAL_SPACE_CLASS + '+', escaped)

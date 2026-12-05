@@ -44,6 +44,16 @@ def test_escape_for_lo_regex_expands_ascii_space_runs():
     assert escape_for_lo_regex("hello world", fold=True) == "hello" + HORIZONTAL_SPACE_CLASS + "+" + "world"
 
 
+@pytest.mark.parametrize("needle", ["one\ntwo", "one \n two"])
+def test_escape_for_lo_regex_line_break_ignores_adjacent_spaces(needle):
+    import re
+
+    pattern = escape_for_lo_regex(needle, fold=False)
+    for hay in ("one \n two", "one\ntwo", "one\u00a0\n\ttwo"):
+        assert re.fullmatch(pattern, hay), hay
+    assert not re.fullmatch(pattern, "one two")
+
+
 def test_escape_for_lo_regex_normalizes_exotic_spaces_in_needle():
     nbsp = "\u00a0"
     # NBSP in needle is normalized to ASCII space, then expanded to the flex space class.
