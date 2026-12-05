@@ -512,7 +512,10 @@ When the user turns on Track Changes > Record while agent review is Off, operati
   control, image and Run Python Script inserts are one step with review Off too. With undo locked,
   `record_mutation` refuses with `UNDO_UNAVAILABLE` before the edit runs. When the edit raises,
   that group is undone while it is still the newest step; a helper's own rollback nested inside it could
-  not run, because `XUndoManager.undo` refuses while a context is open. Writes made outside
+  not run, because `XUndoManager.undo` refuses while a context is open. A grouped write that raises
+  on failure uses `UndoStepOrRollback`, or `run_in_undo_group` when it must also drop the review
+  session's records on rollback (the surgical and whole-block replaces in `record_preserve_replace`);
+  `commit_or_rollback` is for callers that inspect its `UndoOutcome`. Writes made outside
   `record_mutation` group themselves: the Writer `chart_upsert` insert, including the bounded wait for
   the chart model (Writer can add a "Change style" step for the object while it starts, and a keystroke
   typed during that wait joins the step too), `index_update_all`, and the formula insert (`insert_writer_math_formula`, also
