@@ -54,7 +54,7 @@ from .edit_review import flag_style_unreviewed, flag_tracked, next_agent_edit_un
 from .field_restore import raise_if_unrestorable_field_spans, restorable_field_title
 from .html_export import PAGE_NUMBER_NUMBERING_TYPE_NAMES, xtext_to_content
 from .html_import import raise_if_pending_changes_untracked, replace_xtext_with_html
-from .html_import_styles import WriteReport, attach_write_report
+from .write_report import WriteReport, attach_write_report
 from .range_copy import copy_flow_into_xtext, iter_nested_texts, table_is_struck
 from .search import occurrence_range_or_error
 from .search_normalize import MatchMode, prepare_old_content

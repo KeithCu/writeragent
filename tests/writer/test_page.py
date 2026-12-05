@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from plugin.tests.testing_utils import DisposedException, TestingFactory
-from plugin.writer import html_import_styles
+from plugin.writer import write_report
 
 from plugin.writer.page import (
     PageGetHeaderFooterText,
@@ -190,7 +190,7 @@ def test_set_header_footer_imports_html_even_when_a_logo_is_present():
     doc, style = _page_style_doc(text_obj, shapes=[_logo_anchored_in(text_obj)])
     html = '<p>ESCRITORIO ZOLET <img src="data:image/png;base64,xx" alt="TIMBRE"/></p>'
 
-    with patch("plugin.writer.page.replace_xtext_with_html", return_value=html_import_styles.WriteReport()) as replace_html:
+    with patch("plugin.writer.page.replace_xtext_with_html", return_value=write_report.WriteReport()) as replace_html:
         res = PageSetHeaderFooterText().execute(
             TestingFactory.create_context(doc=doc, doc_type="writer"),
             style="Standard", region="header", content=html)
@@ -212,7 +212,7 @@ def test_set_header_footer_text_warns_when_turning_the_region_on_clears_undo():
     doc, style = _page_style_doc(text_obj)
     style.getPropertyValue.side_effect = lambda n: False if n.endswith("IsOn") else (500 if "Height" in n else text_obj)
 
-    with patch("plugin.writer.page.replace_xtext_with_html", return_value=html_import_styles.WriteReport()):
+    with patch("plugin.writer.page.replace_xtext_with_html", return_value=write_report.WriteReport()):
         res = PageSetHeaderFooterText().execute(
             TestingFactory.create_context(doc=doc, doc_type="writer"),
             style="Standard", region="header", content="<p>Header</p>")
@@ -230,7 +230,7 @@ def test_set_header_footer_enables_a_region_that_is_off():
     doc, style = _page_style_doc(text_obj)
     style.getPropertyValue.side_effect = lambda n: False if n.endswith("IsOn") else text_obj
 
-    with patch("plugin.writer.page.replace_xtext_with_html", return_value=html_import_styles.WriteReport()) as replace_html:
+    with patch("plugin.writer.page.replace_xtext_with_html", return_value=write_report.WriteReport()) as replace_html:
         res = PageSetHeaderFooterText().execute(
             TestingFactory.create_context(doc=doc, doc_type="writer"),
             style="Standard", region="footer", content="Rua Exemplo, 123")

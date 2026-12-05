@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import plugin.writer.html_import as format_mod
-import plugin.writer.html_import_styles as html_import_styles
+import plugin.writer.write_report as write_report
 import plugin.writer.search as search_mod
 import plugin.writer.search_normalize as search_normalize
 import plugin.writer.shape_text_search as shape_text_search
@@ -52,7 +52,7 @@ def _no_libreoffice(monkeypatch):
     # search.py's finders look the name up there too.
     monkeypatch.setattr(search_mod, "normalize_search_string_for_find", lambda s: s)
     monkeypatch.setattr("plugin.writer.format_preserving_replace.replace_preserving_format", lambda *a, **k: None)
-    monkeypatch.setattr(format_mod, "replace_single_range_with_content", lambda *a, **k: html_import_styles.WriteReport())
+    monkeypatch.setattr(format_mod, "replace_single_range_with_content", lambda *a, **k: write_report.WriteReport())
     # MockRange has no table cell or redlines to check.
     monkeypatch.setattr("plugin.writer.apply_document_content.refuse_edit_over_pending_insertion", lambda *a, **k: None)
     monkeypatch.setattr(shape_text_search, "drawing_shape_object_containing", lambda *a, **k: None)
@@ -230,18 +230,18 @@ def test_dry_run_reports_normalized_old_content_and_miss_fields(monkeypatch):
 
 def test_mapped_data_lo_para_full_document_has_no_warnings():
     """Clean write with no unapplied properties produces no warnings."""
-    res = html_import_styles.attach_write_report(
+    res = write_report.attach_write_report(
         {"status": "ok", "message": "Replaced entire document."},
-        html_import_styles.WriteReport(),
+        write_report.WriteReport(),
     )
     assert "warnings" not in res
 
 
 def test_unmapped_data_lo_para_full_document_warns_for_unmapped_property():
     """Unmapped properties report one warning per dropped property name."""
-    res = html_import_styles.attach_write_report(
+    res = write_report.attach_write_report(
         {"status": "ok", "message": "Replaced entire document."},
-        html_import_styles.WriteReport(unapplied_para=["font-size"]),
+        write_report.WriteReport(unapplied_para=["font-size"]),
     )
     assert res.get("warnings") == [
         {"code": "PARA_PROPERTY_UNSUPPORTED", "message": "data-lo-para property 'font-size' was not applied"}
@@ -250,9 +250,9 @@ def test_unmapped_data_lo_para_full_document_warns_for_unmapped_property():
 
 def test_unmapped_data_lo_para_partial_match_warns_with_reason():
     """Partial match skip specifies that range does not cover a whole paragraph."""
-    res = html_import_styles.attach_write_report(
+    res = write_report.attach_write_report(
         {"status": "ok", "message": "Replaced content."},
-        html_import_styles.WriteReport(
+        write_report.WriteReport(
             unapplied_para=["margin-left"], style_skips=["STYLE_IGNORED_PARTIAL_MATCH"]
         ),
     )
@@ -267,12 +267,14 @@ def test_unmapped_data_lo_para_partial_match_warns_with_reason():
 def test_failed_write_is_not_annotated():
     """Nothing was written, so there is nothing to say about what was not applied."""
     original = {"status": "error", "message": "old_content not found."}
-    assert (
-        html_import_styles.attach_write_report(
-            original, html_import_styles.WriteReport(unapplied_para=["margin-left"])
-        )
-        == original
+    expected = {"status": "error", "message": "old_content not found."}
+    report = write_report.WriteReport(
+        unapplied_para=["margin-left"],
+        style_skips=["STYLE_IGNORED_PARTIAL_MATCH"],
+        style_tokens=["Heading 1"],
     )
+    assert write_report.attach_write_report(original, report) == expected
+    assert original == expected
 
 
 def test_search_all_matches_unions_failures_with_dedupe(monkeypatch):
@@ -285,8 +287,8 @@ def test_search_all_matches_unions_failures_with_dedupe(monkeypatch):
     def fake_replace(*a, **k):
         calls.append(len(calls))
         if len(calls) == 1:
-            return html_import_styles.WriteReport(unapplied_para=["text-align"])
-        return html_import_styles.WriteReport(unapplied_para=["text-align", "font-size"])
+            return write_report.WriteReport(unapplied_para=["text-align"])
+        return write_report.WriteReport(unapplied_para=["text-align", "font-size"])
 
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace)
     res = ApplyDocumentContent().execute(
@@ -347,7 +349,7 @@ def test_search_target_resolves_heading_link_to_outline(monkeypatch):
 
     def mock_replace(doc, found, content, *args, **kwargs):
         passed_down.append(content)
-        return html_import_styles.WriteReport()
+        return write_report.WriteReport()
 
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", mock_replace)
     res = ApplyDocumentContent().execute(
@@ -506,7 +508,7 @@ def test_search_occurrence_position_after_uses_selected_match(monkeypatch):
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([first, second], search_normalize.MatchMode(True, False)))
     monkeypatch.setattr("plugin.writer.apply_document_content.collapsed_anchor", lambda found: None)
     monkeypatch.setattr(format_mod, "content_has_markup", lambda *args, **kwargs: True)
-    from plugin.writer.html_import_styles import WriteReport
+    from plugin.writer.write_report import WriteReport
 
     inserted = []
 
@@ -751,24 +753,24 @@ def test_build_search_replace_response_custom_message():
     remapped = build_search_replace_response(
         1,
         use_preserve=True,
-        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_REMAPPED),
+        report=write_report.WriteReport(formatting=write_report.FORMATTING_REMAPPED),
     )
     assert "(formatting preserved)" not in remapped["message"]
     assert "gone after Accept" not in remapped["message"]
-    assert html_import_styles.REMAPPED_WARNING in remapped["message"]
+    assert write_report.REMAPPED_WARNING in remapped["message"]
 
     reset = build_search_replace_response(
         1,
         use_preserve=True,
-        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_RESET),
+        report=write_report.WriteReport(formatting=write_report.FORMATTING_RESET),
     )
     assert "(formatting preserved)" not in reset["message"]
-    assert html_import_styles.CELL_RESET_WARNING in reset["message"]
+    assert write_report.CELL_RESET_WARNING in reset["message"]
 
     flattened = build_search_replace_response(
         1,
         use_preserve=True,
-        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_FLATTENED),
+        report=write_report.WriteReport(formatting=write_report.FORMATTING_FLATTENED),
     )
     assert "(formatting preserved)" not in flattened["message"]
     assert "gone after Accept" in flattened["message"]
@@ -776,7 +778,7 @@ def test_build_search_replace_response_custom_message():
     unchanged = build_search_replace_response(
         1,
         use_preserve=True,
-        report=html_import_styles.WriteReport(formatting=html_import_styles.FORMATTING_UNCHANGED),
+        report=write_report.WriteReport(formatting=write_report.FORMATTING_UNCHANGED),
     )
     assert unchanged["status"] == "ok"
     assert unchanged["replaced_count"] == 0
@@ -967,7 +969,7 @@ def test_full_document_structured_return_paragraphs_and_headings():
 
     content = ["<h1>Title</h1>", '<p data-lo-style="Heading2">Section</p>', "<p>Body</p>"]
     with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
-        mock_replace.return_value = html_import_styles.WriteReport()
+        mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
     assert res["status"] == "ok"
     assert res["message"] == "Replaced entire document."
@@ -984,7 +986,7 @@ def test_full_document_non_heading_style_dropped_from_headings():
 
     content = '<h1 data-lo-style="Quotations">Title</h1>'
     with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
-        mock_replace.return_value = html_import_styles.WriteReport()
+        mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
     assert res["status"] == "ok"
     assert res["paragraph_count"] == 1
@@ -996,7 +998,7 @@ def test_full_document_empty_content_returns_zero_paragraphs():
     from unittest.mock import patch
 
     with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
-        mock_replace.return_value = html_import_styles.WriteReport()
+        mock_replace.return_value = write_report.WriteReport()
         res = ApplyDocumentContent().execute(_ctx(), content="", target="full_document")
     assert res["status"] == "ok"
     assert res["paragraph_count"] == 0
@@ -1008,7 +1010,7 @@ def test_full_document_data_lo_para_warnings():
 
     content = '<p data-lo-para="line-height:150%">Hello</p>'
     with patch("plugin.writer.html_import.replace_full_document") as mock_replace:
-        mock_replace.return_value = html_import_styles.WriteReport(unapplied_para=["line-height"])
+        mock_replace.return_value = write_report.WriteReport(unapplied_para=["line-height"])
         res = ApplyDocumentContent().execute(_ctx(), content=content, target="full_document")
     assert res["status"] == "ok"
     assert res["paragraph_count"] == 1
@@ -1025,7 +1027,7 @@ def test_full_document_reports_math_objects(monkeypatch):
     ]
 
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
-        return html_import_styles.WriteReport(math=list(entries))
+        return write_report.WriteReport(math=list(entries))
 
     monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
     content = r"<p>\(a\)</p><p>$$b$$</p>"
@@ -1044,7 +1046,7 @@ def test_full_document_failed_math_attempt_reports_math_import_failed_warning(mo
     ]
 
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
-        return html_import_styles.WriteReport(math=list(entries))
+        return write_report.WriteReport(math=list(entries))
 
     monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
     content = r"<p>\(a\)</p><p>$$b$$</p>"
@@ -1070,7 +1072,7 @@ def test_wait_mode_waits_for_review_when_math_import_fails(monkeypatch):
     ]
 
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
-        return html_import_styles.WriteReport(math=list(entries))
+        return write_report.WriteReport(math=list(entries))
 
     monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
 
@@ -1098,7 +1100,7 @@ def test_wait_mode_waits_for_review_when_math_import_fails(monkeypatch):
 
 def test_full_document_plain_html_omits_math_objects(monkeypatch):
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
-        return html_import_styles.WriteReport()
+        return write_report.WriteReport()
 
     monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
     res = ApplyDocumentContent().execute(_ctx(), content="<p>Hello</p>", target="full_document")
@@ -1112,7 +1114,7 @@ def test_target_end_and_search_report_math_objects(monkeypatch):
     end_entry = {"kind": "tex", "display_block": False, "snippet": "end_formula", "ok": True}
 
     def fake_insert_at_pos(doc, ctx, content, position):
-        return html_import_styles.WriteReport(math=[end_entry])
+        return write_report.WriteReport(math=[end_entry])
 
     monkeypatch.setattr(format_mod, "insert_content_at_position", fake_insert_at_pos)
     res = ApplyDocumentContent().execute(_ctx(), content=r"<p>\(end_formula\)</p>", target="end")
@@ -1123,7 +1125,7 @@ def test_target_end_and_search_report_math_objects(monkeypatch):
     search_entry = {"kind": "tex", "display_block": False, "snippet": "search_formula", "ok": True}
 
     def fake_replace_single(doc, text_range, content, ctx, **_kwargs):
-        return html_import_styles.WriteReport(math=[search_entry])
+        return write_report.WriteReport(math=[search_entry])
 
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", fake_replace_single)
     monkeypatch.setattr(search_mod, "find_literal_ranges", lambda doc, s, **k: ([MockRange()], search_normalize.MatchMode(True, False)))
@@ -1154,7 +1156,7 @@ def test_error_or_rollback_omits_math_objects(monkeypatch):
     entry = {"kind": "tex", "display_block": False, "snippet": "x^2", "ok": True}
 
     def fake_replace_full_document(doc, ctx, content, **unused_kwargs):
-        return html_import_styles.WriteReport(math=[entry], tables_added=0)
+        return write_report.WriteReport(math=[entry], tables_added=0)
 
     monkeypatch.setattr(format_mod, "replace_full_document", fake_replace_full_document)
     res = ApplyDocumentContent().execute(
