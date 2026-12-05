@@ -38,8 +38,8 @@ from ..edit_review import flag_style_unreviewed
 from ..page import apply_column_layout, column_layout_error, column_spacing_mm, resolve_column_spacing
 from ..record_changes import record_changes, tracked_change_spans_past
 from ..specialized_base import ToolWriterSectionBase, index_error
+from ..table_protection import edit_lock
 from ..target_resolver import resolve_target_cursor
-from .tables import edit_lock
 
 if TYPE_CHECKING:
     from collections.abc import Callable

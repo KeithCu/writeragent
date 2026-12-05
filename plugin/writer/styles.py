@@ -90,7 +90,7 @@ from .paragraph_style_apply import (
     touched_paragraphs,
     unrestorable_note,
 )
-from plugin.writer.specialized.tables import edit_lock
+from plugin.writer.table_protection import edit_lock
 from plugin.writer.specialized_base import INSERT_TARGETS, ToolWriterStyleBase, enum_param
 from .style_values import (
     BORDER_PROPERTIES,

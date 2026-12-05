@@ -50,12 +50,11 @@ from plugin.writer.review_scan import document_has_tracked_deletions
 from plugin.writer.shape_text_search import replace_text_in_shape
 from plugin.writer.specialized.tables import (
     delete_leading_tables,
-    edit_lock,
-    raise_if_protected_cells,
     record_table_deletions,
     refuse_edit_over_pending_insertion,
     refuse_foreign_leading_tables,
 )
+from plugin.writer.table_protection import edit_lock, raise_if_protected_cells
 from plugin.writer.streamed_edit import range_contains_table
 from plugin.writer.table_nesting import cell_hosted_table_names
 from plugin.writer.specialized_base import INSERT_TARGETS, enum_param

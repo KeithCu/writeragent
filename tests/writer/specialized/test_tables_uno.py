@@ -26,8 +26,8 @@ from plugin.writer.specialized.tables import (
     TableMergeCells,
     TableSetCell,
     TableSplitCell,
-    raise_if_protected_cells,
 )
+from plugin.writer.table_protection import raise_if_protected_cells
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from tests.writer.doc_builders import (
     accept_all_changes,
@@ -716,7 +716,7 @@ def test_colspan_column_delete_preserves_nested_table_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_column_band_cells_matches_libreoffice_delete_uno(ctx, doc):
-    from plugin.writer.specialized.tables import _column_band_cells
+    from plugin.writer.table_grid import _column_band_cells
 
     tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
     t_name = TableInsert().execute(tool_ctx, rows=2, columns=3, data=[["a1", "b1", "c1"], ["a2", "b2", "c2"]])["table_name"]
@@ -2388,13 +2388,13 @@ def test_recorded_set_cell_over_own_format_change_flags_style_unreviewed_uno(ctx
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_table_parent_reads_parent_text_uno(ctx, doc):
-    """_table_parent returns _not_nested() for body, frame, and header tables, and None for nested."""
-    from plugin.writer.specialized.tables import _nesting_for, _not_nested, _table_parent
+    """_table_parent returns not_nested() for body, frame, and header tables, and None for nested."""
+    from plugin.writer.table_grid import _table_parent, nesting_for, not_nested
 
     body = doc.getText()
     body.setString("")
     outer = insert_named_table(doc, "Outer", 2, 2, {"A1": "a1", "B2": ""})
-    assert _table_parent(outer) == _not_nested()
+    assert _table_parent(outer) == not_nested()
 
     b2 = outer.getCellByName("B2")
     inner = doc.createInstance("com.sun.star.text.TextTable")
@@ -2402,7 +2402,7 @@ def test_table_parent_reads_parent_text_uno(ctx, doc):
     inner.initialize(1, 1)
     b2.insertTextContent(b2.createTextCursor(), inner, False)
     assert _table_parent(inner) is None
-    assert _nesting_for(doc, inner, "Inner") == {
+    assert nesting_for(doc, inner, "Inner") == {
         "is_nested": True,
         "parent_table": "Outer",
         "parent_cell": "B2",
@@ -2414,7 +2414,7 @@ def test_table_parent_reads_parent_text_uno(ctx, doc):
     in_frame.setName("InFrame")
     in_frame.initialize(1, 1)
     frame.getText().insertTextContent(frame.getText().createTextCursor(), in_frame, False)
-    assert _table_parent(in_frame) == _not_nested()
+    assert _table_parent(in_frame) == not_nested()
 
     page_style = doc.getStyleFamilies().getByName("PageStyles").getByName("Standard")
     page_style.setPropertyValue("HeaderIsOn", True)
@@ -2423,7 +2423,7 @@ def test_table_parent_reads_parent_text_uno(ctx, doc):
     in_header.setName("InHeader")
     in_header.initialize(1, 1)
     hdr_text.insertTextContent(hdr_text.createTextCursor(), in_header, False)
-    assert _table_parent(in_header) == _not_nested()
+    assert _table_parent(in_header) == not_nested()
 
 
 @native_test
