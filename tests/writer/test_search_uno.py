@@ -5,7 +5,17 @@ from plugin.tests.testing_utils import native_writer_tool_context, with_native_d
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.search import SearchInDocument
 from plugin.writer.search_options import DEFAULT_SEARCH_RESULTS
-from tests.writer.doc_builders import body_texts, build_chain_deletion_doc, list_redlines, reject_all_changes, strike_substring
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_elements,
+    body_shape,
+    body_texts,
+    build_chain_deletion_doc,
+    insert_named_table,
+    list_redlines,
+    reject_all_changes,
+    strike_substring,
+)
 from com.sun.star.awt import Point, Size
 from com.sun.star.text.ControlCharacter import LINE_BREAK, PARAGRAPH_BREAK
 
@@ -1094,7 +1104,6 @@ def test_search_and_replace_across_deleted_paragraph_break_uno(ctx, doc):
     """Literal search finds text merged across a deleted break; replace refuses untracked and edits recorded."""
     from plugin.doc.text_helpers import normalize_linebreaks
     from plugin.writer.get_document_content import GetDocumentContent
-    from tests.writer.doc_builders import accept_all_changes
 
     text = doc.getText()
     _insert_paragraphs(doc, ["The Seller shall deliver.", "The Buyer pay the fee."])
@@ -1140,3 +1149,94 @@ def test_search_and_replace_across_deleted_paragraph_break_uno(ctx, doc):
     assert edited.get("status") == "ok", edited
     accept_all_changes(doc, ctx)
     assert body_texts(text) == ["The Seller must pay the fee."], body_texts(text)
+
+
+_TABLE_SPAN_ORIGINAL = [
+    ("Standard", "The Seller shall deliver."),
+    ("TABLE", ""),
+    ("Standard", "The Buyer pay the fee."),
+]
+
+
+def _strike_across_table(doc):
+    """Build ``The Seller shall deliver.`` / a 1x2 table (``cellA``, ``cellB``) / ``The Buyer pay the fee.``.
+
+    Then record one tracked deletion from after ``The Seller shall`` through ``The Buyer``, table included.
+    """
+    text = doc.getText()
+    cur = text.createTextCursor()
+    text.insertString(cur, "The Seller shall deliver.", False)
+    text.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+    insert_named_table(doc, "SpanTable", 1, 2, {"A1": "cellA", "B1": "cellB"}, at=cur)
+    cur.gotoEnd(False)
+    text.insertString(cur, "The Buyer pay the fee.", False)
+    assert body_shape(text) == _TABLE_SPAN_ORIGINAL, body_shape(text)
+
+    els = body_elements(text)
+    start = text.createTextCursorByRange(els[0].getStart())
+    start.goRight(len("The Seller shall"), False)
+    end = text.createTextCursorByRange(els[-1].getStart())
+    end.goRight(len("The Buyer"), False)
+    start.gotoRange(end, True)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        start.setString("")
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert doc.getRedlines().getCount() == 1
+
+
+def _replace_across_table(tctx):
+    return ApplyDocumentContent().execute(
+        tctx, target="search", old_content="Seller shall pay", content="Seller must pay"
+    )
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_and_replace_across_deleted_table_accept_uno(ctx, doc):
+    text = doc.getText()
+    _strike_across_table(doc)
+    tctx = native_writer_tool_context(doc, ctx)
+
+    found = _run_search(tctx, pattern="Seller shall pay")
+    assert found.get("count") == 1, found
+    assert found["matches"][0]["text"] == "Seller shall pay", found
+    assert found["matches"][0]["context"] == "The Seller shall pay the fee.", found
+    assert _run_search(tctx, pattern="cellA").get("count") == 0
+
+    shape_before = body_shape(text)
+    refused = _replace_across_table(tctx)
+    assert refused.get("status") == "error" and refused.get("code") == "MATCH_CROSSES_DELETION", refused
+    assert body_shape(text) == shape_before
+    assert doc.getRedlines().getCount() == 1
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        edited = _replace_across_table(tctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert edited.get("status") == "ok", edited
+    accept_all_changes(doc, ctx)
+    assert body_shape(text) == [("Standard", "The Seller must pay the fee.")], body_shape(text)
+    assert doc.getTextTables().getCount() == 0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_search_replace_across_deleted_table_reject_restores_table_uno(ctx, doc):
+    _strike_across_table(doc)
+    tctx = native_writer_tool_context(doc, ctx)
+
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        edited = _replace_across_table(tctx)
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+    assert edited.get("status") == "ok", edited
+    reject_all_changes(doc, ctx)
+    assert body_shape(doc.getText()) == _TABLE_SPAN_ORIGINAL, body_shape(doc.getText())
+    tables = doc.getTextTables()
+    assert tables.getCount() == 1
+    table = tables.getByIndex(0)
+    assert [table.getCellByName(name).getString() for name in ("A1", "B1")] == ["cellA", "cellB"]
