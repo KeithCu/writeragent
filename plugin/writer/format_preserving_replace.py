@@ -389,8 +389,10 @@ def _common_affix_lengths(old: str, new: str) -> tuple[int, int]:
 def _plan_paragraph_edits(parsed: _ParsedPara, new_text: str) -> _ParaPlan:
     """Plan untracked edits for one paragraph without mutating the document.
 
-    Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the non-text
-    portion if any changed span crosses or modifies a non-text object barrier.
+    Raises ``ToolExecutionError`` (``OBJECT_IN_REPLACE_RANGE``) naming the object when a changed
+    span crosses or modifies a non-text object barrier, when a span would delete or strictly cross
+    a bookmark (``_check_bookmark_edit_hazard``), or when the planned spans together cross both
+    ends of a range bookmark.
     """
     old_text = parsed.text
     if old_text == new_text:

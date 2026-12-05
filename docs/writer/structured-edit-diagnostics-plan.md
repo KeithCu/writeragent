@@ -33,12 +33,12 @@ Why: prompt instructions carry complex API-mechanics rules largely because tool 
 - **Hand-built error dicts bypassing `make_tool_error`:**
   - `build_search_not_found_response` in `plugin/writer/search.py` (also reused in `plugin/writer/styles.py`), search near-miss responses (`closest_match`, `diff_at`), oversized refusals (`oversized: True`), and zero-replacement responses (`replaced_count: 0`) in `plugin/writer/search.py`.
   - Anchor miss dicts built in `apply_document_content._anchor_miss` (`plugin/writer/apply_document_content.py`), returning `{"status": "error", "code", "message", "replaced_count": 0}`.
-  - Drawing shape match messages (`search_mod.shape_only_search_message` in `plugin/writer/search.py`, `apply_document_content.py`, `selection.py`).
+  - Drawing shape match messages (`search_mod.shape_only_search_response` in `plugin/writer/search.py`, used by `build_search_not_found_response` and `apply_document_content._anchor_miss`).
   - Rollback failure payloads in `plugin/writer/apply_document_content.py` and `plugin/writer/styles.py`.
   - Hand-built dicts in `plugin/writer/styles.py` (`target='search' requires old_content` and search-miss `ValueError`).
   - *Invariant on hand-built dicts:* `is_replaced_zero_result` in `plugin/chatbot/tool_loop_actions.py` checks top-level `result_data.get("replaced_count") == 0`, and unit tests directly inspect top-level `closest_match`, `diff_at`, and `oversized`. These dicts are not routed through `make_tool_error` (which moves extra kwargs under `details` and invokes `_()` on untranslated runtime text); instead, each hand-built dict directly includes a `"code": "..."` field.
 - **Warning fields:**
-  - Writer unifies `data-lo-style` skips and `data-lo-para` drops into `warnings: list[Diagnostic]` via `html_import_styles.attach_write_report` (`plugin/writer/html_import_styles.py`, using `WriteReport`), called by `apply_document_content.py` and `page.py` (header/footer writes).
+  - Writer unifies `data-lo-style` skips and `data-lo-para` drops into `warnings: list[Diagnostic]` via `write_report.attach_write_report` (`plugin/writer/write_report.py`, using `WriteReport`), called by `apply_document_content.py` and `page.py` (header/footer writes).
   - Other Writer tools write singular `warning` strings for unrelated conditions (`styles.py`, `page.py`, `selection.py`, `search.py`, `get_document_content.py`).
   - Draw, Calc, and vision: `result["warnings"]` is `list[str]` (`plugin/draw/shapes.py`, `plugin/calc/charts.py`, `vision/venv/vision.py`).
 
@@ -98,9 +98,9 @@ def suggest_call(tool: str, **arguments: Any) -> SuggestedCall:
 | C. Convert all domains to `Diagnostic` immediately | Single consistent schema. | Requires touching Calc, Draw, vision, and updating all tests across domains. |
 
 **Decision: Option A.**
-- Writer unifies style skips and `data-lo-para` drops into `result["warnings"]: list[Diagnostic]` via `html_import_styles.attach_write_report` (`plugin/writer/html_import_styles.py`), without writing the singular `warning` field (the explanatory sentence is already appended to `message`, avoiding duplicate text).
+- Writer unifies style skips and `data-lo-para` drops into `result["warnings"]: list[Diagnostic]` via `write_report.attach_write_report` (`plugin/writer/write_report.py`), without writing the singular `warning` field (the explanatory sentence is already appended to `message`, avoiding duplicate text).
 - Other tools emitting singular `warning` strings (e.g. `selection.py`, `page.py`) remain untouched.
-- `attach_write_report` in `plugin/writer/html_import_styles.py` outputs `list[Diagnostic]` with `PARA_PROPERTY_UNSUPPORTED` for dropped `data-lo-para` properties, covering both `apply_document_content.py` and `page.py` header/footer writes.
+- `attach_write_report` in `plugin/writer/write_report.py` outputs `list[Diagnostic]` with `PARA_PROPERTY_UNSUPPORTED` for dropped `data-lo-para` properties, covering both `apply_document_content.py` and `page.py` header/footer writes.
 - Draw, Calc, and vision remain `list[str]` and can adopt `Diagnostic` opportunistically.
 
 *Test assertions updated in Phase 1:*
@@ -129,7 +129,7 @@ Rules for constructing suggestions:
 ### 3.5 Partial-match style skips (item 4) in detail
 
 **Behavior:**
-`data-lo-style` is skipped when replacing text that does not span whole paragraphs (`_range_covers_whole_paragraphs`, `plugin/writer/html_import.py`). For each style skip, `result["warnings"]` receives a `Diagnostic` (via `html_import_styles.attach_write_report`):
+`data-lo-style` is skipped when replacing text that does not span whole paragraphs (`_range_covers_whole_paragraphs`, `plugin/writer/html_import.py`). For each style skip, `result["warnings"]` receives a `Diagnostic` (via `write_report.attach_write_report`):
 
 ```json
 {
@@ -177,7 +177,7 @@ Each phase is independently shippable, maintains green tests, and requires no te
 - Tests: `tests/framework/test_errors.py` (payload shape with and without `suggested_call`, schema validation helper).
 
 ### Phase 1: Item 4 — Partial-match style skips as diagnostics (Writer) — Done
-- `html_import_styles.attach_write_report` (`plugin/writer/html_import_styles.py`) emits `Diagnostic` dicts in `result["warnings"]` instead of writing singular `warning`.
+- `write_report.attach_write_report` (`plugin/writer/write_report.py`) emits `Diagnostic` dicts in `result["warnings"]` instead of writing singular `warning`.
 - `_lo_style_for_replaced_range` in `plugin/writer/html_import.py` returns `STYLE_IGNORED_PARTIAL_MATCH`.
 - `suggested_call` for `apply_style` follows §3.5 rules (new text `params.plain`, single paragraph, unique resolved style, exact match count).
 - `attach_write_report` emits `Diagnostic` dicts (`PARA_PROPERTY_UNSUPPORTED`) for dropped `data-lo-para` properties across `apply_document_content.py` and `page.py` header/footer writes.

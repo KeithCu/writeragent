@@ -15,7 +15,7 @@ from plugin.tests.testing_utils import (
     pinned_writer_tool_context,
     with_native_doc,
 )
-from plugin.writer import html_import_styles, review_authors
+from plugin.writer import review_authors, write_report
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.styles import ApplyStyle
 from tests.writer.doc_builders import (
@@ -2677,7 +2677,7 @@ def test_untracked_whole_block_replace_does_not_claim_formatting_preserved_uno(c
     assert doc.getText().getString() == "Within forty days the Supplier shall deliver the Goods."
     assert "(formatting preserved)" not in res["message"], res
     assert "gone after Accept" not in res["message"], res
-    assert html_import_styles.REMAPPED_WARNING in res["message"], res
+    assert write_report.REMAPPED_WARNING in res["message"], res
     bold_runs = []
     enum = body_paragraphs(doc.getText())[0].createEnumeration()
     while enum_has_more(enum):
@@ -2888,6 +2888,25 @@ def test_unrecorded_replace_refuses_over_foreign_format_change_uno(ctx, doc):
     after_cur.gotoStart(False)
     after_cur.goRight(2, True)
     assert after_cur.getPropertyValue("CharWeight") == 100.0
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_dry_run_selected_match_past_preview_refuses_foreign_format_change_uno(ctx, doc):
+    """A selected occurrence beyond the previewed rows still reports another author's pending Format change."""
+    reset_body(doc, ctx, *(["Beta two plain text."] * 20 + ["Gamma two plain text."]))
+    with recording_as(doc, ctx, "Alice"):
+        find_first(doc, "Gamma two plain text").setPropertyValue("CharWeight", 150.0)
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        dry = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="two plain text", content="two simple text", dry_run=True, occurrence=20
+        )
+    assert dry["status"] == "ok", dry
+    assert len(dry["replaceable"]) == 20, dry
+    assert all("edit_refused" not in row for row in dry["replaceable"]), dry["replaceable"]
+    assert dry["selected_match"].get("edit_refused") == "MATCH_CROSSES_FORMAT_CHANGE", dry["selected_match"]
 
 
 @native_test
@@ -5621,7 +5640,6 @@ def test_plain_text_list_newline_rules_uno(ctx, doc):
 def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx, doc):
     """Value-cell reset runs once per cell in all_matches, refuses rich results, and drops the kept-formatting claim."""
     from plugin.writer import apply_document_content as adc_mod
-    from plugin.writer import html_import_styles
 
     doc.setPropertyValue("RecordChanges", False)
     tctx = native_writer_tool_context(doc, ctx)
@@ -5686,14 +5704,14 @@ def test_value_cell_reset_all_matches_rich_refusal_and_formatting_claim_uno(ctx,
 
     def _wrapped(*args, **kwargs):
         orig_fn(*args, **kwargs)
-        return html_import_styles.FORMATTING_KEPT
+        return write_report.FORMATTING_KEPT
 
     adc_mod.record_preserve_replace = _wrapped
     try:
         res_val = tool.execute(tctx, target="search", old_content="500", content="600")
         assert res_val.get("status") == "ok", res_val
         assert "(formatting preserved)" not in res_val.get("message", ""), res_val
-        assert html_import_styles.CELL_RESET_WARNING in res_val.get("message", ""), res_val
+        assert write_report.CELL_RESET_WARNING in res_val.get("message", ""), res_val
 
         res_txt = tool.execute(tctx, target="search", old_content="plain", content="other")
         assert res_txt.get("status") == "ok", res_txt
