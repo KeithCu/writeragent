@@ -7017,7 +7017,7 @@ def test_recorded_replace_keeps_inner_and_overlapping_bookmarks_uno(ctx: Any, do
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: Any, doc: Any) -> None:
-    """A range bookmark on a later paragraph of a recorded write moves onto the matching new paragraph."""
+    """A later-paragraph range bookmark moves onto the matching new paragraph, and a second recorded write over that pending text puts it back."""
     text = doc.getText()
     tctx = native_writer_tool_context(doc, ctx)
 
@@ -7033,6 +7033,13 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
         doc.getTextFields().refresh()
         sel = text.createTextCursorByRange(paras[0].getStart())
         sel.gotoRange(paras[2].getEnd(), True)
+        doc.getCurrentController().select(sel)
+
+    def _select_body_paragraph(needle: str) -> None:
+        # findFirst misses text covered by a hidden bookmark, so match the paragraph string.
+        para = next(p for p in body_paragraphs(text) if p.getString() == needle)
+        sel = text.createTextCursorByRange(para.getStart())
+        sel.gotoRange(para.getEnd(), True)
         doc.getCurrentController().select(sel)
 
     with review_mode("record"):
@@ -7089,6 +7096,39 @@ def test_recorded_write_moves_later_paragraph_cross_reference_target_uno(ctx: An
             assert _see() == exp_ref, (resolve.__name__, body_texts(text))
             if exp_anchor is not None:
                 assert doc.getBookmarks().getByName("_Ref200").getAnchor().getString() == exp_anchor
+
+        # (d) Second recorded selection write over the moved bookmark's pending "New B".
+        reset_body(doc, ctx, "Intro.", "Old A", "Old B", "Tail.", "See: ")
+        clear_bookmarks(doc)
+        paras = body_paragraphs(text)
+        add_range_bookmark(doc, text, paras[2].getStart(), paras[2].getEnd(), "_Ref200")
+        doc.getBookmarks().getByName("_Ref200").setPropertyValue("BookmarkHidden", True)
+        _add_bookmark_ref(doc, text, text.createTextCursorByRange(paras[4].getEnd()), "_Ref200")
+        doc.getTextFields().refresh()
+        res = ApplyDocumentContent().execute(
+            tctx, target="search", old_content="Old A\nOld B", content="<p>New A</p><p>New B</p>"
+        )
+        assert res.get("status") == "ok", res
+        _select_body_paragraph("New B")
+        res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer <b>B</b>")
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+        doc.getTextFields().refresh()
+        assert _see() == "See: Newer B", body_texts(text)
+        mark = doc.getBookmarks().getByName("_Ref200")
+        assert mark.getAnchor().getString() == "Newer B"
+        assert mark.getPropertyValue("BookmarkHidden") is True
+
+        # (e) 3→1 selection merge, then a plain selection write over the merged paragraph.
+        _select_old_abc()
+        res = ApplyDocumentContent().execute(tctx, target="selection", content="<p>New all</p>")
+        assert res.get("status") == "ok", res
+        _select_body_paragraph("New all")
+        res = ApplyDocumentContent().execute(tctx, target="selection", content="Newer all")
+        assert res.get("status") == "ok", res
+        accept_all_changes(doc, ctx)
+        doc.getTextFields().refresh()
+        assert _see() == "See: Newer all", body_texts(text)
 
 
 @native_test

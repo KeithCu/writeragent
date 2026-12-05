@@ -692,6 +692,9 @@ class _RecordedRangeBookmark(NamedTuple):
 
     ``para_index`` is its starting paragraph in the scanned span (0 when it starts at or before
     the first replaced paragraph). ``range_para_count`` is the number of paragraphs in that span.
+    ``hidden`` and ``condition`` are ``BookmarkHidden`` and ``BookmarkCondition`` from the scan,
+    restored when the bookmark is attached again after a later write deletes it with the pending
+    insertion.
     """
 
     name: str
@@ -699,6 +702,8 @@ class _RecordedRangeBookmark(NamedTuple):
     outline_level: int
     bookmark: Any
     range_para_count: int
+    hidden: bool
+    condition: str
 
 
 def _struck_bookmark_names(
@@ -736,7 +741,7 @@ def recorded_range_bookmarks(
         return []
     bookmarks = None
     seen: set[str] = set()
-    found: list[tuple[str, int, int, Any]] = []
+    found: list[tuple[str, int, int, Any, bool, str]] = []
     para_count = 0
     for el in iter_elements(enum):
         if supports_service(el, "com.sun.star.text.TextTable"):
@@ -770,8 +775,13 @@ def recorded_range_bookmarks(
                 if text.compareRegionStarts(anchor, rng) > 0:
                     effective_para_idx = 0
             level = int(uno_read(lambda: el.getPropertyValue("OutlineLevel"), 0) or 0)
-            found.append((mark.name, effective_para_idx, level, bookmark))
-    return [_RecordedRangeBookmark(*hit, para_count) for hit in found]
+            hidden = bool(bookmark.getPropertyValue("BookmarkHidden"))
+            condition = str(bookmark.getPropertyValue("BookmarkCondition") or "")
+            found.append((mark.name, effective_para_idx, level, bookmark, hidden, condition))
+    return [
+        _RecordedRangeBookmark(name, para_index, level, bookmark, para_count, hidden, condition)
+        for name, para_index, level, bookmark, hidden, condition in found
+    ]
 
 
 def extend_bookmarks_over_insert(
@@ -804,8 +814,9 @@ def extend_bookmarks_over_insert(
     replaces (*block* True), the new paragraphs sit before the struck ones and, for a bookmark
     starting on the first paragraph, the target paragraph is matched via ``_pick_matching_para``
     (excluding *before_struck* and later, which a trailing-table forward merge can put at *added*'s
-    end). A bookmark removed with the agent's own pending insertion no longer exists, or its name
-    now belongs to a freshly imported bookmark, and is skipped.
+    end). A bookmark that was removed with the agent's own pending insertion is attached again
+    over the new text at the same target, unless the import re-created its name from the
+    incoming HTML, in which case it is skipped.
     """
     if not recorded or added is None:
         return
@@ -820,14 +831,11 @@ def extend_bookmarks_over_insert(
         return
     bookmarks = model.getBookmarks()
     for bm in recorded:
-        if not bookmarks.hasByName(bm.name):
-            continue
-        mark = bookmarks.getByName(bm.name)
-        if not uno_same(mark, bm.bookmark):
+        mark = bookmarks.getByName(bm.name) if bookmarks.hasByName(bm.name) else None
+        if mark is not None and not uno_same(mark, bm.bookmark):
             # The original was removed with the agent's own pending insertion and the import
             # re-created this name from the incoming HTML, so it already sits where intended.
             continue
-        anchor = mark.getAnchor()
         if bm.para_index > 0:
             # Moved wholly onto the matching new paragraph (see docstring).
             if len(new_paras) == bm.range_para_count:
@@ -840,19 +848,23 @@ def extend_bookmarks_over_insert(
             end = para if text.compareRegionEnds(para, added) >= 0 else added
         else:
             target = _pick_matching_para(new_paras, bm.outline_level) if block and not partial_first else added
-            start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
-            end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
-            if start is anchor and end is anchor:
-                continue
+            if mark is None:
+                # Removed with the pending insertion; cover the new text at this target.
+                start = end = target
+            else:
+                anchor = mark.getAnchor()
+                start = anchor if text.compareRegionStarts(anchor, target) >= 0 else target
+                end = anchor if text.compareRegionEnds(anchor, target) <= 0 else target
+                if start is anchor and end is anchor:
+                    continue
         start_pos = text.createTextCursorByRange(start.getStart())
         end_pos = text.createTextCursorByRange(end.getEnd())
-        hidden = bool(mark.getPropertyValue("BookmarkHidden"))
-        condition = str(mark.getPropertyValue("BookmarkCondition") or "")
-        mark.dispose()
+        if mark is not None:
+            mark.dispose()
         if attach_bookmark(model, text, start_pos, end_pos, bm.name):
             recreated = bookmarks.getByName(bm.name)
-            recreated.setPropertyValue("BookmarkHidden", hidden)
-            recreated.setPropertyValue("BookmarkCondition", condition)
+            recreated.setPropertyValue("BookmarkHidden", bm.hidden)
+            recreated.setPropertyValue("BookmarkCondition", bm.condition)
 
 
 def _extend_recorded_bookmarks(
