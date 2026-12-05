@@ -565,6 +565,33 @@ def test_tracked_change_scans_skip_foreign_text_without_throwing():
     assert tracked_change_spans_past(doc, _FakePoint(3, 7, text=body)) is False
 
 
+def test_tracked_change_scans_skip_a_redline_whose_type_cannot_be_read():
+    """A non-disposal error reading RedlineType leaves that redline out of both guards."""
+    text = _FakeText()
+    point = _FakePoint(5, text=text)
+    cur = MagicMock()
+    cur.isStartOfParagraph.return_value = False
+    cur.goLeft.return_value = False
+    text.createTextCursorByRange = lambda _r: cur
+
+    class _UnreadableType(_FakeRL):
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                raise RuntimeError("redline has no document")
+            return super().getPropertyValue(name)
+
+    start = _FakePoint(1, text=text)
+    end = _FakePoint(10, text=text)
+    span = _FakePoint(3, 7, text=text)
+    readable = _FakeRedlineDoc([_FakeRL("Insert", start, end)])
+    assert tracked_change_before_point(readable, point) is True
+    assert tracked_change_spans_past(readable, span) is True
+
+    unreadable = _FakeRedlineDoc([_UnreadableType("Insert", start, end)])
+    assert tracked_change_before_point(unreadable, point) is False
+    assert tracked_change_spans_past(unreadable, span) is False
+
+
 def test_redline_authors_per_range_reads_redlines_once():
     from plugin.writer.record_changes import redline_authors_per_range
 
