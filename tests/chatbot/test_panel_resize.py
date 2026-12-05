@@ -43,7 +43,7 @@ def _xdl_snapshot():
         "btn_hamburger": (76, 2, 16, 12),
         "response": (4, 16, 142, 110),
         "status": (4, 128, 142, 10),
-        "query_label": (4, 140, 142, 10),
+        "query_label": (4, 141, 142, 10),
         "query": (4, 152, 142, 30),
         "send": (4, 186, 50, 15),
         "stop": (56, 186, 50, 15),
@@ -75,7 +75,8 @@ class TestComputeChatPanelLayout:
         # Label stays at its left edge. Checkbox keeps its row and is centered.
         # Label width is the space before the checkbox, not a fixed string width.
         assert label.x == 4
-        assert chk_voice.y == label.y - 1
+        # Label text is top-aligned (8 AppFont tall), so label top+4 == checkbox center 139+6.
+        assert chk_voice.y == label.y - 2
         assert chk_voice.height == 12
         assert status.y + status.height < chk_voice.y
         assert chk_voice.x == (900 - chk_voice.width) // 2

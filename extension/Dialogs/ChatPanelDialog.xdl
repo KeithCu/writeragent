@@ -13,7 +13,7 @@
   <dlg:textfield dlg:id="response" dlg:left="4" dlg:top="16" dlg:width="142" dlg:height="110" dlg:tabstop="true" dlg:value="" dlg:readonly="true" dlg:multiline="true" dlg:vscroll="true"/>
   <dlg:textfield dlg:id="status" dlg:left="4" dlg:top="128" dlg:width="142" dlg:height="10" dlg:value="" dlg:readonly="true" dlg:border="none" dlg:tabstop="false"/>
   
-  <dlg:text dlg:id="query_label" dlg:left="4" dlg:top="140" dlg:width="142" dlg:height="10" dlg:value="Ask / instruct:" dlg:align="left"/>
+  <dlg:text dlg:id="query_label" dlg:left="4" dlg:top="141" dlg:width="142" dlg:height="10" dlg:value="Ask / instruct:" dlg:align="left"/>
   <dlg:menulist dlg:id="slash_popup" dlg:left="4" dlg:top="80" dlg:width="142" dlg:height="60" dlg:tabstop="false"/>
   <dlg:textfield dlg:id="query" dlg:left="4" dlg:top="152" dlg:width="142" dlg:height="30" dlg:tabstop="true" dlg:value="" dlg:multiline="true" dlg:vscroll="true"/>
   
