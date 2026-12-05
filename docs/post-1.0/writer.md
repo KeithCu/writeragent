@@ -96,7 +96,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - A tall cell with text plus a comment or image gets the "copy the text" advice and loses the object [2552]. A frame anchored in a protected cell is not seen by the host walk [2608].
 - `apply_style` with `full_document` skips a leading table [2595]; `_covering_cursors` stops at a leading section inside a cell [2626].
 - Import: loose text after a child block takes no style slot [2681].
-- Content controls: direct-format capture in `styles.py` walks top-level portions only [2692]; a link replacement starting inside an Input field [2701]; offsets widened to a whole field [2694, not confirmed].
+- Content controls: direct-format capture in `paragraph_style_apply.py` walks top-level portions only [2692]; a link replacement starting inside an Input field [2701]; offsets widened to a whole field [2694, not confirmed].
 - A whitespace-only replacement repaints an outline link although the dry-run preview says it will not [2791].
 - `footnote_insert` into a frame, header, or footnote gives LibreOffice's raw error [2901].
 - Profiles stuck on "WriterAgent" from old crashes get a log warning only [2754].

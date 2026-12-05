@@ -24,7 +24,7 @@ def covering_cursors(text: Any) -> Iterator[Any]:
 
     SwXTextCursor::gotoStart (sw/source/core/unocore/unoobj.cxx) steps past leading tables, so a
     cursor over the whole text leaves them out. A cell can itself start with a nested table; its
-    cursor starts at its first paragraph because _expand_to_full_paragraphs cannot expand a range
+    cursor starts at its first paragraph because expand_to_full_paragraphs cannot expand a range
     that begins inside another table. Later tables lie inside the last cursor.
     """
     for el in iter_elements(text.createEnumeration()):

@@ -1720,7 +1720,7 @@ def test_replace_whole_paragraphs_works_without_styles_module(recording):
     second.getPropertySetInfo.return_value = None
 
     with (
-        patch.dict(sys.modules, {"plugin.writer.styles": None}),
+        patch.dict(sys.modules, {"plugin.writer.paragraph_style_apply": None, "plugin.writer.style_values": None}),
         patch.object(record_changes, "is_recording_changes", return_value=recording),
         patch.object(record_changes, "record_changes", return_value=MagicMock()),
         patch.object(record_changes, "redline_spans", return_value=[]),

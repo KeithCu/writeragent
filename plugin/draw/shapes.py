@@ -41,7 +41,7 @@ from plugin.framework.uno_context import get_service_manager, uno_any, uno_same
 from plugin.writer.edit_review import flag_tracked, flag_untracked, record_write
 from plugin.writer.search import shape_text_boxes
 from plugin.writer.specialized_base import ToolWriterShapeBase, grouped_text_box_error
-from plugin.writer.styles import para_adjust_to_uno
+from plugin.writer.style_values import para_adjust_to_uno
 from . import layout
 from .bridge import DrawBridge, page_box, page_size, printable_size
 from .base import DRAW_PAGE_PROPERTY, ToolDrawShapeBase

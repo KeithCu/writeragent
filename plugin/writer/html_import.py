@@ -4050,14 +4050,14 @@ def _restore_numbering(cursor: Any, fmt: Mapping[str, Any]) -> None:
 def _set_para_style_preserving_direct_char(model: Any, cursor: Any, style_name: str) -> None:
     """Apply *style_name* across *cursor*'s paragraph while keeping whole-paragraph direct Char* attrs.
 
-    LibrePy ships this module without styles.py (scripts/librepy_bundle_paths.py), and
-    styles.py imports this module back through edit_review, so the import stays guarded at
-    call time (checked by test_librepy_shipped_function_level_imports_are_safe). Under LibrePy
-    the import fails and falls back to setting ``ParaStyleName``, which drops whole-paragraph
+    LibrePy ships this module without paragraph_style_apply.py (not in scripts/librepy_bundle_paths.py).
+    paragraph_style_apply.py is WriterAgent-only and imports this module back through edit_review,
+    so the import stays guarded at call time (checked by test_librepy_shipped_function_level_imports_are_safe).
+    Under LibrePy the import fails and falls back to setting ``ParaStyleName``, which drops whole-paragraph
     direct ``Char*`` attributes on the restored paragraph.
     """
     try:
-        from .styles import apply_paragraph_style_preserving_direct_char
+        from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
     except ImportError:
         cursor.setPropertyValue("ParaStyleName", style_name)
         return
@@ -5343,8 +5343,8 @@ def replace_single_range_with_content(
         raise_if_range_hosts_nested_table(text_range)
 
         if saved_style is not None:
-            # Imported at call time: styles.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through edit_review.
-            from .styles import apply_paragraph_style_preserving_direct_char
+            # Imported at call time: paragraph_style_apply.py is WriterAgent-only (not in scripts/librepy_bundle_paths.py) and imports this module back through edit_review.
+            from .paragraph_style_apply import apply_paragraph_style_preserving_direct_char
             recording = record_changes.is_recording_changes(model)
             saved_bms = _bookmarks_in_range(text_range)
             extend_bms = recorded_range_bookmarks(model, text_range) if recording else []
