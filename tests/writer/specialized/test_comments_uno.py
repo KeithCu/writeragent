@@ -4,7 +4,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native LibreOffice tests for specialized comment tools."""
 
+import os
+import tempfile
+import zipfile
+
+import uno
+
 from plugin.doc.text_helpers import iter_annotations
+from plugin.framework.uno_context import create_property_value
 from plugin.framework.config import get_config, save
 from plugin.testing_runner import native_test
 from plugin.tests.testing_utils import TestingFactory, with_native_doc
@@ -18,6 +25,157 @@ from plugin.writer.specialized.comments import (
     CommentResolve,
     CommentWorkflowSet,
 )
+
+
+_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+_W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+_W15 = 'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"'
+_MC = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14 w15"'
+_XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+_REL_BASE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_CT_BASE = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+
+
+def _write_word_thread_docx(path):
+    """Write a Word-shaped .docx: parent Alice with replies Bob1 and Bob2 (w15:paraIdParent)."""
+    content_types = (
+        _XML_HEAD
+        + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="%s.document.main+xml"/>'
+        '<Override PartName="/word/comments.xml" ContentType="%s.comments+xml"/>'
+        '<Override PartName="/word/commentsExtended.xml" ContentType="%s.commentsExtended+xml"/>'
+        "</Types>" % (_CT_BASE, _CT_BASE, _CT_BASE)
+    )
+    root_rels = (
+        _XML_HEAD
+        + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="%s/officeDocument" Target="word/document.xml"/>'
+        "</Relationships>" % _REL_BASE
+    )
+    doc_rels = (
+        _XML_HEAD
+        + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="%s/comments" Target="comments.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" '
+        'Target="commentsExtended.xml"/>'
+        "</Relationships>" % _REL_BASE
+    )
+    ids = (0, 1, 2)
+    starts = "".join('<w:commentRangeStart w:id="%d"/>' % i for i in ids)
+    ends = "".join(
+        '<w:commentRangeEnd w:id="%d"/><w:r><w:commentReference w:id="%d"/></w:r>' % (i, i) for i in ids
+    )
+    document = (
+        _XML_HEAD
+        + '<w:document %s><w:body><w:p>%s<w:r><w:t>Clause one text.</w:t></w:r>%s</w:p></w:body></w:document>'
+        % (_W, starts, ends)
+    )
+    authors = ("Alice", "Bob1", "Bob2")
+    comments = _XML_HEAD + "<w:comments %s %s %s>" % (_W, _W14, _MC)
+    for i in ids:
+        comments += (
+            '<w:comment w:id="%d" w:author="%s" w:date="2026-01-0%dT10:00:00Z" w:initials="X">'
+            '<w:p w14:paraId="0000000%d" w14:textId="7777777%d"><w:r><w:annotationRef/></w:r>'
+            "<w:r><w:t>Text %s</w:t></w:r></w:p></w:comment>"
+            % (i, authors[i], i + 1, i + 1, i, authors[i])
+        )
+    comments += "</w:comments>"
+    extended = (
+        _XML_HEAD
+        + "<w15:commentsEx %s %s %s>" % (_W15, _W14, _MC)
+        + '<w15:commentEx w15:paraId="00000001" w15:done="0"/>'
+        '<w15:commentEx w15:paraId="00000002" w15:paraIdParent="00000001" w15:done="0"/>'
+        '<w15:commentEx w15:paraId="00000003" w15:paraIdParent="00000001" w15:done="0"/>'
+        "</w15:commentsEx>"
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", root_rels)
+        z.writestr("word/_rels/document.xml.rels", doc_rels)
+        z.writestr("word/document.xml", document)
+        z.writestr("word/comments.xml", comments)
+        z.writestr("word/commentsExtended.xml", extended)
+
+
+def _load_hidden(ctx, path):
+    desktop = ctx.ServiceManager.createInstanceWithContext("com.sun.star.frame.Desktop", ctx)
+    return desktop.loadComponentFromURL(
+        uno.systemPathToFileUrl(path), "_blank", 0, (create_property_value("Hidden", True),)
+    )
+
+
+def _store_and_reload(ctx, doc, path, filter_name):
+    """Save *doc* to *path* with *filter_name* and return the freshly loaded hidden copy."""
+    doc.storeToURL(uno.systemPathToFileUrl(path), (create_property_value("FilterName", filter_name),))
+    return _load_hidden(ctx, path)
+
+
+def _comments_by_author(tool_ctx):
+    listed = CommentList().execute(tool_ctx, start_index=0, max_comments=50)
+    assert listed.get("status") == "ok", listed
+    return {c["author"]: c for c in listed["comments"]}
+
+
+@native_test
+def test_comment_edit_and_reply_keep_word_thread_in_docx_uno(ctx):
+    """Editing a Word-origin parent and a reply, and adding a reply, keep the thread in a saved .docx."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        src = os.path.join(tmpdir, "word.docx")
+        _write_word_thread_docx(src)
+        doc = _load_hidden(ctx, src)
+        try:
+            tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+            names = {a: c["name"] for a, c in _comments_by_author(tool_ctx).items()}
+            added = AddComment().execute(tool_ctx, content="AI reply", parent_name=names["Alice"], author="AI")
+            assert added.get("status") == "ok", added
+            edited_reply = CommentEdit().execute(tool_ctx, name=names["Bob1"], content="Edited reply")
+            assert edited_reply.get("status") == "ok", edited_reply
+            edited_parent = CommentEdit().execute(tool_ctx, name=names["Alice"], content="Edited parent")
+            assert edited_parent.get("status") == "ok", edited_parent
+            out = os.path.join(tmpdir, "out.docx")
+            reloaded = _store_and_reload(ctx, doc, out, "MS Word 2007 XML")
+        finally:
+            TestingFactory.close_doc(doc)
+        try:
+            with zipfile.ZipFile(out) as z:
+                assert "word/commentsExtended.xml" in z.namelist()
+            by_author = _comments_by_author(TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native"))
+            parent_name = by_author["Alice"]["name"]
+            for author in ("Bob1", "Bob2", "AI"):
+                assert by_author[author]["parent_name"] == parent_name, (author, by_author)
+            assert by_author["Alice"]["content"] == "Edited parent"
+            assert by_author["Bob1"]["content"] == "Edited reply"
+        finally:
+            TestingFactory.close_doc(reloaded)
+
+
+@native_test
+@with_native_doc("writer")
+def test_comment_edit_keeps_odt_thread_in_docx_uno(ctx, doc):
+    """A thread made in LibreOffice and reloaded from ODT stays threaded after its parent is edited."""
+    set_body_text(doc, "Clause one text.")
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    parent = AddComment().execute(tool_ctx, content="Parent", search="Clause one", author="Alice", occurrence=0)
+    assert parent.get("status") == "ok", parent
+    reply = AddComment().execute(tool_ctx, content="Reply", parent_name=parent["name"], author="Bob")
+    assert reply.get("status") == "ok", reply
+    with tempfile.TemporaryDirectory() as tmpdir:
+        odt = _store_and_reload(ctx, doc, os.path.join(tmpdir, "thread.odt"), "writer8")
+        try:
+            odt_ctx = TestingFactory.create_context(doc=odt, ctx=ctx, env="native")
+            alice = _comments_by_author(odt_ctx)["Alice"]["name"]
+            edited = CommentEdit().execute(odt_ctx, name=alice, content="Edited parent")
+            assert edited.get("status") == "ok", edited
+            reloaded = _store_and_reload(ctx, odt, os.path.join(tmpdir, "thread.docx"), "MS Word 2007 XML")
+        finally:
+            TestingFactory.close_doc(odt)
+        try:
+            by_author = _comments_by_author(TestingFactory.create_context(doc=reloaded, ctx=ctx, env="native"))
+            assert by_author["Bob"]["parent_name"] == by_author["Alice"]["name"], by_author
+        finally:
+            TestingFactory.close_doc(reloaded)
 
 
 @native_test

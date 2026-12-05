@@ -685,6 +685,21 @@ def _annotation_field_names(doc: Any) -> list[str]:
     return [_annotation_name(field) for field in iter_annotations(doc)]
 
 
+def _reply_para_id(doc: Any, parent_name: str) -> str:
+    """The ParaIdParent that *parent_name*'s replies carry, or "" when none carries one.
+
+    It equals the parent's m_nParaId, which UNO cannot read: getPropertyValue("ParaId")
+    returns m_nPostItId (SwPostItField::QueryValue, FIELD_PROP_PAR6, sw/source/core/fields/docufld.cxx).
+    An unset id reads as "0".
+    """
+    for field in iter_annotations(doc):
+        if field.getPropertyValue("ParentName") == parent_name:
+            para_id = field.getPropertyValue("ParaIdParent")
+            if para_id != "0":
+                return para_id
+    return ""
+
+
 def _comment_miss_details(doc: Any, wanted: str) -> dict[str, Any]:
     """Miss payload for a comment name lookup (uses the same name list as comment_list)."""
     names = [n for n in _annotation_field_names(doc) if n]
@@ -750,6 +765,7 @@ def _set_annotation_paragraphs(annotation: Any, content: str) -> None:
 def _update_annotation_content(doc: Any, target: Any, content: str) -> None:
     """Update *target*'s text, swapping the field only when Track Changes is off.
 
+    The replacement keeps the field's thread IDs so its replies stay threaded on ``.docx`` save.
     While recording, ``removeTextContent`` marks the old field as a tracked
     deletion and inserts a second annotation with the same ``Name``, so fall back
     to ``Content`` (line breaks fold on ``.docx`` save for edits while recording).
@@ -758,12 +774,19 @@ def _update_annotation_content(doc: Any, target: Any, content: str) -> None:
         target.setPropertyValue("Content", content)
         return
     replacement = doc.createInstance("com.sun.star.text.textfield.Annotation")
-    # ParaId is omitted: getPropertyValue("ParaId") reads m_nPostItId rather than m_nParaId,
-    # whereas ParaIdParent is symmetric and keeps edited Word-origin replies linked.
+    # .docx export threads a reply under this comment when the reply's ParaIdParent matches
+    # this comment's m_nParaId, or when the reply's parent PostItId matches its m_nPostItId
+    # (DocxAttributeOutput::WritePostitFields), so the replacement keeps both IDs.
+    # "ParaId" sets m_nParaId on a descriptor (SwXTextField::attach) but m_nPostItId on an
+    # inserted field (SwPostItField::PutValue), hence one write before insert and one after.
     for prop in ("Author", "Initials", "Name", "ParentName", "ParaIdParent", "Resolved", "DateTimeValue"):
         val = target.getPropertyValue(prop)
         if val is not None and val != "":
             replacement.setPropertyValue(prop, val)
+    reply_para_id = _reply_para_id(doc, target.getPropertyValue("Name"))
+    if reply_para_id:
+        replacement.setPropertyValue("ParaId", reply_para_id)
+    post_it_id = target.getPropertyValue("ParaId")
     _set_annotation_paragraphs(replacement, content)
     anchor = target.getAnchor()
     host = anchor.getText()
@@ -773,6 +796,7 @@ def _update_annotation_content(doc: Any, target: Any, content: str) -> None:
     # deletes (collapsing cursor); a range comment's anchor keeps its span (absorb=True).
     host.removeTextContent(target)
     host.insertTextContent(cursor, replacement, not cursor.isCollapsed())
+    replacement.setPropertyValue("ParaId", post_it_id)
 
 
 def _insert_annotation_reply(
@@ -781,6 +805,13 @@ def _insert_annotation_reply(
     """Insert a threaded reply at the parent's anchor. Returns reply name or raises _ReplyNotRegistered."""
     reply = doc.createInstance("com.sun.star.text.textfield.Annotation")
     reply.setPropertyValue("ParentName", parent_name)
+    # .docx export threads a reply only by ID, never by ParentName
+    # (DocxAttributeOutput::WritePostitFields). UNO cannot set the reply's parent PostItId, so
+    # the reply points ParaIdParent at the ID the parent's other replies already use. A parent
+    # with no such reply stays unthreaded in .docx.
+    reply_para_id = _reply_para_id(doc, parent_name)
+    if reply_para_id:
+        reply.setPropertyValue("ParaIdParent", reply_para_id)
     _set_annotation_paragraphs(reply, content)
     reply.setPropertyValue("Author", author)
     # Point-insert replies (ParentName set) do not get an auto Name from Writer;
