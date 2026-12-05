@@ -2364,6 +2364,94 @@ def test_recorded_set_cell_refuses_other_authors_format_change_uno(ctx, doc):
     )
 
 
+def _bold_as_bob(doc, ctx, cell, word):
+    """Select *word* in *cell* and make it bold as another author, leaving a pending Format redline."""
+    cur = cell.createTextCursor()
+    cur.gotoEnd(False)
+    cur.goLeft(len(word), True)
+    assert cur.getString() == word
+    before = cur.getPropertyValue("CharWeight")
+    with recording_as(doc, ctx, author="Bob"):
+        cur.setPropertyValue("CharWeight", 150.0)
+    return cur, before
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_cell_edits_beside_other_authors_format_change_uno(ctx, doc):
+    """table_set_cell edits words away from another author's Format redline; overlapping words refuse."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "BesideFmt", 1, 1, {"A1": "alpha beta gamma"})
+    cell = tbl.getCellByName("A1")
+    cur, before_weight = _bold_as_bob(doc, ctx, cell, "gamma")
+    redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+    assert redlines_before == [("Format", "Bob")], redlines_before
+
+    with _review_mode(doc, "off"):
+        res = TableSetCell().execute_safe(tool_ctx, name="BesideFmt", cell="A1", text="omega beta gamma")
+        assert res.get("status") == "ok", res
+        assert cell.getString() == "omega beta gamma"
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+        res_over = TableSetCell().execute_safe(tool_ctx, name="BesideFmt", cell="A1", text="omega beta delta")
+        assert res_over.get("status") == "error", res_over
+        assert res_over.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_over
+        assert cell.getString() == "omega beta gamma"
+
+    with _review_mode(doc, "record"):
+        res_rec = TableSetCell().execute_safe(tool_ctx, name="BesideFmt", cell="A1", text="omega zeta gamma")
+        assert res_rec.get("status") == "ok", res_rec
+        assert res_rec.get("tracked") is True, res_rec
+
+    reject_all_changes(doc, ctx)
+    assert cell.getString() == "omega beta gamma"
+    after = cell.createTextCursor()
+    after.gotoEnd(False)
+    after.goLeft(5, True)
+    assert after.getString() == "gamma"
+    assert after.getPropertyValue("CharWeight") == before_weight
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_set_cell_multi_paragraph_checks_written_lines_only_uno(ctx, doc):
+    """A multi-line table_set_cell checks the changed lines and the paragraphs a trim deletes, not the whole cell; a refused trim also undoes the lines it already wrote."""
+    tool_ctx = TestingFactory.create_context(doc=doc, ctx=ctx, env="native")
+    tbl = insert_named_table(doc, "MultiFmt", 1, 1, {"A1": "alpha"})
+    cell = tbl.getCellByName("A1")
+    cur = cell.createTextCursor()
+    for line in ("beta", "gamma"):
+        cur.gotoEnd(False)
+        cell.insertControlCharacter(cur, PARAGRAPH_BREAK, False)
+        cell.insertString(cur, line, False)
+    first = cell.createTextCursor()
+    first.goRight(5, True)
+    assert first.getString() == "alpha"
+    with recording_as(doc, ctx, author="Bob"):
+        first.setPropertyValue("CharWeight", 150.0)
+
+    def _paras():
+        return [el.getString() for el in iter_elements(cell.createEnumeration())]
+
+    with _review_mode(doc, "off"):
+        res = TableSetCell().execute_safe(tool_ctx, name="MultiFmt", cell="A1", text="alpha\nbeta2\ngamma")
+        assert res.get("status") == "ok", res
+        assert _paras() == ["alpha", "beta2", "gamma"]
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == [("Format", "Bob")]
+
+        last = cell.createTextCursor()
+        last.gotoEnd(False)
+        last.goLeft(5, True)
+        assert last.getString() == "gamma"
+        with recording_as(doc, ctx, author="Bob"):
+            last.setPropertyValue("CharWeight", 150.0)
+
+        res_trim = TableSetCell().execute_safe(tool_ctx, name="MultiFmt", cell="A1", text="alpha\nbeta3")
+        assert res_trim.get("status") == "error", res_trim
+        assert res_trim.get("code") == "MATCH_CROSSES_FORMAT_CHANGE", res_trim
+        assert _paras() == ["alpha", "beta2", "gamma"]
+
+
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_recorded_set_cell_over_own_format_change_flags_style_unreviewed_uno(ctx, doc):

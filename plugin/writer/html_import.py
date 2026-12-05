@@ -2136,6 +2136,17 @@ def guard_value_or_formula_cell(
         raise ToolExecutionError(obj_lock.message, code=obj_lock.code)
 
 
+# Character styles that mark a footnote or endnote number. Word's "footnote reference" /
+# "endnote reference" import as "Footnote Symbol" / "Endnote Symbol"
+# (sw/source/writerfilter/dmapper/StyleSheetTable.cxx, ConvertStyleName), and LibreOffice's own
+# .docx export writes rStyle FootnoteCharacters / EndnoteCharacters on the number run
+# (sw/source/filter/ww8/docxattributeoutput.cxx, DocxAttributeOutput::FootnoteEndnoteRefTag),
+# which reload as the user styles "Footnote Characters" / "Endnote Characters".
+NOTE_NUMBER_CHAR_STYLES: frozenset[str] = frozenset(
+    ("Footnote Symbol", "Footnote Characters", "Endnote Symbol", "Endnote Characters")
+)
+
+
 def plain_text_blockers(
     doc: Any,
     text_obj: Any,
@@ -2146,6 +2157,8 @@ def plain_text_blockers(
     """Return human-readable labels for content in *text_obj* that is more than plain text.
 
     *include_paragraph_anchored* also lists AT_PARAGRAPH objects (default); pass False when the caller's write keeps them.
+    In a footnote or endnote, whitespace-only text before the first word that carries a note-number
+    character style does not count: Word puts the space after the number in that style.
     """
     blockers: list[str] = [
         obj.label
@@ -2161,6 +2174,10 @@ def plain_text_blockers(
     if enum is None:
         return list(dict.fromkeys(blockers))
     para_count = 0
+    # SwXFootnote reports com.sun.star.text.Footnote for footnotes and endnotes alike
+    # (sw/source/core/unocore/unoftn.cxx, getSupportedServiceNames).
+    in_note = supports_service(text_obj, "com.sun.star.text.Footnote")
+    leading = True
     for elem in iter_elements(enum):
         if supports_service(elem, "com.sun.star.text.TextTable"):
             blockers.append("a nested table")
@@ -2178,8 +2195,12 @@ def plain_text_blockers(
             elif ptype == "Text":
                 if uno_read(lambda: bool(portion.getPropertyValue("HyperLinkURL")), False):
                     blockers.append("a hyperlink")
-                if uno_read(lambda: bool(portion.getPropertyValue("CharStyleName")), False):
+                style = uno_read(lambda: portion.getPropertyValue("CharStyleName"), "")
+                text = portion.getString()
+                if style and not (in_note and leading and style in NOTE_NUMBER_CHAR_STYLES and text.isspace()):
                     blockers.append("a character style")
+                if text.strip():
+                    leading = False
     if check_paragraphs and para_count > 1:
         blockers.insert(0, "multiple paragraphs")
     return list(dict.fromkeys(blockers))
