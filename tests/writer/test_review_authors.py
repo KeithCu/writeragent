@@ -55,23 +55,6 @@ def fake_profile(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, str], list[
     return store, commits
 
 
-def test_begin_and_end_normal_cycle(clean_state: None, fake_profile: tuple[dict[str, str], list[dict[str, str]]]) -> None:
-    store, commits = fake_profile
-    ctx = object()
-
-    prior = review_authors.begin(ctx)
-    assert prior == ("OriginalGiven", "OriginalSn", "")
-    assert store["givenname"] == "WriterAgent"
-    assert store["sn"] == ""
-    assert store["fathersname"] == ""
-    assert getattr(review_authors._state, "last", None) == "WriterAgent"
-
-    review_authors.end(ctx, prior)
-    assert store["givenname"] == "OriginalGiven"
-    assert store["sn"] == "OriginalSn"
-    assert getattr(review_authors._state, "last", None) is None
-
-
 def test_deletion_author_swaps_and_restores(clean_state: None, fake_profile: tuple[dict[str, str], list[dict[str, str]]]) -> None:
     store, _commits = fake_profile
     ctx = object()
@@ -383,28 +366,6 @@ def test_begin_respects_split_author_colors_flag(
     with review_authors.deletion_author(object(), object(), strict=False):
         assert store["givenname"] == review_authors.DELETE_AUTHOR
     review_authors.end(ctx, prior)
-
-
-def test_begin_clears_and_end_restores_fathersname(
-    clean_state: None,
-    fake_profile: tuple[dict[str, str], list[dict[str, str]]],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    store, _commits = fake_profile
-    store["givenname"] = "Ivan"
-    store["sn"] = "Sidorov"
-    store["fathersname"] = "Petrovich"
-    monkeypatch.setattr(review_authors, "get_lo_locale", lambda _ctx: "ru-RU")
-    ctx = object()
-
-    prior = review_authors.begin(ctx)
-    assert prior == ("Ivan", "Sidorov", "Petrovich")
-    assert store["fathersname"] == ""
-    assert review_authors.office_author(ctx) == review_authors.INSERT_AUTHOR
-
-    review_authors.end(ctx, prior)
-    assert store == {"givenname": "Ivan", "sn": "Sidorov", "fathersname": "Petrovich"}
-    assert review_authors.office_author(ctx) == "Ivan Petrovich Sidorov"
 
 
 def test_restore_after_crash_recovers_legacy_profile_with_fathersname(

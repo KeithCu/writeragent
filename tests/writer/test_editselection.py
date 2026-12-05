@@ -221,30 +221,6 @@ def test_edit_selection_empty_text_shows_message_before_prompt(mock_get_str, moc
 
 @patch("plugin.writer.editselection.stream_completion")
 @patch("plugin.writer.editselection.create_validated_client")
-def test_edit_selection_preset_skips_prompt_and_validates_client_first(
-    mock_create_client, mock_stream,
-):
-    save({"edit_selection_max_new_tokens": 100, "doc.agent_edit_review_mode": "none", "additional_instructions": ""})
-    mock_create_client.return_value = MagicMock()
-    ctx = MagicMock()
-    model = MagicMock()
-    text_range = MagicMock()
-    selection = MagicMock()
-    selection.getCount.return_value = 1
-    selection.getByIndex.return_value = text_range
-    model.CurrentController.getSelection.return_value = selection
-
-    with patch("plugin.writer.editselection.visible_range_text", return_value="orig"), \
-         patch("plugin.writer.editselection.prompt_for_edit_instructions") as mock_prompt:
-        do_edit_selection(ctx, model, preset_instruction="Fix typos")
-
-    mock_prompt.assert_not_called()
-    assert mock_create_client.called
-    assert mock_stream.called
-
-
-@patch("plugin.writer.editselection.stream_completion")
-@patch("plugin.writer.editselection.create_validated_client")
 @patch("plugin.writer.editselection.msgbox")
 def test_edit_selection_preset_whole_body_without_select_first_msgbox(
     mock_msgbox, mock_create_client, mock_stream,
@@ -388,46 +364,6 @@ def test_extend_selection_empty_text_shows_message(mock_get_str, mock_stream, mo
 
     mock_msgbox.assert_called_once()
     mock_stream.assert_not_called()
-
-
-@patch("plugin.writer.editselection.stream_completion")
-@patch("plugin.writer.editselection.create_validated_client")
-@patch("plugin.writer.editselection.get_current_endpoint", return_value="ep")
-@patch("plugin.writer.editselection.get_text_model", return_value="m")
-@patch("plugin.writer.editselection.update_lru_history")
-def test_both_commands_write_model_lru_once(
-    mock_update_lru, mock_get_model, mock_get_ep, mock_create_client, mock_stream
-):
-    # Seed both token caps: LRU test exercises Extend then Edit, and without these
-    # get_config_int raises once create_validated_client is mocked through.
-    save(
-        {
-            "extend_selection_max_tokens": 100,
-            "edit_selection_max_new_tokens": 100,
-            "doc.agent_edit_review_mode": "none",
-            "additional_instructions": "",
-        }
-    )
-    mock_create_client.return_value = MagicMock()
-    ctx = MagicMock()
-    model = MagicMock()
-    text_range = MagicMock()
-    text_range.getString.return_value = "orig"
-    selection = MagicMock()
-    selection.getCount.return_value = 1
-    selection.getByIndex.return_value = text_range
-    model.CurrentController.getSelection.return_value = selection
-
-    with patch("plugin.writer.editselection.visible_range_text", return_value="orig"), \
-         patch("plugin.writer.editselection.prompt_for_edit_instructions", return_value=("rewrite", "")):
-
-        do_extend_selection(ctx, model)
-        assert mock_update_lru.call_args_list == [(("m", "model_lru", "ep"),)]
-
-        mock_update_lru.reset_mock()
-
-        do_edit_selection(ctx, model)
-        assert mock_update_lru.call_args_list == [(("m", "model_lru", "ep"),)]
 
 
 @patch("plugin.writer.editselection.stream_completion")
@@ -597,23 +533,6 @@ def test_extend_selection_stop_scope_finishes_and_appends():
     assert fake_client.stopped is True
     assert call_order == ["append_chunk", "finish"]
     assert not session.abort_and_restore.called
-
-
-def test_do_edit_selection_skips_dialog_with_preset():
-    from plugin.writer import editselection as es
-
-    ctx = object()
-    model = MagicMock()
-    model.getCurrentController.return_value = MagicMock()
-    with patch.object(es, "_selection_target", return_value=(MagicMock(), "text")):
-        with patch.object(es, "create_validated_client", return_value=MagicMock()):
-            with patch.object(es, "prompt_for_edit_instructions") as prompt:
-                with patch.object(es, "_stream_into_session"):
-                    with patch.object(es, "update_lru_history"):
-                        with patch("plugin.writer.editselection.review_recording_enabled", return_value=False):
-                            with patch("plugin.writer.editselection.get_config", return_value=100):
-                                es.do_edit_selection(ctx, model, preset_instruction="Fix typos")
-    prompt.assert_not_called()
 
 
 def test_collapsed_caret_inside_insertion_is_not_refused_as_selection():

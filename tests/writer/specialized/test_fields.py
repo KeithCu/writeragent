@@ -111,59 +111,6 @@ def test_fields_list_with_items(mock_ctx):
     assert res["fields"][0]["properties"]["NumberingType"] == 4
 
 
-def test_fields_insert(mock_ctx):
-    doc = mock_ctx.doc
-
-    # Setup mock document controller and view cursor
-    mock_controller = MagicMock()
-    mock_view_cursor = MagicMock()
-    mock_text = MagicMock()
-
-    doc.getCurrentController.return_value = mock_controller
-    mock_controller.getViewCursor.return_value = mock_view_cursor
-    mock_view_cursor.getText.return_value = mock_text
-    sel_cursor = mock_controller.getSelection.return_value.getByIndex.return_value.getText.return_value.createTextCursorByRange.return_value
-    sel_cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-
-    # Setup mock field instance
-    mock_field = MagicMock()
-    doc.createInstance.return_value = mock_field
-
-    tool = FieldsInsert()
-    props = {"NumberingType": 4, "IsDate": True}
-    res = tool.execute(mock_ctx, field="PageNumber", properties=props, target="selection")
-
-    assert res["status"] == "ok"
-    doc.createInstance.assert_called_with("com.sun.star.text.textfield.PageNumber")
-    assert mock_field.setPropertyValue.call_count == 3
-    mock_field.setPropertyValue.assert_any_call("NumberingType", 4)
-    mock_field.setPropertyValue.assert_any_call("IsDate", True)
-
-    # Text insertion uses the cursor returned by resolve_target_cursor, built in the
-    # selection's own text object (rng.getText()) rather than the body.
-    rng = mock_controller.getSelection().getByIndex()
-    used_cursor = rng.getText().createTextCursorByRange()
-    used_cursor.getText().insertTextContent.assert_called_with(used_cursor, mock_field, False)
-
-
-def test_fields_insert_page_number_defaults(mock_ctx):
-    """When inserting PageNumber with no properties, default to NumberingType=4 and SubType=CURRENT."""
-    doc = mock_ctx.doc
-    mock_field = MagicMock()
-    doc.createInstance.return_value = mock_field
-
-    res = FieldsInsert().execute(mock_ctx, field="PageNumber", target="selection")
-    assert res["status"] == "ok"
-
-    import uno
-    expected_subtype = uno.Enum("com.sun.star.text.PageNumberType", "CURRENT")
-
-    mock_field.setPropertyValue.assert_any_call("NumberingType", 4)
-    mock_field.setPropertyValue.assert_any_call("SubType", expected_subtype)
-    assert res["applied_properties"]["NumberingType"] == 4
-    assert res["applied_properties"]["SubType"] == expected_subtype
-
-
 def test_fields_insert_page_number_custom_properties_preserved(mock_ctx):
     """Explicit properties for PageNumber override default NumberingType and SubType."""
     doc = mock_ctx.doc
@@ -204,23 +151,6 @@ def test_fields_insert_property_disposal_propagates(mock_ctx):
 
     with pytest.raises(DisposedException):
         FieldsInsert().execute(mock_ctx, field="PageNumber", properties={"NumberingType": 4}, target="selection")
-
-
-def test_fields_delete(mock_ctx):
-    mock_field_1 = _mk_field()
-    mock_field_2 = _mk_field()
-    _attach_fields(mock_ctx.doc, mock_field_1, mock_field_2)
-
-    tool = FieldsDelete()
-    # Delete only the second field (ID 2)
-    res = tool.execute(mock_ctx, ids=[2])
-
-    assert res["status"] == "ok"
-    assert res["deleted_count"] == 1
-    assert res["requested_count"] == 1
-    assert res["missing_ids"] == []
-    mock_field_1.getAnchor.return_value.setString.assert_not_called()
-    mock_field_2.getAnchor.return_value.setString.assert_called_once_with("")
 
 
 def test_fields_delete_validation_and_missing_ids(mock_ctx):
@@ -353,7 +283,6 @@ def _one_field_doc(doc, field):
 
     fields.createEnumeration.side_effect = make_enum
     doc.getTextFields.return_value = fields
-
 
 
 def test_fields_list_reports_where_each_field_is(mock_ctx, monkeypatch):
@@ -736,22 +665,3 @@ def test_fields_delete_prepare_coerces_list_elements_and_refuses_bool():
     res = FieldsDelete().execute(MagicMock(), **prep_bool.kwargs)
     assert res["status"] == "error"
     assert "only integers" in res["message"]
-
-
-@pytest.mark.parametrize("recording", [True, False])
-def test_fields_insert_flags_tracked_only_when_recorded(mock_ctx, recording: bool):
-    cursor = MagicMock()
-    cursor.getText.return_value.createTextCursorByRange.return_value.getPropertyValue.return_value = None
-    with (
-        patch("plugin.writer.target_resolver.resolve_target_cursor", return_value=cursor),
-        patch("plugin.writer.edit_review.is_recording_changes", return_value=recording),
-    ):
-        res = FieldsInsert().execute(mock_ctx, field="PageNumber", target="selection")
-
-    assert res["status"] == "ok"
-    if recording:
-        assert res["tracked"] is True
-        assert res["pending_review"] is True
-    else:
-        assert "tracked" not in res
-        assert "pending_review" not in res

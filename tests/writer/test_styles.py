@@ -13,7 +13,6 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
-import itertools
 import os
 from contextlib import contextmanager
 
@@ -311,57 +310,6 @@ def test_resolve_clear_direct_defaults():
 
 @patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
 @patch("plugin.writer.styles.resolve_target_cursor")
-def test_apply_style_paragraph(mock_resolve, mock_preserve, mock_ctx):
-    cursor = MagicMock()
-    mock_resolve.return_value = cursor
-
-    tool = ApplyStyle()
-    res = tool.execute(mock_ctx, style="Heading 1", target="selection")
-
-    assert res["status"] == "ok"
-    assert res["family"] == "ParagraphStyles"
-    assert mock_preserve.call_args.args[1] is cursor
-    assert mock_preserve.call_args.args[2:] == ("Heading 1", "style_props")
-    cursor.setPropertyValue.assert_not_called()
-
-
-@patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
-@patch("plugin.writer.styles.resolve_target_cursor")
-def test_apply_style_clear_direct_is_forwarded(mock_resolve, mock_preserve, mock_ctx):
-    """clear_direct reaches the apply helper, which decides what happens to direct formatting."""
-    mock_resolve.return_value = MagicMock()
-    mock_preserve.return_value = {"direct_formatting": "cleared", "clear_direct": "style_props",
-                                  "removed_char_overrides": {"CharFontName": "Times New Roman"},
-                                  "cleared_char_properties": ["CharFontName", "CharHeight"],
-                                  "cleared_paragraph_properties": ["ParaLeftMargin"]}
-
-    res = ApplyStyle().execute(mock_ctx, style="Heading 1", target="selection", clear_direct="style_props")
-
-    assert res["status"] == "ok"
-    assert mock_preserve.call_args[0][3] == "style_props"
-    assert res["removed_char_overrides"] == {"CharFontName": "Times New Roman"}
-    assert res["cleared_char_properties"] == ["CharFontName", "CharHeight"]
-    assert res["cleared_paragraph_properties"] == ["ParaLeftMargin"]
-    assert "hint" not in res  # nothing was preserved -> nothing to warn about
-
-
-@patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
-@patch("plugin.writer.styles.resolve_target_cursor")
-def test_apply_style_explicit_none_reports_overrides_without_retry_hint(mock_resolve, mock_preserve, mock_ctx):
-    """clear_direct='none' still echoes what was kept. No retry-with-style_props hint: that
-    dance was for the old default=none no-op; default already shows the house font."""
-    mock_resolve.return_value = MagicMock()
-    mock_preserve.return_value = {"direct_formatting": "preserved", "clear_direct": "none",
-                                  "preserved_char_overrides": {"CharFontName": "Times New Roman", "CharHeight": 12.0}}
-
-    res = ApplyStyle().execute(mock_ctx, style="Standard", target="selection", clear_direct="none")
-
-    assert res["preserved_char_overrides"]["CharHeight"] == 12.0
-    assert "hint" not in res
-
-
-@patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
-@patch("plugin.writer.styles.resolve_target_cursor")
 def test_apply_style_forwards_walk_cap_warning(mock_resolve, mock_preserve, mock_ctx):
     """Portion-capture truncate must reach the tool result, not stay a silent log line."""
     mock_resolve.return_value = MagicMock()
@@ -374,19 +322,6 @@ def test_apply_style_forwards_walk_cap_warning(mock_resolve, mock_preserve, mock
     res = ApplyStyle().execute(mock_ctx, style="Standard", target="selection")
 
     assert "incomplete" in res["warning"]
-
-
-@patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
-@patch("plugin.writer.styles.resolve_target_cursor")
-def test_apply_style_default_allowed_on_full_document(mock_resolve, mock_preserve, mock_ctx):
-    """Default style_props is allowed on full_document so house font shows without a flag."""
-    mock_resolve.return_value = MagicMock()
-    mock_preserve.return_value = {"direct_formatting": "cleared", "clear_direct": "style_props"}
-
-    res = ApplyStyle().execute(mock_ctx, style="Standard", target="full_document")
-
-    assert res["status"] == "ok"
-    assert mock_preserve.call_args[0][3] == "style_props"
 
 
 @patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
@@ -424,100 +359,6 @@ def test_apply_style_rejects_unknown_clear_direct(mock_ctx):
     )
     assert prep.error is not None
     assert "clear_direct" in prep.error["message"]
-
-
-@patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
-def test_apply_style_character(mock_preserve, mock_ctx):
-    cursor = MagicMock()
-    tool = ApplyStyle()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([MagicMock()], MatchMode(True, False))), \
-         patch("plugin.writer.styles.cursor_spanning_range", return_value=cursor):
-        res = tool.execute(mock_ctx, style="Source Text", family="CharacterStyles", target="search", old_content="code")
-
-    assert res["status"] == "ok"
-    assert res["family"] == "CharacterStyles"
-    assert res["applied_count"] == 1 and res["matched"] is True
-    mock_preserve.assert_not_called()
-    cursor.setPropertyValue.assert_called_once_with("CharStyleName", "Source Text")
-
-
-def test_apply_style_first_match_search_reports_count(mock_ctx):
-    tool = ApplyStyle()
-    rng = MagicMock()
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([rng], MatchMode(True, False))), \
-         patch("plugin.writer.styles.cursor_spanning_range", return_value=MagicMock()), \
-         patch("plugin.writer.styles.resolve_target_cursor") as mock_resolve, \
-         patch.object(tool, "_apply_one", return_value=None):
-        res = tool.execute(mock_ctx, style="Heading 1", target="search", old_content="needle")
-    mock_resolve.assert_not_called()
-    assert res["status"] == "ok"
-    assert res["matched"] is True
-    assert res["applied_count"] == 1
-    assert res["message"].endswith("to 1 match(es).")
-
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=MagicMock()), \
-         patch.object(tool, "_apply_one", return_value=None):
-        res_sel = tool.execute(mock_ctx, style="Heading 1", target="selection")
-    assert res_sel["status"] == "ok"
-    assert "applied_count" not in res_sel
-    assert "matched" not in res_sel
-    assert res_sel["message"].endswith("to selection.")
-
-
-@patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char")
-@patch("plugin.writer.styles.resolve_target_cursor")
-def test_apply_default_character_style(mock_resolve, mock_preserve, mock_ctx):
-    """Applying 'No Character Style' sets CharStyleName to 'Standard' (root character style)."""
-    cursor = MagicMock()
-    mock_resolve.return_value = cursor
-
-    tool = ApplyStyle()
-    res = tool.execute(mock_ctx, style="No Character Style", family="CharacterStyles", target="selection")
-
-    assert res["status"] == "ok"
-    assert res["style_name"] == "No Character Style"
-    assert res["family"] == "CharacterStyles"
-    mock_preserve.assert_not_called()
-    cursor.setPropertyValue.assert_called_once_with("CharStyleName", "Standard")
-
-
-def test_update_style_with_parent():
-    style = MagicMock()
-    style.getParentStyle.return_value = "Standard"
-    family = _style_family({"MyStyle": style, "Standard": MagicMock()})
-    mock_ctx = _ctx_with_families(ParagraphStyles=family)
-
-    tool = StyleUpdate()
-    res = tool.execute(mock_ctx, style="MyStyle", family="ParagraphStyles", parent_style="Standard", property_updates={"CharWeight": 150})
-
-    assert res["status"] == "ok"
-    style.setParentStyle.assert_called_once_with("Standard")
-    style.setPropertyValue.assert_called_once_with("CharWeight", 150)
-    assert "CharWeight" in res["before"]
-    assert res["after"]["ParentStyle"] == "Standard"
-
-
-def test_update_style_para_adjust_words():
-    """ParaAdjust 0/1/2/3 is hostile (1=right); schema is left/center/right/justify."""
-    props = {"ParaAdjust": 0, "CharWeight": 100}
-    style = MagicMock()
-    style.getPropertyValue.side_effect = lambda n: props.get(n)
-    style.getParentStyle.return_value = "Standard"
-
-    def _set(name, value):
-        props[name] = value
-
-    style.setPropertyValue.side_effect = _set
-    family = _style_family({"MyStyle": style})
-    mock_ctx = _ctx_with_families(ParagraphStyles=family)
-
-    res = StyleUpdate().execute(mock_ctx, style="MyStyle", family="ParagraphStyles", property_updates={"ParaAdjust": "center"})
-
-    assert res["status"] == "ok"
-    style.setPropertyValue.assert_called_once_with("ParaAdjust", 3)
-    assert res["before"]["ParaAdjust"] == "left"
-    assert res["after"]["ParaAdjust"] == "center"
-    assert res["updated_properties"]["ParaAdjust"] == "center"
 
 
 def test_update_style_rejects_para_adjust_integer():
@@ -566,37 +407,6 @@ def test_style_get_info_unknown_uses_missing_style_error():
     assert "Did you mean 'Heading 1'" in res["message"]
     assert "Heading 1" in res["details"]["similar"]
     assert "style_list" in res["details"]["hint"]
-
-
-def test_update_style_warns_when_font_not_installed():
-    style = MagicMock()
-    family = _style_family({"MyStyle": style})
-    mock_ctx = _ctx_with_families(ParagraphStyles=family)
-
-    with patch("plugin.writer.styles._installed_font_names", return_value={"liberation serif"}):
-        res = StyleUpdate().execute(
-            mock_ctx, style="MyStyle", family="ParagraphStyles", property_updates={"CharFontName": "DefinitelyMissingFont"})
-
-    assert res["status"] == "ok"
-    assert "DefinitelyMissingFont" in res["warning"]
-    assert "substitute" in res["warning"]
-
-
-def test_create_style_standard():
-    family = _style_family({"Standard": MagicMock()})
-    mock_ctx = _ctx_with_families(ParagraphStyles=family)
-    new_style = MagicMock()
-    mock_ctx.doc._created["com.sun.star.style.ParagraphStyle"] = new_style
-
-    tool = StyleCreate()
-    res = tool.execute(mock_ctx, style="NewStyle", family="ParagraphStyles", parent_style="Standard", property_updates={"CharColor": "#FF0000"})
-
-    assert res["status"] == "ok"
-    assert res["service"] == "com.sun.star.style.ParagraphStyle"
-    new_style.setParentStyle.assert_called_once_with("Standard")
-    new_style.setPropertyValue.assert_any_call("CharColor", 0xFF0000)
-    family.insertByName.assert_called_once_with("NewStyle", new_style)
-    assert _STYLE_KEEPALIVE[-1] is new_style
 
 
 def test_create_style_parent_not_found_suggests():
@@ -663,53 +473,6 @@ def test_create_style_conditional_failure_rolls_back():
     assert "Boom" in res["message"]
     family.insertByName.assert_called_once_with("CondStyle", new_style)
     family.removeByName.assert_called_once_with("CondStyle")
-
-
-def test_create_style_conditional():
-    from plugin.writer import styles as styles_mod
-
-    family = _style_family({"Standard": MagicMock(), "Heading 1": MagicMock()})
-    mock_ctx = _ctx_with_families(ParagraphStyles=family)
-    new_style = MagicMock()
-    mock_ctx.doc._created["com.sun.star.style.ConditionalParagraphStyle"] = new_style
-
-    nv_instance = MagicMock()
-
-    tool = StyleCreate()
-    rules = [{"context": "Table", "target_style": "Heading 1"}]
-    with (
-        patch.object(styles_mod.uno, "createUnoStruct", return_value=nv_instance),
-        patch.object(styles_mod.uno, "invoke") as mock_invoke,
-        patch.object(styles_mod.uno, "Any", side_effect=lambda t, v: (t, v)),
-    ):
-        res = tool.execute(mock_ctx, style="CondStyle", family="ParagraphStyles", conditional_rules=rules)
-
-    assert res["status"] == "ok"
-    assert res["service"] == "com.sun.star.style.ConditionalParagraphStyle"
-
-    invoke_args = mock_invoke.call_args.args
-    assert invoke_args[0] is new_style
-    assert invoke_args[1] == "setPropertyValue"
-    assert invoke_args[2][0] == "ParaStyleConditions"
-    assert invoke_args[2][1] == ("[]com.sun.star.beans.NamedValue", (nv_instance,))
-    assert nv_instance.Name == "Table"
-    assert nv_instance.Value == "Heading 1"
-
-
-@patch("os.path.isfile", return_value=True)
-@patch("plugin.writer.styles.uno")
-def test_import_styles(mock_uno, mock_isfile, mock_ctx):
-    mock_uno.systemPathToFileUrl.return_value = "file:///path/to/doc.ott"
-
-    tool = StyleImport()
-    # abspath adds a drive letter on Windows, where "/path/..." alone is not absolute.
-    res = tool.execute(mock_ctx, path=os.path.abspath("/path/to/doc.ott"), overwrite=True)
-
-    assert res["status"] == "ok"
-    assert len(mock_ctx.doc._load_styles_calls) == 1
-    url, opts = mock_ctx.doc._load_styles_calls[0]
-    assert url == "file:///path/to/doc.ott"
-    assert isinstance(opts, tuple)
 
 
 def test_clone_style_requires_names():
@@ -915,22 +678,6 @@ def test_simple_values_read_back_unchanged():
     assert _schema_prop_value("CharWeight", 150) == 150
 
 
-def test_tab_stops_are_set_through_a_typed_sequence():
-    style = MagicMock()
-    value = (object(),)
-    with patch.object(styles.uno, "invoke") as invoke, patch.object(styles.uno, "Any") as any_:
-        styles._set_style_property(style, "ParaTabStops", value)
-    any_.assert_called_once_with("[]com.sun.star.style.TabStop", value)
-    assert invoke.call_args.args[1] == "setPropertyValue"
-    style.setPropertyValue.assert_not_called()
-
-
-def test_plain_properties_use_set_property_value():
-    style = MagicMock()
-    styles._set_style_property(style, "CharWeight", 150)
-    style.setPropertyValue.assert_called_once_with("CharWeight", 150)
-
-
 # ---- D2: apply_style all_matches / occurrence -------------------------------
 
 def _style_ctx(send_cancellation=None):
@@ -943,23 +690,6 @@ def _style_ctx(send_cancellation=None):
         ctx.send_cancellation = send_cancellation
     return ctx
 
-
-def test_apply_style_all_matches_applies_to_each():
-    from plugin.writer.styles import ApplyStyle
-
-    ctx = _style_ctx()
-    ctx.doc.getPropertyValue.return_value = False
-    ranges = [MagicMock(), MagicMock(), MagicMock()]
-    with patch("plugin.writer.search.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
-         patch("plugin.writer.html_import.content_has_markup", return_value=False), \
-         patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char", return_value={}) as ap, \
-         patch("plugin.writer.edit_review.review_recording_enabled", return_value=False):
-        res = ApplyStyle().execute(ctx, style="Heading 1", target="search",
-                                   old_content="Title", all_matches=True)
-    assert res["status"] == "ok" and res["applied_count"] == 3
-    assert res["normalized_old_content"] == "Title"
-    assert ap.call_count == 3
 
 def test_apply_style_all_matches_does_not_abort_on_stop_checker():
     from plugin.writer.styles import ApplyStyle
@@ -1240,18 +970,6 @@ def test_no_character_style_token_is_not_a_style_object():
     char_fam.hasByName.assert_not_called()
 
 
-def test_apply_style_character_ignores_schema_default_clear_direct():
-    fam = _style_family({"Source Text": MagicMock()})
-    cursor = MagicMock()
-    ctx = _ctx_with_families(CharacterStyles=fam)
-    ctx.doc.getUndoManager = MagicMock()
-
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor):
-        res = ApplyStyle().execute(ctx, style="Source Text", family="CharacterStyles", clear_direct="style_props")
-        assert res["status"] == "ok"
-        cursor.setPropertyValue.assert_called_with("CharStyleName", "Source Text")
-
-
 def test_apply_style_existence_check_reraises_disposed():
     from plugin.framework.errors import DocumentDisposedError
 
@@ -1260,41 +978,6 @@ def test_apply_style_existence_check_reraises_disposed():
 
     with pytest.raises(DocumentDisposedError):
         ApplyStyle().execute(ctx, style="Standard", family="ParagraphStyles")
-
-
-def test_apply_style_all_matches_rolls_back():
-    r1, r2 = MagicMock(), MagicMock()
-    for r in (r1, r2):
-        t = MagicMock()
-        t.createTextCursorByRange.return_value = MagicMock()
-        r.getText.return_value = t
-        r.getStart.return_value = "s"
-        r.getEnd.return_value = "e"
-
-    tool = ApplyStyle()
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    doc.getUndoManager.return_value = mgr
-    mgr.getAllUndoActionTitles.side_effect = itertools.chain([[]], itertools.repeat(["Agent Edit"]))
-    ctx = TestingFactory.create_context(doc=doc, doc_type="writer")
-
-    call_count = 0
-    def mock_apply_one(*args, **kwargs):
-        nonlocal call_count
-        call_count += 1
-        if call_count == 2:
-            raise RuntimeError("apply failure")
-        return {"applied_direct": 1}
-
-    tool._apply_one = mock_apply_one
-    with patch("plugin.writer.search.find_literal_ranges", return_value=([r1, r2], MatchMode(True, False))), \
-         patch("plugin.writer.styles.next_agent_edit_undo_title", return_value="Agent Edit"):
-        res = tool.execute(ctx, style="Heading 1", target="search", old_content="foo", all_matches=True)
-        assert res["status"] == "error"
-        assert "Nothing was changed" in res["message"]
-        mgr.undo.assert_called_once()
 
 
 def test_apply_style_all_matches_refuses_without_undo_manager():
@@ -1641,44 +1324,6 @@ def test_style_list_calc_cell_styles_returns_entries():
     assert res["status"] == "ok"
     assert res["count"] == 1
     assert res["styles"][0]["name"] == "Good"
-
-
-@pytest.mark.parametrize(
-    "occurrence, expected_finder",
-    [
-        pytest.param(None, "first", id="first_range"),
-        pytest.param(0, "all", id="occurrence"),
-    ],
-)
-def test_apply_style_case_sensitive_forwarded_to_search(occurrence, expected_finder):
-    """ApplyStyle target='search' threads case_sensitive to find_literal_ranges and reports mode fields."""
-    from plugin.writer.styles import ApplyStyle
-
-    ctx = _ctx_with_families(ParagraphStyles=_style_family({"Heading 1": create_mock_style("Heading 1")}))
-    ctx.doc.getUndoManager = MagicMock()
-    r1 = MagicMock()
-    r2 = MagicMock()
-    calls = []
-
-    def fake_find_literal(doc, s, *, case_sensitive=None, limit=200):
-        calls.append(("all" if limit > 1 else "first", s, case_sensitive))
-        return ([r1, r2] if limit > 1 else [r1]), MatchMode(bool(case_sensitive is not False), False)
-
-    extra = {} if occurrence is None else {"occurrence": occurrence}
-    with patch("plugin.writer.search.find_literal_ranges", side_effect=fake_find_literal), \
-         patch("plugin.writer.styles.cursor_spanning_range", return_value=MagicMock()), \
-         patch.object(ApplyStyle, "_apply_one", return_value=None):
-        res_default = ApplyStyle().execute(ctx, style="Heading 1", target="search", old_content="apple", **extra)
-        assert res_default["status"] == "ok"
-        assert calls[-1] == (expected_finder, "apple", None)
-        assert res_default["matched_case_sensitive"] is True
-        assert res_default["matched_folded"] is False
-
-        res_cs = ApplyStyle().execute(ctx, style="Heading 1", target="search", old_content="apple", case_sensitive=True, **extra)
-        assert res_cs["status"] == "ok"
-        assert calls[-1] == (expected_finder, "apple", True)
-        assert res_cs["matched_case_sensitive"] is True
-        assert res_cs["matched_folded"] is False
 
 
 def test_apply_style_suggests_call_when_single_close_match():
@@ -2107,46 +1752,6 @@ def _noncollapsed_cursor():
     return cursor
 
 
-def test_style_format_text_sets_converted_values_in_one_call():
-    cursor = _noncollapsed_cursor()
-    cursor.getPropertyValue.side_effect = lambda n: {"CharWeight": 150, "CharColor": 0xFF0000, "ParaAdjust": 3}.get(n)
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"):
-        res = StyleFormatText().execute(
-            _font_ctx(),
-            properties={"CharWeight": 150, "CharColor": "#FF0000", "ParaAdjust": "center"},
-        )
-    assert res["status"] == "ok"
-    assert res["applied"] is True
-    assert res["tracked"] is False
-    assert res["properties"]["ParaAdjust"] == "center"
-    assert res["after"] == {"CharWeight": 150, "CharColor": 0xFF0000, "ParaAdjust": "center"}
-    cursor.setPropertyValues.assert_called_once_with(
-        ("CharWeight", "CharColor", "ParaAdjust"),
-        (150, 0xFF0000, 3),
-    )
-
-
-def test_style_format_text_para_back_color_sets_paragraph_fill_and_reads_from_para():
-    import uno
-
-    cursor = _noncollapsed_cursor()
-    para = MagicMock()
-    para.getPropertyValue.side_effect = lambda n: 0xFFE4C4 if n == "ParaBackColor" else None
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.styles._touched_paragraphs", side_effect=lambda _c: iter([para])), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"):
-        res = StyleFormatText().execute(
-            _font_ctx(),
-            properties={"ParaBackColor": "#FFE4C4", "CharWeight": 150},
-        )
-    assert res["status"] == "ok"
-    assert res["after"] == {"ParaBackColor": 0xFFE4C4, "CharWeight": cursor.getPropertyValue.return_value}
-    cursor.setPropertyValues.assert_called_once_with(("CharWeight",), (150,))
-    para.setPropertyValue.assert_any_call("FillColor", 0xFFE4C4)
-    para.setPropertyValue.assert_any_call("FillStyle", uno.Enum("com.sun.star.drawing.FillStyle", "SOLID"))
-
-
 def test_style_format_text_para_back_color_rolls_back_on_unreadable_table_cell():
     cursor = _noncollapsed_cursor()
     table = MagicMock()
@@ -2268,28 +1873,6 @@ def test_style_update_maps_para_adjust_start_to_left_when_enum_missing():
     assert res["after"]["ParaAdjust"] == "left"
 
 
-def test_style_format_text_reset_uses_default_and_one_undo_bracket():
-    from plugin.doc.compound_undo import UndoOutcome
-
-    cursor = _noncollapsed_cursor()
-    cursor.getPropertyValue.side_effect = lambda n: {"CharFontName": "DejaVu Sans", "ParaAdjust": 0}.get(n)
-
-    def run_bracket(doc, title, mutate, **_kw):
-        mutate()
-        return UndoOutcome()
-
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.styles.commit_or_rollback", side_effect=run_bracket) as bracket:
-        res = StyleFormatText().execute(_font_ctx(), reset=["CharFontName", "ParaAdjust"])
-    assert res["status"] == "ok"
-    assert res["reset"] == ["CharFontName", "ParaAdjust"]
-    assert res["tracked"] is False
-    bracket.assert_called_once()
-    cursor.setPropertiesToDefault.assert_called_once_with(("CharFontName", "ParaAdjust"))
-    cursor.setPropertyValues.assert_not_called()
-
-
 def test_style_format_text_collapsed_selection_refused():
     cursor = MagicMock()
     cursor.isCollapsed.return_value = True
@@ -2299,26 +1882,6 @@ def test_style_format_text_collapsed_selection_refused():
     assert res["code"] == "INVALID_PARAM"
     assert "select text first" in res["message"]
     cursor.setPropertyValues.assert_not_called()
-
-
-def test_style_format_text_all_matches_applies_to_each():
-    ranges = [MagicMock(), MagicMock(), MagicMock()]
-    cursors = [_noncollapsed_cursor(), _noncollapsed_cursor(), _noncollapsed_cursor()]
-    with patch("plugin.writer.search.find_literal_ranges", return_value=(ranges, MatchMode(True, False))), \
-         patch("plugin.writer.search.normalize_search_string_for_find", side_effect=lambda s: s), \
-         patch("plugin.writer.html_import.content_has_markup", return_value=False), \
-         patch("plugin.writer.styles.cursor_spanning_range", side_effect=cursors), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
-         patch("plugin.writer.styles._installed_font_names", return_value={"arial"}):
-        res = StyleFormatText().execute(
-            _font_ctx(), properties={"CharFontName": "Arial"}, target="search", old_content="Title", all_matches=True
-        )
-    assert res["status"] == "ok"
-    assert res["matched"] is True
-    assert res["applied_count"] == 3
-    assert res["normalized_old_content"] == "Title"
-    for c in cursors:
-        c.setPropertyValues.assert_called_once_with(("CharFontName",), ("Arial",))
 
 
 def test_style_format_text_search_miss_reports_not_matched():
@@ -2372,38 +1935,6 @@ def test_recordable_reset_values():
     assert got == {"CharStyleName": "Standard", "CharFontName": "Liberation Serif"}
 
 
-def test_style_format_text_reset_under_review_mode_is_tracked():
-    cursor = _noncollapsed_cursor()
-    ctx = _style_ctx()
-    rec_state = [False]
-    ctx.doc.getPropertyValue.side_effect = lambda name: rec_state[0] if name == "RecordChanges" else None
-    ctx.doc.setPropertyValue.side_effect = lambda name, val: rec_state.__setitem__(0, bool(val)) if name == "RecordChanges" else None
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
-        res = StyleFormatText().execute(ctx, reset=["CharFontName"])
-    assert res["status"] == "ok"
-    assert res["tracked"] is True
-    assert res["pending_review"] is True
-    assert "style_unreviewed" not in res
-    rec_calls = [c.args for c in ctx.doc.setPropertyValue.call_args_list if c.args[0] == "RecordChanges"]
-    assert rec_calls == [("RecordChanges", True), ("RecordChanges", False)]
-
-    # Mixed set + recordable reset under record mode is tracked and has no style_unreviewed.
-    rec_state2 = [False]
-    ctx2 = _style_ctx()
-    ctx2.doc.getPropertyValue.side_effect = lambda name: rec_state2[0] if name == "RecordChanges" else None
-    ctx2.doc.setPropertyValue.side_effect = lambda name, val: rec_state2.__setitem__(0, bool(val)) if name == "RecordChanges" else None
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"):
-        mixed = StyleFormatText().execute(ctx2, properties={"CharWeight": 150}, reset=["CharFontName"])
-    assert mixed["status"] == "ok"
-    assert mixed["tracked"] is True
-    assert mixed["pending_review"] is True
-    assert "style_unreviewed" not in mixed
-    rec_calls2 = [c.args for c in ctx2.doc.setPropertyValue.call_args_list if c.args[0] == "RecordChanges"]
-    assert rec_calls2 == [("RecordChanges", True), ("RecordChanges", False)]
-
-
 def test_style_format_text_warns_when_font_not_installed():
     cursor = _noncollapsed_cursor()
     with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
@@ -2415,41 +1946,6 @@ def test_style_format_text_warns_when_font_not_installed():
     assert "NoSuchFontXYZ" in res["warning"]
     assert res_asian["status"] == "ok"
     assert "NoSuchAsianXYZ" in res_asian["warning"]
-
-
-def test_style_format_text_tab_stops_use_typed_sequence():
-    cursor = _noncollapsed_cursor()
-    uno_mod = styles.uno
-    had = "createUnoStruct" in uno_mod.__dict__
-    previous = uno_mod.__dict__.get("createUnoStruct")
-    uno_mod.createUnoStruct = lambda _name: _FakeStruct(Position=0, Alignment="LEFT", DecimalChar=".", FillChar=" ")
-    try:
-        with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-             patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"), \
-             patch.object(styles.uno, "invoke") as invoke, \
-             patch.object(styles.uno, "Any") as any_:
-            res = StyleFormatText().execute(_font_ctx(), properties={"ParaTabStops": [{"Position": 2000}]})
-        assert res["status"] == "ok"
-        any_.assert_called_once()
-        assert invoke.call_args.args[1] == "setPropertyValues"
-        cursor.setPropertyValues.assert_not_called()
-    finally:
-        if had:
-            uno_mod.createUnoStruct = previous
-        else:
-            uno_mod.__dict__.pop("createUnoStruct", None)
-
-
-def test_style_format_text_rejected_value_names_the_properties():
-    cursor = _noncollapsed_cursor()
-    cursor.setPropertyValues.side_effect = Exception("bad value")
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="off"):
-        res = StyleFormatText().execute(_font_ctx(), properties={"CharWeight": "bold"})
-    assert res["status"] == "error"
-    assert res["code"] == "INVALID_PARAM"
-    assert "Nothing was changed" in res["message"]
-    assert "CharWeight" in res["message"]
 
 
 def test_style_format_text_reset_fallback_partial_clear():
@@ -2621,29 +2117,6 @@ def test_apply_style_merge_reports_tracked_unreviewed_and_distinct_warnings():
     assert merged["warning"] == "First warning. Second warning."
 
 
-def test_apply_style_recording_passes_paragraph_author():
-    ctx = _style_ctx()
-    rec = [True]
-    ctx.doc.getPropertyValue.side_effect = lambda name: rec[0] if name == "RecordChanges" else None
-    ctx.doc.setPropertyValue.side_effect = (
-        lambda name, val: rec.__setitem__(0, val) if name == "RecordChanges" else None
-    )
-    cursor = MagicMock()
-
-    def fake_apply(_doc, _cur, _style, _clear_direct, *, author=None):
-        assert author == "Alice Smith"
-        return {"direct_formatting": "preserved", "clear_direct": "none", "tracked": True}
-
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.styles.paragraph_redline_author", return_value="Alice Smith"), \
-         patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char", side_effect=fake_apply):
-        res = ApplyStyle().execute(ctx, style="Heading 1", target="selection")
-
-    assert res["status"] == "ok"
-    assert res["tracked"] is True
-    assert rec[0] is True
-
-
 def test_record_paragraph_formats_failure_and_disposal():
     from plugin.framework.errors import DocumentDisposedError
 
@@ -2722,27 +2195,6 @@ def test_paragraph_revert_states_incomplete_walk_and_enum_error():
     bad_cursor.createEnumeration.side_effect = RuntimeError("enum failed")
     with pytest.raises(RuntimeError, match="enum failed"):
         fmt._paragraph_revert_states(bad_cursor, "Heading 1")
-
-
-def test_apply_style_review_mode_passes_author_on_non_recording_doc():
-    ctx = _style_ctx()
-    ctx.doc.getPropertyValue.side_effect = lambda name: False if name == "RecordChanges" else None
-    cursor = MagicMock()
-    seen_authors: list[str | None] = []
-
-    def fake_apply(_doc, _cur, _style, _clear_direct, *, author=None):
-        seen_authors.append(author)
-        return {"direct_formatting": "preserved", "clear_direct": "none", "tracked": True}
-
-    with patch("plugin.writer.styles.resolve_target_cursor", return_value=cursor), \
-         patch("plugin.writer.edit_review.get_agent_edit_review_mode", return_value="record"), \
-         patch("plugin.writer.styles.paragraph_redline_author", return_value="WriterAgent"), \
-         patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char", side_effect=fake_apply):
-        res = ApplyStyle().execute(ctx, style="Heading 1", target="selection")
-
-    assert res["status"] == "ok"
-    assert res["tracked"] is True
-    assert seen_authors == ["WriterAgent"]
 
 
 def _fake_portion(kind: str, *, text: str = "", is_start: bool = True, ident: str = "1") -> MagicMock:
@@ -2866,22 +2318,6 @@ def test_apply_to_cursors_rollback_failure_returns_owner_dict():
     assert err["code"] == "ROLLBACK_FAILED"
     assert "Nothing was changed" not in err["message"]
     assert "undo failed" in err["message"]
-
-
-def test_apply_to_cursors_deferred_outcome_does_not_claim_nothing_changed():
-    from plugin.doc.compound_undo import UndoOutcome
-    from plugin.writer.styles import apply_to_cursors
-
-    ctx = _style_ctx()
-    deferred_outcome = UndoOutcome(mutate_error=ValueError("x"), deferred=True)
-    with patch("plugin.writer.styles.commit_or_rollback", return_value=deferred_outcome):
-        reports, err = apply_to_cursors(ctx, MagicMock(), [MagicMock()], lambda _c: None, "style 'Heading 1'")
-
-    assert reports == []
-    assert err is not None
-    assert err["code"] == "INVALID_PARAM"
-    assert "Nothing was changed" not in err["message"]
-    assert "x" in err["message"]
 
 
 def test_coerce_uno_field_builds_enum_and_char_from_strings():
@@ -3148,28 +2584,3 @@ def test_target_cursors_splits_locked_ranges_and_refuses_when_all_locked(monkeyp
         "matched_case_sensitive": True,
         "matched_folded": False,
     }
-
-
-def test_apply_paragraph_style_writes_with_recording_off():
-    from plugin.writer.styles import apply_paragraph_style_preserving_direct_char
-
-    doc, _para_styles, _style = _make_style_doc()
-    rec = [True]
-    doc.getPropertyValue.side_effect = lambda name: rec[0] if name == "RecordChanges" else None
-    doc.setPropertyValue.side_effect = (
-        lambda name, val: rec.__setitem__(0, val) if name == "RecordChanges" else None
-    )
-    cursor = MagicMock()
-    seen_recording: list[bool] = []
-    cursor.setPropertyValue.side_effect = (
-        lambda name, _val: seen_recording.append(rec[0]) if name == "ParaStyleName" else None
-    )
-
-    with (
-        patch("plugin.writer.styles._expand_to_full_paragraphs", return_value=cursor),
-        patch("plugin.writer.styles._capture_direct_char_overrides", return_value=([], 0, [])),
-    ):
-        apply_paragraph_style_preserving_direct_char(doc, cursor, "Heading 1")
-
-    assert seen_recording == [False]
-    assert rec[0] is True

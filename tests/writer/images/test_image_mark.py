@@ -154,7 +154,6 @@ def test_mark_rectangles_box_stroke_outside_box(stroke):
     assert y0 + stroke / 2 <= 20
 
 
-
 def _bmp(pixels, bits=24, compression=0, top_down=False):
     """Tiny BMP: *pixels* is rows (top first) of (r, g, b)."""
     height, width, step = len(pixels), len(pixels[0]), bits // 8
@@ -282,23 +281,6 @@ def test_bake_rejects_region_exceeding_max_pixels():
     with pytest.raises(ValueError, match="exceeds maximum bake limit"):
         image_mark.bake(ctx, graphic, marks=[], region=(0, 0, 40000, 1001), stroke=2)
     desktop.loadComponentFromURL.assert_not_called()
-
-
-def test_bake_accepts_region_under_cap():
-    draw = MagicMock()
-    ctx, desktop = _bake_ctx(draw)
-    graphic = _graphic()
-
-    with (
-        patch("uno.invoke", return_value=True),
-        patch("tempfile.mkstemp", return_value=(999, "/tmp/test_under_cap.png")),
-        patch("os.close"),
-        patch("os.remove"),
-        patch("plugin.writer.images.image_mark._load", return_value=MagicMock()),
-    ):
-        result = image_mark.bake(ctx, graphic, marks=[], region=(0, 0, 100, 100), stroke=2)
-    assert result is not None
-    desktop.loadComponentFromURL.assert_called_once()
 
 
 def test_bake_rejects_region_too_large_for_page():

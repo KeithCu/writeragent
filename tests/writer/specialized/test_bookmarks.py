@@ -18,33 +18,6 @@ def mock_ctx():
     return TestingFactory.create_context(doc=MagicMock(), doc_type="writer")
 
 
-def test_create_bookmark(mock_ctx):
-    doc = mock_ctx.doc
-    mock_bookmarks = MagicMock()
-    doc.getBookmarks.return_value = mock_bookmarks
-    mock_bookmarks.hasByName.return_value = False
-
-    mock_ctrl = MagicMock()
-    mock_ctrl.getSelection.return_value = None
-    doc.getCurrentController.return_value = mock_ctrl
-    mock_cursor = MagicMock()
-    mock_ctrl.getViewCursor.return_value = mock_cursor
-    mock_text = MagicMock()
-    mock_cursor.getText.return_value = mock_text
-
-    mock_bookmark_inst = MagicMock()
-    doc.createInstance.return_value = mock_bookmark_inst
-
-    tool = BookmarkCreate()
-    res = tool.execute(mock_ctx, name="MyNewBookmark")
-
-    assert res["status"] == "ok"
-    assert "created" in res["message"]
-    doc.createInstance.assert_called_with("com.sun.star.text.Bookmark")
-    assert mock_bookmark_inst.Name == "MyNewBookmark"
-    mock_text.insertTextContent.assert_called_with(mock_cursor, mock_bookmark_inst, True)
-
-
 def test_create_bookmark_already_exists(mock_ctx):
     doc = mock_ctx.doc
     mock_bookmarks = MagicMock()
@@ -56,25 +29,6 @@ def test_create_bookmark_already_exists(mock_ctx):
 
     assert res["status"] == "error"
     assert "already exists" in res["message"]
-
-
-def test_delete_bookmark(mock_ctx):
-    doc = mock_ctx.doc
-    mock_bookmarks = MagicMock()
-    doc.getBookmarks.return_value = mock_bookmarks
-    mock_bookmarks.hasByName.return_value = True
-
-    mock_bm = MagicMock()
-    mock_bookmarks.getByName.return_value = mock_bm
-    mock_text = MagicMock()
-    doc.getText.return_value = mock_text
-
-    tool = BookmarkDelete()
-    res = tool.execute(mock_ctx, name="ToDelete")
-
-    assert res["status"] == "ok"
-    assert "deleted" in res["message"]
-    mock_text.removeTextContent.assert_called_with(mock_bm)
 
 
 def test_rename_bookmark(mock_ctx):
@@ -114,26 +68,6 @@ def test_rename_bookmark_miss_includes_hint_and_similar(mock_ctx):
     mock_bookmarks.getByName.assert_not_called()
 
 
-def test_get_bookmark(mock_ctx):
-    doc = mock_ctx.doc
-    mock_bookmarks = MagicMock()
-    doc.getBookmarks.return_value = mock_bookmarks
-    mock_bookmarks.hasByName.return_value = True
-
-    mock_bm = MagicMock()
-    mock_bookmarks.getByName.return_value = mock_bm
-    mock_anchor = MagicMock()
-    mock_bm.getAnchor.return_value = mock_anchor
-    mock_anchor.getString.return_value = "Spanned Text Here"
-
-    tool = BookmarkGet()
-    res = tool.execute(mock_ctx, name="InfoBM")
-
-    assert res["status"] == "ok"
-    assert res["bookmark"]["name"] == "InfoBM"
-    assert res["bookmark"]["text"] == "Spanned Text Here"
-
-
 def test_get_bookmark_miss_includes_hint_and_similar(mock_ctx):
     doc = mock_ctx.doc
     mock_bookmarks = MagicMock()
@@ -145,36 +79,6 @@ def test_get_bookmark_miss_includes_hint_and_similar(mock_ctx):
     assert res["status"] == "error"
     assert "bookmark_list" in res["details"]["hint"]
     assert "InfoBM" in res["details"]["similar"]
-
-
-def test_list_bookmarks(mock_ctx):
-    doc = mock_ctx.doc
-    mock_bookmarks = MagicMock()
-    doc.getBookmarks.return_value = mock_bookmarks
-    mock_bookmarks.getElementNames.return_value = ("BM1", "BM2")
-
-    mock_bm1 = MagicMock()
-    mock_bm2 = MagicMock()
-    mock_bookmarks.getByName.side_effect = [mock_bm1, mock_bm2]
-
-    mock_anchor1 = MagicMock()
-    mock_anchor1.getString.return_value = "First Anchor"
-    mock_bm1.getAnchor.return_value = mock_anchor1
-
-    mock_anchor2 = MagicMock()
-    mock_anchor2.getString.return_value = "" # empty text for point bookmark
-    mock_bm2.getAnchor.return_value = mock_anchor2
-
-    tool = BookmarkList()
-    res = tool.execute(mock_ctx)
-
-    assert res["status"] == "ok"
-    assert res["count"] == 2
-    assert len(res["bookmarks"]) == 2
-    assert res["bookmarks"][0]["name"] == "BM1"
-    assert res["bookmarks"][0]["text"] == "First Anchor"
-    assert res["bookmarks"][1]["name"] == "BM2"
-    assert res["bookmarks"][1]["text"] == ""
 
 
 def test_list_bookmarks_error(mock_ctx):

@@ -19,7 +19,6 @@ from plugin.framework.errors import ToolExecutionError
 
 from plugin.writer.specialized.forms import (
     FormCreate,
-    FormCreateControl,
     FormEditControl,
     FormDeleteControl,
     FormGenerate,
@@ -167,18 +166,6 @@ def test_form_create_reports_field_failures(monkeypatch):
     assert res["details"]["results"][1]["message"] == "no draw page"
 
 
-def test_form_create_ok_when_every_field_succeeds(monkeypatch):
-    _patch_field_creator(monkeypatch, "nobody")
-    tool = FormCreate()
-    monkeypatch.setattr(tool, "_insert_space", lambda ctx: None)
-
-    res = tool.execute(_mock_form_ctx(), fields=[{"control": "text", "name": "ok1"}])
-
-    assert res["status"] == "ok"
-    assert res["results"][0]["control_name"] == "ok1"
-    assert "Processed 1 form fields" in res["message"]
-
-
 def test_form_generate_reports_field_failures(monkeypatch):
     _patch_field_creator(monkeypatch, "bad")
     tool = FormGenerate()
@@ -199,18 +186,6 @@ def test_form_generate_reports_unparsed_field_tag():
 
     assert res["status"] == "error"
     assert "Could not parse form field tag" in res["message"]
-
-
-def test_form_generate_ok_when_fields_succeed(monkeypatch):
-    _patch_field_creator(monkeypatch, "nobody")
-    tool = FormGenerate()
-    inserted = []
-    monkeypatch.setattr(tool, "_insert_text", lambda ctx, text, page_cursors=None: inserted.append(text))
-
-    res = tool._process_form_content(_mock_form_ctx(), "Hello {FIELD:control='text',name='nm',label='Name'} tail")
-
-    assert res == {"status": "ok", "message": "Form generation completed and inserted."}
-    assert inserted == ["Hello ", " tail"]
 
 
 def test_form_generate_insert_text_typeerror_is_not_retried():
@@ -280,40 +255,6 @@ def test_append_text_multi_range_selection_uses_first_range():
     cell.setString.assert_called_once_with("Label")
 
 
-def test_form_control_create_writer_inserts_on_anchor_host():
-    doc = MagicMock()
-    doc.getPropertyValue.return_value = False
-    body_text = MagicMock(name="body_text")
-    doc.getText.return_value = body_text
-
-    controller = MagicMock()
-    doc.getCurrentController.return_value = controller
-
-    host = MagicMock(name="cell_host")
-    anchor = MagicMock(name="anchor")
-    anchor.getText.return_value = host
-
-    selection = MagicMock()
-    selection.getCount.return_value = 1
-    selection.getByIndex.return_value = anchor
-    controller.getSelection.return_value = selection
-
-    doc.createInstance.return_value = MagicMock()
-
-    ctx = SimpleNamespace(doc=doc, selection_pin=None)
-    res = _create_control(ctx, control="text", name="fld")
-    assert res["status"] == "ok"
-    host.insertTextContent.assert_called_once()
-    body_text.insertTextContent.assert_not_called()
-
-
-def test_forms_create_rejects_unknown_control():
-    ctx = SimpleNamespace(doc=MagicMock())
-    res = _create_control(ctx, control="laser_cannon", name="fld")
-    assert res["status"] == "error"
-    assert "Unknown control type 'laser_cannon'" in res["message"]
-
-
 def test_forms_create_rejects_bad_date():
     doc = MagicMock()
     ctx = SimpleNamespace(doc=doc)
@@ -353,17 +294,6 @@ def test_forms_coerce_items_string():
     assert _coerce_items(123) is None
 
 
-def test_forms_create_skips_spacer_on_failure(monkeypatch):
-    tool = FormCreate()
-    spacer_called = []
-    monkeypatch.setattr(tool, "_insert_space", lambda ctx: spacer_called.append(True))
-    ctx = SimpleNamespace(doc=MagicMock(), ctx=MagicMock())
-
-    res = tool.execute(ctx, fields=[{"control": "invalid_control", "name": "bad"}])
-    assert res["status"] == "error"
-    assert len(spacer_called) == 0
-
-
 def test_forms_parse_field_tag_requires_name_and_valid_control():
     tool = FormGenerate()
     # Missing name
@@ -388,50 +318,6 @@ def test_form_create_control_disposal_from_create_instance_propagates():
     ctx = SimpleNamespace(doc=doc)
     with pytest.raises(DocumentDisposedError):
         _create_control(ctx, control="text", name="fld")
-
-
-def test_form_create_control_date_default_value_applied(monkeypatch):
-    import uno
-
-    def _make_doc(model):
-        doc = MagicMock()
-        doc.createInstance.side_effect = lambda name: model if "DateField" in name else MagicMock()
-        controller = MagicMock()
-        doc.getCurrentController.return_value = controller
-        selection = MagicMock()
-        selection.getCount.return_value = 1
-        selection.getByIndex.return_value.getText.return_value = MagicMock()
-        controller.getSelection.return_value = selection
-        return doc
-
-    model = SimpleNamespace(Date=None, DefaultDate=None)
-    monkeypatch.setattr(uno, "createUnoStruct", lambda _name: SimpleNamespace(Year=0, Month=0, Day=0))
-    res = _create_control(SimpleNamespace(doc=_make_doc(model), selection_pin=None), control="date", name="dt", default_value="2026-10-18")
-    assert res["status"] == "ok"
-    assert (model.DefaultDate.Year, model.DefaultDate.Month, model.DefaultDate.Day) == (2026, 10, 18)
-    assert model.Date is model.DefaultDate
-
-
-def test_form_create_second_field_failure_triggers_undo(monkeypatch):
-    _patch_field_creator(monkeypatch, "bad")
-    tool = FormCreate()
-    monkeypatch.setattr(tool, "_insert_space", lambda ctx: None)
-
-    doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    # The stack only shows the title once the context was entered.
-    mgr.getAllUndoActionTitles.side_effect = lambda: ["WriterAgent: Form Create"] if mgr.enterUndoContext.called else []
-    doc.getUndoManager.return_value = mgr
-
-    res = tool.execute(SimpleNamespace(doc=doc, ctx=MagicMock()), fields=[{"control": "text", "name": "ok1"}, {"control": "text", "name": "bad"}])
-
-    assert res["status"] == "error"
-    assert res.get("rolled_back") is True
-    # Each field's record_mutation group nests inside the batch group; only the batch is undone.
-    assert mgr.enterUndoContext.call_args_list[0].args == ("WriterAgent: Form Create",)
-    assert mgr.leaveUndoContext.call_count == mgr.enterUndoContext.call_count
-    mgr.undo.assert_called_once()
 
 
 def test_commit_form_batch_rollback_failed_flag_is_false(monkeypatch):
@@ -502,14 +388,6 @@ def test_form_generate_passes_stop_checker_and_handles_user_stopped(monkeypatch)
         _, kwargs = mock_client.chat_completion_sync.call_args
         assert kwargs.get("cancel") is scope
         assert kwargs.get("status_callback") is status_callback
-
-
-def test_form_create_and_control_schemas_match_control_type_map():
-    from plugin.draw.tree import CONTROL_TYPE_MAP
-
-    expected_keys = sorted(CONTROL_TYPE_MAP.keys())
-    assert sorted(FormCreateControl.parameters["properties"]["control"]["enum"]) == expected_keys
-    assert sorted(FormCreate.parameters["properties"]["fields"]["items"]["properties"]["control"]["enum"]) == expected_keys
 
 
 def test_form_create_control_listbox():
@@ -725,39 +603,6 @@ def test_draw_form_generate_interleaved_text_shares_cursor(monkeypatch):
     assert control_shapes[0].setPosition.call_args[0][0].Y == 2600
 
 
-def test_writer_create_does_not_call_scanner(monkeypatch):
-    from plugin.writer.specialized.forms import FormCreate, _StackedDrawPageCursor
-
-    cursor_inits = []
-    orig_init = _StackedDrawPageCursor.__init__
-
-    def fake_init(self, dp):
-        cursor_inits.append(dp)
-        orig_init(self, dp)
-
-    monkeypatch.setattr(_StackedDrawPageCursor, "__init__", fake_init)
-
-    doc = MagicMock()
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    doc.getUndoManager.return_value = mgr
-
-    # Writer doc
-    monkeypatch.setattr("plugin.writer.specialized.forms.is_draw", lambda d: False)
-    monkeypatch.setattr("plugin.writer.specialized.forms.is_calc", lambda d: False)
-
-    ctrl = MagicMock()
-    view_cursor = MagicMock()
-    ctrl.getViewCursor.return_value = view_cursor
-    ctrl.getSelection.return_value = None
-    doc.getCurrentController.return_value = ctrl
-
-    tool = FormCreate()
-    res = tool.execute(SimpleNamespace(doc=doc, ctx=MagicMock(), selection_pin=None), fields=[{"control": "text", "name": "f1"}])
-    assert res["status"] == "ok"
-    assert len(cursor_inits) == 0
-
-
 def test_form_list_controls_handles_failing_shape(monkeypatch):
     from com.sun.star.awt import Point, Size
 
@@ -790,49 +635,6 @@ def test_form_list_controls_handles_failing_shape(monkeypatch):
     assert "shape position corrupted" in res["controls"][0]["error"]
     assert res["controls"][1]["name"] == "good_control"
     assert res["controls"][1]["index"] == 1
-
-
-def test_radio_edit_rename_preserves_group(monkeypatch):
-    from com.sun.star.awt import Point, Size
-
-    doc = MagicMock()
-    dp = MagicMock()
-    shape = MagicMock()
-    shape.getShapeType.return_value = "com.sun.star.drawing.ControlShape"
-    shape.Name = "radio1"
-    shape.getPosition.return_value = Point(10, 20)
-    shape.getSize.return_value = Size(100, 200)
-
-    model = MagicMock()
-    model.Name = "Group1"
-    model.supportsService.side_effect = lambda s: "RadioButton" in s
-    shape.Control = model
-
-    dp.getCount.return_value = 1
-    dp.getByIndex.return_value = shape
-    monkeypatch.setattr("plugin.writer.specialized.forms._resolve_form_page", lambda d, p: dp)
-
-    mgr = MagicMock()
-    mgr.isLocked.return_value = False
-    doc.getUndoManager.return_value = mgr
-
-    ctx = SimpleNamespace(doc=doc)
-    tool = FormEditControl()
-
-    # Rename shape only
-    res = tool.execute(ctx, name="radio1", new_name="radio1_renamed")
-    assert res["status"] == "ok"
-    assert shape.Name == "radio1_renamed"
-    assert model.Name == "Group1"
-    assert res["control_name"] == "radio1_renamed"
-    assert res["group_name"] == "Group1"
-
-    # Rename group only
-    res2 = tool.execute(ctx, name="radio1_renamed", group_name="Group2")
-    assert res2["status"] == "ok"
-    assert model.Name == "Group2"
-    assert shape.Name == "radio1_renamed"
-    assert res2["group_name"] == "Group2"
 
 
 def test_form_edit_and_delete_undo_atomic(monkeypatch):

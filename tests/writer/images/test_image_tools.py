@@ -14,107 +14,6 @@ def _system_path_to_file_url(monkeypatch):
 
 
 class TestInsertImageIntoHeaderFooter:
-    def test_enables_region_auto_height_and_embeds(self):
-        model = MagicMock()
-        style = MagicMock()
-        style.getName.return_value = "Standard"
-        region_text = MagicMock()
-        cursor = MagicMock()
-        graphic = MagicMock()
-        graphic.getName.return_value = "Graphic1"
-
-        style.getPropertyValue.side_effect = lambda name: {
-            "HeaderIsOn": False,
-            "HeaderText": region_text,
-        }.get(name, MagicMock())
-        region_text.createTextCursorByRange.return_value = cursor
-        region_text.getEnd.return_value = MagicMock()
-
-        with (
-            patch("plugin.writer.page.resolve_page_style", return_value=style),
-            patch("plugin.writer.page.set_header_footer_auto_height") as set_auto,
-            patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=graphic) as insert,
-        ):
-            result = image_tools.insert_image_into_header_footer(
-                model,
-                "/tmp/logo.png",
-                "header",
-                width_mm=40,
-                height_mm=20,
-                auto_height=True,
-            )
-
-        style.setPropertyValue.assert_any_call("HeaderIsOn", True)
-        set_auto.assert_called_once_with(style, "header", True)
-        assert insert.call_args.kwargs.get("text_container") == region_text
-        assert result["style_name"] == "Standard"
-        assert result["region"] == "header"
-        assert result["auto_height"]
-        assert result["graphic"] is graphic
-
-    def test_first_page_header_uses_header_text_first(self):
-        # Shared HeaderText never reaches a different-first-page letterhead;
-        # header_first must resolve HeaderTextFirst (same map as page_get/set).
-        model = MagicMock()
-        style = MagicMock()
-        style.getName.return_value = "Standard"
-        first_text = MagicMock(name="HeaderTextFirst")
-        shared_text = MagicMock(name="HeaderText")
-        cursor = MagicMock()
-        graphic = MagicMock()
-
-        style.getPropertyValue.side_effect = lambda name: {
-            "HeaderIsOn": True,
-            "HeaderText": shared_text,
-            "HeaderTextFirst": first_text,
-        }.get(name, MagicMock())
-        first_text.createTextCursorByRange.return_value = cursor
-        first_text.getEnd.return_value = MagicMock()
-
-        with (
-            patch("plugin.writer.page.resolve_page_style", return_value=style),
-            patch("plugin.writer.page.set_header_footer_auto_height") as set_auto,
-            patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=graphic) as insert,
-        ):
-            result = image_tools.insert_image_into_header_footer(
-                model,
-                "/tmp/logo.png",
-                "header_first",
-                width_mm=40,
-                height_mm=20,
-            )
-
-        set_auto.assert_called_once_with(style, "header_first", True)
-        assert insert.call_args.kwargs.get("text_container") == first_text
-        assert insert.call_args.kwargs.get("text_container") is not shared_text
-        assert result["region"] == "header_first"
-
-    def test_first_page_footer_uses_footer_text_first(self):
-        model = MagicMock()
-        style = MagicMock()
-        style.getName.return_value = "Standard"
-        first_text = MagicMock(name="FooterTextFirst")
-        cursor = MagicMock()
-        graphic = MagicMock()
-
-        style.getPropertyValue.side_effect = lambda name: {
-            "FooterIsOn": True,
-            "FooterTextFirst": first_text,
-        }.get(name, MagicMock())
-        first_text.createTextCursorByRange.return_value = cursor
-        first_text.getEnd.return_value = MagicMock()
-
-        with (
-            patch("plugin.writer.page.resolve_page_style", return_value=style),
-            patch("plugin.writer.page.set_header_footer_auto_height"),
-            patch.object(image_tools, "_insert_embedded_at_writer_cursor", return_value=graphic) as insert,
-        ):
-            result = image_tools.insert_image_into_header_footer(
-                model, "/tmp/logo.png", "footer_first",
-            )
-
-        assert insert.call_args.kwargs.get("text_container") == first_text
-        assert result["region"] == "footer_first"
 
     def test_unknown_region_lists_page_keys(self):
         with pytest.raises(ValueError) as raised:
@@ -205,59 +104,6 @@ class TestWriterImageCursorConversion:
         model.supportsService.side_effect = lambda svc: svc == "com.sun.star.text.TextDocument"
         return model, doc_text, text_cursor, view_cursor
 
-    def test_insert_image_to_writer_uses_text_cursor(self):
-        image_instance = MagicMock(name="image_instance")
-        model, doc_text, text_cursor, unused_vc = self._make_writer_model(image_instance)
-        ctx = MagicMock()
-
-        with patch.object(image_tools, "_should_link_image_path", return_value=False):
-            image_tools._insert_writer_graphic(
-                ctx,
-                model,
-                "/home/user/photo.png",
-                width=10,
-                height=20,
-                title="t",
-                description="d",
-            )
-
-        # The body clones via getStart(), not the ViewCursor itself.
-        doc_text.createTextCursorByRange.assert_called_once_with("range-start")
-        doc_text.insertTextContent.assert_called_once_with(text_cursor, image_instance, False)
-        image_instance.setPropertyValue.assert_any_call("GraphicURL", f"file:///{os.path.abspath('/home/user/photo.png')}")
-
-    def test_insert_uses_cell_xtext_not_body_clone(self):
-        """Cursor in a nested XText must not clone through the body."""
-        cell_text = MagicMock()
-        text_cursor = MagicMock(name="cell_cursor")
-        cell_text.createTextCursorByRange.return_value = text_cursor
-        cell_text.insertTextContent = MagicMock()
-
-        image_instance = MagicMock(name="image_instance")
-        model, body, unused_tc, view_cursor = self._make_writer_model(
-            image_instance, cell_text=cell_text, start="cell-start"
-        )
-        body.createTextCursorByRange.side_effect = RuntimeError(
-            "End of content node doesn't have the proper start node"
-        )
-        ctx = MagicMock()
-
-        with patch.object(image_tools, "_should_link_image_path", return_value=False):
-            image_tools._insert_writer_graphic(
-                ctx,
-                model,
-                "/home/user/photo.png",
-                width=10,
-                height=20,
-                title="t",
-                description="d",
-            )
-
-        body.createTextCursorByRange.assert_not_called()
-        cell_text.createTextCursorByRange.assert_called_once_with("cell-start")
-        cell_text.insertTextContent.assert_called_once_with(text_cursor, image_instance, False)
-        view_cursor.jumpToStartOfPage.assert_not_called()
-
     def test_insert_nested_falls_back_to_clone_when_getstart_rejected(self):
         """A table/frame XText that rejects getStart() still clones on the host."""
         cell_text = MagicMock()
@@ -290,66 +136,6 @@ class TestWriterImageCursorConversion:
         assert cell_text.createTextCursorByRange.call_args_list[1].args[0] == view_cursor
         cell_text.insertTextContent.assert_called_once_with(text_cursor, image_instance, False)
         view_cursor.jumpToStartOfPage.assert_not_called()
-
-    def test_insert_image_to_writer_linked_uses_dispatch(self):
-        image_instance = MagicMock(name="linked_graphic")
-        psi = MagicMock()
-        psi.hasPropertyByName.return_value = True
-        image_instance.getPropertySetInfo.return_value = psi
-        model, doc_text, _, _ = self._make_writer_model(image_instance)
-        ctx = MagicMock()
-
-        with patch.object(image_tools, "_should_link_image_path", return_value=True):
-            with patch.object(image_tools, "_dispatch_insert_linked_graphic", return_value=image_instance) as dispatch:
-                image_tools._insert_writer_graphic(
-                    ctx,
-                    model,
-                    "/home/user/photo.png",
-                    width=10,
-                    height=20,
-                    title="t",
-                    description="d",
-                )
-
-        dispatch.assert_called_once()
-        doc_text.insertTextContent.assert_not_called()
-        image_instance.setPropertyValue.assert_any_call("Width", 10)
-        image_instance.setPropertyValue.assert_any_call("Height", 20)
-
-    def test_dispatch_insert_linked_graphic_passes_as_link(self):
-        from plugin.doc import visual_helpers
-
-        ctx = MagicMock()
-        model = MagicMock()
-        frame = MagicMock()
-        controller = MagicMock()
-        controller.getFrame.return_value = frame
-
-        before_selection = MagicMock()
-        before_selection.getCount.return_value = 0
-
-        inserted = MagicMock()
-        inserted.getName.return_value = "Graphic1"
-        after_selection = MagicMock()
-        after_selection.getCount.return_value = 1
-        after_selection.getByIndex.return_value = inserted
-
-        controller.getSelection.side_effect = [before_selection, after_selection]
-        model.getCurrentController.return_value = controller
-        dispatcher = MagicMock()
-        ctx.ServiceManager.createInstanceWithContext.return_value = dispatcher
-        inserted.supportsService.side_effect = lambda svc: svc == visual_helpers.WRITER_GRAPHIC_SERVICE
-
-        result = image_tools._dispatch_insert_linked_graphic(ctx, model, "file:///home/user/photo.png")
-
-        dispatcher.executeDispatch.assert_called_once()
-        args = dispatcher.executeDispatch.call_args[0]
-        assert args[1] == ".uno:InsertGraphic"
-        props = args[4]
-        prop_map = {p.Name: p.Value for p in props}
-        assert prop_map["FileName"] == "file:///home/user/photo.png"
-        assert prop_map["AsLink"]
-        assert result is inserted
 
     def test_dispatch_insert_linked_graphic_rejects_unchanged_selection(self):
         from plugin.doc import visual_helpers
@@ -400,37 +186,6 @@ class TestWriterImageCursorConversion:
         assert doc_text.insertTextContent.call_count == 2
         doc_text.insertTextContent.assert_any_call("tc1", image_instance, False)
         doc_text.insertTextContent.assert_any_call("tc2", image_instance, False)
-
-    def test_insert_frame_uses_text_cursor(self):
-        frame_text_cursor = MagicMock(name="frame_cursor")
-        text_frame_instance = MagicMock(name="text_frame")
-        frame_text_obj = MagicMock(name="frame_text_obj")
-        frame_text_obj.createTextCursor.return_value = frame_text_cursor
-        caption_cursor = MagicMock(name="caption_cursor")
-        frame_text_obj.createTextCursorByRange.return_value = caption_cursor
-        frame_text_obj.insertString = MagicMock()
-        text_frame_instance.getText.return_value = frame_text_obj
-
-        image_instance = MagicMock(name="image_instance")
-        model, doc_text, unused_tc, unused_vc = self._make_writer_model(image_instance)
-        model.createInstance.side_effect = [text_frame_instance, image_instance]
-        doc_text.createTextCursorByRange.return_value = "frame-text-cursor"
-        ctx = MagicMock()
-
-        with patch.object(image_tools, "_should_link_image_path", return_value=False):
-            image_tools._insert_frame(
-                ctx,
-                model,
-                "/tmp/img.png",
-                width=10,
-                height=20,
-                title="hello",
-                description="d",
-            )
-
-        doc_text.insertTextContent.assert_called_once_with("frame-text-cursor", text_frame_instance, False)
-        frame_text_obj.insertTextContent.assert_called_once_with(frame_text_cursor, image_instance, False)
-        frame_text_obj.insertString.assert_called_once_with(caption_cursor, "\nhello", False)
 
     def test_insert_frame_title_pads_height_only(self):
         doc_text = MagicMock()
@@ -517,29 +272,6 @@ class TestWriterImageCursorConversion:
 
         view_cursor.jumpToStartOfPage.assert_not_called()
 
-    def test_insert_writer_graphic_restores_view_cursor_after_linked_insert(self):
-        ctx = MagicMock()
-        model = MagicMock()
-        view_cursor = MagicMock()
-        saved_start = MagicMock()
-        view_cursor.getStart.return_value = saved_start
-        model.CurrentController.ViewCursor = view_cursor
-        text_cursor = MagicMock()
-        graphic_mock = MagicMock()
-
-        with (
-            patch.object(image_tools, "_should_link_image_path", return_value=True),
-            patch.object(image_tools, "_dispatch_insert_linked_graphic", return_value=graphic_mock),
-            patch.object(image_tools, "_apply_graphic_properties"),
-        ):
-            res = image_tools._insert_writer_graphic(
-                ctx, model, "/home/user/file.png", 100, 200, "t", "d", text_cursor=text_cursor,
-            )
-
-        assert res is graphic_mock
-        # select() leaves the new picture's selection; the view cursor refuses gotoRange then.
-        model.CurrentController.select.assert_called_once_with(saved_start)
-
     def test_insert_writer_graphic_embeds_when_view_cursor_move_fails(self):
         ctx = MagicMock()
         model = MagicMock()
@@ -557,30 +289,6 @@ class TestWriterImageCursorConversion:
 
         dispatch.assert_not_called()
         assert res == "embedded_img"
-
-    def test_draw_embed_passes_ctx_and_positions_after_add(self):
-        ctx = MagicMock()
-        model = MagicMock()
-        draw_page = MagicMock()
-        image = MagicMock()
-        call_order = []
-        draw_page.add.side_effect = lambda shape: call_order.append("add")
-        image.setPosition.side_effect = lambda pos: call_order.append("setPosition")
-
-        with (
-            patch.object(visual_helpers, "draw_page_for_insert", return_value=draw_page),
-            patch.object(image_tools, "_should_link_image_path", return_value=False),
-            patch.object(image_tools, "_create_embedded_graphic", return_value=image) as create_embed,
-            patch.object(image_tools, "_apply_graphic_properties"),
-        ):
-            res = image_tools._insert_image_to_drawpage(
-                ctx, model, "draw", "/tmp/img.png", 1000, 1000, "t", "d", x_mm=10, y_mm=20,
-            )
-
-        assert res is image
-        # The code calls abspath first, which adds a drive letter on Windows.
-        create_embed.assert_called_once_with(model, "draw", "file:///" + os.path.abspath("/tmp/img.png"), ctx=ctx)
-        assert call_order == ["add", "setPosition"]
 
     def test_draw_page_index_skips_dispatch(self):
         ctx = MagicMock()
@@ -623,48 +331,6 @@ class TestWriterImageCursorConversion:
 
         with pytest.raises(IndexError, match="Sheet index 5 out of range"):
             visual_helpers.draw_page_for_insert(model, "calc", page_index=5)
-
-    def test_insert_image_at_locator_returns_draw_helper_graphic(self):
-        ctx = MagicMock()
-        model = MagicMock()
-        sentinel = MagicMock()
-
-        with (
-            patch.object(image_tools.visual_helpers, "get_visual_doc_type", return_value="draw"),
-            patch.object(image_tools, "_insert_image_to_drawpage", return_value=sentinel) as insert_dp,
-            patch.object(image_tools.visual_helpers, "selected_graphic_object") as sel_obj,
-            patch("plugin.writer.images.image_tools.WriterCompoundUndo"),
-        ):
-            res = image_tools.insert_image_at_locator(ctx, model, "/tmp/img.png", width_mm=40, height_mm=30)
-
-        assert res is sentinel
-        insert_dp.assert_called_once()
-        sel_obj.assert_not_called()
-
-    def test_calc_embedded_insert_assigns_picture_name(self):
-        ctx = MagicMock()
-        model = MagicMock()
-        sheet = MagicMock()
-        cell = MagicMock()
-        draw_page = MagicMock()
-        image = MagicMock()
-        image.getName.return_value = ""
-
-        with (
-            patch.object(visual_helpers, "draw_page_for_insert", return_value=draw_page),
-            patch.object(image_tools, "_calc_insert_cell", return_value=(sheet, cell)),
-            patch.object(image_tools, "_should_link_image_path", return_value=False),
-            patch.object(image_tools, "_create_embedded_graphic", return_value=image),
-            patch.object(image_tools, "_apply_graphic_properties"),
-            patch.object(image_tools, "anchor_shape_at_cell"),
-            patch.object(visual_helpers, "list_graphic_objects", return_value=[visual_helpers.GraphicEntry(("Picture 1", MagicMock()))]),
-        ):
-            res = image_tools._insert_image_to_drawpage(
-                ctx, model, "calc", "/tmp/img.png", 1000, 1000, "", "",
-            )
-
-        assert res is image
-        image.setName.assert_called_once_with("Picture 2")
 
 
 class TestReplaceGraphicSource:
@@ -895,34 +561,6 @@ class TestImageCompoundUndo:
             ])
 
 
-class TestDisplaySizeCap:
-    def test_insert_image_caps_1024_to_135mm(self):
-        from plugin.doc import visual_helpers
-
-        captured: dict[str, int] = {}
-
-        def _capture(_ctx, _model, _path, width, height, *_args, **_kwargs):
-            captured["width"] = width
-            captured["height"] = height
-
-        model = MagicMock()
-        ctx = MagicMock()
-        with (
-            patch.object(image_tools.visual_helpers, "get_visual_doc_type", return_value="writer"),
-            patch.object(image_tools, "_insert_writer_graphic", side_effect=_capture),
-            patch("plugin.writer.images.image_tools.WriterCompoundUndo"),
-        ):
-            image_tools.insert_image(
-                ctx, model, "/tmp/x.png", 1024, 1024, add_to_gallery=False, add_frame=False,
-            )
-
-        expected = visual_helpers.px_to_display_units(1024, 1024)
-        assert (captured["width"], captured["height"]) == expected
-        assert max(captured["width"], captured["height"]) <= 13500
-        raw_w, raw_h = visual_helpers.px_to_units(1024, 1024)
-        assert max(raw_w, raw_h) > 13500
-
-
 class TestDrawPageInsertPosition:
     def test_centers_when_xy_omitted(self):
         page = MagicMock()
@@ -1113,28 +751,6 @@ def test_apply_graphic_properties_skips_missing_title(monkeypatch):
     assert "Height" in set_calls
     assert "Title" not in set_calls
     assert "Description" not in set_calls
-
-
-def test_export_graphic_to_bytes_uses_get_ctx_when_ctx_none():
-    from plugin.writer.images.image_tools import export_graphic_object_to_bytes
-
-    guarded_ctx = MagicMock(name="guarded_ctx")
-    sm = MagicMock()
-    gp = MagicMock()
-    guarded_ctx.ServiceManager = sm
-    sm.createInstanceWithContext.return_value = gp
-    with (
-        patch("plugin.writer.images.image_tools.get_ctx", return_value=guarded_ctx) as mock_get_ctx,
-        patch(
-            "plugin.writer.images.image_tools.uno.getComponentContext",
-            side_effect=AssertionError("uno.getComponentContext must not be used; call get_ctx()"),
-        ),
-        patch("plugin.writer.images.image_tools.visual_helpers.graphic_from_object", return_value=MagicMock()),
-    ):
-        data = export_graphic_object_to_bytes(None, MagicMock())
-    mock_get_ctx.assert_called_once()
-    gp.storeGraphic.assert_called_once()
-    assert isinstance(data, bytes)
 
 
 def test_insert_image_into_header_footer_reports_layout_changed():

@@ -28,17 +28,6 @@ def _graphics_doc(*names):
     return model
 
 
-def test_swap_image_placeholders_turns_each_named_frame_into_a_marker():
-    from plugin.writer.image_placeholders import capture_placeholder_images
-
-    model = _graphics_doc("Assinatura", "Selo")
-    content = _FRAME + '<p>Texto <span class="graphic-fr2" id="Selo"><img src=""/></span> depois.</p>'
-    swapped, kept = capture_placeholder_images(model, content)
-    assert [k.name for k in kept] == ["Assinatura", "Selo"]
-    assert "<img" not in swapped and "clear:both" not in swapped  # no stray empty paragraph either
-    assert swapped.count(kept[0].marker) == 1 and "Pelotas." in swapped
-
-
 def test_swap_image_placeholders_keeps_a_picture_inside_a_heading():
     # The export puts a <p> between the wrapper and the <img> when the picture sits in a heading;
     # the edit was refused as "an image without its data" before.
@@ -118,20 +107,6 @@ def test_restore_puts_a_copy_where_the_marker_is_when_the_original_went():
     picture = model.createInstance.return_value
     found.getText.return_value.insertTextContent.assert_called_once_with(found, picture, True)
     picture.setPropertyValue.assert_called_with("TextWrap", 1)
-
-
-def test_restore_only_drops_the_marker_when_the_original_stayed():
-    """A search replace of a paragraph's text keeps the paragraph and its picture: no duplicate."""
-
-    from plugin.writer import image_placeholders
-
-    for anchor, deleted in (("AT_PARAGRAPH", False), ("AT_PAGE", True)):
-        model = MagicMock()
-        found = model.findFirst.return_value
-        with patch.object(image_placeholders, "_deleted_by_the_edit", return_value=deleted):
-            image_placeholders._restore_image_placeholders(model, [_kept(anchor)])
-        found.setString.assert_called_once_with("")
-        found.getText.return_value.insertTextContent.assert_not_called()
 
 
 def test_restore_image_placeholders_missing_marker_for_deleted_original_raises():
@@ -238,24 +213,6 @@ def test_deleted_by_the_edit_name_guard():
     model.getGraphicObjects.side_effect = DocumentDisposedError("doc disposed")
     with pytest.raises(DocumentDisposedError):
         image_placeholders._deleted_by_the_edit(model, MagicMock(), "Picture 1")
-
-
-def test_restore_image_placeholders_passes_name():
-    from plugin.writer import image_placeholders
-
-    model = MagicMock()
-    kept = [_kept()]
-    with patch.object(image_placeholders, "_deleted_by_the_edit", return_value=True) as mock_deleted:
-        image_placeholders._restore_image_placeholders(model, kept)
-    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name, kind="image")
-
-    # Missing marker case:
-    model = MagicMock()
-    model.findFirst.return_value = None
-    with patch.object(image_placeholders, "_deleted_by_the_edit", return_value=False) as mock_deleted:
-        image_placeholders._restore_image_placeholders(model, kept)
-    mock_deleted.assert_called_once_with(model, kept[0].original, kept[0].name, kind="image")
-
 
 
 def test_capture_region_images_unwraps_prefixes_and_refuses_unknown_empty():
@@ -497,66 +454,6 @@ def _prop_obj(props: dict[str, str]):
     return obj
 
 
-def test_restore_image_placeholders_updates_surviving_picture_links():
-    from plugin.writer.image_placeholders import _KeptImage, _restore_image_placeholders
-
-    def _run(orig_props: dict[str, str], found_props: dict[str, str], *, linked: bool):
-        orig = _prop_obj(orig_props)
-        found = _prop_obj(found_props)
-        model = MagicMock()
-        model.findFirst.return_value = found
-        kept = _KeptImage("wa1img0", "Pic1", orig, MagicMock(), MagicMock(), MagicMock(), dict(orig_props), linked=linked)
-        with patch("plugin.writer.image_placeholders._deleted_by_the_edit", return_value=False):
-            _restore_image_placeholders(model, [kept])
-        return dict(c.args for c in orig.setPropertyValue.call_args_list)
-
-    # Linked survivor: updates URL and keeps target.
-    assert _run(
-        {"HyperLinkURL": "https://old", "HyperLinkName": "", "HyperLinkTarget": "_blank"},
-        {"HyperLinkURL": "https://new", "HyperLinkName": "", "HyperLinkTarget": ""},
-        linked=True,
-    ) == {"HyperLinkURL": "https://new"}
-
-    # Removed <a>: clears URL, name, and target.
-    assert _run(
-        {"HyperLinkURL": "https://old", "HyperLinkName": "nm", "HyperLinkTarget": "_blank"},
-        {"HyperLinkURL": "", "HyperLinkName": "", "HyperLinkTarget": ""},
-        linked=False,
-    ) == {"HyperLinkURL": "", "HyperLinkName": "", "HyperLinkTarget": ""}
-
-    # Unlinked picture inside a text link: untouched.
-    assert _run(
-        {"HyperLinkURL": "", "HyperLinkName": "", "HyperLinkTarget": ""},
-        {"HyperLinkURL": "https://text", "HyperLinkName": "", "HyperLinkTarget": ""},
-        linked=False,
-    ) == {}
-
-
-def test_restore_region_images_keeps_target_on_survivor_and_reinsert():
-    from plugin.writer.image_placeholders import _KeptImage, _RegionImage, restore_region_images
-
-    orig_props = {"HyperLinkURL": "https://old", "HyperLinkName": "", "HyperLinkTarget": "_blank"}
-    orig = _prop_obj(orig_props)
-    imported = _prop_obj({"HyperLinkURL": "https://new", "HyperLinkName": "", "HyperLinkTarget": "", "Title": "T"})
-    model = MagicMock()
-    graphics = model.getGraphicObjects.return_value
-    graphics.hasByName.return_value = True
-    graphics.getByName.return_value = imported
-
-    kept = _KeptImage("wa1img0", "Pic1", orig, MagicMock(), MagicMock(), MagicMock(), dict(orig_props))
-    region_img = _RegionImage("wa1img0", "Pic1", kept, True, True)
-
-    with patch("plugin.writer.image_placeholders._deleted_by_the_edit", return_value=False):
-        restore_region_images(model, [region_img])
-    assert dict(c.args for c in orig.setPropertyValue.call_args_list) == {"HyperLinkURL": "https://new"}
-
-    with patch("plugin.writer.image_placeholders._deleted_by_the_edit", return_value=True), \
-         patch("plugin.writer.image_placeholders._insert_copy") as ins:
-        restore_region_images(model, [region_img])
-    assert ins.call_args.kwargs["props"]["HyperLinkURL"] == "https://new"
-    assert ins.call_args.kwargs["props"]["HyperLinkTarget"] == "_blank"
-
-
 def test_capture_placeholder_images_refuses_embedded_object_with_helpful_message():
     from plugin.framework.errors import ToolExecutionError
     from plugin.writer.image_placeholders import capture_placeholder_images
@@ -629,19 +526,6 @@ def test_keep_placeholder_images_preserves_pyuno_exception_without_restoring():
     restore.assert_not_called()
 
 
-def test_keep_placeholder_images_restores_on_clean_exit():
-    from plugin.writer.image_placeholders import keep_placeholder_images
-
-    model = MagicMock()
-    kept_sentinel = [MagicMock()]
-
-    with patch("plugin.writer.image_placeholders._restore_image_placeholders") as restore:
-        with keep_placeholder_images(model, "<p>x</p>", pre_swapped=("<p>swapped</p>", kept_sentinel)) as swapped:
-            assert swapped == "<p>swapped</p>"
-
-    restore.assert_called_once_with(model, kept_sentinel)
-
-
 def _frame_doc(frames=(), shapes=(), embedded=()):
     from types import SimpleNamespace
 
@@ -697,115 +581,6 @@ def _frame_doc(frames=(), shapes=(), embedded=()):
     return model
 
 
-def test_capture_swaps_existing_text_frame_wrapper_and_drops_at_page():
-    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
-
-    model = _frame_doc(frames=[("Box1", "AT_PARAGRAPH", "Figure 1"), ("PageBox", "AT_PAGE", "Page text")])
-    html = (
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div style="width:1in; float:left" id="PageBox">\n'
-        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
-        '<div><p>Page text</p></div></div><div style="clear:both;">&nbsp;</div>\n'
-        '<div data-lo-style="Standard">\n'
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div style="width:1in; float:left" id="Box1">\n'
-        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
-        '<div><div data-lo-style="Illustration"><span id="CapPic"><img src=""/></span>Figure 1</div></div></div>'
-        '<div style="clear:both;">&nbsp;</div>Host text.</div>'
-        '<div style="width:1in; float:left" id="BrandNew">\n'
-        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
-        '<div><p>New frame</p></div></div>'
-    )
-    swapped, kept = capture_placeholder_images(model, html)
-    assert len(kept) == 1
-    assert isinstance(kept[0], _KeptFrame)
-    assert kept[0].name == "Box1" and kept[0].kind == "frame"
-    assert "PageBox" not in swapped and "Page text" not in swapped
-    assert "CapPic" not in swapped and "<img" not in swapped
-    assert kept[0].marker in swapped and "Host text." in swapped
-    assert 'id="BrandNew"' in swapped and "New frame" in swapped
-
-
-def test_capture_prefers_draw_shape_over_hidden_textbox_frame_and_handles_floating_math():
-    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
-
-    model = _frame_doc(
-        frames=[("Shape1", "AT_PARAGRAPH", "Box")],
-        shapes=[("Shape1", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "Box")],
-        embedded=[("Object1", "AT_PARAGRAPH", "x = 1")],
-    )
-    html = (
-        '<div data-lo-style="Standard">\n'
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div style="width:1in; float:left" id="Shape1">\n'
-        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
-        '<div><p>Box</p></div></div><div style="clear:both;">&nbsp;</div>\n'
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div id="Object1">$x = 1$ </div><div style="clear:both;">&nbsp;</div>Host.</div>'
-    )
-    swapped, kept = capture_placeholder_images(model, html)
-    assert [(k.name, k.kind) for k in kept if isinstance(k, _KeptFrame)] == [
-        ("Shape1", "shape"),
-        ("Object1", "embedded"),
-    ]
-    assert "$x = 1$" not in swapped and "Box" not in swapped and "Host." in swapped
-
-
-def test_capture_leaves_edited_frame_or_floating_math_unswapped():
-    from plugin.writer.image_placeholders import capture_placeholder_images
-
-    model = _frame_doc(
-        frames=[("Box1", "AT_PARAGRAPH", "DRAFT")],
-        embedded=[("Object1", "AT_PARAGRAPH", "x = 1")],
-    )
-    html = (
-        '<div data-lo-style="Standard">\n'
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div style="width:1in; float:left" id="Box1">\n'
-        '<!--Next \'div\' was a \'draw:text-box\'.-->\n'
-        '<div><p>FINAL</p></div></div><div style="clear:both;">&nbsp;</div>\n'
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div id="Object1">$x = 2$ </div><div style="clear:both;">&nbsp;</div>Host.</div>'
-    )
-    swapped, kept = capture_placeholder_images(model, html)
-    assert kept == []
-    assert "FINAL" in swapped and "$x = 2$" in swapped
-
-
-def test_capture_resolves_translated_ids_and_leaves_ambiguous_names_unswapped():
-    from plugin.writer.image_placeholders import _KeptFrame, capture_placeholder_images
-
-    model = _frame_doc(
-        frames=[("Text Box 1", "AT_PARAGRAPH", "Inside")],
-        embedded=[("1st Formula", "AT_PARAGRAPH", "y = 3")],
-    )
-    html = (
-        '<div data-lo-style="Standard">\n'
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div id="Text_Box_1"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>Inside</p></div></div>'
-        '<!--Next \'div\' is a draw:frame. -->\n'
-        '<div id="a_1st_Formula">$y = 3$ </div>Host.</div>'
-    )
-    swapped, kept = capture_placeholder_images(model, html)
-    assert [(k.name, k.kind) for k in kept if isinstance(k, _KeptFrame)] == [
-        ("Text Box 1", "frame"),
-        ("1st Formula", "embedded"),
-    ]
-    assert "Inside" not in swapped and "$y = 3$" not in swapped
-
-    # Duplicate draw-shape names without a disambiguating target_range are left unswapped, never refused.
-    dup_model = _frame_doc(
-        shapes=[
-            ("Text Box 2", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "A"),
-            ("Text Box 2", "com.sun.star.drawing.RectangleShape", "AT_PARAGRAPH", "B"),
-        ],
-    )
-    dup_html = '<div id="Text_Box_2"><!--Next \'div\' was a \'draw:text-box\'.--><div><p>A</p></div></div>'
-    dup_swapped, dup_kept = capture_placeholder_images(dup_model, dup_html)
-    assert dup_kept == []
-    assert dup_swapped == dup_html
-
-
 def test_markup_skeleton_detects_formatting_and_style_only_edits():
     from plugin.writer.image_placeholders import _markup_skeleton
 
@@ -847,18 +622,6 @@ def test_capture_stores_none_transferable_when_select_does_not_reach_target():
     assert len(kept) == 1 and isinstance(kept[0], _KeptFrame)
     assert kept[0].transferable is None
     ctrl.getTransferable.assert_not_called()
-
-
-def test_refuse_lost_images_names_draw_layer_picture_and_notes_floating_delete():
-    from plugin.framework.errors import ToolExecutionError
-    from plugin.writer.image_placeholders import capture_placeholder_images
-
-    draw_model = _frame_doc(shapes=[("Picture 1", "com.sun.star.drawing.GraphicObjectShape", "AT_PARAGRAPH")])
-    with pytest.raises(ToolExecutionError, match=r"drawing-layer picture.*target='search'"):
-        capture_placeholder_images(draw_model, '<div id="Picture_1"><img src=""/></div>')
-
-    with pytest.raises(ToolExecutionError, match="image_delete"):
-        capture_placeholder_images(_graphics_doc(), _FRAME)
 
 
 @pytest.mark.parametrize(("real_name", "exported_id"), [

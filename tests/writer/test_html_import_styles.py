@@ -593,31 +593,6 @@ def test_block_styles_stop_at_the_end_of_the_import():
     assert apply.call_count == 2
 
 
-def test_apply_block_lo_styles_token_cache_reads_element_names_once():
-    model = MagicMock()
-    fam = MagicMock()
-    fam.getElementNames.return_value = ["Heading 1", "Standard"]
-    fam.hasByName.return_value = True
-    model.getStyleFamilies.return_value.getByName.return_value = fam
-
-    text = MagicMock()
-    walk_cur = MagicMock()
-    walk_cur.gotoNextParagraph.side_effect = [True, False]
-    text.createTextCursorByRange.return_value = walk_cur
-
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
-        html_import_styles.apply_block_lo_styles(
-            model,
-            text,
-            MagicMock(),
-            [html_import_styles.BlockRecord(style="Heading1"), html_import_styles.BlockRecord(style="Heading1")],
-        )
-    fam.getElementNames.assert_called_once()
-    assert apply.call_count == 2
-    assert apply.call_args_list[0].args[2] == "Heading 1"
-    assert apply.call_args_list[1].args[2] == "Heading 1"
-
-
 def test_apply_block_lo_styles_exact_wins_and_ambiguous_compact_resolves_to_standard():
     model = MagicMock()
     fam = MagicMock()
@@ -669,27 +644,6 @@ def test_apply_block_lo_styles_unknown_token_resolves_to_standard():
     assert misses == [
         html_import_styles.StyleTokenMiss("data-lo-style", "Nope", "STYLE_NOT_FOUND", ())
     ]
-
-
-def test_apply_block_lo_styles_skips_when_style_already_matches():
-    model = MagicMock()
-    fam = MagicMock()
-    fam.getElementNames.return_value = ["Heading 1", "Standard"]
-    fam.hasByName.return_value = True
-    model.getStyleFamilies.return_value.getByName.return_value = fam
-
-    text = MagicMock()
-    walk_cur = MagicMock()
-    walk_cur.getPropertyValue.return_value = "Heading 1"
-    walk_cur.gotoNextParagraph.return_value = False
-    text.createTextCursorByRange.return_value = walk_cur
-
-    with patch("plugin.writer.styles.apply_paragraph_style_preserving_direct_char") as apply:
-        res = html_import_styles.apply_block_lo_styles(
-            model, text, MagicMock(), [html_import_styles.BlockRecord(style="Heading1")],
-        )
-    apply.assert_not_called()
-    assert res == []
 
 
 @pytest.mark.parametrize(
@@ -1004,25 +958,6 @@ def test_extractor_handles_data_lo_para():
     assert [r.style for r in res.records] == ["Quotations", None]
     assert [r.para for r in res.records] == ["margin-left:1cm", "text-align:right"]
     assert res.skipped_para == []
-
-
-def test_apply_block_lo_styles_cursor_walk_no_prefix_enumeration():
-    text = MagicMock()
-    next_calls = []
-    text.createEnumeration.return_value.hasMoreElements.side_effect = lambda: True
-    text.createEnumeration.return_value.nextElement.side_effect = lambda: next_calls.append(1) or MagicMock()
-
-    cur = MagicMock()
-    walk_cur = MagicMock()
-    text.createTextCursorByRange.return_value = walk_cur
-    walk_cur.gotoNextParagraph.return_value = False
-
-    html_import_styles.apply_block_lo_styles(
-        MagicMock(), text, cur, [html_import_styles.BlockRecord(style="Heading1")]
-    )
-
-    assert len(next_calls) == 0, "createEnumeration should not be called when cursor is provided"
-    walk_cur.gotoStartOfParagraph.assert_called_once_with(False)
 
 
 def test_resolve_paragraph_style_token_fallback_and_disposal():

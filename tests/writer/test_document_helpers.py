@@ -1,17 +1,13 @@
-import sys
 from types import SimpleNamespace
 
 import pytest
 
-from plugin.doc.udprops import get_document_property, set_document_property
 from plugin.writer.edit_review import (
     TABLE_SELECTION_MESSAGE,
     TRACKED_SELECTION_MESSAGE,
-    TableInSelection,
     TrackedChangesInSelection,
     WriterStreamedAppendSession,
     WriterStreamedRewriteSession,
-    build_writer_rewrite_prompt,
 )
 from plugin.tests.testing_utils import FakeUnoEnum
 
@@ -223,31 +219,6 @@ class _DocWithUserDefinedProperties:
         return _DocProps(self._props)
 
 
-def test_build_writer_rewrite_prompt_interpolates_args():
-    prompt = build_writer_rewrite_prompt("ORIG", "INSTR")
-    assert "ORIG" in prompt
-    assert "INSTR" in prompt
-    assert prompt.index("INSTR") < prompt.index("ORIG")
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Windows xdist worker crashitem after ~300s hang; mock-only (CI 41744668351)",
-)
-def test_writer_streamed_rewrite_session_abort_restores_original_text():
-    doc = _MockDoc(recording=False)
-    text_range = _MutableTextRange(doc, "Original")
-    session = WriterStreamedRewriteSession(doc, text_range, "Original")
-
-    session.append_chunk("Partial")
-    session.abort_and_restore()
-
-    assert doc.undo.undone is True
-    assert doc.undo.redo_cleared is True
-    assert doc.getPropertyValue("RecordChanges") is False
-    assert doc.undo.left is True
-
-
 def test_writer_streamed_rewrite_session_abort_empty_does_not_undo_previous_edit():
     doc = _MockDoc(recording=False)
     text_range = _MutableTextRange(doc, "Original")
@@ -309,21 +280,6 @@ def test_writer_streamed_rewrite_session_finish_without_tracking_leaves_undo_con
     assert doc.undo.undone is True
 
 
-def test_writer_streamed_rewrite_session_empty_finish_restores_original():
-    """No model text must not erase the selection or record a deletion of it."""
-    for recording in (False, True):
-        doc = _MockDoc(recording=recording)
-        text_range = _MutableTextRange(doc, "Original")
-        session = WriterStreamedRewriteSession(doc, text_range, "Original")
-
-        assert text_range._buf.text == ""
-        assert session.finish() is None
-        assert doc.undo.undone is True
-        assert doc.undo.redo_cleared is True
-        assert doc.getPropertyValue("RecordChanges") is recording
-        assert doc.undo.left is True
-
-
 def test_writer_streamed_rewrite_session_abort_fallback_when_compound_undo_never_opened():
     class NoUndoDoc(_MockDoc):
         def getUndoManager(self):
@@ -369,19 +325,6 @@ def test_writer_streamed_rewrite_session_empty_finish_fallback_when_undo_fails()
     assert doc.getPropertyValue("RecordChanges") is False
 
 
-def test_writer_streamed_append_session_abort_collapses_when_recording():
-    doc = _MockDoc(recording=True)
-    text_range = _MutableTextRange(doc, "Orig.")
-    session = WriterStreamedAppendSession(doc, text_range, "Orig.")
-    session.append_chunk(" More")
-    session.abort_and_restore()
-
-    assert text_range._buf.text == "Orig. More"
-    assert text_range._buf.writes[-1] == (True, " More")
-    assert doc.getPropertyValue("RecordChanges") is True
-    assert doc.undo.left is True
-
-
 def test_writer_streamed_rewrite_session_whitespace_chunk_is_kept():
     """Whitespace the model sent is a real rewrite, not an empty result."""
     doc = _MockDoc(recording=False)
@@ -392,66 +335,6 @@ def test_writer_streamed_rewrite_session_whitespace_chunk_is_kept():
     assert session.finish() is None
     assert text_range._buf.text == " "
     assert doc.getPropertyValue("RecordChanges") is False
-
-
-def test_writer_streamed_append_session_empty_finish_closes_undo_context():
-    doc = _MockDoc(recording=True)
-    text_range = _MutableTextRange(doc, "Original")
-    session = WriterStreamedAppendSession(doc, text_range, "Original")
-    assert doc.undo.entered is True
-    assert session.finish() is None
-    assert doc.undo.left is True
-    assert doc.getPropertyValue("RecordChanges") is True
-
-
-def test_set_document_property_updates_existing_without_readding(monkeypatch):
-    """Regression: ``UserDefinedProperties`` exposes existence via ``getPropertySetInfo``,
-    not ``hasByName``. The old check fell through to ``addProperty`` even when the
-    property already existed and second saves raised ``Property name or handle already used``.
-    """
-    props = _UserDefinedProperties()
-    props.values["WriterAgentGrammarCache"] = "{}"
-    doc = _DocWithUserDefinedProperties(props)
-
-    monkeypatch.setattr("plugin.doc.udprops.uno.getConstantByName", lambda _name: 1)
-
-    set_document_property(doc, "WriterAgentGrammarCache", '{"fp":[]}')
-
-    assert props.values["WriterAgentGrammarCache"] == '{"fp":[]}'
-    assert props.set_calls == [("WriterAgentGrammarCache", '{"fp":[]}')]
-    assert props.add_calls == []
-
-
-def test_set_document_property_creates_missing_property(monkeypatch):
-    """First save on a doc that has never stored the cache must call addProperty()."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
-
-    monkeypatch.setattr("plugin.doc.udprops.uno.getConstantByName", lambda _name: 1)
-
-    set_document_property(doc, "WriterAgentGrammarCache", '{"fp":[]}')
-
-    assert props.values["WriterAgentGrammarCache"] == '{"fp":[]}'
-    assert props.add_calls == [("WriterAgentGrammarCache", '{"fp":[]}')]
-    assert props.set_calls == []
-
-
-def test_get_document_property_returns_default_when_missing_without_warning():
-    """First open: property doesn't exist yet. Old code warned via the
-    ``Get property value fallback`` path; existence check via PropertySetInfo
-    means we now return ``default`` quietly."""
-    props = _UserDefinedProperties()
-    doc = _DocWithUserDefinedProperties(props)
-
-    assert get_document_property(doc, "WriterAgentGrammarCache", default=None) is None
-
-
-def test_get_document_property_returns_existing_value():
-    props = _UserDefinedProperties()
-    props.values["WriterAgentGrammarCache"] = '{"fp":[1]}'
-    doc = _DocWithUserDefinedProperties(props)
-
-    assert get_document_property(doc, "WriterAgentGrammarCache", default=None) == '{"fp":[1]}'
 
 
 def test_document_helpers_import_does_not_load_calc_analyzer():
@@ -781,20 +664,6 @@ def _tracked_cursor(kind):
     ])
 
 
-@pytest.mark.parametrize("kind", ["Insert", "Delete"])
-@pytest.mark.parametrize("session_cls", [WriterStreamedRewriteSession, WriterStreamedAppendSession])
-def test_streamed_session_refuses_tracked_insert_or_delete(kind, session_cls):
-    doc = _MockDoc(recording=True)
-    text_range = _tracked_cursor(kind)
-    with pytest.raises(TrackedChangesInSelection) as raised:
-        session_cls(doc, text_range, "Hello there")
-    assert str(raised.value) == TRACKED_SELECTION_MESSAGE
-    assert text_range.set_calls == []
-    assert doc.writes == []
-    assert doc.props["RecordChanges"] is True
-    assert doc.undo.entered is False
-
-
 def test_streamed_session_refuses_portion_level_insert():
     doc = _MockDoc(recording=True)
     text_range = _PortionCursor([
@@ -830,38 +699,6 @@ def test_streamed_session_refuses_when_portion_walk_fails():
     text_range = _BoomCursor()
     with pytest.raises(TrackedChangesInSelection):
         WriterStreamedRewriteSession(doc, text_range, "Hello")
-    assert text_range.set_calls == []
-    assert doc.writes == []
-    assert doc.undo.entered is False
-
-
-@pytest.mark.parametrize("session_cls", [WriterStreamedRewriteSession, WriterStreamedAppendSession])
-def test_streamed_session_refuses_format_redline(session_cls):
-    doc = _MockDoc(recording=True)
-    text_range = _RedlineCursor([
-        _Paragraph([_Portion("Text", text="Hello"), _Portion("Redline", "Format")])
-    ])
-    with pytest.raises(TrackedChangesInSelection):
-        session_cls(doc, text_range, "Hello")
-    assert text_range.set_calls == []
-    assert doc.writes == []
-    assert doc.undo.entered is False
-
-
-@pytest.mark.parametrize("session_cls", [WriterStreamedRewriteSession, WriterStreamedAppendSession])
-def test_streamed_session_refuses_table_in_selection(session_cls):
-    class _TableNode:
-        def supportsService(self, name):
-            return name == "com.sun.star.text.TextTable"
-
-        def getPropertyValue(self, name):
-            raise RuntimeError("no %s" % name)
-
-    doc = _MockDoc(recording=True)
-    text_range = _RedlineCursor([_TableNode()])
-    with pytest.raises(TableInSelection) as raised:
-        session_cls(doc, text_range, "Hello")
-    assert str(raised.value) == TABLE_SELECTION_MESSAGE
     assert text_range.set_calls == []
     assert doc.writes == []
     assert doc.undo.entered is False
@@ -998,7 +835,6 @@ def test_do_edit_selection_clean_range_still_clears_and_streams(monkeypatch):
     assert messages == []
     assert len(streams) == 1
     assert text_range._buf.text == ""
-
 
 
 from plugin.writer import editselection

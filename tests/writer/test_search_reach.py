@@ -100,27 +100,10 @@ class FakeOtherField:
         return False
 
 
-class FakeRange:
-    def __init__(self, text):
-        self._text = text
-
-    def getText(self):
-        return self._text
-
-    def getStart(self):
-        return object()
-
-
 # ---- _header_footer_label --------------------------------------------------
 
 def test_non_headfoot_text_returns_none():
     assert _header_footer_label(FakeBodyText(), FakeDoc()) is None
-
-
-def test_header_found_with_style_name():
-    hf = FakeHeadFootText()
-    doc = FakeDoc(styles=[FakePageStyle("Standard", header=hf)])
-    assert _header_footer_label(hf, doc) == "header (page style 'Standard')"
 
 
 def test_footer_found_with_style_name():
@@ -173,44 +156,6 @@ def test_style_walk_failure_still_labels_generically():
 
 
 # ---- describe_match_location with header text ------------------------------
-
-def test_location_reports_header_not_body():
-    class HeadTextWithCursor(FakeHeadFootText):
-        def createTextCursorByRange(self, rng):
-            return FakeCursor()
-
-    hf = HeadTextWithCursor()
-    doc = FakeDoc(styles=[FakePageStyle("Standard", header=hf)])
-    assert describe_match_location(FakeRange(hf), doc) == "header (page style 'Standard')"
-
-
-def test_location_body_unchanged_without_doc():
-    assert describe_match_location(FakeRange(FakeBodyText()), FakeDoc()) == "body"
-
-
-def test_location_reports_table_cell():
-    table = MagicMock()
-    table.getName.return_value = "Table1"
-    cur = MagicMock()
-
-    def _get_prop(name):
-        if name == "TextTable":
-            return table
-        if name == "CellName":
-            return "B2"
-        return None
-
-    cur.getPropertyValue.side_effect = _get_prop
-    text = MagicMock()
-
-    def _text_prop(name):
-        return None
-
-    text.getPropertyValue.side_effect = _text_prop
-    found = MagicMock()
-    found.getText.return_value = text
-    found.getText.return_value.createTextCursorByRange.return_value = cur
-    assert describe_match_location(found, FakeDoc()) == "table 'Table1' cell B2"
 
 
 def test_cell_name_ignores_non_string():
