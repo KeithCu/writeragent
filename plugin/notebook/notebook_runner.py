@@ -587,7 +587,7 @@ def clear_cell_output(doc: Any, cell: NotebookCodeCell) -> None:
 
     Writer ``XText`` has no ``deleteContents``, so clearing uses
     ``cursor.setString("")`` on the selected range (same as ``html_import`` /
-    ``edit_review``).
+    ``streamed_edit``).
 
     Re-anchor the point bookmark to the ▶+field paragraph first and start the
     deletion at the *next* paragraph so ``setString("")`` does not delete the

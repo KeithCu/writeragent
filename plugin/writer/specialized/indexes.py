@@ -46,8 +46,8 @@ from plugin.writer.edit_review import (
     flag_tracked_delete,
     flag_untracked,
     next_agent_edit_undo_title,
-    range_has_redline,
 )
+from plugin.writer.streamed_edit import range_has_redline
 from plugin.writer.html_import import content_has_markup, replace_preserving_format
 from plugin.writer.hyperlink_fixup import (
     LINK_STYLE_PROPS,

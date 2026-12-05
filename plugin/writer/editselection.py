@@ -41,7 +41,8 @@ from plugin.chatbot.selection import (
 )
 from plugin.doc.agent_undo import record_agent_turn_after, record_agent_turn_before
 from plugin.doc.text_helpers import normalize_linebreaks, selected_text_range, visible_range_text
-from plugin.writer.edit_review import (
+from plugin.writer.edit_review import review_recording_enabled
+from plugin.writer.streamed_edit import (
     StreamedSelectionRefused,
     TableInSelection,
     WHOLE_DOCUMENT_TABLE_MESSAGE,
@@ -49,7 +50,6 @@ from plugin.writer.edit_review import (
     WriterStreamedRewriteSession,
     build_writer_rewrite_prompt,
     refuse_streamed_selection,
-    review_recording_enabled,
 )
 
 

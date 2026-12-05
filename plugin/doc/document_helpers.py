@@ -19,7 +19,7 @@
 
 Text/path/selection helpers live in ``plugin.doc.text_helpers`` (LibrePy-safe).
 Document resolution lives in ``plugin.framework.uno_context``. Streamed Writer
-edits live in ``plugin.writer.edit_review``. Calc chat context lives in
+edits live in ``plugin.writer.streamed_edit``. Calc chat context lives in
 ``plugin.calc.analyzer``. Draw/Impress chat context lives in
 ``plugin.draw.bridge``. Paragraph range helpers live in
 ``plugin.doc.paragraph_search``. Do not re-export those names here — a
