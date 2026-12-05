@@ -2112,6 +2112,34 @@ def range_replace_lock(
     return EditLock(code, subject, _object_lock_message(subject, code=code, full_document=full_document))
 
 
+def recorded_note_lock(
+    doc: Any, ranges: Sequence[Any], *, full_document: bool = False,
+) -> EditLock | None:
+    """Refuse a recorded replace of a range that holds a footnote or endnote.
+
+    HTML import cannot recreate notes, so a recorded replace refuses any range
+    holding one, matching ``range_replace_lock`` on the untracked path. Accepting
+    the change would delete each note or turn its body into a body paragraph.
+    """
+    labels = [
+        obj.label
+        for rng in ranges
+        for obj in inventory_range_objects(doc, rng, check_sections=False, recurse_tables=True)
+        if obj.kind == "footnote"
+    ]
+    if not labels:
+        return None
+    subject = ", ".join(dict.fromkeys(labels))
+    where = "the document with target='full_document'" if full_document else "this range"
+    message = (
+        f"Cannot replace {where} while changes are recorded because it contains {subject}. "
+        "apply_content cannot write footnotes or endnotes back, so accepting this change would "
+        "delete each note (a copied note comes back as body text). Nothing was changed. "
+        "Edit the text beside the note with target='search', or change the note itself with footnote_edit."
+    )
+    return EditLock("OBJECT_IN_REPLACE_RANGE", subject, message)
+
+
 def is_value_or_formula_cell(text_obj: Any) -> bool:
     """True when *text_obj* is a Writer table cell holding a numeric value or formula."""
     return uno_read(lambda: text_obj.getType().value, None) in ("VALUE", "FORMULA")

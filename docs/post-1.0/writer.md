@@ -13,7 +13,7 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - An HTML replace at the start of the agent's own pending insertion still strikes [3010]. A failed second-half tag leaves a half-tagged edit [2950].
 - Leftovers after Accept: the text-only deletion shape keeps the paragraph's number [2912]; a header or footer rewrite leaves an empty paragraph [2928, STYLES-09]; a non-empty `full_document` replace leaves one trailing empty paragraph [2795]; an identical `full_document` replace under user recording leaves a zero-length Insert [3012].
 - Outside the recorded block-replace promise: ODT reload drops or truncates cross-references on Reject All (`_REJECT_XREF` / `_REJECT_XREF_TRUNC` rows), direct character properties on struck paragraphs, and frames and Word text boxes (`_REJECT_WORD_SHAPES`, FRAMES-08 rows).
-- Counted open Accept All failures on a recorded block write: footnote and endnote bodies become body paragraphs (8 full and paragraph rows, plus the corpus and span rows), a fixed date field becomes today's date (3 rows, `fields_date_page_user`), and frames are renamed or dropped.
+- Counted open Accept All failures on a recorded block write: a fixed date field becomes today's date (3 rows, `fields_date_page_user`), and frames are renamed or dropped.
 - Reject on a list item below the top level resets its level; LibreOffice's UI does the same [2539, 2793].
 - `record_changes(doc, False)` succeeds under redline protection [2978]. Native Accept/Reject undo titles are recognised in English only [2980].
 - Hidden markup: two portion walks without the collapsed-marker check [2923]; `ShowChanges` is forced on and not restored [2933].

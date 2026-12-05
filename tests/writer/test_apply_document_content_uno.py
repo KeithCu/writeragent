@@ -6252,3 +6252,66 @@ def test_full_document_refused_table_name_with_taken_import_name_uno(ctx):
     assert cells2.get("Table1") == "N2", cells2
     other2 = [n for n in names2 if n != "Table1"]
     assert len(other2) == 1 and cells2[other2[0]] == "N1", cells2
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_replace_over_note_refuses_and_keeps_notes_uno(ctx, doc):
+    """A recorded full-document or selection replace over a note refuses and leaves the notes in place.
+
+    HTML import cannot recreate a footnote or endnote, so Accept All of that replace would delete
+    each note. A selection that stays beside the note is still written.
+    """
+    reset_body(doc, ctx, "Plain clause.", "Noted clause.")
+    text = doc.getText()
+    endnote = doc.createInstance("com.sun.star.text.Endnote")
+    text.insertTextContent(find_first(doc, "Plain clause.").getEnd(), endnote, False)
+    endnote.getText().setString("Endnote body.")
+    footnote = doc.createInstance("com.sun.star.text.Footnote")
+    text.insertTextContent(find_first(doc, "Noted").getEnd(), footnote, False)
+    footnote.getText().setString("Footnote body.")
+    before = body_texts(text)
+    assert before == ["Plain clause.i", "Noted1 clause."]
+
+    def unchanged() -> None:
+        assert list_redlines(doc) == []
+        assert body_texts(text) == before
+        assert doc.getFootnotes().getCount() == 1
+        assert doc.getEndnotes().getCount() == 1
+
+    with review_mode("record"):
+        read = TestingFactory.execute_tool(doc, ctx, "get_content", {}, doc_type="writer")
+        assert read.get("status") == "ok", read
+        full = TestingFactory.execute_tool(
+            doc,
+            ctx,
+            "apply_content",
+            {"target": "full_document", "content": read["content"]},
+            doc_type="writer",
+        )
+        assert full.get("code") == "OBJECT_IN_REPLACE_RANGE", full
+        assert "footnote_edit" in full.get("message", ""), full
+        unchanged()
+
+        noted = find_first(doc, "Noted")
+        sel = text.createTextCursorByRange(noted.getStart())
+        sel.gotoEndOfParagraph(True)
+        doc.getCurrentController().select(sel)
+        marked = TestingFactory.execute_tool(
+            doc, ctx, "apply_content", {"target": "selection", "content": "Marked"}, doc_type="writer",
+        )
+        assert marked.get("code") == "OBJECT_IN_REPLACE_RANGE", marked
+        assert "footnote_edit" in marked.get("message", ""), marked
+        unchanged()
+
+        doc.getCurrentController().select(find_first(doc, "Plain"))
+        simple = TestingFactory.execute_tool(
+            doc, ctx, "apply_content", {"target": "selection", "content": "Simple"}, doc_type="writer",
+        )
+        assert simple.get("status") == "ok", simple
+
+    accept_all_changes(doc, ctx)
+    assert body_texts(text) == ["Simple clause.i", "Noted1 clause."]
+    assert doc.getFootnotes().getCount() == 1
+    assert doc.getFootnotes().getByIndex(0).getString() == "Footnote body."
+    assert doc.getEndnotes().getCount() == 1
