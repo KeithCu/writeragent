@@ -1189,7 +1189,8 @@ class TrackedDeletions:
                 # (SwXBodyText, unotext.cxx). A deletion that starts on a table is the table
                 # anchor, an SwXTextRange on the table node (SwXTextRange::SwXTextRange,
                 # unoobj2.cxx); a section start stays an SwXTextSection (unoredline.cxx).
-                cursor = uno_read(lambda start=start: body.createTextCursorByRange(start), None)
+                point = start
+                cursor = uno_read(lambda: body.createTextCursorByRange(point), None)
                 if cursor is None:
                     return None
                 cursor.gotoRange(end, True)

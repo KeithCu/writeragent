@@ -1141,7 +1141,7 @@ def test_header_redline_skipped_for_body_and_cell_counts_as_body_uno(ctx, doc):
     assert tracked_change_before_point(doc, body_point.getStart()) is False
 
 
-def _insert_para(text, cursor, value):
+def _insert_para(text, cursor, value=""):
     text.insertControlCharacter(cursor, _PARAGRAPH_BREAK, False)
     if value:
         text.insertString(cursor, value, False)
@@ -1259,7 +1259,15 @@ def test_document_length_form_field_matches_walk_uno(ctx, doc):
 @native_test
 @with_native_doc("writer", reuse=False)
 def test_document_length_table_start_deletion_falls_back_uno(ctx, doc):
-    """A deletion that starts on a table cannot build a body cursor, so length and range reads walk."""
+    """A deletion that starts on a table cannot build a body cursor, so length and range reads walk.
+
+    SelectAll on a document that starts with a table records a deletion whose start is the
+    table (``SwXRedline::getPropertyValue``, ``unoredline.cxx``). ``redline_bounds`` turns
+    that into the table anchor, and ``createXTextCursorByRangeImpl`` rejects the table node
+    (``unotext.cxx``), so the hidden-width list is refused. The body also starts with the
+    table, which refuses the one-call lead on its own. Live text inserted after recording
+    stops is still range-readable.
+    """
     from plugin.doc.text_helpers import (
         TrackedDeletions,
         body_lead_widths,
@@ -1273,38 +1281,33 @@ def test_document_length_table_start_deletion_falls_back_uno(ctx, doc):
 
     text = doc.getText()
     cursor = text.createTextCursor()
-    text.insertString(cursor, "Lead.", False)
-    text.insertControlCharacter(cursor, _PARAGRAPH_BREAK, False)
     table = doc.createInstance("com.sun.star.text.TextTable")
     table.initialize(1, 1)
     text.insertTextContent(cursor, table, False)
     table.getCellByName("A1").setString("cellA1")
     cursor.gotoEnd(False)
-    text.insertString(cursor, "After KEEP rest", False)
-    after = next(
-        el for el in iter_elements(text.createEnumeration())
-        if not is_text_table(el) and el.getString() == "After KEEP rest"
-    )
-    point = text.createTextCursorByRange(after.getStart())
-    point.goRight(6, False)
+    text.insertString(cursor, "After table", False)
 
     doc.setPropertyValue("RecordChanges", True)
     try:
         controller = doc.getCurrentController()
-        controller.select(table.getAnchor())
-        controller.getViewCursor().gotoRange(point.getStart(), True)
+        execute_dispatch(ctx, controller, ".uno:SelectAll")
         execute_dispatch(ctx, controller, ".uno:Delete")
     finally:
         doc.setPropertyValue("RecordChanges", False)
 
     redlines = list(iter_elements(doc.getRedlines().createEnumeration()))
     assert any(is_text_table(rl.getPropertyValue("RedlineStart")) for rl in redlines), redlines
+    deletions = TrackedDeletions(doc)
+    assert deletions.hidden_widths(text) is None
 
+    cursor.gotoEnd(False)
+    text.insertString(cursor, "ZZZ KEEP", False)
     visible = read_visible_body(doc)[0]
     assert "KEEP" in visible
     start = visible.index("KEEP")
     assert start > 0
-    assert body_lead_widths(doc, text, TrackedDeletions(doc)) is None
+    assert body_lead_widths(doc, text, deletions) is None
     assert get_document_length(doc) == len(visible)
     html = document_to_content(doc, ctx, scope="range", range_start=start, range_end=len(visible))
     assert "KEEP" in html

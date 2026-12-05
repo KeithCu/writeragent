@@ -1601,6 +1601,51 @@ class _FakeDeleteRedline:
         raise KeyError(name)
 
 
+def test_hidden_widths_refuses_a_deletion_whose_start_is_not_a_text_node():
+    """A table-node anchor cannot open a body cursor, so the one-call lead is refused.
+
+    ``createXTextCursorByRangeImpl`` throws ``Invalid text range`` when the point is not a
+    text node (``SwXBodyText``, ``unotext.cxx``). ``redline_bounds`` has already turned a
+    table start into that anchor.
+    """
+    from plugin.doc.text_helpers import TrackedDeletions
+
+    body = MagicMock()
+    body.createTextCursorByRange.side_effect = RuntimeError("Invalid text range")
+
+    class _Anchor:
+        def getText(self):
+            return body
+
+    class _Table:
+        def supportsService(self, name):
+            return name == "com.sun.star.text.TextTable"
+
+        def getAnchor(self):
+            return _Anchor()
+
+    class _End:
+        def getText(self):
+            return body
+
+    class _Redline:
+        def getPropertyValue(self, name):
+            if name == "RedlineType":
+                return "Delete"
+            if name == "RedlineStart":
+                return _Table()
+            if name == "RedlineEnd":
+                return _End()
+            raise KeyError(name)
+
+    doc = MagicMock()
+    redlines = doc.getRedlines.return_value
+    redlines.hasElements.return_value = True
+    redlines.getCount.return_value = 1
+    redlines.createEnumeration.return_value = FakeUnoEnum([_Redline()])
+    assert TrackedDeletions(doc).hidden_widths(body) is None
+
+
 def _build_tracked_deletions(deletions):
     from plugin.doc.text_helpers import TrackedDeletions
 
