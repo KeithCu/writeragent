@@ -291,11 +291,13 @@ boundaries outside the changed words do not move:
   and while Track Changes is off also refuses direct page, column or page-style breaks on tables
   after the first block (inline replacements across paragraphs with a direct break or page style
   on paragraph 2+ are refused pre-import, so `dry_run` tags `edit_refused` and `all_matches` skips
-  them per match; block replacements restore paragraph breaks and verify inside the write's undo
-  group, rolling the edit back with `OBJECT_IN_REPLACE_RANGE` or `OBJECT_IN_ANCHOR_RANGE` if any
-  direct break, page style, or positive page-number offset was not restored — in `all_matches`, a
-  block break-loss rolls back the whole batch atomically because LibreOffice cannot undo inside an
-  open compound undo context; the first block's break and page style are kept) and formatted tables
+  them per match; `all_matches` also pre-skips block replacements whose block count disagrees with
+  a break-bearing match; block replacements restore paragraph breaks and verify inside the write's
+  undo group, rolling the edit back with `OBJECT_IN_REPLACE_RANGE` or `OBJECT_IN_ANCHOR_RANGE` if
+  any direct break, page style, or positive page-number offset was not restored — in `all_matches`,
+  a same-count style-change break-loss rolls back the whole batch atomically because LibreOffice
+  cannot undo inside an open compound undo context; the first block's break and page style are kept)
+  and formatted tables
   (formulas or values, header rows, borders, backgrounds, margins, alignment), including leading
   tables (`OBJECT_IN_REPLACE_RANGE`), plus sections with columns or indents (`SECTION_BOUNDARY`),
   and places new content outside a leading non-index section

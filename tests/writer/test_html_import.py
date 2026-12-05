@@ -4124,6 +4124,13 @@ def test_inventory_range_objects_detects_page_breaks_and_formatted_tables():
 
     cur.createEnumeration.side_effect = lambda: _fake_enum([p0, p1])
     assert html_import.range_replace_lock(None, [rng], content="<p>A</p><p>B</p>", check_sections=False) is None
+    assert html_import.range_replace_lock(
+        None, [rng], content="<p>A</p><p>B</p>", check_sections=False, expected_block_count=2
+    ) is None
+    shrink_lock = html_import.range_replace_lock(
+        None, [rng], content="<p>Only one</p>", check_sections=False, expected_block_count=1
+    )
+    assert shrink_lock is not None and shrink_lock.code == "OBJECT_IN_REPLACE_RANGE"
     inline_lock = html_import.range_replace_lock(None, [rng], content="<b>inline</b>", check_sections=False)
     assert inline_lock is not None and inline_lock.code == "OBJECT_IN_REPLACE_RANGE"
     assert "Landscape" in inline_lock.message

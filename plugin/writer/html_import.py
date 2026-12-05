@@ -1743,12 +1743,15 @@ def _inventory_range_portions(
     include_paragraph_anchored: bool = False,
     check_table_formatting: bool = False,
     include_paragraph_breaks: bool = False,
+    expected_block_count: int | None = None,
 ) -> list[RangeObject]:
     """List non-text portions (and optionally paragraph-anchored objects) inside *text_range*."""
     elems = _range_elements(text_range)
     if not elems:
         return []
     single_para = len(elems) == 1 and not supports_service(elems[0], "com.sun.star.text.TextTable")
+    count_mismatch = expected_block_count is not None and expected_block_count != len(elems)
+    partial_last_keeps_break: bool | None = None
     out: list[RangeObject] = []
     for idx, elem in enumerate(elems):
         if supports_service(elem, "com.sun.star.text.TextTable"):
@@ -1778,15 +1781,22 @@ def _inventory_range_portions(
                             )
                         )
             continue
-        if idx > 0 and include_paragraph_breaks:
-            # Inline replacements join every covered paragraph into paragraph 0, so a direct break
-            # or page style on paragraph 2+ can never survive and is refused before the write.
-            brk = _direct_page_break(elem)
-            if brk is not None:
-                kind_tag, val = brk
-                out.append(
-                    RangeObject("page_break", _direct_break_label(kind_tag, val), val, "OBJECT_IN_REPLACE_RANGE")
-                )
+        if idx > 0 and (include_paragraph_breaks or count_mismatch):
+            # Inline replacements join every covered paragraph into paragraph 0, and a block
+            # replacement whose block count differs from the match cannot pair paragraph 2+
+            # (except a partial last paragraph when >= 2 blocks remain and rejoin its tail).
+            skip_partial_last = False
+            if not include_paragraph_breaks and expected_block_count is not None and expected_block_count >= 2 and idx == len(elems) - 1:
+                if partial_last_keeps_break is None:
+                    partial_last_keeps_break = not _range_paragraph_edges(text_range)[1]
+                skip_partial_last = partial_last_keeps_break
+            if not skip_partial_last:
+                brk = _direct_page_break(elem)
+                if brk is not None:
+                    kind_tag, val = brk
+                    out.append(
+                        RangeObject("page_break", _direct_break_label(kind_tag, val), val, "OBJECT_IN_REPLACE_RANGE")
+                    )
         p_enum = uno_read(lambda: elem.createEnumeration(), None)
         for portion in iter_elements(p_enum):
             kind = str(uno_read(lambda: portion.getPropertyValue("TextPortionType"), "") or "")
@@ -1813,6 +1823,7 @@ def inventory_range_objects(
     include_paragraph_anchored: bool = False,
     check_table_formatting: bool = False,
     include_paragraph_breaks: bool = False,
+    expected_block_count: int | None = None,
 ) -> list[RangeObject]:
     """Return every non-text object and section hazard held by *text_range* in order.
 
@@ -1821,12 +1832,13 @@ def inventory_range_objects(
     empty-cell checks. Pass ``include_paragraph_anchored=True`` to also list ``AT_PARAGRAPH``
     objects via ``SwXParagraph::createContentEnumeration``. Direct page/column/page-style
     breaks on ``TextTable`` elements are always checked from the second element onward.
-    Direct paragraph breaks from the second element onward are included only when
-    ``include_paragraph_breaks=True`` (used by ``range_replace_lock`` for inline content that
-    joins paragraphs); block writes verify paragraph-break restoration post-import via
+    Direct paragraph breaks from the second element onward are included when
+    ``include_paragraph_breaks=True`` (inline content that joins paragraphs) or when
+    ``expected_block_count`` differs from the range's element count (``all_matches`` block
+    pre-skip); block writes verify paragraph-break restoration post-import via
     ``_raise_if_direct_breaks_lost``, and table-cell callers (``plain_text_blockers``,
     ``guard_value_or_formula_cell``, empty-table-shell checks) rely on Writer ignoring page
-    breaks inside table cells (``page.py:1727``). Pass ``check_table_formatting=True`` to
+    breaks inside table cells (``PageInsertBreak``). Pass ``check_table_formatting=True`` to
     include formatted tables.
     """
     items: list[RangeObject] = []
@@ -1840,6 +1852,7 @@ def inventory_range_objects(
                 include_paragraph_anchored=include_paragraph_anchored,
                 check_table_formatting=check_table_formatting,
                 include_paragraph_breaks=include_paragraph_breaks,
+                expected_block_count=expected_block_count,
             )
         )
     return items
@@ -1924,7 +1937,13 @@ def _section_lock_from_objects(
     return None
 
 
-def section_lock(doc: Any, text_range: Any, *, replacing: bool = False) -> EditLock | None:
+def section_lock(
+    doc: Any,
+    text_range: Any,
+    *,
+    replacing: bool = False,
+    check_enclosed_formatted_sections: bool = False,
+) -> EditLock | None:
     """The lock when *text_range* touches, crosses, or encloses a guarded section or index, else None.
 
     UNO writes ignore section protection, so an edit there would change text the user locked,
@@ -1936,13 +1955,16 @@ def section_lock(doc: Any, text_range: Any, *, replacing: bool = False) -> EditL
     (``SwIntrnlSectRefLink::DataChanged``, ``sw/source/core/docnode/section.cxx``). When
     *replacing* is True, also refuses enclosed index, hidden/conditional, linked, and nested
     sections plus non-collapsed ranges that cross a plain section boundary (which Writer's
-    ``SwContentNode::CanJoinNext`` would otherwise join across). The enclosed check compares
-    only sections in *text_range*'s own text, so a protected section inside a table cell or
-    frame wholly inside a body selection is not caught here.
+    ``SwContentNode::CanJoinNext`` would otherwise join across); pass
+    *check_enclosed_formatted_sections=True* (untracked ``selection``) to also refuse wholly
+    enclosed sections with columns or indents. The enclosed check compares only sections in
+    *text_range*'s own text, so a protected section inside a table cell or frame wholly inside
+    a body selection is not caught here.
     """
     return _section_lock_from_objects(
         inventory_range_objects(doc, text_range, check_sections=True, check_portions=False),
         replacing=replacing,
+        check_enclosed_formatted_sections=check_enclosed_formatted_sections,
     )
 
 
@@ -1988,7 +2010,6 @@ def range_replace_lock(
     content: str = "",
     code: str = "OBJECT_IN_REPLACE_RANGE",
     check_sections: bool = True,
-    check_enclosed_formatted_sections: bool = False,
     recurse_tables: bool = False,
     include_paragraph_anchored: bool = False,
     check_table_formatting: bool = False,
@@ -1996,13 +2017,15 @@ def range_replace_lock(
     full_document: bool = False,
     replacing: bool = True,
     newlines_make_blocks: bool = False,
+    expected_block_count: int | None = None,
 ) -> EditLock | None:
     """Return an ``EditLock`` when replacing *ranges* with *content* would destroy a guarded object.
 
     Uses ``inventory_range_objects`` as the single inventory owner. Section and index locks are
     reported with their dedicated codes (``DOCUMENT_INDEX``, ``HIDDEN_SECTION``,
     ``PROTECTED_SECTION``, ``LINKED_SECTION``, ``SECTION_BOUNDARY``); inline objects, direct
-    table breaks, direct paragraph breaks when *content* collapses paragraphs inline, and (when
+    table breaks, direct paragraph breaks when *content* collapses paragraphs inline or
+    *expected_block_count* disagrees with a range's element count, and (when
     ``check_table_formatting=True``) formatted tables that *content* does not carry back are
     refused with *code* naming every distinct object found. Tables in *tables* are checked whole
     for formatting, for callers whose ranges cover only those tables' cells. Fields and formulas
@@ -2025,6 +2048,7 @@ def range_replace_lock(
                 include_paragraph_anchored=include_paragraph_anchored,
                 check_table_formatting=check_table_formatting,
                 include_paragraph_breaks=include_paragraph_breaks,
+                expected_block_count=expected_block_count,
             )
         )
     for tbl in tables:
@@ -2038,7 +2062,6 @@ def range_replace_lock(
             objects,
             replacing=replacing,
             full_document=full_document,
-            check_enclosed_formatted_sections=check_enclosed_formatted_sections,
         )
         if sec_lock is not None:
             return sec_lock
@@ -3754,7 +3777,9 @@ def _content_collapses_paragraphs(content: str, *, newlines_make_blocks: bool) -
     style on paragraph 2 or later can never survive and is refused pre-import by
     ``range_replace_lock``. Matches ``replace_single_range_with_content``'s ``inline_preserve``
     when *newlines_make_blocks* is False (search/anchor paths) and ``content_is_block`` when
-    *newlines_make_blocks* is True (selection/full_document paths).
+    *newlines_make_blocks* is True (selection/full_document paths), evaluated on raw *content*
+    before image-placeholder swap and character-reference normalization (neither of which adds
+    or removes block markup).
     """
     if not content:
         return True
@@ -5400,6 +5425,8 @@ def replace_single_range_with_content(
         # multi-paragraph ranges mask partial edge blocks and apply data-lo-* on inner whole blocks
         # (and, when not recording, rejoin the tail onto the last imported block with end_fmt).
         if inline_preserve:
+            # Reached only if ParaStyleName could not be read; carry hosts so this fallback
+            # behaves like a normal partial plan for both host-property restore and break checks.
             plan = _BlockReplacePlan(False, False, None, hosts=_host_paragraphs(text_range))
         else:
             plan = _block_range_replace_flags(model, text_range, prepared)

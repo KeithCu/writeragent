@@ -1725,15 +1725,22 @@ class ApplyDocumentContent(ToolBase):
             and uno_read(lambda: sel_text.compareRegionStarts(rng.getStart(), rng.getEnd()) != 0, False)
         )
         check_rng = uno_read(lambda: html_import.without_trailing_break(rng), rng) if non_collapsed else rng
+        recorded_sel = edit_is_recorded(ctx.doc) if non_collapsed and check_rng is not None else False
         if sel_text is not None and check_rng is not None:
-            if (lock := edit_lock(ctx.doc, check_rng, replacing=non_collapsed)) is not None:
+            if (
+                lock := edit_lock(
+                    ctx.doc,
+                    check_rng,
+                    replacing=non_collapsed,
+                    check_enclosed_formatted_sections=non_collapsed and not recorded_sel,
+                )
+            ) is not None:
                 return lock.error()
         # The selection insert clears a non-collapsed range with setString(""), so unrecorded it
         # erases a struck span, splits another author's pending insertion, or deletes objects in
         # the range. A caret is exempt: overlap checks are half-open and a caret erases nothing.
         own_format = False
         if non_collapsed and check_rng is not None:
-            recorded_sel = edit_is_recorded(ctx.doc)
             refused, own_format = search_mod.replace_refusal(
                 ctx.doc,
                 check_rng,
@@ -1743,15 +1750,14 @@ class ApplyDocumentContent(ToolBase):
             if refused is not None:
                 return refused
             # With Track Changes off, a selection enclosing a formatted table (borders, heading row,
-            # cell styles, merges, formulas) or a section with columns or indents is refused like
-            # full_document; plain tables and plain sections pass.
+            # cell styles, merges, formulas) is refused like full_document; plain tables pass.
+            # Enclosed formatted sections were already checked in edit_lock above.
             if not recorded_sel and (
                 obj_lock := html_import.range_replace_lock(
                     ctx.doc,
                     [check_rng],
                     content=content,
-                    check_sections=True,
-                    check_enclosed_formatted_sections=True,
+                    check_sections=False,
                     check_table_formatting=True,
                     recurse_tables=True,
                     newlines_make_blocks=True,
@@ -2038,6 +2044,11 @@ class ApplyDocumentContent(ToolBase):
             else [None] * len(picked)
         )
         replacing = params.position == "replace"
+        all_matches_block_count = (
+            html_import_styles.summarize_written_blocks(params.content)["paragraph_count"]
+            if params.all_matches and replacing and not recorded and not params.use_preserve and not params.has_table
+            else None
+        )
         uncrossed: list[Any] = []
         refused: list[str] = []
         locks: list[html_import.EditLock] = []
@@ -2048,7 +2059,11 @@ class ApplyDocumentContent(ToolBase):
                 locks.append(lock)
             elif replacing and not recorded and not params.use_preserve and (
                 obj_lock := html_import.range_replace_lock(
-                    doc, [r], content=params.content, check_sections=False
+                    doc,
+                    [r],
+                    content=params.content,
+                    check_sections=False,
+                    expected_block_count=all_matches_block_count,
                 )
             ) is not None:
                 locks.append(obj_lock)

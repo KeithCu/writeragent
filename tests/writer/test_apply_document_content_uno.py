@@ -5267,8 +5267,9 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
 
     # 6. all_matches with two multi-paragraph matches where match 2 has a direct PAGE_BEFORE on para 2:
     # - inline content skips match 2 pre-import (editing match 1 and keeping match 2's break),
-    # - block content matching count/style edits both and keeps match 2's break,
-    # - block content shrinking count rolls the batch back atomically.
+    # - block content shrinking count skips match 2 pre-import (editing match 1 and keeping match 2's break),
+    # - block content changing para 2's style at equal count rolls the batch back via the post-import backstop,
+    # - block content matching count/style edits both and keeps match 2's break.
     _clear_body(doc)
     seed_styled_body(
         doc,
@@ -5316,8 +5317,35 @@ def test_untracked_page_break_relax_and_rollback_uno(ctx, doc):
         content='<p data-lo-style="Standard">Collapsed</p>',
         all_matches=True,
     )
-    assert all_block_shrink.get("code") == "OBJECT_IN_REPLACE_RANGE", all_block_shrink
-    assert all_block_shrink.get("replaced_count") == 0, all_block_shrink
+    assert all_block_shrink.get("status") == "ok", all_block_shrink
+    assert all_block_shrink.get("replaced_count") == 1, all_block_shrink
+    assert "could not be replaced" in all_block_shrink.get("message", ""), all_block_shrink
+    paras = body_paragraphs(text)
+    assert [p.getString() for p in paras] == ["Collapsed", "Separator", "Pair head", "Pair tail"]
+    assert paras[3].getPropertyValue("BreakType") == PAGE_BEFORE
+
+    _clear_body(doc)
+    seed_styled_body(
+        doc,
+        [
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+            ("Standard", "Separator"),
+            ("Standard", "Pair head"),
+            ("Standard", "Pair tail"),
+        ],
+    )
+    body_paragraphs(text)[4].setPropertyValue("BreakType", PAGE_BEFORE)
+
+    all_block_restyle = tool.execute(
+        tctx,
+        target="search",
+        old_content="Pair head\nPair tail",
+        content='<p data-lo-style="Standard">New head</p><h1 data-lo-style="Heading1">New tail</h1>',
+        all_matches=True,
+    )
+    assert all_block_restyle.get("code") == "OBJECT_IN_REPLACE_RANGE", all_block_restyle
+    assert all_block_restyle.get("replaced_count") == 0, all_block_restyle
     paras = body_paragraphs(text)
     assert [p.getString() for p in paras] == ["Pair head", "Pair tail", "Separator", "Pair head", "Pair tail"]
     assert paras[4].getPropertyValue("BreakType") == PAGE_BEFORE
