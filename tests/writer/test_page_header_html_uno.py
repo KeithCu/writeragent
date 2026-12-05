@@ -27,7 +27,7 @@ from plugin.tests.testing_utils import (
     writer_services_tool_context,
 )
 from plugin.writer.page import PageGetHeaderFooterText, PageSetHeaderFooterText
-from tests.writer.doc_builders import body_shape, body_texts, list_redline_types
+from tests.writer.doc_builders import accept_all_changes, body_shape, body_texts, list_redline_types, reject_all_changes
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.beans import PropertyValue
 from com.sun.star.style.BreakType import PAGE_BEFORE
@@ -871,7 +871,6 @@ def test_header_table_shapes_cleared_and_trailing_para_style_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_table_recorded_accept_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
 
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -888,7 +887,7 @@ def test_header_table_recorded_accept_uno(ctx, doc):
     try:
         res = _set(doc, ctx, "header", "<p>z</p>")
         assert res.get("status") == "ok", res
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert _header_structure(header) == ["P:z", "P:"]
     finally:
         doc.setPropertyValue("RecordChanges", False)
@@ -1033,7 +1032,6 @@ def test_header_logo_roundtrip_matrix_uno(ctx):
 @with_native_doc("writer")
 def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
     from unittest.mock import patch
-    from plugin.framework.uno_context import execute_dispatch
     from plugin.writer import html_import
     from plugin.writer.page import _scan_region_content
 
@@ -1103,11 +1101,10 @@ def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
                     _insert_header_logo(
                         rdoc, rec_target, img_path, rec_anchor, name=f"Rec_{rec_in_cell}_{rec_anchor.value}"
                     )
-                rctrl = rdoc.getCurrentController()
                 rdoc.setPropertyValue("RecordChanges", True)
                 got_rec = _get(rdoc, ctx, "header", include_images=True)
                 assert _set(rdoc, ctx, "header", got_rec["content"].replace("abc", "def")).get("status") == "ok"
-                execute_dispatch(ctx, rctrl, ".uno:AcceptAllTrackedChanges")
+                accept_all_changes(rdoc, ctx)
                 assert rdoc.getGraphicObjects().getCount() == 1, (
                     rec_in_cell,
                     rec_anchor,
@@ -1116,7 +1113,7 @@ def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
 
                 got_rej = _get(rdoc, ctx, "header", include_images=True)
                 assert _set(rdoc, ctx, "header", got_rej["content"].replace("def", "ghi")).get("status") == "ok"
-                execute_dispatch(ctx, rctrl, ".uno:RejectAllTrackedChanges")
+                reject_all_changes(rdoc, ctx)
                 assert rdoc.getGraphicObjects().getCount() == 1, (
                     rec_in_cell,
                     rec_anchor,
@@ -1144,11 +1141,10 @@ def test_header_logo_recording_hyperlink_refusals_and_nested_scan_uno(ctx, doc):
                 _insert_header_logo(
                     rdoc, rheader, img_path, AT_CHARACTER, name=f"EndChar_{two_paras}"
                 )
-                rctrl = rdoc.getCurrentController()
                 rdoc.setPropertyValue("RecordChanges", True)
                 got = _get(rdoc, ctx, "header", include_images=True)
                 assert _set(rdoc, ctx, "header", got["content"].replace("first", "FIRST")).get("status") == "ok"
-                execute_dispatch(ctx, rctrl, ".uno:AcceptAllTrackedChanges")
+                accept_all_changes(rdoc, ctx)
                 assert rdoc.getGraphicObjects().getCount() == 1, two_paras
             finally:
                 TestingFactory.close_doc(rdoc)
@@ -1227,7 +1223,6 @@ def test_header_html_hides_multi_para_deletion_and_keeps_live_page_number_attrs_
 @native_test
 @with_native_doc("writer")
 def test_header_table_delete_recorded_round_trip_stays_deleted_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
     from plugin.writer.page import PageSetStyleProperties, _scan_region_content
     from plugin.writer.specialized.tables import TableDelete
 
@@ -1249,7 +1244,6 @@ def test_header_table_delete_recorded_round_trip_stays_deleted_uno(ctx, doc):
     cur.gotoEnd(False)
     header.insertString(cur, "tail", False)
 
-    ctrl = doc.getCurrentController()
     doc.setPropertyValue("RecordChanges", True)
     try:
         del_res = TableDelete().execute(writer_services_tool_context(doc, ctx), name=tbl.getName())
@@ -1269,7 +1263,7 @@ def test_header_table_delete_recorded_round_trip_stays_deleted_uno(ctx, doc):
         assert off_res["status"] == "error"
 
         assert _set(doc, ctx, "header", got["content"]).get("status") == "ok"
-        execute_dispatch(ctx, ctrl, ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert "T" not in _header_structure(header), _header_structure(header)
     finally:
         doc.setPropertyValue("RecordChanges", False)
@@ -1278,7 +1272,6 @@ def test_header_table_delete_recorded_round_trip_stays_deleted_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_cell_text_struck_keeps_table_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
 
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1303,7 +1296,7 @@ def test_header_cell_text_struck_keeps_table_uno(ctx, doc):
         got = _get(doc, ctx, "header")
         assert got["status"] == "ok"
         assert "<table" in got["content"], got["content"]
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         assert "T" in _header_structure(header), _header_structure(header)
     finally:
         doc.setPropertyValue("RecordChanges", False)
@@ -1312,7 +1305,6 @@ def test_header_cell_text_struck_keeps_table_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_table_second_recorded_write_not_duplicated_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
 
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1339,7 +1331,7 @@ def test_header_table_second_recorded_write_not_duplicated_uno(ctx, doc):
             assert len(got.get("fields", [])) == 2, got
             assert _set(doc, ctx, "header", got["content"]).get("status") == "ok"
         got_before_accept = _get(doc, ctx, "header")
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         structure = _header_structure(header)
         assert structure.count("T") == 1, structure
         assert got_before_accept["paragraph_count"] == len(structure), (got_before_accept, structure)
@@ -1397,7 +1389,6 @@ def _insert_at_para_logo(ctx, doc, header, at_end: bool, name: str = "LogoPic") 
 @native_test
 @with_native_doc("writer")
 def test_header_recorded_round_trips_keep_one_logo_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
 
     for case_idx, (lines, at_end) in enumerate([(["one", "two"], False), (["one", "two"], True), (["one"], False)]):
         style, _name = _style(doc)
@@ -1423,13 +1414,13 @@ def test_header_recorded_round_trips_keep_one_logo_uno(ctx, doc):
                 assert _set(doc, ctx, "header", got["content"]).get("status") == "ok"
                 counts.append(len(_header_structure(header)))
             assert counts[1] == counts[0] and counts[2] == counts[0], (case_idx, counts)
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(doc, ctx)
             assert doc.getGraphicObjects().getCount() == 1, (case_idx, doc.getGraphicObjects().getElementNames())
             struct = _header_structure(header)
             assert struct == [f"P:{line}" for line in lines] + ["P:"], (case_idx, struct)
         finally:
             doc.setPropertyValue("RecordChanges", False)
-            execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(doc, ctx)
             header.setString("")
             for gname in list(doc.getGraphicObjects().getElementNames()):
                 doc.getGraphicObjects().getByName(gname).dispose()
@@ -1438,7 +1429,6 @@ def test_header_recorded_round_trips_keep_one_logo_uno(ctx, doc):
 @native_test
 @with_native_doc("writer")
 def test_header_recorded_table_rewrites_do_not_grow_uno(ctx, doc):
-    from plugin.framework.uno_context import execute_dispatch
 
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1460,7 +1450,7 @@ def test_header_recorded_table_rewrites_do_not_grow_uno(ctx, doc):
             assert res["status"] == "ok", res
             counts.append(len(_header_structure(header)))
         assert len(set(counts)) == 1, counts
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:RejectAllTrackedChanges")
+        reject_all_changes(doc, ctx)
         assert _header_structure(header) == orig_structure
     finally:
         doc.setPropertyValue("RecordChanges", False)
@@ -1496,7 +1486,6 @@ def test_header_struck_logo_blocks_disable_uno(ctx, doc):
 @with_native_doc("writer")
 def test_header_recorded_trailing_table_without_tail_clears_uno(ctx, doc):
     from plugin.doc.text_helpers import iter_elements
-    from plugin.framework.uno_context import execute_dispatch
 
     style, _name = _style(doc)
     style.setPropertyValue("HeaderIsOn", True)
@@ -1514,7 +1503,7 @@ def test_header_recorded_trailing_table_without_tail_clears_uno(ctx, doc):
     try:
         res = _set(doc, ctx, "header", "<p>z</p>")
         assert res["status"] == "ok", res
-        execute_dispatch(ctx, doc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(doc, ctx)
         struct = _header_structure(header)
         assert struct == ["P:z", "P:"], struct
     finally:
@@ -1559,7 +1548,6 @@ def test_header_table_omits_nested_struck_table_uno(ctx, doc):
 
 @native_test
 def test_header_recorded_leading_table_rewrites_do_not_grow_uno(ctx):
-    from plugin.framework.uno_context import execute_dispatch
 
     def _seed(rdoc, case):
         style, _ = _style(rdoc)
@@ -1598,8 +1586,7 @@ def test_header_recorded_leading_table_rewrites_do_not_grow_uno(ctx):
                 assert len(set(lengths)) == 1, (case, html, lengths)
 
                 # Reject All: [one, two] exact; original leading table has one leading blank; empty checks constant length only.
-                ctrl = rdoc.getCurrentController()
-                execute_dispatch(ctx, ctrl, ".uno:RejectAllTrackedChanges")
+                reject_all_changes(rdoc, ctx)
                 rejected = _header_structure(header)
                 if case == "one_two":
                     assert rejected == ["P:one", "P:two"], (case, html, rejected)
@@ -1623,7 +1610,7 @@ def test_header_recorded_leading_table_rewrites_do_not_grow_uno(ctx):
             undo_mgr.undo()
             assert _header_structure(header) == orig, case
             undo_mgr.redo()
-            execute_dispatch(ctx, rdoc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(rdoc, ctx)
             accepted = _header_structure(header)
             assert accepted == ["T", "P:z", "P:"], (case, accepted)
         finally:
@@ -1712,7 +1699,6 @@ def test_header_read_joins_paragraphs_like_accept_uno(ctx):
     import re
     import uno
     from plugin.doc.text_helpers import iter_elements
-    from plugin.framework.uno_context import enum_has_more, execute_dispatch
 
     def _block_tags_and_texts(html):
         return [
@@ -1721,7 +1707,7 @@ def test_header_read_joins_paragraphs_like_accept_uno(ctx):
         ]
 
     def _accept_tags_and_texts(rdoc, header):
-        execute_dispatch(ctx, rdoc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+        accept_all_changes(rdoc, ctx)
         items = []
         enum = header.createEnumeration()
         while enum_has_more(enum):
@@ -1842,7 +1828,6 @@ def test_header_read_joins_paragraphs_like_accept_uno(ctx):
 @native_test
 def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
     import uno
-    from plugin.framework.uno_context import execute_dispatch
 
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
         f.write(_PNG_BYTES)
@@ -1878,7 +1863,7 @@ def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
             got = _get(rdoc, ctx, "header")
             assert got["status"] == "ok", got
             assert got["content"].count("<img") == 1, got["content"]
-            execute_dispatch(ctx, rdoc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(rdoc, ctx)
             assert rdoc.getDrawPage().getCount() == 1
         finally:
             TestingFactory.close_doc(rdoc)
@@ -1913,7 +1898,7 @@ def test_header_read_keeps_edge_logo_drops_cell_logo_uno(ctx):
             got = _get(rdoc, ctx, "header")
             assert got["status"] == "ok", got
             assert "<img" not in got["content"], got["content"]
-            execute_dispatch(ctx, rdoc.getCurrentController(), ".uno:AcceptAllTrackedChanges")
+            accept_all_changes(rdoc, ctx)
             assert rdoc.getDrawPage().getCount() == 0
         finally:
             TestingFactory.close_doc(rdoc)
