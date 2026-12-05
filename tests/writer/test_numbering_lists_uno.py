@@ -43,7 +43,12 @@ from plugin.tests.testing_utils import TestingFactory, native_writer_tool_contex
 from plugin.writer.apply_document_content import ApplyDocumentContent
 from plugin.writer.get_document_content import GetDocumentContent
 from plugin.writer.search import SearchInDocument
-from tests.writer.doc_builders import accept_all_changes, reject_all_changes
+from tests.writer.doc_builders import (
+    accept_all_changes,
+    body_paragraphs,
+    reject_all_changes,
+    seed_styled_body,
+)
 from tests.writer.roundtrip import roundtrip
 
 # com.sun.star.style.NumberingType — same constants as rich_text_paste.
@@ -1375,6 +1380,60 @@ def test_recorded_list_writeback_struck_items_keep_numbering_after_reload_uno(ct
 
         reject_all_changes(doc, ctx)
         assert _list_rows(doc) == orig_rows
+    finally:
+        doc.setPropertyValue("RecordChanges", False)
+
+
+def _clause_rows(doc: Any) -> list[tuple[str, str, int, str]]:
+    """``(text, ParaStyleName, ParaAdjust, ListLabelString)`` for non-empty body paragraphs."""
+    return [
+        (p["text"], p["ParaStyleName"], p["ParaAdjust"], p["ListLabelString"])
+        for p in _iter_paras(doc)
+    ]
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_recorded_clause_rewrite_rejects_after_docx_reload_uno(ctx, doc):
+    """Reject All of a recorded ``<p>`` clause rewrite restores text, style, alignment and labels.
+
+    The check runs after a DOCX reload and again in the same session. Numbering style names
+    are omitted because a DOCX import renames ``Numbering 123``.
+    """
+    seed_styled_body(
+        doc,
+        [
+            ("Text body", "Y one"),
+            ("Text body", "Y two clause"),
+            ("Text body", "Y three"),
+            ("Text body", "Tail"),
+        ],
+    )
+    for para in body_paragraphs(doc.getText())[:3]:
+        para.setPropertyValue("NumberingStyleName", "Numbering 123")
+        para.setPropertyValue("ParaAdjust", _PARA_ADJUST_BLOCK)
+    baseline = _clause_rows(doc)
+    assert baseline[:3] == [
+        ("Y one", "Text body", _PARA_ADJUST_BLOCK, "1."),
+        ("Y two clause", "Text body", _PARA_ADJUST_BLOCK, "2."),
+        ("Y three", "Text body", _PARA_ADJUST_BLOCK, "3."),
+    ]
+    assert baseline[3][:2] == ("Tail", "Text body")
+    tool_ctx = native_writer_tool_context(doc, ctx)
+    doc.setPropertyValue("RecordChanges", True)
+    try:
+        res = ApplyDocumentContent().execute(
+            tool_ctx,
+            target="search",
+            old_content="Y two clause",
+            content="<p>Y two rewritten</p>",
+        )
+        assert res.get("status") == "ok", res
+        with _reloaded_as_docx(ctx, doc) as reloaded:
+            reject_all_changes(reloaded, ctx)
+            assert _clause_rows(reloaded) == baseline
+        reject_all_changes(doc, ctx)
+        assert _clause_rows(doc) == baseline
     finally:
         doc.setPropertyValue("RecordChanges", False)
 

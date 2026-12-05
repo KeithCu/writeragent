@@ -11,7 +11,9 @@ Deferred Writer items from the Nov 24 (`1124f`) and Nov 28–30 triage rounds. F
 - `tracking_manage` on a user's Delete stacked on an agent Insert resolves the agent layer too [2898].
 - Tables: a column delete over another author's inserted row strikes its anchor cell [2956]; a one-column struck table can be resolved row by row [2957]; `get_content` shows a struck row as an empty row and exports the U+200D row anchor [2959, 2900].
 - An HTML replace at the start of the agent's own pending insertion still strikes [3010]. A failed second-half tag leaves a half-tagged edit [2950].
-- Leftovers after Accept: the text-only deletion shape keeps the paragraph's number [2912]; a header rewrite may leave an empty paragraph [2928, not confirmed]; a non-empty `full_document` replace leaves one trailing empty paragraph [2795]; an identical `full_document` replace under user recording leaves a zero-length Insert [3012].
+- Leftovers after Accept: the text-only deletion shape keeps the paragraph's number [2912]; a header or footer rewrite leaves an empty paragraph [2928, STYLES-09]; a non-empty `full_document` replace leaves one trailing empty paragraph [2795]; an identical `full_document` replace under user recording leaves a zero-length Insert [3012].
+- Outside the recorded block-replace promise: ODT reload drops or truncates cross-references on Reject All (`_REJECT_XREF` / `_REJECT_XREF_TRUNC` rows), direct character properties on struck paragraphs, and frames and Word text boxes (`_REJECT_WORD_SHAPES`, FRAMES-08 rows).
+- Counted open Accept All failures on a recorded block write: footnote and endnote bodies become body paragraphs (8 rows), a fixed date field becomes today's date (3 rows, `fields_date_page_user`), and frames are renamed or dropped.
 - Reject on a list item below the top level resets its level; LibreOffice's UI does the same [2539, 2793].
 - `record_changes(doc, False)` succeeds under redline protection [2978]. Native Accept/Reject undo titles are recognised in English only [2980].
 - Hidden markup: two portion walks without the collapsed-marker check [2923]; `ShowChanges` is forced on and not restored [2933].

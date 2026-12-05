@@ -504,6 +504,17 @@ When the user turns on Track Changes > Record while agent review is Off, operati
 * **Paragraph `apply_style` (`SwUnoCursorHelper::makeRedline`):** `apply_paragraph_style_preserving_direct_char` temporarily turns recording off during the write so the `Char*` restore does not create `Format` redlines whose Reject drops the run's formatting, then records one `ParagraphFormat` redline per changed non-empty paragraph (authored `WriterAgent` in Record/Wait, or the current office user when review is Off) carrying `ParaStyleName`, direct paragraph properties, and `NumberingRules`. If the paragraph already has a `ParagraphFormat` redline, no second one is added so Reject restores the state before both changes.
 * **Known paths that still bypass recording:** `frame_delete`, `chart_delete`, `shape_delete` (non-picture; a group member's delete also has no undo step and always warns), `form_delete_control`, `shape_upsert` (create), `shape_connect`, `diagram_create`, non-inline `frame_insert`, picture replace (`image_replace` and in-place `image_generate`), and `index_update_all` (these return `tracked: false` with a `warning` when recording or review is on; `index_update_all` refuses with `INDEX_HAS_TRACKED_CHANGES` when any index holds pending insertions or deletions), the comment tools in Record/Wait, `shape_upsert` (edit), `table_merge_cells`, `table_split_cell` into columns and `image_crop_and_highlight` (all of these warn the same way), and, with no flag, the property tools (`frame_set_properties`, `image_set_properties`, `footnote_update_settings`, `form_edit_control`, `shape_align`, `shape_group`, `document_set_properties`, bookmark tools), table formatting, page break, removing a hyperlink, and the streamed sessions' failure fallback, which keeps the generated text untracked (`WriterStreamedAppendSession.abort_and_restore` now collapses the partial continuation via `finish()`).
 
+### Recorded block replace: the v1 promise
+
+A recorded whole-paragraph replace (`search`, selection, or `full_document`) promises:
+
+* **Accept All** gives the same document as the untracked edit, except the documented empty body paragraph (one per write-back: the text-only deletion shape, or a non-empty `full_document` replace with no following paragraph break). The `record_*` matrix in `tests/writer/test_roundtrip_uno.py` checks text after an ODT save and reload and allows that one leftover empty body paragraph per write-back on Accept.
+* **Reject All** restores text, paragraph style and numbering, in the same session and after a DOCX round trip. `test_recorded_clause_rewrite_rejects_after_docx_reload_uno` rejects a recorded `<p>` rewrite of one numbered clause and checks text, paragraph style, alignment and list labels both ways. `test_recorded_block_selection_from_paragraph_start_rejects_to_original_style_uno` checks that Reject All restores the host paragraph style.
+* **Cross-reference targets** survive Accept All. `test_recorded_block_replace_keeps_cross_reference_target_uno` checks that.
+* Everything else on struck paragraphs is best effort and listed in `docs/post-1.0/writer.md`: ODF reload cases, direct character properties, frames and text boxes.
+
+Each remaining `XFAILS` or `REJECT_XFAILS` `record_*` row is one counted open failure.
+
 ### Limitations
 
 * **Most style and page layout changes are not reviewable.** `style_update`, `style_create`, `style_clone`,
