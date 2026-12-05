@@ -261,6 +261,32 @@ def test_refresh_toc_entry_keeps_color_page_and_body_uno(ctx, doc):
     assert bool(toc.getPropertyValue("IsProtected")) is protected
 
 
+@native_test
+@with_native_doc("writer")
+def test_refresh_toc_entry_across_bookmark_keeps_refusal_code_uno(ctx, doc):
+    """A point bookmark inside a TOC title blocks a shorten that would delete it.
+
+    The payload keeps OBJECT_IN_REPLACE_RANGE. The entry, the bookmark, and the
+    protection flag stay as they were.
+    """
+    text, tctx, toc, protected, alpha, _beta = _toc_fixture(ctx, doc)
+    # The mark sits inside "Alpha title" ("Alpha t|itle"). Shortening the title to
+    # "Alpha" would delete it, so the in-place replace refuses.
+    cur = text.createTextCursorByRange(alpha.getStart())
+    cur.goRight(len("Alpha t"), False)
+    mark = doc.createInstance("com.sun.star.text.Bookmark")
+    mark.setName("inside_entry")
+    text.insertTextContent(cur, mark, False)
+    if protected:
+        toc.IsProtected = True
+    before = alpha.getString()
+    res = IndexesRefreshTocEntry().execute(tctx, old_content="Alpha title", content="Alpha")
+    assert res.get("code") == "OBJECT_IN_REPLACE_RANGE", res
+    assert alpha.getString() == before, alpha.getString()
+    assert doc.getBookmarks().hasByName("inside_entry")
+    assert bool(toc.getPropertyValue("IsProtected")) is protected
+
+
 def _paragraph_looks(para):
     """(chunk, HyperLinkURL, CharColor, CharUnderline) for visible portions of *para*."""
     rows = []

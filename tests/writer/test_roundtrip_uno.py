@@ -1370,7 +1370,19 @@ _REJECT_XREF_TRUNC = (
     "cross-references are truncated to the first character after ODT reload and Reject All "
     "(ODT export pulls the bookmark end out of the deletion)"
 )
-_REJECT_WORD_SHAPES = "Word floating text boxes survive Reject All"
+_REJECT_ODT_STRUCK_PARA = (
+    "ODT reload adds an empty paragraph inside the struck text (content controls, fieldmark, "
+    "footnote and REF field in the deletion); in-session Reject All adds none"
+)
+_REJECT_TABLE_SPLIT = (
+    "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
+    "splits the Insert redline per section (SwRedlineTable::InsertWithValidRanges), so the "
+    "paragraph before the table has no tracked break and Reject All empties it instead of removing it"
+)
+_REJECT_WORD_SHAPES = (
+    "after ODT reload Reject All detaches the pasted Word text boxes from their shapes, "
+    "leaving plain frames; in-session Reject All keeps the text-box links"
+)
 _REJECT_PARA_SHIFT = "recorded per-paragraph selection writes: Reject All gives each paragraph the next paragraph's style and list state (also in session and after DOCX)"
 _REJECT_START_VALUE = "Reject All drops the start value of a restarted list item (5. becomes 1.)"
 _REJECT_ODT_LIST = "CONT-02: after ODT save and reload, Reject All gives the struck paragraph the next paragraph's list numbering"
@@ -1378,14 +1390,18 @@ _REJECT_NEXT_PARA_NUMBERED = "Reject All of a recorded write that ends on the la
 _REJECT_LIST_JOIN = "Reject All of a recorded list write renumbers adjacent lists"
 _REJECT_HEADING_NUMBER = "Reject All of a recorded write after a numbered heading drops the heading's number"
 
-# Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
+# Known Reject All failures on record_* ops. The harness stores the recorded document to ODT
+# and runs Reject All only on the reloaded copy. Rows whose label says "in-session Reject All
+# adds none", or that in-session Reject All keeps the text-box links, were probed clean
+# in-session for that symptom; the cross-reference rows have no in-session result yet.
+# XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     # --- Record mode: full ---
     ("word_contract_docx", "record_full"): _REJECT_XREF,
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
+    ("word_content_controls_docx", "record_full"): _REJECT_ODT_STRUCK_PARA,
     ("range_bookmark_xref", "record_full"): _REJECT_XREF,
-    ("table_nested_and_multipar", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
+    ("table_nested_and_multipar", "record_full"): _REJECT_TABLE_SPLIT,
     ("start_value", "record_full"): _REJECT_START_VALUE,
     ("word_shared_abstract_docx", "record_full"): _REJECT_ODT_LIST,
     # --- Record mode: search ---
@@ -1403,7 +1419,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     # --- Record mode: paragraph ---
     ("word_contract_docx", "record_paragraph"): _REJECT_XREF,
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_paragraph"): "recorded paragraph write adds an extra body paragraph after Reject All",
+    ("word_content_controls_docx", "record_paragraph"): _REJECT_ODT_STRUCK_PARA,
     ("range_bookmark_xref", "record_paragraph"): _REJECT_XREF,
     ("corpus_notes_docx", "record_paragraph"): _REJECT_XREF,
     **{
@@ -1460,12 +1476,16 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("list_numbered_headings", "record_list"): "Reject All of a recorded list write restyles the heading before the list as Standard",
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): _REJECT_XREF_TRUNC,
-    ("word_sections_docx", "record_span"): "header/footer page fields shift after Reject All (Portrait last para gains PageDescName='Converted1')",
+    ("word_sections_docx", "record_span"): "Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto 'Portrait last para', so header/footer page fields shift; page styles are correct right after the write",
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
-    ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
-    ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
+    ("word_bidi_docx", "record_span"): (
+        "LibreOffice splits the Insert redline per paragraph (split site in SwReader::Read not yet traced), "
+        "so the new table's cell inserts never flag the row (lcl_setRowNotTracked); "
+        "Reject All empties the cells, keeps the table and leaves the host paragraph split around it"
+    ),
+    ("word_content_controls_docx", "record_span"): _REJECT_ODT_STRUCK_PARA,
     ("range_bookmark_xref", "record_span"): _REJECT_XREF_TRUNC,
-    ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
+    ("table_nested_and_multipar", "record_span"): _REJECT_TABLE_SPLIT,
     ("corpus_notes_docx", "record_span"): _REJECT_XREF_TRUNC,
     ("simple_list", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
     ("list_paragraph_style", "record_span"): _REJECT_NEXT_PARA_NUMBERED,
@@ -1480,7 +1500,7 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("apply_content_ol", "record_span"): _REJECT_ODT_LIST,
     ("list_numbered_headings", "record_span"): _REJECT_HEADING_NUMBER,
     # --- Record mode: header ---
-    ("letter_docx", "record_header"): "recorded header write leaves an empty copy of the header table and blank paragraph after Reject All",
+    ("letter_docx", "record_header"): "Reject All cannot remove the new header table because a cell holds the picture (lcl_DeleteTrackedTableRow needs SwTableLine::IsEmpty); the blank paragraph before the original table stays with it",
 }
 
 
