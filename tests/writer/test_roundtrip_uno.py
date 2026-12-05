@@ -1343,20 +1343,36 @@ _REJECT_XREF_TRUNC = (
     "cross-references are truncated to the first character after ODT reload and Reject All "
     "(ODT export pulls the bookmark end out of the deletion)"
 )
-_REJECT_WORD_SHAPES = "Word floating text boxes survive Reject All"
+_REJECT_ODT_STRUCK_PARA = (
+    "ODT reload adds an empty paragraph inside the struck text (content controls, fieldmark, "
+    "footnote and REF field in the deletion); in-session Reject All adds none"
+)
+_REJECT_TABLE_SPLIT = (
+    "the post-import cleanup edit inside a cell of the new table (_clear_empty_paragraph_marks) "
+    "splits the Insert redline per section (SwRedlineTable::InsertWithValidRanges), so the "
+    "paragraph before the table has no tracked break and Reject All empties it instead of removing it"
+)
+_REJECT_WORD_SHAPES = (
+    "after ODT reload Reject All detaches the pasted Word text boxes from their shapes, "
+    "leaving plain frames; in-session Reject All keeps the text-box links"
+)
 
-# Known Reject All failures on record_* ops; XFAILS marks Accept All and pre-verification failures.
+# Known Reject All failures on record_* ops. The harness stores the recorded document to ODT
+# and runs Reject All only on the reloaded copy. Rows whose label says "in-session Reject All
+# adds none", or that in-session Reject All keeps the text-box links, were probed clean
+# in-session for that symptom; the cross-reference rows have no in-session result yet.
+# XFAILS marks Accept All and pre-verification failures.
 REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     # --- Record mode: full ---
     ("word_contract_docx", "record_full"): _REJECT_XREF,
     ("word_shapes_docx", "record_full"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
+    ("word_content_controls_docx", "record_full"): _REJECT_ODT_STRUCK_PARA,
     ("range_bookmark_xref", "record_full"): _REJECT_XREF,
-    ("table_nested_and_multipar", "record_full"): "recorded full write adds an extra body paragraph after Reject All",
+    ("table_nested_and_multipar", "record_full"): _REJECT_TABLE_SPLIT,
     # --- Record mode: paragraph ---
     ("word_contract_docx", "record_paragraph"): _REJECT_XREF,
     ("word_shapes_docx", "record_paragraph"): _REJECT_WORD_SHAPES,
-    ("word_content_controls_docx", "record_paragraph"): "recorded paragraph write adds an extra body paragraph after Reject All",
+    ("word_content_controls_docx", "record_paragraph"): _REJECT_ODT_STRUCK_PARA,
     ("range_bookmark_xref", "record_paragraph"): _REJECT_XREF,
     ("corpus_notes_docx", "record_paragraph"): _REJECT_XREF,
     # --- Record mode: edit3 ---
@@ -1364,15 +1380,19 @@ REJECT_XFAILS: dict[tuple[str, RecordOp], str] = {
     ("range_bookmark_xref", "record_edit3"): _REJECT_XREF,
     # --- Record mode: span ---
     ("word_contract_docx", "record_span"): _REJECT_XREF_TRUNC,
-    ("word_sections_docx", "record_span"): "header/footer page fields shift after Reject All (Portrait last para gains PageDescName='Converted1')",
+    ("word_sections_docx", "record_span"): "Reject All's paragraph joins (sw_JoinText) move PageDescName 'Converted1' onto 'Portrait last para', so header/footer page fields shift; page styles are correct right after the write",
     ("word_shapes_docx", "record_span"): _REJECT_WORD_SHAPES,
-    ("word_bidi_docx", "record_span"): "recorded span write splits RTL table/paragraph on Reject All",
-    ("word_content_controls_docx", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
+    ("word_bidi_docx", "record_span"): (
+        "LibreOffice splits the Insert redline per paragraph (split site in SwReader::Read not yet traced), "
+        "so the new table's cell inserts never flag the row (lcl_setRowNotTracked); "
+        "Reject All empties the cells, keeps the table and leaves the host paragraph split around it"
+    ),
+    ("word_content_controls_docx", "record_span"): _REJECT_ODT_STRUCK_PARA,
     ("range_bookmark_xref", "record_span"): _REJECT_XREF_TRUNC,
-    ("table_nested_and_multipar", "record_span"): "recorded span write adds an extra body paragraph after Reject All",
+    ("table_nested_and_multipar", "record_span"): _REJECT_TABLE_SPLIT,
     ("corpus_notes_docx", "record_span"): _REJECT_XREF_TRUNC,
     # --- Record mode: header ---
-    ("letter_docx", "record_header"): "recorded header write leaves an empty copy of the header table and blank paragraph after Reject All",
+    ("letter_docx", "record_header"): "Reject All cannot remove the new header table because a cell holds the picture (lcl_DeleteTrackedTableRow needs SwTableLine::IsEmpty); the blank paragraph before the original table stays with it",
 }
 
 

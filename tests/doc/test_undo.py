@@ -7,6 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from plugin.framework.errors import ToolExecutionError
+
 
 def test_undo_counts_steps_and_reports_stack_state():
     from plugin.doc.undo import Undo
@@ -209,6 +211,43 @@ def test_commit_or_rollback_mutation_rollback_failure_returns_owner_dict():
     assert "Change rolled back" not in res["message"]
     assert "leave failed" in res["message"]
     assert "deleted" not in res
+
+
+@pytest.mark.parametrize(
+    ("raised", "expected_code"),
+    [
+        pytest.param(ToolExecutionError("no field", code="FIELD_NOT_RESTORED"), "FIELD_NOT_RESTORED", id="coded"),
+        pytest.param(ToolExecutionError("no field"), "INSERT_FRAME_FAILED", id="uncoded"),
+    ],
+)
+def test_commit_or_rollback_mutation_keeps_inner_error_code(raised, expected_code):
+    from plugin.doc.undo import commit_or_rollback_mutation
+
+    def mutate():
+        raise raised
+
+    res = commit_or_rollback_mutation(
+        _failing_undo_doc(), "Title", mutate, "this test edit", "Rolled back",
+        code="INSERT_FRAME_FAILED", deleted=0,
+    )
+    assert res is not None
+    assert res["code"] == expected_code
+    assert res["message"] == "Rolled back (no field)."
+    assert res["deleted"] == 0
+
+
+def test_commit_or_rollback_mutation_deferred_keeps_inner_error_code():
+    from plugin.doc.compound_undo import UndoOutcome
+    from plugin.doc.undo import commit_or_rollback_mutation
+
+    outcome = UndoOutcome(
+        mutate_error=ToolExecutionError("broken", code="HTML_IMPORT_FAILED"), deferred=True)
+    with patch("plugin.doc.undo.commit_or_rollback", return_value=outcome):
+        res = commit_or_rollback_mutation(
+            MagicMock(), "Title", lambda: None, "this test edit", "Rolled back", code="CUSTOM")
+    assert res is not None
+    assert res["code"] == "HTML_IMPORT_FAILED"
+    assert res["message"] == "The change failed inside an outer undo group (broken)."
 
 
 def test_undo_null_steps_is_one_and_non_integer_steps_is_rejected_by_registry():

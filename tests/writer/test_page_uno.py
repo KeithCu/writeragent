@@ -1626,6 +1626,12 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
     footer.setString("Ref ")
     cur = footer.createTextCursor()
     cur.gotoEnd(False)
+    master = doc.createInstance("com.sun.star.text.fieldmaster.User")
+    master.setPropertyValue("Name", "Client")
+    master.setPropertyValue("Content", "Acme")
+    uf = doc.createInstance("com.sun.star.text.textfield.User")
+    uf.attachTextFieldMaster(master)
+    footer.insertTextContent(cur, uf, False)
     footer.insertTextContent(cur, doc.createInstance("com.sun.star.text.textfield.docinfo.Description"), False)
     footer.insertString(cur, " p ", False)
     pn = doc.createInstance("com.sun.star.text.textfield.PageNumber")
@@ -1641,7 +1647,8 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
     assert read_res.get("status") == "ok", read_res
 
     # Replacement content that drops the unrestorable <span title="description"> span
-    # triggers the FIELD_NOT_RESTORED warning (keeping the span is refused).
+    # triggers the FIELD_NOT_RESTORED warning (keeping the span is refused). The User
+    # field (Acme) has no span in the read, so it is reported whatever the content does.
     dropped_span_html = re.sub(
         r'<span\b[^>]*\btitle="description"[^>]*>(.*?)</span>',
         r"\1",
@@ -1652,6 +1659,7 @@ def test_set_footer_warns_about_fields_it_cannot_recreate_uno(ctx, doc):
     warnings = [w for w in (set_res.get("warnings") or []) if w.get("code") == "FIELD_NOT_RESTORED"]
     assert len(warnings) == 1, set_res
     msg = warnings[0].get("message", "")
+    assert "Acme" in msg, msg
     assert "Matter 1234" in msg, msg
     assert "Page number" not in msg, msg
 

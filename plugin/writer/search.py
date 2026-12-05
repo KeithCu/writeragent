@@ -23,7 +23,7 @@ import re as re_mod
 import unicodedata
 from collections import deque
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Literal, final
 
 from plugin.doc.text_helpers import (
     FAILED,
@@ -406,8 +406,9 @@ def format_change_check(
     """``(ranges to edit, MATCH_CROSSES_FORMAT_CHANGE error or None, own)`` for a replace of *ranges*.
 
     Single owner of the pending Format-redline guard for both recorded and unrecorded replaces:
-    search matches, anchor ranges, non-collapsed selections, table cells (including value/formula
-    cell resets), footnotes/endnotes, TOC refreshes, targeted insert replaces, and ``full_document``.
+    search matches, anchor ranges, non-collapsed selections, the ranges ``table_set_cell`` and
+    ``footnote_edit`` write (through ``FormatChangeGuard``), TOC refreshes, targeted insert
+    replaces, and ``full_document``.
     While recording, a tracked deletion over a pending Format redline deletes or trims it
     (``DocumentRedlineManager::PreAppendDeleteRedline``, ``case RedlineType::Format``,
     ``sw/source/core/doc/DocumentRedlineManager.cxx``), and inserting inside the match splits it.
@@ -434,6 +435,27 @@ def format_change_check(
         )
         return [], refusal, False
     return [r for r, _found in kept], None, any(found for _r, found in kept)
+
+
+@final
+class FormatChangeGuard:
+    """``before_write`` check for ``record_preserve_replace`` and the other writes of a cell or note edit.
+
+    Checks only the ranges about to be written, so another author's formatting change elsewhere in
+    the cell or note does not block the edit. Raises the ``MATCH_CROSSES_FORMAT_CHANGE`` refusal
+    from ``format_change_check``; ``own`` becomes True once a checked range overlapped the agent's
+    own Format redline.
+    """
+
+    def __init__(self, doc: Any) -> None:
+        self.doc = doc
+        self.own = False
+
+    def __call__(self, ranges: list[Any]) -> None:
+        _kept, refusal, own = format_change_check(self.doc, ranges)
+        if refusal is not None:
+            raise ToolExecutionError(refusal["message"], code=refusal["code"])
+        self.own = self.own or own
 
 
 def replace_refusal(

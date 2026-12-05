@@ -45,7 +45,11 @@ _BUILD_INPUTS = ("plugin", "extension", "locales", "scripts")
 
 
 def _scrubbed_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if k not in _SCRUB}
+    env = {k: v for k, v in os.environ.items() if k not in _SCRUB}
+    # A venv bin dir on PATH also makes unopkg die with std::bad_alloc.
+    path = env.get("PATH", "").split(os.pathsep)
+    env["PATH"] = os.pathsep.join(p for p in path if not (p and (Path(p).parent / "pyvenv.cfg").is_file()))
+    return env
 
 
 def _env(home: Path) -> dict[str, str]:

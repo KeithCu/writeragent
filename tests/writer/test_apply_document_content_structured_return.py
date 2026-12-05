@@ -51,7 +51,6 @@ def _no_libreoffice(monkeypatch):
     monkeypatch.setattr(search_normalize, "normalize_search_string_for_find", lambda s: s)
     # search.py's finders look the name up there too.
     monkeypatch.setattr(search_mod, "normalize_search_string_for_find", lambda s: s)
-    monkeypatch.setattr("plugin.writer.format_preserving_replace.replace_preserving_format", lambda *a, **k: None)
     monkeypatch.setattr(format_mod, "replace_single_range_with_content", lambda *a, **k: write_report.WriteReport())
     # MockRange has no table cell or redlines to check.
     monkeypatch.setattr("plugin.writer.apply_document_content.refuse_edit_over_pending_insertion", lambda *a, **k: None)
@@ -891,6 +890,21 @@ def test_anchor_omitted_target_and_success_messages(monkeypatch):
     assert res_html["status"] == "ok"
     assert res_html["replaced_count"] == 1
     assert res_html["message"] == "Replaced the range from start_anchor through end_anchor."
+
+
+def test_anchor_unreadable_range_refused_as_table(monkeypatch):
+    class _UnreadableRange(MockRange):
+        def createEnumeration(self):
+            raise RuntimeError("range has no mark (table?)")
+
+    monkeypatch.setattr(
+        search_mod,
+        "find_anchor_span",
+        lambda doc, s, e, **k: (_UnreadableRange(), None, search_normalize.MatchMode(True, False)),
+    )
+    res = ApplyDocumentContent().execute(_ctx(), start_anchor="foo", end_anchor="bar", content="new")
+    assert res["status"] == "error"
+    assert res["code"] == "TABLE_IN_ANCHOR_RANGE"
 
 
 def test_anchor_miss_start(monkeypatch):

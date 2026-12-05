@@ -12,6 +12,7 @@ import uno
 from com.sun.star.awt.FontSlant import ITALIC, NONE as SLANT_NONE
 from com.sun.star.text.ControlCharacter import PARAGRAPH_BREAK
 
+from plugin.doc.text_helpers import iter_elements
 from plugin.framework.config import get_config, save
 from plugin.framework.uno_context import enum_has_more
 from plugin.testing_runner import native_test
@@ -812,3 +813,137 @@ def test_footnote_edit_over_own_format_change_flags_style_unreviewed_uno(ctx, do
     assert res.get("status") == "ok", res
     assert res.get("style_unreviewed") is True, res
     assert OWN_FORMAT_CHANGE_WARNING in res.get("warnings", []), res
+
+
+_NOTE_NUMBER_STYLES = (
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+    '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>'
+    '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/>'
+    '<w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
+)
+
+
+def _write_note_number_space_notes(path: Path) -> None:
+    """Notes whose space or tab after the note number carries Word's "footnote reference" style."""
+    body = para(run("Notes") + "".join(f'<w:r><w:footnoteReference w:id="{nid}"/></w:r>' for nid in (2, 3, 4)) + run("."))
+    separators = (
+        '<w:footnote w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+        '<w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
+    )
+    styled = '<w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>'
+    ref = f"<w:r>{styled}<w:footnoteRef/></w:r>"
+    footnotes = (
+        separators
+        + f'<w:footnote w:id="2"><w:p>{ref}<w:r>{styled}<w:t xml:space="preserve"> </w:t></w:r>{run("Smith v Jones 1999.")}</w:p></w:footnote>'
+        + f'<w:footnote w:id="3"><w:p><w:r>{styled}<w:footnoteRef/><w:tab/></w:r>{run("Tabbed note.")}</w:p></w:footnote>'
+        + f'<w:footnote w:id="4"><w:p>{ref}<w:r>{styled}<w:t xml:space="preserve"> See</w:t></w:r>{run(" Smith.")}</w:p></w:footnote>'
+    )
+    write_docx(path, body, notes={"footnotes": footnotes}, styles=_NOTE_NUMBER_STYLES)
+
+
+def _note_portions(note) -> list[tuple[str, str, float]]:
+    """``(text, CharStyleName, CharEscapement)`` for every non-empty Text portion of *note*."""
+    out: list[tuple[str, str, float]] = []
+    for para_el in iter_elements(note.createEnumeration()):
+        for portion in iter_elements(para_el.createEnumeration()):
+            if portion.TextPortionType == "Text" and portion.getString():
+                out.append((portion.getString(), portion.CharStyleName, portion.CharEscapement))
+    return out
+
+
+@native_test
+def test_footnote_edit_word_note_number_space_uno(ctx):
+    """The space or tab Word styles as the note number does not block footnote_edit, and new words stay unstyled."""
+    # A skipped close_doc on Windows leaves the last copy locked.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        path_off = Path(folder) / "note_number_off.docx"
+        _write_note_number_space_notes(path_off)
+        with review_mode("off"):
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path_off)), reuse=False) as doc:
+                doc.setPropertyValue("RecordChanges", False)
+                tctx = native_writer_tool_context(doc, ctx)
+                notes = doc.getFootnotes()
+                note_a, note_b, note_c = (notes.getByIndex(i) for i in range(3))
+                assert _note_portions(note_a)[0][:2] == (" ", "Footnote Symbol")
+
+                def edit(index, text):
+                    return FootnotesEdit().execute(tctx, note="footnote", index=index, text=text)
+
+                res = edit(0, " Smith v Jones 2001.")
+                assert res["status"] == "ok", res
+                assert note_a.getString() == " Smith v Jones 2001."
+
+                res = edit(0, " See Smith v Jones 2001.")
+                assert res["status"] == "ok", res
+                portions = _note_portions(note_a)
+                assert portions[0][:2] == (" ", "Footnote Symbol"), portions
+                assert portions[1][0].startswith("See ") and portions[1][1:] == ("", 0), portions
+
+                res = edit(1, "\tSee Tabbed note.")
+                assert res["status"] == "ok", res
+                portions = _note_portions(note_b)
+                assert portions[0][:2] == ("\t", "Footnote Symbol"), portions
+                assert portions[1][0].startswith("See ") and portions[1][1:] == ("", 0), portions
+
+                res = edit(2, " See Smith. Also.")
+                assert res["status"] == "error", res
+                assert res["code"] == "RICH_CONTENT_NOT_SUPPORTED", res
+                assert "a character style" in res["message"], res
+                assert note_c.getString() == " See Smith."
+
+        path_rec = Path(folder) / "note_number_rec.docx"
+        _write_note_number_space_notes(path_rec)
+        with review_mode("off"):
+            with TestingFactory.native_doc(ctx, doc_type=uno.systemPathToFileUrl(str(path_rec)), reuse=False) as doc:
+                note = doc.getFootnotes().getByIndex(0)
+                doc.setPropertyValue("RecordChanges", True)
+                try:
+                    res = FootnotesEdit().execute(
+                        native_writer_tool_context(doc, ctx), note="footnote", index=0, text=" Cf. Smith v Jones 2001."
+                    )
+                finally:
+                    doc.setPropertyValue("RecordChanges", False)
+                assert res["status"] == "ok", res
+                assert res.get("tracked") is True, res
+                cf = [p for p in _note_portions(note) if p[0].startswith("Cf. ")]
+                assert cf and cf[0][1:] == ("", 0), _note_portions(note)
+                reject_all_changes(doc, ctx)
+                assert note.getString() == " Smith v Jones 1999."
+                assert _note_portions(note)[0][:2] == (" ", "Footnote Symbol")
+
+
+@native_test
+@with_native_doc("writer", reuse=False)
+def test_footnote_edit_beside_other_authors_format_change_uno(ctx, doc):
+    """footnote_edit edits words away from another author's pending Format redline and keeps that redline."""
+    doc.getText().setString("probe text ")
+    note = _insert_note(doc, "footnote", "Smith v Jones 1999 ruling")
+
+    cur = note.createTextCursor()
+    cur.goRight(5, True)
+    assert cur.getString() == "Smith"
+    with recording_as(doc, ctx, author="Bob"):
+        cur.setPropertyValue("CharPosture", ITALIC)
+    redlines_before = [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+    assert redlines_before == [("Format", "Bob")], redlines_before
+
+    tctx = native_writer_tool_context(doc, ctx)
+    with review_mode("off"):
+        doc.setPropertyValue("RecordChanges", False)
+        res = FootnotesEdit().execute(tctx, note="footnote", index=0, text="Smith v Jones 2001 ruling")
+        assert res["status"] == "ok", res
+        assert note.getString() == "Smith v Jones 2001 ruling"
+        assert [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)] == redlines_before
+
+    with review_mode("record"):
+        res = FootnotesEdit().execute(tctx, note="footnote", index=0, text="Smith v Jones 2001 decision")
+        assert res["status"] == "ok", res
+        assert res.get("tracked") is True, res
+        assert ("Format", "Bob") in [(r["type"], r["RedlineAuthor"]) for r in list_redlines(doc)]
+
+    reject_all_changes(doc, ctx)
+    assert note.getString() == "Smith v Jones 2001 ruling"
+    after_cur = note.createTextCursor()
+    after_cur.goRight(5, True)
+    assert after_cur.getString() == "Smith"
+    assert after_cur.getPropertyValue("CharPosture") == SLANT_NONE
