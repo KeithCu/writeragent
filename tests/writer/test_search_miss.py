@@ -147,7 +147,7 @@ def test_build_search_not_found_response_oversized_with_near_miss():
         patch("plugin.writer.search_miss.get_document_length", return_value=200),
         patch("plugin.writer.search_miss.search_closest_mismatch", return_value=closest),
     ):
-        resp = build_search_not_found_response(doc, needle)
+        resp = build_search_not_found_response(doc, needle, refuse_oversized=True)
     assert resp["status"] == "error"
     assert "target='full_document'" not in resp["message"]
     assert "closest match starts" in resp["message"]
