@@ -957,48 +957,60 @@ class ApplyDocumentContent(ToolBase):
                 text = ""
             return loc, text
 
-        # occurrence is the index into the same body, table, and frame ranges the
-        # edit path uses. Shape and comment previews sit in not_replaceable, so a
-        # position in that list is not an occurrence.
-        shown = ranges[: search_options.DEFAULT_SEARCH_RESULTS]
-        row_codes = (
-            search_mod.unrecorded_replace_refusals(ctx.doc, deletions, shown)
-            if refuse_unrecorded
-            else [None] * len(shown)
-        )
         replacing_preview = params.position == "replace"
-        kept_fmt_ids: set[int] = set()
-        if replacing_preview:
-            kept_fmt, _refusal, _own = search_mod.format_change_check(ctx.doc, shown, skip_crossing=True)
-            kept_fmt_ids = {id(r) for r in kept_fmt}
-            row_codes = [
-                code if code is not None else (None if id(r) in kept_fmt_ids else "MATCH_CROSSES_FORMAT_CHANGE")
-                for r, code in zip(shown, row_codes)
-            ]
-        for idx, found in enumerate(shown):
-            loc, text = _match_snippet(found)
-            row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
-            if row_codes[idx] is not None:
-                row["edit_refused"] = row_codes[idx]
-            elif (
-                lock := edit_lock(
+
+        def _edit_refusals(found_ranges: list[Any]) -> list[str | None]:
+            """Per range, the error code the edit refuses it with, or None.
+
+            The first refusal wins: pending deletions and other authors' insertions (Track Changes
+            off), another author's pending Format change (any replace), protection, then objects an
+            unrecorded HTML replace would destroy.
+            """
+            codes: list[str | None] = (
+                search_mod.unrecorded_replace_refusals(ctx.doc, deletions, found_ranges)
+                if refuse_unrecorded
+                else [None] * len(found_ranges)
+            )
+            if replacing_preview:
+                kept_fmt, _refusal, _own = search_mod.format_change_check(ctx.doc, found_ranges, skip_crossing=True)
+                kept_ids = {id(r) for r in kept_fmt}
+                codes = [
+                    code if code is not None or id(r) in kept_ids else "MATCH_CROSSES_FORMAT_CHANGE"
+                    for r, code in zip(found_ranges, codes)
+                ]
+            for idx, found in enumerate(found_ranges):
+                if codes[idx] is not None:
+                    continue
+                lock = edit_lock(
                     ctx.doc,
                     found,
                     replacing=replacing_preview,
                     check_enclosed_formatted_sections=refuse_unrecorded,
                 )
-            ) is not None:
-                row["edit_refused"] = lock.code
-            elif refuse_unrecorded and not params.use_preserve and (
-                obj_lock := html_import.range_replace_lock(
-                    ctx.doc,
-                    [found],
-                    content=params.content,
-                    check_sections=False,
-                    expected_block_count=expected_block_count,
-                )
-            ) is not None:
-                row["edit_refused"] = obj_lock.code
+                if lock is not None:
+                    codes[idx] = lock.code
+                elif refuse_unrecorded and not params.use_preserve and (
+                    obj_lock := html_import.range_replace_lock(
+                        ctx.doc,
+                        [found],
+                        content=params.content,
+                        check_sections=False,
+                        expected_block_count=expected_block_count,
+                    )
+                ) is not None:
+                    codes[idx] = obj_lock.code
+            return codes
+
+        # occurrence is the index into the same body, table, and frame ranges the
+        # edit path uses. Shape and comment previews sit in not_replaceable, so a
+        # position in that list is not an occurrence.
+        shown = ranges[: search_options.DEFAULT_SEARCH_RESULTS]
+        row_codes = _edit_refusals(shown)
+        for idx, found in enumerate(shown):
+            loc, text = _match_snippet(found)
+            row: dict[str, Any] = {"occurrence": idx, "location": loc, "text": text}
+            if row_codes[idx] is not None:
+                row["edit_refused"] = row_codes[idx]
             if rewrites_outline:
                 # The override is one destination for the match execute would edit.
                 # Other rows show automatic substitution only.
@@ -1067,35 +1079,9 @@ class ApplyDocumentContent(ToolBase):
                 "location": selected_location,
                 "text": selected_text,
             }
-            if refuse_unrecorded and (
-                code := search_mod.unrecorded_replace_refusals(ctx.doc, deletions, [selected])[0]
-            ) is not None:
+            code = row_codes[occurrence] if occurrence < len(shown) else _edit_refusals([selected])[0]
+            if code is not None:
                 selected_match["edit_refused"] = code
-            elif replacing_preview and (
-                id(selected) not in kept_fmt_ids
-                if occurrence < len(shown)
-                else search_mod.format_change_check(ctx.doc, [selected])[1] is not None
-            ):
-                selected_match["edit_refused"] = "MATCH_CROSSES_FORMAT_CHANGE"
-            elif (
-                lock := edit_lock(
-                    ctx.doc,
-                    selected,
-                    replacing=replacing_preview,
-                    check_enclosed_formatted_sections=refuse_unrecorded,
-                )
-            ) is not None:
-                selected_match["edit_refused"] = lock.code
-            elif refuse_unrecorded and not params.use_preserve and (
-                obj_lock := html_import.range_replace_lock(
-                    ctx.doc,
-                    [selected],
-                    content=params.content,
-                    check_sections=False,
-                    expected_block_count=expected_block_count,
-                )
-            ) is not None:
-                selected_match["edit_refused"] = obj_lock.code
             if rewrites_outline:
                 selected_match.update(self._outline_match_fields(selected, params.plain, params.override))
             result["selected_match"] = selected_match
@@ -1480,9 +1466,7 @@ class ApplyDocumentContent(ToolBase):
             leading_table_names: list[str] = []
 
             def clear_leading() -> None:
-                removed = delete_leading_tables(session, ctx.doc, ctx.ctx)
-                if removed:
-                    leading_table_names.extend(removed)
+                leading_table_names.extend(delete_leading_tables(session, ctx.doc, ctx.ctx))
 
             def mutate() -> html_import_styles.WriteReport:
                 rep = html_import.replace_full_document(

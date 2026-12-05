@@ -300,8 +300,6 @@ def test_surgical_partial_apply_rolls_back_atomically_uno(ctx, doc):
     back. Proves the two UNO semantics the fix relies on and unit fakes can't: (a) undoing the
     grouped context removes the first sub-edit's tagged redlines, (b) the orphan anchor bookmark is
     cleaned -- so the document is byte-for-byte pristine and the failure is surfaced, not swallowed."""
-    import plugin.writer.format_preserving_replace as fmt
-
     base = "The quick brown fox jumps over the lazy dog near the river."
     reset_body(doc, ctx, base)
     found = find_first(doc, base)
@@ -320,7 +318,6 @@ def test_surgical_partial_apply_rolls_back_atomically_uno(ctx, doc):
         return real(*a, **k)
 
     raised = False
-    fmt.replace_preserving_format = flaky
     edit_review.replace_preserving_format = flaky
     try:
         with EditReviewSession(doc, ctx, enabled=True) as session:
@@ -329,7 +326,6 @@ def test_surgical_partial_apply_rolls_back_atomically_uno(ctx, doc):
         raised = True
         assert "mid-apply failure" in str(e), e
     finally:
-        fmt.replace_preserving_format = real
         edit_review.replace_preserving_format = real
 
     assert raised, "a mid-apply sub-edit failure must propagate (honest failure), not be swallowed"
@@ -350,8 +346,6 @@ def test_surgical_first_subedit_failure_preserves_prior_undo_uno(ctx, doc):
     the undo context is empty and discarded on leave -- so the rollback must NOT call undo() (that
     would revert the user's PRIOR action). Proves the empty-context-discard semantics with a real
     undoable user edit that must survive the failed batch."""
-    import plugin.writer.format_preserving_replace as fmt
-
     reset_body(doc, ctx, "Alpha beta gamma delta epsilon zeta.")
     # A real, undoable user edit BEFORE the agent batch -- it MUST survive the rollback.
     doc.setPropertyValue("RecordChanges", False)
@@ -371,7 +365,6 @@ def test_surgical_first_subedit_failure_preserves_prior_undo_uno(ctx, doc):
         raise RuntimeError("first sub-edit fails before mutating")
 
     raised = False
-    fmt.replace_preserving_format = always_fail
     edit_review.replace_preserving_format = always_fail
     try:
         with EditReviewSession(doc, ctx, enabled=True) as session:
@@ -379,7 +372,6 @@ def test_surgical_first_subedit_failure_preserves_prior_undo_uno(ctx, doc):
     except RuntimeError:
         raised = True
     finally:
-        fmt.replace_preserving_format = real
         edit_review.replace_preserving_format = real
 
     assert raised, "the failure must propagate"
@@ -396,8 +388,6 @@ def test_prior_surgical_batch_survives_later_empty_failed_batch_uno(ctx, doc):
     fails before mutating, so its context is EMPTY and discarded on leave -- exposing batch 1's title
     on top. The per-batch-unique title must stop batch 2's rollback from undoing batch 1's good edit
     (a constant title would match and revert it)."""
-    import plugin.writer.format_preserving_replace as fmt
-
     b1 = "The quick brown fox jumps over the lazy dog."
     b2 = "A nimble red cat leaps across the small wooden fence."
     reset_body(doc, ctx, b1, b2)
@@ -414,14 +404,12 @@ def test_prior_surgical_batch_survives_later_empty_failed_batch_uno(ctx, doc):
         def always_fail(*a, **k):  # batch 2's first sub-edit fails before mutating -> empty context
             raise RuntimeError("batch2 boom")
 
-        fmt.replace_preserving_format = always_fail
         edit_review.replace_preserving_format = always_fail
         try:
             record_preserve_replace(session, doc, find_first(doc, b2), new2, True)
         except RuntimeError:
             raised = True
         finally:
-            fmt.replace_preserving_format = real
             edit_review.replace_preserving_format = real
 
         assert raised, "batch 2's failure must propagate"

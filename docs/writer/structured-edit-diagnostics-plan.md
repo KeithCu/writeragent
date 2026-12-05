@@ -33,7 +33,7 @@ Why: prompt instructions carry complex API-mechanics rules largely because tool 
 - **Hand-built error dicts bypassing `make_tool_error`:**
   - `build_search_not_found_response` in `plugin/writer/search.py` (also reused in `plugin/writer/styles.py`), search near-miss responses (`closest_match`, `diff_at`), oversized refusals (`oversized: True`), and zero-replacement responses (`replaced_count: 0`) in `plugin/writer/search.py`.
   - Anchor miss dicts built in `apply_document_content._anchor_miss` (`plugin/writer/apply_document_content.py`), returning `{"status": "error", "code", "message", "replaced_count": 0}`.
-  - Drawing shape match messages (`search_mod.shape_only_search_message` in `plugin/writer/search.py`, `apply_document_content.py`, `selection.py`).
+  - Drawing shape match messages (`search_mod.shape_only_search_response` in `plugin/writer/search.py`, used by `build_search_not_found_response` and `apply_document_content._anchor_miss`).
   - Rollback failure payloads in `plugin/writer/apply_document_content.py` and `plugin/writer/styles.py`.
   - Hand-built dicts in `plugin/writer/styles.py` (`target='search' requires old_content` and search-miss `ValueError`).
   - *Invariant on hand-built dicts:* `is_replaced_zero_result` in `plugin/chatbot/tool_loop_actions.py` checks top-level `result_data.get("replaced_count") == 0`, and unit tests directly inspect top-level `closest_match`, `diff_at`, and `oversized`. These dicts are not routed through `make_tool_error` (which moves extra kwargs under `details` and invokes `_()` on untranslated runtime text); instead, each hand-built dict directly includes a `"code": "..."` field.

@@ -1747,7 +1747,7 @@ def test_full_document_numbering_lost_compares_labels_not_only_counts() -> None:
              patch("plugin.writer.apply_document_content.leading_tables", return_value=[]), \
              patch("plugin.writer.html_import.range_replace_lock", return_value=None), \
              patch("plugin.writer.html_import.replace_full_document", return_value=SimpleNamespace(tables_added=0, links_retargeted=0, stale_links=0)), \
-             patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=False), \
+             patch("plugin.writer.apply_document_content.delete_leading_tables", return_value=[]), \
              patch("plugin.writer.apply_document_content.retarget_renamed_links", return_value=(0, 0)), \
              patch("plugin.writer.html_import_styles.summarize_written_blocks", return_value={"paragraph_count": len(after_labels), "headings": []}), \
              patch("plugin.writer.html_import_styles.attach_write_report", side_effect=lambda res, _rep: res):
